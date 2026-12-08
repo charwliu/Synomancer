@@ -236,109 +236,22 @@ struct ReaderPDFSignaturePreview: View {
 #if os(macOS)
 import AppKit
 
-class ReaderPDFCursorSurface: NSView {
-    var cursor = NSCursor.arrow {
-        didSet { if cursor !== oldValue { updateCursor() } }
-    }
-    var keepsCursorDuringDrag = false
-    private var tracking: NSTrackingArea?
-    private var appliedCursor: NSCursor?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate,
-                                                       .mouseEnteredAndExited, .mouseMoved], owner: self)
-        addTrackingArea(area)
-        tracking = area
-        updateCursor()
-    }
-
-    override func cursorUpdate(with event: NSEvent) { updateCursor() }
-    override func mouseEntered(with event: NSEvent) { updateCursor() }
-    override func mouseMoved(with event: NSEvent) { updateCursor() }
-    override func mouseExited(with event: NSEvent) { updateCursor() }
-
-    func updateCursor() {
-        guard let window, window.isKeyWindow,
-              keepsCursorDuringDrag || visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else {
-            restoreCursor()
-            return
+extension ReaderPDFStampToolIcon {
+    static let placementCursor: NSCursor = {
+        let size = NSSize(width: 22, height: 22)
+        let image = NSImage(size: size, flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let outline = CGMutablePath()
+            outline.addPath(handle.cgPath)
+            outline.addPath(base.cgPath)
+            context.setLineJoin(.round)
+        context.setLineWidth(1.65)
+        context.setStrokeColor(CGColor(gray: 0, alpha: 1))
+            context.addPath(outline)
+            context.strokePath()
+            return true
         }
-        cursor.set()
-        appliedCursor = cursor
-    }
-
-    func restoreCursor() {
-        if let appliedCursor, NSCursor.current === appliedCursor { NSCursor.arrow.set() }
-        appliedCursor = nil
-    }
-}
-
-struct ReaderPDFAnnotationHandCursor: NSViewRepresentable {
-    let grabbing: Bool
-    func makeNSView(context: Context) -> Surface { Surface() }
-    func updateNSView(_ view: Surface, context: Context) {
-        view.keepsCursorDuringDrag = grabbing
-        view.cursor = grabbing ? .closedHand : .openHand
-    }
-    static func dismantleNSView(_ view: Surface, coordinator: ()) { view.restoreCursor() }
-
-    final class Surface: ReaderPDFCursorSurface {
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
-}
-
-struct ReaderPDFStampPlacementSurface: NSViewRepresentable {
-    let place: (CGPoint) -> Void
-
-    func makeNSView(context: Context) -> Surface {
-        let surface = Surface()
-        surface.cursor = Surface.stampCursor
-        surface.setAccessibilityLabel("Place Stamp")
-        return surface
-    }
-
-    func updateNSView(_ surface: Surface, context: Context) {
-        surface.place = place
-    }
-    static func dismantleNSView(_ surface: Surface, coordinator: ()) { surface.restoreCursor() }
-
-    final class Surface: ReaderPDFCursorSurface {
-        var place: ((CGPoint) -> Void)?
-        private var down: CGPoint?
-        override var isFlipped: Bool { true }
-
-        override func mouseDown(with event: NSEvent) {
-            down = convert(event.locationInWindow, from: nil)
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            defer { down = nil }
-            let point = convert(event.locationInWindow, from: nil)
-            if let down, bounds.contains(point), hypot(down.x - point.x, down.y - point.y) < 5 { place?(point) }
-        }
-
-        fileprivate static let stampCursor: NSCursor = {
-            let size = NSSize(width: 22, height: 22)
-            let image = NSImage(size: size, flipped: true) { _ in
-                guard let context = NSGraphicsContext.current?.cgContext else { return false }
-                let outline = CGMutablePath()
-                outline.addPath(ReaderPDFStampToolIcon.handle.cgPath)
-                outline.addPath(ReaderPDFStampToolIcon.base.cgPath)
-                context.setLineJoin(.round)
-                context.setLineWidth(2.7)
-                context.setStrokeColor(CGColor(gray: 0.12, alpha: 1))
-                context.addPath(outline)
-                context.strokePath()
-                context.setLineWidth(1.35)
-                context.setStrokeColor(CGColor(gray: 1, alpha: 1))
-                context.addPath(outline)
-                context.strokePath()
-                return true
-            }
-            return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
-        }()
-    }
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }()
 }
 #endif

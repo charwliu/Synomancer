@@ -1107,7 +1107,6 @@ struct ReaderPDFView: View {
             .overlay { trackpadPageSlide }
             .overlay { stickyNoteDragOutline }
             .overlay { annotationSelectionOutline }
-            .overlay { selectedAnnotationCursor }
             .overlay { pageBookmarkMarkers }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in refreshBookmarkCornersAfterLayout() }
             .onChange(of: overlaidToolbarHeight) { refreshBookmarkCornersAfterLayout() }
@@ -2054,25 +2053,17 @@ struct ReaderPDFView: View {
         }
     }
 
-    @ViewBuilder
-    private var selectedAnnotationCursor: some View {
-        if (pane?.isVisible ?? isTabActive), !showingPages, !editsBodyText, !choosingOCRRegion,
-           textBoxDraft == nil, !placingNote, !erasingInk, drawTool == nil,
-           placementPanel == nil || replacingPlacement != nil,
-           let frame = selectedAnnotationFrame, !frame.isEmpty,
-           let mark = marks.first(where: { $0.id == styledMarkID }) {
-            let inset: CGFloat = mark.kind.hasDrawingHandles || mark.kind == .textBox || mark.isInlineNote ? 7 : 0
-            let body = frame.insetBy(dx: min(inset, frame.width / 4), dy: min(inset, frame.height / 4))
-            GeometryReader { geometry in
-                let visible = body.intersection(CGRect(origin: .zero, size: geometry.size))
-                if !visible.isEmpty {
-                    ReaderPDFAnnotationHandCursor(grabbing: textDragOffset != .zero)
-                        .frame(width: visible.width, height: visible.height)
-                        .position(x: visible.midX, y: visible.midY)
-                        .accessibilityHidden(true)
-                }
-            }.allowsHitTesting(false)
-        }
+    private func annotationCursor(at point: CGPoint) -> NSCursor? {
+        guard (pane?.isVisible ?? isTabActive), !showingPages, !editsBodyText, !choosingOCRRegion,
+              textBoxDraft == nil, !placingNote, !erasingInk, drawTool == nil else { return nil }
+        if isTabActive, placementPanel == .stamp, replacingPlacement == nil { return ReaderPDFStampToolIcon.placementCursor }
+        guard placementPanel == nil || replacingPlacement != nil,
+              let frame = selectedAnnotationFrame, !frame.isEmpty,
+              let mark = marks.first(where: { $0.id == styledMarkID }) else { return nil }
+        if textDragOffset != .zero { return .closedHand }
+        let inset: CGFloat = mark.kind.hasDrawingHandles || mark.kind == .textBox || mark.isInlineNote ? 7 : 0
+        let body = frame.insetBy(dx: min(inset, frame.width / 4), dy: min(inset, frame.height / 4))
+        return body.contains(viewPoint(point)) ? .openHand : nil
     }
 
     @ViewBuilder
@@ -2538,6 +2529,7 @@ struct ReaderPDFView: View {
                                      applyMarkupOnSelection: applyMarkupOnSelection,
                                      selectAnnotation: selectAnnotation,
                                      dragNote: dragNote,
+                                     annotationCursor: annotationCursor,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      toggleControls: pane == nil ? toggleControls : nil,
@@ -4190,14 +4182,7 @@ struct ReaderPDFView: View {
         if isTabActive, let placementPanel, replacingPlacement == nil,
            placementPanel == .stamp || selectedSignature != nil {
             #if os(macOS)
-            if placementPanel == .stamp {
-                ReaderPDFStampPlacementSurface { point in
-                    placeAnnotation(at: point, in: .stamp)
-                }
-                .onExitCommand(perform: closePlacementPanel)
-            } else {
-                placementTapOverlay(placementPanel)
-            }
+            placementTapOverlay(placementPanel).onExitCommand(perform: closePlacementPanel)
             #else
             placementTapOverlay(placementPanel)
             #endif
@@ -7008,6 +6993,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let applyMarkupOnSelection: (() -> Void)?
     let selectAnnotation: ((CGPoint, Int) -> Bool)?
     let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
+    let annotationCursor: (CGPoint) -> NSCursor?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -7052,6 +7038,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var applyMarkupOnSelection: (() -> Void)?
         var selectAnnotation: ((CGPoint, Int) -> Bool)?
         var dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
+        var annotationCursor: ((CGPoint) -> NSCursor?)?
+        private var appliedAnnotationCursor: NSCursor?
         private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
 
         func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
@@ -7081,8 +7069,16 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 stop()
             } else if monitor == nil {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
-                                                                      .scrollWheel, .keyDown, .magnify]) { [weak self] event in
+                                                                      .scrollWheel, .keyDown, .magnify, .mouseMoved,
+                                                                      .cursorUpdate]) { [weak self] event in
                     guard let self else { return event }
+                    if event.type == .mouseMoved || event.type == .cursorUpdate {
+                        if event.window === self.view?.window {
+                            // PDFKit may set an I-beam or arrow while dispatching this event.
+                            DispatchQueue.main.async { [weak self] in self?.refreshAnnotationCursor() }
+                        }
+                        return event
+                    }
                     if handleNoteDrag(event) { return nil }
                     if let pdf = self.view, event.window === pdf.window {
                         let point = pdf.convert(event.locationInWindow, from: nil)
@@ -7129,6 +7125,26 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     return event
                 }
             }
+            refreshAnnotationCursor()
+        }
+
+        private func refreshAnnotationCursor() {
+            guard noteDrag?.moved != true, panPoint == nil else { return }
+            if let view, let window = view.window, window.isKeyWindow, !view.isHiddenOrHasHiddenAncestor {
+                let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                if view.bounds.contains(point), !isPageArrow(at: point, in: view), !isOverlaidControl(at: point, in: view),
+                   let cursor = annotationCursor?(point) {
+                    cursor.set()
+                    appliedAnnotationCursor = cursor
+                    return
+                }
+            }
+            restoreAnnotationCursor()
+        }
+
+        private func restoreAnnotationCursor() {
+            if let appliedAnnotationCursor, NSCursor.current === appliedAnnotationCursor { NSCursor.arrow.set() }
+            appliedAnnotationCursor = nil
         }
 
         private func handleNoteDrag(_ event: NSEvent) -> Bool {
@@ -7157,6 +7173,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 endNoteDrag()
                 if drag.moved { drag.interaction.commit(view.convert(event.locationInWindow, from: nil)) }
                 else { drag.interaction.click() }
+                refreshAnnotationCursor()
             case .keyDown:
                 guard event.keyCode == 53, noteDrag != nil else { return false }
                 endNoteDrag()
@@ -7293,6 +7310,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         func stop() {
             endPan()
             endNoteDrag()
+            restoreAnnotationCursor()
             pendingToggle?.cancel()
             pendingToggle = nil
             clickOrigin = nil
@@ -7412,6 +7430,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         context.coordinator.applyMarkupOnSelection = applyMarkupOnSelection
         context.coordinator.selectAnnotation = selectAnnotation
         context.coordinator.dragNote = dragNote
+        context.coordinator.annotationCursor = annotationCursor
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -7435,6 +7454,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         coordinator.applyMarkupOnSelection = nil
         coordinator.selectAnnotation = nil
         coordinator.dragNote = nil
+        coordinator.annotationCursor = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false
