@@ -527,7 +527,18 @@ struct ReaderReflowBookView: View {
 
     private var bookmarkToolbar: ReaderBookToolbar? {
         guard var toolbar = bookToolbar else { return nil }
-        toolbar.isBookmarked = bookmarkPanel?.bookmarks.contains { session.showsBookmark($0.location) } == true
+        let visible = (bookmarkPanel?.bookmarks ?? []).filter { session.showsBookmark($0.location) }
+        if let first = visible.first {
+            let page = session.ebookPosition?.renderedPage
+            let bookmarksByPage = Dictionary(grouping: visible) { session.pageNumber(for: $0.location) }
+            if let page, let bookmarks = bookmarksByPage[page] {
+                toolbar.bookmarkIDs = Set(bookmarks.map(\.id))
+            } else if let firstPage = session.pageNumber(for: first.location), let bookmarks = bookmarksByPage[firstPage] {
+                toolbar.bookmarkIDs = Set(bookmarks.map(\.id))
+            } else {
+                toolbar.bookmarkIDs = [first.id]
+            }
+        }
         if let onAddBookmark {
             let addAtReadingPosition = toolbar.addBookmark
             toolbar.addBookmark = {

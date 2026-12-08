@@ -162,8 +162,9 @@ struct ReaderEbookImmersiveTitlebar<AppearanceMenu: View>: ViewModifier {
                     .popover(isPresented: $showingAppearance, arrowEdge: .top, content: appearanceMenu)
                 button("Search in Book", icon: "magnifyingglass", action: search)
                     .disabled(!isReady)
-                button("Add Bookmark", icon: bookToolbar?.bookmarkIcon ?? "bookmark",
-                       color: bookToolbar?.isBookmarked == true ? .red : nil) { bookToolbar?.addBookmark() }
+                button(bookToolbar?.isBookmarked == true ? "Remove Bookmark" : "Add Bookmark",
+                       icon: bookToolbar?.bookmarkIcon ?? "bookmark",
+                       color: bookToolbar?.isBookmarked == true ? .red : nil) { bookToolbar?.toggleBookmark() }
                     .disabled(bookToolbar?.canBookmark != true)
                     .accessibilityAddTraits(bookToolbar?.isBookmarked == true ? .isSelected : [])
             }

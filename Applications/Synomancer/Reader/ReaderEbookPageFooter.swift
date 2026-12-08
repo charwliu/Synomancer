@@ -15,6 +15,33 @@ struct ReaderEbookFooterPosition {
     var pagesRemaining: Int? = nil
 }
 
+#if os(iOS)
+struct ReaderRoundButtonLabel: View {
+    static let diameter: CGFloat = 44
+
+    let symbol: String
+    var dark = false
+    var ink: Color? = nil
+
+    var body: some View {
+        let colors: [Color] = dark ? [Color(white: 0.24), Color(white: 0.15)] : [.white, Color(white: 0.94)]
+        Image(systemName: symbol)
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(ink ?? (dark ? .white : .black))
+            .frame(width: Self.diameter, height: Self.diameter)
+            .background {
+                Circle()
+                    .fill(.linearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+                    .overlay {
+                        Circle().strokeBorder((dark ? Color.white : .black).opacity(0.16), lineWidth: 0.5)
+                    }
+                    .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+            }
+            .contentShape(.rect)
+    }
+}
+#endif
+
 struct ReaderEbookPageFooter: View {
     let position: ReaderEbookFooterPosition?
     let canGoBack: Bool

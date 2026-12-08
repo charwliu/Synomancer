@@ -22,6 +22,7 @@ struct ReaderBookView: View {
     @State private var catalogUpdate = UUID()
     @State private var reflowSidebar: ReaderSidebarSection?
     @State private var bookmarks: [ReaderBookmark] = []
+    @State private var changingBookmark = false
     @State private var bookmarkFeedback: ReaderBookmarkFeedback?
     @State private var lastPosition: ReaderLocation?
     @State private var positionBasis = ReaderPositionBasis()
@@ -186,7 +187,8 @@ struct ReaderBookView: View {
             { Task { await load(keepingEdition: true) } }
         } else { nil }
         return ReaderBookToolbar(continueLatest: resumeLatest, continueOther: resumeAlternate,
-                                 canBookmark: lastPosition != nil, addBookmark: { addBookmark() },
+                                 canBookmark: lastPosition != nil && !changingBookmark, addBookmark: { addBookmark() },
+                                 removeBookmarks: removePageBookmarks,
                                  switchEdition: switchEdition, switchingEdition: switchingEdition,
                                  bookmarkFeedback: bookmarkFeedback)
     }
@@ -381,7 +383,7 @@ struct ReaderBookView: View {
     }
 
     private func addBookmark(at visibleLocation: ReaderLocation? = nil) {
-        guard let location = visibleLocation ?? lastPosition, let book else { return }
+        guard !changingBookmark, let location = visibleLocation ?? lastPosition, let book else { return }
         let title: String
         if let index = location.pageIndex {
             title = String(localized: "Page \(index + 1)")
@@ -393,7 +395,9 @@ struct ReaderBookView: View {
         let bookmark = ReaderBookmark(bookID: bookID, location: location, title: title,
                                       libraryGeneration: book.libraryGeneration)
         let request = loadID
+        changingBookmark = true
         Task {
+            defer { changingBookmark = false }
             do {
                 try await library.addBookmark(bookmark)
                 if request == loadID {
@@ -401,6 +405,21 @@ struct ReaderBookView: View {
                     bookmarkFeedback = .init(change: .added)
                 }
                 notify()
+            } catch {
+                if request == loadID { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func removePageBookmarks(_ ids: Set<String>) {
+        guard !changingBookmark else { return }
+        let request = loadID
+        changingBookmark = true
+        Task {
+            defer { changingBookmark = false }
+            guard request == loadID else { return }
+            do {
+                try await deleteBookmarks(ids)
             } catch {
                 if request == loadID { self.error = error.localizedDescription }
             }

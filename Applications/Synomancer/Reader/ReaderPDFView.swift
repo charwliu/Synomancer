@@ -498,10 +498,22 @@ struct ReaderPDFView: View {
     }
 
     private var bookmarkToolbar: ReaderBookToolbar? {
-        guard var toolbar = bookToolbar, let onAddBookmark else { return bookToolbar }
-        toolbar.addBookmark = {
-            guard let location = displayedLocation(capturingPoint: true) else { return }
-            onAddBookmark(location)
+        guard var toolbar = bookToolbar else { return nil }
+        if let document, let visiblePages = pageStops(for: document).pages(containing: pageIndex) {
+            let visibleIDs = visiblePages.compactMap { pageIDs.indices.contains($0) ? pageIDs[$0] : nil }
+            let bookmarksByPage = Dictionary(grouping: bookmarkPanel?.bookmarks ?? []) {
+                ReaderPDFAnchor.pageID(for: $0.location)
+            }
+            let chosenPage = [activePageID].compactMap { $0 }.filter { visibleIDs.contains($0) } + visibleIDs
+            if let id = chosenPage.first(where: { bookmarksByPage[$0] != nil }) {
+                toolbar.bookmarkIDs = Set((bookmarksByPage[id] ?? []).map(\.id))
+            }
+        }
+        if let onAddBookmark {
+            toolbar.addBookmark = {
+                guard let location = displayedLocation(capturingPoint: true) else { return }
+                onAddBookmark(location)
+            }
         }
         return toolbar
     }
@@ -1315,6 +1327,9 @@ struct ReaderPDFView: View {
                 ReaderSidebarToggle(section: $sidebarSection)
                 displayMenu
                 moreToolsMenu(document, includesAI: true)
+                if let bookmarkToolbar {
+                    bookmarkToolbar.bookmarkButton(round: true, dark: true)
+                }
             }
             .padding(.horizontal, 10)
             .frame(height: 40)
@@ -1400,7 +1415,7 @@ struct ReaderPDFView: View {
         Menu("More PDF Tools", systemImage: "ellipsis.circle") {
             if includesAI {
                 aiToolbarButton
-                if let bookToolbar { bookToolbar }
+                bookToolbar?.otherActions
             }
             if saveReaderNoteExcerpt != nil {
                 if canExtractText && !document.isEncrypted {

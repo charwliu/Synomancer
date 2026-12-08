@@ -236,6 +236,12 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                             openBooksNavigation
                         }
                     }
+                    .overlay(alignment: .topTrailing) {
+                        if usesGroupedDocumentToolbar, isActive, !controlsVisible, let bookToolbar, bookToolbar.isBookmarked {
+                            bookToolbar.bookmarkButton(round: true, immersive: true)
+                                .padding(.trailing, 12)
+                        }
+                    }
                     .overlay(alignment: .top) {
                         if usesGroupedDocumentToolbar, isActive, let feedback = bookToolbar?.bookmarkFeedback {
                             GeometryReader { geometry in
@@ -337,8 +343,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    if isPad, isActive, bookToolbar?.isBookmarked == true {
-                        ReaderImmersiveBookmark()
+                    if isPad, isActive, let bookToolbar, bookToolbar.isBookmarked {
+                        bookToolbar.bookmarkButton(round: true, immersive: true)
                     }
                 }
                 .environment(\.layoutDirection, .leftToRight)
@@ -390,10 +396,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 #if os(iOS)
                 if UIDevice.current.userInterfaceIdiom == .pad {
                     bookToolbar.otherActions
-                    bookToolbar.bookmarkButton
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.circle)
-                        .padding(.leading, 4)
+                    bookToolbar.bookmarkButton(round: true)
                 } else {
                     bookToolbar
                 }

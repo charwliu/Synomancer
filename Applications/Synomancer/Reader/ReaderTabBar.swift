@@ -33,16 +33,19 @@ struct ReaderBookToolbar: View {
     let continueOther: (() -> Void)?
     let canBookmark: Bool
     var addBookmark: () -> Void
+    let removeBookmarks: (Set<String>) -> Void
     let switchEdition: (() -> Void)?
     let switchingEdition: Bool
-    var isBookmarked = false
+    var bookmarkIDs: Set<String> = []
     var bookmarkFeedback: ReaderBookmarkFeedback?
 
+    var isBookmarked: Bool { !bookmarkIDs.isEmpty }
     var bookmarkIcon: String { isBookmarked ? "bookmark.fill" : "bookmark" }
+    var bookmarkTitle: LocalizedStringKey { isBookmarked ? "Remove Bookmark" : "Add Bookmark" }
 
     var body: some View {
         otherActions
-        bookmarkButton
+        bookmarkButton()
     }
 
     @ViewBuilder
@@ -62,12 +65,37 @@ struct ReaderBookToolbar: View {
         }
     }
 
-    var bookmarkButton: some View {
-        Button("Add Bookmark", systemImage: bookmarkIcon, action: addBookmark)
+    func bookmarkButton(round: Bool = false, dark: Bool = false, immersive: Bool = false) -> some View {
+        Group {
+            #if os(iOS)
+            if round {
+                Button(action: toggleBookmark) {
+                    ReaderRoundButtonLabel(symbol: bookmarkIcon, dark: dark && !isBookmarked,
+                                           ink: isBookmarked ? .red : nil)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(bookmarkTitle))
+            } else {
+                standardBookmarkButton
+            }
+            #else
+            standardBookmarkButton
+            #endif
+        }
+        .accessibilityAddTraits(isBookmarked ? .isSelected : [])
+        .accessibilityIdentifier(immersive ? "ReaderImmersiveBookmark" : "ReaderAddBookmark")
+        .disabled(!canBookmark)
+    }
+
+    private var standardBookmarkButton: some View {
+        Button(bookmarkTitle, systemImage: bookmarkIcon, action: toggleBookmark)
             .foregroundStyle(isBookmarked ? AnyShapeStyle(Color.red) : AnyShapeStyle(.foreground))
-            .accessibilityAddTraits(isBookmarked ? .isSelected : [])
-            .accessibilityIdentifier("ReaderAddBookmark")
-            .disabled(!canBookmark)
+    }
+
+    func toggleBookmark() {
+        guard canBookmark else { return }
+        if isBookmarked { removeBookmarks(bookmarkIDs) }
+        else { addBookmark() }
     }
 }
 
