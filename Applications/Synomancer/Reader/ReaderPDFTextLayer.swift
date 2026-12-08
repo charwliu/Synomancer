@@ -344,6 +344,12 @@ struct ReaderPDFAuthoredDestinations {
     }
 }
 
+struct ReaderPDFOriginalNotes {
+    let file: URL
+    let pages: [String]
+    let scope: ReaderBookGeneration
+}
+
 enum ReaderPDFExportData {
     static func isolatingForms(in incoming: PDFDocument, from destination: PDFDocument) throws -> PDFDocument {
         try isolatingForms(in: incoming, avoiding: formRoots(in: destination))
@@ -386,7 +392,8 @@ enum ReaderPDFExportData {
     }
 
     static func representation(of document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:],
-                               formSource: URL? = nil, insertedPages: ReaderPDFInsertedPages? = nil) throws -> Data {
+                               formSource: URL? = nil, insertedPages: ReaderPDFInsertedPages? = nil,
+                               originalNotes: ReaderPDFOriginalNotes? = nil) throws -> Data {
         let labels = try ReaderPDFPageLabels.ranges(in: document)
         if options[.burnInAnnotationsOption] as? Bool == true {
             guard let bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
@@ -402,8 +409,10 @@ enum ReaderPDFExportData {
         }
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
-        return try representation(of: document, restoring: captureButtons(in: document, source: formSource),
-                                  labels: labels, options: options, insertedPages: navigation)
+        let bytes = try representation(of: document, restoring: captureButtons(in: document, source: formSource),
+                                       labels: labels, options: options, insertedPages: navigation)
+        guard let originalNotes else { return bytes }
+        return try restoreNoteAppearances(in: bytes, source: originalNotes)
     }
 
     private static func representation(of document: PDFDocument, restoring forms: PDFButtonAppearances,
@@ -428,6 +437,50 @@ enum ReaderPDFExportData {
         if !insertedPages.links.isEmpty { try output.restorePageLinks(insertedPages.links) }
         if !insertedPages.outlineLinks.isEmpty { try output.restoreMergedOutlineLinks(insertedPages.outlineLinks) }
         try output.restorePageLabels(labels)
+        return output.hasChanges ? try output.finish() : bytes
+    }
+
+    private static let noteAppearanceKeys: Set<String> = [
+        "Rect", "AP", "AS", "Name", "C", "CA", "BM", "Border", "BS", "Rotate", "QuadPoints"
+    ]
+
+    private static func restoreNoteAppearances(in bytes: Data, source: ReaderPDFOriginalNotes) throws -> Data {
+        guard let exported = PDFDocument(data: bytes), let original = PDFDocument(url: source.file),
+              exported.pageCount == source.pages.count else { return bytes }
+        var replacements: [Int: [Int: [String: PDFAppearanceValue]]] = [:]
+        var capture = PDFAppearanceCapture()
+        for (index, pageID) in source.pages.enumerated() {
+            try Task.checkCancellation()
+            guard let page = exported.page(at: index),
+                  let originalIndex = ReaderPDFAnchor.originalIndex(of: pageID),
+                  let sourcePage = original.page(at: originalIndex) else { continue }
+            let live = page.annotations.enumerated().filter { $0.element.type == "Text" }
+            guard !live.isEmpty, let dictionary = sourcePage.pageRef?.dictionary else { continue }
+            var annotations: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { continue }
+            let sourceAnnotations = sourcePage.annotations
+            for (annotation, mark) in ReaderPDFAnnotations.originals(on: sourcePage, index: originalIndex, scope: source.scope)
+                where mark.kind == .note {
+                let matches = live.filter { $0.element.value(forAnnotationKey: .name) as? String == mark.id }
+                guard matches.count == 1, let destination = matches.first,
+                      let position = sourceAnnotations.firstIndex(where: { $0 === annotation }),
+                      position < CGPDFArrayGetCount(annotations) else { continue }
+                var record: CGPDFDictionaryRef?
+                var subtype: UnsafePointer<CChar>?
+                var contents: CGPDFStringRef?
+                guard CGPDFArrayGetDictionary(annotations, position, &record), let record,
+                      CGPDFDictionaryGetName(record, "Subtype", &subtype), let subtype, String(cString: subtype) == "Text",
+                      let bounds = pdfAnnotationBounds(record),
+                      abs(bounds.minX - mark.bounds.minX) < 0.002, abs(bounds.maxY - mark.bounds.maxY) < 0.002 else { continue }
+                CGPDFDictionaryGetString(record, "Contents", &contents)
+                let text = contents.flatMap(CGPDFStringCopyTextString).map { $0 as String } ?? ""
+                guard text == mark.contents else { continue }
+                replacements[index, default: [:]][destination.offset] = try capture.fields(record, keeping: noteAppearanceKeys)
+            }
+        }
+        guard !replacements.isEmpty else { return bytes }
+        var output = try IncrementalPDF(source: bytes)
+        try output.restoreNoteAppearances(replacements, replacing: noteAppearanceKeys, resources: capture.resources)
         return output.hasChanges ? try output.finish() : bytes
     }
 
@@ -581,6 +634,17 @@ private struct PDFAppearanceCapture {
 
     mutating func appearance(_ source: CGPDFDictionaryRef) throws -> PDFAppearanceValue {
         try .dictionary(dictionary(source, depth: 0))
+    }
+
+    mutating func fields(_ source: CGPDFDictionaryRef, keeping keys: Set<String>) throws -> [String: PDFAppearanceValue] {
+        var values: [String: PDFAppearanceValue] = [:]
+        for key in keys {
+            var value: CGPDFObjectRef?
+            if CGPDFDictionaryGetObject(source, key, &value), let value {
+                values[key] = try copy(value, depth: 0)
+            }
+        }
+        return values
     }
 
     private mutating func dictionary(_ source: CGPDFDictionaryRef, depth: Int,
@@ -1528,18 +1592,40 @@ private struct IncrementalPDF {
     }
 
     mutating func restoreAnnotationNames(_ names: [Int: [Int: String]]) throws {
+        try rewriteAnnotations(names) { _, fields, name in
+            guard name.utf8.allSatisfy({
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) || $0 == 45
+            }) else { throw ReaderFailure.unsupportedPDFEdit }
+            fields["NM"] = Data("(\(name))".utf8)
+        }
+    }
+
+    mutating func restoreNoteAppearances(_ appearances: [Int: [Int: [String: PDFAppearanceValue]]],
+                                         replacing keys: Set<String>, resources: [PDFAppearanceResource]) throws {
+        var references: [Int: PDFObjectReference] = [:]
+        try rewriteAnnotations(appearances, subtype: "Text") { output, fields, appearance in
+            for key in keys {
+                fields[key] = appearance[key].map { output.importAppearance($0, resources: resources, references: &references) }
+            }
+        }
+    }
+
+    private mutating func rewriteAnnotations<Change>(_ changes: [Int: [Int: Change]], subtype: String? = nil,
+                                                      apply: (inout Self, inout [String: Data], Change) throws -> Void) throws {
         let pages = try pages()
-        for (pageIndex, positions) in names {
+        for (pageIndex, positions) in changes.sorted(by: { $0.key < $1.key }) {
             guard pages.indices.contains(pageIndex), let entry = pages[pageIndex].entries["Annots"],
                   case .array(let annotations) = try resolved(entry).kind else { throw ReaderFailure.unsupportedPDFEdit }
             var rewritten: [Int: Data] = [:]
-            for (index, name) in positions {
-                guard annotations.indices.contains(index), name.utf8.allSatisfy({
-                    (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) || $0 == 45
-                }) else { throw ReaderFailure.unsupportedPDFEdit }
+            for (index, change) in positions.sorted(by: { $0.key < $1.key }) {
+                guard annotations.indices.contains(index) else { throw ReaderFailure.unsupportedPDFEdit }
                 let annotation = annotations[index]
-                var fields = try dictionary(annotation).mapValues(raw)
-                fields["NM"] = Data("(\(name))".utf8)
+                let entries = try dictionary(annotation)
+                if let subtype {
+                    guard case .name(subtype)? = entries["Subtype"]?.kind else { throw ReaderFailure.unsupportedPDFEdit }
+                }
+                var fields = entries.mapValues(raw)
+                try apply(&self, &fields, change)
                 let updated = serialize(fields)
                 if case .reference(let ref) = annotation.kind {
                     appended[ref] = updated

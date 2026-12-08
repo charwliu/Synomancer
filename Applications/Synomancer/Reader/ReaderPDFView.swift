@@ -3862,9 +3862,11 @@ struct ReaderPDFView: View {
     private func committedPDFData(_ document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
         finishFormEditing()
         let provisional = (revision?.embeddedAnnotations ?? []).filter { pendingSnapshotAnnotations.contains($0.id) }
+        let hasAuthoredNotes = (marks + committedWhileWaiting).contains { $0.kind == .note && $0.nativeOriginID != nil }
+        let originalNotes = hasAuthoredNotes ? ReaderPDFOriginalNotes(file: file, pages: pageIDs, scope: book.generation) : nil
         return try? ReaderPDFAnnotations.committedRepresentation(of: document, pages: pageIDs, provisional: provisional,
                                                                   replacingWith: committedWhileWaiting, options: options,
-                                                                  formSource: document.documentURL)
+                                                                  formSource: document.documentURL, originalNotes: originalNotes)
     }
 
     private func printPDF() {

@@ -298,6 +298,7 @@ struct ReaderLibraryTests {
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
         try checkSearchablePDF(second)
+        try checkAuthoredPDFNoteAppearance(in: temporary)
         print("Reader library, deletion generations, search, backup, CloudKit journal and PDF checks passed")
     }
 
@@ -32120,6 +32121,74 @@ struct ReaderLibraryTests {
         let withNewRegion = try await library.cachedPDFRecognition(book.id, profile: profile, pageID: pageID)
         precondition(withNewRegion[pageID] == updated && withNewRegion[pageID]?.contains(staleRegion) == false)
         print("Vision OCR preserved inline scanned words and regional export without duplicating native PDF text; older cache refreshed safely")
+    }
+
+    private static func checkAuthoredPDFNoteAppearance(in root: URL) throws {
+        let appearance = "0.2 0.4 0.7 rg\n0 0 18 18 re f\n1 1 1 rg\n4 5 10 2 re f\n"
+        let bytes = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources <<>> /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Text /Rect [50 72 68 90] /Contents (Authored note) /NM (authored) /Name /Comment /C [0.2 0.4 0.7] /AP << /N 6 0 R >> >>",
+            "<< /Type /Annot /Subtype /Text /Rect [105 72 123 90] /Contents (Deleted note) /NM (deleted) >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Resources <<>> /Length \(appearance.utf8.count) >>\nstream\n\(appearance)endstream"
+        ])
+        let source = root.appending(path: "Authored PDF Note.pdf")
+        try bytes.write(to: source)
+        let document = PDFDocument(url: source)!
+        let page = document.page(at: 0)!
+        let scope = ReaderBookGeneration(bookID: String(repeating: "a", count: 64), number: 0)
+        let pages = ReaderPDFAnchor.originalPages(count: 1)
+        var mark = ReaderPDFAnnotations.originals(on: page, index: 0, scope: scope).first {
+            $0.mark.contents == "Authored note"
+        }!.mark
+        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: scope)
+        mark.contents = "Edited note text"
+        let edited = ReaderPDFAnnotations.annotation(for: mark)!
+        edited.bounds = .init(x: 50, y: 66, width: 24, height: 24)
+        page.addAnnotation(edited)
+        let new = ReaderPDFMark(bookID: scope.bookID, pageIndex: 0, pageID: pages[0],
+                                bounds: .init(x: 105, y: 66, width: 24, height: 24), kind: .note, contents: "New note")
+        page.addAnnotation(ReaderPDFAnnotations.annotation(for: new)!)
+        let input = try ReaderPDFAnnotations.committedRepresentation(
+            of: document, pages: pages, provisional: [], replacingWith: [], formSource: source,
+            originalNotes: .init(file: source, pages: pages, scope: scope))
+        let text = ReaderPDFRecognizedLine(pageID: pages[0], text: "Scanned text", bounds: .init(x: 20, y: 150, width: 90, height: 15))
+        let result = try ReaderPDFTextLayer.write(into: input, lines: [0: [text]])
+        let reopened = PDFDocument(data: result)!.page(at: 0)!
+        precondition(reopened.string?.contains(text.text) == true)
+        precondition(reopened.annotations.compactMap(\.contents).sorted() == ["Edited note text", "New note"])
+        let raw = reopened.pageRef!.dictionary!
+        var items: CGPDFArrayRef?
+        precondition(CGPDFDictionaryGetArray(raw, "Annots", &items) && CGPDFArrayGetCount(items!) == 2)
+        for index in 0..<CGPDFArrayGetCount(items!) {
+            var item: CGPDFDictionaryRef?
+            precondition(CGPDFArrayGetDictionary(items!, index, &item))
+            var noteContents: CGPDFStringRef?
+            precondition(CGPDFDictionaryGetString(item!, "Contents", &noteContents))
+            let contents = CGPDFStringCopyTextString(noteContents!) as String?
+            var rect: CGPDFArrayRef?
+            precondition(CGPDFDictionaryGetArray(item!, "Rect", &rect))
+            let coordinates: [CGFloat] = (0..<4).map {
+                var number: CGFloat = 0
+                precondition(CGPDFArrayGetNumber(rect!, $0, &number))
+                return number
+            }
+            if contents == "Edited note text" {
+                precondition(coordinates == [50, 72, 68, 90])
+                var resources: CGPDFDictionaryRef?
+                var normal: CGPDFStreamRef?
+                precondition(CGPDFDictionaryGetDictionary(item!, "AP", &resources))
+                precondition(CGPDFDictionaryGetStream(resources!, "N", &normal))
+                var format: CGPDFDataFormat = .raw
+                precondition(CGPDFStreamCopyData(normal!, &format) as Data? == Data(appearance.utf8))
+            } else {
+                precondition(contents == "New note" && coordinates == [105, 66, 129, 90])
+            }
+        }
+        let untouched = try Data(contentsOf: source)
+        precondition(untouched == bytes)
+        print("PDF note export kept the authored rectangle and vector appearance, preserved edited note text, and left new and deleted notes correct")
     }
 
     private static func checkSearchablePDF(_ source: URL) throws {
