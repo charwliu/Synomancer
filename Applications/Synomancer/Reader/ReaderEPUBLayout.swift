@@ -304,7 +304,7 @@ final class ReaderEPUBLayout {
         var isRuby = false
     }
 
-    struct Highlight {
+    struct Highlight: Equatable {
         let markID: String?
         let range: Range<Int>
         let color: ReaderTextMark.Color

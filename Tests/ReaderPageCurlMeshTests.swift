@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 #if !READER_LIBRARY_TESTS
 @main
@@ -73,6 +74,28 @@ struct ReaderPageCurlMeshTests {
             precondition(thresholds.action(distance: between, width: width, movingRight: true, released: false) == .complete)
             precondition(thresholds.action(distance: between, width: width, movingRight: false, released: false) == .follow)
         }
-        print("Page turns: \(frames) projected meshes, maximum anchor error \(maximumError) pt, and independent Mac thresholds passed")
+        let fractionalViewport = CGSize(width: 960.8, height: 630.8)
+        let roundedCanvas = CGSize(width: 960, height: 630)
+        let origin = ReaderPageTurnMotion.slideCanvasOrigin(viewport: fractionalViewport, canvas: roundedCanvas,
+                                                            centeredVertically: true)
+        precondition(abs(origin.x - 0.4) < 0.001 && abs(origin.y - 0.4) < 0.001)
+        let fixedOrigin = ReaderPageTurnMotion.slideCanvasOrigin(viewport: fractionalViewport, canvas: roundedCanvas,
+                                                                 centeredVertically: false)
+        precondition(fixedOrigin.x == origin.x && fixedOrigin.y == 0)
+        for right in [true, false] {
+            let start = ReaderPageTurnMotion.slidePageOrigins(width: 960, travel: 0, right: right)
+            let end = ReaderPageTurnMotion.slidePageOrigins(width: 960, travel: 960, right: right)
+            precondition((right ? start.foreground : start.background) == 0)
+            precondition((right ? end.background : end.foreground) == 0)
+        }
+        let scene = ReaderPageTurnScene(identity: UUID(), viewport: roundedCanvas,
+                                        paper: CGRect(origin: .zero, size: roundedCanvas),
+                                        paperColor: CGColor(gray: 1, alpha: 1), background: CGColor(gray: 1, alpha: 1),
+                                        draw: { _ in })
+        let retina = scene.snapshot(scale: 2, maximumDimension: 4096)
+        precondition(retina?.width == 1920 && retina?.height == 1260)
+        let capped = scene.snapshot(scale: 2, maximumDimension: 1500)
+        precondition(capped?.width == 1500)
+        print("Page turns: \(frames) projected meshes, maximum anchor error \(maximumError) pt, and Mac slide geometry passed")
     }
 }

@@ -44,6 +44,9 @@ struct ReaderEPUBReadingSurface: View {
     @State private var translationAnchor = UnitPoint.bottom
     @State private var pageFrames: [ReaderEPUBPageFrames.Address: CGRect] = [:]
     @State private var surfaceSize = CGSize.zero
+    #if os(macOS)
+    @State private var paintedPages: Set<ReaderEPUBPageFrames.Address> = []
+    #endif
     @State private var trackingDrag = false
     @State private var edgeDirection: Bool?
     @State private var edgeTask: Task<Void, Never>?
@@ -162,7 +165,9 @@ struct ReaderEPUBReadingSurface: View {
                 #elseif os(macOS)
                 ReaderSlidingPageTurn(scene: scene, animate: session.curlsPages && !reduceMotion,
                                       canTurn: canStartPageTurn, directTurn: session.turnFromEdge,
-                                      configureCommands: { session.animatePageTurn = $0 }) { right in
+                                      configureCommands: { session.animatePageTurn = $0 },
+                                      tracksPagePaint: pageMode && !session.fixed,
+                                      paintedPresentation: paintedPresentation) { right in
                     await transitionDestination(right: right, viewport: geometry.size)
                 }
                 .allowsHitTesting(false)
@@ -427,6 +432,17 @@ struct ReaderEPUBReadingSurface: View {
             page.curlRight = session.pageTurnRight
         }
         let address = pageAddress(in: layout, index: index)
+        #if os(macOS)
+        if pageMode, !session.fixed {
+            page.frameAddress = address
+            page.onPagePainted = {
+                guard address.presentation == session.presentation, !paintedPages.contains(address) else { return }
+                var pages = paintedPages.filter { $0.presentation == address.presentation }
+                pages.insert(address)
+                paintedPages = pages
+            }
+        }
+        #endif
         page.frameAddress = address
         #if os(iOS)
         if acceptsArrows, usesPadTextSelection {
@@ -500,6 +516,16 @@ struct ReaderEPUBReadingSurface: View {
     private func pageAddress(in layout: ReaderEPUBLayout, index: Int) -> ReaderEPUBPageFrames.Address {
         .init(layout: ObjectIdentifier(layout), page: index, presentation: session.presentation)
     }
+
+    #if os(macOS)
+    private var paintedPresentation: UUID? {
+        guard let layout = session.layout,
+              paintedPages.contains(pageAddress(in: layout, index: session.pageIndex)) else { return nil }
+        if let continuation = session.visibleContinuation,
+           !paintedPages.contains(pageAddress(in: continuation.layout, index: 0)) { return nil }
+        return session.presentation
+    }
+    #endif
 
     private func tableOffset(for address: ReaderEPUBPageFrames.Address, in layout: ReaderEPUBLayout) -> CGFloat? {
         guard layout.pages.indices.contains(address.page), let table = layout.pages[address.page].table,
@@ -1631,7 +1657,8 @@ struct ReaderEPUBReadingSurface: View {
         guard !requireWholePage || (canvas.width <= viewport.width + 0.5 && canvas.height <= viewport.height + 0.5) else { return nil }
         let paperColor = ReaderEPUBTypography.background(layout.configuration.appearance.theme)
         let canvasOrigin = if let viewportOffset { CGPoint(x: -viewportOffset.x, y: -viewportOffset.y) }
-            else { CGPoint(x: max(0, (viewport.width - canvas.width) / 2), y: 0) }
+            else { ReaderPageTurnMotion.slideCanvasOrigin(viewport: viewport, canvas: canvas,
+                                                          centeredVertically: pageMode && !layout.chapter.isFixedPage) }
         let viewportBounds = CGRect(origin: .zero, size: viewport)
         struct Sheet {
             let placement: PagePlacement

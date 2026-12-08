@@ -10,9 +10,9 @@ struct ReaderPageTurnScene {
     let background: CGColor
     let draw: (CGContext) -> Void
 
-    func snapshot() -> CGImage? {
+    func snapshot(scale displayScale: CGFloat = 1.5, maximumDimension: CGFloat = 1500) -> CGImage? {
         guard viewport.width > 0, viewport.height > 0 else { return nil }
-        let scale = min(1.5, 1500 / max(viewport.width, viewport.height))
+        let scale = min(displayScale, maximumDimension / max(viewport.width, viewport.height))
         let width = Int(ceil(viewport.width * scale))
         let height = Int(ceil(viewport.height * scale))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -48,6 +48,16 @@ enum ReaderPageTurnMotion {
             if released { return distance >= width * release ? .complete : .rebound }
             return .follow
         }
+    }
+
+    static func slideCanvasOrigin(viewport: CGSize, canvas: CGSize, centeredVertically: Bool) -> CGPoint {
+        CGPoint(x: max(0, (viewport.width - canvas.width) / 2),
+                y: centeredVertically ? max(0, (viewport.height - canvas.height) / 2) : 0)
+    }
+
+    static func slidePageOrigins(width: CGFloat, travel: CGFloat, right: Bool) -> (foreground: CGFloat, background: CGFloat) {
+        if right { return (-travel, (width - travel) * 0.12) }
+        return (travel - width, travel * 0.12)
     }
 
     static func completes(distance: CGFloat, velocity: CGFloat, width: CGFloat) -> Bool {

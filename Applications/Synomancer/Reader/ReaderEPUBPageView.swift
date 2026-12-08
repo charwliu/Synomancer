@@ -54,6 +54,7 @@ struct ReaderEPUBPageView: View {
     #if os(macOS)
     var onArrowKey: ((Bool) -> Void)?
     var spaceTurnsRight: Bool?
+    var onPagePainted: (() -> Void)?
     var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
                                 _ lookup: (() -> Void)?) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
@@ -466,12 +467,20 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
     }
 
     func updateNSView(_ view: Surface, context: Context) {
+        let previous = view.page
+        let fillsPaper = !usesSharedPaper || page.table != nil
+        let changed = previous?.layout !== page.layout || previous?.index != page.index
+            || previous?.viewportCrop != page.viewportCrop || previous?.selection != page.selection
+            || previous?.rubyMatch != page.rubyMatch || previous?.highlights != page.highlights
+            || previous?.frameAddress != page.frameAddress || view.fillsPaper != fillsPaper
         view.page = page
-        view.fillsPaper = !usesSharedPaper || page.table != nil
-        view.setAccessibilityElement(page.table == nil)
-        view.setAccessibilityRole(.staticText)
-        view.setAccessibilityLabel(page.table == nil ? page.accessibilityText : nil)
-        view.needsDisplay = true
+        view.fillsPaper = fillsPaper
+        if changed {
+            view.setAccessibilityElement(page.table == nil)
+            view.setAccessibilityRole(.staticText)
+            view.setAccessibilityLabel(page.table == nil ? page.accessibilityText : nil)
+            view.needsDisplay = true
+        }
     }
 
     final class Surface: NSView, ReaderEPUBSelectionHitTarget {
@@ -497,6 +506,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             guard let context = NSGraphicsContext.current?.cgContext else { return }
             page?.draw(in: context, fillsPaper: fillsPaper)
+            if let painted = page?.onPagePainted { DispatchQueue.main.async { painted() } }
         }
 
         override func viewDidMoveToWindow() {
