@@ -51,11 +51,9 @@ struct ReaderEPUBPageView: View {
         let rect: CGRect
     }
     #endif
-    #if os(macOS) || os(iOS)
+    #if os(macOS)
     var onArrowKey: ((Bool) -> Void)?
     var spaceTurnsRight: Bool?
-    #endif
-    #if os(macOS)
     var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
                                 _ lookup: (() -> Void)?) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
@@ -701,7 +699,7 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         view.setNeedsDisplay()
     }
 
-    final class Surface: ReaderPageKeySurface, UIGestureRecognizerDelegate {
+    final class Surface: UIView, UIGestureRecognizerDelegate {
         private struct PadPress {
             let origin: CGPoint
             let anchor: Int
@@ -718,7 +716,6 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         func configure(_ next: ReaderEPUBPageView) {
             let previous = page
             page = next
-            configure(next.onArrowKey, spaceTurnsRight: next.spaceTurnsRight)
             for gesture in gestureRecognizers ?? [] where gesture is UISwipeGestureRecognizer {
                 gesture.isEnabled = next.onSwipe != nil && next.table?.needsHorizontalScroll != true
             }
@@ -747,7 +744,6 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         }
 
         @objc func didTap(_ gesture: UITapGestureRecognizer) {
-            focusReader()
             let point = gesture.location(in: self)
             guard let page else { return }
             if let highlightTap = page.onPadHighlightTap {

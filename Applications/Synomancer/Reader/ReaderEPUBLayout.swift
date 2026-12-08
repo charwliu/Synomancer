@@ -2,9 +2,109 @@ import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 import Foundation
+import Synchronization
 #if os(macOS)
 import AppKit
 #endif
+
+/// Shares decoded illustrations across layouts belonging to the same open book.
+final class ReaderEPUBDecodedImages: Sendable {
+    struct Request: Sendable {
+        let reference: ReaderEPUBReference
+        let maxSize: Int
+        let removesWhite: Bool
+    }
+
+    // NSCache supports lookup, insertion and eviction from different threads.
+    private final class Storage: @unchecked Sendable {
+        let images = NSCache<NSString, CGImage>()
+
+        init() {
+            images.totalCostLimit = 48 * 1024 * 1024
+        }
+    }
+
+    private let storage = Storage()
+
+    func image(_ request: Request, in package: any ReaderReflowPublication) -> CGImage? {
+        let key = "\(request.reference.path):\(request.maxSize):\(request.removesWhite)" as NSString
+        if let cached = storage.images.object(forKey: key) { return cached }
+        guard let decoded = ReaderEPUBLayout.decodedImage(request.reference, in: package,
+                                                        maxSize: request.maxSize) else { return nil }
+        let image = request.removesWhite ? ReaderEPUBLayout.withTransparentWhiteBackground(decoded) : decoded
+        if !Task.isCancelled {
+            storage.images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        }
+        return image
+    }
+}
+
+/// Retains the incoming column of each section so jumps and sequential turns agree.
+final class ReaderEPUBChapterOpenings: Sendable {
+    struct Opening: Sendable {
+        let host: Int
+        let frame: CGRect
+    }
+
+    private struct Entries: Sendable {
+        let configuration: ReaderEPUBLayout.Configuration
+        var lastSection = -1
+        var openings: [Int: Opening] = [:]
+        var illustrationHosts: [Int: Int] = [:]
+    }
+
+    private let entries = Mutex<[Entries]>([])
+
+    func opening(for chapter: ReaderEPUBChapter, in package: ReaderEPUBPackage,
+                 configuration: ReaderEPUBLayout.Configuration) -> Opening? {
+        guard configuration.columnCount == 2, chapter.spineIndex > 0 else { return nil }
+        var normalized = configuration
+        normalized.appearance.pageTurnEffect = nil
+        return entries.withLock { configurations in
+            let index: Int
+            if let cached = configurations.firstIndex(where: { $0.configuration == normalized }) {
+                index = cached
+            } else {
+                if configurations.count == 2 { configurations.removeFirst() }
+                index = configurations.count
+                configurations.append(Entries(configuration: normalized))
+            }
+            if configurations[index].lastSection < chapter.spineIndex - 1 {
+                let start = configurations[index].lastSection + 1
+                for section in start..<chapter.spineIndex {
+                    if Task.isCancelled { break }
+                    if configurations[index].illustrationHosts[section] == nil,
+                       package.spine[section].isLinear, let previous = try? package.chapter(at: section),
+                              !previous.isFixedPage {
+                        let opening = configurations[index].openings[section]
+                        if let images = try? ReaderEPUBLayout.measureImages(ReaderEPUBLayout.reflowImages(in: previous), in: package),
+                           let layout = try? ReaderEPUBLayout(package: package, chapter: previous, configuration: normalized,
+                                                              imageDimensions: images, previous: nil,
+                                                              openingLeaf: opening?.frame, continuesChapters: true) {
+                            if let illustration = layout.followingIllustrationSection {
+                                configurations[index].illustrationHosts[illustration] = section
+                            }
+                            if let continuation = layout.followingContinuation {
+                                configurations[index].openings[continuation.layout.chapter.spineIndex] =
+                                    Opening(host: section, frame: continuation.frame)
+                            }
+                        }
+                    }
+                    configurations[index].lastSection = section
+                }
+            }
+            return configurations[index].openings[chapter.spineIndex]
+        }
+    }
+
+    func illustrationHost(for section: Int, configuration: ReaderEPUBLayout.Configuration) -> Int? {
+        var normalized = configuration
+        normalized.appearance.pageTurnEffect = nil
+        return entries.withLock { configurations in
+            configurations.first(where: { $0.configuration == normalized })?.illustrationHosts[section]
+        }
+    }
+}
 
 /// All public geometry is in points from the top left of the page.
 final class ReaderEPUBLayout {
@@ -159,6 +259,7 @@ final class ReaderEPUBLayout {
     struct Continuation {
         let layout: ReaderEPUBLayout
         let frame: CGRect
+        var isChapterOpening = false
     }
 
     enum ImageDimensions: Equatable, Sendable {
@@ -356,20 +457,37 @@ final class ReaderEPUBLayout {
     let pages: [Page]
     let imageDimensions: [ReaderEPUBReference: ImageDimensions]
     let openingLeaf: CGRect?
+    private let continuesChapters: Bool
     private let text: ReaderEPUBLayoutText
     private let package: any ReaderReflowPublication
-    private let imageCache: NSCache<NSString, CGImage>
+    private let imageCache: ReaderEPUBDecodedImages
     private let svgImages: ReaderEPUBSVGImages
     private let fixedAuthorSize: CGSize?
 
     convenience init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
-                     imageDimensions: [ReaderEPUBReference: ImageDimensions] = [:]) throws {
-        try self.init(package: package, chapter: chapter, configuration: configuration, imageDimensions: imageDimensions, previous: nil)
+                     imageDimensions: [ReaderEPUBReference: ImageDimensions] = [:], continuesChapters: Bool = false) throws {
+        var opening: CGRect?
+        if continuesChapters, let epub = package as? ReaderEPUBPackage {
+            opening = epub.chapterOpenings.opening(for: chapter, in: epub, configuration: configuration)?.frame
+        }
+        try self.init(package: package, chapter: chapter, configuration: configuration, imageDimensions: imageDimensions,
+                      previous: nil, openingLeaf: opening, continuesChapters: continuesChapters)
     }
 
-    private init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
-                 imageDimensions: [ReaderEPUBReference: ImageDimensions], previous: ReaderEPUBLayout?,
-                 openingLeaf: CGRect? = nil) throws {
+    static func paginatedSection(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter,
+                                 configuration: Configuration, imageDimensions: [ReaderEPUBReference: ImageDimensions]) throws -> ReaderEPUBLayout {
+        let continuesChapters = package is ReaderEPUBPackage && configuration.columnCount == 2 && !chapter.isFixedPage
+        if !continuesChapters,
+           let opening = illustrationHost(for: chapter, in: package, configuration: configuration)?.followingContinuation {
+            return opening.layout
+        }
+        return try ReaderEPUBLayout(package: package, chapter: chapter, configuration: configuration,
+                                    imageDimensions: imageDimensions, continuesChapters: continuesChapters)
+    }
+
+    fileprivate init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
+                     imageDimensions: [ReaderEPUBReference: ImageDimensions], previous: ReaderEPUBLayout?,
+                     openingLeaf: CGRect? = nil, continuesChapters: Bool = false) throws {
         let size = configuration.viewport
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
             throw ReaderEPUBError.resourceLimit
@@ -385,7 +503,8 @@ final class ReaderEPUBLayout {
         }
         self.imageDimensions = imageDimensions
         self.openingLeaf = openingLeaf
-        imageCache = previous?.imageCache ?? NSCache<NSString, CGImage>()
+        self.continuesChapters = continuesChapters
+        imageCache = (package as? ReaderEPUBPackage)?.decodedImages ?? previous?.imageCache ?? ReaderEPUBDecodedImages()
         let documentViewport = configuration.fixedDocumentViewport ?? size
         let fixedSize = chapter.fixedMarkup ? ReaderEPUBFixedPage.dimensions(chapter, viewport: documentViewport) : nil
         let css = ReaderEPUBCSS(chapter: chapter, publication: package, viewport: fixedSize ?? size)
@@ -475,16 +594,18 @@ final class ReaderEPUBLayout {
                 if paged, typography.writingMode == .horizontal, let index = rendered.indices.last {
                     if openingLeaf == nil || index > 0 {
                         Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package, bounds: bounds)
-                    }
-                    if openingLeaf == nil {
                         rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
                                                                          configuration: configuration, bounds: bounds)
+                        if continuesChapters, rendered[index].continuation == nil {
+                            rendered[index].continuation = Self.chapterContinuation(after: rendered[index], chapter: chapter,
+                                                                                   in: package, configuration: configuration,
+                                                                                   bounds: bounds)
+                        }
                     }
                 }
                 pages = rendered.isEmpty ? [Page(size: size, columns: [], layoutRange: 0..<0)] : rendered
             }
         }
-        imageCache.totalCostLimit = 32 * 1024 * 1024
     }
 
     static func reflowImages(in chapter: ReaderEPUBChapter) -> [ReaderEPUBReference] {
@@ -511,7 +632,8 @@ final class ReaderEPUBLayout {
         let updated = imageDimensions.merging(dimensions, uniquingKeysWith: { _, measured in measured })
         guard updated != imageDimensions else { return self }
         return try ReaderEPUBLayout(package: package, chapter: chapter, configuration: configuration,
-                                    imageDimensions: updated, previous: self, openingLeaf: openingLeaf)
+                                    imageDimensions: updated, previous: self, openingLeaf: openingLeaf,
+                                    continuesChapters: continuesChapters)
     }
 
     private func pagesBeforeImageChanges(in dimensions: [ReaderEPUBReference: ImageDimensions], updatedText: ReaderEPUBLayoutText) -> [Page] {
@@ -556,8 +678,8 @@ final class ReaderEPUBLayout {
         return min(index, pages.count - 1)
     }
 
-    func positionPageCenters(onPage index: Int) -> [CGFloat] {
-        positionLeaves(onPage: index).map(\.center)
+    func positionPageCenters(onPage index: Int, includesContinuation: Bool = true) -> [CGFloat] {
+        positionLeaves(onPage: index, includesContinuation: includesContinuation).map(\.center)
     }
 
     var followingIllustrationSection: Int? { pages.last?.followingIllustration?.section }
@@ -2247,15 +2369,31 @@ final class ReaderEPUBLayout {
         let length = decodeSize ?? max(placement.rect.width, placement.rect.height)
         let maxSize = sampling.preservesSourcePixels ? 4096 : Int(min(4096, max(1, (length * 3).rounded(.up))))
         let removesWhite = followsTheme && !chapter.fixedMarkup && configuration.appearance.theme == .paper
-        let key = "\(placement.reference.path):\(maxSize):\(removesWhite)" as NSString
-        let image: CGImage
-        if let cached = imageCache.object(forKey: key) { image = cached }
-        else {
-            guard let decoded = Self.decodedImage(placement.reference, in: package, maxSize: maxSize) else { return }
-            image = removesWhite ? Self.withTransparentWhiteBackground(decoded) : decoded
-            if !Task.isCancelled { imageCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height) }
-        }
+        let request = ReaderEPUBDecodedImages.Request(reference: placement.reference, maxSize: maxSize, removesWhite: removesWhite)
+        guard let image = imageCache.image(request, in: package) else { return }
         sampling.draw(image, in: placement.rect, context: context)
+    }
+
+    func illustrationsToDecode(onPage index: Int) -> [ReaderEPUBDecodedImages.Request] {
+        guard pages.indices.contains(index) else { return [] }
+        let page = pages[index]
+        var illustrations = page.floatingImages.map { ImagePlacement(reference: $0.reference, rect: $0.rect) }
+        illustrations += page.spanningImages.map { ImagePlacement(reference: $0.reference, rect: $0.rect) }
+        if let image = page.image { illustrations.append(image) }
+        if let following = page.followingIllustration { illustrations.append(following.placement) }
+        for column in page.columns {
+            for line in column.lines {
+                illustrations += text.attachments(in: line.layoutRange).map {
+                    .init(reference: $0.reference, rect: inlineImageRect($0, on: line))
+                }
+            }
+        }
+        let requests = illustrations.filter { !package.isSVGImage($0.reference) }.map { item in
+            let size = Int(min(4096, max(1, (max(item.rect.width, item.rect.height) * 3).rounded(.up))))
+            return ReaderEPUBDecodedImages.Request(reference: item.reference, maxSize: size,
+                                                   removesWhite: !chapter.fixedMarkup && configuration.appearance.theme == .paper)
+        }
+        return requests + (page.continuation?.layout.illustrationsToDecode(onPage: 0) ?? [])
     }
 
     private func scalarBoundary(_ offset: Int, affinity: ReaderEPUBAffinity) -> Int {
@@ -2533,11 +2671,31 @@ final class ReaderEPUBLayout {
               let following = try? package.chapter(at: section), !following.isFixedPage,
               let first = following.elements.first(where: { !$0.range.isEmpty && $0.isBlock && !["html", "body", "section", "div"].contains($0.name) }),
               first.name == "p",
+              let images = try? measureImages(reflowImages(in: following), in: package),
               let layout = try? ReaderEPUBLayout(package: package, chapter: following, configuration: configuration,
-                                                 imageDimensions: [:], previous: nil, openingLeaf: leaf),
+                                                 imageDimensions: images, previous: nil, openingLeaf: leaf),
               let firstPage = layout.pages.first, firstPage.table == nil, !firstPage.columns.isEmpty,
               firstPage.columns.allSatisfy({ leaf.contains($0.bounds) }) else { return nil }
         return Continuation(layout: layout, frame: leaf)
+    }
+
+    private static func chapterContinuation(after page: Page, chapter: ReaderEPUBChapter,
+                                            in package: any ReaderReflowPublication, configuration: Configuration,
+                                            bounds: [CGRect]) -> Continuation? {
+        guard package is ReaderEPUBPackage, bounds.count == 2,
+              page.table == nil, page.continuedCaption == nil, page.followingIllustration == nil,
+              page.spanningImages.isEmpty, !page.columns.isEmpty,
+              page.columns.allSatisfy({ bounds[0].contains($0.bounds) }),
+              let leaf = remainingTableColumns(in: page, bounds: bounds).last, leaf == bounds[1],
+              let section = package.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { package.spine[$0].isLinear }),
+              let following = try? package.chapter(at: section), !following.isFixedPage,
+              following.standaloneIllustration == nil,
+              let images = try? measureImages(reflowImages(in: following), in: package),
+              let layout = try? ReaderEPUBLayout(package: package, chapter: following, configuration: configuration,
+                                                 imageDimensions: images, previous: nil, openingLeaf: leaf),
+              layout.writingMode == .horizontal, let first = layout.pages.first, first.table == nil,
+              !first.columns.isEmpty, first.columns.allSatisfy({ leaf.contains($0.bounds) }) else { return nil }
+        return Continuation(layout: layout, frame: leaf, isChapterOpening: true)
     }
 
     static func illustrationHost(for chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication,
@@ -3310,6 +3468,7 @@ final class ReaderEPUBLayout {
         CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxSize
         ] as CFDictionary)
     }

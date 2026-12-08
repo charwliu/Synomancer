@@ -333,6 +333,8 @@ extension ReaderReflowPublication {
 }
 
 struct ReaderEPUBPackage: ReaderReflowPublication {
+    let chapterOpenings = ReaderEPUBChapterOpenings()
+    let decodedImages = ReaderEPUBDecodedImages()
     static func openReflow(file: URL, format: ReaderFormat) throws -> any ReaderReflowPublication {
         switch format {
         case .epub: return try ReaderEPUBPackage(file: file)

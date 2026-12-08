@@ -436,13 +436,13 @@ class ReaderPageKeySurface: UIView {
     }
 
     func configure(_ action: ((Bool) -> Void)?, spaceTurnsRight: Bool? = nil,
-                   moveVertically: ((Bool) -> Void)? = nil) {
+                   moveVertically: ((Bool) -> Void)? = nil, refocus: Bool = false) {
         let shouldFocus = turn == nil && action != nil
         turn = action
         self.moveVertically = moveVertically
         self.spaceTurnsRight = spaceTurnsRight
         if action == nil, isFirstResponder { resignFirstResponder() }
-        if shouldFocus { focusAfterLayout() }
+        if shouldFocus || (action != nil && refocus) { focusAfterLayout() }
     }
 
     override func didMoveToWindow() {
@@ -451,7 +451,9 @@ class ReaderPageKeySurface: UIView {
     }
 
     func focusReader() {
-        if window != nil, canBecomeFirstResponder, !isFirstResponder { becomeFirstResponder() }
+        if let window, canBecomeFirstResponder, !isFirstResponder, !hasEditingField(window) {
+            becomeFirstResponder()
+        }
     }
 
     private func focusAfterLayout() {
@@ -472,6 +474,56 @@ class ReaderPageKeySurface: UIView {
             moveVertically?(command.input == UIKeyCommand.inputDownArrow)
         default:
             turn?(command.input == UIKeyCommand.inputRightArrow)
+        }
+    }
+}
+
+struct ReaderEPUBPageKeyboard: UIViewRepresentable {
+    let presentation: UUID
+    let spaceTurnsRight: Bool
+    let turn: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> Surface {
+        Surface(frame: .zero)
+    }
+
+    func updateUIView(_ view: Surface, context: Context) {
+        let changedPage = context.coordinator.presentation != presentation
+        context.coordinator.presentation = presentation
+        view.arrow = turn
+        view.configure(turn, spaceTurnsRight: spaceTurnsRight, refocus: changedPage)
+    }
+
+    static func dismantleUIView(_ view: Surface, coordinator: Coordinator) {
+        view.arrow = nil
+        view.configure(nil)
+    }
+
+    final class Coordinator {
+        var presentation: UUID?
+    }
+
+    final class Surface: ReaderPageKeySurface {
+        var arrow: ((Bool) -> Void)?
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            guard isFirstResponder, let arrow else {
+                super.pressesBegan(presses, with: event)
+                return
+            }
+            let unhandled = presses.filter { press in
+                guard let key = press.key,
+                      key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty else { return true }
+                switch key.keyCode {
+                case .keyboardLeftArrow: arrow(false)
+                case .keyboardRightArrow: arrow(true)
+                default: return true
+                }
+                return false
+            }
+            if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
         }
     }
 }

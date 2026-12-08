@@ -6740,6 +6740,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFloatClearance(in: root)
         try checkNativeEPUBFloatMargins(in: root)
         try await checkNativeEPUBStandaloneIllustration(in: root)
+        try await checkNativeEPUBChapterOpening(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try await checkNativeEPUBImageTheme(in: root)
         try checkNativeEPUBFonts(in: root)
@@ -10085,11 +10086,35 @@ struct ReaderLibraryTests {
 
         let library = ReaderLibrary(root: root.appending(path: "Illustration library"))
         let entry = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let shortSession = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { shortSession.stop() }
+        let imageSession = ReaderEPUBSession(library: library, readingLease: nil, readOnly: false)
+        defer { imageSession.stop() }
+        imageSession.setViewport(configuration.viewport)
+        await imageSession.open(file: file, book: entry, edition: nil,
+                                initialPosition: ReaderLocation(resource: illustration.reference.path, sectionProgression: 0),
+                                appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
+        for _ in 0..<300 where imageSession.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(imageSession.layout?.followingIllustrationSection == 1)
+        precondition(imageSession.ebookFooter?.pages.map(\.number) == [1, 2])
+
+        shortSession.setViewport(shorter.viewport)
+        await shortSession.open(file: file, book: entry, edition: nil, initialPosition: nil,
+                                appearance: shorter.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
+        let beforeInsert = shortSession.layout!
+        precondition(beforeInsert.followingIllustrationSection == 1 && beforeInsert.followingContinuation == nil)
+        let afterInsert = try await shortSession.previewPageTurn(right: true)
+        precondition(afterInsert?.layout.chapter.spineIndex == 2 && shortSession.commitPageTurn(afterInsert!))
+        let backToInsert = try await shortSession.previewPageTurn(right: false)
+        precondition(backToInsert?.layout === beforeInsert && shortSession.commitPageTurn(backToInsert!))
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: false)
         session.setViewport(configuration.viewport)
         await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
                            appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
         defer { session.stop() }
+        for _ in 0..<300 where session.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
+        precondition(session.ebookFooter?.pages.map(\.center) == spread.positionPageCenters(onPage: 0))
         let followingBookmark = ReaderEPUBAnchor.location(in: followingLayout.chapter, range: next.lowerBound..<next.lowerBound,
                                                            revision: entry.id, spineID: package.spine[2].resource.id,
                                                            sectionCount: package.spine.count)!
@@ -10097,10 +10122,74 @@ struct ReaderLibraryTests {
         let forward = try await session.previewPageTurn(right: true)
         precondition(forward?.layout.chapter.spineIndex == 2 && session.commitPageTurn(forward!))
         precondition(session.pageIndex == 1 && session.readingOffset == next.lowerBound && session.showsBookmark(followingBookmark))
+        precondition(session.ebookFooter?.pages.first?.number == 3)
         let backward = try await session.previewPageTurn(right: false)
         precondition(backward?.layout.chapter.spineIndex == 0 && session.commitPageTurn(backward!))
         precondition(session.layout?.followingIllustrationSection == 1)
+        func turnFromEdge(_ right: Bool, to section: Int, index: Int) async throws {
+            let previous = session.presentation
+            session.turnFromEdge(right)
+            for _ in 0..<100 where session.presentation == previous {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.presentation != previous)
+            precondition(session.layout?.chapter.spineIndex == section && session.pageIndex == index)
+        }
+        for _ in 0..<2 {
+            try await turnFromEdge(true, to: 2, index: 1)
+            precondition(session.layout?.pages.map(\.layoutRange) == followingLayout.pages.map(\.layoutRange))
+            precondition(session.ebookFooter?.pages.first?.number == 3)
+            try await turnFromEdge(false, to: 0, index: 0)
+            precondition(session.layout?.pages.map(\.layoutRange) == spread.pages.map(\.layoutRange))
+            precondition(session.visibleContinuation?.layout.logicalRange(onPage: 0) == first)
+            precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
+        }
         print("Native EPUB illustration and following text fitted single and double pages without repeating source ranges across turns")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBChapterOpening(in root: URL) async throws {
+        let paragraphs = (1...26).map {
+            "<p>Paragraph \($0). This text continues across the first column and onto the next spread.</p>"
+        }.joined()
+        let file = try makeEPUB(in: root, name: "Native shared chapter opening",
+                               chapterMarkup: "<html><body><p>End of the first chapter.</p></body></html>",
+                               notesMarkup: "<html><body><h1>Chapter Two</h1>\(paragraphs)</body></html>",
+                               notesLinear: true)
+        let library = ReaderLibrary(root: root.appending(path: "Shared chapter library"))
+        let entry = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: false)
+        defer { session.stop() }
+        session.setViewport(CGSize(width: 960, height: 630))
+        await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
+                           appearance: .init(columns: .double), location: { _, _, _ in }, restored: nil, external: { _ in })
+        for _ in 0..<300 where session.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
+        guard let opening = session.visibleContinuation, opening.isChapterOpening,
+              let first = opening.layout.logicalRange(onPage: 0), first.lowerBound == 0 else {
+            preconditionFailure("The second chapter must start in the trailing column")
+        }
+        precondition(opening.layout.visibleText(onPage: 0).hasPrefix("Chapter Two"))
+        let forward = try await session.previewPageTurn(right: true)
+        precondition(forward?.layout.chapter.spineIndex == 1 && forward?.index == 1 && session.commitPageTurn(forward!))
+        precondition(session.readingOffset == first.upperBound && session.ebookFooter?.pages.first?.number == 3)
+        let backward = try await session.previewPageTurn(right: false)
+        precondition(backward?.layout.chapter.spineIndex == 0 && session.commitPageTurn(backward!))
+        precondition(session.visibleContinuation?.layout.logicalRange(onPage: 0) == first)
+        precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
+        let retry = try await session.previewPageTurn(right: true)
+        precondition(retry?.index == 1 && session.commitPageTurn(retry!))
+        let previous = session.presentation
+        session.jumpToEbookPage(1)
+        for _ in 0..<150 where session.presentation == previous {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(session.layout?.chapter.spineIndex == 0 && session.ebookFooter?.pages.map(\.number) == [1, 2])
+        if let layout = session.layout {
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size),
+                                        for: session.presentation)
+        }
+        print("Native EPUB used the empty column for the next chapter and preserved the numbered reading order")
     }
 
     private static func checkNativeEPUBDelayedImageDimensions(in root: URL) throws {

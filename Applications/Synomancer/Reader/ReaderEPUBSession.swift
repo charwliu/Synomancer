@@ -60,6 +60,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private struct IndexedPages {
         let firstPage: Int
         let chapter: ReaderEbookPosition.ChapterPages
+        let illustrationHost: Address?
     }
 
     private struct SelectionDrag {
@@ -119,6 +120,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var continuousConfiguration: ReaderEPUBLayout.Configuration?
     @ObservationIgnored private var continuousCache: [Int: ReaderEPUBLayout] = [:]
     @ObservationIgnored private var continuousLoads: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var recentPageLayouts: [ReaderEPUBLayout] = []
     private(set) var fixed = false
     private(set) var ready = false
     private(set) var marks: [ReaderTextMark] = []
@@ -209,6 +211,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var spreadPlansCache: (viewport: CGSize, columns: ReaderWebAppearance.Columns,
                                                         plans: [Int: ReaderEPUBSpread])?
     @ObservationIgnored private var imageProbe: (section: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var illustrationPrefetch: Task<Void, Never>?
     @ObservationIgnored private var coverProbe: Task<Void, Never>?
 
     init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false) {
@@ -430,9 +433,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             try Task.checkCancellation()
             guard id == sessionID else { return }
-            address = opening
+            let restoredOpening = try await enclosingSpread(for: opening, chapter: chapter, in: package)
+            try Task.checkCancellation()
+            guard id == sessionID else { return }
+            address = restoredOpening?.address ?? opening
             exactOpeningPosition = exact != nil
-            self.chapter = chapter
+            self.chapter = restoredOpening?.chapter ?? chapter
             rebuild()
             if !readOnly {
                 if edition == nil, book.coverPreview == nil, let epub = package as? ReaderEPUBPackage, !epub.coverReferences.isEmpty {
@@ -518,10 +524,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         companionTask = nil
         imageProbe?.task.cancel()
         imageProbe = nil
+        illustrationPrefetch?.cancel()
+        illustrationPrefetch = nil
         coverProbe?.cancel()
         coverProbe = nil
         companionChapter = nil
         clearContinuousLayouts()
+        recentPageLayouts.removeAll()
         continuousSpine = nil
         usesFixedPageNumbers = false
         fixedSpread = nil
@@ -615,10 +624,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard spreadRegion == nil else { throw ReaderEPUBError.invalidPackage }
         if let layout, layout.chapter.spineIndex == chapter.spineIndex, layout.configuration == settings { return (layout, nil) }
         if let retained = continuousCache[chapter.spineIndex], retained.configuration == settings { return (retained, nil) }
-        if let next = layout?.followingContinuation?.layout,
-           next.chapter.spineIndex == chapter.spineIndex, next.configuration == settings { return (next, nil) }
-        if let opening = ReaderEPUBLayout.illustrationHost(for: chapter, in: package, configuration: settings)?.followingContinuation {
-            return (opening.layout, nil)
+        if settings.appearance.flow == .paginated, !chapter.isFixedPage {
+            if let retained = recentPageLayouts.first(where: {
+                $0.chapter.spineIndex == chapter.spineIndex && $0.configuration == settings
+            }) {
+                return (retained, nil)
+            }
+            let dimensions = try ReaderEPUBLayout.measureImages(ReaderEPUBLayout.reflowImages(in: chapter), in: package)
+            return (try ReaderEPUBLayout.paginatedSection(package: package, chapter: chapter, configuration: settings,
+                                                        imageDimensions: dimensions), nil)
         }
         let imageDimensions: [ReaderEPUBReference: ReaderEPUBLayout.ImageDimensions]
         if let layout, layout.chapter.spineIndex == chapter.spineIndex {
@@ -649,6 +663,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
         self.layout = layout
         self.address = address
         chapter = layout.chapter
+        if layout.configuration.appearance.flow == .paginated, !layout.chapter.isFixedPage {
+            recentPageLayouts.removeAll {
+                $0.configuration != layout.configuration || $0.chapter.spineIndex == layout.chapter.spineIndex
+            }
+            recentPageLayouts.insert(layout, at: 0)
+            if recentPageLayouts.count > 3 { recentPageLayouts.removeLast() }
+        } else {
+            recentPageLayouts.removeAll()
+        }
         if changedChapter { updateHighlights() }
         fixed = layout.chapter.isFixedPage
         pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
@@ -659,6 +682,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         updateContinuousLayouts(layout)
         updateProgressPagination()
         probeImages(in: layout)
+        prefetchIllustrations(around: pageIndex, in: layout)
     }
 
     private func clearContinuousLayouts() {
@@ -839,8 +863,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard presentation == source else { return nil }
         let (destination, spread) = try self.layout(for: chapter, package: package, plan: plan, companion: companion)
         let offset = min(pageTurnOffset(to: chapter.spineIndex, forward: advancing), chapter.text.length)
-        return PageTurnPreview(source: source, layout: destination, spread: spread,
-                               index: destination.pageIndex(forLogicalOffset: offset) ?? 0, offset: offset)
+        let index = destination.pageIndex(forLogicalOffset: offset) ?? 0
+        return PageTurnPreview(source: source, layout: destination, spread: spread, index: index, offset: offset)
     }
 
     func commitPageTurn(_ preview: PageTurnPreview) -> Bool {
@@ -1030,7 +1054,20 @@ final class ReaderEPUBSession: ReaderReflowSession {
             presentation = UUID()
             updateContinuousLayouts(layout)
         }
+        prefetchIllustrations(around: index, in: layout)
         publish(reading: reading)
+    }
+
+    private func prefetchIllustrations(around index: Int, in layout: ReaderEPUBLayout) {
+        illustrationPrefetch?.cancel()
+        illustrationPrefetch = nil
+        guard let epub = package as? ReaderEPUBPackage, layout.configuration.appearance.flow == .paginated,
+              !layout.chapter.isFixedPage else { return }
+        let requests = [index + 1, index - 1].flatMap(layout.illustrationsToDecode(onPage:))
+        guard !requests.isEmpty else { return }
+        illustrationPrefetch = Task(priority: .utility) { [readingLease] in
+            await Self.decodeIllustrations(requests, in: epub, lease: readingLease)
+        }
     }
 
     var visibleContinuation: ReaderEPUBLayout.Continuation? {
@@ -1066,14 +1103,54 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func chapterForPageTurn(to section: Int, forward: Bool) async throws -> ReaderEPUBChapter {
         let target = try await chapter(for: section)
         guard !forward, appearance.flow == .paginated, let package else { return target }
-        if let host = ReaderEPUBLayout.illustrationHost(for: target, in: package, configuration: layoutConfiguration),
-           host.followingContinuation?.layout.pages.count == 1 { return host.chapter }
+        if let epub = package as? ReaderEPUBPackage, layoutConfiguration.columnCount == 2 {
+            if pageIndex == 1, let layout, layout.openingLeaf != nil,
+               let opening = epub.chapterOpenings.opening(for: layout.chapter, in: epub, configuration: layout.configuration) {
+                return try await chapter(for: opening.host)
+            }
+            if let opening = epub.chapterOpenings.opening(for: target, in: epub, configuration: layoutConfiguration),
+               let (layout, _) = try? self.layout(for: target, package: package, plan: nil), layout.pages.count == 1 {
+                return try await chapter(for: opening.host)
+            }
+            if target.standaloneIllustration != nil,
+               let host = epub.chapterOpenings.illustrationHost(for: section, configuration: layoutConfiguration) {
+                return try await chapter(for: host)
+            }
+        } else {
+            // Return to the spread that displayed the opening next to the illustration.
+            if pageIndex == 1, let layout, layout.openingLeaf != nil,
+               let host = ReaderEPUBLayout.illustrationHost(for: layout.chapter, in: package,
+                                                            configuration: layout.configuration) {
+                return host.chapter
+            }
+            if let host = ReaderEPUBLayout.illustrationHost(for: target, in: package, configuration: layoutConfiguration),
+               host.followingContinuation?.layout.pages.count == 1 { return host.chapter }
+        }
         guard target.standaloneIllustration != nil,
               let previous = package.spine.indices.prefix(section).last(where: { package.spine[$0].isLinear }),
               let preceding = try? await chapter(for: previous),
               let (layout, _) = try? layout(for: preceding, package: package, plan: nil),
               layout.followingIllustrationSection == section else { return target }
         return preceding
+    }
+
+    private func enclosingSpread(for address: Address, chapter: ReaderEPUBChapter,
+                                 in package: any ReaderReflowPublication) async throws -> (address: Address, chapter: ReaderEPUBChapter)? {
+        guard let epub = package as? ReaderEPUBPackage, layoutConfiguration.columnCount == 2, !chapter.isFixedPage,
+              let (current, _) = try? layout(for: chapter, package: package, plan: nil) else { return nil }
+        let opening = epub.chapterOpenings.opening(for: chapter, in: epub, configuration: current.configuration)
+        let host: Int?
+        if current.openingLeaf != nil, current.pageIndex(forLogicalOffset: address.offset) == 0 {
+            host = opening?.host
+        } else {
+            host = epub.chapterOpenings.illustrationHost(for: address.section, configuration: current.configuration)
+        }
+        guard let host, let previous = try? await self.chapter(for: host),
+              let (layout, _) = try? layout(for: previous, package: package, plan: nil),
+              let offset = layout.logicalRange(onPage: layout.pages.count - 1)?.lowerBound,
+              layout.followingIllustrationSection == address.section
+                  || layout.followingContinuation?.layout.chapter.spineIndex == address.section else { return nil }
+        return (Address(section: host, offset: offset), previous)
     }
 
     private func enqueue(_ operation: @escaping @MainActor (ReaderEPUBSession, UUID, UUID) async throws -> Void) {
@@ -1250,30 +1327,35 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let task = Task(priority: .utility) { [weak self, readingLease] in
             var firstPage = 1
             var sharedLeafNumbers: [Int: Int] = [:]
-            var joinedIllustrations: Set<Int> = []
+            var illustrationHosts: [Int: Address] = [:]
             defer {
                 if let self, progressPagination?.id == id { countingPages = false }
             }
             for section in sections {
                 guard !Task.isCancelled else { return }
-                let joinedIllustration = joinedIllustrations.remove(section) != nil
+                let illustrationHost = illustrationHosts.removeValue(forKey: section)
                 guard let pagination = try? await Self.readProgressPages(section, in: package, configuration: configuration,
                                                                        titles: titles[section] ?? [], lease: readingLease,
-                                                                       joinedIllustration: joinedIllustration),
+                                                                       joinedIllustration: illustrationHost != nil),
                       !Task.isCancelled, let self, progressPagination?.id == id else { return }
                 let chapter = pagination.pages
                 let sharedLeaf = sharedLeafNumbers.removeValue(forKey: section)
                 let chapterStart = sharedLeaf ?? firstPage
-                indexedPages[section] = IndexedPages(firstPage: chapterStart, chapter: chapter)
+                indexedPages[section] = IndexedPages(firstPage: chapterStart, chapter: chapter, illustrationHost: illustrationHost)
                 chapterPageStarts += chapter.titles.compactMap { entry in
                     chapter.leafIndex(at: entry.offset).map { chapterStart + $0 }
                 }.sorted()
-                if let image = pagination.illustration, let finalLeaves = chapter.pageLeaves.last {
+                if let image = pagination.illustration, let finalLeaves = chapter.pageLeaves.last,
+                   let offset = chapter.sourceOffset(forLeaf: finalLeaves.lowerBound) {
                     sharedLeafNumbers[image.section] = chapterStart + finalLeaves.lowerBound + image.leaf
-                    joinedIllustrations.insert(image.section)
+                    illustrationHosts[image.section] = Address(section: section, offset: offset)
                 }
                 firstPage += chapter.leafCount - (sharedLeaf == nil ? 0 : 1)
-                if let continuation = pagination.continuation { sharedLeafNumbers[continuation] = firstPage - 1 }
+                if let continuation = pagination.continuation {
+                    if illustrationHost == nil {
+                        sharedLeafNumbers[continuation] = firstPage - 1
+                    }
+                }
             }
         }
         progressPagination = (id, configuration, task)
@@ -1305,10 +1387,24 @@ final class ReaderEPUBSession: ReaderReflowSession {
         } else {
             guard let chapter = indexedPages[address.section],
                   chapter.chapter.pageLeaves.indices.contains(pageIndex) else { return footer }
-            let slotNumbers = chapter.chapter.pageLeaves[pageIndex].map { chapter.firstPage + $0 }
             let centers = layout.positionPageCenters(onPage: pageIndex)
-            guard slotNumbers.count == centers.count else { return footer }
-            slots = zip(slotNumbers, centers).map { .init(number: $0.0, center: $0.1) }
+            let numbers = chapter.chapter.pageLeaves[pageIndex].map { chapter.firstPage + $0 }
+            if numbers.count == centers.count {
+                slots = zip(numbers, centers).map { .init(number: $0.0, center: $0.1) }
+            } else {
+                // A joined illustration shares its page with an earlier section. Its continuation
+                // may have been indexed only under the section that owns the text.
+                let primary = layout.positionPageCenters(onPage: pageIndex, includesContinuation: false)
+                guard numbers.count == primary.count else { return footer }
+                slots = centers.compactMap { center in
+                    if let index = primary.firstIndex(of: center) {
+                        return .init(number: numbers[index], center: center)
+                    }
+                    guard let continuation = visibleContinuation,
+                          let following = indexedPages[continuation.layout.chapter.spineIndex] else { return nil }
+                    return .init(number: following.firstPage, center: center)
+                }
+            }
         }
         guard let end = slots.map(\.number).max() else { return footer }
         footer.count = count
@@ -1515,7 +1611,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 guard let entry = indexedPages[section] else { return false }
                 return number >= entry.firstPage && number - entry.firstPage < entry.chapter.leafCount
             }), let entry = indexedPages[section], let offset = entry.chapter.sourceOffset(forLeaf: number - entry.firstPage) else { return }
-            destination = Address(section: section, offset: offset)
+            if number == entry.firstPage, let host = entry.illustrationHost {
+                destination = host
+            } else {
+                destination = Address(section: section, offset: offset)
+            }
         }
         if selectionTurning { cancelSpineSelection() }
         enqueue { session, token, restoration in
@@ -1970,6 +2070,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                                  revision: revision, spineID: package.spine[address.section].resource.id,
                                                  sectionCount: package.spine.count, reachedEnd: atEnd)
             location?.pagePoint = point
+            if location == nil, chapter.standaloneIllustration != nil {
+                location = ReaderLocation(resource: chapter.reference.path, spineID: package.spine[address.section].resource.id,
+                                          publicationRevision: revision,
+                                          progression: atEnd ? 1 : Double(address.section) / Double(package.spine.count),
+                                          sectionProgression: 0, reachedPublicationEnd: atEnd)
+            }
         }
         location?.chapterPath = chapterPathBySection[address.section]
         if let panel = address.panel, let index = panelIndex(for: panel), let locator = regionsEntries[index].panelLocator {
@@ -3203,9 +3309,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         try withExtendedLifetime(lease) {
             let chapter = try package.chapter(at: section)
             let dimensions = try ReaderEPUBLayout.measureImages(ReaderEPUBLayout.reflowImages(in: chapter), in: package)
-            let layout = try ReaderEPUBLayout.illustrationHost(for: chapter, in: package, configuration: configuration)?
-                .followingContinuation?.layout ?? ReaderEPUBLayout(package: package, chapter: chapter,
-                                                                   configuration: configuration, imageDimensions: dimensions)
+            let layout = try ReaderEPUBLayout.paginatedSection(package: package, chapter: chapter,
+                                                              configuration: configuration, imageDimensions: dimensions)
             let resolved = titles.compactMap { entry in
                 chapter.offset(for: entry.reference).map {
                     ReaderEbookPosition.ChapterTitle(offset: $0, title: entry.title, navigationID: entry.id)
@@ -3214,8 +3319,23 @@ final class ReaderEPUBSession: ReaderReflowSession {
             let illustration = layout.followingIllustrationSection.flatMap { section in
                 layout.followingIllustrationLeafNumber.map { (section: section, leaf: $0) }
             }
-            let continuation = joinedIllustration ? nil : layout.followingContinuation?.layout.chapter.spineIndex
+            let finalPage = layout.pages.count - 1
+            let hasSeparateContinuation = layout.positionPageCenters(onPage: finalPage).count
+                > layout.positionPageCenters(onPage: finalPage, includesContinuation: false).count
+            let continuation = joinedIllustration && !hasSeparateContinuation
+                ? nil : layout.followingContinuation?.layout.chapter.spineIndex
             return (layout.progressPages(titles: resolved, includesContinuation: !joinedIllustration), illustration, continuation)
+        }
+    }
+
+    @concurrent
+    private static func decodeIllustrations(_ requests: [ReaderEPUBDecodedImages.Request], in package: ReaderEPUBPackage,
+                                            lease: ReaderReadingLease?) async {
+        withExtendedLifetime(lease) {
+            for request in requests {
+                guard !Task.isCancelled else { return }
+                _ = package.decodedImages.image(request, in: package)
+            }
         }
     }
 

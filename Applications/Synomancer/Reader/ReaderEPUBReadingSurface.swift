@@ -259,8 +259,22 @@ struct ReaderEPUBReadingSurface: View {
         #endif
         .coordinateSpace(name: Self.selectionSpace)
         .onDisappear { finishDrag(cancelled: true) }
-        .modifier(ReaderPageArrowKeys(enabled: acceptsArrows && !usesUIKitPageKeys, spaceTurnsRight: spaceTurnsRight,
-                                      turn: session.turnWithArrow))
+        .modifier(ReaderPageArrowKeys(enabled: acceptsArrows && !usesUIKitPageKeys,
+                                      spaceTurnsRight: spaceTurnsRight, turn: session.turnWithArrow))
+        #if os(iOS)
+        .background {
+            // Keep one responder for the viewport when page and continuation views are replaced.
+            if usesUIKitPageKeys, acceptsArrows, scenePhase == .active,
+               expandedFormula == nil, expandedMedia == nil, !showingTranslation,
+               padHighlightShare == nil, padDictionary == nil, padDictionaryFallback == nil {
+                ReaderEPUBPageKeyboard(presentation: session.presentation,
+                                       spaceTurnsRight: session.progress?.rightToLeft != true,
+                                       turn: session.turnFromEdge)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        #endif
         .sheet(item: $expandedFormula) { $0 }
         #if os(iOS)
         .fullScreenCover(item: $expandedMedia) { $0 }
@@ -385,10 +399,6 @@ struct ReaderEPUBReadingSurface: View {
         }
         #endif
         #if os(iOS)
-        if acceptsArrows, usesUIKitPageKeys, !continuous, joinsSpread || (layout === session.layout && index == session.pageIndex) {
-            page.onArrowKey = session.turnWithArrow
-            page.spaceTurnsRight = spaceTurnsRight
-        }
         if acceptsArrows, session.supportsSpineSelection, layout.pages[index].table == nil, !usesPadTextSelection {
             page.onWordPress = { beginWordSelection(at: $0, index: index, in: layout) }
             page.onWordPressEnd = { cancelled in
