@@ -38,13 +38,12 @@ extension EnvironmentValues {
     @Entry var readerReadingPositionWriter: ReaderReadingPositionWriter? = nil
 }
 
-#if os(iOS)
 struct ReaderIdleImmersion: ViewModifier {
     let enabled: Bool
     var delay: Duration = .seconds(5)
     @Environment(\.readerControls) private var controls
     @Environment(\.scenePhase) private var scenePhase
-    @State private var touching = false
+    @State private var interacting = false
 
     private var monitoring: Bool {
         enabled && scenePhase == .active && controls?.hidden == false && controls?.isIdleTimerPaused == false
@@ -55,7 +54,7 @@ struct ReaderIdleImmersion: ViewModifier {
             .background {
                 if monitoring {
                     ReaderActivityObserver { active in
-                        touching = active
+                        interacting = active
                         controls?.recordActivity()
                     }
                     .frame(width: 0, height: 0)
@@ -64,11 +63,11 @@ struct ReaderIdleImmersion: ViewModifier {
                 }
             }
             .onChange(of: monitoring, initial: true) { _, active in
-                touching = false
+                interacting = false
                 if active { controls?.recordActivity() }
             }
-            .task(id: monitoring && !touching ? controls?.lastActivity : nil) {
-                guard monitoring, !touching, let controls else { return }
+            .task(id: monitoring && !interacting ? controls?.lastActivity : nil) {
+                guard monitoring, !interacting, let controls else { return }
                 let activity = controls.lastActivity
                 do { try await ContinuousClock().sleep(until: activity.advanced(by: delay)) }
                 catch { return }
@@ -78,6 +77,46 @@ struct ReaderIdleImmersion: ViewModifier {
     }
 }
 
+#if os(macOS)
+private struct ReaderActivityObserver: NSViewRepresentable {
+    let onActivity: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Attachment { Attachment() }
+
+    func updateNSView(_ view: Attachment, context: Context) { view.onActivity = onActivity }
+
+    static func dismantleNSView(_ view: Attachment, coordinator: ()) { view.stopMonitoring() }
+
+    final class Attachment: NSView {
+        var onActivity: ((Bool) -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [
+                .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp,
+                .rightMouseDown, .rightMouseDragged, .rightMouseUp, .keyDown, .scrollWheel, .magnify
+            ]) { [weak self] event in
+                if let self, let window, event.window === window {
+                    let pressing = switch event.type {
+                    case .leftMouseDown, .rightMouseDown, .leftMouseDragged, .rightMouseDragged: true
+                    default: false
+                    }
+                    onActivity?(pressing)
+                }
+                return event
+            }
+        }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+}
+#elseif os(iOS)
 private struct ReaderActivityObserver: UIViewRepresentable {
     let onTouch: (Bool) -> Void
 

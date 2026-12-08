@@ -1957,17 +1957,15 @@ final class ReaderPDFNavigationView: PDFView {
     func visibleBookmarkCorners(minimumTop: CGFloat) -> [Int: CGRect] {
         guard let document else { return [:] }
         let viewport = readingViewport
+        let visibleTop = isFlipped ? viewport.minY : bounds.maxY - viewport.maxY
+        let visible = CGRect(x: viewport.minX, y: visibleTop, width: viewport.width, height: viewport.height)
         return visiblePages.reduce(into: [:]) { corners, page in
             let paper = convert(page.bounds(for: displayBox), from: page).standardized
-            guard !paper.intersection(viewport).isEmpty else { return }
             let top = isFlipped ? paper.minY : bounds.maxY - paper.maxY
-            let visibleTop = isFlipped ? viewport.minY : bounds.maxY - viewport.maxY
-            let visibleBottom = isFlipped ? viewport.maxY : bounds.maxY - viewport.minY
-            let visiblePaper = paper.intersection(viewport)
-            let bottom = min(visibleBottom, top + paper.height)
-            let markerTop = max(top, visibleTop, minimumTop)
-            guard visiblePaper.width >= 40, markerTop + 25 <= bottom else { return }
-            corners[document.index(for: page)] = CGRect(x: visiblePaper.maxX - 37, y: markerTop, width: 29, height: 30)
+            let marker = CGRect(x: paper.maxX - 37, y: top, width: 29, height: 30)
+            guard marker.minX >= paper.minX, marker.height <= paper.height,
+                  marker.minY >= minimumTop, visible.contains(marker) else { return }
+            corners[document.index(for: page)] = marker
         }
     }
 

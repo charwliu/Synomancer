@@ -686,6 +686,43 @@ final class ReaderEPUBLayout {
 
     var followingContinuation: Continuation? { pages.last?.continuation }
 
+    #if os(macOS)
+    struct BookmarkLeaf {
+        let section: Int
+        let start: Int
+        let end: Int
+        let right: CGFloat
+    }
+
+    func bookmarkEdge(for leaf: BookmarkLeaf, in crop: CGRect) -> CGFloat? {
+        guard leaf.right > crop.minX, leaf.right <= crop.maxX + configuration.margin + 1 else { return nil }
+        return min(leaf.right, crop.maxX) - crop.minX
+    }
+
+    func bookmarkLeaves(onPage index: Int) -> [BookmarkLeaf] {
+        let page = pages[index]
+        let range = logicalRange(onPage: index) ?? 0..<0
+        let section = chapter.spineIndex
+        let leaves = positionLeaves(onPage: index)
+        if leaves.count == 1, leaves.first?.center == 0.5, page.followingIllustration == nil {
+            return [.init(section: section, start: range.lowerBound, end: range.upperBound, right: page.size.width)]
+        }
+        let secondStart = leaves.dropFirst().first?.firstLine.map { text.sourceOffset(forLayout: $0) }
+        return leaves.enumerated().compactMap { order, leaf in
+            let x = leaf.center * page.size.width
+            let right = x < page.size.width / 2 ? page.size.width / 2 : page.size.width
+            if let image = page.followingIllustration, (image.placement.rect.minX...image.placement.rect.maxX).contains(x) {
+                return .init(section: image.section, start: 0, end: 0, right: right)
+            }
+            if range.isEmpty, page.followingIllustration != nil { return nil }
+            if page.continuation.map({ ($0.frame.minX...$0.frame.maxX).contains(x) }) == true { return nil }
+            let start = order == 1 ? secondStart ?? range.lowerBound : range.lowerBound
+            let end = order == 0 ? secondStart ?? range.upperBound : range.upperBound
+            return .init(section: section, start: start, end: end, right: right)
+        }
+    }
+    #endif
+
     var followingIllustrationLeafNumber: Int? {
         guard let page = pages.last, let image = page.followingIllustration else { return nil }
         return positionPageCenters(onPage: pages.count - 1).lastIndex { center in

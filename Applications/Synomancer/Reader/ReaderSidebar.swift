@@ -5,6 +5,7 @@ import UIKit
 
 extension EnvironmentValues {
     @Entry var readerPublicationSelection: Binding<Set<String>>? = nil
+    @Entry var readerPublicationPopover = false
 }
 
 struct ReaderPublicationDeletion {
@@ -47,6 +48,24 @@ enum ReaderSidebarSection: String, CaseIterable, Identifiable {
 #if os(macOS)
 extension ReaderSidebarSection {
     var isPDFNavigation: Bool { isPublicationNavigation || self == .pages }
+
+    var publicationPanelTitle: LocalizedStringKey {
+        switch self {
+        case .contents: "Table of Contents"
+        case .bookmarks: "Bookmarks"
+        case .annotations: "Highlights & Notes"
+        default: LocalizedStringKey(title)
+        }
+    }
+
+    var publicationPanelIcon: String {
+        switch self {
+        case .contents: "list.bullet"
+        case .bookmarks: "book.closed"
+        case .annotations: "note.text"
+        default: icon
+        }
+    }
 }
 #endif
 
@@ -115,6 +134,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var publicationSearch = false
     var showsPublicationNavigationButtons = true
     var showsPublicationBackButton = false
+    var showsPublicationBookmarkButton = true
+    var usesPublicationPopovers = false
     var spreadChapterTitle: String? = nil
     var publicationReadingStatus: String? = nil
     var independentAI: Binding<Bool>? = nil
@@ -122,6 +143,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var usesGroupedDocumentToolbar = false
     var documentToolOptions: AnyView? = nil
     var documentSidebarActions: ((ReaderSidebarSection) -> AnyView?)? = nil
+    var publicationPopoverActions: ((ReaderSidebarSection) -> AnyView?)? = nil
     @ViewBuilder let reader: () -> Reader
     @ViewBuilder let panel: (ReaderSidebarSection, @escaping () -> Void) -> Panel
     @ViewBuilder let tools: () -> Tools
@@ -136,10 +158,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     #endif
-    @State private var width: CGFloat = 0
+    @State private var size = CGSize.zero
     @State private var preferredWidth: CGFloat?
     @GestureState private var adjustment: CGFloat = 0
 
+    private var width: CGFloat { size.width }
     private var baseWidth: CGFloat { clamped(preferredWidth ?? min(350, width * 0.32)) }
     private var sidebarWidth: CGFloat { clamped(baseWidth + adjustment) }
 
@@ -202,7 +225,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 }
                 readerColumn
                     .environment(\.layoutDirection, layoutDirection)
-                    .accessibilityHidden(showsPublicationNavigator || showsPublicationSearch)
+                    .accessibilityHidden((showsPublicationNavigator && !usesPublicationPopovers) || showsPublicationSearch)
 
                 if usesGroupedDocumentToolbar, !usesFullReader, let independentAI {
                     if independentAI.wrappedValue, isVisible, width > 0 {
@@ -219,7 +242,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .overlay(alignment: .top) {
             if placesDocumentToolbarAboveColumns && controlsVisible {
                 #if os(macOS)
@@ -228,7 +251,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             }
         }
         .overlay {
-            if showsPublicationNavigator, let publicationTitle, let current = section {
+            if showsPublicationNavigator, !usesPublicationPopovers, let publicationTitle, let current = section {
                 ReaderPublicationNavigator(title: publicationTitle, position: publicationPosition,
                                            deletion: publicationDeletion?(current),
                                            sections: sections.filter(\.isPublicationNavigation),
@@ -305,6 +328,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                                 documentToolbar(statusBarInset: statusBarInset)
                             }
                         }
+                        #if os(iOS)
                         .overlay(alignment: .topTrailing) {
                             if isActive, !controlsVisible, let bookToolbar, bookToolbar.isBookmarked {
                                 bookToolbar.bookmarkButton(round: true, immersive: true)
@@ -312,6 +336,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                                     .padding(.trailing, 12)
                             }
                         }
+                        #endif
                         .overlay(alignment: .top) {
                             if isActive, let feedback = bookToolbar?.bookmarkFeedback {
                                 Text(feedback.title)
@@ -392,7 +417,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             if usesFullReader || controlsVisible {
                 ViewThatFits(in: .horizontal) {
                     if let trailingTitle {
-                        ReaderSpreadTitlebarLayout {
+                        ReaderSpreadTitlebarLayout(fitsNarrowWindows: usesPublicationPopovers) {
                             leadingControls
                             publicationPageTitle(leadingTitle)
                             publicationPageTitle(trailingTitle)
@@ -406,19 +431,36 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                             trailingControls
                         }
                     }
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 12) {
-                            leadingControls
-                            publicationPageTitle(leadingTitle)
-                            if let trailingTitle { publicationPageTitle(trailingTitle) }
-                            trailingControls
+                    if !usesPublicationPopovers && showsPublicationBookmarkButton {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 12) {
+                                leadingControls
+                                publicationPageTitle(leadingTitle)
+                                if let trailingTitle { publicationPageTitle(trailingTitle) }
+                                trailingControls
+                            }
+                            .environment(\.layoutDirection, trailingTitle == nil ? layoutDirection : .leftToRight)
                         }
-                        .environment(\.layoutDirection, trailingTitle == nil ? layoutDirection : .leftToRight)
+                        .scrollIndicators(.hidden)
+                    } else {
+                        HStack(spacing: 12) {
+                            leadingControls.fixedSize()
+                            HStack(spacing: 12) {
+                                publicationPageTitle(leadingTitle)
+                                    .frame(maxWidth: .infinity)
+                                if let trailingTitle {
+                                    publicationPageTitle(trailingTitle)
+                                        .frame(maxWidth: .infinity)
+                                }
+                            }
+                            .environment(\.layoutDirection, trailingTitle == nil ? layoutDirection : .leftToRight)
+                            trailingControls.fixedSize()
+                        }
                     }
-                    .scrollIndicators(.hidden)
                 }
                 .overlay(alignment: .trailing) {
-                    if usesFullReader, isActive, !controlsVisible, let bookToolbar, bookToolbar.isBookmarked {
+                    if usesFullReader, showsPublicationBookmarkButton, isActive, !controlsVisible,
+                       let bookToolbar, bookToolbar.isBookmarked {
                         bookToolbar.bookmarkButton(round: true, immersive: true)
                     }
                 }
@@ -443,6 +485,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .frame(height: usesFullReader ? ReaderPresentation.toolbarHeight : 44)
         .foregroundStyle(publicationTheme == .dark ? Color.white : Color.black)
         .background(publicationChromeBackground)
+        #if os(macOS)
+        .onHover { hovering in
+            if hovering, usesPublicationPopovers, isActive, controls?.hidden == true { controls?.show() }
+        }
+        #endif
     }
 
     private func publicationPageTitle(_ title: String) -> some View {
@@ -475,8 +522,53 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                         .foregroundStyle(section == item ? Color.accentColor : ink)
                 }
             }
+            #if os(macOS)
+            if usesPublicationPopovers { publicationPopoverButtons }
+            #endif
         }
     }
+
+    #if os(macOS)
+    private var publicationPopoverButtons: some View {
+        HStack(spacing: 3) {
+            ForEach(sections.filter(\.isPublicationNavigation)) { item in
+                Button {
+                    section = section == item ? nil : item
+                } label: {
+                    Image(systemName: item.publicationPanelIcon)
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 32, height: 32)
+                        .background(section == item ? Color.primary.opacity(0.10) : .clear, in: .rect(cornerRadius: 7))
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(item.publicationPanelTitle))
+                .accessibilityAddTraits(section == item ? .isSelected : [])
+                .accessibilityIdentifier("ReaderEPUBNavigator-\(item.rawValue)")
+                .help(Text(item.publicationPanelTitle))
+                .popover(isPresented: Binding(
+                    get: { controlsVisible && section == item },
+                    set: { if !$0, section == item { section = nil } }
+                ), arrowEdge: .bottom) {
+                    ReaderPublicationNavigator(title: "", position: nil,
+                                               deletion: publicationDeletion?(item), sections: [],
+                                               current: item, select: { section = $0 }, close: { section = nil },
+                                               popoverTheme: publicationTheme, popoverActions: publicationPopoverActions?(item)) {
+                        panel(item) { if section == item { section = nil } }
+                    }
+                    .frame(width: min(320, max(240, width - 32)),
+                           height: min(item == .annotations ? 460 : 620, max(210, size.height - 76)))
+                    .environment(\.layoutDirection, layoutDirection)
+                    .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
+                    .environment(\.readerPublicationPopover, true)
+                }
+            }
+        }
+        .modifier(ReaderPublicationToolbarGroup())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Book Navigation")
+    }
+    #endif
 
     private var publicationTools: some View {
         HStack(spacing: 12) {
@@ -484,7 +576,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             if let bookToolbar {
                 if usesFullReader {
                     bookToolbar.otherActions
-                    bookToolbar.bookmarkButton(round: true)
+                    if showsPublicationBookmarkButton { bookToolbar.bookmarkButton(round: true) }
                 } else {
                     bookToolbar
                 }
@@ -716,6 +808,18 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 }
 
+#if os(macOS)
+struct ReaderPublicationToolbarGroup: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(3)
+            .background(.regularMaterial, in: .rect(cornerRadius: 11))
+            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.14), lineWidth: 0.5) }
+            .fixedSize()
+    }
+}
+#endif
+
 #if os(iOS)
 private struct ReaderStabilizedTopSafeArea<Content: View>: View {
     @ViewBuilder let content: (CGFloat) -> Content
@@ -776,6 +880,8 @@ private struct ReaderPublicationNavigator<Content: View>: View {
     let current: ReaderSidebarSection
     let select: (ReaderSidebarSection) -> Void
     let close: () -> Void
+    var popoverTheme: ReaderWebAppearance.Theme? = nil
+    var popoverActions: AnyView? = nil
     @ViewBuilder let content: () -> Content
     @State private var selecting = false
     @State private var selection: Set<String> = []
@@ -783,62 +889,17 @@ private struct ReaderPublicationNavigator<Content: View>: View {
     @State private var deletionError: String?
 
     var body: some View {
-        ReaderPublicationPanel(close: { if !deleting { close() } }) {
-            VStack(spacing: 0) {
-                VStack(spacing: 3) {
-                    Text(title)
-                        .font(.title3.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .accessibilityAddTraits(.isHeader)
-                    positionLabel
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 44)
-                .overlay(alignment: .topLeading) {
-                    Button("Close", systemImage: "xmark", action: close)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.circle)
-                        .keyboardShortcut(.cancelAction)
-                }
-                .overlay(alignment: .topTrailing) {
-                    if let deletion {
-                        selectionButton(isEmpty: deletion.ids.isEmpty)
-                    }
-                }
-                .padding(20)
-                HStack(spacing: 8) {
-                    ForEach(sections) { item in
-                        Button { select(item) } label: {
-                            VStack(spacing: 8) {
-                                Label(item == .annotations ? String(localized: "Highlights") : item.title,
-                                      systemImage: item.icon)
-                                    .lineLimit(1)
-                                    .font(.subheadline.weight(item == current ? .semibold : .regular))
-                                    .frame(maxWidth: .infinity, minHeight: 30)
-                                Rectangle()
-                                    .fill(item == current ? Color.accentColor : .clear)
-                                    .frame(height: 2)
-                            }
-                            .contentShape(Rectangle())
-                            .foregroundStyle(item == current ? Color.accentColor : Color.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(item == current ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 16)
-                Divider()
-                content()
-                    .environment(\.readerPublicationSelection, selecting && deletion != nil ? $selection : nil)
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if selecting, deletion != nil { selectionFooter }
+        Group {
+            #if os(macOS)
+            if let popoverTheme {
+                navigationContent
+                    .background(Color(cgColor: ReaderEPUBTypography.background(popoverTheme)).opacity(0.85))
+            } else {
+                ReaderPublicationPanel(close: { if !deleting { close() } }) { navigationContent }
             }
-            .disabled(deleting)
-            .accessibilityIdentifier("ReaderPublicationNavigator")
+            #else
+            ReaderPublicationPanel(close: { if !deleting { close() } }) { navigationContent }
+            #endif
         }
         .onChange(of: current) { _, _ in endSelection() }
         .onChange(of: deletion?.ids) { _, ids in
@@ -850,6 +911,89 @@ private struct ReaderPublicationNavigator<Content: View>: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(deletionError ?? "")
+        }
+    }
+
+    private var navigationContent: some View {
+        VStack(spacing: 0) {
+            #if os(macOS)
+            if popoverTheme != nil {
+                Text(current.publicationPanelTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 37)
+                    .accessibilityAddTraits(.isHeader)
+                    .overlay(alignment: .trailing) {
+                        HStack(spacing: 5) {
+                            if let popoverActions { popoverActions }
+                            if let deletion, !deletion.ids.isEmpty { selectionButton(isEmpty: false) }
+                        }
+                        .padding(.trailing, 10)
+                    }
+            } else {
+                navigatorHeader
+            }
+            #else
+            navigatorHeader
+            #endif
+            Divider().padding(.horizontal, popoverTheme == nil ? 0 : 12)
+            content()
+                .environment(\.readerPublicationSelection, selecting && deletion != nil ? $selection : nil)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if selecting, deletion != nil { selectionFooter }
+        }
+        .disabled(deleting)
+        .accessibilityIdentifier("ReaderPublicationNavigator")
+    }
+
+    private var navigatorHeader: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 3) {
+                Text(title)
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                positionLabel
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 44)
+            .overlay(alignment: .topLeading) {
+                Button("Close", systemImage: "xmark", action: close)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .overlay(alignment: .topTrailing) {
+                if let deletion {
+                    selectionButton(isEmpty: deletion.ids.isEmpty)
+                }
+            }
+            .padding(20)
+            HStack(spacing: 8) {
+                ForEach(sections) { item in
+                    Button { select(item) } label: {
+                        VStack(spacing: 8) {
+                            Label(item == .annotations ? String(localized: "Highlights") : item.title,
+                                  systemImage: item.icon)
+                                .lineLimit(1)
+                                .font(.subheadline.weight(item == current ? .semibold : .regular))
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                            Rectangle()
+                                .fill(item == current ? Color.accentColor : .clear)
+                                .frame(height: 2)
+                        }
+                        .contentShape(Rectangle())
+                        .foregroundStyle(item == current ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(item == current ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 16)
         }
     }
 
@@ -916,10 +1060,12 @@ private struct ReaderPublicationNavigator<Content: View>: View {
 
 private struct ReaderSpreadTitlebarLayout: Layout {
     private let spacing: CGFloat = 12
+    var fitsNarrowWindows = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let controlsWidth = max(subviews[0].sizeThatFits(.unspecified).width, subviews[3].sizeThatFits(.unspecified).width)
-        return CGSize(width: max(proposal.width ?? 0, 2 * (controlsWidth + spacing + 72)), height: 44)
+        let minimum = 2 * (controlsWidth + spacing + (fitsNarrowWindows ? 8 : 72))
+        return CGSize(width: max(proposal.width ?? 0, minimum), height: 44)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -1028,7 +1174,7 @@ struct ReaderBookmarkPanel {
                        publicationDetails: ((ReaderLocation) -> (chapter: String?, page: Int?))?) -> some View {
         if let details = publicationDetails?(bookmark.location) {
             ReaderPublicationRow(page: details.page, date: bookmark.createdAt) {
-                Text(displayTitle(bookmark, chapter: details.chapter))
+                ReaderBookmarkTitle(text: displayTitle(bookmark, chapter: details.chapter))
             }
         } else {
             Text(bookmark.title)
@@ -1037,6 +1183,15 @@ struct ReaderBookmarkPanel {
 
     private func displayTitle(_ bookmark: ReaderBookmark, chapter: String?) -> String {
         bookmark.hasCustomTitle == true ? bookmark.title : chapter ?? bookmark.title
+    }
+}
+
+private struct ReaderBookmarkTitle: View {
+    let text: String
+    @Environment(\.readerPublicationPopover) private var isPopover
+
+    var body: some View {
+        Text(text).fontWeight(isPopover ? .semibold : nil)
     }
 }
 
@@ -1148,6 +1303,7 @@ struct ReaderPublicationRow<Label: View>: View {
     var page: Int? = nil
     var date: Date? = nil
     @ViewBuilder let label: () -> Label
+    @Environment(\.readerPublicationPopover) private var isPopover
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
@@ -1156,6 +1312,8 @@ struct ReaderPublicationRow<Label: View>: View {
                 if let date {
                     Group {
                         if Calendar.current.isDateInToday(date) { Text("Today") }
+                        else if isPopover, Calendar.current.isDateInYesterday(date) { Text("Yesterday") }
+                        else if isPopover { Text(date, format: .dateTime.weekday(.wide).month(.wide).day().year()) }
                         else { Text(date, format: .dateTime.year().month(.abbreviated).day()) }
                     }
                     .font(.caption)
@@ -1170,7 +1328,7 @@ struct ReaderPublicationRow<Label: View>: View {
                     .accessibilityLabel(Text("Page \(page)"))
             }
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, isPopover ? 7 : 5)
         .contentShape(Rectangle())
     }
 }
@@ -1178,10 +1336,12 @@ struct ReaderPublicationRow<Label: View>: View {
 struct ReaderBookMarkLabel: View {
     let mark: ReaderTextMark
     var showsColor = false
+    @Environment(\.readerPublicationPopover) private var isPopover
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(mark.location.quote ?? String(localized: "Highlighted Text"))
+                .font(isPopover ? .system(.body, design: .serif) : nil)
                 .underline(showsColor && mark.style == .underline, color: Color(cgColor: ReaderTextMark.underlineInk))
                 .lineLimit(3)
                 .background(showsColor && mark.style != .underline ? Color(cgColor: mark.color.epubColor(alpha: 0.30)) : .clear)

@@ -10408,6 +10408,16 @@ struct ReaderLibraryTests {
                                 appearance: shorter.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
         let beforeInsert = shortSession.layout!
         precondition(beforeInsert.followingIllustrationSection == 1 && beforeInsert.followingContinuation == nil)
+        #if os(macOS)
+        let leaves = beforeInsert.bookmarkLeaves(onPage: 0)
+        precondition(leaves.map(\.section) == [0, 1], "The text and illustration have separate bookmark corners")
+        let leafBookmarks = leaves.map { leaf in
+            ReaderBookmark(bookID: entry.id, location: shortSession.bookmarkLocation(for: leaf, in: beforeInsert)!, title: "Page")
+        }
+        for (leaf, bookmark) in zip(leaves, leafBookmarks) {
+            precondition(shortSession.bookmarkIDs(on: leaf, in: beforeInsert, page: 0, bookmarks: leafBookmarks) == [bookmark.id])
+        }
+        #endif
         let afterInsert = try await shortSession.previewPageTurn(right: true)
         precondition(afterInsert?.layout.chapter.spineIndex == 2 && shortSession.commitPageTurn(afterInsert!))
         let backToInsert = try await shortSession.previewPageTurn(right: false)
@@ -10475,6 +10485,15 @@ struct ReaderLibraryTests {
             preconditionFailure("The second chapter must start in the trailing column")
         }
         precondition(opening.layout.visibleText(onPage: 0).hasPrefix("Chapter Two"))
+        #if os(macOS)
+        let host = session.layout!
+        precondition(host.bookmarkLeaves(onPage: 0).map(\.section) == [0])
+        let leaf = opening.layout.bookmarkLeaves(onPage: 0).first!
+        let location = session.bookmarkLocation(for: leaf, in: opening.layout)!
+        let savedBookmark = ReaderBookmark(bookID: entry.id, location: location, title: "Chapter Two")
+        precondition(session.showsBookmark(location))
+        precondition(session.bookmarkIDs(on: leaf, in: opening.layout, page: 0, bookmarks: [savedBookmark]) == [savedBookmark.id])
+        #endif
         let forward = try await session.previewPageTurn(right: true)
         precondition(forward?.layout.chapter.spineIndex == 1 && forward?.index == 1 && session.commitPageTurn(forward!))
         precondition(session.readingOffset == first.upperBound && session.ebookFooter?.pages.first?.number == 3)

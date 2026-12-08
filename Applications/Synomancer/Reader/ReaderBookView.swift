@@ -177,7 +177,7 @@ struct ReaderBookView: View {
                              initialPosition: initialLocation, onLocation: { location, end, read in
             guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
             updateLocation(location, end, read)
-        }, bookmarkPanel: bookmarkPanel, onAddBookmark: { addBookmark(at: $0) },
+        }, bookmarkPanel: bookmarkPanel, onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) },
            resumeRequest: pendingResume?.request, onPositionRestored: {
             guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
             confirmOpeningPosition()

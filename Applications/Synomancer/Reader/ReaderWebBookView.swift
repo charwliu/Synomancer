@@ -13,7 +13,7 @@ struct ReaderReflowBookView: View {
     let initialPosition: ReaderLocation?
     let onLocation: (ReaderLocation, Bool, Bool) -> Void
     let bookmarkPanel: ReaderBookmarkPanel?
-    let onAddBookmark: ((ReaderLocation) -> Void)?
+    let onAddBookmark: ((ReaderLocation?, String?, Bool) -> Void)?
     let resumeRequest: ReaderPositionRequest?
     let onPositionRestored: (() -> Void)?
     let onResume: ((UUID, ReaderLocation?, Bool) -> Void)?
@@ -48,7 +48,7 @@ struct ReaderReflowBookView: View {
          sidebarSection: Binding<ReaderSidebarSection?>, previewMarks: [ReaderTextMark],
          initialPosition: ReaderLocation? = nil,
          onLocation: @escaping (ReaderLocation, Bool, Bool) -> Void, bookmarkPanel: ReaderBookmarkPanel? = nil,
-         onAddBookmark: ((ReaderLocation) -> Void)? = nil,
+         onAddBookmark: ((ReaderLocation?, String?, Bool) -> Void)? = nil,
          resumeRequest: ReaderPositionRequest? = nil,
          onPositionRestored: (() -> Void)? = nil, onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil) {
         self.edition = edition
@@ -75,6 +75,7 @@ struct ReaderReflowBookView: View {
         if session.canGoForward { actions.forward = { session.navigate("forward") } }
         if !session.pages.isEmpty {
             actions.goToPage = {
+                controls?.show()
                 showingOriginalPages = true
                 sidebarSection = .contents
             }
@@ -113,9 +114,12 @@ struct ReaderReflowBookView: View {
                                          publicationSearch: usesFullReader,
                                          showsPublicationNavigationButtons: !usesFullReader,
                                          showsPublicationBackButton: usesFullReader,
+                                         showsPublicationBookmarkButton: !editsDesktopBookmarks,
+                                         usesPublicationPopovers: editsDesktopBookmarks,
                                          spreadChapterTitle: spreadChapterTitle,
                                          publicationReadingStatus: publicationReadingStatus,
-                                         usesFullReader: usesFullReader) {
+                                         usesFullReader: usesFullReader,
+                                         publicationPopoverActions: publicationPopoverActions) {
             readingContent
         } panel: { section, didNavigate in
             sidebarContent(section, didNavigate: didNavigate)
@@ -123,12 +127,10 @@ struct ReaderReflowBookView: View {
             readerToolbar
         }
         return layout
-        #if os(iOS)
-        .modifier(ReaderIdleImmersion(enabled: usesFullReader && isTabActive && session.ready
+        .modifier(ReaderIdleImmersion(enabled: enablesIdleImmersion && isTabActive && session.ready
             && session.error == nil && sidebarSection == nil && !showingAppearance && !editingNote
             && lookup == nil && session.selectedLocation == nil && !exportingNotes
             && exportError == nil && excerptError == nil))
-        #endif
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             if isTabActive { controls?.toggle() }
         }
@@ -143,7 +145,9 @@ struct ReaderReflowBookView: View {
             if let bookmarkPanel {
                 let details: ((ReaderLocation) -> (chapter: String?, page: Int?))? =
                     usesFullReader ? { publicationBookmarkDetails($0) } : nil
-                bookmarkPanel.content(afterSelection: didNavigate, interactive: session.ready, publicationDetails: details)
+                bookmarkPanel.content(afterSelection: editsDesktopBookmarks ? {} : didNavigate,
+                                      interactive: session.ready, editsOnClick: editsDesktopBookmarks,
+                                      publicationDetails: details)
             }
         case .annotations: notes(didNavigate: didNavigate)
         case .ai: aiPanel
@@ -170,8 +174,36 @@ struct ReaderReflowBookView: View {
         }
     }
 
+    private func publicationPopoverActions(_ section: ReaderSidebarSection) -> AnyView? {
+        guard section == .annotations, !session.marks.isEmpty else { return nil }
+        return AnyView(Button("Export Notes as Markdown", systemImage: "square.and.arrow.up") {
+            sidebarSection = nil
+            preparingNotes = true
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .disabled(preparingNotes)
+        .help("Export Notes as Markdown"))
+    }
+
     private var showingPublicationNavigator: Bool {
         usesFullReader && sidebarSection?.isPublicationNavigation == true
+    }
+
+    private var editsDesktopBookmarks: Bool {
+        #if os(macOS)
+        book.format == .epub
+        #else
+        false
+        #endif
+    }
+
+    private var enablesIdleImmersion: Bool {
+        #if os(macOS)
+        editsDesktopBookmarks
+        #else
+        usesFullReader
+        #endif
     }
 
     private var showingPublicationPanel: Bool {
@@ -228,6 +260,8 @@ struct ReaderReflowBookView: View {
                                    pageMode: appearance.flow == .paginated)
                 #if os(macOS)
                 .environment(\.readerUsesSharedPaper, true)
+                .environment(\.readerEPUBPageBookmarks, pageBookmarks)
+                .environment(\.readerEPUBBookmarkNavigatorIsOpen, isTabActive && editsDesktopBookmarks && sidebarSection == .bookmarks)
                 #endif
                 .environment(\.readerEbookProgressOverlayVisible, !immersive && !progressInFooter && position != nil)
                 .environment(\.readerEditEPUBHighlightNote, ReaderAction(owner: commandOwner) {
@@ -291,7 +325,7 @@ struct ReaderReflowBookView: View {
                                 }
                             }
                             .overlay(alignment: .trailing) {
-                                if isTabActive && session.ready {
+                                if isTabActive && session.ready && !editsDesktopBookmarks {
                                     footerOptions
                                         .padding(.trailing, 12)
                                 }
@@ -316,7 +350,7 @@ struct ReaderReflowBookView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !isPaginated, usesFullReader, isTabActive, session.error == nil {
+            if !isPaginated, usesFullReader, isTabActive, session.error == nil, !editsDesktopBookmarks {
                 footerOptions
                     .padding(.trailing, 12)
             }
@@ -342,13 +376,15 @@ struct ReaderReflowBookView: View {
                 else { Text("\(remaining) pages left in chapter") }
                 Divider()
             }
-            Button("Contents", systemImage: "list.bullet") { sidebarSection = .contents }
+            if !editsDesktopBookmarks {
+                Button("Contents", systemImage: "list.bullet") { sidebarSection = .contents }
+            }
             Button("Search in Book", systemImage: "magnifyingglass", action: toggleSearch)
                 .disabled(!session.ready)
             Button("Appearance", systemImage: "textformat.size") { showingAppearance = true }
                 .disabled(!session.ready)
             #if os(macOS)
-            selectionToolsMenu
+            selectionToolsMenu()
             #endif
             if !session.marks.isEmpty {
                 Button("Export Notes as Markdown", systemImage: "square.and.arrow.up") { preparingNotes = true }
@@ -390,6 +426,9 @@ struct ReaderReflowBookView: View {
 
     @ViewBuilder
     private var readerToolbar: some View {
+        #if os(macOS)
+        if editsDesktopBookmarks { desktopReadingOptions }
+        #endif
         Button {
             sidebarSection = sidebarSection == .ai ? nil : .ai
         } label: {
@@ -403,9 +442,18 @@ struct ReaderReflowBookView: View {
         if !usesFullReader {
             Button("Search in Book", systemImage: "magnifyingglass", action: toggleSearch)
                 .disabled(!session.ready)
-            selectionToolsMenu
+            selectionToolsMenu()
         }
-        ReaderReflowSpeechMenu(session: session, round: usesFullReader)
+        if editsDesktopBookmarks {
+            ReaderReflowSpeechMenu(session: session, round: true)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Read Aloud")
+                .accessibilityIdentifier("ReaderEPUBReadAloud")
+        } else {
+            ReaderReflowSpeechMenu(session: session, round: usesFullReader)
+        }
         if !usesFullReader {
             Button("Appearance", systemImage: "textformat.size") { showingAppearance.toggle() }
                 .disabled(!session.ready)
@@ -415,7 +463,43 @@ struct ReaderReflowBookView: View {
         }
     }
 
-    private var selectionToolsMenu: some View {
+    #if os(macOS)
+    private var desktopReadingOptions: some View {
+        HStack(spacing: 3) {
+            Button {
+                sidebarSection = nil
+                showingAppearance.toggle()
+            } label: {
+                Image(systemName: "textformat.size")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 32, height: 32)
+                    .contentShape(.rect)
+            }
+            .accessibilityLabel("Appearance")
+            .accessibilityIdentifier("ReaderEPUBAppearance")
+            .help("Appearance")
+            .popover(isPresented: $showingAppearance, arrowEdge: .bottom) { appearanceMenu }
+
+            Button {
+                showingAppearance = false
+                toggleSearch()
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 32, height: 32)
+                    .contentShape(.rect)
+            }
+            .accessibilityLabel("Search in Book")
+            .accessibilityIdentifier("ReaderEPUBSearch")
+            .help("Search in Book")
+        }
+        .buttonStyle(.plain)
+        .disabled(!session.ready)
+        .modifier(ReaderPublicationToolbarGroup())
+    }
+    #endif
+
+    private func selectionToolsMenu() -> some View {
         Menu("Highlights and Notes", systemImage: "highlighter") {
             Button("Copy Selection", systemImage: "document.on.document") { copySelection() }
                 .disabled(session.selectedLocation?.quote?.isEmpty != false)
@@ -527,14 +611,28 @@ struct ReaderReflowBookView: View {
             }
         }
         if let onAddBookmark {
-            let addAtReadingPosition = toolbar.addBookmark
             toolbar.addBookmark = {
-                if let location = session.visiblePanBookmarkLocation() { onAddBookmark(location) }
-                else { addAtReadingPosition() }
+                let location = session.visiblePanBookmarkLocation()
+                let title = location.flatMap { session.chapterTitle(for: $0) } ?? session.currentChapterTitle
+                onAddBookmark(location, title, false)
             }
         }
         return toolbar
     }
+
+    #if os(macOS)
+    private var pageBookmarks: ReaderEPUBPageBookmarks? {
+        guard editsDesktopBookmarks, isTabActive, session.ready, session.error == nil,
+              !editingNote, !showingAppearance, !showingPublicationPanel,
+              let toolbar = bookToolbar, let bookmarkPanel, let onAddBookmark else { return nil }
+        return .init(bookmarks: bookmarkPanel.bookmarks, canChange: toolbar.canBookmark,
+                     add: { location in
+                         controls?.show()
+                         sidebarSection = .bookmarks
+                         onAddBookmark(location, session.chapterTitle(for: location), true)
+                     }, remove: toolbar.removeBookmarks)
+    }
+    #endif
 
     var body: some View {
         bookContentWithNavigation
@@ -547,7 +645,11 @@ struct ReaderReflowBookView: View {
         .onChange(of: isTabActive, initial: true) { _, active in
             session.acceptsPageArrows = active && !showingPublicationPanel
             if active, let controls {
-                session.toggleReadingControls = { [weak controls] in controls?.toggle() }
+                let revealsControlsOnHover = editsDesktopBookmarks
+                session.toggleReadingControls = { [weak controls] in
+                    guard let controls, !revealsControlsOnHover || !controls.hidden else { return }
+                    controls.toggle()
+                }
             } else {
                 session.toggleReadingControls = nil
             }

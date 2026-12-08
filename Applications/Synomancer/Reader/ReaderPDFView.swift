@@ -1208,8 +1208,6 @@ struct ReaderPDFView: View {
                                      positionRailInset: positionRailInset,
                                      showsPositionRail: positionRailVisible,
                                      overlaidToolbarHeight: overlaidToolbarHeight,
-                                     showsImmersiveBookmark: usesFullReader && controls?.hidden == true
-                                         && bookmarkToolbar?.isBookmarked == true && bookmarkCorners.isEmpty,
                                      showsBottomControls: usesCompactPositionFooter || controls?.hidden == true,
                                      turnWithArrow: keyboardTurn, pansPDF: isTabActive && !showingPages && pansPDF && drawTool == nil,
                                      bookmarkCorners: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
@@ -4245,7 +4243,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let positionRailInset: CGFloat
     let showsPositionRail: Bool
     let overlaidToolbarHeight: CGFloat
-    let showsImmersiveBookmark: Bool
     let showsBottomControls: Bool
     let turnWithArrow: ((Bool) -> Void)?
     let pansPDF: Bool
@@ -4265,7 +4262,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var positionRailInset: CGFloat = 0
         private var showsPositionRail = false
         private var overlaidToolbarHeight: CGFloat = 0
-        private var showsImmersiveBookmark = false
         private var showsBottomControls = false
         private var pansPDF = false
         private var bookmarkCorners: [CGRect] = []
@@ -4281,7 +4277,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     toggleControls: (() -> Void)?, showsPageEdgeControls: Bool,
                     pageArrowsVisible: Bool, positionBadgeSize: CGSize,
                     positionRailInset: CGFloat, showsPositionRail: Bool, overlaidToolbarHeight: CGFloat,
-                    showsImmersiveBookmark: Bool, showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?,
+                    showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?,
                     pansPDF: Bool, bookmarkCorners: [CGRect]) {
             self.view = view
             self.pane = pane
@@ -4294,7 +4290,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             self.positionRailInset = positionRailInset
             self.showsPositionRail = showsPositionRail
             self.overlaidToolbarHeight = overlaidToolbarHeight
-            self.showsImmersiveBookmark = showsImmersiveBookmark
             self.showsBottomControls = showsBottomControls
             self.pansPDF = pansPDF
             self.bookmarkCorners = bookmarkCorners
@@ -4467,8 +4462,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             let top = view.bounds.height - bottom
             if bookmarkCorners.contains(where: { $0.contains(CGPoint(x: point.x, y: top)) }) { return true }
             if top < overlaidToolbarHeight { return true }
-            if showsImmersiveBookmark, top < ReaderPresentation.toolbarHeight,
-               right < 12 + ReaderRoundButtonLabel.diameter { return true }
             if showsBottomControls, bottom < max(ReaderEbookProgressBar.bottomStatusHeight, ReaderRoundButtonLabel.diameter) {
                 return true
             }
@@ -4563,8 +4556,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                                    toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
                                    pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
                                    positionRailInset: positionRailInset, showsPositionRail: showsPositionRail,
-                                   overlaidToolbarHeight: overlaidToolbarHeight, showsImmersiveBookmark: showsImmersiveBookmark,
-                                   showsBottomControls: showsBottomControls,
+                                   overlaidToolbarHeight: overlaidToolbarHeight, showsBottomControls: showsBottomControls,
                                    turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkCorners: bookmarkCorners)
     }
 

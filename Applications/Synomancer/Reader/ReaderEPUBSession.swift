@@ -1487,9 +1487,51 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return candidate.pageIndex(forLogicalOffset: offset) == (onPrimaryPage ? pageIndex : 0)
     }
 
+    #if os(macOS)
+    func bookmarkLocation(for leaf: ReaderEPUBLayout.BookmarkLeaf, in layout: ReaderEPUBLayout) -> ReaderLocation? {
+        guard let package, package.spine.indices.contains(leaf.section) else { return nil }
+        let spine = package.spine[leaf.section]
+        if layout.chapter.isFixedPage {
+            return fixedPointLocation(on: layout.chapter, point: .init(x: 0.5, y: 0.5), in: package, atEnd: false)
+        }
+        var location: ReaderLocation?
+        if leaf.section == layout.chapter.spineIndex {
+            location = ReaderEPUBAnchor.location(in: layout.chapter, range: leaf.start..<leaf.start, revision: revision,
+                                                 spineID: spine.resource.id, sectionCount: package.spine.count)
+        }
+        if location == nil, leaf.start == 0, leaf.end == 0 {
+            location = .init(resource: spine.resource.reference?.path, spineID: spine.resource.id, publicationRevision: revision,
+                             progression: Double(leaf.section) / Double(package.spine.count), sectionProgression: 0)
+        }
+        location?.chapterPath = chapterPathBySection[leaf.section]
+        return location
+    }
+
+    func bookmarkIDs(on leaf: ReaderEPUBLayout.BookmarkLeaf, in layout: ReaderEPUBLayout,
+                     page: Int, bookmarks: [ReaderBookmark]) -> Set<String> {
+        Set(bookmarks.compactMap { bookmark in
+            let location = bookmark.location
+            guard (location.publicationRevision == nil || location.publicationRevision == revision),
+                  section(for: location) == leaf.section else { return nil }
+            if layout.chapter.isFixedPage || leaf.section != layout.chapter.spineIndex { return bookmark.id }
+            let chapter = layout.chapter
+            guard let offset = resolved(location, in: chapter)?.offset
+                ?? location.sectionProgression.flatMap({ fraction in
+                    (0...1).contains(fraction) ? Int((fraction * Double(chapter.text.length)).rounded()) : nil
+                }), layout.pageIndex(forLogicalOffset: offset) == page else { return nil }
+            guard offset >= leaf.start, offset < leaf.end || offset == leaf.end && leaf.end == chapter.text.length else { return nil }
+            return bookmark.id
+        })
+    }
+    #endif
+
     func chapterTitle(for location: ReaderLocation) -> String? {
         guard let section = section(for: location) else { return nil }
         return chapterTitle(section: section, offset: indexedAddress(of: location, section: section)?.offset)
+    }
+
+    var currentChapterTitle: String? {
+        address.flatMap { chapterTitle(section: $0.section, offset: $0.offset) } ?? progress?.chapter
     }
 
     private func chapterTitle(section: Int, offset: Int?) -> String? {
@@ -2010,6 +2052,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func resolved(_ location: ReaderLocation, in chapter: ReaderEPUBChapter) -> Address? {
+        if chapter.standaloneIllustration != nil, location.publicationRevision == revision,
+           location.selector == nil, location.quote == nil, location.sectionProgression == 0,
+           section(for: location) == chapter.spineIndex {
+            return Address(section: chapter.spineIndex)
+        }
         let point = location.pagePoint.flatMap { point in
             chapter.isFixedPage && (location.publicationRevision == nil || location.publicationRevision == revision)
                 && (0...1).contains(point.x) && (0...1).contains(point.y) ? point : nil

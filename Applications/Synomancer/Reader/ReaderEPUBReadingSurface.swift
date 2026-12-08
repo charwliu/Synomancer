@@ -9,7 +9,20 @@ import UIKit
 extension EnvironmentValues {
     @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
     @Entry var readerSearchEPUBHighlight: ReaderAction<String>? = nil
+    #if os(macOS)
+    @Entry var readerEPUBPageBookmarks: ReaderEPUBPageBookmarks? = nil
+    @Entry var readerEPUBBookmarkNavigatorIsOpen = false
+    #endif
 }
+
+#if os(macOS)
+struct ReaderEPUBPageBookmarks {
+    let bookmarks: [ReaderBookmark]
+    let canChange: Bool
+    let add: (ReaderLocation) -> Void
+    let remove: (Set<String>) -> Void
+}
+#endif
 
 struct ReaderEPUBReadingSurface: View {
     private static let selectionSpace = "EPUB selection viewport"
@@ -45,6 +58,8 @@ struct ReaderEPUBReadingSurface: View {
     @State private var pageFrames: [ReaderEPUBPageFrames.Address: CGRect] = [:]
     @State private var surfaceSize = CGSize.zero
     #if os(macOS)
+    @Environment(\.readerEPUBPageBookmarks) private var pageBookmarks
+    @Environment(\.readerEPUBBookmarkNavigatorIsOpen) private var bookmarkNavigatorIsOpen
     @State private var paintedPages: Set<ReaderEPUBPageFrames.Address> = []
     #endif
     @State private var trackingDrag = false
@@ -501,17 +516,47 @@ struct ReaderEPUBReadingSurface: View {
                                     for: address.presentation)
             }
         }
-        return page.background {
-            GeometryReader { geometry in
-                // Page frames use uncropped page coordinates for selection and reading positions.
-                let origin = geometry.frame(in: .named(Self.selectionSpace)).origin
-                let uncropped = CGPoint(x: origin.x - (crop?.minX ?? 0), y: origin.y - (crop?.minY ?? 0))
-                Color.clear.preference(key: ReaderEPUBPageFrames.self, value: [
-                    address: CGRect(origin: uncropped, size: layout.pages[index].size)
-                ])
+        return page
+            #if os(macOS)
+            .overlay { bookmarkCorners(in: layout, page: index, crop: crop) }
+            #endif
+            .background {
+                GeometryReader { geometry in
+                    // Page frames use uncropped page coordinates for selection and reading positions.
+                    let origin = geometry.frame(in: .named(Self.selectionSpace)).origin
+                    let uncropped = CGPoint(x: origin.x - (crop?.minX ?? 0), y: origin.y - (crop?.minY ?? 0))
+                    Color.clear.preference(key: ReaderEPUBPageFrames.self, value: [
+                        address: CGRect(origin: uncropped, size: layout.pages[index].size)
+                    ])
+                }
+            }
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private func bookmarkCorners(in layout: ReaderEPUBLayout, page index: Int, crop: CGRect?) -> some View {
+        if let pageBookmarks {
+            let surface = crop ?? CGRect(origin: .zero, size: layout.pages[index].size)
+            let size = ReaderPageBookmarkButton.size
+            ZStack {
+                ForEach(layout.bookmarkLeaves(onPage: index), id: \.right) { leaf in
+                    if let edge = layout.bookmarkEdge(for: leaf, in: surface), edge >= size.width + 8 {
+                        let ids = session.bookmarkIDs(on: leaf, in: layout, page: index, bookmarks: pageBookmarks.bookmarks)
+                        ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: pageBookmarks.canChange) {
+                            if !ids.isEmpty {
+                                pageBookmarks.remove(ids)
+                            } else if let location = session.bookmarkLocation(for: leaf, in: layout) {
+                                pageBookmarks.add(location)
+                            }
+                        }
+                        .accessibilityIdentifier("ReaderEPUBCornerBookmark-\(leaf.section)-\(index)-\(leaf.start)")
+                        .position(x: edge - 8 - size.width / 2, y: size.height / 2)
+                    }
+                }
             }
         }
     }
+    #endif
 
     private func pageAddress(in layout: ReaderEPUBLayout, index: Int) -> ReaderEPUBPageFrames.Address {
         .init(layout: ObjectIdentifier(layout), page: index, presentation: session.presentation)
@@ -547,7 +592,12 @@ struct ReaderEPUBReadingSurface: View {
 
     private func reportReadingViewport() {
         reportNarrationViewport()
-        guard acceptsArrows || session.readOnly, magnification == nil, !userScrolling, let layout = session.layout else { return }
+        #if os(macOS)
+        let observesViewport = acceptsArrows || bookmarkNavigatorIsOpen
+        #else
+        let observesViewport = acceptsArrows
+        #endif
+        guard observesViewport || session.readOnly, magnification == nil, !userScrolling, let layout = session.layout else { return }
         let address = pageAddress(in: layout, index: session.pageIndex)
         guard let frame = pageFrames[address] else { return }
         var visible = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
