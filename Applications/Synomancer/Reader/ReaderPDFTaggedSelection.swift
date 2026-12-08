@@ -4,6 +4,7 @@ import PDFKit
 enum ReaderPDFTaggedSelection {
     private struct Key: Hashable {
         let page: OpaquePointer
+        let stream: CGPDFStreamRef?
         let mcid: Int
     }
 
@@ -123,8 +124,8 @@ enum ReaderPDFTaggedSelection {
                     switch current.anchor.owner {
                     case .artifact: continue
                     case .unmarked: return nil
-                    case .marked(let mcid):
-                        let key = Key(page: pageID, mcid: mcid)
+                    case .marked(let mcid, let stream):
+                        let key = Key(page: pageID, stream: stream, mcid: mcid)
                         byKey[key, default: []].append(Piece(text: text, range: clipped.location..<NSMaxRange(clipped),
                                                             baseline: current.anchor.point.y, order: current.order))
                     }
@@ -215,10 +216,13 @@ enum ReaderPDFTaggedSelection {
                 let type = name(node, "Type")
                 if type == "OBJR" { return true }
                 if type == "MCR" {
-                    var stream: CGPDFObjectRef?
-                    guard !CGPDFDictionaryGetObject(node, "Stm", &stream) else { return true }
+                    var stream: CGPDFStreamRef?
+                    var streamObject: CGPDFObjectRef?
+                    if CGPDFDictionaryGetObject(node, "Stm", &streamObject),
+                       !CGPDFDictionaryGetStream(node, "Stm", &stream) { return false }
                     var id: CGPDFInteger = 0
-                    return CGPDFDictionaryGetInteger(node, "MCID", &id) && record(id, page: containingPage, paragraph: paragraph)
+                    return CGPDFDictionaryGetInteger(node, "MCID", &id)
+                        && record(id, page: containingPage, stream: stream, paragraph: paragraph)
                 }
                 var role = name(node, "S") ?? ""
                 if let mapped = name(dictionary(root, "RoleMap"), role) { role = mapped }
@@ -233,9 +237,9 @@ enum ReaderPDFTaggedSelection {
             "P", "H", "H1", "H2", "H3", "H4", "H5", "H6", "Title", "Caption", "BlockQuote", "LBody", "TD", "TH"
         ]
 
-        private func record(_ id: Int, page: OpaquePointer?, paragraph: Int?) -> Bool {
+        private func record(_ id: Int, page: OpaquePointer?, stream: CGPDFStreamRef? = nil, paragraph: Int?) -> Bool {
             guard let page, id >= 0 else { return false }
-            let key = Key(page: page, mcid: id)
+            let key = Key(page: page, stream: stream, mcid: id)
             guard seen.insert(key).inserted else { return false }
             references.append(Reference(key: key, paragraph: paragraph ?? allocateParagraph()))
             return true
@@ -248,7 +252,7 @@ enum ReaderPDFTaggedSelection {
     }
 
     private final class TextAnchors {
-        enum Owner: Equatable { case unmarked, artifact, marked(Int) }
+        enum Owner: Equatable { case unmarked, artifact, marked(Int, CGPDFStreamRef?) }
 
         struct Anchor {
             let owner: Owner
@@ -269,11 +273,23 @@ enum ReaderPDFTaggedSelection {
         private var fresh = false
         private var valid = true
         private var owners: [Owner] = []
+        private var ownerFloor = 0
         private var anchors: [Anchor] = []
+        private let operators: CGPDFOperatorTableRef
+        private var resources: CGPDFDictionaryRef?
+        private var forms: [CGPDFStreamRef] = []
+        private var remainingForms = 50_000
+        private var formMarks: [CGPDFStreamRef: Set<Int>] = [:]
+
+        private init(_ operators: CGPDFOperatorTableRef, resources: CGPDFDictionaryRef?) {
+            self.operators = operators
+            self.resources = resources
+        }
 
         static func scan(_ page: CGPDFPage) -> [Anchor]? {
-            let state = TextAnchors()
             guard let table = CGPDFOperatorTableCreate() else { return nil }
+            defer { CGPDFOperatorTableRelease(table) }
+            let state = TextAnchors(table, resources: pageResources(page))
             CGPDFOperatorTableSetCallback(table, "q") { _, info in TextAnchors.stateAt(info).save() }
             CGPDFOperatorTableSetCallback(table, "Q") { _, info in TextAnchors.stateAt(info).restore() }
             CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in TextAnchors.stateAt(info).matrix(scanner, text: false) }
@@ -302,14 +318,25 @@ enum ReaderPDFTaggedSelection {
             }
             CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in TextAnchors.stateAt(info).externalObject(scanner) }
             let stream = CGPDFContentStreamCreateWithPage(page)
-            let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(state).toOpaque())
-            defer {
-                CGPDFScannerRelease(scanner)
-                CGPDFContentStreamRelease(stream)
-                CGPDFOperatorTableRelease(table)
-            }
-            guard CGPDFScannerScan(scanner), state.valid, state.owners.isEmpty, state.saved.isEmpty else { return nil }
+            defer { CGPDFContentStreamRelease(stream) }
+            guard state.scan(stream) else { return nil }
             return state.anchors
+        }
+
+        private static func pageResources(_ page: CGPDFPage) -> CGPDFDictionaryRef? {
+            var node = page.dictionary
+            for _ in 0..<64 {
+                guard let current = node else { return nil }
+                if let resources = dictionary(current, "Resources") { return resources }
+                node = dictionary(current, "Parent")
+            }
+            return nil
+        }
+
+        private func scan(_ stream: CGPDFContentStreamRef) -> Bool {
+            let scanner = CGPDFScannerCreate(stream, operators, Unmanaged.passUnretained(self).toOpaque())
+            defer { CGPDFScannerRelease(scanner) }
+            return CGPDFScannerScan(scanner) && valid && owners.count == ownerFloor && saved.isEmpty
         }
 
         private static func stateAt(_ info: UnsafeMutableRawPointer?) -> TextAnchors {
@@ -381,20 +408,74 @@ enum ReaderPDFTaggedSelection {
             var tag: UnsafePointer<CChar>?
             guard CGPDFScannerPopName(scanner, &tag), let tag, owners.count < 64 else { valid = false; return }
             var id: CGPDFInteger = 0
-            if owners.last == .artifact || String(validatingCString: tag) == "Artifact" { owners.append(.artifact) }
-            else if let values, CGPDFDictionaryGetInteger(values, "MCID", &id), id >= 0 { owners.append(.marked(id)) }
-            else { owners.append(owners.last ?? .unmarked) }
+            if owners.last == .artifact || String(validatingCString: tag) == "Artifact" {
+                owners.append(.artifact)
+            } else if let values, CGPDFDictionaryGetInteger(values, "MCID", &id), id >= 0 {
+                let stream = forms.last
+                if let stream, !formMarks[stream, default: []].insert(id).inserted { valid = false }
+                owners.append(.marked(id, stream))
+            } else {
+                owners.append(owners.last ?? .unmarked)
+            }
         }
 
-        private func endMark() { if owners.popLast() == nil { valid = false } }
+        private func endMark() {
+            if owners.count > ownerFloor { owners.removeLast() }
+            else { valid = false }
+        }
 
         private func externalObject(_ scanner: CGPDFScannerRef) {
+            guard valid else { return }
+            let parent = CGPDFScannerGetContentStream(scanner)
             var key: UnsafePointer<CChar>?
             var stream: CGPDFStreamRef?
             guard CGPDFScannerPopName(scanner, &key), let key,
-                  let object = CGPDFContentStreamGetResource(CGPDFScannerGetContentStream(scanner), "XObject", key),
+                  let object = CGPDFContentStreamGetResource(parent, "XObject", key),
                   CGPDFObjectGetValue(object, .stream, &stream), let stream,
-                  name(CGPDFStreamGetDictionary(stream), "Subtype") == "Image" else { valid = false; return }
+                  let definition = CGPDFStreamGetDictionary(stream),
+                  let subtype = name(definition, "Subtype") else { valid = false; return }
+            if subtype == "Image" { return }
+            guard subtype == "Form", remainingForms > 0, forms.count < 32, !forms.contains(stream),
+                  let formResources = dictionary(definition, "Resources") ?? resources,
+                  let matrix = Self.formMatrix(definition) else { valid = false; return }
+            remainingForms -= 1
+            let child = CGPDFContentStreamCreateWithStream(stream, formResources, parent)
+            defer { CGPDFContentStreamRelease(child) }
+
+            let previousGraphics = graphics
+            let previousSaved = saved
+            let previousLine = line
+            let previousFresh = fresh
+            let previousFloor = ownerFloor
+            let previousResources = resources
+            ownerFloor = owners.count
+            saved = []
+            line = .identity
+            fresh = true
+            graphics.transform = matrix.concatenating(graphics.transform)
+            resources = formResources
+            forms.append(stream)
+            if !scan(child) { valid = false }
+            owners.removeSubrange(ownerFloor..<owners.count)
+            forms.removeLast()
+            graphics = previousGraphics
+            saved = previousSaved
+            line = previousLine
+            fresh = previousFresh
+            ownerFloor = previousFloor
+            resources = previousResources
+        }
+
+        private static func formMatrix(_ definition: CGPDFDictionaryRef) -> CGAffineTransform? {
+            var object: CGPDFObjectRef?
+            if !CGPDFDictionaryGetObject(definition, "Matrix", &object) { return .identity }
+            var array: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(definition, "Matrix", &array), let array, CGPDFArrayGetCount(array) == 6 else { return nil }
+            var values = [CGFloat](repeating: 0, count: 6)
+            for index in values.indices {
+                guard CGPDFArrayGetNumber(array, index, &values[index]), values[index].isFinite else { return nil }
+            }
+            return CGAffineTransform(a: values[0], b: values[1], c: values[2], d: values[3], tx: values[4], ty: values[5])
         }
 
         private func showString(_ scanner: CGPDFScannerRef) {

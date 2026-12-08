@@ -2331,6 +2331,70 @@ struct ReaderLibraryTests {
                          && fallback.contains("continuation on another page."))
         }
 
+        func form(_ text: String, attributes: String = "") -> String {
+            "<< /Type /XObject /Subtype /Form /BBox [0 -20 600 650] \(attributes) /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream"
+        }
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>"
+        let formOrder = """
+        << /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R
+           /K [<< /Type /MCR /Stm 12 0 R /MCID 0 >> 1 << /Type /MCR /Pg 3 0 R /Stm 11 0 R /MCID 0 >>] >>
+        """
+        let pageStream = """
+        /P << /MCID 0 >> BDC BT /F1 15 Tf 1 0 0 1 40 630 Tm (Read the caption separately.) Tj ET EMC
+        /Decoration Do
+        q 1 0 0 1 10 0 cm /Outer Do Q
+        /P << /MCID 1 >> BDC /Tail Do EMC
+        """
+        let outerStream = "/Left Do q 1 0 0 1 292 0 cm /Right Do Q"
+        let leftStream = "/P << /MCID 0 >> BDC BT /F1 15 Tf 0 0 Td (the harbour.) Tj ET EMC"
+        let rightStream = "/P /Segment BDC BT /F1 15 Tf 0 0 Td (The author watched) Tj ET EMC"
+        var formObjects = [
+            catalog,
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] /Resources << /Font << /F1 4 0 R >> /XObject << /Outer 10 0 R /Decoration 13 0 R /Tail 14 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 700] /Contents 9 0 R /StructParents 0 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 15 0 R >>",
+            "<< /Type /StructElem /S /Document /P 5 0 R /K [7 0 R 8 0 R] >>",
+            formOrder,
+            "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>",
+            stream(pageStream),
+            form(outerStream, attributes: "/Matrix [1 0 0 1 55 480] /Resources << /XObject << /Left 11 0 R /Right 12 0 R >> >>"),
+            form(leftStream, attributes: "/StructParents 1 /Matrix [1 0 0 1 6 -10] /Resources << /Font << /F1 4 0 R >> >>"),
+            form(rightStream, attributes: "/StructParents 2 /Matrix [0.9 0 0 0.9 0 5] /Resources << /Font << /F1 4 0 R >> /Properties << /Segment << /MCID 0 >> >> >>"),
+            form("q 0.8 g 30 500 400 2 re f Q"),
+            form("BT /F1 15 Tf 1 0 0 1 42 405 Tm (boats enter) Tj ET"),
+            "<< /Nums [0 [8 0 R 7 0 R] 1 [7 0 R] 2 [7 0 R]] >>",
+        ]
+        let formDocument = PDFDocument(data: makeClassicPDF(formObjects))!
+        let formSelection = formDocument.selectionForEntireDocument!
+        let formText = "The author watched boats enter the harbour.\nRead the caption separately."
+        precondition(ReaderPDFTaggedSelection.text(for: formSelection, joining: ReaderTranslationText.append) == formText)
+        precondition(ReaderPDFTranslation.text(for: formSelection) == formText)
+        let formPage = formDocument.page(at: 0)!
+        let formSource = formPage.string! as NSString
+        let formOffset = formSource.range(of: "author watched").location
+        let formParagraph = ReaderPDFTaggedSelection.paragraph(for: formSelection, page: 0, offset: formOffset)
+        precondition(formParagraph?.map {
+            formSource.substring(with: NSRange($0.range)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } == ["The author watched", "boats enter", "the harbour."])
+        let formPartial = PDFSelection(document: formDocument)
+        formPartial.add(["author watched", "boats enter", "the harbour"].map { formPage.selection(for: formSource.range(of: $0))! })
+        precondition(ReaderPDFTranslation.text(for: formPartial) == "author watched boats enter the harbour")
+        let fingerprint = String(repeating: "a", count: 64)
+        let pageIDs = ReaderPDFAnchor.originalPages(count: 1)
+        let formCitation = ReaderAIPDFCitation.capture(formPartial, in: formDocument, fingerprint: fingerprint, pageIDs: pageIDs)
+        let formRestored = formCitation?.citation.flatMap {
+            ReaderAIPDFCitation.resolve($0, in: formDocument, fingerprint: fingerprint, pageIDs: pageIDs)
+        }
+        precondition(formRestored.map(ReaderPDFTranslation.text(for:)) == "author watched boats enter the harbour")
+
+        formObjects[6] = formOrder.replacingOccurrences(of: "/Stm 12 0 R", with: "/Stm 13 0 R")
+        let unresolvedDocument = PDFDocument(data: makeClassicPDF(formObjects))!
+        let unresolved = unresolvedDocument.selectionForEntireDocument!
+        precondition(ReaderPDFTaggedSelection.text(for: unresolved, joining: ReaderTranslationText.append) == nil)
+        precondition(ReaderPDFTranslation.text(for: unresolved).contains("The author watched"))
+        print("Tagged PDF followed nested Form XObjects, inherited form tags and distinct stream-local MCIDs through excerpt and citation recovery")
+
         let url = directory.appending(path: "TaggedChinese.pdf")
         var mediaBox = CGRect(x: 0, y: 0, width: 600, height: 700)
         let context = CGContext(url as CFURL, mediaBox: &mediaBox, nil)!
