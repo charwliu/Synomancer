@@ -54,6 +54,7 @@ struct ReaderPDFView: View {
     @State private var pageIndex = 0
     @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
     #if os(macOS)
+    @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     @State private var positionBadgeSize = CGSize.zero
     @State private var pageArrowsVisible = false
     @State private var slideIdentity = UUID()
@@ -696,8 +697,8 @@ struct ReaderPDFView: View {
     #if os(macOS)
     private var overlaidToolbarHeight: CGFloat {
         guard controls?.hidden != true else { return 0 }
-        if pane != nil { return 32 }
-        return ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44)
+        if pane != nil { return windowTitlebarHeight + 32 }
+        return windowTitlebarHeight + ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44)
     }
     #endif
 

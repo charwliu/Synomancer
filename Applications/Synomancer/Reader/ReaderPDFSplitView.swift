@@ -40,6 +40,7 @@ struct ReaderPDFSplitView: View {
     let setComparison: (ReaderBook?) -> Void
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerControls) private var controls
+    @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     @State private var focus = ReaderPDFSplitFocus()
     @State private var choosingPDF = false
     @State private var search = ""
@@ -117,9 +118,12 @@ struct ReaderPDFSplitView: View {
         .environment(\.readerTabIsActive, context.isReading)
         .environment(\.readerPDFPane, split ? context : nil)
         .frame(minWidth: split ? 235 : 0, maxWidth: .infinity, maxHeight: .infinity)
+        // Each split pane is hosted in its own AppKit view with its own top safe area.
+        .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .top) {
             if split, controls?.hidden != true {
                 paneHeader(title, page: page, context: context)
+                    .padding(.top, windowTitlebarHeight)
             }
         }
     }

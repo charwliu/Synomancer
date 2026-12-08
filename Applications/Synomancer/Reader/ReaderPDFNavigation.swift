@@ -1868,6 +1868,11 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layout() {
         super.layout()
+        if let scrollView, scrollView.automaticallyAdjustsContentInsets {
+            // Use the same full PDF viewport with the native toolbar shown or hidden.
+            scrollView.automaticallyAdjustsContentInsets = false
+            scrollView.contentInsets = NSEdgeInsetsZero
+        }
         bindPositionScroll()
         updateOCRCitation()
         scheduleRestoreIfLaidOut()

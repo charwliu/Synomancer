@@ -445,22 +445,14 @@ struct ReaderLibraryView: View {
         .environment(\.readerControls, controls)
         .environment(\.readerReadingPositionWriter, positionWriter)
         #if os(macOS)
-        .environment(\.readerWindowWidth, windowWidth)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
-        .toolbar(removing: showsWorkspaceTitle ? nil : .title)
-        .toolbarBackground(.background, for: .windowToolbar)
-        .toolbarBackgroundVisibility(isImmersive ? .hidden : .visible, for: .windowToolbar)
-        .toolbar {
-            if !isImmersive, snapshotRevision == cloud.libraryRevision {
-                ToolbarItem(placement: .navigation) {
-                    HStack(spacing: 6) {
-                        windowLibraryTab
-                        windowTabs
-                    }
-                }
-                .sharedBackgroundVisibility(.hidden)
+        .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
+                                            showsWorkspaceTitle: showsWorkspaceTitle, isPDFReader: isPDFReader,
+                                            showsTabs: snapshotRevision == cloud.libraryRevision) {
+            HStack(spacing: 6) {
+                windowLibraryTab
+                windowTabs
             }
-        }
+        })
         .onExitCommand { controls.show() }
         #elseif os(iOS)
         .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
@@ -616,6 +608,11 @@ struct ReaderLibraryView: View {
         case .library, .newTab: true
         case .book, .note: false
         }
+    }
+
+    private var isPDFReader: Bool {
+        guard case .book(let id) = selection else { return false }
+        return readingTabs.books.contains { $0.id == id && $0.format == .pdf }
     }
 
     private var windowTabs: some View {

@@ -127,6 +127,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
+    @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     #endif
     @State private var width: CGFloat = 0
     @State private var preferredWidth: CGFloat?
@@ -206,7 +207,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         }
         #if os(macOS)
         .toolbar {
-            if !usesFullReader, controlsVisible {
+            if !usesFullReader, isActive {
                 ToolbarItem(placement: .primaryAction) {
                     ReaderWindowToolbarStrip {
                         if publicationTitle != nil {
@@ -222,6 +223,10 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                         }
                     }
                     .environment(\.readerWindowWidth, max(300, width * 0.78))
+                    .opacity(controlsVisible ? 1 : 0)
+                    .disabled(!controlsVisible)
+                    .allowsHitTesting(controlsVisible)
+                    .accessibilityHidden(!controlsVisible)
                 }
             }
         }
@@ -267,6 +272,10 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                                 .background(alignment: .top) {
                                     Rectangle().fill(.bar).frame(height: statusBarInset)
                                 }
+                                #if os(macOS)
+                                // The page extends under the native tabs. Keep the controls below them.
+                                .padding(.top, windowTitlebarHeight)
+                                #endif
                             }
                         }
                         .overlay(alignment: .topTrailing) {
