@@ -649,6 +649,7 @@ struct ReaderLibraryView: View {
         .accessibilityIdentifier("ReaderWindowLibraryTab")
         .accessibilityAddTraits(selection == .library ? .isSelected : [])
         .help("Library")
+        .readerTitlebarControls()
     }
     #endif
 

@@ -7,6 +7,26 @@ extension EnvironmentValues {
     @Entry var readerWindowTitlebarHeight: CGFloat = 0
 }
 
+extension View {
+    func readerTitlebarControls() -> some View {
+        background { ReaderTitlebarControlRegion().accessibilityHidden(true) }
+    }
+}
+
+private struct ReaderTitlebarControlRegion: NSViewRepresentable {
+    func makeNSView(context: Context) -> Region { Region() }
+    func updateNSView(_ view: Region, context: Context) {}
+
+    final class Region: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        static func find(in view: NSView) -> [Region] {
+            if let region = view as? Region { return region.isHiddenOrHasHiddenAncestor ? [] : [region] }
+            return view.subviews.flatMap { find(in: $0) }
+        }
+    }
+}
+
 struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     @Binding var windowWidth: CGFloat
     let immersive: Bool
@@ -24,7 +44,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
             .environment(\.readerWindowTitlebarHeight, titlebarHeight)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
             .background {
-                ReaderWindowButtons(hidden: immersive,
+                ReaderWindowButtons(hidden: immersive, supportsTitlebarMouseActions: !immersive,
                                     titlebarHeightChanged: { titlebarHeight = $0 })
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
@@ -56,18 +76,21 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
 
 struct ReaderWindowButtons: NSViewRepresentable {
     let hidden: Bool
+    var supportsTitlebarMouseActions = false
     var titlebarHeightChanged: ((CGFloat) -> Void)?
 
     func makeNSView(context: Context) -> Attachment { Attachment() }
 
     func updateNSView(_ view: Attachment, context: Context) {
         view.setButtonsHidden(hidden)
+        view.setTitlebarMouseActions(supportsTitlebarMouseActions)
         view.titlebarHeightChanged = titlebarHeightChanged
         view.updateTitlebarHeight()
     }
 
     static func dismantleNSView(_ view: Attachment, coordinator: ()) {
         view.titlebarHeightChanged = nil
+        view.setTitlebarMouseActions(false)
         view.setButtonsHidden(false)
     }
 
@@ -77,12 +100,18 @@ struct ReaderWindowButtons: NSViewRepresentable {
         private var titlebarHeight: CGFloat?
         private var hidesButtons = false
         private var originalVisibility: [NSWindow.ButtonType: Bool] = [:]
+        private var enablesTitlebarMouseActions = false
+        private var titlebarMouseMonitor: Any?
+        private var frameBeforeFill: CGRect?
+        private var titlebarDragOrigin: (mouse: CGPoint, window: CGPoint)?
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if window !== newWindow {
                 contentLayoutObservation = nil
                 titlebarHeight = nil
+                removeTitlebarMouseMonitor()
                 restoreButtons()
+                frameBeforeFill = nil
             }
             super.viewWillMove(toWindow: newWindow)
         }
@@ -90,6 +119,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             setButtonsHidden(hidesButtons)
+            setTitlebarMouseActions(enablesTitlebarMouseActions)
             contentLayoutObservation = window?.observe(\.contentLayoutRect) { [weak self] _, _ in
                 Task { @MainActor in self?.updateTitlebarHeight() }
             }
@@ -126,6 +156,88 @@ struct ReaderWindowButtons: NSViewRepresentable {
                 window?.standardWindowButton(type)?.isHidden = hidden
             }
             originalVisibility.removeAll()
+        }
+
+        func setTitlebarMouseActions(_ enabled: Bool) {
+            enablesTitlebarMouseActions = enabled
+            guard enabled, window != nil else {
+                removeTitlebarMouseMonitor()
+                return
+            }
+            guard titlebarMouseMonitor == nil else { return }
+            titlebarMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+                guard let self else { return event }
+                return handleTitlebarMouse(event)
+            }
+        }
+
+        private func handleTitlebarMouse(_ event: NSEvent) -> NSEvent? {
+            guard let window, event.window === window else { return event }
+            switch event.type {
+            case .leftMouseDown:
+                titlebarDragOrigin = nil
+                guard window.isMovable, !window.styleMask.contains(.fullScreen),
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                      isBlankTitlebar(at: event.locationInWindow, in: window) else { return event }
+                if event.clickCount == 2 {
+                    fillOrRestore(window)
+                } else if event.clickCount == 1 {
+                    titlebarDragOrigin = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
+                }
+                return nil
+            case .leftMouseDragged:
+                guard let origin = titlebarDragOrigin else { return event }
+                let mouse = window.convertPoint(toScreen: event.locationInWindow)
+                let position = CGPoint(x: origin.window.x + mouse.x - origin.mouse.x,
+                                       y: origin.window.y + mouse.y - origin.mouse.y)
+                window.setFrameOrigin(position)
+                return nil
+            case .leftMouseUp:
+                guard titlebarDragOrigin != nil else { return event }
+                titlebarDragOrigin = nil
+                return nil
+            default:
+                return event
+            }
+        }
+
+        private func removeTitlebarMouseMonitor() {
+            if let titlebarMouseMonitor { NSEvent.removeMonitor(titlebarMouseMonitor) }
+            titlebarMouseMonitor = nil
+            titlebarDragOrigin = nil
+        }
+
+        private func isBlankTitlebar(at point: CGPoint, in window: NSWindow) -> Bool {
+            guard let toolbar = window.toolbar, toolbar.isVisible, let content = window.contentView else { return false }
+            let top = content.convert(content.bounds, to: nil).maxY
+            guard point.y >= window.contentLayoutRect.maxY, point.y < top else { return false }
+
+            let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+            let systemButtons = buttons.compactMap { window.standardWindowButton($0) }
+            if systemButtons.contains(where: { $0.convert($0.bounds, to: nil).contains(point) }) { return false }
+
+            if content.superview?.hitTest(point) is NSControl { return false }
+            let hitRole = (window.accessibilityHitTest(window.convertPoint(toScreen: point)) as? any NSAccessibilityProtocol)?.accessibilityRole()
+            if hitRole == .popUpButton || hitRole == .menuButton { return false }
+
+            return !(toolbar.visibleItems ?? []).contains { item in
+                guard let view = item.view, view.convert(view.bounds, to: nil).contains(point) else { return false }
+                // The SwiftUI tab host can extend past the controls into the empty title bar.
+                let regions = ReaderTitlebarControlRegion.Region.find(in: view)
+                return regions.isEmpty || regions.contains { $0.convert($0.bounds, to: nil).contains(point) }
+            }
+        }
+
+        private func fillOrRestore(_ window: NSWindow) {
+            guard window.styleMask.contains(.resizable), let screen = window.screen else { return }
+            let filledFrame = screen.visibleFrame
+            if window.frame.equalTo(filledFrame), let previous = frameBeforeFill {
+                frameBeforeFill = nil
+                window.setFrame(previous, display: true, animate: true)
+            } else if !window.frame.equalTo(filledFrame) {
+                frameBeforeFill = window.frame
+                window.setFrame(filledFrame, display: true, animate: true)
+            }
         }
     }
 }

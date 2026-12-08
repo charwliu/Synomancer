@@ -146,6 +146,9 @@ struct ReaderTabBar: View {
                         newTabButton
                     }
                 }
+                #if os(macOS)
+                .readerTitlebarControls()
+                #endif
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 32)
             } else {
