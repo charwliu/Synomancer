@@ -357,6 +357,7 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     var restoredCitationSources: [ReaderRestoredBookSource]?
     var nativePDFAnnotationVersion: Int?
     var nativePDFDrawingAnnotationsAdopted: Bool?
+    var nativePDFInkGeometryAdopted: Bool?
 
     mutating func markStatus(_ status: ReaderStatus, after previous: ReaderManualStatusRevision? = nil) throws {
         let latest = max(manualStatusRevision?.sequence ?? 0, previous?.sequence ?? 0)

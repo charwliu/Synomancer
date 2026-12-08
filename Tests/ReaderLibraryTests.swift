@@ -3978,9 +3978,9 @@ struct ReaderLibraryTests {
             page.addAnnotation(authored)
             let ink = PDFAnnotation(bounds: CGRect(x: 21, y: 70, width: 100, height: 33), forType: .ink, withProperties: nil)
             let line = NSBezierPath()
-            line.move(to: CGPoint(x: 3, y: 3))
-            line.line(to: CGPoint(x: 52, y: 30))
-            line.line(to: CGPoint(x: 96, y: 6))
+            line.move(to: CGPoint(x: 3, y: -37))
+            line.line(to: CGPoint(x: 52, y: -10))
+            line.line(to: CGPoint(x: 96, y: -34))
             ink.add(line)
             let dot = NSBezierPath()
             dot.move(to: CGPoint(x: 64, y: 12))
@@ -3998,9 +3998,14 @@ struct ReaderLibraryTests {
         var legacy = try await library.importBook(from: url)
         let initiallyAdopted = try await library.pdfMarks(for: legacy.id)
         let drawings = initiallyAdopted.filter { $0.kind == .stamp || $0.kind == .ink }
-        precondition(drawings.contains { $0.kind == .stamp && !$0.isHandwrittenSignature })
-        precondition(drawings.contains(where: \.isHandwrittenSignature))
-        precondition(drawings.contains { $0.kind == .ink })
+        if sample == nil {
+            precondition(drawings.contains { $0.kind == .stamp && !$0.isHandwrittenSignature })
+            precondition(drawings.contains(where: \.isHandwrittenSignature))
+        }
+        let sourceInkCount = (0..<source.pageCount).reduce(0) { count, index in
+            count + (source.page(at: index)?.annotations.filter { $0.type == "Ink" }.count ?? 0)
+        }
+        precondition(sourceInkCount > 0 && drawings.filter { $0.kind == .ink }.count == sourceInkCount)
         let databaseURL = root.appending(path: "Library.sqlite")
         let database = try ReaderDatabase(url: databaseURL)
         let ids = drawings.map { "'\($0.id)'" }.joined(separator: ", ")
@@ -4008,6 +4013,7 @@ struct ReaderLibraryTests {
             try runTestSQL("DELETE FROM \(table) WHERE kind = 'pdfMark' AND id IN (\(ids))", at: databaseURL)
         }
         legacy.nativePDFDrawingAnnotationsAdopted = nil
+        legacy.nativePDFInkGeometryAdopted = nil
         try database.save(legacy, kind: .book, id: legacy.id)
         let updated = try await library.adoptOriginalPDFDrawingAnnotations(for: legacy.generation, source: url)
         precondition(updated?.nativePDFDrawingAnnotationsAdopted == true)
@@ -4015,6 +4021,24 @@ struct ReaderLibraryTests {
         precondition(Set(reopened.map(\.id)) == Set(initiallyAdopted.map(\.id)))
         let adopted = try await library.adoptOriginalPDFDrawingAnnotations(for: legacy.generation, source: url)
         precondition(adopted == nil)
+        if sample == nil, var older = updated {
+            let inks = drawings.filter { $0.kind == .ink }
+            let pendingMigration = PDFDocument(url: url)!
+            ReaderPDFAnnotations.removeOriginals(from: pendingMigration,
+                pages: ReaderPDFAnchor.originalPages(count: pendingMigration.pageCount),
+                scope: older.generation, drawingsOnly: true, recoversInkOutsideBounds: false)
+            precondition(pendingMigration.page(at: 0)?.annotations.contains(where: { $0.type == "Ink" }) == true)
+            let inkIDs = inks.map { "'\($0.id)'" }.joined(separator: ", ")
+            for table in ["reader_records", "reader_outbox", "reader_cloud_base"] {
+                try runTestSQL("DELETE FROM \(table) WHERE kind = 'pdfMark' AND id IN (\(inkIDs))", at: databaseURL)
+            }
+            older.nativePDFInkGeometryAdopted = nil
+            try database.save(older, kind: .book, id: older.id)
+            let repaired = try await library.adoptOriginalPDFDrawingAnnotations(for: legacy.generation, source: url)
+            precondition(repaired?.nativePDFInkGeometryAdopted == true)
+            let newMarks = try await library.pdfMarks(for: legacy.id)
+            precondition(Set(newMarks.map(\.id)) == Set(reopened.map(\.id)))
+        }
 
         let target = PDFDocument(url: url)!
         let pages = ReaderPDFAnchor.originalPages(count: target.pageCount)

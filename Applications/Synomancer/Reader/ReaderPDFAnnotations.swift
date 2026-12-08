@@ -689,7 +689,8 @@ enum ReaderPDFAnnotations {
                                                       originalNotes: originalNotes)
     }
 
-    static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration, includesDrawingAnnotations: Bool = true)
+    static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration,
+                          includesDrawingAnnotations: Bool = true, recoversInkOutsideBounds: Bool = true)
         -> [(annotation: PDFAnnotation, mark: ReaderPDFMark)] {
         let annotations = page.annotations
         let names = annotations.map { $0.value(forAnnotationKey: .name) as? String }
@@ -711,7 +712,7 @@ enum ReaderPDFAnnotations {
             if let dictionaries { CGPDFArrayGetDictionary(dictionaries, offset, &dictionary) }
             guard let mark = originalMark(annotation, pageID: pageID, index: index,
                                           origin: origin, scope: scope, legacyInk: !includesDrawingAnnotations,
-                                          dictionary: dictionary) else { return nil }
+                                          dictionary: dictionary, recoversInkOutsideBounds: recoversInkOutsideBounds) else { return nil }
             return (annotation, mark)
         }
     }
@@ -745,15 +746,20 @@ enum ReaderPDFAnnotations {
     }
 
     static func removeOriginals(from document: PDFDocument, pages: [String], scope: ReaderBookGeneration,
-                                original: PDFDocument? = nil, includesDrawingAnnotations: Bool = true, drawingsOnly: Bool = false) {
+                                original: PDFDocument? = nil, includesDrawingAnnotations: Bool = true, drawingsOnly: Bool = false,
+                                recoversInkOutsideBounds: Bool = true) {
         for (index, pageID) in pages.enumerated() {
             guard let originalIndex = ReaderPDFAnchor.originalIndex(of: pageID),
                   let page = document.page(at: index) else { continue }
-            let candidates = originals(on: page, index: originalIndex, scope: scope, includesDrawingAnnotations: includesDrawingAnnotations)
+            let candidates = originals(on: page, index: originalIndex, scope: scope,
+                                       includesDrawingAnnotations: includesDrawingAnnotations,
+                                       recoversInkOutsideBounds: recoversInkOutsideBounds)
                 .filter { !drawingsOnly || $0.mark.kind == .stamp || $0.mark.kind == .ink }
             guard !candidates.isEmpty else { continue }
             let reference = original?.page(at: originalIndex).map {
-                Dictionary(uniqueKeysWithValues: originals(on: $0, index: originalIndex, scope: scope, includesDrawingAnnotations: includesDrawingAnnotations)
+                Dictionary(uniqueKeysWithValues: originals(on: $0, index: originalIndex, scope: scope,
+                                                          includesDrawingAnnotations: includesDrawingAnnotations,
+                                                          recoversInkOutsideBounds: recoversInkOutsideBounds)
                     .map { ($0.mark.id, $0.mark) })
             }
             for (annotation, mark) in candidates {
@@ -769,7 +775,7 @@ enum ReaderPDFAnnotations {
 
     private static func originalMark(_ annotation: PDFAnnotation, pageID: String, index: Int,
                                      origin: String, scope: ReaderBookGeneration, legacyInk: Bool,
-                                     dictionary: CGPDFDictionaryRef?) -> ReaderPDFMark? {
+                                     dictionary: CGPDFDictionaryRef?, recoversInkOutsideBounds: Bool) -> ReaderPDFMark? {
         // PDF annotation flags ReadOnly, Locked and LockedContents.
         let flags = (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0
         guard flags & 0x2C0 == 0, annotation.action == nil else { return nil }
@@ -809,7 +815,10 @@ enum ReaderPDFAnnotations {
                 }
                 mark.paths = points
             } else {
-                mark.paths = nativeInkPaths(annotation, in: bounds, dictionary: dictionary)
+                mark.paths = nativeInkPaths(annotation, in: bounds, dictionary: dictionary).flatMap {
+                    normalizedInkPaths($0, in: bounds, lineWidth: annotation.border?.lineWidth ?? 1,
+                                       recoversOutsideBounds: recoversInkOutsideBounds)
+                }
             }
         case .arrow:
             mark.paths = [[pagePoint(annotation.startPoint, in: bounds), pagePoint(annotation.endPoint, in: bounds)]]
@@ -1376,13 +1385,7 @@ enum ReaderPDFAnnotations {
                     else { return nil }
                     samples.append(CGPoint(x: x, y: y))
                 }
-                let margin = max(1, (annotation.border?.lineWidth ?? 1) / 2)
-                let limit = bounds.insetBy(dx: -margin, dy: -margin)
-                guard samples.allSatisfy({ $0.x.isFinite && $0.y.isFinite
-                    && $0.x >= limit.minX && $0.x <= limit.maxX && $0.y >= limit.minY && $0.y <= limit.maxY })
-                else { return nil }
-                strokes.append(samples.map { CGPoint(x: min(bounds.maxX, max(bounds.minX, $0.x)),
-                                                     y: min(bounds.maxY, max(bounds.minY, $0.y))) })
+                strokes.append(samples)
                 remaining -= maximum
             }
             return strokes
@@ -1390,6 +1393,30 @@ enum ReaderPDFAnnotations {
         guard let paths = annotation.paths, !paths.isEmpty, paths.count <= 64 else { return nil }
         let strokes = paths.compactMap { inkPoints($0, in: bounds) }
         return strokes.count == paths.count ? strokes : nil
+    }
+
+    private static func normalizedInkPaths(_ paths: [[CGPoint]], in bounds: CGRect, lineWidth: CGFloat,
+                                           recoversOutsideBounds: Bool) -> [[CGPoint]]? {
+        guard !bounds.isEmpty, paths.joined().allSatisfy({
+            $0.x.isFinite && $0.y.isFinite && abs($0.x) <= 10_000_000 && abs($0.y) <= 10_000_000
+        }) else { return nil }
+        let margin = max(1, lineWidth / 2)
+        let limit = bounds.insetBy(dx: -margin, dy: -margin)
+        if paths.joined().allSatisfy({ $0.x >= limit.minX && $0.x <= limit.maxX
+            && $0.y >= limit.minY && $0.y <= limit.maxY }) {
+            return paths.map { stroke in
+                stroke.map { CGPoint(x: min(bounds.maxX, max(bounds.minX, $0.x)),
+                                     y: min(bounds.maxY, max(bounds.minY, $0.y))) }
+            }
+        }
+        guard recoversOutsideBounds else { return nil }
+        // An editor can update /Rect and /AP while leaving the authored /InkList in its old coordinate range.
+        // Put the editable trace inside the visible annotation rectangle without dropping or clipping the stroke.
+        let inset = min(margin, min(bounds.width, bounds.height) / 4)
+        let target = bounds.insetBy(dx: inset, dy: inset)
+        if let fitted = ReaderPDFStrokeGeometry.fit(paths, inside: target) { return fitted }
+        let center = CGPoint(x: target.midX, y: target.midY)
+        return paths.map { $0.map { _ in center } }
     }
 
     private static func pagePoint(_ point: CGPoint, in bounds: CGRect) -> CGPoint {

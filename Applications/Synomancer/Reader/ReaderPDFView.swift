@@ -328,6 +328,7 @@ struct ReaderPDFView: View {
     @State private var revisionRetry = UUID()
     @State private var displayedAnnotationVersion: Int?
     @State private var displayedOriginalDrawingAdoption = false
+    @State private var displayedOriginalInkAdoption = false
     @State private var handledNoteCitation: UUID?
     @State private var pdfView = ReaderPDFNavigationView(frame: .zero)
     #if os(iOS)
@@ -828,7 +829,7 @@ struct ReaderPDFView: View {
             let opening = document == nil
             if opening {
                 var upgraded: ReaderBook?
-                if book.nativePDFDrawingAnnotationsAdopted != true {
+                if book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true {
                     do {
                         upgraded = try await library.adoptOriginalPDFDrawingAnnotations(for: book.generation, source: file)
                         if upgraded != nil {
@@ -5088,6 +5089,7 @@ struct ReaderPDFView: View {
         self.revision = revision
         displayedAnnotationVersion = sourceBook.nativePDFAnnotationVersion
         displayedOriginalDrawingAdoption = sourceBook.nativePDFDrawingAnnotationsAdopted == true
+        displayedOriginalInkAdoption = sourceBook.nativePDFInkGeometryAdopted == true
         self.document = document
         chapterTitles = ReaderPDFChapterTitles(document: document)
         pageIDs = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
@@ -5143,10 +5145,12 @@ struct ReaderPDFView: View {
             }
             if revision == nil {
                 ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
-                                                     includesDrawingAnnotations: includesDrawingAnnotations)
+                                                     includesDrawingAnnotations: includesDrawingAnnotations,
+                                                     recoversInkOutsideBounds: sourceBook.nativePDFInkGeometryAdopted == true)
             } else if let original {
                 ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
-                                                     original: original, includesDrawingAnnotations: includesDrawingAnnotations)
+                                                     original: original, includesDrawingAnnotations: includesDrawingAnnotations,
+                                                     recoversInkOutsideBounds: sourceBook.nativePDFInkGeometryAdopted == true)
             }
         }
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document,
@@ -6615,13 +6619,15 @@ struct ReaderPDFView: View {
         let revisionID: String?
         let annotationVersion: Int?
         let drawingsAdopted: Bool
+        let inkGeometryAdopted: Bool
         let retry: UUID
     }
 
     private var automaticReload: AutomaticReload? {
         guard document != nil, !locked, !savingRevision else { return nil }
         return .init(revisionID: book.pdfRevisionID, annotationVersion: book.nativePDFAnnotationVersion,
-                     drawingsAdopted: book.nativePDFDrawingAnnotationsAdopted == true, retry: revisionRetry)
+                     drawingsAdopted: book.nativePDFDrawingAnnotationsAdopted == true,
+                     inkGeometryAdopted: book.nativePDFInkGeometryAdopted == true, retry: revisionRetry)
     }
 
     private var needsRevisionReload: Bool {
@@ -6629,6 +6635,7 @@ struct ReaderPDFView: View {
             || (book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion
                 && displayedAnnotationVersion != book.nativePDFAnnotationVersion)
             || (book.nativePDFDrawingAnnotationsAdopted == true && !displayedOriginalDrawingAdoption)
+            || (book.nativePDFInkGeometryAdopted == true && !displayedOriginalInkAdoption)
     }
 
     private func reloadRevision(_ id: String?, keeping location: ReaderLocation? = nil) async {
