@@ -110,6 +110,7 @@ final class ReaderEPUBSVGClips {
             return ReaderEPUBFixedPage.supportsPathDataSize(data)
         }
         func supportsText(_ node: Element, style: [String: String]) -> Bool {
+            if style["display"]?.lowercased() == "none" { return true }
             guard ReaderEPUBFixedPage.supportsSVGText(node, properties: style, geometryOnly: true),
                   ReaderEPUBMarkup.svgTextRoots.contains(node.name) || style["clip-path"].map({ $0 == "none" }) != false,
                   node.name != "textpath" || ReaderEPUBFixedPage.supportsSVGTextPath(style, in: scope.chapter, css: scope.css),

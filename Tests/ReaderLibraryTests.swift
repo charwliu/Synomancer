@@ -6963,6 +6963,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBExportedSVGGlyphPositions(in: root)
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
+        try await checkNativeEPUBOmittedSVGText(in: root)
         try checkNativeEPUBWordSpacing(in: root)
         try checkNativeEPUBFontKerning(in: root)
         try checkNativeEPUBFontFeatures(in: root)
@@ -20374,6 +20375,78 @@ struct ReaderLibraryTests {
             precondition(layout.graphicalLink(at: glyph[glyph.count / 2], onPage: 0) == link)
         }
         print("Native SVG clips retained valid silhouettes around cycles and resolved packaged shapes and glyphs with source styles")
+    }
+
+    private static func checkNativeEPUBOmittedSVGText(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 250" font-family="Menlo" font-size="30">
+          <style>.omit { display: none; } .keep { display: inline; }</style>
+          <defs>
+            <text id="template" x="22" y="148">Clip<tspan class="omit" x="218">Omitted</tspan> word</text>
+            <clipPath id="clip"><use href="#template"/></clipPath>
+            <text id="reference-template" x="22" y="198">Clip word</text>
+            <clipPath id="reference-clip"><use href="#reference-template"/></clipPath>
+          </defs>
+          <text id="visible" x="22 43 64 85 106" y="50">A<tspan id="hidden" class="omit" x="270"><tspan class="keep">Omitted</tspan></tspan><tspan id="remaining">B word</tspan></text>
+          <text x="22 43 64 85 106" y="100">A<tspan id="expected">B word</tspan></text>
+          <rect width="320" height="50" y="111" fill="red" clip-path="url(#clip)"/>
+          <rect width="320" height="50" y="161" fill="red" clip-path="url(#reference-clip)"/>
+          <text x="22" y="239">X<tspan display="none" style="display:inline">Y</tspan>Z</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native omitted SVG text", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        let supports = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supports, "A hidden text subtree must not reject the fixed page")
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        precondition(chapter.searchPassages() == ["AB word", "AB word", "XYZ"])
+        let hidden = chapter.element(withFragment: "hidden")!
+        let remaining = chapter.element(withFragment: "remaining")!.range
+        let expected = chapter.element(withFragment: "expected")!.range
+        precondition(hidden.range.isEmpty)
+        let cfi = chapter.selector(for: remaining)!
+        precondition(chapter.logicalRange(for: cfi) == remaining)
+        precondition(chapter.text.sourcePoint(at: remaining.lowerBound, affinity: .after)?.path
+            == chapter.element(withFragment: "remaining")!.path + [1])
+        for (zoom, size) in [(ReaderWebAppearance.FixedZoom.fitPage, CGSize(width: 256, height: 200)),
+                             (.actualSize, CGSize(width: 320, height: 250))] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: size, appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 320
+            let observed = layout.selectionRects(for: remaining, onPage: 0)
+            let reference = layout.selectionRects(for: expected, onPage: 0)
+            precondition(!observed.isEmpty && observed.count == reference.count)
+            for (actual, target) in zip(observed, reference) {
+                precondition(abs(actual.minX - target.minX) < 0.01 && abs(actual.width - target.width) < 0.01)
+                precondition(abs(target.minY - actual.minY - 50 * scale) < 0.01)
+            }
+            let pageSize = layout.pages[0].size
+            let bitmap = FormulaBitmap.make(size: CGSize(width: pageSize.width * 2, height: pageSize.height * 2))
+            bitmap.scaleBy(x: 2, y: 2)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func redInk(between top: CGFloat, and bottom: CGFloat) -> (count: Int, minX: Int, maxX: Int) {
+                let start = max(0, Int((page.minY + top * scale) * 2))
+                let end = min(bitmap.height, Int((page.minY + bottom * scale) * 2))
+                var result = (0, bitmap.width, -1)
+                for y in start..<end {
+                    for x in 0..<bitmap.width {
+                        let offset = y * bitmap.bytesPerRow + x * 4
+                        guard bytes[offset] > 170 && bytes[offset + 1] < 85 && bytes[offset + 2] < 85 else { continue }
+                        result = (result.0 + 1, min(result.1, x), max(result.2, x))
+                    }
+                }
+                return result
+            }
+            let clipped = redInk(between: 111, and: 161)
+            let referenceClip = redInk(between: 161, and: 211)
+            precondition(referenceClip.count > 300 && abs(clipped.count - referenceClip.count) < referenceClip.count / 12
+                && abs(clipped.minX - referenceClip.minX) <= 1 && abs(clipped.maxX - referenceClip.maxX) <= 1,
+                         "Clipped SVG text must match the equivalent clip: \(clipped), \(referenceClip)")
+        }
+        print("Native SVG omitted display-none spans from positions, source passages and reused glyph clips")
     }
 
     private static func checkNativeEPUBSVGTextClips(in root: URL) async throws {

@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 10
+    static let searchTextVersion = 11
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
@@ -186,16 +186,19 @@ struct ReaderEPUBChapter: Sendable {
     }
 
     func hiddenSVGTextRanges(using css: ReaderEPUBCSS) throws -> [Range<Int>] {
-        try Self.svgTextRanges(in: text, paths: hiddenSVGTextPaths(using: css))
+        try Self.svgTextRanges(in: text, paths: svgTextVisibility(using: css).hidden)
     }
 
-    fileprivate func hiddenSVGTextPaths(using css: ReaderEPUBCSS) throws -> Set<[Int]> {
+    fileprivate func svgTextVisibility(using css: ReaderEPUBCSS) throws -> (hidden: Set<[Int]>, omitted: Set<[Int]>) {
         guard elements.contains(where: {
-            $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name) && !$0.range.isEmpty
-        }), css.hasDisplayOrVisibilityStyles else { return [] }
+            $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name)
+                && (!$0.range.isEmpty || $0.svgDefinitionRange != nil)
+        }), css.hasDisplayOrVisibilityStyles else { return ([], []) }
         var displayNone: Set<[Int]> = []
         var visibilityHidden: Set<[Int]> = []
         var hiddenText: Set<[Int]> = []
+        var textElements: Set<[Int]> = []
+        var omittedText: Set<[Int]> = []
         for element in elements {
             try Task.checkCancellation()
             let parent = Array(element.path.dropLast())
@@ -205,12 +208,18 @@ struct ReaderEPUBChapter: Sendable {
             let excluded = displayNone.contains(parent) || display?.lowercased() == "none"
             if excluded { displayNone.insert(element.path) }
             guard svg else { continue }
+            if textElements.contains(parent) {
+                textElements.insert(element.path)
+                if omittedText.contains(parent) || display?.lowercased() == "none" { omittedText.insert(element.path) }
+            } else if ReaderEPUBMarkup.svgTextRoots.contains(element.name) {
+                textElements.insert(element.path)
+            }
             let visibility = style["visibility"] ?? element.attributes["visibility"]
             let visible = ReaderEPUBFixedPage.svgVisibility(visibility, inheriting: !visibilityHidden.contains(parent))
             if !visible { visibilityHidden.insert(element.path) }
             if (excluded || !visible), !element.range.isEmpty { hiddenText.insert(element.path) }
         }
-        return hiddenText
+        return (hiddenText, omittedText)
     }
 
     func searchPassages() -> [String] {
@@ -478,6 +487,7 @@ struct ReaderEPUBChapterBuilder {
     private var hasViewport = false
     private var svgWhitespace: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
     private var hiddenSVGTextPaths: Set<[Int]> = []
+    private var omittedSVGTextPaths: Set<[Int]> = []
     private var objectImages: ReaderEPUBSVGResources?
 
     init(reference: ReaderEPUBReference, usesMobipocketAttributes: Bool = false,
@@ -514,13 +524,13 @@ struct ReaderEPUBChapterBuilder {
                       }
               }) else { return }
         // Stylesheet selectors depend on the complete tree, including sheets following the text.
-        // Rebuild source spans only for documents whose SVG rules change whitespace handling.
+        // Rebuild source spans when SVG rules affect whitespace or omit inline text from layout.
         var preview = self
         let chapter = preview.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: true,
                                      fixedPageSize: fixedPageSize, sharedStyles: sharedStyles)
         let css = if let stylesheetPublication { ReaderEPUBCSS(chapter: chapter, publication: stylesheetPublication) }
                   else { ReaderEPUBCSS(embeddedSVG: chapter) }
-        let hiddenTextPaths = try chapter.hiddenSVGTextPaths(using: css)
+        let visibility = try chapter.svgTextVisibility(using: css)
         var modes: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
         for element in elements {
             try Task.checkCancellation()
@@ -531,13 +541,13 @@ struct ReaderEPUBChapterBuilder {
             let mode = ReaderEPUBTextBuilder.SVGWhitespace.resolve(css: declarations["white-space"], xml: xml, inherited: inherited)
             if mode != .normal { modes[element.path] = mode }
         }
-        guard elements.contains(where: {
+        guard !visibility.omitted.isEmpty || elements.contains(where: {
             $0.namespace == ReaderEPUBMarkup.svgNamespace
                 && (["tspan", "textpath", "a"].contains($0.name) || ReaderEPUBMarkup.svgTextRoots.contains($0.name)
                     || ReaderEPUBMarkup.svgFlowBlocks.contains($0.name) || ReaderEPUBMarkup.svgFlowSpans.contains($0.name))
                 && modes[$0.path] != nil
         }) else {
-            hiddenSVGTextPaths = hiddenTextPaths
+            hiddenSVGTextPaths = visibility.hidden
             return
         }
         self = .init(reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
@@ -546,7 +556,8 @@ struct ReaderEPUBChapterBuilder {
         text.tracksInlineWhitespace = fixedMarkup
         svgDefinitionText.tracksInlineWhitespace = fixedMarkup
         svgWhitespace = modes
-        hiddenSVGTextPaths = hiddenTextPaths
+        hiddenSVGTextPaths = visibility.hidden
+        omittedSVGTextPaths = visibility.omitted
         self.objectImages = objectImages
         try visit(root, path: [], inherited: context)
     }
@@ -660,7 +671,8 @@ struct ReaderEPUBChapterBuilder {
         context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
         let math = name == "math" && (node.namespace == nil || node.namespace == "http://www.w3.org/1998/Math/MathML")
         let formulaImage = name == "img" && node.attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true
-        let flowBlock = context.inSVGFlow && !context.inSVGFlowRegion && ReaderEPUBMarkup.svgFlowBlocks.contains(name)
+        let omitsText = omittedSVGTextPaths.contains(path)
+        let flowBlock = !omitsText && context.inSVGFlow && !context.inSVGFlowRegion && ReaderEPUBMarkup.svgFlowBlocks.contains(name)
         let block = Self.isBlock(name) || svgText || flowBlock || embedsMarkup || (math && node.attributes["display"] == "block")
         if (svgText || flowBlock) && context.inSVGDefinitions { svgDefinitionText.finishParagraph() }
         if block && !context.inSVGDefinitions { text.finishParagraph() }
@@ -732,8 +744,8 @@ struct ReaderEPUBChapterBuilder {
                 case .text(let value):
                     // CFI counts only element siblings. Character data lies between two even steps.
                     previousChunkLength += value.utf16.count
-                    // A switch's direct character data is outside its selected artwork.
-                    guard !switchesArtwork, !context.inSVGFlowRegion else { continue }
+                    // Skipped text still counts toward its authored CFI offsets.
+                    guard !switchesArtwork, !context.inSVGFlowRegion, !omitsText else { continue }
                     if context.inSVGFlow, ["flowroot", "flowdiv"].contains(name), value.allSatisfy(\.isWhitespace) { continue }
                     let sourcePath = path + [childIndex * 2 + 1]
                     if context.inSVGText, context.fixedMarkup {
@@ -751,7 +763,7 @@ struct ReaderEPUBChapterBuilder {
                 }
             }
         }
-        if context.inSVGFlow, !context.inSVGFlowRegion {
+        if context.inSVGFlow, !context.inSVGFlowRegion, !omitsText {
             if name == "flowline" {
                 if context.inSVGDefinitions { svgDefinitionText.finishFlowLine() }
                 else { text.finishFlowLine() }

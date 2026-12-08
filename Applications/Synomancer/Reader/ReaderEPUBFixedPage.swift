@@ -1179,6 +1179,7 @@ struct ReaderEPUBFixedPage {
         var svgStyles: [[Int]: [String: String]] = [:]
         var svgViewports: [[Int]: CGSize] = [:]
         var svgTextPaths = Set<[Int]>()
+        var omittedSVGTextPaths = Set<[Int]>()
         var legacyFlowPaths = Set<[Int]>()
         var flowGeometryPaths = Set<[Int]>()
         var clipDefinitions = Set<[Int]>()
@@ -1198,6 +1199,12 @@ struct ReaderEPUBFixedPage {
             let clipText = isSVG && (clipTextPaths.contains(parent) || (textRoot
                 && (clipDefinitions.contains(parent) || (clipTextReferences.contains(element.path) && !maskDefinitions.contains(parent)))))
             if isSVG {
+                let display = style["display"] ?? element.attributes["display"]
+                if omittedSVGTextPaths.contains(parent)
+                    || ((svgTextPaths.contains(parent) || clipTextPaths.contains(parent)) && display?.lowercased() == "none") {
+                    omittedSVGTextPaths.insert(element.path)
+                    return true
+                }
                 guard svgElements.contains(element.name) else { return false }
                 let flow = element.name == "flowroot" || legacyFlowPaths.contains(parent)
                 let region = ReaderEPUBMarkup.svgFlowRegions.contains(element.name)
