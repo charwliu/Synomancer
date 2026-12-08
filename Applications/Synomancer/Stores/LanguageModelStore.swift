@@ -46,8 +46,7 @@ final class LanguageModelStore {
         let request = UUID()
         discoveryID = request
         do {
-            let geminiIDs = GeminiConfiguration.modelIDs(in: preferences)
-            let openAIServices = try OpenAIServices.load(in: preferences).filter { $0.enabled }
+            let (geminiIDs, openAIServices) = try remoteConfiguration()
             let hasRemoteModels = !geminiIDs.isEmpty || openAIServices.contains { !$0.modelIDs.isEmpty }
             var localModels: [LocalChatModel] = []
             do {
@@ -71,27 +70,7 @@ final class LanguageModelStore {
                 model.isAvailable = true
                 available.append(model)
             }
-            for id in geminiIDs {
-                let name = "gemini:" + id
-                let model = stored.first(where: { $0.name == name })
-                    ?? LanguageModelSD(name: name, imageSupport: false, modelProvider: .gemini)
-                model.provider = .gemini
-                model.imageSupport = false
-                model.isAvailable = true
-                available.append(model)
-            }
-            for service in openAIServices {
-                for id in service.modelIDs {
-                    let name = service.modelName(id)
-                    let model = stored.first(where: { $0.name == name })
-                        ?? LanguageModelSD(name: name, imageSupport: false, modelProvider: .openai)
-                    model.provider = .openai
-                    model.remoteServiceName = service.name
-                    model.imageSupport = false
-                    model.isAvailable = true
-                    available.append(model)
-                }
-            }
+            available += remoteModels(geminiIDs: geminiIDs, openAIServices: openAIServices, reusing: stored)
             // Old provider rows remain attached to their saved conversations.
             // Never delete them during discovery: their relationship cascades.
             try swiftDataService.saveModels(models: available)
@@ -110,6 +89,46 @@ final class LanguageModelStore {
             AppStore.shared.isReachable = false
             throw error
         }
+    }
+
+    /// Returns the reader's remote choices without scanning the local cache or changing the chat model store.
+    func configuredRemoteModels() throws -> [LanguageModelSD] {
+        let (geminiIDs, services) = try remoteConfiguration()
+        let remoteServices = services.filter { service in
+            guard let host = URL(string: service.baseURL)?.host else { return false }
+            return !OpenAIConfiguration.isLoopbackHost(host)
+        }
+        return remoteModels(geminiIDs: geminiIDs, openAIServices: remoteServices, reusing: [])
+    }
+
+    private func remoteConfiguration() throws -> ([String], [OpenAIService]) {
+        (GeminiConfiguration.modelIDs(in: preferences), try OpenAIServices.load(in: preferences).filter(\.enabled))
+    }
+
+    private func remoteModels(geminiIDs: [String], openAIServices: [OpenAIService],
+                              reusing stored: [LanguageModelSD]) -> [LanguageModelSD] {
+        let gemini = geminiIDs.map { id in
+            let name = "gemini:" + id
+            let model = stored.first(where: { $0.name == name })
+                ?? LanguageModelSD(name: name, imageSupport: false, modelProvider: .gemini)
+            model.provider = .gemini
+            model.imageSupport = false
+            model.isAvailable = true
+            return model
+        }
+        let openAI = openAIServices.flatMap { service in
+            service.modelIDs.map { id in
+                let name = service.modelName(id)
+                let model = stored.first(where: { $0.name == name })
+                    ?? LanguageModelSD(name: name, imageSupport: false, modelProvider: .openai)
+                model.provider = .openai
+                model.remoteServiceName = service.name
+                model.imageSupport = false
+                model.isAvailable = true
+                return model
+            }
+        }
+        return gemini + openAI
     }
 
     func deleteAllModels() async throws {

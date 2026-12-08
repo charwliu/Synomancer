@@ -93,10 +93,7 @@ struct OpenAIConfiguration: Sendable {
               parts.port == nil || (1...65535).contains(parts.port!) else {
             throw OpenAIError.message("Enter an absolute HTTP(S) Base URL without credentials, query or fragment.")
         }
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        let loopback = host == "localhost" || host == "[::1]" || host == "::1" ||
-            (octets.count == 4 && octets[0] == "127" && octets.allSatisfy { part in Int(part).map { (0...255).contains($0) && String($0) == part } ?? false })
-        guard scheme == "https" || loopback else {
+        guard scheme == "https" || isLoopbackHost(host) else {
             throw OpenAIError.message("Use HTTPS for remote APIs. HTTP is allowed only for loopback servers.")
         }
         parts.scheme = scheme
@@ -105,6 +102,13 @@ struct OpenAIConfiguration: Sendable {
         while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
         guard let url = parts.url else { throw OpenAIError.message("Invalid Base URL.") }
         return url
+    }
+
+    static func isLoopbackHost(_ hostname: String) -> Bool {
+        let host = hostname.lowercased()
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return host == "localhost" || host == "[::1]" || host == "::1" ||
+            (octets.count == 4 && octets[0] == "127" && octets.allSatisfy { part in Int(part).map { (0...255).contains($0) && String($0) == part } ?? false })
     }
 
     static func keychainAccount(for baseURL: URL) -> String {

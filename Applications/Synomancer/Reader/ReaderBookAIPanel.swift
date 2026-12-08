@@ -480,6 +480,14 @@ struct ReaderBookAIPanel: View {
         return pdfAccess ?? (book.requiresPassword ? .locked : .needsDocument)
     }
 
+    private var remoteModelsOnly: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     @ViewBuilder
     var body: some View {
         if book.removedAt != nil {
@@ -493,11 +501,15 @@ struct ReaderBookAIPanel: View {
             case .copyingRestricted:
                 ContentUnavailableView("AI Chat Unavailable", systemImage: "lock",
                                        description: Text("This PDF restricts access to its text."))
+            case .localOnly where remoteModelsOnly:
+                ContentUnavailableView("AI Chat Unavailable", systemImage: "lock",
+                                       description: Text("This PDF allows on-device AI only."))
             case .localOnly, .unrestricted:
                 ReaderSourceAIPanel(
                     key: .book(book.generation, revision: (revisionID ?? book.pdfRevisionID ?? book.epubRevisionID)?.lowercased()),
                     source: .init(title: book.title, author: book.author, format: book.format.rawValue.uppercased()),
                     isPrivate: access == .localOnly,
+                    remoteModelsOnly: remoteModelsOnly,
                     readSelection: readSelection,
                     readCurrentText: readCurrentText,
                     readBookPassages: readBookPassages,
@@ -528,6 +540,7 @@ struct ReaderSourceAIPanel: View {
     let key: ReaderBookAIWorkspace.Key
     let source: ReaderAISource
     var isPrivate = false
+    var remoteModelsOnly = false
     var readNote: (@MainActor () async throws -> ReaderNoteRevision)? = nil
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
     var readCurrentText: (() -> ReaderAICurrentText?)? = nil
@@ -546,7 +559,8 @@ struct ReaderSourceAIPanel: View {
     var body: some View {
         Group {
             if let active, active.id == conversationID {
-                ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection,
+                ReaderSourceAIChat(source: source, conversation: active.conversation,
+                                   remoteModelsOnly: remoteModelsOnly, readSelection: readSelection,
                                    readCurrentText: readCurrentText, readBookPassages: readBookPassages, readNote: readNote,
                                    readSummarySource: readSummarySource,
                                    openCitation: openCitation, appendToNote: appendToNote)
@@ -598,6 +612,7 @@ private struct ReaderSourceAIChat: View {
 
     let source: ReaderAISource
     @Bindable var conversation: ReaderBookAIConversation
+    let remoteModelsOnly: Bool
     let readSelection: (() async -> ReaderAITextPassage?)?
     let readCurrentText: (() -> ReaderAICurrentText?)?
     let readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])?
@@ -613,13 +628,16 @@ private struct ReaderSourceAIChat: View {
     @State private var preparingCoverage: (completed: Int, total: Int)?
     @State private var searchesBook = false
     @State private var models = LanguageModelStore.shared
+    @State private var remoteModels: [LanguageModelSD] = []
+    @State private var modelConfigurationError: String?
     @State private var saveRequest: SaveRequest?
     @State private var externalRequest: ExternalRequest?
     @State private var summaryPreview: SummaryPreview?
     @State private var confirmingClear = false
 
     private var availableModels: [LanguageModelSD] {
-        models.models.filter { $0.isAvailable && (!conversation.isPrivate || $0.provider == .mlx) }
+        if remoteModelsOnly { return conversation.isPrivate ? [] : remoteModels }
+        return models.models.filter { $0.isAvailable && (!conversation.isPrivate || $0.provider == .mlx) }
     }
 
     private var selectedModel: LanguageModelSD? {
@@ -629,8 +647,9 @@ private struct ReaderSourceAIChat: View {
     private var titleModel: ReaderAIAnswerSaveView.TitleModel? {
         if let model = selectedModel, model.isAvailable {
             if model.provider == .mlx { return .local(model.requestModelID) }
-            if let external = try? ReaderAIExternalModel(model: model) { return .external(external) }
+            if let external = try? externalModel(for: model) { return .external(external) }
         }
+        guard !remoteModelsOnly else { return nil }
         return models.models.first { $0.provider == .mlx && $0.isAvailable }.map { .local($0.requestModelID) }
     }
 
@@ -720,6 +739,10 @@ private struct ReaderSourceAIChat: View {
         }
         .task { await conversation.refresh() }
         .task {
+            if remoteModelsOnly {
+                refreshRemoteModels()
+                return
+            }
             do {
                 if models.models.isEmpty { try await models.loadModels() }
                 guard !Task.isCancelled, !conversation.closed else { return }
@@ -733,6 +756,27 @@ private struct ReaderSourceAIChat: View {
                 if !Task.isCancelled, !conversation.closed { conversation.feedback = error.localizedDescription }
             }
         }
+        .onChange(of: models.models.map(\.displayName)) { _, _ in
+            if remoteModelsOnly { refreshRemoteModels() }
+        }
+    }
+
+    private func refreshRemoteModels() {
+        guard !Task.isCancelled, !conversation.closed else { return }
+        do {
+            remoteModels = try models.configuredRemoteModels()
+            modelConfigurationError = nil
+        } catch {
+            remoteModels = []
+            modelConfigurationError = error.localizedDescription
+        }
+        if selectedModel == nil { conversation.modelName = nil }
+    }
+
+    private func externalModel(for model: LanguageModelSD) throws -> ReaderAIExternalModel? {
+        guard let external = try ReaderAIExternalModel(model: model) else { return nil }
+        if remoteModelsOnly, let host = external.endpoint.host, OpenAIConfiguration.isLoopbackHost(host) { return nil }
+        return external
     }
 
     @ViewBuilder
@@ -869,7 +913,7 @@ private struct ReaderSourceAIChat: View {
         }
         guard !conversation.isPrivate else { return }
         do {
-            guard let external = try ReaderAIExternalModel(model: model) else {
+            guard let external = try externalModel(for: model) else {
                 conversation.feedback = String(localized: "This model is unavailable. Choose another model.")
                 return
             }
@@ -885,7 +929,7 @@ private struct ReaderSourceAIChat: View {
         let destination: ReaderBookAIConversation.Destination
         do {
             if model.provider == .mlx { destination = .local(modelID: model.requestModelID) }
-            else if !conversation.isPrivate, let external = try ReaderAIExternalModel(model: model) { destination = .external(external) }
+            else if !conversation.isPrivate, let external = try externalModel(for: model) { destination = .external(external) }
             else { return }
         } catch {
             conversation.feedback = error.localizedDescription
@@ -967,6 +1011,7 @@ private struct ReaderSourceAIChat: View {
                     Text("Book details as context").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let modelConfigurationError { Text(modelConfigurationError).font(.caption).foregroundStyle(.secondary) }
             if let feedback = conversation.feedback { Text(feedback).font(.caption).foregroundStyle(.secondary) }
             if let progress = preparingCoverage {
                 ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))) {
@@ -1031,8 +1076,12 @@ private struct ReaderSourceAIChat: View {
     @ViewBuilder
     private var modelPicker: some View {
         if availableModels.isEmpty {
-            Text(conversation.isPrivate ? "No Local Model Available" : "No AI Model Available")
-                .font(.caption).foregroundStyle(.secondary)
+            if remoteModelsOnly {
+                Text("Configure a remote model in Settings").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(conversation.isPrivate ? "No Local Model Available" : "No AI Model Available")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         } else {
             Picker("AI Model", selection: $conversation.modelName) {
                 if selectedModel == nil {

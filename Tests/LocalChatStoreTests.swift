@@ -43,6 +43,7 @@ struct LocalChatStoreTests {
         precondition(preferences.string(forKey: "defaultMLXModel") == selected.name)
         print("PASS: MLX discovery/selection preserves old provider rows and conversations")
 
+        try readerRemoteModelTests(data: data, preferences: preferences, models: models)
         try await remoteModelTests(data: data, preferences: preferences, models: models)
         try await multipleServiceTests(data: data, preferences: preferences, models: models)
         if CommandLine.arguments.contains("--remote-only") { return }
@@ -119,6 +120,37 @@ struct LocalChatStoreTests {
         print("PASS: shortcut completion uses local MLX and queues the complete response")
         precondition(spoken.count == 2)
 
+    }
+
+    static func readerRemoteModelTests(data: SwiftDataService, preferences: UserDefaults, models: LanguageModelStore) throws {
+        let cache = preferences.string(forKey: SpeechCacheAccess.homeKey)
+        defer {
+            preferences.set(cache, forKey: SpeechCacheAccess.homeKey)
+            preferences.removeObject(forKey: "geminiEnabled")
+            preferences.removeObject(forKey: "geminiModels")
+            preferences.removeObject(forKey: OpenAIServices.preferencesKey)
+        }
+        preferences.set("/private/tmp/nonexistent-HF-\(UUID())", forKey: SpeechCacheAccess.homeKey)
+        let empty = try models.configuredRemoteModels()
+        precondition(empty.isEmpty)
+
+        preferences.set(true, forKey: "geminiEnabled")
+        preferences.set("reader-fixture", forKey: "geminiModels")
+        let remote = OpenAIService(name: "Remote fixture", baseURL: "https://model.example/v1", models: "reader-fixture", enabled: true)
+        let loopback = OpenAIService(name: "On-device fixture", baseURL: "http://127.0.0.1:8123/v1", models: "local-fixture", enabled: true)
+        let disabled = OpenAIService(name: "Disabled fixture", models: "disabled-fixture")
+        try OpenAIServices.save([remote, loopback, disabled], in: preferences)
+
+        let saved = try data.fetchModels().map(\.name).sorted()
+        let selected = models.selectedModel
+        let choices = try models.configuredRemoteModels()
+        precondition(choices.map(\.name) == ["gemini:reader-fixture", remote.modelName("reader-fixture")])
+        precondition(choices.allSatisfy(\.isAvailable) && choices.last?.displayName == "Remote fixture · reader-fixture")
+        precondition(models.selectedModel === selected && selected?.provider == .mlx)
+        precondition(models.models.allSatisfy { $0.provider == .mlx })
+        let savedAfterLookup = try data.fetchModels().map(\.name).sorted()
+        precondition(savedAfterLookup == saved)
+        print("PASS: reader remote choices bypass missing HF_HOME and preserve the shared local chat models")
     }
 
     static func remoteModelTests(data: SwiftDataService, preferences: UserDefaults, models: LanguageModelStore) async throws {
