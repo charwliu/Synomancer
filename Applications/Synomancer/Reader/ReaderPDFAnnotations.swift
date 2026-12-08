@@ -297,8 +297,9 @@ enum ReaderPDFShapeDrawing {
             line.move(to: endpoints[0])
             line.addLine(to: endpoints[1])
             let ends = style(for: mark, stroke: nil).ends
-            if ends != .none { addArrowhead(from: endpoints[0], to: endpoints[1], width: width, to: line) }
-            if ends == .doubleArrow { addArrowhead(from: endpoints[1], to: endpoints[0], width: width, to: line) }
+            let heads = arrowheads(endpoints, ends: ends, width: width)
+            if heads.contains(where: { $0.contains(point) }) { return true }
+            for head in heads { line.addPath(head) }
             return line.copy(strokingWithWidth: width + 2 * tolerance, lineCap: .round, lineJoin: .round,
                              miterLimit: 1).contains(point)
         }
@@ -345,7 +346,15 @@ enum ReaderPDFShapeDrawing {
             }
         }
         guard let stroke = style.stroke else { return }
-        context.setStrokeColor(stroke.cgColor)
+        let heads = kind == .arrow ? arrowheads(endpoints, ends: style.ends, width: style.width) : []
+        let color = stroke.cgColor
+        if !heads.isEmpty {
+            // Composite the shaft and heads together so their overlap has the same opacity.
+            context.setAlpha(style.opacity * color.alpha)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+        let paint = heads.isEmpty ? color : color.copy(alpha: 1) ?? color
+        context.setStrokeColor(paint)
         context.setLineWidth(style.width)
         context.setLineCap(.round)
         context.setLineJoin(.round)
@@ -357,12 +366,14 @@ enum ReaderPDFShapeDrawing {
             context.addPath(path)
         }
         context.strokePath()
-        if kind == .arrow, style.ends != .none {
+        if !heads.isEmpty {
             context.setLineDash(phase: 0, lengths: [])
-            drawArrow(from: endpoints[0], to: endpoints[1], width: style.width, in: context)
-            if style.ends == .doubleArrow {
-                drawArrow(from: endpoints[1], to: endpoints[0], width: style.width, in: context)
+            context.setFillColor(paint)
+            for head in heads {
+                context.addPath(head)
+                context.drawPath(using: .fillStroke)
             }
+            context.endTransparencyLayer()
         }
     }
 
@@ -399,20 +410,22 @@ enum ReaderPDFShapeDrawing {
         }
     }
 
-    private static func drawArrow(from start: CGPoint, to end: CGPoint, width: CGFloat, in context: CGContext) {
-        let path = CGMutablePath()
-        addArrowhead(from: start, to: end, width: width, to: path)
-        context.addPath(path)
-        context.strokePath()
+    private static func arrowheads(_ endpoints: [CGPoint], ends: ReaderPDFShapeStyle.Ends, width: CGFloat) -> [CGPath] {
+        guard ends != .none, endpoints[0] != endpoints[1] else { return [] }
+        let forward = arrowhead(from: endpoints[0], to: endpoints[1], width: width)
+        return ends == .doubleArrow ? [forward, arrowhead(from: endpoints[1], to: endpoints[0], width: width)] : [forward]
     }
 
-    private static func addArrowhead(from start: CGPoint, to end: CGPoint, width: CGFloat, to path: CGMutablePath) {
+    private static func arrowhead(from start: CGPoint, to end: CGPoint, width: CGFloat) -> CGPath {
         let angle = atan2(end.y - start.y, end.x - start.x)
         let length = min(max(4, width * 3), hypot(end.x - start.x, end.y - start.y) / 3)
+        let path = CGMutablePath()
+        path.move(to: end)
         for turn in [-CGFloat.pi / 6, .pi / 6] {
-            path.move(to: end)
             path.addLine(to: CGPoint(x: end.x - length * cos(angle + turn), y: end.y - length * sin(angle + turn)))
         }
+        path.closeSubpath()
+        return path
     }
 
     private static func drawPattern(_ pattern: ReaderPDFShapeStyle.Pattern, in rect: CGRect, context: CGContext) {
@@ -864,6 +877,8 @@ enum ReaderPDFAnnotations {
         guard mark.hasValidGeometry else { return nil }
         let inlineNote = mark.isInlineNote && page != nil
         let textStyle = mark.textStyle ?? (inlineNote ? ReaderPDFTextStyle() : nil)
+        let shapeStyle = mark.shapeStyle ?? (mark.kind == .arrow && mark.nativeOriginID == nil
+            ? ReaderPDFShapeDrawing.style(for: mark, stroke: components(defaultColor(for: mark))) : nil)
         let waveRegions = mark.kind == .squiggly ? underlineRegions(for: mark) : []
         let bounds = if let textStyle, let page {
             inlineTextBounds(for: mark.contents, style: textStyle, anchor: mark.bounds,
@@ -917,7 +932,7 @@ enum ReaderPDFAnnotations {
             underline.regions = waveRegions
             underline.pageQuadrilaterals = markupQuadrilaterals(for: mark)
             annotation = underline
-        } else if let shapeStyle = mark.shapeStyle {
+        } else if let shapeStyle {
             let shape = ReaderPDFStyledShape(bounds: bounds, forType: subtype, withProperties: nil)
             shape.shape = mark.kind
             shape.style = shapeStyle
@@ -992,7 +1007,7 @@ enum ReaderPDFAnnotations {
             annotation.color = textStyle.background.map(platformColor) ?? .clear
             annotation.border = border(width: 0)
         }
-        if let style = mark.shapeStyle {
+        if let style = shapeStyle {
             annotation.color = style.stroke.map(platformColor) ?? .clear
             annotation.interiorColor = style.fill.map(platformColor)
             annotation.border = border(width: style.width)
@@ -1001,8 +1016,9 @@ enum ReaderPDFAnnotations {
                 annotation.border?.dashPattern = style.line.dashes.map { NSNumber(value: Double($0)) }
             }
             if mark.kind == .arrow {
-                annotation.startLineStyle = style.ends == .doubleArrow ? .openArrow : .none
-                annotation.endLineStyle = style.ends == .none ? .none : .openArrow
+                annotation.startLineStyle = style.ends == .doubleArrow ? .closedArrow : .none
+                annotation.endLineStyle = style.ends == .none ? .none : .closedArrow
+                annotation.interiorColor = style.stroke.map(platformColor)
             }
         }
         if let style = mark.penStyle {

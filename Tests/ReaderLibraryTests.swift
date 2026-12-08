@@ -314,6 +314,7 @@ struct ReaderLibraryTests {
         try await checkPDFRectangleNavigation()
         try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
         checkEditablePDFAnnotationHits()
+        checkPDFArrowheads()
         checkPDFTextResizeFromBothEdges()
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
@@ -3618,6 +3619,41 @@ struct ReaderLibraryTests {
         await writer.flush(bookID: first.id)
         let finished = try await library.snapshot().books.first { $0.id == first.id }
         precondition(finished?.status == .finished && finished?.location == lastPage)
+    }
+
+    private static func checkPDFArrowheads() {
+        let bounds = CGRect(x: 0, y: 0, width: 240, height: 160)
+        let endpoints = [CGPoint(x: 28, y: 80), CGPoint(x: 208, y: 80)]
+
+        func alphaValues(for style: ReaderPDFShapeStyle, points: [CGPoint]) -> [Int] {
+            let bitmap = CGContext(data: nil, width: Int(bounds.width), height: Int(bounds.height), bitsPerComponent: 8,
+                                   bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ReaderPDFShapeDrawing.draw(.arrow, style: style, bounds: bounds, endpoints: endpoints, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            return points.map { point in
+                let row = Int(bounds.height - 1 - point.y)
+                return Int(bytes[row * bitmap.bytesPerRow + Int(point.x) * 4 + 3])
+            }
+        }
+
+        var style = ReaderPDFShapeStyle(width: 12)
+        let head = [CGPoint(x: 179, y: 71), CGPoint(x: 179, y: 89)]
+        precondition(alphaValues(for: style, points: head) == [255, 255], "Both sides of the arrowhead must be filled")
+
+        style.ends = .doubleArrow
+        style.opacity = 0.5
+        style.stroke = .init(red: 1, green: 0, blue: 0, alpha: 0.8)
+        let otherHead = head.map { CGPoint(x: endpoints[0].x + endpoints[1].x - $0.x, y: $0.y) }
+        let shaftAndJoin = [CGPoint(x: 120, y: 80), CGPoint(x: 179, y: 80), CGPoint(x: 57, y: 80)]
+        let samples = alphaValues(for: style, points: head + otherHead + shaftAndJoin)
+        precondition(samples.allSatisfy { abs($0 - 102) <= 2 }, "Arrowheads and the shaft must share a uniform opacity")
+
+        style.line = .dashed
+        precondition(alphaValues(for: style, points: head + otherHead).allSatisfy { abs($0 - 102) <= 2 })
+        style.ends = .none
+        precondition(alphaValues(for: style, points: head) == [0, 0], "A plain line must have no arrowhead")
+        print("PDF arrowheads filled both sides with uniform opacity")
     }
 
     private static func checkPDFTextResizeFromBothEdges() {
