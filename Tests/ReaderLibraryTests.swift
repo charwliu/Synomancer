@@ -162,6 +162,7 @@ struct ReaderLibraryTests {
         precondition(one.id == copy.id && one.id != two.id)
         checkReaderTabs(first: one, second: two)
         checkPDFNavigation()
+        checkPDFSlideDrawing()
         try await checkPDFRestoreAcrossFocusChanges(source: second)
         try await checkPDFSearchRegionNavigation(in: temporary)
         try checkPDFTranslation(in: temporary)
@@ -3200,6 +3201,49 @@ struct ReaderLibraryTests {
         window.setContentSize(CGSize(width: 480, height: 420))
         let reflowed = try await restore(.history(destination, page: page, fingerprint: fingerprint))
         precondition(reflowed == .visible && view.isReadingPageVisible(page, region: lower))
+    }
+
+    @MainActor
+    private static func checkPDFSlideDrawing() {
+        let bytes = NSMutableData()
+        let consumer = CGDataConsumer(data: bytes)!
+        var media = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let writer = CGContext(consumer: consumer, mediaBox: &media, nil)!
+        writer.beginPDFPage(nil)
+        let colors: [(CGFloat, CGFloat, CGFloat)] = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)]
+        for (index, color) in colors.enumerated() {
+            writer.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
+            writer.fill(CGRect(x: 50 + (index % 2) * 100, y: 60 + (index / 2) * 125, width: 100, height: 125))
+        }
+        writer.endPDFPage()
+        writer.closePDF()
+        let document = PDFDocument(data: bytes as Data)!
+        let page = document.page(at: 0)!
+        page.setBounds(CGRect(x: 50, y: 60, width: 200, height: 250), for: .cropBox)
+        let paper = CGRect(x: 13, y: 11, width: 100, height: 125)
+        let viewport = CGSize(width: 128, height: 152)
+        let samples = [CGPoint(x: 38, y: 42), CGPoint(x: 88, y: 42), CGPoint(x: 38, y: 104), CGPoint(x: 88, y: 104)]
+        let expectedCorners = [[2, 3, 0, 1], [0, 2, 1, 3], [1, 0, 3, 2], [3, 1, 2, 0]]
+        let background = CGColor(gray: 0, alpha: 1)
+        for (index, rotation) in [0, 90, 180, 270].enumerated() {
+            page.rotation = rotation
+            let scene = ReaderPageTurnScene(identity: UUID(), viewport: viewport, paper: paper,
+                                            paperColor: background, background: background) { context in
+                ReaderPDFNavigationView.drawSlidePage(page, box: .cropBox, in: paper, to: context)
+            }
+            let image = scene.snapshot(scale: 2, maximumDimension: 4096)!
+            precondition(image.width == 256 && image.height == 304)
+            let pixels = image.dataProvider!.data! as Data
+            for (point, corner) in zip(samples, expectedCorners[index]) {
+                let offset = Int(point.y * 2) * image.bytesPerRow + Int(point.x * 2) * 4
+                let color = colors[corner]
+                precondition(pixels[offset] == UInt8(255 * color.0))
+                precondition(pixels[offset + 1] == UInt8(255 * color.1))
+                precondition(pixels[offset + 2] == UInt8(255 * color.2))
+            }
+            precondition(pixels[0..<3].allSatisfy { $0 == 0 })
+        }
+        print("Mac PDF slide rendered Retina pixels, offset crop boxes, and four page rotations")
     }
 
     private static func checkPDFNavigation() {

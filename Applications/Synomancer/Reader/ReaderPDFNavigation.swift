@@ -229,6 +229,9 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
     static let readingViewportDidChange = Notification.Name("ReaderPDFReadingViewportDidChange")
+    #if os(macOS)
+    var animatePageTurn: ((Bool) -> Bool)?
+    #endif
     typealias RecognizedWordCompletion = @MainActor (ReaderPDFOCRWordSelection?) -> Void
     typealias RecognizedWordFinder = @MainActor (PDFPage, CGPoint, @escaping RecognizedWordCompletion) -> Bool
     private final class LinkDelegate: NSObject, PDFViewDelegate {

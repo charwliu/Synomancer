@@ -58,6 +58,8 @@ struct ReaderPDFView: View {
     @State private var positionBadgeSize = CGSize.zero
     @State private var pageArrowsVisible = false
     @State private var slideIdentity = UUID()
+    @State private var readySlideIdentity: UUID?
+    @State private var finishSlideHandoff: Task<Void, Never>?
     @AppStorage("reader.pdf.animateTrackpadTurns") private var animateTrackpadTurns = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var viewportWidth: CGFloat = 0
@@ -544,6 +546,11 @@ struct ReaderPDFView: View {
             if event.object as? PDFDocument === document { isSearching = false }
         }
         .onDisappear {
+            #if os(macOS)
+            finishSlideHandoff?.cancel()
+            finishSlideHandoff = nil
+            pdfView.animatePageTurn = nil
+            #endif
             recognizedWordWork?.task.cancel()
             recognizedWordWork = nil
             preparingPageExport?.cancel()
@@ -652,8 +659,10 @@ struct ReaderPDFView: View {
                                                    reportedVisibility: arrowVisibility) { right in
                                 #if os(macOS)
                                 pane?.activate()
-                                #endif
+                                turnWithArrow(right)
+                                #else
                                 turnAdjacentPage(right, viewport: pdfView.pageTurnViewport)
+                                #endif
                             }
                             #if os(iOS)
                             .allowsHitTesting(!pdfView.usesStablePageTurns)
@@ -934,6 +943,9 @@ struct ReaderPDFView: View {
     #endif
 
     private func turnWithArrow(_ right: Bool) {
+        #if os(macOS)
+        if canUsePageArrows, canTurnWithTrackpad(), pdfView.animatePageTurn?(right != pdfView.displaysRTL) == true { return }
+        #endif
         turnAdjacentPage(right, viewport: nil)
     }
 
@@ -981,7 +993,8 @@ struct ReaderPDFView: View {
                                   canTurn: { trackpadTarget(onRight: $0) != nil },
                                   directTurn: { right in
                 if let page = trackpadTarget(onRight: right) { turnWithTrackpad(to: page) }
-            }) { right in
+            }, configureCommands: { pdfView.animatePageTurn = $0 }, tracksPagePaint: true,
+                                  paintedPresentation: readySlideIdentity) { right in
                 guard let source = pdfView.readingCurrentPage,
                       let target = trackpadTarget(onRight: right),
                       let document = pdfView.document,
@@ -990,7 +1003,7 @@ struct ReaderPDFView: View {
                 else { return nil }
                 return ReaderPageTurnDestination(scene: next) {
                     guard pdfView.readingCurrentPage === source, trackpadTarget(onRight: right) === target else { return false }
-                    turnWithTrackpad(to: target)
+                    turnWithTrackpad(to: target, keepsPreview: true)
                     return true
                 }
             }
@@ -1019,9 +1032,23 @@ struct ReaderPDFView: View {
         return pdfView.rowSize(for: page).width <= pdfView.bounds.width + 1
     }
 
-    private func turnWithTrackpad(to page: PDFPage) {
+    private func turnWithTrackpad(to page: PDFPage, keepsPreview: Bool = false) {
+        finishSlideHandoff?.cancel()
+        finishSlideHandoff = nil
         pane?.activate()
         navigate(preservesOCRCitation: true) { pdfView.go(toReaderPage: page) }
+        guard keepsPreview, pdfView.readingCurrentPage === page else { return }
+        // A page change is reported before PDFKit has replaced its initial tiles.
+        // Give the onscreen document time to render underneath the full-resolution preview.
+        slideIdentity = UUID()
+        let presentation = slideIdentity
+        finishSlideHandoff = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(140)) }
+            catch { return }
+            guard pdfView.readingCurrentPage === page, slideIdentity == presentation else { return }
+            readySlideIdentity = presentation
+            finishSlideHandoff = nil
+        }
     }
     #endif
 

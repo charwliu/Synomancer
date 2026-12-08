@@ -11,22 +11,30 @@ extension ReaderPDFNavigationView {
         let box = displayBox
         let background = backgroundColor.cgColor
         let frame = CGRect(origin: .zero, size: viewport)
-        let scale = min(1.5, 1500 / max(viewport.width, viewport.height))
         return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: frame,
                                    paperColor: background, background: background) { context in
             for (page, rect) in zip(pages, rects) where rect.intersects(frame) && !rect.isEmpty {
-                let imageScale = min(scale, 1500 / max(rect.width, rect.height))
-                let size = CGSize(width: rect.width * imageScale, height: rect.height * imageScale)
-                let thumbnail = page.thumbnail(of: size, for: box)
-                var proposed = CGRect(origin: .zero, size: thumbnail.size)
-                guard let image = thumbnail.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else { continue }
-                context.saveGState()
-                context.translateBy(x: rect.minX, y: rect.maxY)
-                context.scaleBy(x: 1, y: -1)
-                context.draw(image, in: CGRect(origin: .zero, size: rect.size))
-                context.restoreGState()
+                Self.drawSlidePage(page, box: box, in: rect, to: context)
             }
         }
+    }
+
+    static func drawSlidePage(_ page: PDFPage, box: PDFDisplayBox, in rect: CGRect, to context: CGContext) {
+        let size = slidePageSize(page, box: box)
+        guard size.width > 0, size.height > 0 else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: rect)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(rect)
+        context.translateBy(x: rect.minX, y: rect.maxY)
+        context.scaleBy(x: rect.width / size.width, y: -rect.height / size.height)
+        page.draw(with: box, to: context)
+    }
+
+    private static func slidePageSize(_ page: PDFPage, box: PDFDisplayBox) -> CGSize {
+        let size = page.bounds(for: box).size
+        return page.rotation.isMultiple(of: 180) ? size : CGSize(width: size.height, height: size.width)
     }
 
     private func visibleSlideRect(for page: PDFPage) -> CGRect {
@@ -36,10 +44,7 @@ extension ReaderPDFNavigationView {
     }
 
     private func proposedSlideRects(for pages: [PDFPage], viewport: CGSize) -> [CGRect] {
-        let sizes = pages.map { page in
-            let size = page.bounds(for: displayBox).size
-            return page.rotation.isMultiple(of: 180) ? size : CGSize(width: size.height, height: size.width)
-        }
+        let sizes = pages.map { Self.slidePageSize($0, box: displayBox) }
         let rowWidth = sizes.reduce(0) { $0 + $1.width }
         let rowHeight = sizes.map(\.height).max() ?? 0
         guard rowWidth > 0, rowHeight > 0 else { return [] }
