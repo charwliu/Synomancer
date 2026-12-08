@@ -1,4 +1,7 @@
 import PDFKit
+#if os(iOS)
+import UIKit
+#endif
 
 enum ReaderPDFFitMode {
     case page, width
@@ -18,9 +21,13 @@ extension PDFView {
     func applyReaderPageLayout(_ mode: PDFDisplayMode) {
         let page = currentPage
         #if os(iOS)
-        let usesPager = mode == .singlePage
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let usesPager = mode == .singlePage && !isPad
         if !usesPager && isUsingPageViewController {
             usePageViewController(false)
+        }
+        if isPad {
+            displaysPageBreaks = mode != .singlePage
         }
         displayMode = mode
         displayDirection = usesPager ? .horizontal : .vertical
@@ -116,6 +123,33 @@ struct ReaderPDFScrollAxis {
 struct ReaderPDFScrollMetrics: Equatable {
     let fraction: Double
     let visibleFraction: Double
+}
+
+struct ReaderPDFPageTurnViewport {
+    let scale: CGFloat
+    let horizontalFraction: Double
+    let verticalFraction: Double
+}
+
+enum ReaderPDFPanDirection: Equatable {
+    case left, right, up, down
+
+    init(movement: CGPoint) {
+        // Dragging the paper to the left or up moves the viewport forward.
+        if abs(movement.x) > abs(movement.y) {
+            self = movement.x < 0 ? .right : .left
+        } else {
+            self = movement.y < 0 ? .down : .up
+        }
+    }
+
+    var isHorizontal: Bool { self == .left || self == .right }
+    var advances: Bool { self == .right || self == .down }
+
+    func distance(in movement: CGPoint) -> CGFloat {
+        let translation = isHorizontal ? movement.x : movement.y
+        return advances ? -translation : translation
+    }
 }
 
 struct ReaderPDFPositionTrack {

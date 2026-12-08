@@ -207,6 +207,7 @@ final class ReaderEPUBLayout {
         let markID: String?
         let range: Range<Int>
         let color: ReaderTextMark.Color
+        var style: ReaderTextMark.Style?
     }
 
     struct SelectionCaret {
@@ -1739,20 +1740,21 @@ final class ReaderEPUBLayout {
         return nil
     }
 
-    func tableSelectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
+    func tableSelectionRects(for selection: Range<Int>, onPage index: Int, underline: Bool = false) -> [CGRect] {
         guard pages.indices.contains(index), let table = pages[index].table else { return [] }
         let columns = table.fragment.cells.filter { selection.overlaps($0.source.range) }
             .map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
-        return selectionRects(for: selection, in: columns)
+        return selectionRects(for: selection, in: columns, underline: underline)
     }
 
-    private func selectionRects(for selection: Range<Int>, in columns: [Column]) -> [CGRect] {
+    private func selectionRects(for selection: Range<Int>, in columns: [Column], underline: Bool = false) -> [CGRect] {
         let selection = chapter.expandingFormulas(in: selection)
         let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
         let end = text.layoutOffset(forSource: selection.upperBound, affinity: .before)
         var rectangles: [CGRect] = []
         for column in columns {
             for line in column.lines where start < line.layoutRange.upperBound && end > line.layoutRange.lowerBound {
+                let firstRect = rectangles.count
                 let formulas = formulaPlacements(on: line).filter { selection.overlaps($0.item.formula.range) }
                 rectangles += formulas.map { $0.rect.intersection(column.bounds) }.filter { !$0.isEmpty }
                 let combinations = combinedPlacements(on: line).filter { selection.overlaps($0.item.group.source) }
@@ -1787,9 +1789,24 @@ final class ReaderEPUBLayout {
                         if !rect.isNull, rect.width > 0, rect.height > 0 { rectangles.append(rect) }
                     }
                 }
+                if underline {
+                    for index in firstRect..<rectangles.count {
+                        rectangles[index] = underlineRect(rectangles[index], mode: line.mode)
+                    }
+                }
             }
         }
         return rectangles
+    }
+
+    private func underlineRect(_ rect: CGRect, mode: ReaderEPUBWritingMode) -> CGRect {
+        if mode == .horizontal {
+            let thickness = min(2.5, rect.height * 0.09)
+            return CGRect(x: rect.minX, y: rect.maxY - thickness, width: rect.width, height: thickness)
+        }
+        let thickness = min(2.5, rect.width * 0.09)
+        let x = mode == .verticalRightToLeft ? rect.maxX - thickness : rect.minX
+        return CGRect(x: x, y: rect.minY, width: thickness, height: rect.height)
     }
 
     /// The caller provides a context whose origin is the top left and whose y axis points down.
@@ -1835,7 +1852,8 @@ final class ReaderEPUBLayout {
 
     private func drawHighlights(page index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
                                 table: Bool = false) {
-        func fill(_ range: Range<Int>) {
+        func fill(_ range: Range<Int>, underline: Bool = false) {
+            guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= chapter.text.length else { return }
             if let fixed = pages[index].fixedDrawing {
                 for selection in fixedSelection(range, columns: pages[index].columns, drawing: fixed) {
                     context.saveGState()
@@ -1845,21 +1863,25 @@ final class ReaderEPUBLayout {
                         context.clip()
                     }
                     context.concatenate(selection.transform)
+                    let rect = underline ? underlineRect(selection.rect, mode: writingMode) : selection.rect
                     if let warp = selection.warp {
-                        context.addPath(warp.outline(CGPath(rect: selection.rect, transform: nil)))
+                        context.addPath(warp.outline(CGPath(rect: rect, transform: nil)))
                         context.fillPath()
                     } else {
-                        context.fill(selection.rect)
+                        context.fill(rect)
                     }
                     context.restoreGState()
                 }
+            } else if table {
+                context.fill(tableSelectionRects(for: range, onPage: index, underline: underline))
             } else {
-                context.fill(table ? tableSelectionRects(for: range, onPage: index) : selectionRects(for: range, onPage: index))
+                context.fill(selectionRects(for: range, in: pages[index].columns, underline: underline))
             }
         }
         for highlight in highlights {
-            context.setFillColor(highlight.color.epubColor(alpha: 0.40))
-            fill(highlight.range)
+            let underline = highlight.style == .underline
+            context.setFillColor(underline ? ReaderTextMark.underlineInk : highlight.color.epubColor(alpha: 0.40))
+            fill(highlight.range, underline: underline)
         }
         if let selection {
             context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
@@ -4168,6 +4190,10 @@ final class AttachmentMetrics {
 }
 
 
+extension ReaderTextMark {
+    static var underlineInk: CGColor { CGColor(red: 0.88, green: 0.21, blue: 0.24, alpha: 1) }
+}
+
 extension ReaderTextMark.Color {
     func epubColor(alpha: CGFloat = 1) -> CGColor {
         let components: (CGFloat, CGFloat, CGFloat) = switch self {
@@ -4175,6 +4201,7 @@ extension ReaderTextMark.Color {
         case .green: (0.20, 0.73, 0.38)
         case .blue: (0.21, 0.61, 0.96)
         case .pink: (0.94, 0.37, 0.62)
+        case .purple: (0.62, 0.43, 0.92)
         }
         return CGColor(red: components.0, green: components.1, blue: components.2, alpha: alpha)
     }

@@ -229,7 +229,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         for book in try await library.pendingCloudOriginalUploads() {
             try check(engine)
             do {
-                let source = try await library.file(for: book)
+                let source = try await library.managedFileForCloudUpload(book)
                 try await upload(ReaderFileIdentity(book), for: book.generation, from: source, using: engine)
                 try check(engine)
                 try await library.confirmCloudOriginal(book.generation)

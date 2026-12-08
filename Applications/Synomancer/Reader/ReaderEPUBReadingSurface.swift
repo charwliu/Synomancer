@@ -2,13 +2,14 @@ import SwiftUI
 import Translation
 #if os(macOS)
 import AppKit
-
-extension EnvironmentValues {
-    @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
-}
 #elseif os(iOS)
 import UIKit
 #endif
+
+extension EnvironmentValues {
+    @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
+    @Entry var readerSearchEPUBHighlight: ReaderAction<String>? = nil
+}
 
 struct ReaderEPUBReadingSurface: View {
     private static let selectionSpace = "EPUB selection viewport"
@@ -22,6 +23,7 @@ struct ReaderEPUBReadingSurface: View {
     @Environment(\.readerReadingPositionWriter) private var positionWriter
     @Environment(\.readerEbookProgressOverlayVisible) private var progressOverlayVisible
     @Environment(\.addEbookSelectionToNote) private var addSelectionToNote
+    @Environment(\.readerEditEPUBHighlightNote) private var editHighlightNote
     @GestureState private var magnification: MagnifyGesture.Value?
     @State private var scroll = ScrollPosition(idType: ReaderEPUBContinuousPageID.self)
     @State private var continuousRestore: ContinuousRestore?
@@ -39,6 +41,7 @@ struct ReaderEPUBReadingSurface: View {
     @State private var expandedMedia: ReaderEPUBMediaDetail?
     @State private var showingTranslation = false
     @State private var translationText = ""
+    @State private var translationAnchor = UnitPoint.bottom
     @State private var pageFrames: [ReaderEPUBPageFrames.Address: CGRect] = [:]
     @State private var surfaceSize = CGSize.zero
     @State private var trackingDrag = false
@@ -46,7 +49,6 @@ struct ReaderEPUBReadingSurface: View {
     @State private var edgeTask: Task<Void, Never>?
     @GestureState private var gestureActive = false
     #if os(macOS)
-    @Environment(\.readerEditEPUBHighlightNote) private var editHighlightNote
     @State private var lookupConsumedPress = false
     @State private var selectionActionsPoint: CGPoint?
     @State private var contextLookup: (() -> Void)?
@@ -60,9 +62,33 @@ struct ReaderEPUBReadingSurface: View {
     @GestureState private var handleGestureActive = false
     @State private var grabbedHandle: ReaderEPUBSpineSelection.Edge?
     @State private var handleDragOffset = CGSize.zero
-    @State private var padSelectionMenuID: UUID?
+    @State private var padMenuTarget: PadMenuTarget?
+    @State private var padMenuPage: PadMenuPage = .compact
+    @State private var padMenuSize = CGSize.zero
+    @ScaledMetric(relativeTo: .body) private var padExpandedMenuRowHeight: CGFloat = 44
+    @State private var savingPadPencilHighlight = false
+    @State private var padPencilColor: ReaderTextMark.Color?
+    @State private var padHighlightMarkID: String?
+    @State private var padHighlightShare: ReaderEPUBHighlightShare?
+    @State private var padDictionary: ReaderEPUBLookupAnchor.Request?
+    @State private var padDictionaryFallback: ReaderEPUBLookupAnchor.Request?
+    @Environment(\.readerSearchEPUBHighlight) private var searchHighlight
+
+    private enum PadMenuTarget {
+        case selection
+        case highlight(PadHighlight)
+    }
+
+    private enum PadMenuPage { case compact, palette, expanded }
+
+    private struct PadHighlight {
+        let hit: ReaderEPUBPageView.PadHighlightHit
+        let layout: ReaderEPUBLayout
+        let address: ReaderEPUBPageFrames.Address
+    }
 
     private var usesPadTextSelection: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var readingTheme: ReaderWebAppearance.Theme { session.layout?.configuration.appearance.theme ?? .light }
     #endif
 
     private var usesUIKitPageKeys: Bool {
@@ -176,12 +202,29 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         .overlay { selectionHandles }
+        .overlay { padAnnotationMenu }
+        .sheet(item: $padHighlightShare) { $0 }
         .overlay {
-            if acceptsArrows, usesPadTextSelection {
-                ReaderEPUBPadSelectionMenu(id: padSelectionMenuID, target: padSelectionMenuTarget,
-                                           actions: padSelectionActions, lookupTerm: padLookupTerm)
-                    .allowsHitTesting(false)
+            if usesPadTextSelection {
+                ReaderEPUBLookupAnchor(request: padDictionary, theme: readingTheme) { request in
+                    guard padDictionary?.id == request.id else { return }
+                    padDictionaryFallback = request
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
+        }
+        .overlay(alignment: .topLeading) { padDictionaryFallbackPopover }
+        .onChange(of: session.presentation) { _, _ in padMenuTarget = nil }
+        .onChange(of: acceptsArrows) { _, active in
+            if !active {
+                padMenuTarget = nil
+                savingPadPencilHighlight = false
+                padPencilColor = nil
+            }
+        }
+        .onChange(of: session.draggingSpineSelection) { _, dragging in
+            if !dragging { savePadPencilHighlight() }
         }
         .overlay(alignment: .bottom) {
             if acceptsArrows, session.hasCompletedSelection, !usesPadTextSelection {
@@ -221,13 +264,26 @@ struct ReaderEPUBReadingSurface: View {
         .sheet(item: $expandedFormula) { $0 }
         #if os(iOS)
         .fullScreenCover(item: $expandedMedia) { $0 }
+        .overlay {
+            if usesPadTextSelection {
+                ReaderEPUBTranslationAnchor(isPresented: $showingTranslation, text: translationText,
+                                            anchor: translationAnchor, theme: readingTheme)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .translationPresentation(isPresented: usesPadTextSelection ? .constant(false) : $showingTranslation,
+                                 text: translationText, attachmentAnchor: .point(translationAnchor))
         #else
         .sheet(item: $expandedMedia) { $0 }
-        #endif
         .translationPresentation(isPresented: $showingTranslation, text: translationText,
-                                 attachmentAnchor: .point(.bottom))
+                                 attachmentAnchor: .point(translationAnchor))
+        #endif
         .onChange(of: showingTranslation) { _, visible in
-            if !visible { translationText = "" }
+            if !visible {
+                translationText = ""
+                translationAnchor = .bottom
+            }
         }
         .onChange(of: acceptsArrows) { _, active in
             if active { reportReadingViewport() }
@@ -279,8 +335,9 @@ struct ReaderEPUBReadingSurface: View {
     private func page(_ layout: ReaderEPUBLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false) -> some View {
         let continuous = crop != nil && !joinsSpread
         var page = ReaderEPUBPageView(layout: layout, index: index, viewportCrop: crop)
-        page.selection = session.selectionRange(in: layout)
-        page.highlights = session.displayedHighlights(in: layout)
+        let markup = pageMarkup(in: layout)
+        page.selection = markup.selection
+        page.highlights = markup.highlights
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
             page.onTranslateSelection = translateSelection
             if !session.readOnly { page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } } }
@@ -363,26 +420,46 @@ struct ReaderEPUBReadingSurface: View {
         page.frameAddress = address
         #if os(iOS)
         if acceptsArrows, usesPadTextSelection {
-            page.onPadSelection = { range in
-                padSelectionMenuID = nil
+            page.onPadSelection = { range, fromPencil in
+                padMenuTarget = nil
+                savingPadPencilHighlight = false
+                beginPadSelectionPreview(fromPencil: fromPencil)
                 if let range { session.selectLookupWord(range, on: layout, index: index) }
                 else { session.dismissSelection() }
             }
             page.onPadSelectionTap = {
                 guard session.hasCompletedSelection else { return false }
-                padSelectionMenuID = UUID()
+                showPadMenu(.selection)
                 return true
             }
-            page.onPadSelectionEnd = { cancelled in
+            page.onPadHighlightTap = { hit in
+                guard let hit, session.marks.contains(where: { hit.ids.contains($0.id) }) else {
+                    padMenuTarget = nil
+                    return false
+                }
+                session.dismissSelection()
+                showPadMenu(.highlight(PadHighlight(hit: hit, layout: layout, address: address)))
+                return true
+            }
+            page.onPadSelectionEnd = { cancelled, fromPencil in
                 guard grabbedHandle == nil else { return }
                 if trackingDrag { finishDrag(cancelled: cancelled) }
                 else if cancelled { session.dismissSelection() }
-                padSelectionMenuID = cancelled ? nil : UUID()
+                if !cancelled, fromPencil, !session.readOnly {
+                    padMenuTarget = nil
+                    savingPadPencilHighlight = true
+                    savePadPencilHighlight()
+                } else {
+                    padPencilColor = nil
+                    if cancelled { padMenuTarget = nil }
+                    else { showPadMenu(.selection) }
+                }
             }
             if session.supportsSpineSelection, layout.pages[index].table == nil {
-                page.onPadSelectionDrag = { origin, current, beginsAtWord in
+                page.onPadSelectionDrag = { origin, current, beginsAtWord, fromPencil in
                     guard grabbedHandle == nil, let frame = pageFrames[address] else { return }
-                    padSelectionMenuID = nil
+                    padMenuTarget = nil
+                    beginPadSelectionPreview(fromPencil: fromPencil)
                     updateDrag(from: CGPoint(x: origin.x + frame.minX, y: origin.y + frame.minY),
                                to: CGPoint(x: current.x + frame.minX, y: current.y + frame.minY), beginsAtWord: beginsAtWord)
                 }
@@ -418,6 +495,18 @@ struct ReaderEPUBReadingSurface: View {
         guard layout.pages.indices.contains(address.page), let table = layout.pages[address.page].table,
               let content = pageFrames[address.table] else { return nil }
         return -table.contentOffset(content)
+    }
+
+    private func pageMarkup(in layout: ReaderEPUBLayout)
+        -> (selection: Range<Int>?, highlights: [ReaderEPUBLayout.Highlight]) {
+        let selection = session.selectionRange(in: layout)
+        let highlights = session.displayedHighlights(in: layout)
+        #if os(iOS)
+        if let color = padPencilColor, let selection {
+            return (nil, highlights + [.init(markID: nil, range: selection, color: color)])
+        }
+        #endif
+        return (selection, highlights)
     }
 
     private func reportReadingViewport() {
@@ -529,7 +618,7 @@ struct ReaderEPUBReadingSurface: View {
                 ForEach(ReaderTextMark.Color.allCases) { color in
                     Button {
                         if let mark {
-                            if color != mark.color { session.updateTextMark(mark.id, note: nil, color: color) }
+                            if color != mark.color || mark.style == .underline { session.updateTextMark(mark.id, note: nil, color: color) }
                             hideSelectionActions()
                         } else { highlightSelection(color) }
                     } label: {
@@ -616,21 +705,6 @@ struct ReaderEPUBReadingSurface: View {
         return true
     }
 
-    private func useHighlightText(_ mark: ReaderTextMark, translating: Bool) {
-        hideSelectionActions()
-        Task {
-            guard let text = await session.highlightText(mark, translating: translating), !text.isEmpty, acceptsArrows,
-                  session.acceptsPageArrows else { return }
-            if translating {
-                translationText = text
-                showingTranslation = true
-            } else {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-        }
-    }
-
     private func beginMouseSelection(insideSelection: Bool) {
         if !insideSelection, session.selection != nil || session.selectedLocation != nil {
             session.dismissSelection()
@@ -661,6 +735,27 @@ struct ReaderEPUBReadingSurface: View {
         session.dismissSelection()
     }
     #endif
+
+    private func useHighlightText(_ mark: ReaderTextMark, translating: Bool) {
+        #if os(macOS)
+        hideSelectionActions()
+        #endif
+        Task {
+            guard let text = await session.highlightText(mark, translating: translating), !text.isEmpty, acceptsArrows,
+                  session.acceptsPageArrows else { return }
+            if translating {
+                translationText = text
+                showingTranslation = true
+            } else {
+                #if os(macOS)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                #elseif os(iOS)
+                UIPasteboard.general.string = text
+                #endif
+            }
+        }
+    }
 
     private func copySelection() {
         guard let location = session.selectedLocation, let selector = location.selector else { return }
@@ -696,7 +791,7 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private var padSelectionMenuTarget: CGRect? {
-        guard padSelectionMenuID != nil, session.hasCompletedSelection else { return nil }
+        guard session.hasCompletedSelection else { return nil }
         let viewport = CGRect(origin: .zero, size: surfaceSize)
         var layouts = session.continuousLayouts
         if let layout = session.layout { layouts.append(layout) }
@@ -721,47 +816,329 @@ struct ReaderEPUBReadingSurface: View {
                 rects = layout.selectionRects(for: range, onPage: address.page)
             }
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: origin.x, ty: origin.y)
-            if let rect = rects.lazy.map({ $0.applying(transform).intersection(viewport) }).first(where: { !$0.isEmpty }) {
-                return rect
+            let visible = rects.reduce(CGRect.null) { bounds, rect in
+                let rect = rect.applying(transform).intersection(viewport)
+                return rect.isEmpty ? bounds : bounds.union(rect)
             }
+            if !visible.isEmpty { return visible }
         }
         return nil
     }
 
-    private var padLookupTerm: String? {
-        guard let text = session.selectedLocation?.quote?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty, text.utf16.count <= 128, !text.contains(where: \.isNewline) else { return nil }
-        return text
+    private func savePadPencilHighlight() {
+        guard savingPadPencilHighlight, !session.draggingSpineSelection else { return }
+        savingPadPencilHighlight = false
+        defer { padPencilColor = nil }
+        guard acceptsArrows, session.hasCompletedSelection else { return }
+        session.addTextMark(color: padPencilColor ?? session.lastHighlightColor)
+        session.dismissSelection()
     }
 
-    private var padSelectionActions: [UIMenuElement] {
-        var actions: [UIMenuElement] = []
-        if !session.readOnly {
-            let colors = ReaderTextMark.Color.allCases.map { color in
-                UIAction(title: color.name) { _ in
-                    session.addTextMark(color: color)
-                    session.dismissSelection()
+    private func beginPadSelectionPreview(fromPencil: Bool) {
+        if fromPencil, !session.readOnly {
+            if padPencilColor == nil { padPencilColor = session.lastHighlightColor }
+        } else {
+            padPencilColor = nil
+        }
+    }
+
+    private func anchorPadTranslation() {
+        let rect: CGRect?
+        if case .highlight(let target)? = padMenuTarget { rect = padHighlightAnchor(target) }
+        else { rect = padSelectionMenuTarget }
+        guard let rect, surfaceSize.width > 0, surfaceSize.height > 0 else { return }
+        translationAnchor = UnitPoint(x: rect.midX / surfaceSize.width, y: rect.maxY / surfaceSize.height)
+    }
+
+    @ViewBuilder
+    private var padDictionaryFallbackPopover: some View {
+        if let dictionary = padDictionaryFallback {
+            let rect = dictionary.anchor
+            let arrow: Edge = rect.midX < surfaceSize.width / 2 ? .leading : .trailing
+            Color.clear
+                .frame(width: rect.width, height: rect.height)
+                .allowsHitTesting(false)
+                .popover(item: $padDictionaryFallback, arrowEdge: arrow) { item in
+                    ReaderDictionaryView(term: item.term, theme: readingTheme)
+                        .frame(width: min(360, max(1, surfaceSize.width - 32)),
+                               height: min(420, max(1, surfaceSize.height - 32)))
+                        .presentationCompactAdaptation(.popover)
+                        .preferredColorScheme(readingTheme == .dark ? .dark : .light)
+                }
+                .position(x: rect.midX, y: rect.midY)
+        }
+    }
+
+    private struct PadMenuAction {
+        let title: LocalizedStringKey
+        let icon: String
+        var role: ButtonRole?
+        let perform: () -> Void
+    }
+
+    private func showPadMenu(_ target: PadMenuTarget) {
+        padHighlightMarkID = nil
+        padMenuPage = .compact
+        padMenuTarget = target
+    }
+
+    private var padAnnotationMenu: some View {
+        GeometryReader { geometry in
+            if acceptsArrows, let target = padMenuTarget {
+                switch target {
+                case .selection:
+                    if let anchor = padSelectionMenuTarget {
+                        anchoredPadMenu(at: anchor, viewport: geometry.size, mark: nil)
+                    }
+                case .highlight(let highlight):
+                    let marks = session.marks.filter { highlight.hit.ids.contains($0.id) }.sorted { $0.createdAt > $1.createdAt }
+                    if !marks.isEmpty, let anchor = padHighlightAnchor(highlight) {
+                        let mark = marks.first(where: { $0.id == padHighlightMarkID }) ?? (marks.count == 1 ? marks.first : nil)
+                        anchoredPadMenu(at: anchor, viewport: geometry.size, mark: mark, choices: mark == nil ? marks : [])
+                    }
                 }
             }
-            actions.append(UIMenu(title: String(localized: "Highlight"), image: UIImage(systemName: "highlighter"), children: colors))
-            if let addSelectionToNote {
-                actions.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) { _ in
+        }
+    }
+
+    private func padHighlightAnchor(_ highlight: PadHighlight) -> CGRect? {
+        guard let frame = pageFrames[highlight.address] else { return nil }
+        let page = highlight.layout.pages[highlight.address.page]
+        let scale = frame.width / page.size.width
+        var origin = frame.origin
+        if let table = page.table {
+            let scroll = table.displacement(tableOffset(for: highlight.address, in: highlight.layout) ?? 0)
+            origin.x += (table.frame.minX - scroll.x) * scale
+            origin.y += (table.frame.minY - scroll.y) * scale
+        }
+        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: origin.x, ty: origin.y)
+        let visible = highlight.hit.rect.applying(transform).intersection(CGRect(origin: .zero, size: surfaceSize))
+        return visible.isEmpty ? nil : visible
+    }
+
+    private func anchoredPadMenu(at anchor: CGRect, viewport: CGSize, mark: ReaderTextMark?,
+                                 choices: [ReaderTextMark] = []) -> some View {
+        let inset: CGFloat = 8
+        let theme = readingTheme
+        let paper = Color(cgColor: ReaderEPUBTypography.background(theme))
+        let ink = Color(cgColor: ReaderEPUBTypography.foreground(theme))
+        let shape = RoundedRectangle(cornerRadius: padMenuPage == .expanded ? 18 : 24)
+        let halfWidth = min(padMenuSize.width / 2, max(0, viewport.width / 2 - inset))
+        let halfHeight = min(padMenuSize.height / 2, max(0, viewport.height / 2 - inset))
+        let below = anchor.maxY + inset + halfHeight
+        let preferredY = below + halfHeight <= viewport.height - inset ? below : anchor.minY - inset - halfHeight
+        let x = min(max(anchor.midX, halfWidth + inset), viewport.width - halfWidth - inset)
+        let y = min(max(preferredY, halfHeight + inset), viewport.height - halfHeight - inset)
+        return padMenuContent(mark: mark, choices: choices, viewport: viewport)
+            .padding(4)
+            .background(paper, in: shape)
+            .overlay {
+                shape.strokeBorder(ink.opacity(0.15))
+                    .allowsHitTesting(false)
+            }
+            .environment(\.colorScheme, theme == .dark ? .dark : .light)
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { padMenuSize = $0 }
+            .position(x: x, y: y)
+            .accessibilityIdentifier("ReaderEPUBAnnotationMenu")
+    }
+
+    @ViewBuilder
+    private func padMenuContent(mark: ReaderTextMark?, choices: [ReaderTextMark], viewport: CGSize) -> some View {
+        if !choices.isEmpty {
+            Menu {
+                ForEach(choices) { choice in
+                    Button(choice.location.quote ?? String(localized: "Highlighted Text")) { padHighlightMarkID = choice.id }
+                }
+            } label: {
+                Label("Highlights", systemImage: "highlighter").padding(.horizontal, 14).frame(minHeight: 44)
+            }
+        } else {
+            switch padMenuPage {
+            case .compact:
+                let items = padPrimaryActions(mark) + [.init(title: "More", icon: "chevron.right") { padMenuPage = .expanded }]
+                ViewThatFits(in: .horizontal) {
+                    padMenuRow(items, showsLabels: true)
+                    padMenuRow(items, showsLabels: false)
+                }
+            case .palette:
+                padPalette(mark)
+            case .expanded:
+                let actions = padPrimaryActions(mark) + padExtraActions(mark)
+                ScrollView {
+                    padExpandedMenu(actions)
+                }
+                .frame(width: min(216, max(1, viewport.width - 24)),
+                       height: min(CGFloat(actions.count) * padExpandedMenuRowHeight, max(1, viewport.height - 24)))
+            }
+        }
+    }
+
+    private func padMenuRow(_ actions: [PadMenuAction], showsLabels: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
+                if index > 0 { Divider().frame(height: 24) }
+                Button(role: action.role, action: action.perform) {
+                    Group {
+                        if showsLabels && action.icon != "chevron.right" { Text(action.title) }
+                        else { Image(systemName: action.icon) }
+                    }
+                    .lineLimit(1)
+                    .padding(.horizontal, showsLabels ? 10 : 6)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(action.title))
+                .foregroundStyle(action.role == .destructive ? Color.red : Color.primary)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.callout)
+        .fixedSize()
+    }
+
+    private func padExpandedMenu(_ actions: [PadMenuAction]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
+                Button(role: action.role, action: action.perform) {
+                    Label(action.title, systemImage: action.icon)
+                        .frame(maxWidth: .infinity, minHeight: padExpandedMenuRowHeight, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(action.role == .destructive ? Color.red : Color.primary)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("ReaderEPUBExpandedAnnotationMenu")
+    }
+
+    private func padPalette(_ mark: ReaderTextMark?) -> some View {
+        HStack(spacing: 3) {
+            ForEach(ReaderTextMark.Color.allCases) { color in
+                let selected = mark?.style != .underline && mark?.color == color
+                Button {
+                    applyPadMarkup(to: mark, color: color)
+                } label: {
+                    Circle()
+                        .fill(Color(cgColor: color.epubColor(alpha: 0.78)))
+                        .frame(width: 22, height: 22)
+                        .overlay {
+                            if selected { Image(systemName: "checkmark").font(.caption2.weight(.semibold)).foregroundStyle(.black) }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(color.name))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Divider().frame(height: 24)
+            Button {
+                applyPadMarkup(to: mark, color: nil)
+            } label: {
+                Image(systemName: "underline")
+                    .foregroundStyle(mark?.style == .underline ? Color.accentColor : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Underline")
+            .accessibilityAddTraits(mark?.style == .underline ? .isSelected : [])
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityIdentifier("ReaderEPUBAnnotationPalette")
+    }
+
+    private func applyPadMarkup(to mark: ReaderTextMark?, color: ReaderTextMark.Color?) {
+        padMenuTarget = nil
+        if let mark {
+            if let color {
+                session.updateTextMark(mark.id, note: nil, color: color)
+            } else if mark.style != .underline {
+                session.updateTextMark(mark.id, note: nil, color: nil, style: .underline)
+            }
+        } else {
+            session.addTextMark(color: color ?? session.lastHighlightColor, style: color == nil ? .underline : nil)
+            session.dismissSelection()
+        }
+    }
+
+    private func padPrimaryActions(_ mark: ReaderTextMark?) -> [PadMenuAction] {
+        var actions: [PadMenuAction] = []
+        if !session.readOnly {
+            actions.append(.init(title: "Highlight", icon: "highlighter") { padMenuPage = .palette })
+            if let editHighlightNote, let note = mark ?? session.draftTextMark(color: session.lastHighlightColor) {
+                actions.append(.init(title: note.note.isEmpty ? "Add Note" : "Edit Note", icon: "note.text") {
+                    padMenuTarget = nil
+                    editHighlightNote(note)
+                })
+            }
+            if let mark {
+                actions.append(.init(title: "Remove", icon: "minus.circle", role: .destructive) {
+                    padMenuTarget = nil
+                    session.removeTextMark(mark)
+                })
+            }
+        }
+        if mark == nil, let word = session.selectedDictionaryWord, let anchor = padSelectionMenuTarget {
+            actions.append(.init(title: "Look Up", icon: "book") {
+                padMenuTarget = nil
+                padDictionary = .init(term: word, anchor: anchor)
+            })
+        }
+        actions.append(.init(title: "Translate", icon: "translate") {
+            anchorPadTranslation()
+            padMenuTarget = nil
+            if let mark { useHighlightText(mark, translating: true) }
+            else { translateSelection() }
+        })
+        return actions
+    }
+
+    private func padExtraActions(_ mark: ReaderTextMark?) -> [PadMenuAction] {
+        var actions: [PadMenuAction] = []
+        if let searchHighlight {
+            actions.append(.init(title: "Search", icon: "magnifyingglass") {
+                padMenuTarget = nil
+                withPadAnnotationText(mark) { searchHighlight($0) }
+            })
+        }
+        actions.append(.init(title: "Copy", icon: "document.on.document") {
+            padMenuTarget = nil
+            if let mark { useHighlightText(mark, translating: false) }
+            else { copySelection() }
+        })
+        actions.append(.init(title: "Share", icon: "square.and.arrow.up") {
+            padMenuTarget = nil
+            withPadAnnotationText(mark) { text in
+                padHighlightShare = ReaderEPUBHighlightShare(text: text) { padHighlightShare = nil }
+            }
+        })
+        if mark == nil, let selector = session.selectedLocation?.selector {
+            actions.append(.init(title: "Read Selection", icon: "speaker.wave.2") {
+                padMenuTarget = nil
+                session.readAloud(selection: selector)
+            })
+            if !session.readOnly, let addSelectionToNote {
+                actions.append(.init(title: "Add to Note", icon: "note.text") {
+                    padMenuTarget = nil
                     addSelectionToNote()
                 })
             }
         }
-        actions.append(UIAction(title: String(localized: "Copy Selection"), image: UIImage(systemName: "document.on.document")) { _ in
-            copySelection()
-        })
-        actions.append(UIAction(title: String(localized: "Translate Selection"), image: UIImage(systemName: "translate")) { _ in
-            translateSelection()
-        })
-        if let selector = session.selectedLocation?.selector {
-            actions.append(UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "speaker.wave.2")) { _ in
-                session.readAloud(selection: selector)
-            })
-        }
         return actions
+    }
+
+    private func withPadAnnotationText(_ mark: ReaderTextMark?, action: @escaping (String) -> Void) {
+        let selector = session.selectedLocation?.selector
+        Task {
+            let text: String?
+            if let mark { text = await session.highlightText(mark, translating: false) }
+            else if let selector { text = await session.selectionText(selector) }
+            else { return }
+            guard let text, !text.isEmpty, !Task.isCancelled, session.acceptsPageArrows else { return }
+            action(text)
+        }
     }
 
     private var selectionHandles: some View {
@@ -793,7 +1170,7 @@ struct ReaderEPUBReadingSurface: View {
                 }
             }
         }
-        .allowsHitTesting(acceptsArrows && session.supportsSpineSelection)
+        .allowsHitTesting(acceptsArrows && session.supportsSpineSelection && padPencilColor == nil)
     }
 
     private func displayedEdge(for identity: ReaderEPUBSpineSelection.Edge) -> ReaderEPUBSpineSelection.Edge {
@@ -802,7 +1179,7 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func visibleCaret(for edge: ReaderEPUBSpineSelection.Edge, in viewport: CGRect) -> ReaderEPUBLayout.SelectionCaret? {
-        guard acceptsArrows, session.supportsSpineSelection, let point = session.selectionBounds?[edge],
+        guard acceptsArrows, padPencilColor == nil, session.supportsSpineSelection, let point = session.selectionBounds?[edge],
               let layout = visibleLayout(for: point.section) else { return nil }
         let identity = ObjectIdentifier(layout)
         for (key, rect) in pageFrames where key.layout == identity && rect.intersects(viewport) {
@@ -817,7 +1194,7 @@ struct ReaderEPUBReadingSurface: View {
             guard let section = session.selectionBounds?[identity].section, let layout = visibleLayout(for: section), let caret, !trackingDrag,
                   session.beginSelectionAdjustment(identity, on: layout) else { return }
             grabbedHandle = identity
-            if usesPadTextSelection { padSelectionMenuID = nil }
+            if usesPadTextSelection { padMenuTarget = nil }
             trackingDrag = true
             handleDragOffset = CGSize(width: caret.bar.midX - drag.startLocation.x, height: caret.bar.midY - drag.startLocation.y)
         }
@@ -830,7 +1207,7 @@ struct ReaderEPUBReadingSurface: View {
         grabbedHandle = nil
         handleDragOffset = .zero
         finishDrag(cancelled: cancelled)
-        if usesPadTextSelection { padSelectionMenuID = UUID() }
+        if usesPadTextSelection { showPadMenu(.selection) }
     }
     #endif
 
@@ -1261,8 +1638,9 @@ struct ReaderEPUBReadingSurface: View {
             paperBounds = paperBounds.union((page.layout.fixedPageBounds(onPage: page.index)
                 ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x, dy: origin.y))
             let isCurrent = session.layout === page.layout && session.pageIndex == page.index
-            return Sheet(placement: page, origin: origin, selection: session.selectionRange(in: page.layout),
-                         highlights: session.displayedHighlights(in: page.layout),
+            let markup = pageMarkup(in: page.layout)
+            return Sheet(placement: page, origin: origin, selection: markup.selection,
+                         highlights: markup.highlights,
                          rubyMatch: isCurrent ? session.rubySearchMatch : nil)
         }
         #if os(iOS)
@@ -1776,73 +2154,208 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
 #endif
 
 #if os(iOS)
-private struct ReaderEPUBPadSelectionMenu: UIViewRepresentable {
-    let id: UUID?
-    let target: CGRect?
-    let actions: [UIMenuElement]
-    let lookupTerm: String?
+private struct ReaderEPUBLookupAnchor: UIViewControllerRepresentable {
+    struct Request: Identifiable {
+        let id = UUID()
+        let term: String
+        let anchor: CGRect
+    }
 
-    func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
+    let request: Request?
+    let theme: ReaderWebAppearance.Theme
+    let unavailable: @MainActor (Request) -> Void
 
-    func updateUIView(_ view: Surface, context: Context) { view.configure(self) }
+    func makeUIViewController(context: Context) -> Host { Host() }
 
-    final class Surface: UIView, @preconcurrency UIEditMenuInteractionDelegate {
-        private lazy var menu = UIEditMenuInteraction(delegate: self)
-        private var configuration: ReaderEPUBPadSelectionMenu?
-        private var shownID: UUID?
+    func updateUIViewController(_ controller: Host, context: Context) {
+        controller.overrideUserInterfaceStyle = theme == .dark ? .dark : .light
+        controller.unavailable = unavailable
+        controller.request = request
+        controller.scheduleLookup()
+    }
 
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            addInteraction(menu)
+    final class Host: UIViewController, @preconcurrency UIEditMenuInteractionDelegate {
+        var request: Request?
+        var unavailable: (@MainActor (Request) -> Void)?
+
+        private let textView = UITextView()
+        private lazy var editMenu = UIEditMenuInteraction(delegate: self)
+        private var pending: Request?
+        private var opened: UUID?
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            textView.backgroundColor = .clear
+            textView.textColor = .clear
+            textView.tintColor = .clear
+            // UIKit requires a visible anchor for the dictionary popover.
+            textView.alpha = 0.03
+            textView.isEditable = false
+            textView.isScrollEnabled = false
+            textView.isAccessibilityElement = false
+            textView.textContainerInset = .zero
+            textView.textContainer.lineFragmentPadding = 0
+            textView.textContainer.maximumNumberOfLines = 1
+            textView.addInteraction(editMenu)
+            view.addSubview(textView)
         }
 
-        required init?(coder: NSCoder) { nil }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            scheduleLookup()
+        }
 
-        func configure(_ next: ReaderEPUBPadSelectionMenu) {
-            configuration = next
-            guard let id = next.id, let target = next.target else {
-                if shownID != nil { menu.dismissMenu(); shownID = nil }
+        func scheduleLookup() {
+            guard viewIfLoaded?.window != nil, let request, opened != request.id else { return }
+            opened = request.id
+            Task { @MainActor [weak self] in
+                self?.startLookup(request)
+            }
+        }
+
+        private func startLookup(_ request: Request) {
+            guard self.request?.id == request.id, viewIfLoaded?.window != nil else { return }
+            textView.frame = request.anchor
+            let font = UIFont.systemFont(ofSize: max(1, request.anchor.height / 1.25))
+            let textWidth = (request.term as NSString).size(withAttributes: [.font: font]).width
+            let scale = min(1, request.anchor.width / max(1, textWidth))
+            textView.font = font.withSize(max(1, font.pointSize * scale))
+            textView.text = request.term
+            guard textView.becomeFirstResponder() else {
+                unavailable?(request)
                 return
             }
-            guard let window, !window.isHidden, shownID != id else { return }
-            shownID = id
-            menu.presentEditMenu(with: .init(identifier: id as NSUUID, sourcePoint: CGPoint(x: target.midX, y: target.midY)))
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil { shownID = nil }
-            else if let configuration { configure(configuration) }
+            textView.selectedRange = NSRange(location: 0, length: request.term.utf16.count)
+            textView.layoutIfNeeded()
+            pending = request
+            let sourcePoint = CGPoint(x: textView.bounds.midX, y: textView.bounds.midY)
+            editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: sourcePoint))
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, pending?.id == request.id else { return }
+                pending = nil
+                finishLookup(request, command: nil)
+            }
         }
 
         func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                                  suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let selection = self.configuration, selection.target != nil else { return nil }
-            var actions = selection.actions
-            if let term = selection.lookupTerm {
-                actions.append(UIAction(title: String(localized: "Look Up"), image: UIImage(systemName: "book")) { [weak self] _ in
-                    self?.lookUp(term)
-                })
+            guard let request = pending else { return UIMenu(children: []) }
+            pending = nil
+            let command = lookupCommand(in: suggestedActions)
+            Task { @MainActor [weak self] in
+                // Let UIKit finish handling the edit menu before its command presents the popover.
+                try? await Task.sleep(for: .milliseconds(200))
+                self?.finishLookup(request, command: command)
             }
-            return UIMenu(children: actions)
+            return UIMenu(children: [])
         }
 
-        func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
-            self.configuration?.target ?? .null
-        }
-
-        private func lookUp(_ term: String) {
-            var responder = next
-            while let current = responder {
-                if let controller = current as? UIViewController {
-                    guard controller.presentedViewController == nil else { return }
-                    controller.present(UIReferenceLibraryViewController(term: term), animated: true)
-                    return
+        private func lookupCommand(in elements: [UIMenuElement]) -> UICommand? {
+            for case let menu as UIMenu in elements {
+                if menu.identifier == .lookup {
+                    // Identify UIKit's supplied command without depending on its localized title.
+                    return menu.children.compactMap { $0 as? UICommand }.first { NSStringFromSelector($0.action) == "_define:" }
                 }
-                responder = current.next
+                if let command = lookupCommand(in: menu.children) { return command }
             }
+            return nil
+        }
+
+        private func finishLookup(_ request: Request, command: UICommand?) {
+            guard self.request?.id == request.id else { return }
+            let handled = textView.isFirstResponder && command.map {
+                UIApplication.shared.sendAction($0.action, to: nil, from: $0, for: nil)
+            } == true
+            textView.resignFirstResponder()
+            if !handled { unavailable?(request) }
+        }
+
+        override func present(_ viewControllerToPresent: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+            viewControllerToPresent.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+            super.present(viewControllerToPresent, animated: animated, completion: completion)
         }
     }
+}
+
+private struct ReaderEPUBTranslationAnchor: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let text: String
+    let anchor: UnitPoint
+    let theme: ReaderWebAppearance.Theme
+
+    private var content: Content { Content(isPresented: $isPresented, text: text, anchor: anchor) }
+    private var style: UIUserInterfaceStyle { theme == .dark ? .dark : .light }
+
+    func makeUIViewController(context: Context) -> Host {
+        let controller = Host(rootView: content)
+        controller.overrideUserInterfaceStyle = style
+        controller.view.backgroundColor = .clear
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Host, context: Context) {
+        controller.overrideUserInterfaceStyle = style
+        controller.rootView = content
+    }
+
+    struct Content: View {
+        @Binding var isPresented: Bool
+        let text: String
+        let anchor: UnitPoint
+
+        var body: some View {
+            Color.clear.translationPresentation(isPresented: $isPresented, text: text, attachmentAnchor: .point(anchor))
+        }
+    }
+
+    final class Host: UIHostingController<Content> {
+        override func present(_ viewControllerToPresent: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+            viewControllerToPresent.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+            super.present(viewControllerToPresent, animated: animated) { [weak viewControllerToPresent] in
+                if let controller = viewControllerToPresent, controller.popoverPresentationController != nil,
+                   let view = controller.viewIfLoaded, !UIAccessibility.isReduceTransparencyEnabled {
+                    Self.showPopoverMaterial(in: view)
+                }
+                completion?()
+            }
+        }
+
+        private static func showPopoverMaterial(in view: UIView) {
+            let backgrounds = backgroundEffects(in: view, filling: view)
+            guard backgrounds.count == 1 else { return }
+            // The popover already supplies a blur behind the system translation content.
+            backgrounds.first?.alpha = 0
+        }
+
+        private static func backgroundEffects(in view: UIView, filling content: UIView) -> [UIVisualEffectView] {
+            if let effect = view as? UIVisualEffectView {
+                let frame = effect.convert(effect.bounds, to: content)
+                let bounds = content.bounds
+                let fillsContent = abs(frame.minX - bounds.minX) < 1 && abs(frame.maxX - bounds.maxX) < 1
+                    && frame.height >= bounds.height - 32
+                return fillsContent && effect.contentView.subviews.isEmpty ? [effect] : []
+            }
+            return view.subviews.flatMap { backgroundEffects(in: $0, filling: content) }
+        }
+    }
+}
+
+private struct ReaderEPUBHighlightShare: UIViewControllerRepresentable, Identifiable {
+    let id = UUID()
+    let text: String
+    let completed: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in
+            Task { @MainActor in completed() }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct ReaderEPUBSelectionHandle: View {

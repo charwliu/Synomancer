@@ -623,8 +623,12 @@ struct ReaderPDFMarkEdit: Sendable {
 }
 
 struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
+    enum Style: String, Codable, Sendable {
+        case highlight, underline
+    }
+
     enum Color: String, Codable, CaseIterable, Identifiable, Sendable {
-        case yellow, green, blue, pink
+        case yellow, green, blue, pink, purple
 
         var id: Self { self }
 
@@ -634,6 +638,7 @@ struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
             case .green: String(localized: "Green")
             case .blue: String(localized: "Blue")
             case .pink: String(localized: "Pink")
+            case .purple: String(localized: "Purple")
             }
         }
     }
@@ -645,6 +650,7 @@ struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
     var note = ""
     var createdAt = Date()
     var libraryGeneration: Int?
+    var style: Style?
 }
 
 struct ReaderLibrarySnapshot: Sendable {
@@ -654,6 +660,7 @@ struct ReaderLibrarySnapshot: Sendable {
     var bookmarks: [ReaderBookmark] = []
     var localBooks: Set<String> = []
     var localOriginals: Set<String> = []
+    var linkedOriginals: Set<String> = []
     var booksWithRemovableFiles: Set<String> = []
     var cloudBooks: Set<String> = []
     var hasRecoveredNotes = false

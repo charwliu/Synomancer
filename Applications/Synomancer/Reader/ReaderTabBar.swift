@@ -99,6 +99,22 @@ struct ReaderBookToolbar: View {
     }
 }
 
+#if os(iOS)
+struct ReaderLibraryBackButton: View {
+    var dark = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ReaderRoundButtonLabel(symbol: "chevron.backward", dark: dark)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back")
+        .accessibilityIdentifier("ReaderPublicationBack")
+    }
+}
+#endif
+
 struct ReaderImmersiveBookmark: View {
     var body: some View {
         Image(systemName: "bookmark.fill")
@@ -116,13 +132,16 @@ struct ReaderTabBar: View {
     let tabs: ReaderTabs
     let select: (ReaderTabs.Selection) -> Void
     let close: (String) -> Void
+    var showsLibraryTab = true
 
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
-                    tab(.library, title: String(localized: "Library"), icon: "books.vertical")
-                        .id(ReaderTabs.Selection.library)
+                    if showsLibraryTab {
+                        tab(.library, title: String(localized: "Library"), icon: "books.vertical")
+                            .id(ReaderTabs.Selection.library)
+                    }
                     ForEach(tabs.books) { book in
                         tab(.book(book.id), title: book.title, icon: nil)
                             .id(ReaderTabs.Selection.book(book.id))
@@ -224,32 +243,40 @@ struct ReaderOpenBooksSidebar: View {
             .padding(14)
             Divider()
             List {
-                Section("Open Books") {
-                    ForEach(tabs.books) { book in
-                        let selected = tabs.selection == .book(book.id)
-                        HStack(spacing: 6) {
-                            Button { select(.book(book.id)) } label: {
-                                Label(book.title, systemImage: book.format == .pdf ? "doc.richtext" : "book.closed")
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            Button { close(book.id) } label: {
-                                Image(systemName: "xmark").font(.caption)
-                            }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Close \(book.title)")
-                        }
-                        .listRowBackground(selected ? Color.accentColor.opacity(0.14) : Color.clear)
-                    }
-                }
+                Section("Open Books") { ReaderOpenBookRows(tabs: tabs, select: select, close: close) }
             }
             .listStyle(.sidebar)
         }
         .background(.background)
         .accessibilityIdentifier("OpenBooksSidebar")
+    }
+}
+
+struct ReaderOpenBookRows: View {
+    let tabs: ReaderTabs
+    let select: (ReaderTabs.Selection) -> Void
+    let close: (String) -> Void
+
+    var body: some View {
+        ForEach(tabs.books) { book in
+            let selected = tabs.selection == .book(book.id)
+            HStack(spacing: 6) {
+                Button { select(.book(book.id)) } label: {
+                    Label(book.title, systemImage: book.format == .pdf ? "doc.richtext" : "book.closed")
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                Button { close(book.id) } label: {
+                    Image(systemName: "xmark").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Close \(book.title)")
+            }
+            .listRowBackground(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+        }
     }
 }

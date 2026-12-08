@@ -271,6 +271,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     var canGoBack: Bool { history.canMove(.back) }
     var canGoForward: Bool { history.canMove(.forward) }
+    var previousEbookPage: Int? { history.back.last.flatMap(ebookPage) }
+    var nextEbookPage: Int? { history.forward.last.flatMap(ebookPage) }
     var readingOffset: Int? { address?.offset }
     var isReadingPanels: Bool { address?.panel != nil }
     var canGoToPreviousPage: Bool {
@@ -304,6 +306,16 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard let drag = selectionDrag, drag.stationaryEdge != nil else { return nil }
         return drag.focus < drag.anchor ? .start : .end
     }
+
+    var selectedDictionaryWord: String? {
+        guard hasCompletedSelection, let bounds = selectionBounds, bounds.start.section == bounds.end.section else { return nil }
+        let section = bounds.start.section
+        let selectedLayout = [layout, visibleContinuation?.layout, fixedSpread?.layouts[section]].compactMap { $0 }
+            .first { $0.chapter.spineIndex == section } ?? continuousLayouts.first { $0.chapter.spineIndex == section }
+        guard let chapter = selectedLayout?.chapter, let word = chapter.word(at: bounds.start.offset),
+              word == bounds.start.offset..<bounds.end.offset, word.count <= 128 else { return nil }
+        return (chapter.text.string as NSString).substring(with: NSRange(word))
+    }
     private func updateHighlights() {
         highlights = chapter.map { highlights(in: $0) } ?? []
     }
@@ -318,12 +330,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         marks.compactMap { mark in
             if mark.location.epubRangeEnd != nil {
                 guard let range = verifiedSpineMarks[mark.id]?.ranges[chapter.spineIndex] else { return nil }
-                return .init(markID: mark.id, range: range, color: mark.color)
+                return .init(markID: mark.id, range: range, color: mark.color, style: mark.style)
             }
             guard section(for: mark.location) == chapter.spineIndex,
                   let range = ReaderEPUBAnchor.resolve(mark.location, in: chapter, revision: revision),
                   !range.isEmpty else { return nil }
-            return .init(markID: mark.id, range: range, color: mark.color)
+            return .init(markID: mark.id, range: range, color: mark.color, style: mark.style)
         }
     }
 
@@ -1274,9 +1286,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     var ebookFooter: ReaderEbookFooterPosition? {
-        guard ready, let position = ebookPosition, let address, let layout, let package else { return nil }
-        let previousPage = history.back.last.flatMap(ebookPage)
-        let nextPage = history.forward.last.flatMap(ebookPage)
+        guard ready, let position = ebookPosition, let address, let layout else { return nil }
+        let previousPage = previousEbookPage
+        let nextPage = nextEbookPage
         if case .pages(let range, let count) = position.label {
             let chapterStarts = sectionTitleEntries.keys.compactMap { fixedPageNumber(for: $0) }.sorted()
             return .init(pages: fixedFooterPages(for: address.section), count: count,
@@ -1286,8 +1298,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         var footer = ReaderEbookFooterPosition(placeholder: usesFixedPageNumbers ? position.previewTitle : position.description,
                                               previousPage: previousPage, nextPage: nextPage)
-        guard let section = package.spine.lastIndex(where: \.isLinear), let last = indexedPages[section] else { return footer }
-        let count = last.firstPage + last.chapter.leafCount - 1
+        guard let count = ebookPageCount else { return footer }
         let slots: [ReaderEbookFooterPosition.Page]
         if fixed {
             slots = fixedFooterPages(for: address.section)
@@ -1304,6 +1315,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         footer.pages = slots
         footer.pagesRemaining = ReaderEbookPosition.remainingPages(after: end, count: count, starts: chapterPageStarts)
         return footer
+    }
+
+    var ebookPageCount: Int? {
+        guard ready, let sections = continuousSpine?.linear, let last = sections.last else { return nil }
+        if usesFixedPageNumbers { return sections.count }
+        guard let indexed = indexedPages[last] else { return nil }
+        return indexed.firstPage + indexed.chapter.leafCount - 1
     }
 
     private func fixedFooterPages(for section: Int) -> [ReaderEbookFooterPosition.Page] {
@@ -1371,10 +1389,30 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func chapterTitle(for location: ReaderLocation) -> String? {
         guard let section = section(for: location) else { return nil }
-        if let address = indexedAddress(of: location, section: section),
-           let titles = indexedPages[section]?.chapter.titles,
-           let heading = titles.last(where: { $0.offset <= address.offset }) { return heading.title }
+        return chapterTitle(section: section, offset: indexedAddress(of: location, section: section)?.offset)
+    }
+
+    private func chapterTitle(section: Int, offset: Int?) -> String? {
+        if let offset, let titles = indexedPages[section]?.chapter.titles,
+           let heading = titles.last(where: { $0.offset <= offset }) { return heading.title }
         return sectionTitleEntries[section]?.first?.title ?? precedingSectionTitles[section]
+    }
+
+    func searchResultDetails(for hit: ReaderSearchHit, offset: Int?) -> (chapter: String, page: Int?) {
+        let title = chapterTitle(section: hit.unit, offset: offset)
+            ?? String(localized: "Section \(hit.unit + 1)")
+        let page = ebookPage(section: hit.unit, offset: offset)
+        return (title, page)
+    }
+
+    func searchResultOffset(for hit: ReaderSearchHit) async -> Int? {
+        guard let chapter = try? await chapter(for: hit.unit), let target = chapter.searchTarget(for: hit) else {
+            return nil
+        }
+        switch target {
+        case .body(let range): return range.lowerBound
+        case .ruby(let match): return match.base.lowerBound
+        }
     }
 
     private func indexedAddress(of location: ReaderLocation, section: Int) -> Address? {
@@ -1464,6 +1502,29 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func progressSource(at fraction: Double, count: Int) -> ReaderEbookPosition.SourcePosition? {
         guard let linear = continuousSpine?.linear else { return nil }
         return ReaderEbookPosition.sourcePosition(at: fraction, sectionCount: count, linear: linear)
+    }
+
+    func jumpToEbookPage(_ index: Int) {
+        guard let count = ebookPageCount, (0..<count).contains(index), let sections = continuousSpine?.linear else { return }
+        let destination: Address
+        if usesFixedPageNumbers {
+            destination = Address(section: sections[index])
+        } else {
+            let number = index + 1
+            guard let section = sections.first(where: { section in
+                guard let entry = indexedPages[section] else { return false }
+                return number >= entry.firstPage && number - entry.firstPage < entry.chapter.leafCount
+            }), let entry = indexedPages[section], let offset = entry.chapter.sourceOffset(forLeaf: number - entry.firstPage) else { return }
+            destination = Address(section: section, offset: offset)
+        }
+        if selectionTurning { cancelSpineSelection() }
+        enqueue { session, token, restoration in
+            guard session.address != destination,
+                  let confirmed = try await session.moveAndConfirm(to: destination, token: token,
+                                                                   restoration: restoration) else { return }
+            session.recordJump(confirmed)
+            session.publish(reading: true)
+        }
     }
 
     func seekEbookPosition(_ fraction: Double) {
@@ -2765,9 +2826,32 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
+    #if os(iOS)
+    var lastHighlightColor: ReaderTextMark.Color {
+        get {
+            let saved = UserDefaults.standard.string(forKey: "readerEPUBLastHighlightColor").flatMap(ReaderTextMark.Color.init(rawValue:))
+            return saved ?? marks.max(by: { $0.createdAt < $1.createdAt })?.color ?? .yellow
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "readerEPUBLastHighlightColor") }
+    }
+    #endif
+
     func addTextMark(color: ReaderTextMark.Color) {
-        guard let book, let selectedLocation else { return }
-        saveTextMark(ReaderTextMark(bookID: book.id, location: selectedLocation, color: color))
+        addTextMark(color: color, style: nil)
+    }
+
+    func addTextMark(color: ReaderTextMark.Color, style: ReaderTextMark.Style?) {
+        guard var mark = draftTextMark(color: color) else { return }
+        #if os(iOS)
+        if style != .underline { lastHighlightColor = color }
+        #endif
+        mark.style = style
+        saveTextMark(mark)
+    }
+
+    func draftTextMark(color: ReaderTextMark.Color) -> ReaderTextMark? {
+        guard let book, let selectedLocation else { return nil }
+        return ReaderTextMark(bookID: book.id, location: selectedLocation, color: color)
     }
 
     func saveTextMark(_ mark: ReaderTextMark) {
@@ -2778,11 +2862,18 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?) {
-        guard let scope = book?.generation else { return }
-        updateMarks { try await self.library.updateTextMark(id, in: scope, note: note, color: color) }
+        let changesUnderline = color != nil && marks.contains { $0.id == id && $0.style == .underline }
+        updateTextMark(id, note: note, color: color, style: changesUnderline ? .highlight : nil)
     }
 
-    #if os(macOS)
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?, style: ReaderTextMark.Style?) {
+        guard let scope = book?.generation else { return }
+        #if os(iOS)
+        if let color { lastHighlightColor = color }
+        #endif
+        updateMarks { try await self.library.updateTextMark(id, in: scope, note: note, color: color, style: style) }
+    }
+
     private func highlightSelection(_ mark: ReaderTextMark) async throws -> (ReaderEPUBChapter, ReaderEPUBSpineSelection.Resolved)? {
         let session = sessionID
         guard let book, mark.bookID == book.id, let section = section(for: mark.location) else { return nil }
@@ -2811,7 +2902,6 @@ final class ReaderEPUBSession: ReaderReflowSession {
         startNarration(from: .init(section: bounds.start.section, offset: bounds.start.offset),
                        to: .init(section: bounds.end.section, offset: bounds.end.offset), in: chapter)
     }
-    #endif
 
     func removeTextMark(_ mark: ReaderTextMark) {
         updateMarks { try await self.library.deleteTextMark(mark.id) }

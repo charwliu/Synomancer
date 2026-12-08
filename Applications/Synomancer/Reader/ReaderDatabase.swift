@@ -197,6 +197,16 @@ final class ReaderDatabase {
                 revision_id TEXT,
                 pending_revision_id TEXT
             );
+            CREATE TABLE IF NOT EXISTS reader_book_folder (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                bookmark BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reader_book_folder_files (
+                book_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                relative_path TEXT NOT NULL UNIQUE,
+                PRIMARY KEY (book_id, generation)
+            );
             CREATE TABLE IF NOT EXISTS reader_position_clock (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 device_id TEXT NOT NULL,
@@ -280,6 +290,66 @@ final class ReaderDatabase {
             case SQLITE_DONE: return .init()
             default: throw failure
             }
+        }
+    }
+
+    func bookFolderBookmark() throws -> Data? {
+        try withStatement("SELECT bookmark FROM reader_book_folder WHERE id = 1") {
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return data($0, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+    }
+
+    func setBookFolderBookmark(_ bookmark: Data?, keepFiles: Bool) throws {
+        try transaction {
+            if !keepFiles { try execute("DELETE FROM reader_book_folder_files") }
+            if let bookmark {
+                try withStatement("INSERT OR REPLACE INTO reader_book_folder (id, bookmark) VALUES (1, ?)") {
+                    try bind(bookmark, at: 1, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+            } else {
+                try execute("DELETE FROM reader_book_folder")
+            }
+        }
+    }
+
+    func bookFolderPath(for scope: ReaderBookGeneration) throws -> String? {
+        try withStatement("SELECT relative_path FROM reader_book_folder_files WHERE book_id = ? AND generation = ?") {
+            try bind(scope.bookID, at: 1, $0)
+            guard sqlite3_bind_int64($0, 2, Int64(scope.number)) == SQLITE_OK else { throw failure }
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return text($0, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+    }
+
+    func bookFolderGenerations() throws -> Set<ReaderBookGeneration> {
+        try withStatement("SELECT book_id, generation FROM reader_book_folder_files") { statement in
+            var result: Set<ReaderBookGeneration> = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    guard let id = text(statement, 0) else { throw failure }
+                    result.insert(.init(bookID: id, number: Int(sqlite3_column_int64(statement, 1))))
+                case SQLITE_DONE: return result
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func saveBookFolderPath(_ path: String, for scope: ReaderBookGeneration) throws {
+        try withStatement("INSERT OR REPLACE INTO reader_book_folder_files (book_id, generation, relative_path) VALUES (?, ?, ?)") {
+            try bind(scope.bookID, at: 1, $0)
+            guard sqlite3_bind_int64($0, 2, Int64(scope.number)) == SQLITE_OK else { throw failure }
+            try bind(path, at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
         }
     }
 
@@ -580,10 +650,11 @@ final class ReaderDatabase {
         }
     }
 
-    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?) throws {
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?, style: ReaderTextMark.Style? = nil) throws {
         var fields: [String: String] = [:]
         if let note { fields["note"] = note }
         if let color { fields["color"] = color.rawValue }
+        if let style { fields["style"] = style.rawValue }
         try updateTextMarkFields(id, fields)
     }
 

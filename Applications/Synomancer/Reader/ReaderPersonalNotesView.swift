@@ -10,6 +10,17 @@ import PhotosUI
 import UIKit
 #endif
 
+struct ReaderUnifiedNotesWorkspace {
+    let showsNotes: Bool
+    let column: Binding<NavigationSplitViewColumn>
+    let libraryNavigation: AnyView
+    let libraryDetail: AnyView
+    let showNotes: () -> Void
+    let isLibraryTrashSelected: Bool
+    let openLibraryTrash: () -> Void
+    let openSettings: () -> Void
+}
+
 struct ReaderPersonalNotesView: View {
     private enum Scope: Hashable {
         case all, conflicts, privateNotes, notebook(UUID), recentlyDeleted, recoveredDrafts
@@ -20,7 +31,7 @@ struct ReaderPersonalNotesView: View {
             case .conflicts: "Multiple Versions"
             case .privateNotes: "Private Notes"
             case .notebook: "Notebook"
-            case .recentlyDeleted: "Recently Deleted"
+            case .recentlyDeleted: "Trash"
             case .recoveredDrafts: "Recovered Drafts"
             }
         }
@@ -28,6 +39,7 @@ struct ReaderPersonalNotesView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("reader.notes.sort") private var sort = ReaderNoteSort.modified
+    @SceneStorage("reader.notes.sidebar.expanded") private var notesExpanded = true
     @Environment(\.scenePhase) private var scenePhase
     @State private var scope: Scope? = .all
     @State private var compactColumn: NavigationSplitViewColumn = .content
@@ -69,6 +81,7 @@ struct ReaderPersonalNotesView: View {
     @State private var graphRequest: ReaderNoteGraphRequest?
     let drafts: ReaderNoteDrafts
     @Binding var requestedNote: UUID?
+    var workspace: ReaderUnifiedNotesWorkspace? = nil
     let returnToLibrary: () -> Void
     @State private var error: String?
     @State private var creating = false
@@ -107,29 +120,7 @@ struct ReaderPersonalNotesView: View {
     }
 
     var body: some View {
-        NavigationSplitView(preferredCompactColumn: $compactColumn) {
-            notesSidebar
-                .navigationTitle("Notes")
-                .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 265)
-        } content: {
-            Group {
-                if scope == .recentlyDeleted || scope == .recoveredDrafts {
-                    archivedNotes
-                } else {
-                    noteList
-                }
-            }
-                .navigationTitle(scopeTitle)
-                .navigationSplitViewColumnWidth(min: 225, ideal: 285, max: 405)
-        } detail: {
-            if let selection {
-                editor(for: selection)
-            } else {
-                ContentUnavailableView("Select a Note", systemImage: "note.text")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .navigationSplitViewStyle(.balanced)
+        navigation
         .onAppear {
             if let position = drafts.takeReturnPosition() { positionToReturn = position }
         }
@@ -178,8 +169,8 @@ struct ReaderPersonalNotesView: View {
                 await search(request)
             } catch {}
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase == .active && notesAreActive) {
+            guard scenePhase == .active, notesAreActive else { return }
             while !Task.isCancelled {
                 await readMarkdownFolder()
                 if markdownFolder != nil { await reconcileMarkdownFolder() }
@@ -187,8 +178,8 @@ struct ReaderPersonalNotesView: View {
                 catch { return }
             }
         }
-        .task(id: scenePhase == .active && githubBinding?.automatic == true ? githubBinding?.credentialID : nil) {
-            guard scenePhase == .active, githubBinding?.automatic == true else { return }
+        .task(id: scenePhase == .active && notesAreActive && githubBinding?.automatic == true ? githubBinding?.credentialID : nil) {
+            guard scenePhase == .active, notesAreActive, githubBinding?.automatic == true else { return }
             while !Task.isCancelled {
                 if Date().timeIntervalSince(lastGitHubSync) >= 45 { await synchronizeGitHub() }
                 do { try await Task.sleep(for: .seconds(45)) }
@@ -244,6 +235,80 @@ struct ReaderPersonalNotesView: View {
             }
         } message: { note in
             Text(note.displayTitle)
+        }
+    }
+
+    private var notesAreActive: Bool { workspace?.showsNotes ?? true }
+
+    @ViewBuilder
+    private var navigation: some View {
+        if let workspace {
+            NavigationSplitView(preferredCompactColumn: workspace.column) {
+                unifiedSidebar(workspace)
+                    .navigationSplitViewColumnWidth(min: 175, ideal: 220)
+            } detail: {
+                if workspace.showsNotes {
+                    unifiedNotePane.navigationTitle(scopeTitle)
+                } else {
+                    workspace.libraryDetail
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            NavigationSplitView(preferredCompactColumn: $compactColumn) {
+                notesSidebar
+                    .navigationTitle("Notes")
+                    .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 265)
+            } content: {
+                noteShelf
+                    .navigationTitle(scopeTitle)
+                    .navigationSplitViewColumnWidth(min: 225, ideal: 285, max: 405)
+            } detail: {
+                selectedNoteEditor
+            }
+            .navigationSplitViewStyle(.balanced)
+        }
+    }
+
+    @ViewBuilder
+    private var noteShelf: some View {
+        if scope == .recentlyDeleted || scope == .recoveredDrafts {
+            archivedNotes
+        } else {
+            noteList
+        }
+    }
+
+    @ViewBuilder
+    private var selectedNoteEditor: some View {
+        if let selection {
+            editor(for: selection)
+        } else {
+            ContentUnavailableView("Select a Note", systemImage: "note.text")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var unifiedNotePane: some View {
+        GeometryReader { geometry in
+            if geometry.size.width >= 620 {
+                HStack(spacing: 0) {
+                    noteShelf.frame(width: min(285, geometry.size.width * 0.36))
+                    Divider()
+                    selectedNoteEditor.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else if selection != nil, compactColumn == .detail {
+                selectedNoteEditor
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        Button("Notes", systemImage: "chevron.backward") { compactColumn = .content }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(.bar)
+                    }
+            } else {
+                noteShelf
+            }
         }
     }
 
@@ -319,6 +384,37 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    private func unifiedSidebar(_ workspace: ReaderUnifiedNotesWorkspace) -> some View {
+        List {
+            workspace.libraryNavigation
+            Section("Notes", isExpanded: $notesExpanded) {
+                newNoteButton
+                scopeRows
+                DisclosureGroup("Notebooks") {
+                    notebookRows
+                    Button("New Notebook", systemImage: "plus") { notebookRequest = .init(kind: .create) }
+                        .disabled(library == nil)
+                }
+                DisclosureGroup("Tags") {
+                    tagRows
+                    Button("New Tag", systemImage: "plus") { tagRequest = .init() }
+                        .disabled(library == nil)
+                }
+                workspaceMenus
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if workspace.showsNotes { notesSyncStatus }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ReaderSidebarFooter(isTrashSelected: workspace.showsNotes
+                                ? scope == .recentlyDeleted : workspace.isLibraryTrashSelected,
+                                openTrash: workspace.showsNotes ? openNotesTrash : workspace.openLibraryTrash,
+                                openSettings: workspace.openSettings)
+        }
+    }
+
     private var notesSidebar: some View {
         List(selection: $scope) {
             Button(action: returnToLibrary) {
@@ -327,37 +423,9 @@ struct ReaderPersonalNotesView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("ReturnToLibraryFromNotes")
 
-            Section("Notes") {
-                NavigationLink(value: Scope.all) {
-                    Label(Scope.all.title, systemImage: "note.text")
-                }
-                NavigationLink(value: Scope.privateNotes) {
-                    Label(Scope.privateNotes.title, systemImage: "lock")
-                }
-                NavigationLink(value: Scope.conflicts) {
-                    Label(Scope.conflicts.title, systemImage: "exclamationmark.circle")
-                }
-                NavigationLink(value: Scope.recentlyDeleted) {
-                    Label(Scope.recentlyDeleted.title, systemImage: "trash")
-                }
-                if !recoveredDrafts.isEmpty {
-                    NavigationLink(value: Scope.recoveredDrafts) {
-                        Label(Scope.recoveredDrafts.title, systemImage: "arrow.counterclockwise")
-                    }
-                }
-            }
+            Section("Notes") { scopeRows }
             Section {
-                ForEach(notebooks) { notebook in
-                    NavigationLink(value: Scope.notebook(notebook.id)) {
-                        Label(notebook.name, systemImage: "folder")
-                    }
-                    .contextMenu {
-                        if !notebook.isDefault {
-                            Button("Rename Notebook") { notebookRequest = .init(kind: .rename(notebook)) }
-                            Button("Delete Notebook", role: .destructive) { notebookRequest = .init(kind: .delete(notebook)) }
-                        }
-                    }
-                }
+                notebookRows
             } header: {
                 HStack {
                     Text("Notebooks")
@@ -369,18 +437,7 @@ struct ReaderPersonalNotesView: View {
                 }
             }
             Section {
-                ForEach(tags) { tag in
-                    Button {
-                        selectedTagID = selectedTagID == tag.id ? nil : tag.id
-                        compactColumn = .content
-                    } label: {
-                        Label(tag.name, systemImage: selectedTagID == tag.id ? "checkmark" : "tag")
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("Edit Tag") { tagRequest = .init(tag: tag) }
-                    }
-                }
+                tagRows
             } header: {
                 HStack {
                     Text("Tags")
@@ -391,40 +448,118 @@ struct ReaderPersonalNotesView: View {
                         .disabled(library == nil)
                 }
             }
-            markdownFolderMenu
-            githubMenu
-            if let githubStatus {
-                Text(githubStatus).font(.caption).foregroundStyle(.secondary)
-            }
-            if let workspaceIssue {
-                Text(workspaceIssue).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            }
+            workspaceMenus
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            Button { createNote() } label: {
-                Label("New Note", systemImage: "plus")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(library == nil || creating)
-            .keyboardShortcut("n", modifiers: [.command, .shift])
-            .padding(10)
-            .frame(maxWidth: .infinity)
+            newNoteButton.padding(10).frame(maxWidth: .infinity)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { notesSyncStatus }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack {
-                Text(syncStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                Spacer(minLength: 4)
-                if cloud.enabled {
-                    Button { cloud.syncNow() } label: {
-                        Label("Sync Now", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                    }
-                    .disabled(cloud.isSyncing)
-                }
-            }
-            .padding(10)
-            .background(.bar)
+            ReaderSidebarFooter(isTrashSelected: scope == .recentlyDeleted, openTrash: openNotesTrash)
         }
+    }
+
+    @ViewBuilder
+    private var scopeRows: some View {
+        scopeLink(.all) { Label(Scope.all.title, systemImage: "note.text") }
+            .accessibilityIdentifier("OpenReaderNotes")
+        scopeLink(.privateNotes) { Label(Scope.privateNotes.title, systemImage: "lock") }
+        scopeLink(.conflicts) { Label(Scope.conflicts.title, systemImage: "exclamationmark.circle") }
+        if !recoveredDrafts.isEmpty {
+            scopeLink(.recoveredDrafts) {
+                Label(Scope.recoveredDrafts.title, systemImage: "arrow.counterclockwise")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func scopeLink<LabelContent: View>(_ destination: Scope,
+                                              @ViewBuilder label: @escaping () -> LabelContent) -> some View {
+        if let workspace {
+            ReaderWorkspaceSidebarRow(selected: workspace.showsNotes && scope == destination, action: {
+                scope = destination
+                compactColumn = .content
+                workspace.showNotes()
+            }, label: label)
+        } else {
+            NavigationLink(value: destination, label: label)
+        }
+    }
+
+    private var notebookRows: some View {
+        ForEach(notebooks) { notebook in
+            scopeLink(.notebook(notebook.id)) { Label(notebook.name, systemImage: "folder") }
+                .contextMenu {
+                    if !notebook.isDefault {
+                        Button("Rename Notebook") { notebookRequest = .init(kind: .rename(notebook)) }
+                        Button("Delete Notebook", role: .destructive) {
+                            notebookRequest = .init(kind: .delete(notebook))
+                        }
+                    }
+                }
+        }
+    }
+
+    private var tagRows: some View {
+        ForEach(tags) { tag in
+            Button {
+                selectedTagID = selectedTagID == tag.id ? nil : tag.id
+                compactColumn = .content
+                workspace?.showNotes()
+            } label: {
+                Label(tag.name, systemImage: selectedTagID == tag.id ? "checkmark" : "tag")
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("Edit Tag") { tagRequest = .init(tag: tag) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var workspaceMenus: some View {
+        markdownFolderMenu
+        githubMenu
+        if let githubStatus {
+            Text(githubStatus).font(.caption).foregroundStyle(.secondary)
+        }
+        if let workspaceIssue {
+            Text(workspaceIssue).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+
+    private var newNoteButton: some View {
+        Button {
+            workspace?.showNotes()
+            createNote()
+        } label: {
+            Label("New Note", systemImage: "plus")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(library == nil || creating)
+        .keyboardShortcut("n", modifiers: [.command, .shift])
+    }
+
+    private var notesSyncStatus: some View {
+        HStack {
+            Text(syncStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Spacer(minLength: 4)
+            if cloud.enabled {
+                Button { cloud.syncNow() } label: {
+                    Label("Sync Now", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                }
+                .disabled(cloud.isSyncing)
+            }
+        }
+        .padding(10)
+        .background(.bar)
+    }
+
+    private func openNotesTrash() {
+        scope = .recentlyDeleted
+        compactColumn = .content
+        workspace?.showNotes()
     }
 
     @ViewBuilder
@@ -432,7 +567,7 @@ struct ReaderPersonalNotesView: View {
         let isTrash = scope == .recentlyDeleted
         let items = isTrash ? trashedNotes : recoveredDrafts
         if items.isEmpty {
-            ContentUnavailableView(isTrash ? "No Recently Deleted Notes" : "No Recovered Drafts",
+            ContentUnavailableView(isTrash ? "No Notes in Trash" : "No Recovered Drafts",
                                    systemImage: isTrash ? "trash" : "note.text")
         } else {
             List(items) { note in
@@ -619,6 +754,14 @@ struct ReaderPersonalNotesView: View {
                 .buttonStyle(.plain)
                 .contextMenu { noteActions(note) }
             }
+        } else if workspace != nil {
+            ReaderWorkspaceSidebarRow(selected: selection == note.id, action: {
+                changeSelection(note.id)
+                if selection == note.id { compactColumn = .detail }
+            }) {
+                noteRow(note)
+            }
+            .contextMenu { noteActions(note) }
         } else {
             NavigationLink(value: note.id) { noteRow(note) }
                 .contextMenu { noteActions(note) }
@@ -651,7 +794,7 @@ struct ReaderPersonalNotesView: View {
                 .disabled(note.notebookID == notebook.id)
             }
         }
-        Button("Move to Recently Deleted", systemImage: "trash", role: .destructive) {
+        Button("Delete", systemImage: "trash", role: .destructive) {
             editOrganization { library in
                 try await drafts.flushBeforeAppend(to: note.id)
                 try await library.trashPersonalNote(note.id)
@@ -932,7 +1075,7 @@ struct ReaderPersonalNotesView: View {
         case .conflicts: return String(localized: "Multiple Versions")
         case .privateNotes: return String(localized: "Private Notes")
         case .notebook: return String(localized: "Notebook")
-        case .recentlyDeleted: return String(localized: "Recently Deleted")
+        case .recentlyDeleted: return String(localized: "Trash")
         case .recoveredDrafts: return String(localized: "Recovered Drafts")
         }
     }
@@ -1036,7 +1179,7 @@ struct ReaderPersonalNotesView: View {
             self.library = library
             githubBinding = try await library.githubNotesBinding()
             await readMarkdownFolder()
-            if markdownFolder != nil { await reconcileMarkdownFolder() }
+            if notesAreActive && markdownFolder != nil { await reconcileMarkdownFolder() }
             await refresh()
         } catch {
             self.error = error.localizedDescription
@@ -1324,7 +1467,7 @@ fileprivate final class ReaderNoteEditing {
     private(set) var base: ReaderNoteRevision
     private(set) var title: String
     private(set) var markdown: String
-    var isPreview = false
+    var isPreview = true
     var sourceSelection: [NSRange]
     @ObservationIgnored var rememberedPosition: ReaderNoteReturnPosition?
     var linkCompletionError: String?
@@ -1728,8 +1871,8 @@ private struct ReaderNoteEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .horizontal) {
-                HStack { editMode; Spacer(); actions }
-                VStack(alignment: .leading) { editMode; actions }
+                HStack { editModeButton; Spacer(); actions }
+                VStack(alignment: .leading) { editModeButton; actions }
             }
             .padding(12)
             .background(.bar)
@@ -2320,14 +2463,18 @@ private struct ReaderNoteEditor: View {
         return block.references.filter { numbers.insert($0.number).inserted }
     }
 
-    private var editMode: some View {
-        Picker("Note View", selection: Binding(get: { preview }, set: switchPreview)) {
-            Text("Markdown").tag(false)
-            Text("Preview").tag(true)
+    private var editModeButton: some View {
+        Button {
+            switchPreview(!preview)
+        } label: {
+            if preview {
+                Label("Markdown", systemImage: "chevron.left.forwardslash.chevron.right")
+            } else {
+                Label("Live Preview", systemImage: "doc.richtext")
+            }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(maxWidth: 235)
+        .accessibilityLabel(preview ? Text("Switch to Markdown") : Text("Switch to Live Preview"))
+        .accessibilityIdentifier("NoteEditMode")
     }
 
     private var canEditBody: Bool { !attaching && !completingLink && !editing.restoringLinkUndo }
@@ -2338,9 +2485,11 @@ private struct ReaderNoteEditor: View {
         outgoing.commitMarkedText?()
         let source = Data(editing.markdown.utf8)
         let anchor = outgoing.currentAnchor(in: source, pending: viewportRestoration)
+        outgoing.cancelPending()
         viewportRestoration = anchor.map {
             ReaderNoteViewport.Restoration(source: source, anchor: $0)
         }
+        editorFocusChanged(false)
         editing.isPreview = enabled
     }
 
@@ -2546,23 +2695,22 @@ private struct ReaderNoteEditor: View {
         }
     }
 
+    @ViewBuilder
     private var noteContent: some View {
-        ZStack {
+        if preview {
+            notePreview
+        } else {
             ReaderRawMarkdownEditor(text: Binding(get: { editing.markdown }, set: { value in
                 editing.replaceMarkdown(value, expecting: editing.markdown)
             }),
                                     identifier: "MarkdownSource", selection: sourceSelection, undo: editing.undoManager,
-                                    editable: canEditBody && !preview, visible: !preview,
+                                    editable: canEditBody,
                                     accessibilityName: String(localized: "Markdown Source"),
-                                    viewport: sourceViewport, viewportRestoration: preview ? nil : viewportRestoration,
+                                    viewport: sourceViewport, viewportRestoration: viewportRestoration,
                                     focusChanged: { if !preview { editorFocusChanged($0) } },
                                     commitEdit: { value, previous, selection in
                 editing.replaceMarkdown(value, expecting: previous, selection: selection)
             })
-                .opacity(preview ? 0 : 1)
-                .allowsHitTesting(!preview)
-                .accessibilityHidden(preview)
-            if preview { notePreview }
         }
     }
 

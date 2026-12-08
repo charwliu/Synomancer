@@ -4,6 +4,7 @@ struct ReaderExcerptSaveRequest: Identifiable {
     let id = UUID()
     let draft: ReaderNoteExcerptDraft
     let account: UUID
+    let theme: ReaderWebAppearance.Theme?
 }
 
 struct ReaderExcerptSaveView: View {
@@ -19,19 +20,22 @@ struct ReaderExcerptSaveView: View {
     @State private var selection: UUID?
     @State private var title = ""
     @State private var comment = ""
+    @State private var quoteHeight: CGFloat = 36
     @State private var saving = false
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Label("Add to Note", systemImage: "note.text").font(.headline)
             Text("\(request.draft.bookTitle) · \(request.draft.target.label)").foregroundStyle(.secondary)
             if !request.draft.quote.isEmpty {
                 ScrollView {
                     Text(request.draft.quote).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { quoteHeight = $0 }
                 }
-                .frame(minHeight: 35, maxHeight: 150)
+                .frame(height: min(150, max(1, quoteHeight)))
             }
             Picker("Destination", selection: $existing) {
                 Text("New Note").tag(false)
@@ -46,7 +50,7 @@ struct ReaderExcerptSaveView: View {
             }
             TextField("Comment", text: $comment, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
-                .lineLimit(1...4)
+                .lineLimit(3...6)
             if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
             HStack {
                 Spacer()
@@ -56,7 +60,8 @@ struct ReaderExcerptSaveView: View {
                     .disabled(library == nil || saving || (existing && selection == nil))
             }
         }
-        .padding(20)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
         .frame(idealWidth: 510)
         .interactiveDismissDisabled(saving)
         .task {

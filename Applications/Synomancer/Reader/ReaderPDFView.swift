@@ -31,7 +31,6 @@ struct ReaderPDFView: View {
     @Environment(\.readerPDFPane) private var pane
     #elseif os(iOS)
     @Environment(\.readerTabBar) private var tabBar
-    @Environment(\.readerNavigationToggle) private var navigationToggle
     #endif
     @State private var navigationInput = ReaderPDFNavigationInput()
     @State private var reportedPageID: String?
@@ -78,7 +77,12 @@ struct ReaderPDFView: View {
     @State private var tools = ToolMode.read
     @State private var showingPageJump = false
     @State private var jumpHistory = ReaderPDFJumpHistory()
-    @State private var mode = PDFDisplayMode.singlePageContinuous
+    @State private var mode: PDFDisplayMode = {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad { return .singlePage }
+        #endif
+        return .singlePageContinuous
+    }()
     @State private var restoring = false
     @State private var marks: [ReaderPDFMark] = []
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
@@ -127,6 +131,11 @@ struct ReaderPDFView: View {
     @State private var pendingEdit: ReaderPendingPDFEdit?
     @State private var confirmingDiscardEdit = false
     @State private var importingPDF = false
+    @State private var insertionPageID: String?
+    #if os(iOS)
+    @State private var showingPages = false
+    @State private var sharedPages: ReaderPDFPageShare?
+    #endif
     @State private var splitExports: [ReaderPDFExport] = []
     @State private var exportingSplit = false
     @State private var hasForms = false
@@ -224,9 +233,34 @@ struct ReaderPDFView: View {
     }
     #endif
 
+    private var isPagesPresented: Bool {
+        #if os(iOS)
+        showingPages
+        #else
+        false
+        #endif
+    }
+
     private var presentedDocument: some View {
+        pdfFilePresentations(inPages: false) {
+            readerWithPresentations
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showingPages) {
+            pdfFilePresentations(inPages: true) {
+                iPadPages
+            }
+            .sheet(item: $sharedPages) { pages in
+                ReaderPDFPageShareSheet(pages: pages) { sharedPages = nil }
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        #endif
+    }
+
+    private var readerWithPresentations: some View {
         ReaderSidebarLayout(section: $sidebarSection, sections: sidebarSections, independentAI: $showsAI,
-                            usesGroupedDocumentToolbar: true) {
+                            usesGroupedDocumentToolbar: true, iPadToolOptions: iPadToolOptions) {
             documentView
                 .translationPresentation(isPresented: $showingTranslation, text: selectedTranslationText,
                                          attachmentAnchor: .point(translationAnchor))
@@ -238,7 +272,7 @@ struct ReaderPDFView: View {
         #if os(iOS)
         .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive
             && document != nil && !locked && sidebarSection == nil && tools == .read && drawTool == nil
-            && !showingPageJump && !showingNote && !showingSignature && !showingTranslation
+            && !showingPageJump && !showingPages && !showingNote && !showingSignature && !showingTranslation
             && !choosingOCRRegion && !selectedText && !confirmingDiscardEdit && operationError == nil
             && !exporting && !exportingNotes && !importingPDF && !presentingPrint))
         #endif
@@ -257,9 +291,10 @@ struct ReaderPDFView: View {
         #endif
         .sheet(isPresented: $showingPageJump) {
             if let document {
-                let labels = (0..<document.pageCount).map { document.page(at: $0)?.label }
-                ReaderPDFPageJumpView(labels: labels) { jumpToVisiblePage($0, in: document) }
-                    .id(documentFingerprint)
+                ReaderPageJumpView(count: document.pageCount, labels: pdfPageLabels(in: document)) {
+                    jumpToVisiblePage($0, in: document)
+                }
+                .id(documentFingerprint)
             }
         }
         .sheet(isPresented: $showingSignature) {
@@ -273,20 +308,8 @@ struct ReaderPDFView: View {
             Button("Cancel", role: .cancel) { textBoxDraft = nil; noteToEdit = nil }
             Button("Save", action: saveNote)
         }
-        .alert("PDF", isPresented: Binding(get: { operationError != nil }, set: { if !$0 { operationError = nil } })) {
-            Button("OK", role: .cancel) { operationError = nil }
-        } message: {
-            Text(operationError ?? "")
-        }
         .confirmationDialog("Discard Pending PDF Edit?", isPresented: $confirmingDiscardEdit, presenting: pendingEdit) { edit in
             Button("Discard Pending PDF Edit", role: .destructive) { discardPendingEdit(edit) }
-        }
-        .fileExporter(isPresented: $exporting, document: exportDocument, contentTypes: [.pdf],
-                      defaultFilename: book.title) { result in
-            exportDocument = nil
-            if case .failure(let error) = result { operationError = error.localizedDescription }
-        } onCancellation: {
-            exportDocument = nil
         }
         .fileExporter(isPresented: $exportingSplit, documents: splitExports, contentTypes: [.pdf]) { result in
             splitExports.removeAll()
@@ -299,18 +322,61 @@ struct ReaderPDFView: View {
             notesExport = nil
             if case .failure(let error) = result { operationError = error.localizedDescription }
         }
-        .fileImporter(isPresented: $importingPDF, allowedContentTypes: [.pdf]) { result in
-            do {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let data = try Data(contentsOf: url)
-                guard let source = PDFDocument(data: data), let activePageID else {
-                    throw ReaderFailure.unsupportedPDFEdit
-                }
-                performEdit(.insert(source, after: activePageID))
-            } catch { operationError = error.localizedDescription }
+    }
+
+    // Present over the page organizer when it's open, and over the reader otherwise.
+    private func pdfFilePresentations<Content: View>(
+        inPages: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .alert("PDF", isPresented: Binding(
+                get: { inPages == isPagesPresented && operationError != nil },
+                set: { if !$0, inPages == isPagesPresented { operationError = nil } }
+            )) {
+                Button("OK", role: .cancel) { operationError = nil }
+            } message: {
+                Text(operationError ?? "")
+            }
+            .fileExporter(isPresented: Binding(
+                get: { inPages == isPagesPresented && exporting },
+                set: { if inPages == isPagesPresented { exporting = $0 } }
+            ), document: exportDocument, contentTypes: [.pdf], defaultFilename: book.title) { result in
+                exportDocument = nil
+                if case .failure(let error) = result { operationError = error.localizedDescription }
+            } onCancellation: {
+                exportDocument = nil
+            }
+            .fileImporter(isPresented: Binding(
+                get: { inPages == isPagesPresented && importingPDF },
+                set: { if inPages == isPagesPresented { importingPDF = $0 } }
+            ), allowedContentTypes: [.pdf], onCompletion: insertImportedPDF)
+    }
+
+    private func importPDF(after page: String?) {
+        guard let page else { return }
+        insertionPageID = page
+        importingPDF = true
+    }
+
+    private func insertImportedPDF(_ result: Result<URL, any Error>) {
+        guard let insertionPageID else { return }
+        self.insertionPageID = nil
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            try insertPDF(Data(contentsOf: url), after: insertionPageID)
+        } catch {
+            operationError = error.localizedDescription
         }
+    }
+
+    private func insertPDF(_ data: Data, after page: String) throws {
+        guard pageIDs.contains(page), let source = PDFDocument(data: data), source.pageCount > 0,
+              !ReaderPDFEditing.isProtected(source), source.allowsDocumentAssembly else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        performEdit(.insert(source, after: page))
     }
 
     var body: some View {
@@ -423,10 +489,13 @@ struct ReaderPDFView: View {
             guard !pdfView.isFitting else { return }
             #if os(macOS)
             slideIdentity = UUID()
+            pdfView.requestFitUpdate()
+            #else
+            guard !pdfView.isDraggingPageTurn else { return }
+            if !pdfView.usesStablePageTurns { pdfView.requestFitUpdate() }
             #endif
             storeCurrentPage()
             pdfView.updateOCRCitation()
-            pdfView.requestFitUpdate()
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView)) { _ in
             let metrics = pdfView.positionScrollMetrics
@@ -440,6 +509,8 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
             #if os(macOS)
             slideIdentity = UUID()
+            #else
+            if pdfView.usesStablePageTurns { pdfView.requestFitUpdate() }
             #endif
             pdfView.updateOCRCitation()
         }
@@ -518,8 +589,34 @@ struct ReaderPDFView: View {
         return toolbar
     }
 
+    private var pdfSurface: some View {
+        let surface = platformPDFView
+            #if os(macOS)
+            .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true, turn: turnWithArrow))
+            .overlay { trackpadPageSlide }
+            .onChange(of: mode) { _, _ in slideIdentity = UUID() }
+            #endif
+            .overlay { editingOverlay }
+        #if os(iOS)
+        return Group {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                GeometryReader { viewport in
+                    let isPortrait = viewport.size.height >= viewport.size.width
+                    let edges: Edge.Set = isPortrait ? .vertical : .bottom
+                    surface.ignoresSafeArea(.container, edges: edges)
+                }
+            } else {
+                surface
+            }
+        }
+        #else
+        return surface
+        #endif
+    }
+
     private var documentView: some View {
-        Group {
+        let immersive = controls?.hidden == true
+        return Group {
             if locked {
                 ContentUnavailableView {
                     Label("Password Required", systemImage: "lock")
@@ -535,15 +632,9 @@ struct ReaderPDFView: View {
             } else if document == nil {
                 ContentUnavailableView("Could Not Read PDF", systemImage: "doc")
             } else {
-                platformPDFView
-                    #if os(macOS)
-                    .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true, turn: turnWithArrow))
-                    .overlay { trackpadPageSlide }
-                    .onChange(of: mode) { _, _ in slideIdentity = UUID() }
-                    #endif
-                    .overlay { editingOverlay }
+                pdfSurface
                     .overlay {
-                        if showsPageEdgeControls {
+                        if showsPageTurnControls {
                             #if os(macOS)
                             let arrowVisibility: Binding<Bool>? = $pageArrowsVisible
                             #else
@@ -551,22 +642,32 @@ struct ReaderPDFView: View {
                             #endif
                             ReaderPageEdgeControls(canGoToPrevious: canTurnPage(false),
                                                    canGoToNext: canTurnPage(true),
-                                                   trailingInset: positionRailInset,
+                                                   trailingInset: showsPageEdgeControls ? positionRailInset : 0,
                                                    reportedVisibility: arrowVisibility) { right in
                                 #if os(macOS)
                                 pane?.activate()
                                 #endif
-                                turnWithArrow(right)
+                                turnAdjacentPage(right, viewport: pdfView.pageTurnViewport)
                             }
+                            #if os(iOS)
+                            .allowsHitTesting(!pdfView.usesStablePageTurns)
+                            #endif
                         }
                     }
                     .overlay(alignment: .trailing) {
-                        if showsPageEdgeControls, let document {
+                        if showsPageEdgeControls, !usesCompactPositionFooter, !immersive, let document {
                             positionRail(for: document)
                         }
                     }
+                    .overlay(alignment: .bottom) {
+                        if (usesCompactPositionFooter || immersive),
+                           let document, document.pageCount > 0 {
+                            compactPositionFooter(for: document, hidesWhenIdle: immersive)
+                        }
+                    }
                     .overlay(alignment: .bottomTrailing) {
-                        if showsPageEdgeControls, let document, document.pageCount > 0 {
+                        if showsPageEdgeControls, !usesCompactPositionFooter, !immersive,
+                           let document, document.pageCount > 0 {
                             positionBadge(for: document)
                         }
                     }
@@ -585,11 +686,22 @@ struct ReaderPDFView: View {
         }
     }
 
+    private var usesCompactPositionFooter: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     private var positionRailInset: CGFloat {
-        guard let document, !locked else { return 0 }
-        let available = mode.readerIsContinuous
-            ? positionScrollMetrics != nil : pageStops(for: document).count > 1
-        return available ? ReaderPDFPositionRail.width : 0
+        guard !usesCompactPositionFooter, controls?.hidden != true, !locked,
+              let document, hasPositionRail(pageStops(for: document)) else { return 0 }
+        return ReaderPDFPositionRail.width
+    }
+
+    private func hasPositionRail(_ stops: ReaderPDFPageStops) -> Bool {
+        mode.readerIsContinuous ? positionScrollMetrics != nil : stops.count > 1
     }
 
     private var positionRailVisible: Bool {
@@ -609,7 +721,7 @@ struct ReaderPDFView: View {
     private func positionRail(for document: PDFDocument) -> some View {
         let stops = pageStops(for: document)
         let scroll = mode.readerIsContinuous ? positionScrollMetrics : nil
-        if positionRailInset > 0 {
+        if hasPositionRail(stops) {
             ReaderPDFPositionRail(fraction: scroll?.fraction ?? stops.fraction(for: pageIndex),
                                   visibleFraction: scroll?.visibleFraction,
                                   pageLabel: { fraction in
@@ -618,17 +730,88 @@ struct ReaderPDFView: View {
                                       return positionDescription(range, in: document)
                                   },
                                   seek: { seekPositionRail($0, stops: stops) },
-                                  step: { forward in
-                                      if let page = stops.nextPage(from: pageIndex, forward: forward) {
-                                          activatePositionPane()
-                                          go(to: page)
-                                      }
-                                  },
+                                  step: { stepPositionRail($0, stops: stops) },
                                   visible: positionRailVisible)
                 .padding(.top, ReaderPDFPositionRail.topInset)
                 .padding(.bottom, ReaderPDFPositionRail.bottomInset)
                 .id(PositionRailIdentity(fingerprint: documentFingerprint, mode: mode))
         }
+    }
+
+    private func compactPositionFooter(for document: PDFDocument, hidesWhenIdle: Bool) -> some View {
+        let stops = pageStops(for: document)
+        let showsOptions = usesCompactPositionFooter && isTabActive
+        return VStack(spacing: 0) {
+            if hasPositionRail(stops), let pages = stops.pages(containing: pageIndex) {
+                let fraction = mode.readerIsContinuous ? positionScrollMetrics?.fraction : nil
+                ReaderEbookProgressBar(position: pdfProgressPosition(pages, in: document, fraction: fraction),
+                                       preview: { value in
+                                           guard let target = stops.pages(at: value) else { return nil }
+                                           return pdfProgressPosition(target, in: document)
+                                       },
+                                       prepare: { _ in },
+                                       seek: { seekPositionRail($0, stops: stops) },
+                                       step: { stepPositionRail($0, stops: stops) },
+                                       rightToLeft: false, visible: canUsePageArrows, floating: true,
+                                       hidesWhenIdle: hidesWhenIdle, trailingControlWidth: showsOptions ? 48 : 0,
+                                       inBottomStatusArea: true,
+                                       pageJump: .init(count: document.pageCount, labels: { pdfPageLabels(in: document) },
+                                                       go: { jumpToVisiblePage($0, in: document) }))
+                    .padding(.horizontal, 8)
+                    .id(documentFingerprint)
+                    .zIndex(1)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: ReaderEbookProgressBar.bottomStatusHeight)
+        #if os(iOS)
+        .overlay(alignment: .leading) {
+            if showsOptions && canUsePageArrows {
+                ReaderEbookFooterHistoryButton(canGoBack: jumpHistory.canGoBack, canGoForward: jumpHistory.canGoForward,
+                                              previousPage: historyPage(for: .backward), nextPage: historyPage(for: .forward),
+                                              goBack: { goThroughHistory(back: true) }, goForward: { goThroughHistory(back: false) })
+                    .padding(.leading, 12)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if showsOptions {
+                pdfFooterOptions(for: document)
+                    .padding(.trailing, 12)
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private func pdfFooterOptions(for document: PDFDocument) -> some View {
+        Menu {
+            searchToolbarButton
+            ReaderSidebarToggle(section: $sidebarSection)
+            displayOptionsMenu
+            moreToolsActions(document, includesAI: true)
+        } label: {
+            ReaderRoundButtonLabel(symbol: "ellipsis")
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reading Options")
+        .accessibilityIdentifier("ReaderPDFReadingOptions")
+    }
+    #endif
+
+    private func pdfPageLabels(in document: PDFDocument) -> [String?] {
+        (0..<document.pageCount).map { document.page(at: $0)?.label }
+    }
+
+    private func pdfProgressPosition(_ pages: ClosedRange<Int>, in document: PDFDocument,
+                                     fraction: Double? = nil) -> ReaderEbookPosition {
+        var position = ReaderEbookPosition(fraction: fraction ?? pageStops(for: document).fraction(for: pages.lowerBound),
+                                           label: .pages(pages, count: document.pageCount))
+        let labels = pages.compactMap { index in
+            document.page(at: index)?.label.map { (label: $0, differs: $0 != String(index + 1)) }
+        }
+        if labels.contains(where: \.differs) {
+            position.authoredPage = labels.map(\.label).joined(separator: ", ")
+        }
+        return position
     }
 
     private struct PositionRailIdentity: Hashable {
@@ -646,11 +829,18 @@ struct ReaderPDFView: View {
             captureReadingScroll()
         } else if let target = stops.pages(at: fraction), !target.contains(pageIndex) {
             activatePositionPane()
-            go(to: target.lowerBound)
+            go(to: target.lowerBound, viewport: mode == .twoUp ? pdfView.pageTurnViewport : nil)
         }
     }
 
-    private func positionBadge(for document: PDFDocument) -> some View {
+    private func stepPositionRail(_ forward: Bool, stops: ReaderPDFPageStops) {
+        guard let page = stops.nextPage(from: pageIndex, forward: forward) else { return }
+        activatePositionPane()
+        if pdfView.usesStablePageTurns { turnWithArrow(forward) }
+        else { go(to: page) }
+    }
+
+    private func positionBadge(for document: PDFDocument, compactFooter: Bool = false) -> some View {
         let range = pageStops(for: document).pages(containing: pageIndex)
         let description = positionDescription(range, in: document)
         return Button(action: openPageJump) {
@@ -663,8 +853,12 @@ struct ReaderPDFView: View {
             }
             .font(.caption.monospacedDigit())
             .padding(.horizontal, 10)
-            .frame(minHeight: 34)
-            .background(.regularMaterial, in: Capsule())
+            .frame(minHeight: compactFooter ? 36 : 34)
+            .foregroundStyle(compactFooter ? Color.secondary : Color.primary)
+            .background {
+                if !compactFooter { Capsule().fill(.regularMaterial) }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(description)
@@ -674,7 +868,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { positionBadgeSize = $0 }
         #endif
-        .padding(8)
+        .padding(compactFooter ? 0 : 8)
     }
 
     private func positionDescription(_ range: ClosedRange<Int>?, in document: PDFDocument) -> Text {
@@ -719,14 +913,28 @@ struct ReaderPDFView: View {
         return visible && drawTool == nil && !choosingOCRRegion
     }
 
+    private var showsPageTurnControls: Bool {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad { return canUsePageArrows }
+        #endif
+        return showsPageEdgeControls
+    }
+
     #if os(macOS)
     private var canFocusPageArrows: Bool { canUsePageArrows && pane?.isReading != false }
     #endif
 
     private func turnWithArrow(_ right: Bool) {
-        if mode == .singlePageContinuous {
-            guard let page = adjacentContinuousPage(right) else { return }
-            navigate(preservesOCRCitation: true) { pdfView.go(toReaderPage: page) }
+        turnAdjacentPage(right, viewport: nil)
+    }
+
+    private func turnAdjacentPage(_ right: Bool, viewport: ReaderPDFPageTurnViewport?) {
+        if mode == .singlePageContinuous || pdfView.usesStablePageTurns {
+            guard let page = adjacentPDFPage(right) else { return }
+            let viewport = viewport ?? pdfView.pageTurnViewport
+            navigate(preservesOCRCitation: true) {
+                pdfView.go(toReaderPage: page, viewport: viewport)
+            }
             return
         }
         navigate(preservesOCRCitation: true) {
@@ -735,17 +943,24 @@ struct ReaderPDFView: View {
         }
     }
 
+    #if os(iOS)
+    private func pageSlideDestination(forward: Bool) -> PDFPage? {
+        guard canUsePageArrows, pdfView.usesStablePageTurns else { return nil }
+        return adjacentPDFPage(forward)
+    }
+    #endif
+
     private func canTurnPage(_ right: Bool) -> Bool {
-        if mode == .singlePageContinuous { return adjacentContinuousPage(right) != nil }
+        if mode == .singlePageContinuous || pdfView.usesStablePageTurns { return adjacentPDFPage(right) != nil }
         return right ? pdfView.canGoToNextPage : pdfView.canGoToPreviousPage
     }
 
-    private func adjacentContinuousPage(_ right: Bool) -> PDFPage? {
-        guard let document, let page = pdfView.currentPage else { return nil }
+    private func adjacentPDFPage(_ right: Bool) -> PDFPage? {
+        guard let document, let page = pdfView.readingCurrentPage else { return nil }
         let current = document.index(for: page)
         guard (0..<document.pageCount).contains(current) else { return nil }
-        let adjacent = current + (right ? 1 : -1)
-        return (0..<document.pageCount).contains(adjacent) ? document.page(at: adjacent) : nil
+        guard let adjacent = pageStops(for: document).nextPage(from: current, forward: right) else { return nil }
+        return document.page(at: adjacent)
     }
 
     #if os(macOS)
@@ -758,14 +973,14 @@ struct ReaderPDFView: View {
                                   directTurn: { right in
                 if let page = trackpadTarget(onRight: right) { turnWithTrackpad(to: page) }
             }) { right in
-                guard let source = pdfView.currentPage,
+                guard let source = pdfView.readingCurrentPage,
                       let target = trackpadTarget(onRight: right),
                       let document = pdfView.document,
                       let pages = pageStops(for: document).pages(containing: document.index(for: target)),
                       let next = pdfView.slideScene(identity: UUID(), viewport: viewport, pages: pages, visible: false)
                 else { return nil }
                 return ReaderPageTurnDestination(scene: next) {
-                    guard pdfView.currentPage === source, trackpadTarget(onRight: right) === target else { return false }
+                    guard pdfView.readingCurrentPage === source, trackpadTarget(onRight: right) === target else { return false }
                     turnWithTrackpad(to: target)
                     return true
                 }
@@ -777,21 +992,21 @@ struct ReaderPDFView: View {
 
     private func trackpadScene(viewport: CGSize) -> ReaderPageTurnScene? {
         guard canUsePageArrows, canTurnWithTrackpad(), let document = pdfView.document,
-              let current = pdfView.currentPage,
+              let current = pdfView.readingCurrentPage,
               let pages = pageStops(for: document).pages(containing: document.index(for: current)) else { return nil }
         return pdfView.slideScene(identity: slideIdentity, viewport: viewport, pages: pages, visible: true)
     }
 
     private func trackpadTarget(onRight: Bool) -> PDFPage? {
         guard canUsePageArrows, canTurnWithTrackpad(), let document = pdfView.document,
-              let page = pdfView.currentPage,
+              let page = pdfView.readingCurrentPage,
               let target = pageStops(for: document).nextPage(from: document.index(for: page),
                                                              forward: onRight != pdfView.displaysRTL) else { return nil }
         return document.page(at: target)
     }
 
     private func canTurnWithTrackpad() -> Bool {
-        guard (mode == .singlePage || mode == .twoUp), let page = pdfView.currentPage else { return false }
+        guard (mode == .singlePage || mode == .twoUp), let page = pdfView.readingCurrentPage else { return false }
         return pdfView.rowSize(for: page).width <= pdfView.bounds.width + 1
     }
 
@@ -842,7 +1057,9 @@ struct ReaderPDFView: View {
         } else {
             pencilStrokeHandler = nil
         }
-        let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
+        let pageTurn: ((Bool, ReaderPDFPageTurnViewport?) -> Void)? = if canUsePageArrows {
+            { right, viewport in turnAdjacentPage(right, viewport: viewport) }
+        } else { nil }
         let navigateFromGesture: (() -> Void)? = if canUsePageArrows { { readerDidNavigate() } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
@@ -852,7 +1069,9 @@ struct ReaderPDFView: View {
                                      selectsReaderWords: selectsReaderWords,
                                      toggleControls: toggleControls,
                                      pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
-                                     turnWithArrow: keyboardTurn,
+                                     turnPage: pageTurn,
+                                     slideDestination: pageSlideDestination,
+                                     usesVerticalPageKeys: mode == .singlePage && pdfView.usesStablePageTurns,
                                      didNavigate: navigateFromGesture)
         #endif
     }
@@ -863,7 +1082,7 @@ struct ReaderPDFView: View {
         if let mark {
             page = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex).flatMap { document.page(at: $0) }
         } else {
-            page = pdfView.currentPage
+            page = pdfView.readingCurrentPage
         }
         let selection: PDFSelection?
         if document.allowsCopying, !document.isEncrypted {
@@ -900,7 +1119,7 @@ struct ReaderPDFView: View {
             operationError = ReaderNoteError.invalidExcerpt.localizedDescription
             return
         }
-        if draft.isValid { saveReaderNoteExcerpt(draft) }
+        if draft.isValid { saveReaderNoteExcerpt((draft, nil)) }
         else { operationError = ReaderNoteError.invalidExcerpt.localizedDescription }
     }
 
@@ -958,9 +1177,10 @@ struct ReaderPDFView: View {
         } catch { operationError = error.localizedDescription }
     }
 
-    private var readingMenu: some View {
+    private func readingMenu(round: Bool = false) -> some View {
         let playing = speech.isReading(for: speechID)
-        return Menu("Read Aloud", systemImage: playing ? "speaker.wave.2.fill" : "speaker.wave.2") {
+        let symbol = playing ? "speaker.wave.2.fill" : "speaker.wave.2"
+        return Menu {
             Button("Read from Here", systemImage: "play", action: readFromViewport)
             Button("Read Selection", systemImage: "text.cursor") { readPDF(.selection) }
                 .disabled(!selectedText)
@@ -976,6 +1196,16 @@ struct ReaderPDFView: View {
                 }
                 Button("Stop Reading", systemImage: "stop") { speech.stopReading(for: speechID) }
             }
+        } label: {
+            #if os(iOS)
+            if round {
+                ReaderRoundButtonLabel(symbol: symbol, dark: true).accessibilityLabel("Read Aloud")
+            } else {
+                Label("Read Aloud", systemImage: symbol)
+            }
+            #else
+            Label("Read Aloud", systemImage: symbol)
+            #endif
         }
         .disabled(!canExtractText)
     }
@@ -1053,7 +1283,7 @@ struct ReaderPDFView: View {
         panel.readSummarySource = { try await aiSummarySource() }
         return VStack(spacing: 0) {
             panel
-            if canRecognize, let activePageID, pdfView.currentPage?.numberOfCharacters == 0,
+            if canRecognize, let activePageID, pdfView.readingCurrentPage?.numberOfCharacters == 0,
                recognizedPages[activePageID]?.isEmpty != false {
                 Divider()
                 Button("Recognize This Page", systemImage: "text.viewfinder") { recognize([activePageID]) }
@@ -1064,7 +1294,7 @@ struct ReaderPDFView: View {
     }
 
     private func aiCurrentText() -> ReaderAICurrentText? {
-        guard isTabActive, canExtractText, let document, let page = pdfView.currentPage else { return nil }
+        guard isTabActive, canExtractText, let document, let page = pdfView.readingCurrentPage else { return nil }
         let index = document.index(for: page)
         if let native = ReaderAIPDFCitation.currentPage(in: document, index: index,
                                                         fingerprint: documentFingerprint, pageIDs: pageIDs) { return native }
@@ -1189,7 +1419,7 @@ struct ReaderPDFView: View {
                 #if os(macOS)
                 ReaderSidebarToggle(section: $sidebarSection)
                 pageThumbnailsButton
-                displayMenu
+                displayOptionsMenu
                 Button("Zoom Out", systemImage: "minus") { changeZoom { pdfView.zoomOut(nil) } }
                 Button("Zoom In", systemImage: "plus") { changeZoom { pdfView.zoomIn(nil) } }
                 #else
@@ -1215,12 +1445,12 @@ struct ReaderPDFView: View {
                 #if os(iOS)
                 searchToolbarButton
                 ReaderSidebarToggle(section: $sidebarSection)
-                displayMenu
+                displayOptionsMenu
                 #else
                 Button("Translate Selection", systemImage: "translate") { translateSelection() }
                     .disabled(!canExtractText || !selectedText)
                 #endif
-                aiToolbarButton
+                aiToolbarButton()
                 moreToolsMenu(document)
                 #if os(macOS)
                 HStack(spacing: 6) {
@@ -1274,20 +1504,97 @@ struct ReaderPDFView: View {
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
         .padding(.horizontal, 12)
-        .frame(height: 54)
+    }
+
+    private var iPadModeToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            iPadModeActions.fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal) { iPadModeActions }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .font(.subheadline)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityIdentifier("ReaderPDFModeTools")
+    }
+
+    private var iPadModeActions: some View {
+        HStack(spacing: 16) {
+            switch tools {
+            case .read: EmptyView()
+            case .annotate:
+                Group {
+                    if canAnnotate {
+                        Button(ReaderPDFDrawingTool.pencil.name, systemImage: "pencil.tip.crop.circle") {
+                            beginDrawing(.pencil)
+                        }
+                        Button("Text Box", systemImage: "textformat") { beginDrawing(.textBox) }
+                    }
+                    annotationActions
+                }
+                .labelStyle(.iconOnly)
+            case .edit: editingActions(includesPageChanges: true)
+            case .fillAndSign:
+                Button("Text Box", systemImage: "textformat") { beginDrawing(.textBox) }
+                    .disabled(!canAnnotate || writingMarks)
+                signActions
+            case .export: exportActions
+            }
+        }
     }
 
     private var iPadNavigation: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             if let tabBar {
-                Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
+                ReaderLibraryBackButton(dark: true) { tabBar.select(.library) }
             }
-            pageThumbnailsButton.disabled(locked || document == nil)
-            if let navigationToggle { navigationToggle }
+            Menu {
+                displayOptionsActions
+            } label: {
+                Label("Pages", systemImage: "square.grid.2x2")
+            } primaryAction: {
+                showPageThumbnails(toggleSidebar: true)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .accessibilityIdentifier("ReaderPDFPages")
+            .disabled(locked || document == nil)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 40)
-        .background(.quaternary, in: .rect(cornerRadius: 11))
+        .controlSize(.large)
+    }
+
+    @ViewBuilder
+    private var iPadPages: some View {
+        if let document {
+            ReaderPDFPageOrganizer(
+                title: book.title, document: document, pageIDs: pageIDs, currentID: activePageID,
+                canEdit: canManagePages && !revisionIsBusy, canExport: canExportPages,
+                canUndo: canManagePages && !revisionIsBusy && !undoRevisions.isEmpty,
+                isWorking: revisionIsBusy || preparingPageExport != nil,
+                selection: $selectedPageIDs,
+                close: { showingPages = false },
+                open: { go(toID: $0); showingPages = false },
+                change: { performEdit($0) },
+                insert: { importPDF(after: $0) },
+                paste: pastePages,
+                export: { preparePageExport(.extract($0), destination: $1) },
+                undo: { selectHistory(undo: true) }
+            )
+        }
+    }
+
+    private func pastePages(after page: String) {
+        guard let data = UIPasteboard.general.data(forPasteboardType: UTType.pdf.identifier) else { return }
+        do {
+            try insertPDF(data, after: page)
+        } catch {
+            operationError = error.localizedDescription
+        }
     }
 
     @ViewBuilder
@@ -1311,7 +1618,6 @@ struct ReaderPDFView: View {
                 } else {
                     toolModeButtons
                 }
-                activeToolMenu
             }
             .padding(.horizontal, 10)
             .frame(height: 40)
@@ -1321,19 +1627,15 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var iPadReadingTools: some View {
-        if let document, !locked {
-            HStack(spacing: 9) {
-                searchToolbarButton
-                ReaderSidebarToggle(section: $sidebarSection)
-                displayMenu
-                moreToolsMenu(document, includesAI: true)
+        if document != nil && !locked {
+            HStack(spacing: 12) {
+                aiToolbarButton(round: true)
+                readingMenu(round: true)
                 if let bookmarkToolbar {
                     bookmarkToolbar.bookmarkButton(round: true, dark: true)
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 40)
-            .background(.quaternary, in: .rect(cornerRadius: 11))
+            .buttonStyle(.plain)
         }
     }
 
@@ -1352,6 +1654,15 @@ struct ReaderPDFView: View {
         .accessibilityIdentifier("PDFToolMode")
     }
     #endif
+
+    private var iPadToolOptions: AnyView? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .pad, document != nil, !locked, tools != .read else { return nil }
+        return AnyView(iPadModeToolbar)
+        #else
+        nil
+        #endif
+    }
 
     private var toolModeButtons: some View {
         HStack(spacing: 2) {
@@ -1401,48 +1712,81 @@ struct ReaderPDFView: View {
         }
     }
 
-    private var aiToolbarButton: some View {
-        Button("AI", systemImage: "sparkles") {
+    private func aiToolbarButton(round: Bool = false) -> some View {
+        Button {
             #if os(macOS)
             showsAI.toggle()
             #else
             sidebarSection = sidebarSection == .ai ? nil : .ai
             #endif
+        } label: {
+            #if os(iOS)
+            if round {
+                ReaderRoundButtonLabel(symbol: "sparkles", dark: true).accessibilityLabel("AI")
+            } else {
+                Label("AI", systemImage: "sparkles")
+            }
+            #else
+            Label("AI", systemImage: "sparkles")
+            #endif
         }
     }
 
-    private func moreToolsMenu(_ document: PDFDocument, includesAI: Bool = false) -> some View {
+    private func moreToolsMenu(_ document: PDFDocument) -> some View {
         Menu("More PDF Tools", systemImage: "ellipsis.circle") {
-            if includesAI {
-                aiToolbarButton
-                bookToolbar?.otherActions
-            }
-            if saveReaderNoteExcerpt != nil {
-                if canExtractText && !document.isEncrypted {
-                    Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
-                        .disabled(!selectedText)
-                } else {
-                    Button("Add Page Location to Note", systemImage: "note.text") { saveExcerpt() }
-                }
-            }
-            historyMenu
-            readingMenu
-            #if os(iOS)
-            if canRecognize { ocrMenu }
-            #endif
-            if let pendingEdit {
-                Button("Retry Pending PDF Edit") { retryPendingEdit(pendingEdit) }.disabled(revisionIsBusy)
-                Button("Discard Pending PDF Edit", role: .destructive) { confirmingDiscardEdit = true }
-                    .disabled(revisionIsBusy)
-            }
+            moreToolsActions(document, includesAI: false)
             pageNumberButton(document)
         }
     }
 
-    private var pageThumbnailsButton: some View {
-        Button("Page Thumbnails", systemImage: "rectangle.grid.2x2") {
-            sidebarSection = sidebarSection == .pages ? nil : .pages
+    private func historyPage(for direction: ReaderPDFJumpHistory.Direction) -> Int? {
+        guard let target = jumpHistory.target(for: direction), let index = pageIDs.firstIndex(of: target.pageID) else { return nil }
+        return index + 1
+    }
+
+    @ViewBuilder
+    private func moreToolsActions(_ document: PDFDocument, includesAI: Bool) -> some View {
+        if includesAI {
+            aiToolbarButton()
+            bookToolbar?.otherActions
         }
+        if saveReaderNoteExcerpt != nil {
+            if canExtractText && !document.isEncrypted {
+                Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
+                    .disabled(!selectedText)
+            } else {
+                Button("Add Page Location to Note", systemImage: "note.text") { saveExcerpt() }
+            }
+        }
+        historyMenu
+        readingMenu()
+        #if os(iOS)
+        if canRecognize { ocrMenu }
+        #endif
+        if let pendingEdit {
+            Button("Retry Pending PDF Edit") { retryPendingEdit(pendingEdit) }.disabled(revisionIsBusy)
+            Button("Discard Pending PDF Edit", role: .destructive) { confirmingDiscardEdit = true }
+                .disabled(revisionIsBusy)
+        }
+    }
+
+    private var pageThumbnailsButton: some View {
+        Button("Pages", systemImage: "square.grid.2x2") {
+            showPageThumbnails(toggleSidebar: true)
+        }
+        .accessibilityIdentifier("ReaderPDFPages")
+    }
+
+    private func showPageThumbnails(toggleSidebar: Bool = false) {
+        guard document != nil, !locked else { return }
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            endDrawing()
+            showingPages = true
+            return
+        }
+        #endif
+        sidebarSection = toggleSidebar && sidebarSection == .pages ? nil : .pages
     }
 
     private func pageNumberButton(_ document: PDFDocument) -> some View {
@@ -1462,23 +1806,9 @@ struct ReaderPDFView: View {
         .disabled(!jumpHistory.canGoBack && !jumpHistory.canGoForward)
     }
 
-    private var displayMenu: some View {
+    private var displayOptionsMenu: some View {
         Menu {
-            Picker("Layout", selection: $mode) {
-                Text("Single Page").tag(PDFDisplayMode.singlePage)
-                Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
-                Text("Two Pages").tag(PDFDisplayMode.twoUp)
-            }
-            Button("Fit Page") { changeZoom { pdfView.fit(.page) } }
-            Button("Fit Width") { changeZoom { pdfView.fit(.width) } }
-            #if os(macOS)
-            Picker("Page Turn Effect", selection: $animateTrackpadTurns) {
-                Text("Slide").tag(true)
-                Text("Instant").tag(false)
-            }
-            #endif
-            Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
-            Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
+            displayOptionsActions
         } label: {
             #if os(macOS)
             HStack(spacing: 5) {
@@ -1492,96 +1822,159 @@ struct ReaderPDFView: View {
         }
     }
 
-    private var annotationMenu: some View {
-        Menu("Annotation Tools", systemImage: "highlighter") {
-            Button("Show Annotations") { sidebarSection = .annotations }
-            if canAnnotate {
-                ForEach([ReaderPDFMark.Kind.highlight, .underline, .strikeOut, .note]) { kind in
-                    Button(kind.name) { addMark(kind) }
-                        .disabled(writingMarks || (kind != .note && !selectedText))
-                }
-                Menu("Drawing Tools") {
-                    #if os(iOS)
-                    Button(ReaderPDFDrawingTool.pencil.name) { beginDrawing(.pencil) }
-                    #endif
-                    ForEach([ReaderPDFDrawingTool.freehand, .rectangle, .ellipse, .arrow, .textBox]) { tool in
-                        Button(tool.name) { beginDrawing(tool) }
-                    }
-                    Picker("Color", selection: $drawColor) {
-                        ForEach(ReaderPDFMark.Color.allCases) { color in Text(color.name).tag(color) }
-                    }
-                }
-                Button("Undo Annotation") { restoreMarkHistory(undo: true) }
-                    .disabled(writingMarks || markUndo.isEmpty)
-                Button("Redo Annotation") { restoreMarkHistory(undo: false) }
-                    .disabled(writingMarks || markRedo.isEmpty)
+    @ViewBuilder
+    private var displayOptionsActions: some View {
+        Picker("Layout", selection: $mode) {
+            #if os(iOS)
+            if usesCompactPositionFooter {
+                Text("Horizontal Scroll").tag(PDFDisplayMode.singlePage)
+                Text("Vertical Scroll").tag(PDFDisplayMode.singlePageContinuous)
+            } else {
+                Text("Single Page").tag(PDFDisplayMode.singlePage)
+                Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
             }
+            #else
+            Text("Single Page").tag(PDFDisplayMode.singlePage)
+            Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
+            #endif
+            Text("Two Pages").tag(PDFDisplayMode.twoUp)
         }
+        Button("Fit Page") { changeZoom { pdfView.fit(.page) } }
+        Button("Fit Width") { changeZoom { pdfView.fit(.width) } }
+        #if os(macOS)
+        Picker("Page Turn Effect", selection: $animateTrackpadTurns) {
+            Text("Slide").tag(true)
+            Text("Instant").tag(false)
+        }
+        #endif
+        Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
+        Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
+    }
+
+    private var annotationMenu: some View {
+        Menu("Annotation Tools", systemImage: "highlighter") { annotationActions }
+    }
+
+    @ViewBuilder
+    private var annotationActions: some View {
+        Button("Show Annotations", systemImage: "list.bullet.rectangle") { sidebarSection = .annotations }
+        if canAnnotate {
+            annotationButton(.highlight, icon: "highlighter")
+            annotationButton(.underline, icon: "underline")
+            annotationButton(.strikeOut, icon: "strikethrough")
+            annotationButton(.note, icon: "note.text")
+            Menu("Drawing Tools", systemImage: "pencil.tip") {
+                #if os(iOS)
+                Button(ReaderPDFDrawingTool.pencil.name) { beginDrawing(.pencil) }
+                #endif
+                ForEach([ReaderPDFDrawingTool.freehand, .rectangle, .ellipse, .arrow, .textBox]) { tool in
+                    Button(tool.name) { beginDrawing(tool) }
+                }
+                Picker("Color", selection: $drawColor) {
+                    ForEach(ReaderPDFMark.Color.allCases) { color in Text(color.name).tag(color) }
+                }
+            }
+            .disabled(writingMarks)
+            Button("Undo Annotation", systemImage: "arrow.uturn.backward") { restoreMarkHistory(undo: true) }
+                .disabled(writingMarks || markUndo.isEmpty)
+            Button("Redo Annotation", systemImage: "arrow.uturn.forward") { restoreMarkHistory(undo: false) }
+                .disabled(writingMarks || markRedo.isEmpty)
+        }
+    }
+
+    private func annotationButton(_ kind: ReaderPDFMark.Kind, icon: String) -> some View {
+        Button(kind.name, systemImage: icon) { addMark(kind) }
+            .disabled(writingMarks || (kind != .note && !selectedText))
     }
 
     private var editingMenu: some View {
         Menu("Page Editing", systemImage: "doc.on.doc") {
-            Button("Page Thumbnails", systemImage: "rectangle.grid.2x2") { sidebarSection = .pages }
-            if preparingPageExport != nil {
-                Button("Cancel Page Export", systemImage: "xmark") { preparingPageExport?.cancel() }
-            }
-            if canManagePages {
-                #if os(macOS)
-                Button("Insert Pages from PDF") { importingPDF = true }.disabled(revisionIsBusy)
-                Button("Split Before Current Page") { splitAtCurrentPage() }
-                    .disabled(!canExportPages || pageIndex == 0)
-                #endif
-                Button("Undo PDF Edit") { selectHistory(undo: true) }
-                    .keyboardShortcut("z", modifiers: .command)
-                    .disabled(undoRevisions.isEmpty || revisionIsBusy)
-                Button("Redo PDF Edit") { selectHistory(undo: false) }
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(redoRevisions.isEmpty || revisionIsBusy)
-            }
-            if !revisions.isEmpty {
-                Menu("Revisions") {
-                    Button("Open Original") { selectRevision(nil) }
-                        .disabled(revision == nil && book.pdfRevisionID == nil)
-                    ForEach(revisions) { entry in
-                        Button {
-                            selectRevision(entry.id)
-                        } label: {
-                            Text(entry.createdAt, format: .dateTime.month().day().hour().minute().second())
-                        }.disabled(entry.id == revision?.id)
-                    }
-                }.disabled(revisionIsBusy)
-            }
+            #if os(macOS)
+            editingActions(includesPageChanges: true)
+            #else
+            editingActions(includesPageChanges: false)
+            #endif
         }
+    }
+
+    @ViewBuilder
+    private func editingActions(includesPageChanges: Bool) -> some View {
+        Button("Page Thumbnails", systemImage: "square.grid.2x2") { showPageThumbnails() }
+        if preparingPageExport != nil {
+            Button("Cancel Page Export", systemImage: "xmark") { preparingPageExport?.cancel() }
+        }
+        if canManagePages {
+            if includesPageChanges { insertAndSplitActions }
+            Button("Undo PDF Edit", systemImage: "arrow.uturn.backward") { selectHistory(undo: true) }
+                .keyboardShortcut("z", modifiers: .command)
+                .disabled(undoRevisions.isEmpty || revisionIsBusy)
+            Button("Redo PDF Edit", systemImage: "arrow.uturn.forward") { selectHistory(undo: false) }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(redoRevisions.isEmpty || revisionIsBusy)
+        }
+        if !revisions.isEmpty {
+            Menu("Revisions", systemImage: "clock.arrow.circlepath") {
+                Button("Open Original") { selectRevision(nil) }
+                    .disabled(revision == nil && book.pdfRevisionID == nil)
+                ForEach(revisions) { entry in
+                    Button {
+                        selectRevision(entry.id)
+                    } label: {
+                        Text(entry.createdAt, format: .dateTime.month().day().hour().minute().second())
+                    }.disabled(entry.id == revision?.id)
+                }
+            }
+            .disabled(revisionIsBusy)
+        }
+    }
+
+    @ViewBuilder
+    private var insertAndSplitActions: some View {
+        Button("Insert Pages from PDF", systemImage: "folder") { importPDF(after: activePageID) }
+            .disabled(revisionIsBusy)
+        Button("Split Before Current Page", systemImage: "scissors") { splitAtCurrentPage() }
+            .disabled(!canExportPages || pageIndex == 0)
     }
 
     private var signMenu: some View {
         Menu("Form and Signature Tools", systemImage: "signature") {
             if let protection { Text(String(localized: protection.message)) }
-            Button("Save Form Changes") { performEdit(nil) }.disabled(!canSaveForm)
-                #if os(iOS)
-                .keyboardShortcut("s")
-                #endif
-            Button("Add Handwritten Signature") { showingSignature = true }
-                .disabled(!canAnnotate)
+            signActions
         }
+    }
+
+    @ViewBuilder
+    private var signActions: some View {
+        Button("Add Handwritten Signature", systemImage: "signature") { showingSignature = true }
+            .disabled(!canAnnotate)
+        Button("Save Form Changes", systemImage: "checkmark.square") { performEdit(nil) }
+            .disabled(!canSaveForm)
+            #if os(iOS)
+            .keyboardShortcut("s")
+            #endif
     }
 
     private var exportMenu: some View {
         Menu("Export and Print", systemImage: "square.and.arrow.up") {
-            if preparingPrint != nil {
-                Button("Cancel Preparing to Print", systemImage: "xmark") { preparingPrint?.cancel() }
-            } else {
-                Button("Print…", systemImage: "printer", action: printPDF).disabled(!canPrint)
-            }
-            Divider()
-            Button("Export Original PDF") { exportOriginal() }.disabled(!canStartPDFExport)
-            if let protection {
-                Text(String(localized: protection.message))
-            } else {
-                Button("Export PDF Copy") { prepareExport() }.disabled(!canStartPDFExport)
-                Button("Export Flattened Copy") { prepareExport(flattened: true) }.disabled(!canStartPDFExport)
-            }
-            Button("Export Notes as Markdown") { exportNotes() }.disabled(marks.isEmpty && committedWhileWaiting.isEmpty)
+            if let protection { Text(String(localized: protection.message)) }
+            exportActions
+        }
+    }
+
+    @ViewBuilder
+    private var exportActions: some View {
+        Button("Export Original PDF", systemImage: "doc.richtext") { exportOriginal() }.disabled(!canStartPDFExport)
+        if protection == nil {
+            Button("Export PDF Copy", systemImage: "doc.on.doc") { prepareExport() }.disabled(!canStartPDFExport)
+            Button("Export Flattened Copy", systemImage: "doc.zipper") { prepareExport(flattened: true) }
+                .disabled(!canStartPDFExport)
+        }
+        Button("Export Notes as Markdown", systemImage: "note.text") { exportNotes() }
+            .disabled(marks.isEmpty && committedWhileWaiting.isEmpty)
+        if preparingPrint != nil {
+            Button("Cancel Preparing to Print", systemImage: "xmark") { preparingPrint?.cancel() }
+        } else {
+            Button("Print…", systemImage: "printer", action: printPDF).disabled(!canPrint)
         }
     }
 
@@ -1976,14 +2369,21 @@ struct ReaderPDFView: View {
         }
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document,
                                                         readOnly: protection != nil || !document.allowsFormFieldEntry)
+        #if os(iOS)
+        let usesDefaultWidthFit = pdfView.document == nil && UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        let usesDefaultWidthFit = false
+        #endif
         pdfView.prepareNavigation {
-            pdfView.applyReaderPageLayout(mode)
+            pdfView.configureReadingLayout(mode)
             #if os(iOS)
             // PDFKit requests page overlays when the document becomes visible.
             pdfView.pageOverlayViewProvider = pencilOverlay
             #endif
             pdfView.document = document
-            if let scale {
+            if usesDefaultWidthFit {
+                pdfView.fit(.width)
+            } else if let scale {
                 pdfView.autoScales = false
                 pdfView.scaleFactor = min(pdfView.maxScaleFactor, max(pdfView.minScaleFactor, scale))
             } else if pdfView.fitMode == nil {
@@ -2043,10 +2443,10 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func go(to index: Int, recordsReading: Bool = true) {
+    private func go(to index: Int, recordsReading: Bool = true, viewport: ReaderPDFPageTurnViewport? = nil) {
         guard let document, document.pageCount > 0,
               let page = document.page(at: min(max(index, 0), document.pageCount - 1)) else { return }
-        navigate(recordingJump: true, recordsReading: recordsReading) { pdfView.go(toReaderPage: page) }
+        navigate(recordingJump: true, recordsReading: recordsReading) { pdfView.go(toReaderPage: page, viewport: viewport) }
     }
 
     private func followInternalLink(_ destination: PDFDestination) {
@@ -2060,7 +2460,7 @@ struct ReaderPDFView: View {
 
     private func currentViewport() -> ReaderPDFJumpHistory.Viewport? {
         let destination = pdfView.currentDestination
-        guard let page = pdfView.currentPage, let document else { return nil }
+        guard let page = pdfView.readingCurrentPage, let document else { return nil }
         let index = document.index(for: page)
         guard pageIDs.indices.contains(index) else { return nil }
         let point = destination?.page === page ? destination?.point : nil
@@ -2229,7 +2629,7 @@ struct ReaderPDFView: View {
     }
 
     private func displayedLocation(capturingPoint: Bool = false) -> ReaderLocation? {
-        let activePage = capturingPoint ? pdfView.readingFocusPage : pdfView.currentPage
+        let activePage = capturingPoint ? pdfView.readingFocusPage : pdfView.readingCurrentPage
         guard let document, let page = activePage else { return nil }
         let point = capturingPoint ? pdfView.readingPagePoint(on: page) : nil
         return pageLocation(at: document.index(for: page), in: document, point: point)
@@ -2273,7 +2673,7 @@ struct ReaderPDFView: View {
     }
 
     private func storeCurrentPage() {
-        guard let document, let page = pdfView.currentPage,
+        guard let document, let page = pdfView.readingCurrentPage,
               let location = pageLocation(at: document.index(for: page), in: document,
                                           point: pdfView.readingPagePoint(on: page)),
               let index = location.pageIndex else { return }
@@ -2419,7 +2819,7 @@ struct ReaderPDFView: View {
     private func chooseRegion(from start: CGPoint, to end: CGPoint) {
         choosingOCRRegion = false
         defer { regionStart = nil; regionEnd = nil }
-        guard let activePageID, let page = pdfView.currentPage else { return }
+        guard let activePageID, let page = pdfView.readingCurrentPage else { return }
         let region = pdfView.convert(rectangle(from: viewPoint(start), to: viewPoint(end)), to: page)
             .intersection(page.bounds(for: .cropBox))
         if !region.isNull && !region.isEmpty { recognize([activePageID], region: region) }
@@ -2828,7 +3228,7 @@ struct ReaderPDFView: View {
             draft.fontSize = fontSize
             persist([draft])
         } else {
-            guard let page = pdfView.currentPage, let document else { return }
+            guard let page = pdfView.readingCurrentPage, let document else { return }
             let pageBounds = page.bounds(for: .cropBox)
             let noteBounds = CGRect(x: pageBounds.midX - 12, y: pageBounds.midY - 12, width: 24, height: 24)
             let index = document.index(for: page)
@@ -3275,13 +3675,14 @@ struct ReaderPDFView: View {
     }
 
     private func splitAtCurrentPage() {
-        guard let document, pdfView.document === document, let page = pdfView.currentPage else { return }
+        guard let document, pdfView.document === document, let page = pdfView.readingCurrentPage else { return }
         let index = document.index(for: page)
         guard index > 0, pageIDs.indices.contains(index) else { return }
         preparePageExport(.split(before: pageIDs[index]))
     }
 
-    private func preparePageExport(_ request: ReaderPDFEditing.PageExport) {
+    private func preparePageExport(_ request: ReaderPDFEditing.PageExport,
+                                   destination: ReaderPDFPageExportDestination = .file) {
         guard canExportPages, let document else { return }
         let sourcePages = pageIDs
         preparingPageExport = Task {
@@ -3298,8 +3699,17 @@ struct ReaderPDFView: View {
                 }
                 switch result {
                 case .extracted(let data):
-                    exportDocument = ReaderPDFExport(data: data)
-                    exporting = true
+                    switch destination {
+                    case .file:
+                        exportDocument = ReaderPDFExport(data: data)
+                        exporting = true
+                    #if os(iOS)
+                    case .clipboard:
+                        UIPasteboard.general.setItems([[UTType.pdf.identifier: data]], options: [.localOnly: true])
+                    case .share:
+                        sharedPages = try ReaderPDFPageShare(data: data, title: book.title)
+                    #endif
+                    }
                 case .split(let index, let earlier, let later):
                     splitExports = [
                         ReaderPDFExport(data: earlier, filename: "Pages 1-\(index).pdf"),
@@ -3399,6 +3809,11 @@ private struct ReaderPDFOutlineItem: View {
 
 private extension PDFView {
     func canToggleReadingControls(at point: CGPoint) -> Bool {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad, ReaderPageEdgeControls.containsHorizontalEdge(point, in: bounds) {
+            return false
+        }
+        #endif
         guard currentSelection?.string?.isEmpty != false else { return false }
         if let page = page(for: point, nearest: false), page.annotation(at: convert(point, to: page)) != nil { return false }
         return true
@@ -3850,17 +4265,24 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let pencilOverlay: ReaderPDFPencilOverlay
     let pencilColor: ReaderPDFMark.Color
     let onPencil: (([[CGPoint]], PDFPage) -> Void)?
-    let turnWithArrow: ((Bool) -> Void)?
+    let turnPage: ((Bool, ReaderPDFPageTurnViewport?) -> Void)?
+    let slideDestination: (Bool) -> PDFPage?
+    let usesVerticalPageKeys: Bool
     let didNavigate: (() -> Void)?
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let tap = UITapGestureRecognizer()
+        let edgeTap = UITapGestureRecognizer()
         let pan = UIPanGestureRecognizer()
         let wordPress = UILongPressGestureRecognizer()
         let ocrHandlePan = UIPanGestureRecognizer()
         var toggleControls: (() -> Void)?
         var didNavigate: (() -> Void)?
+        var turnPage: ((Bool, ReaderPDFPageTurnViewport?) -> Void)?
+        var slideDestination: ((Bool) -> PDFPage?)?
         weak var surface: ReaderPageKeySurface?
+        private var pagePan: (direction: ReaderPDFPanDirection, initialDistance: CGFloat)?
+        private var pageSlide: (destination: PDFPage, distance: CGFloat)?
         private var wordOrigin: CGPoint?
         private var pressesRecognizedWord = false
         private var pressesNativeSelection = false
@@ -3871,6 +4293,8 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             tap.addTarget(self, action: #selector(didTap))
             tap.delegate = self
             tap.cancelsTouchesInView = false
+            edgeTap.addTarget(self, action: #selector(didTapEdge))
+            edgeTap.delegate = self
             pan.addTarget(self, action: #selector(didPan))
             pan.delegate = self
             pan.maximumNumberOfTouches = 1
@@ -3892,6 +4316,10 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             if gestureRecognizer === ocrHandlePan {
                 movingOCRHandle = view.ocrHandle(at: point)
                 return movingOCRHandle != nil
+            }
+            if gestureRecognizer === edgeTap {
+                return view.usesStablePageTurns && turnPage != nil
+                    && ReaderPageEdgeControls.containsHorizontalEdge(point, in: view.bounds)
             }
             if gestureRecognizer === tap || gestureRecognizer === wordPress, view.ocrHandle(at: point) != nil { return false }
             if gestureRecognizer === tap {
@@ -3919,6 +4347,11 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === edgeTap, otherGestureRecognizer is UITapGestureRecognizer,
+               let view = edgeTap.view, let otherView = otherGestureRecognizer.view,
+               otherView.isDescendant(of: view) {
+                return true
+            }
             if gestureRecognizer === ocrHandlePan {
                 return movingOCRHandle != nil && !(otherGestureRecognizer is UIPinchGestureRecognizer)
             }
@@ -3927,6 +4360,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === edgeTap || otherGestureRecognizer === edgeTap { return false }
             if gestureRecognizer === ocrHandlePan || otherGestureRecognizer === ocrHandlePan { return false }
             return gestureRecognizer !== wordPress || !takesPriority(over: otherGestureRecognizer)
         }
@@ -3945,6 +4379,16 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             }
             surface?.focusReader()
             toggleControls?()
+        }
+
+        @objc private func didTapEdge() {
+            guard let view = edgeTap.view as? ReaderPDFNavigationView,
+                  !view.isDraggingPageTurn, !view.isZoomingReadingViewport else { return }
+            let point = edgeTap.location(in: view)
+            guard ReaderPageEdgeControls.containsHorizontalEdge(point, in: view.bounds) else { return }
+            let forward = point.x >= view.bounds.midX
+            surface?.focusReader()
+            turnPage?(forward, view.pageTurnViewport)
         }
 
         @objc private func didPressWord() {
@@ -3997,7 +4441,71 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         }
 
         @objc private func didPan() {
-            if pan.state == .began || pan.state == .changed || pan.state == .ended { didNavigate?() }
+            guard let view = pan.view as? ReaderPDFNavigationView else { return }
+            let coordinateSpace: UIView = surface ?? view
+            let movement = pan.translation(in: coordinateSpace)
+            switch pan.state {
+            case .began:
+                guard !view.isDraggingPageTurn else { return }
+                view.beginPageDrag()
+                let direction = ReaderPDFPanDirection(movement: pan.velocity(in: coordinateSpace))
+                pagePan = direction.isHorizontal
+                    ? view.distanceToPageGroupEdge(direction).map { (direction, $0) } : nil
+                didNavigate?()
+            case .changed:
+                view.updatePageDrag()
+                if !view.isDraggingPageTurn { didNavigate?() }
+                updatePageSlide(movement, in: view)
+            case .ended:
+                view.updatePageDrag()
+                if !view.isDraggingPageTurn { didNavigate?() }
+                settlePageSlide(released: true, in: view)
+                pagePan = nil
+            case .cancelled, .failed:
+                view.updatePageDrag()
+                settlePageSlide(released: false, in: view)
+                pagePan = nil
+            default:
+                break
+            }
+        }
+
+        private func updatePageSlide(_ movement: CGPoint, in view: ReaderPDFNavigationView) {
+            guard let pagePan else { return }
+            let direction = pagePan.direction
+            let translation = direction.distance(in: movement)
+            let distance = translation >= 2 * abs(movement.y) ? max(0, translation - pagePan.initialDistance) : 0
+            if pageSlide == nil {
+                guard distance > 0, let remaining = view.distanceToPageGroupEdge(direction), remaining <= 1,
+                      let destination = slideDestination?(direction.advances),
+                      view.beginPageTurnDrag(to: destination, forward: direction.advances) else { return }
+                pageSlide = (destination, distance)
+            }
+            pageSlide?.distance = distance
+            view.movePageTurnDrag(distance: distance)
+        }
+
+        private func settlePageSlide(released: Bool, in view: ReaderPDFNavigationView) {
+            guard let slide = pageSlide, let pagePan else { return }
+            pageSlide = nil
+            let forward = pagePan.direction.advances
+            let action = ReaderPageTurnMotion.SlideThresholds().action(distance: slide.distance, width: view.bounds.width,
+                                                                       movingRight: !forward, released: true)
+            let completes = released && action == .complete && slideDestination?(forward) === slide.destination
+            view.settlePageTurnDrag(completing: completes) { [weak self] viewport in
+                self?.turnPage?(forward, viewport)
+            }
+        }
+
+        func moveViewport(_ direction: ReaderPDFPanDirection, in view: ReaderPDFNavigationView) {
+            guard !view.isDraggingPageTurn else { return }
+            if view.usesStablePageTurns {
+                guard !view.isZoomingReadingViewport else { return }
+                didNavigate?()
+                if view.panWithinPageGroup(direction) { return }
+            }
+            guard direction.isHorizontal else { return }
+            turnPage?(direction.advances, view.viewportAfterHorizontalTurn(forward: direction.advances))
         }
     }
 
@@ -4007,6 +4515,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         let controller = ReaderPDFMenuController(pdf: view)
         context.coordinator.surface = controller.surface
         view.addGestureRecognizer(context.coordinator.tap)
+        view.addGestureRecognizer(context.coordinator.edgeTap)
         view.addGestureRecognizer(context.coordinator.pan)
         view.addGestureRecognizer(context.coordinator.wordPress)
         view.addGestureRecognizer(context.coordinator.ocrHandlePan)
@@ -4028,15 +4537,35 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         pencilOverlay.configure(in: view, color: pencilColor, onStroke: onPencil)
         context.coordinator.toggleControls = toggleControls
         context.coordinator.didNavigate = didNavigate
+        context.coordinator.turnPage = turnPage
+        context.coordinator.slideDestination = slideDestination
+        if turnPage == nil { view.cancelPageTurnDrag() }
+        context.coordinator.edgeTap.isEnabled = turnPage != nil
         context.coordinator.pan.isEnabled = didNavigate != nil
         context.coordinator.wordPress.isEnabled = selectsReaderWords
         context.coordinator.ocrHandlePan.isEnabled = selectsReaderWords
-        controller.surface.configure(turnWithArrow, spaceTurnsRight: UIDevice.current.userInterfaceIdiom == .pad ? true : nil)
+        let coordinator = context.coordinator
+        let horizontalKey: ((Bool) -> Void)? = if turnPage != nil {
+            { [weak coordinator, weak view] forward in
+                guard let view else { return }
+                coordinator?.moveViewport(forward ? .right : .left, in: view)
+            }
+        } else { nil }
+        let verticalKey: ((Bool) -> Void)? = if turnPage != nil && usesVerticalPageKeys {
+            { [weak coordinator, weak view] forward in
+                guard let view else { return }
+                coordinator?.moveViewport(forward ? .down : .up, in: view)
+            }
+        } else { nil }
+        controller.surface.configure(horizontalKey,
+                                     spaceTurnsRight: UIDevice.current.userInterfaceIdiom == .pad ? true : nil,
+                                     moveVertically: verticalKey)
     }
 
     static func dismantleUIViewController(_ controller: ReaderPDFMenuController, coordinator: Coordinator) {
         controller.surface.configure(nil)
         let view = controller.pdf
+        view.cancelPageTurnDrag()
         view.followInternalLink = nil
         view.openExternalLink = nil
         view.translateSelection = nil
@@ -4049,6 +4578,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false
         view.removeGestureRecognizer(coordinator.tap)
+        view.removeGestureRecognizer(coordinator.edgeTap)
         view.removeGestureRecognizer(coordinator.pan)
         view.removeGestureRecognizer(coordinator.wordPress)
         view.removeGestureRecognizer(coordinator.ocrHandlePan)

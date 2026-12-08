@@ -5,7 +5,18 @@ struct ReaderWebAppearance: Codable, Equatable, Sendable {
     enum Theme: String, Codable, Sendable { case light, paper, dark }
     enum Flow: String, Codable, Sendable { case paginated, scrolled }
     enum Font: String, Codable, Sendable { case publication, serif, sansSerif }
-    enum LineSpacing: String, Codable, Sendable { case publication, compact, regular, relaxed }
+    enum LineSpacing: String, Codable, Sendable {
+        case publication, compact, regular, relaxed
+
+        func additionalLeading(at fontSize: CGFloat, publicationLineHeight: CGFloat? = nil) -> CGFloat {
+            switch self {
+            case .publication: max(0, (publicationLineHeight ?? fontSize * 1.24) - fontSize * 1.14)
+            case .compact: 0
+            case .regular: fontSize * 0.15
+            case .relaxed: fontSize * 0.36
+            }
+        }
+    }
     enum LetterSpacing: String, Codable, Sendable { case publication, tight, regular, wide }
     enum Margins: String, Codable, Sendable { case publication, narrow, regular, wide }
     enum Columns: String, Codable, Sendable { case automatic, single, double }

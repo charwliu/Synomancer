@@ -130,6 +130,7 @@ struct ReaderPDFPagesView: View {
 
 private struct ReaderPDFThumbnail: View {
     let page: PDFPage
+    var size = CGSize(width: 176, height: 224)
     @State private var image: Image?
 
     var body: some View {
@@ -138,7 +139,7 @@ private struct ReaderPDFThumbnail: View {
             else { Color.secondary.opacity(0.12) }
         }
         .task {
-            let thumbnail = page.thumbnail(of: CGSize(width: 176, height: 224), for: .cropBox)
+            let thumbnail = page.thumbnail(of: size, for: .cropBox)
             #if os(macOS)
             image = Image(nsImage: thumbnail)
             #else
@@ -147,3 +148,324 @@ private struct ReaderPDFThumbnail: View {
         }
     }
 }
+
+enum ReaderPDFPageExportDestination {
+    case file
+    #if os(iOS)
+    case clipboard, share
+    #endif
+}
+
+#if os(iOS)
+struct ReaderPDFPageOrganizer: View {
+    let title: String
+    let document: PDFDocument
+    let pageIDs: [String]
+    let currentID: String?
+    let canEdit: Bool
+    let canExport: Bool
+    let canUndo: Bool
+    let isWorking: Bool
+    @Binding var selection: Set<String>
+    let close: () -> Void
+    let open: (String) -> Void
+    let change: (ReaderPDFEditing.Change) -> Void
+    let insert: (String) -> Void
+    let paste: (String) -> Void
+    let export: (Set<String>, ReaderPDFPageExportDestination) -> Void
+    let undo: () -> Void
+
+    private enum Filter { case all, annotated }
+
+    @State private var filter = Filter.all
+    @State private var isSelecting = false
+    @State private var hasClipboardPDF = false
+    @State private var dragSession = UUID()
+    @State private var dropTarget: String?
+    @Environment(\.displayScale) private var displayScale
+
+    private var visiblePages: [Int] {
+        if filter == .all { return Array(pageIDs.indices) }
+        return pageIDs.indices.filter { index in
+            document.page(at: index)?.annotations.contains { annotation in
+                guard annotation.shouldDisplay, let type = annotation.type?.lowercased() else { return false }
+                return type != "link" && type != "widget"
+            } == true
+        }
+    }
+
+    private var actionPages: Set<String> {
+        let visibleIDs = Set(visiblePages.map { pageIDs[$0] })
+        if isSelecting { return selection.intersection(visibleIDs) }
+        guard let currentID, visibleIDs.contains(currentID) else { return [] }
+        return [currentID]
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            actions
+            Divider()
+            Picker("Pages to Show", selection: $filter) {
+                Text("All Pages").tag(Filter.all)
+                Text("Annotated").tag(Filter.annotated)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 275)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
+            grid
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .accessibilityIdentifier("ReaderPDFPageOrganizer")
+        .onAppear(perform: refreshClipboard)
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in refreshClipboard() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshClipboard()
+        }
+        .onChange(of: filter) { selection.removeAll() }
+        .accessibilityAction(.escape, close)
+    }
+
+    private var header: some View {
+        let count = actionPages.count
+        let selectedTitle = count == 1 ? String(localized: "1 Page Selected") : String(localized: "\(count) Pages Selected")
+        return Text(isSelecting ? selectedTitle : title)
+            .font(.headline)
+            .lineLimit(1)
+            .padding(.horizontal, 94)
+            .frame(maxWidth: .infinity, minHeight: 57)
+            .overlay(alignment: .leading) {
+                Button("Close Pages", systemImage: "xmark", action: close)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .overlay(alignment: .trailing) {
+                if isSelecting {
+                    Button("Done") { isSelecting = false }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                } else {
+                    Button("Select") {
+                        selection.removeAll()
+                        isSelecting = true
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .disabled(!canEdit || visiblePages.isEmpty)
+                }
+            }
+            .padding(.horizontal, 14)
+            .background(.bar)
+    }
+
+    private var actions: some View {
+        let pages = actionPages
+        let insertionPage = pageIDs.last(where: pages.contains) ?? currentID
+        let cannotEdit = !canEdit || isWorking
+        let cannotExport = !canExport || pages.isEmpty
+        return HStack(spacing: 10) {
+            if isSelecting {
+                let ids = Set(visiblePages.map { pageIDs[$0] })
+                let allSelected = !ids.isEmpty && ids.isSubset(of: selection)
+                Button(allSelected ? "Deselect All" : "Select All",
+                       systemImage: allSelected ? "square.on.square" : "checkmark.square") {
+                    selection = allSelected ? [] : ids
+                }
+                .labelStyle(.iconOnly)
+                .disabled(ids.isEmpty || isWorking)
+            }
+            ViewThatFits(in: .horizontal) {
+                pageActions(pages, insertionPage: insertionPage, cannotEdit: cannotEdit, cannotExport: cannotExport)
+                ScrollView(.horizontal) {
+                    pageActions(pages, insertionPage: insertionPage, cannotEdit: cannotEdit, cannotExport: cannotExport)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .frame(maxWidth: .infinity)
+            if isWorking {
+                ProgressView().controlSize(.small)
+                    .frame(width: 44)
+            } else {
+                Button("Undo PDF Edit", systemImage: "arrow.uturn.backward", action: undo)
+                    .labelStyle(.iconOnly)
+                    .disabled(!canUndo)
+            }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+    }
+
+    private func pageActions(_ pages: Set<String>, insertionPage: String?, cannotEdit: Bool,
+                             cannotExport: Bool) -> some View {
+        HStack(spacing: 18) {
+            Menu("Insert", systemImage: "plus.rectangle.on.rectangle") {
+                if let insertionPage {
+                    Button("Blank Page", systemImage: "doc") { change(.blank(after: insertionPage)) }
+                    Button("Pages from PDF", systemImage: "folder") { insert(insertionPage) }
+                }
+            }
+            .disabled(cannotEdit || insertionPage == nil)
+            Button("Copy", systemImage: "doc.on.doc") { export(pages, .clipboard) }
+                .disabled(cannotExport)
+            Button("Paste", systemImage: "doc.on.clipboard") {
+                if let insertionPage { paste(insertionPage) }
+            }
+            .disabled(cannotEdit || insertionPage == nil || !hasClipboardPDF)
+            Menu("Rotate", systemImage: "rotate.right") {
+                Button("Rotate Left", systemImage: "rotate.left") { change(.rotate(pages, -90)) }
+                Button("Rotate Right", systemImage: "rotate.right") { change(.rotate(pages, 90)) }
+            }
+            .disabled(cannotEdit || pages.isEmpty)
+            Button("Delete", systemImage: "trash", role: .destructive) { change(.delete(pages)) }
+                .disabled(cannotEdit || pages.isEmpty || pages.count == pageIDs.count)
+            Button("Extract", systemImage: "arrow.up.document") { export(pages, .file) }
+                .disabled(cannotExport)
+            Button("Share", systemImage: "square.and.arrow.up") { export(pages, .share) }
+                .disabled(cannotExport)
+        }
+        .font(.subheadline)
+        .labelStyle(.titleAndIcon)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var grid: some View {
+        let pages = visiblePages
+        return GeometryReader { geometry in
+            let count = max(1, min(5, Int((geometry.size.width + 8) / 250)))
+            let margin: CGFloat = geometry.size.width >= 700 ? 44 : 16
+            let spacing: CGFloat = geometry.size.width >= 700 ? 38 : 14
+            let width = max(1, (geometry.size.width - 2 * margin - CGFloat(count - 1) * spacing) / CGFloat(count))
+            let columns = Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .bottom), count: count)
+            if pages.isEmpty {
+                ContentUnavailableView("No Annotated Pages", systemImage: "highlighter")
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 24) {
+                            ForEach(pages, id: \.self) { index in
+                                if let page = document.page(at: index) {
+                                    tile(page, id: pageIDs[index], index: index, width: width)
+                                        .id(pageIDs[index])
+                                }
+                            }
+                        }
+                        .padding(.horizontal, margin)
+                        .padding(.vertical, 8)
+                        .padding(.bottom, 16)
+                    }
+                    .onAppear {
+                        if filter == .all, let currentID { proxy.scrollTo(currentID, anchor: .center) }
+                    }
+                    .onChange(of: filter) {
+                        if let first = visiblePages.first { proxy.scrollTo(pageIDs[first], anchor: .top) }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tile(_ page: PDFPage, id: String, index: Int, width: CGFloat) -> some View {
+        let isSelected = isSelecting && selection.contains(id)
+        let emphasized = isSelected || id == dropTarget || (!isSelecting && id == currentID)
+        let height = width * 1.42
+        let button = Button {
+            if !isSelecting { open(id) }
+            else if isSelected { selection.remove(id) }
+            else { selection.insert(id) }
+        } label: {
+            VStack(spacing: 8) {
+                ReaderPDFThumbnail(page: page, size: CGSize(width: width * displayScale, height: height * displayScale))
+                    .id(ObjectIdentifier(page))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(emphasized ? Color.accentColor : Color.secondary.opacity(0.24),
+                                          lineWidth: emphasized ? 2 : 1)
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if isSelecting {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                                .padding(5)
+                                .background(.regularMaterial, in: .circle)
+                                .padding(8)
+                        }
+                    }
+                    .frame(width: width, height: height)
+                Text(page.label ?? String(index + 1))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(emphasized ? Color.accentColor : Color.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Page \(page.label ?? String(index + 1))")
+        .accessibilityAddTraits(emphasized ? .isSelected : [])
+        .disabled(isSelecting && isWorking)
+
+        if canEdit, !isWorking, filter == .all, pageIDs.count > 1 {
+            button
+                .draggable(ReaderPDFPageDrag(sidebar: dragSession, page: id, selection: isSelecting ? selection : []))
+                .dropDestination(for: ReaderPDFPageDrag.self) { items, _ in
+                    dropTarget = nil
+                    guard let item = items.first, item.sidebar == dragSession,
+                          let order = ReaderPDFEditing.orderAfterDrop(in: pageIDs, dragged: item.page,
+                                                                    selected: item.selection, onto: id) else { return false }
+                    change(.reorder(order))
+                    return true
+                } isTargeted: { targeted in
+                    if targeted { dropTarget = id }
+                    else if dropTarget == id { dropTarget = nil }
+                }
+        } else {
+            button
+        }
+    }
+
+    private func refreshClipboard() {
+        hasClipboardPDF = UIPasteboard.general.contains(pasteboardTypes: [UTType.pdf.identifier])
+    }
+}
+
+final class ReaderPDFPageShare: Identifiable {
+    let url: URL
+
+    init(data: Data, title: String) throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let basename = String(title.prefix(100)).replacingOccurrences(of: "/", with: "–")
+        url = directory.appending(path: String(localized: "\(basename) - Selected Pages.pdf"))
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+}
+
+struct ReaderPDFPageShareSheet: UIViewControllerRepresentable {
+    let pages: ReaderPDFPageShare
+    let completed: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [pages.url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { [pages] _, _, _, _ in
+            withExtendedLifetime(pages) { Task { @MainActor in completed() } }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#endif

@@ -1192,12 +1192,7 @@ struct ReaderEPUBTypography {
         var direction = style.direction
         var gap = 6.0 * textScale
         let indent = style.firstLineIndent * textScale
-        var leading: CGFloat = switch appearance.lineSpacing {
-        case .publication: max(0, (style.lineHeight ?? style.size * 1.24) - style.size * 1.14) * textScale
-        case .compact: 0
-        case .regular: style.size * 0.15 * textScale
-        case .relaxed: style.size * 0.36 * textScale
-        }
+        var leading = appearance.lineSpacing.additionalLeading(at: style.size, publicationLineHeight: style.lineHeight) * textScale
         return withUnsafePointer(to: &alignment) { alignment in
             withUnsafePointer(to: &direction) { direction in
                 withUnsafePointer(to: &gap) { gap in

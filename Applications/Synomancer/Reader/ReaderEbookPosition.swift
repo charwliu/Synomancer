@@ -67,6 +67,14 @@ struct ReaderEbookPosition: Equatable {
             return first
         }
 
+        func sourceOffset(forLeaf leaf: Int) -> Int? {
+            guard let page = pageLeaves.firstIndex(where: { $0.contains(leaf) }) else { return nil }
+            if leaf > pageLeaves[page].lowerBound, let offset = secondLeafStarts[page] { return offset }
+            if let ranges = tables.first(where: { $0.page == page })?.visibleText,
+               let first = ranges.first(where: { !$0.isEmpty }) { return first.lowerBound }
+            return page > 0 ? pageEnds[page - 1] : 0
+        }
+
         func pageIndex(at offset: Int) -> Int? {
             guard !pageEnds.isEmpty else { return nil }
             var tablePage: Int?

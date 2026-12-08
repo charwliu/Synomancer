@@ -2,11 +2,13 @@ import SwiftUI
 
 struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
     let session: Session
+    var round = false
     @ObservedObject private var speech = SpeechSynthesizer.shared
 
     var body: some View {
         let playing = speech.isReading(for: session.speechID)
-        Menu("Read Aloud", systemImage: playing ? "speaker.wave.2.fill" : "speaker.wave.2") {
+        let symbol = playing ? "speaker.wave.2.fill" : "speaker.wave.2"
+        Menu {
             Button("Read from Here", systemImage: "play") { session.readAloud() }
             Button("Read Selection", systemImage: "text.cursor") {
                 if let selector = session.selectedLocation?.selector { session.readAloud(selection: selector) }
@@ -24,6 +26,16 @@ struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
                 }
                 Button("Stop Reading", systemImage: "stop") { session.stopReading() }
             }
+        } label: {
+            #if os(iOS)
+            if round {
+                ReaderRoundButtonLabel(symbol: symbol).accessibilityLabel("Read Aloud")
+            } else {
+                Label("Read Aloud", systemImage: symbol)
+            }
+            #else
+            Label("Read Aloud", systemImage: symbol)
+            #endif
         }
         .disabled(!session.ready)
     }

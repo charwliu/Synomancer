@@ -40,6 +40,42 @@ struct ReaderRoundButtonLabel: View {
             .contentShape(.rect)
     }
 }
+
+struct ReaderEbookFooterHistoryButton: View {
+    let canGoBack: Bool
+    let canGoForward: Bool
+    var previousPage: Int?
+    var nextPage: Int?
+    let goBack: () -> Void
+    let goForward: () -> Void
+
+    var body: some View {
+        if canGoBack || canGoForward {
+            Menu {
+                historyAction(advances: true, page: nextPage, action: goForward)
+                    .disabled(!canGoForward)
+                historyAction(advances: false, page: previousPage, action: goBack)
+                    .disabled(!canGoBack)
+            } label: {
+                ReaderRoundButtonLabel(symbol: canGoBack ? "arrow.uturn.backward" : "arrow.uturn.forward")
+            } primaryAction: {
+                if canGoBack { goBack() } else { goForward() }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Jump History")
+            .accessibilityIdentifier("ReaderFooterJumpHistory")
+        }
+    }
+
+    private func historyAction(advances: Bool, page: Int?,
+                               action: @escaping () -> Void) -> some View {
+        let direction = advances ? Text("Go Forward") : Text("Go Back")
+        let title = page.map { advances ? Text("Go forward to page \($0)") : Text("Go back to page \($0)") } ?? direction
+        return Button(action: action) {
+            Label { title } icon: { Image(systemName: advances ? "arrow.uturn.forward" : "arrow.uturn.backward") }
+        }
+    }
+}
 #endif
 
 struct ReaderEbookPageFooter: View {
@@ -51,7 +87,6 @@ struct ReaderEbookPageFooter: View {
     var paperInk: Color? = nil
     var showsDetails = true
     var showsRemaining = true
-    var trailingControlsInset: CGFloat = 0
 
     #if os(macOS)
     private enum HistoryFocus: Hashable { case back, forward }
@@ -98,7 +133,6 @@ struct ReaderEbookPageFooter: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.trailing, trailingControlsInset)
             .frame(height: geometry.size.height)
         }
         .font(.caption)

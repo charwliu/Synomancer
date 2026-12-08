@@ -82,6 +82,12 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--book-folder" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkLinkedBookFolder(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--github-notes" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -140,6 +146,7 @@ struct ReaderLibraryTests {
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
 
+        try await checkLinkedBookFolder(in: temporary.appending(path: "Linked Books"))
         let home = temporary.appending(path: "Library")
         let first = temporary.appending(path: "First.pdf")
         let second = temporary.appending(path: "Second.pdf")
@@ -1625,6 +1632,7 @@ struct ReaderLibraryTests {
     private static func checkReaderTabs(first: ReaderBook, second: ReaderBook) {
         var tabs = ReaderTabs()
         precondition(tabs.selection == .library)
+        precondition(tabs.bookToResume == nil)
         tabs.open(first)
         tabs.open(second)
         tabs.open(first)
@@ -1642,17 +1650,23 @@ struct ReaderLibraryTests {
         tabs.setComparison(ebook, in: first.id)
         precondition(tabs.books.first?.comparisonID == second.id)
         tabs.select(.library)
-        precondition(tabs.books.count == 2)
+        precondition(tabs.books.count == 2 && tabs.bookToResume?.id == first.id)
+        tabs.select(.book(second.id))
+        tabs.select(.library)
+        precondition(tabs.bookToResume?.id == second.id)
+        var libraryTabs = tabs
+        libraryTabs.close(second.id)
+        precondition(libraryTabs.selection == .library && libraryTabs.bookToResume?.id == first.id)
         tabs.select(.book(second.id))
         tabs.close(second.id)
-        precondition(tabs.selection == .book(first.id))
+        precondition(tabs.selection == .book(first.id) && tabs.bookToResume?.id == first.id)
         var renamed = first
         renamed.title = "Updated title"
         tabs.reconcile(with: [renamed])
         precondition(tabs.books.first?.title == renamed.title)
         renamed.removedAt = Date()
         tabs.reconcile(with: [renamed])
-        precondition(tabs.books.isEmpty && tabs.selection == .library)
+        precondition(tabs.books.isEmpty && tabs.selection == .library && tabs.bookToResume == nil)
     }
 
     @MainActor
@@ -7801,7 +7815,17 @@ struct ReaderLibraryTests {
         precondition(tableAfterBreak.text == "\n\u{FFFC}" && tableAfterBreak.blocks.last?.table != nil)
 
         for terminator in ["\n", "\r\n"] {
+            for count in 2...4 {
+                let raw = "甲" + String(repeating: terminator, count: count) + "乙"
+                let browse = ReaderMarkdownDocument(raw)
+                precondition(browse.text == "甲\n乙")
+                precondition(browse.source.utf8.elementsEqual(raw.utf8))
+            }
             let gap = terminator + terminator
+            let explicit = ["甲", "<br>", "<BR />", "乙"].joined(separator: gap)
+            let browse = ReaderMarkdownDocument(explicit)
+            precondition(browse.text == "甲\n\n\n乙")
+            precondition(browse.source.utf8.elementsEqual(explicit.utf8))
             let singleBreak = "甲" + gap + ["<br>", "<BR />", "**乙🙂**"].joined(separator: terminator)
             let singleBreakPreview = ReaderMarkdownDocument(singleBreak)
             precondition(singleBreakPreview.text == "甲\n\n\n乙🙂")
@@ -7813,6 +7837,9 @@ struct ReaderLibraryTests {
             precondition(singleBreakPreview.blocks.last?.runs.first?.style.contains(.stronglyEmphasized) == true)
             let formulaAfterBreak = ReaderMarkdownDocument("甲" + gap + "<br>" + terminator + #"$\frac{1}{2}$"#)
             precondition(formulaAfterBreak.text == "甲\n\n\u{FFFC}" && formulaAfterBreak.hasRenderedMath)
+            precondition(ReaderMarkdownDocument("甲<br/>乙").text == "甲\n乙")
+            precondition(ReaderMarkdownDocument("甲<br/>\n乙").text == "甲\n乙")
+            precondition(ReaderMarkdownDocument("`<br>`").text == "<br>")
             let prefix = "前文\(terminator)\(terminator)"
             let paragraph = "当前段落。"
             let following = "\(terminator)\(terminator)下一段"
@@ -23065,6 +23092,9 @@ struct ReaderLibraryTests {
         precondition(session.fixedPagePoint == answer.pagePoint)
         try await arrive(5) { session.seekEbookPosition(1) }
         try await arrive(3) { session.navigate("back", "") }
+        try await arrive(4) { session.jumpToEbookPage(2) }
+        precondition(session.ebookFooter?.pages.map(\.number) == [2, 3])
+        try await arrive(3) { session.navigate("back", "") }
         let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(viewport)
@@ -23094,6 +23124,13 @@ struct ReaderLibraryTests {
         precondition(count > 4 && mixed.ebookFooter?.count == count && mixed.ebookFooter?.pages.map(\.number) == [1])
         precondition(mixed.previewEbookPosition(1)?.renderedPage == count)
         precondition(mixed.outline.last.flatMap { mixed.pageNumber(for: $0) } == nil)
+        let previous = mixed.presentation
+        mixed.jumpToEbookPage(count - 2)
+        for _ in 0..<160 where mixed.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(mixed.layout?.chapter.spineIndex == 4 && mixed.ebookFooter?.pages.map(\.number) == [count - 1])
+        if let layout = mixed.layout {
+            mixed.showReadingViewport(CGRect(origin: .zero, size: layout.pages[mixed.pageIndex].size), for: mixed.presentation)
+        }
 
         let directions: [(ReaderEPUBWritingMode, String)] = [
             (.horizontal, "horizontal-tb"), (.verticalRightToLeft, "vertical-rl"), (.verticalLeftToRight, "vertical-lr"),
@@ -26230,6 +26267,8 @@ struct ReaderLibraryTests {
             pageLeaves: [0..<2, 2..<3], secondLeafStarts: [9, nil], tables: [], titles: [])
         precondition(pageSlots.leafCount == 3 && pageSlots.leafIndex(at: 8) == 0)
         precondition(pageSlots.leafIndex(at: 9) == 1 && pageSlots.leafIndex(at: 24) == 2)
+        precondition((0..<3).compactMap(pageSlots.sourceOffset(forLeaf:)) == [0, 9, 17])
+        precondition(pageSlots.sourceOffset(forLeaf: 3) == nil)
         precondition(ReaderEbookPosition.remainingPages(after: 4, count: 12, starts: []) == nil)
         precondition(ReaderEbookPosition.remainingPages(after: 4, count: 12, starts: [3, 5, 8]) == 0)
         precondition(ReaderEbookPosition.remainingPages(after: 5, count: 12, starts: [3, 5, 8]) == 2)
@@ -31019,8 +31058,9 @@ struct ReaderLibraryTests {
         let recolored = try database.read(.textMark, id: note.id, as: ReaderTextMark.self)
         precondition(recolored?.id == note.id && recolored?.color == .green)
         precondition(recolored?.note == note.note && recolored?.location == location)
+        precondition(recolored?.style == nil)
 
-        try database.transaction { try database.updateTextMark(note.id, note: "Edited offline", color: .blue) }
+        try database.transaction { try database.updateTextMark(note.id, note: "Edited offline", color: .blue, style: .underline) }
         guard let bytes = try database.pendingChanges(limit: 1).first?.payload,
               let edited = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               let updated = edited["location"] as? [String: Any] else {
@@ -31028,6 +31068,7 @@ struct ReaderLibraryTests {
         }
         precondition(edited["note"] as? String == "Edited offline")
         precondition(edited["color"] as? String == "blue")
+        precondition(edited["style"] as? String == "underline")
         precondition(updated["extendedSelector"] as? String == "future-anchor")
         precondition(updated["spineID"] as? String == location.spineID)
         precondition(updated["publicationRevision"] as? String == book.id)
@@ -31046,13 +31087,18 @@ struct ReaderLibraryTests {
         precondition(restoredNote.id != note.id && restoredFields["libraryGeneration"] as? Int == 1)
         precondition(restoredAnchor["extendedSelector"] as? String == "future-anchor")
         let restoredMark = try JSONDecoder().decode(ReaderTextMark.self, from: restoredNote.payload)
-        precondition(restoredMark.location.pagePoint == location.pagePoint)
+        precondition(restoredMark.location.pagePoint == location.pagePoint && restoredMark.style == .underline)
 
         let replacement = ReaderLocation(selector: "epubcfi(/6/6!/4/2:4)", quote: "Blue sparrow")
         try database.transaction { try database.relocateTextMark(note.id, to: replacement) }
         let relocated = try database.read(.textMark, id: note.id, as: ReaderTextMark.self)
         precondition(relocated?.id == note.id && relocated?.location == replacement)
         precondition(relocated?.note == "Edited offline" && relocated?.color == .blue)
+        precondition(relocated?.style == .underline)
+        try database.transaction { try database.updateTextMark(note.id, note: nil, color: .pink, style: .highlight) }
+        let filled = try database.read(.textMark, id: note.id, as: ReaderTextMark.self)
+        precondition(filled?.style == .highlight && filled?.color == .pink && filled?.location == replacement)
+        precondition(filled?.note == "Edited offline")
     }
 
     private static func remote<T: Encodable>(_ value: T, kind: ReaderRecordKind, id: String, version: String) throws
@@ -31101,6 +31147,78 @@ struct ReaderLibraryTests {
         precondition(checkpoint == Data([1]))
         precondition(collections.first?.name == "Second")
         precondition(pending.isEmpty)
+    }
+
+    private static func checkLinkedBookFolder(in root: URL) async throws {
+        let manager = FileManager.default
+        let folder = root.appending(path: "Drive")
+        let nested = folder.appending(path: "Nested")
+        let storage = root.appending(path: "Library")
+        try manager.createDirectory(at: nested, withIntermediateDirectories: true)
+        let pdf = nested.appending(path: "Original.PDF")
+        try makePDF(pdf, pages: 2)
+        let original = try Data(contentsOf: pdf)
+        let ebook = try makeEPUB(in: folder, name: "Linked EPUB")
+        try Data("Ignored".utf8).write(to: folder.appending(path: "Readme.txt"))
+        try manager.createSymbolicLink(at: folder.appending(path: "Alias.epub"), withDestinationURL: ebook)
+
+        let library = ReaderLibrary(root: storage)
+        let empty = try await library.bookFolderListing()
+        precondition(empty == nil)
+        try await library.linkBookFolder(folder)
+        let reopened = ReaderLibrary(root: storage)
+        let entries = try await reopened.bookFolderListing()!.entries
+        precondition(Set(entries.map(\.relativePath)) == [ebook.lastPathComponent, "Nested/Original.PDF"])
+        let ebookBook = try await reopened.openBookFolderEntry(entries.first { $0.format == .epub }!)
+        let linked = try await reopened.openBookFolderEntry(entries.first { $0.format == .pdf }!)
+        precondition(linked.originalFileUploaded == false && ebookBook.originalFileUploaded == false)
+        let libraryDirectory = storage.appending(path: "Books")
+        let managedFiles = try manager.contentsOfDirectory(atPath: libraryDirectory.path)
+        precondition(managedFiles.isEmpty)
+        let uploads = try await reopened.cloudProgress()
+        precondition(uploads.pendingFiles == 0)
+        do {
+            _ = try await reopened.managedFileForCloudUpload(linked)
+            preconditionFailure("An in-place book was made available to the managed file uploader")
+        } catch ReaderFailure.missingBook {}
+        let snapshot = try await reopened.snapshot()
+        precondition(snapshot.linkedOriginals == [linked.id, ebookBook.id] && snapshot.localOriginals.isEmpty)
+        let backup = try await reopened.freezeBackup()
+        precondition(backup.localFiles.isEmpty)
+        let archive = try await ReaderBackupArchive.create(from: backup) { identity, destination in
+            let book = identity.fingerprint == linked.id ? linked : ebookBook
+            let copied = try await reopened.copyLinkedOriginalForBackup(book, to: destination)
+            precondition(copied)
+        }
+        let restored = try ReaderBackupArchive.read(archive.url)
+        let backedUp = try Data(contentsOf: restored.workspace.file(.init(linked)))
+        precondition(backedUp == original)
+        let prepared = try await reopened.prepareReading(linked.id) { book, _ in
+            try await reopened.originalForReading(book)
+        } validatePublication: { _, _ in }
+        precondition(prepared.file.standardizedFileURL == pdf.standardizedFileURL)
+        _ = try await reopened.savePosition(.init(pageIndex: 1), for: linked.id, reachedEnd: false)
+
+        let renamed = nested.appending(path: "Renamed.pdf")
+        try manager.moveItem(at: pdf, to: renamed)
+        let updated = try await reopened.bookFolderListing()!.entries
+        let moved = try await reopened.openBookFolderEntry(updated.first { $0.format == .pdf }!)
+        precondition(moved.id == linked.id && moved.location?.pageIndex == 1)
+        let renamedBytes = try Data(contentsOf: renamed)
+        precondition(renamedBytes == original)
+        try makePDF(renamed, pages: 3)
+        do {
+            _ = try await reopened.originalForReading(moved)
+            preconditionFailure("Opened changed bytes with the previous book's reading position")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let replacement = try await reopened.openBookFolderEntry(updated.first { $0.format == .pdf }!)
+        precondition(replacement.id != moved.id && replacement.location == nil)
+        try await reopened.unlinkBookFolder()
+        let disconnected = try await reopened.bookFolderListing()
+        let saved = try await reopened.readingState(for: moved.id)
+        precondition(disconnected == nil && saved?.book.location?.pageIndex == 1)
+        precondition(manager.fileExists(atPath: renamed.path) && manager.fileExists(atPath: ebook.path))
+        print("Linked book folders preserved originals, reading positions and provider paths without importing files")
     }
 
     private static func makePDF(_ url: URL, pages: Int, raster: CGImage? = nil) throws {

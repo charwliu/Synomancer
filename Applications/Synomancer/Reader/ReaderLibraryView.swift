@@ -178,6 +178,9 @@ struct ReaderLibraryView: View {
     @State private var citedNote: ReaderCitedNote?
     @State private var excerptToSave: ReaderExcerptSaveRequest?
     @State private var filter: Shelf? = .all
+    @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
+    @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
+    @State private var showingSettings = false
     @State private var selectingBooks = false
     @State private var selectedBooks: Set<String> = []
     @State private var query = ""
@@ -210,7 +213,7 @@ struct ReaderLibraryView: View {
     }
 
     private enum Shelf: Hashable {
-        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, collection(String)
+        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, bookFolder, collection(String)
     }
 
     private enum BookInspectorSection: Hashable { case details, ai }
@@ -270,27 +273,31 @@ struct ReaderLibraryView: View {
         snapshotRevision == cloud.libraryRevision ? tabState.selection : .library
     }
 
+    private var openBookTabs: ReaderTabs {
+        snapshotRevision == cloud.libraryRevision ? readingTabs : ReaderTabs()
+    }
+
     private var isImmersive: Bool { controls.hidden && selection != .library }
+
+    private var usesSeparateReadingPage: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
 
     #if os(macOS)
     private var hasEbookTitlebar: Bool {
         readingTabs.books.contains { selection == .book($0.id) && $0.format != .pdf }
     }
-    #else
-    private var hidesReadingSystemBars: Bool {
-        #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            // Preserve the status bar and its inset as the reading controls appear and disappear.
-            return false
-        }
-        #endif
-        return isImmersive
-    }
     #endif
 
     private var tabBar: ReaderTabBar? {
-        guard !isImmersive, snapshotRevision == cloud.libraryRevision, !readingTabs.books.isEmpty else { return nil }
-        return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) })
+        guard usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
+              !readingTabs.books.isEmpty else { return nil }
+        return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) },
+                            showsLibraryTab: !usesSeparateReadingPage)
     }
 
     var body: some View {
@@ -341,7 +348,7 @@ struct ReaderLibraryView: View {
         { importing = true }
     }
 
-    private var usesWideReadingLayout: Bool { workspaceWidth >= 860 }
+    private var usesWideReadingLayout: Bool { !usesSeparateReadingPage && workspaceWidth >= 860 }
     private var readingNavigationVisible: Bool {
         selection != .library && usesWideReadingLayout && showsReadingNavigation && !isImmersive
     }
@@ -352,22 +359,18 @@ struct ReaderLibraryView: View {
 
     private var workspace: some View {
         VStack(spacing: 0) {
-            if selection == .library, let tabBar { tabBar }
+            if selection == .library, !usesSeparateReadingPage, let tabBar { tabBar }
             HStack(spacing: 0) {
                 #if os(iOS)
-                if readingNavigationVisible && UIDevice.current.userInterfaceIdiom != .pad {
+                if readingNavigationVisible {
                     openBooksSidebar.frame(width: 190)
                     Divider()
                 }
                 #endif
                 ZStack {
                     if selection == .library {
-                        if filter == .notes {
-                            ReaderPersonalNotesView(drafts: noteDrafts, requestedNote: $requestedNote) {
-                                noteDrafts.rememberOpenNote()
-                                filter = previousShelf
-                            }
-                            .id(cloud.libraryRevision)
+                        if usesSeparateReadingPage || filter == .notes {
+                            notesWorkspace
                         } else {
                             libraryPane
                         }
@@ -377,11 +380,6 @@ struct ReaderLibraryView: View {
                         readingPane(book)
                             .environment(\.readerTabIsActive, isActive)
                             .environment(\.readerTabBar, isActive ? tabBar : nil)
-                            #if os(iOS)
-                            .environment(\.readerOpenBooksSidebar,
-                                         isActive && UIDevice.current.userInterfaceIdiom == .pad && readingNavigationVisible
-                                            ? openBooksSidebar : nil)
-                            #endif
                             .environment(\.readerNavigationToggle, usesWideReadingLayout ? ReaderNavigationToggle(
                                 isVisible: showsReadingNavigation, toggle: { showsReadingNavigation.toggle() }) : nil)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -420,8 +418,8 @@ struct ReaderLibraryView: View {
                                                                            open: openSavedNote))
         .environment(\.readerAINoteCitationRequest, noteCitationRequest)
         .environment(\.openReaderSourceCitation, ReaderAsyncAction(owner: noteActionOwner, perform: openSourceCitation))
-        .environment(\.saveReaderNoteExcerpt, ReaderAction(owner: noteActionOwner) { draft in
-            excerptToSave = ReaderExcerptSaveRequest(draft: draft, account: cloud.libraryRevision)
+        .environment(\.saveReaderNoteExcerpt, ReaderAction(owner: noteActionOwner) { excerpt in
+            excerptToSave = ReaderExcerptSaveRequest(draft: excerpt.draft, account: cloud.libraryRevision, theme: excerpt.theme)
         })
         .environment(\.readerControls, controls)
         .environment(\.readerReadingPositionWriter, positionWriter)
@@ -432,9 +430,9 @@ struct ReaderLibraryView: View {
         .modifier(ReaderWindowTitleStyle(replacesTitle: selection != .library, transparent: isImmersive,
                                         retainsToolbarHeight: isImmersive && !hasEbookTitlebar))
         .onExitCommand { controls.show() }
-        #else
-        .statusBarHidden(hidesReadingSystemBars)
-        .persistentSystemOverlays(hidesReadingSystemBars ? .hidden : .automatic)
+        #elseif os(iOS)
+        .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
+        .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         #endif
         .onChange(of: selection) { _, value in
             if value == .library { controls.show() }
@@ -514,6 +512,7 @@ struct ReaderLibraryView: View {
             }
         }
         .sheet(isPresented: $showingBackup) { ReaderBackupView() }
+        .sheet(isPresented: $showingSettings) { Settings() }
         .sheet(item: $citedEdition) { presentation in
             ReaderCitedEditionView(presentation: presentation)
         }
@@ -521,7 +520,15 @@ struct ReaderLibraryView: View {
             ReaderCitedNoteView(passage: passage)
         }
         .sheet(item: $excerptToSave) { request in
-            ReaderExcerptSaveView(request: request, drafts: noteDrafts)
+            let excerpt = ReaderExcerptSaveView(request: request, drafts: noteDrafts)
+            if let theme = request.theme {
+                excerpt
+                    .presentationSizing(.fitted)
+                    .presentationBackground(Color(cgColor: ReaderEPUBTypography.background(theme)))
+                    .preferredColorScheme(theme == .dark ? .dark : .light)
+            } else {
+                excerpt
+            }
         }
         .sheet(isPresented: $showingRecoveredNotes) { ReaderRecoveredNotesView() }
         .alert("Library", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -585,57 +592,18 @@ struct ReaderLibraryView: View {
     }
 
     private var libraryPane: some View {
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $libraryCompactColumn) {
             List(selection: $filter) {
-                Section("Library") {
-                    shelf("All Books", icon: "books.vertical", tag: .all)
-                    shelf("Continue Reading", icon: "book", tag: .reading)
-                    shelf("Ebooks", icon: "book.closed", tag: .ebooks)
-                    shelf("PDFs", icon: "doc.richtext", tag: .pdf)
-                    shelf("Want to Read", icon: "bookmark", tag: .wantToRead)
-                    shelf("Finished", icon: "checkmark.circle", tag: .finished)
-                    shelf("Downloaded", icon: "arrow.down.circle", tag: .downloaded)
-                    shelf("Recently Deleted", icon: "trash", tag: .deleted)
-                    shelf("Notes", icon: "note.text", tag: .notes)
-                    if snapshot.hasRecoveredNotes {
-                        Button("Recovered Notes", systemImage: "note.text") { showingRecoveredNotes = true }
-                            .buttonStyle(.plain)
-                    }
-                }
-                Section("Collections") {
-                    ForEach(collections) { collection in
-                        NavigationLink(value: Shelf.collection(collection.id)) {
-                            Label(collection.name, systemImage: "folder")
-                        }
-                            .contextMenu {
-                                Button("Rename") { editCollection(collection) }
-                                Button("Delete Collection", role: .destructive) {
-                                    perform {
-                                        try await ReaderLibrary.shared.deleteCollection(collection.id)
-                                        if filter == .collection(collection.id) { filter = .all }
-                                    }
-                                }
-                            }
-                    }
-                    Button { editCollection(nil) } label: {
-                        Label("New Collection", systemImage: "plus")
-                    }
-                    .buttonStyle(.plain)
-                }
+                Section("Library") { libraryRows }
+                Section("Collections") { collectionRows }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ReaderSidebarFooter(isTrashSelected: filter == .deleted, openTrash: { showShelf(.deleted) })
             }
             .navigationTitle("Library")
             .navigationSplitViewColumnWidth(min: 175, ideal: 220)
         } detail: {
-            booksView
-                .navigationTitle(shelfTitle)
-                #if os(iOS)
-                .searchable(text: $query, prompt: "Title or author")
-                #endif
-                .toolbar { libraryToolbar }
-                .inspector(isPresented: $showsLibraryInspector) {
-                    bookInspector(visibleBooks.first { $0.id == inspectedBookID })
-                        .inspectorColumnWidth(min: 245, ideal: 310, max: 450)
-                }
+            libraryDetail
         }
         #if os(macOS)
         // A single receiver handles imported files and book moves. Resolve row and card
@@ -652,6 +620,122 @@ struct ReaderLibraryView: View {
         #else
         .dropDestination(for: URL.self) { urls, _ in importDroppedFiles(urls) }
         #endif
+    }
+
+    private var notesWorkspace: some View {
+        ReaderPersonalNotesView(drafts: noteDrafts, requestedNote: $requestedNote,
+                                workspace: usesSeparateReadingPage ? unifiedWorkspace : nil) {
+            showShelf(previousShelf)
+        }
+        .id(cloud.libraryRevision)
+        #if os(iOS)
+        .dropDestination(for: URL.self) { urls, _ in _ = importDroppedFiles(urls) }
+        #endif
+    }
+
+    private var unifiedWorkspace: ReaderUnifiedNotesWorkspace {
+        ReaderUnifiedNotesWorkspace(
+            showsNotes: filter == .notes, column: $libraryCompactColumn,
+            libraryNavigation: AnyView(unifiedLibraryNavigation), libraryDetail: AnyView(libraryDetail),
+            showNotes: { showShelf(.notes) }, isLibraryTrashSelected: filter == .deleted,
+            openLibraryTrash: { showShelf(.deleted) }, openSettings: { showingSettings = true })
+    }
+
+    @ViewBuilder
+    private var unifiedLibraryNavigation: some View {
+        resumeOpenBooksButton
+        Section("Library", isExpanded: $libraryExpanded) {
+            libraryRows
+            DisclosureGroup("Collections") { collectionRows }
+        }
+    }
+
+    private var resumeOpenBooksButton: some View {
+        Button {
+            guard let book = openBookTabs.bookToResume else { return }
+            readingTabs.select(.book(book.id))
+        } label: {
+            HStack {
+                Label("\(openBookTabs.books.count) Open Books", systemImage: "books.vertical.fill")
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(openBookTabs.books.isEmpty)
+        .accessibilityIdentifier("LibraryOpenBooks")
+    }
+
+    @ViewBuilder
+    private var libraryRows: some View {
+        shelf("All Books", icon: "books.vertical", tag: .all)
+        shelf("iCloud Drive", icon: "folder", tag: .bookFolder)
+        shelf("Continue Reading", icon: "book", tag: .reading)
+        shelf("Ebooks", icon: "book.closed", tag: .ebooks)
+        shelf("PDFs", icon: "doc.richtext", tag: .pdf)
+        shelf("Want to Read", icon: "bookmark", tag: .wantToRead)
+        shelf("Finished", icon: "checkmark.circle", tag: .finished)
+        shelf("Downloaded", icon: "arrow.down.circle", tag: .downloaded)
+        if !usesSeparateReadingPage { shelf("Notes", icon: "note.text", tag: .notes) }
+        if snapshot.hasRecoveredNotes {
+            Button("Recovered Notes", systemImage: "note.text") { showingRecoveredNotes = true }
+                .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private var collectionRows: some View {
+        ForEach(collections) { collection in
+            shelf(.collection(collection.id)) { Label(collection.name, systemImage: "folder") }
+                .contextMenu {
+                    Button("Rename") { editCollection(collection) }
+                    Button("Delete Collection", role: .destructive) {
+                        perform {
+                            try await ReaderLibrary.shared.deleteCollection(collection.id)
+                            if filter == .collection(collection.id) { filter = .all }
+                        }
+                    }
+                }
+        }
+        Button { editCollection(nil) } label: {
+            Label("New Collection", systemImage: "plus")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var libraryDetail: some View {
+        catalogShelf
+            .navigationTitle(shelfTitle)
+            #if os(iOS)
+            .searchable(text: $query, prompt: filter == .bookFolder ? Text("Book filename") : Text("Title or author"))
+            #endif
+            .toolbar { libraryToolbar }
+            .inspector(isPresented: $showsLibraryInspector) {
+                bookInspector(visibleBooks.first { $0.id == inspectedBookID })
+                    .inspectorColumnWidth(min: 245, ideal: 310, max: 450)
+            }
+    }
+
+    @ViewBuilder
+    private var catalogShelf: some View {
+        if filter == .bookFolder {
+            if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
+                ReaderBookFolderView(library: library, query: query, formatFilter: formatFilter) { book in
+                    guard account == cloud.libraryRevision else { return }
+                    open(book)
+                    perform {}
+                }
+                .id(account)
+            } else {
+                ProgressView()
+            }
+        } else {
+            booksView
+        }
     }
 
     private func bookInspector(_ book: ReaderBook?) -> some View {
@@ -752,7 +836,7 @@ struct ReaderLibraryView: View {
     @ToolbarContentBuilder
     private var libraryToolbar: some ToolbarContent {
         #if os(iOS)
-        ToolbarItem(placement: .topBarLeading) { openNotesButton }
+        if !usesSeparateReadingPage { ToolbarItem(placement: .topBarLeading) { openNotesButton } }
         if let onClose {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done", systemImage: "xmark", action: onClose)
@@ -793,20 +877,22 @@ struct ReaderLibraryView: View {
                 Button("Cancel PDF Merge", systemImage: "xmark.circle") { pdfMergeTask?.cancel() }
             }
             #endif
-            if selectingBooks { selectedBookActions }
-            Button(selectingBooks ? "Done Selecting" : "Select Books",
-                   systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
-                selectingBooks.toggle()
-                if !selectingBooks { selectedBooks.removeAll() }
-            }.disabled(!selectingBooks && visibleBooks.isEmpty)
             Button("Import Books", systemImage: "plus") { importing = true }
-            Button(thumbnails ? "List View" : "Grid View", systemImage: thumbnails ? "list.bullet" : "square.grid.2x2") {
-                thumbnails.toggle()
-            }
-            Menu("Sort", systemImage: "arrow.up.arrow.down") {
-                Picker("Sort", selection: Binding(get: { sort }, set: { sort = $0 })) {
-                    ForEach(Sort.allCases.filter { $0 != .manual || activeCollection != nil }, id: \.self) {
-                        Text($0.name).tag($0)
+            if filter != .bookFolder {
+                if selectingBooks { selectedBookActions }
+                Button(selectingBooks ? "Done Selecting" : "Select Books",
+                       systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
+                    selectingBooks.toggle()
+                    if !selectingBooks { selectedBooks.removeAll() }
+                }.disabled(!selectingBooks && visibleBooks.isEmpty)
+                Button(thumbnails ? "List View" : "Grid View", systemImage: thumbnails ? "list.bullet" : "square.grid.2x2") {
+                    thumbnails.toggle()
+                }
+                Menu("Sort", systemImage: "arrow.up.arrow.down") {
+                    Picker("Sort", selection: Binding(get: { sort }, set: { sort = $0 })) {
+                        ForEach(Sort.allCases.filter { $0 != .manual || activeCollection != nil }, id: \.self) {
+                            Text($0.name).tag($0)
+                        }
                     }
                 }
             }
@@ -817,7 +903,7 @@ struct ReaderLibraryView: View {
                         Text(format.rawValue.uppercased()).tag(format.rawValue)
                     }
                 }
-                Toggle("Downloaded Only", isOn: $downloadedOnly)
+                if filter != .bookFolder { Toggle("Downloaded Only", isOn: $downloadedOnly) }
             }
         }
         #if os(macOS)
@@ -831,7 +917,7 @@ struct ReaderLibraryView: View {
         HStack(spacing: 6) {
             Button("Search", systemImage: "magnifyingglass") { librarySearchFocused = true }
                 .keyboardShortcut("f", modifiers: .command)
-            TextField("Title or author", text: $query)
+            TextField(filter == .bookFolder ? "Book filename" : "Title or author", text: $query)
                 .textFieldStyle(.plain)
                 .focused($librarySearchFocused)
                 .accessibilityIdentifier("ReaderLibrarySearch")
@@ -893,7 +979,7 @@ struct ReaderLibraryView: View {
                         perform { try await ReaderLibrary.shared.removeBooks(ids, from: activeCollection) }
                     }
                 }
-                Button("Move to Recently Deleted", role: .destructive) {
+                Button("Delete", role: .destructive) {
                     perform { try await ReaderLibrary.shared.setRemoved(true, for: ids) }
                 }
             }
@@ -1112,6 +1198,8 @@ struct ReaderLibraryView: View {
         if book.removedAt == nil {
             if isDownloading(book) {
                 ProgressView().controlSize(.small).accessibilityLabel("Downloading")
+            } else if snapshot.linkedOriginals.contains(book.id) && !snapshot.localOriginals.contains(book.id) {
+                Image(systemName: "folder").foregroundStyle(.secondary).accessibilityLabel("Linked Book Folder")
             } else if cloud.enabled && snapshot.localBooks.contains(book.id) && !snapshot.cloudBooks.contains(book.id) {
                 Image(systemName: "icloud.and.arrow.up")
                     .foregroundStyle(.secondary).accessibilityLabel("Waiting to Upload")
@@ -1144,7 +1232,8 @@ struct ReaderLibraryView: View {
         } else {
             Button("Open", systemImage: "book") { open(book) }
             if cloud.enabled {
-                if !snapshot.localBooks.contains(book.id), let library = snapshotLibrary, let account = snapshotRevision {
+                if !snapshot.localBooks.contains(book.id), !snapshot.linkedOriginals.contains(book.id),
+                   let library = snapshotLibrary, let account = snapshotRevision {
                     Button("Download for Offline Reading", systemImage: "arrow.down.circle") {
                         perform(sync: false) { try await cloud.downloadForOfflineReading(book, library: library, account: account) }
                     }.disabled(isDownloading(book))
@@ -1194,14 +1283,29 @@ struct ReaderLibraryView: View {
                     perform { try await ReaderLibrary.shared.moveBook(book.id, to: .end, in: activeCollection) }
                 }
             }
-            Button("Move to Recently Deleted", role: .destructive) {
+            Button("Delete", role: .destructive) {
                 perform { try await ReaderLibrary.shared.setRemoved(true, for: book.id) }
             }
         }
     }
 
     private func shelf(_ title: LocalizedStringKey, icon: String, tag: Shelf) -> some View {
-        NavigationLink(value: tag) { Label(title, systemImage: icon) }
+        shelf(tag) { Label(title, systemImage: icon) }
+    }
+
+    @ViewBuilder
+    private func shelf<LabelContent: View>(_ tag: Shelf, @ViewBuilder label: @escaping () -> LabelContent) -> some View {
+        if usesSeparateReadingPage {
+            ReaderWorkspaceSidebarRow(selected: filter == tag, action: { showShelf(tag) }, label: label)
+        } else {
+            NavigationLink(value: tag, label: label)
+        }
+    }
+
+    private func showShelf(_ shelf: Shelf) {
+        if filter == .notes && shelf != .notes { noteDrafts.rememberOpenNote() }
+        filter = shelf
+        libraryCompactColumn = .detail
     }
 
     private var activeCollection: String? {
@@ -1222,8 +1326,9 @@ struct ReaderLibraryView: View {
         case .wantToRead: String(localized: "Want to Read")
         case .finished: String(localized: "Finished")
         case .downloaded: String(localized: "Downloaded")
-        case .deleted: String(localized: "Recently Deleted")
+        case .deleted: String(localized: "Trash")
         case .notes: String(localized: "Notes")
+        case .bookFolder: String(localized: "iCloud Drive")
         case .collection(let id):
             collections.first { $0.id == id }?.name ?? String(localized: "Collection")
         }
@@ -1238,6 +1343,7 @@ struct ReaderLibraryView: View {
             guard formatFilter.isEmpty || book.format.rawValue == formatFilter else { return false }
             guard !downloadedOnly || snapshot.localBooks.contains(book.id) else { return false }
             if filter == .deleted { return book.removedAt != nil }
+            if filter == .bookFolder { return false }
             guard book.removedAt == nil else { return false }
             switch filter {
             case .reading: return book.status == .reading
@@ -1507,6 +1613,59 @@ struct ReaderLibraryView: View {
             importFailure = ImportFailure(messages: (importFailure?.messages ?? []) + failure.messages,
                                           retry: (importFailure?.retry ?? []) + failure.retry)
         }
+    }
+}
+
+struct ReaderWorkspaceSidebarRow<LabelContent: View>: View {
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let label: () -> LabelContent
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(selected ? Color.accentColor.opacity(0.16) : Color.clear)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct ReaderSidebarFooter: View {
+    let isTrashSelected: Bool
+    let openTrash: () -> Void
+    var openSettings: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 4) {
+                Button(action: openTrash) {
+                    Label("Trash", systemImage: "trash")
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(isTrashSelected ? Color.accentColor.opacity(0.16) : .clear,
+                                    in: .rect(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isTrashSelected ? .isSelected : [])
+                if let openSettings {
+                    Button(action: openSettings) {
+                        Label("Settings", systemImage: "gearshape")
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("LibrarySettings")
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+        .background(.bar)
     }
 }
 

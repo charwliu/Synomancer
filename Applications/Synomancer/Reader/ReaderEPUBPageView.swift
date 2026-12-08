@@ -40,10 +40,16 @@ struct ReaderEPUBPageView: View {
     var onWordPress: ((CGPoint) -> Void)?
     var onWordPressEnd: ((Bool) -> Void)?
     #if os(iOS)
-    var onPadSelection: ((Range<Int>?) -> Void)?
-    var onPadSelectionDrag: ((CGPoint, CGPoint, Bool) -> Void)?
-    var onPadSelectionEnd: ((Bool) -> Void)?
+    var onPadSelection: ((_ range: Range<Int>?, _ fromPencil: Bool) -> Void)?
+    var onPadSelectionDrag: ((_ origin: CGPoint, _ current: CGPoint, _ beginsAtWord: Bool, _ fromPencil: Bool) -> Void)?
+    var onPadSelectionEnd: ((_ cancelled: Bool, _ fromPencil: Bool) -> Void)?
     var onPadSelectionTap: (() -> Bool)?
+    var onPadHighlightTap: ((PadHighlightHit?) -> Bool)?
+
+    struct PadHighlightHit {
+        let ids: Set<String>
+        let rect: CGRect
+    }
     #endif
     #if os(macOS) || os(iOS)
     var onArrowKey: ((Bool) -> Void)?
@@ -363,6 +369,23 @@ struct ReaderEPUBPageView: View {
         return CGPoint(x: point.x + viewportCrop.minX, y: point.y + viewportCrop.minY)
     }
 
+    #if os(iOS)
+    fileprivate func padHighlight(at point: CGPoint, character: Range<Int>?) -> PadHighlightHit? {
+        let original = uncroppedPoint(point)
+        var ids = Set<String>()
+        var target: CGRect?
+        for highlight in highlights {
+            guard let id = highlight.markID, character.map({ highlight.range.overlaps($0) }) ?? true else { continue }
+            let rects = table == nil ? layout.selectionRects(for: highlight.range, onPage: index)
+                : layout.tableSelectionRects(for: highlight.range, onPage: index)
+            guard let rect = rects.first(where: { $0.contains(original) }) else { continue }
+            ids.insert(id)
+            target = target.map { $0.union(rect) } ?? rect
+        }
+        return target.map { PadHighlightHit(ids: ids, rect: $0) }
+    }
+    #endif
+
     fileprivate func textHit(_ point: CGPoint) -> ReaderEPUBLayout.Hit? {
         table == nil ? layout.hit(at: uncroppedPoint(point), onPage: index) : layout.tableHit(at: point, onPage: index)
     }
@@ -650,8 +673,9 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             select.allowableMovement = 8
             select.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
                                         NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-            let pointerDrag = UIPanGestureRecognizer(target: view, action: #selector(Surface.didDragPointer(_:)))
-            pointerDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+            let pointerDrag = UIPanGestureRecognizer(target: view, action: #selector(Surface.didDragSelection(_:)))
+            pointerDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
+                                             NSNumber(value: UITouch.TouchType.pencil.rawValue)]
             pointerDrag.maximumNumberOfTouches = 1
             pointerDrag.delegate = view
             tap.require(toFail: pointerDrag)
@@ -660,6 +684,10 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
             let swipe = UISwipeGestureRecognizer(target: view, action: #selector(Surface.didSwipe(_:)))
             swipe.direction = direction
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                swipe.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                           NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+            }
             swipe.require(toFail: select)
             view.addGestureRecognizer(swipe)
         }
@@ -677,6 +705,7 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         private struct PadPress {
             let origin: CGPoint
             let anchor: Int
+            let fromPencil: Bool
             var word: Range<Int>?
             var dragging = false
         }
@@ -721,8 +750,12 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             focusReader()
             let point = gesture.location(in: self)
             guard let page else { return }
-            if let character = page.sourceCharacter(at: point), page.selection?.contains(character.lowerBound) == true,
-               page.onPadSelectionTap?() == true { return }
+            if let highlightTap = page.onPadHighlightTap {
+                let character = page.sourceCharacter(at: point)
+                if let character, page.selection?.contains(character.lowerBound) == true,
+                   page.onPadSelectionTap?() == true { return }
+                if highlightTap(page.padHighlight(at: point, character: character)) { return }
+            }
             page.hit(point)
         }
 
@@ -736,9 +769,10 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             if UIDevice.current.userInterfaceIdiom == .pad {
                 switch gesture.state {
                 case .began:
-                    guard let origin = press?.origin else { return }
-                    press?.word = page.word(at: origin)
-                    if let word = press?.word { page.onPadSelection?(word) }
+                    guard let press else { return }
+                    let word = page.word(at: press.origin)
+                    self.press?.word = word
+                    if let word { page.onPadSelection?(word, press.fromPencil) }
                 case .changed:
                     movePadPress(to: point, on: page)
                 case .ended:
@@ -782,11 +816,11 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             guard let page, page.onPadSelection != nil else { return false }
             let point = touch.location(in: self)
             guard page.sourceCharacter(at: point) != nil, let hit = page.textHit(point), !hit.isRuby else { return false }
-            press = PadPress(origin: point, anchor: hit.logicalOffset)
+            press = PadPress(origin: point, anchor: hit.logicalOffset, fromPencil: touch.type == .pencil)
             return true
         }
 
-        @objc func didDragPointer(_ gesture: UIPanGestureRecognizer) {
+        @objc func didDragSelection(_ gesture: UIPanGestureRecognizer) {
             guard let page else { return }
             switch gesture.state {
             case .began, .changed:
@@ -804,11 +838,11 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             guard let press, press.dragging || hypot(point.x - press.origin.x, point.y - press.origin.y) >= 3 else { return }
             self.press?.dragging = true
             if let drag = page.onPadSelectionDrag {
-                drag(page.uncroppedPoint(press.origin), page.uncroppedPoint(point), press.word != nil)
+                drag(page.uncroppedPoint(press.origin), page.uncroppedPoint(point), press.word != nil, press.fromPencil)
             } else if let hit = page.textHit(point), !hit.isRuby {
                 let anchor = press.word ?? press.anchor..<press.anchor
                 let range = min(anchor.lowerBound, hit.logicalOffset)..<max(anchor.upperBound, hit.logicalOffset)
-                page.onPadSelection?(range.isEmpty ? nil : range)
+                page.onPadSelection?(range.isEmpty ? nil : range, press.fromPencil)
             }
         }
 
@@ -816,7 +850,7 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             guard let press else { return }
             self.press = nil
             guard press.dragging || press.word != nil else { return }
-            page.onPadSelectionEnd?(cancelled)
+            page.onPadSelectionEnd?(cancelled, press.fromPencil)
         }
     }
 }

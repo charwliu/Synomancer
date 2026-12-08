@@ -15,17 +15,25 @@ struct ReaderTabs {
 
     private(set) var books: [Book] = []
     private(set) var selection = Selection.library
+    private var lastSelectedBookID: String?
+
+    var bookToResume: Book? {
+        books.first { $0.id == lastSelectedBookID } ?? books.last
+    }
 
     mutating func open(_ book: ReaderBook) {
         guard book.removedAt == nil else { return }
         if !books.contains(where: { $0.id == book.id }) {
             books.append(Book(id: book.id, title: book.title, format: book.format))
         }
-        selection = .book(book.id)
+        select(.book(book.id))
     }
 
     mutating func select(_ tab: Selection) {
-        if case .book(let id) = tab, !books.contains(where: { $0.id == id }) { return }
+        if case .book(let id) = tab {
+            guard books.contains(where: { $0.id == id }) else { return }
+            lastSelectedBookID = id
+        }
         selection = tab
     }
 
@@ -33,7 +41,7 @@ struct ReaderTabs {
         guard let index = books.firstIndex(where: { $0.id == id }) else { return }
         books.remove(at: index)
         if selection == .book(id) {
-            selection = books.isEmpty ? .library : .book(books[min(index, books.count - 1)].id)
+            select(books.isEmpty ? .library : .book(books[min(index, books.count - 1)].id))
         }
     }
 

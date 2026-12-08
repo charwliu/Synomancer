@@ -108,11 +108,13 @@ final class ReaderReadingLease: Sendable {
     private let root: URL
     private let scope: ReaderBookGeneration
     private let library: ReaderLibrary
+    private let folderAccess: ReaderImportSource?
 
-    init(root: URL, scope: ReaderBookGeneration, library: ReaderLibrary) {
+    init(root: URL, scope: ReaderBookGeneration, library: ReaderLibrary, folderAccess: ReaderImportSource? = nil) {
         self.root = root
         self.scope = scope
         self.library = library
+        self.folderAccess = folderAccess
         Self.openBooks.withLock { $0[root, default: [:]][scope, default: 0] += 1 }
     }
 

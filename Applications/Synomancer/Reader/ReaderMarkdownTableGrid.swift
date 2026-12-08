@@ -12,6 +12,7 @@ struct ReaderMarkdownTableGrid: View {
     let bodySize: CGFloat
     let citationCells: [NSRange: ReaderMarkdownTable.CitationCell]
     let openCitation: (ReaderAINoteInlineCitations.Link) -> Void
+    var allowsEdits = true
     var editCell: ((Int, Int) -> Void)? = nil
     let change: (ReaderMarkdownTable.Mutation) -> Bool
 
@@ -47,7 +48,7 @@ struct ReaderMarkdownTableGrid: View {
                     }
                 }
                 .accessibilityIdentifier("MarkdownTableActions")
-                .disabled(editing != nil)
+                .disabled(!allowsEdits || editing != nil)
                 Spacer()
                 if editing != nil {
                     Button("Cancel") { cancelCell() }
@@ -87,6 +88,7 @@ struct ReaderMarkdownTableGrid: View {
         .onChange(of: focused) { previous, current in
             if previous != nil, current == nil { finishCell() }
         }
+        .onChange(of: allowsEdits) { if !allowsEdits { finishCell() } }
         .onChange(of: table) {
             selected = Cell(row: min(selected.row, table.rows.count - 1), column: min(selected.column, table.columns - 1))
         }
@@ -115,14 +117,16 @@ struct ReaderMarkdownTableGrid: View {
                         openCitation(link)
                         return .handled
                     })
-                Button { beginEditing(cell) } label: {
-                    Image(systemName: "pencil")
-                        .frame(width: 28, height: rowHeight)
-                        .contentShape(Rectangle())
+                if allowsEdits {
+                    Button { beginEditing(cell) } label: {
+                        Image(systemName: "pencil")
+                            .frame(width: 28, height: rowHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit Cell")
+                    .accessibilityIdentifier("MarkdownTableCell-\(cell.row)-\(cell.column)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Edit Cell")
-                .accessibilityIdentifier("MarkdownTableCell-\(cell.row)-\(cell.column)")
             }
             .padding(.horizontal, 7)
             .background(selected == cell ? Color.accentColor.opacity(0.08) : .clear)
@@ -138,6 +142,7 @@ struct ReaderMarkdownTableGrid: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!allowsEdits)
             .background(selected == cell ? Color.accentColor.opacity(0.08) : .clear)
             .accessibilityLabel(cellText(cell).isEmpty ? Text("Empty Cell") : Text(ReaderMarkdownTable.displayCell(cellText(cell))))
             .accessibilityIdentifier("MarkdownTableCell-\(cell.row)-\(cell.column)")
@@ -145,6 +150,7 @@ struct ReaderMarkdownTableGrid: View {
     }
 
     private func beginEditing(_ cell: Cell) {
+        guard allowsEdits else { return }
         finishCell()
         selected = cell
         if let editCell {

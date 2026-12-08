@@ -11,6 +11,9 @@ import UIKit
 final class ReaderControls {
     private(set) var hidden = false
     private(set) var lastActivity = ContinuousClock.now
+    private var idleHolds: Set<UUID> = []
+
+    var isIdleTimerPaused: Bool { !idleHolds.isEmpty }
 
     func toggle() {
         if hidden { show() } else { hide() }
@@ -23,6 +26,11 @@ final class ReaderControls {
 
     func hide() { hidden = true }
     func recordActivity() { lastActivity = .now }
+
+    func setIdleHold(_ held: Bool, for id: UUID) {
+        if held { idleHolds.insert(id) }
+        else if idleHolds.remove(id) != nil { recordActivity() }
+    }
 }
 
 extension EnvironmentValues {
@@ -39,7 +47,7 @@ struct ReaderIdleImmersion: ViewModifier {
     @State private var touching = false
 
     private var monitoring: Bool {
-        enabled && scenePhase == .active && controls?.hidden == false
+        enabled && scenePhase == .active && controls?.hidden == false && controls?.isIdleTimerPaused == false
     }
 
     func body(content: Content) -> some View {
@@ -64,7 +72,7 @@ struct ReaderIdleImmersion: ViewModifier {
                 let activity = controls.lastActivity
                 do { try await ContinuousClock().sleep(until: activity.advanced(by: delay)) }
                 catch { return }
-                guard !Task.isCancelled, controls.lastActivity == activity else { return }
+                guard !Task.isCancelled, !controls.isIdleTimerPaused, controls.lastActivity == activity else { return }
                 controls.hide()
             }
     }
@@ -154,6 +162,12 @@ struct ReaderPageEdgeControls: View {
         false
         #endif
     }
+
+    #if os(iOS)
+    static func containsHorizontalEdge(_ point: CGPoint, in bounds: CGRect) -> Bool {
+        bounds.contains(point) && (point.x <= bounds.minX + buttonSize || point.x >= bounds.maxX - buttonSize)
+    }
+    #endif
 
     #if os(macOS)
     private enum Side: Hashable { case left, right }
@@ -385,6 +399,7 @@ struct ReaderPageArrowKeys: ViewModifier {
 #if os(iOS)
 class ReaderPageKeySurface: UIView {
     private var turn: ((Bool) -> Void)?
+    private var moveVertically: ((Bool) -> Void)?
     private var spaceTurnsRight: Bool?
 
     override init(frame: CGRect) {
@@ -410,6 +425,7 @@ class ReaderPageKeySurface: UIView {
     override var keyCommands: [UIKeyCommand]? {
         guard turn != nil, !hasEditingField(self) else { return super.keyCommands }
         var inputs = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow]
+        if moveVertically != nil { inputs += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow] }
         if spaceTurnsRight != nil { inputs.append(" ") }
         return inputs.map { input in
             let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(turnPage(_:)))
@@ -419,9 +435,11 @@ class ReaderPageKeySurface: UIView {
         }
     }
 
-    func configure(_ action: ((Bool) -> Void)?, spaceTurnsRight: Bool? = nil) {
+    func configure(_ action: ((Bool) -> Void)?, spaceTurnsRight: Bool? = nil,
+                   moveVertically: ((Bool) -> Void)? = nil) {
         let shouldFocus = turn == nil && action != nil
         turn = action
+        self.moveVertically = moveVertically
         self.spaceTurnsRight = spaceTurnsRight
         if action == nil, isFirstResponder { resignFirstResponder() }
         if shouldFocus { focusAfterLayout() }
@@ -447,9 +465,12 @@ class ReaderPageKeySurface: UIView {
 
     @objc private func turnPage(_ command: UIKeyCommand) {
         guard !hasEditingField(self) else { return }
-        if command.input == " " {
+        switch command.input {
+        case " ":
             if let spaceTurnsRight { turn?(spaceTurnsRight) }
-        } else {
+        case UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow:
+            moveVertically?(command.input == UIKeyCommand.inputDownArrow)
+        default:
             turn?(command.input == UIKeyCommand.inputRightArrow)
         }
     }

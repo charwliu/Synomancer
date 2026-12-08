@@ -167,7 +167,7 @@ final class ReaderCloudController {
 
     func file(for book: ReaderBook, library: ReaderLibrary, account: UUID) async throws -> URL {
         try await readingFile(.original(book.generation), account: account) {
-            try await library.file(for: book)
+            try await library.originalForReading(book)
         } download: {
             try await $0.download(book)
         }
@@ -293,8 +293,12 @@ final class ReaderCloudController {
         let revision = libraryRevision
         let library = ReaderLibrary.shared
         let snapshot = try await library.freezeBackup()
+        let books = Dictionary(uniqueKeysWithValues: snapshot.catalog.books.map { ($0.id, $0) })
         let package = try await ReaderBackupArchive.create(from: snapshot) { [weak self] file, destination in
             guard let self else { throw CancellationError() }
+            if let book = books[file.fingerprint], try await library.copyLinkedOriginalForBackup(book, to: destination) {
+                return
+            }
             let attachments = snapshot.catalog.attachments.filter { $0.file == file }
             try await self.downloadBackupFile(file, scopes: snapshot.catalog.scopes(for: file), attachments: attachments,
                                               to: destination, token: token, revision: revision)

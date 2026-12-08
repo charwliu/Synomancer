@@ -258,7 +258,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
                 if let editor, editor.hasMarkedText() { editor.unmarkText() }
             }
             viewport.restore(viewportRestoration, source: Data(text.utf8)) { [weak editor] anchor in
-                editor?.revealNotePassage(at: anchor) ?? false
+                editor?.restoreNoteViewport(anchor) ?? false
             }
         }
     }
@@ -406,7 +406,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
                 if let editor, editor.markedTextRange != nil { editor.unmarkText() }
             }
             viewport.restore(viewportRestoration, source: Data(text.utf8)) { [weak editor] anchor in
-                editor?.revealNotePassage(at: anchor) ?? false
+                editor?.restoreNoteViewport(anchor) ?? false
             }
         }
     }
