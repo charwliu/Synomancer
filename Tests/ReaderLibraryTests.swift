@@ -3814,14 +3814,30 @@ struct ReaderLibraryTests {
                                  contents: text, color: kind == .signature ? .black : .red, paths: paths,
                                  fontSize: fontSize)
         }
+        let illustratedStamps: Set<ReaderPDFStamp.Standard> = [
+            .check, .cross, .blackCheck, .blackCross, .witness, .initialHere, .signHere, .revised
+        ]
+        let standardStamps = ReaderPDFStamp.standardStamps.filter {
+            $0.standard.map(illustratedStamps.contains) ?? false
+        }
+        precondition(standardStamps.count == illustratedStamps.count)
+        let date = Date(timeIntervalSince1970: 0)
+        let timeZone = TimeZone(secondsFromGMT: 8 * 3_600)!
+        let revisionPreset = standardStamps.first { $0.standard == .revised }!
+        let revision = revisionPreset.applied(at: date, timeZone: timeZone)
+        precondition(revision.annotationContents == "REVISED\n08:00, Jan 1, 1970")
+        precondition(revision.applied(at: date.addingTimeInterval(86_400), timeZone: .gmt) == revision)
+        precondition(revisionPreset.applied(at: date.addingTimeInterval(86_400), timeZone: .gmt) != revision)
         let stamps = [
             ReaderPDFStamp.standardStamps[0],
             ReaderPDFStamp(text: "审核完成", standard: nil, color: ReaderPDFStamp.Standard.draft.color)
-        ]
+        ] + standardStamps.map { $0.applied(at: date, timeZone: timeZone) }
         marks += stamps.enumerated().map { index, stamp in
-            ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
-                          bounds: CGRect(x: 26, y: 205 + index * 29, width: 115, height: 22),
-                          kind: .stamp, contents: stamp.text, stamp: stamp)
+            let size = stamp.nominalSize
+            return ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
+                                 bounds: CGRect(x: CGFloat(26 + (index % 3) * 150), y: CGFloat(205 + (index / 3) * 60),
+                                                width: size.width, height: size.height),
+                                 kind: .stamp, contents: stamp.annotationContents, stamp: stamp)
         }
         let edits = marks.map { ReaderPDFMarkEdit(before: nil, after: $0) }
         try await library.applyPDFMarkEdits(edits, for: book.id)
@@ -3862,8 +3878,8 @@ struct ReaderLibraryTests {
         else { preconditionFailure("Could not reopen annotated PDF copy") }
         precondition(exported.pageCount == pdf.pageCount)
         let nativeTypes: [PDFAnnotationSubtype] = [
-            .ink, .ink, .line, .circle, .square, .freeText, .init(rawValue: "/Squiggly"), .stamp, .stamp
-        ]
+            .ink, .ink, .line, .circle, .square, .freeText, .init(rawValue: "/Squiggly")
+        ] + Array(repeating: .stamp, count: stamps.count)
         for (mark, subtype) in zip(marks, nativeTypes) {
             guard let annotation = exportedPage.annotations.first(where: { $0.value(forAnnotationKey: .name) as? String == mark.id })
             else { preconditionFailure("Native annotation was not exported") }
@@ -3881,7 +3897,7 @@ struct ReaderLibraryTests {
                 let actualName = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 let expectedName = stamp.standard?.rawValue ?? "Custom"
                 precondition(actualName == expectedName, "Expected stamp \(expectedName), found \(String(describing: actualName))")
-                precondition(annotation.contents == stamp.text && annotation.hasAppearanceStream,
+                precondition(annotation.contents == stamp.annotationContents && annotation.hasAppearanceStream,
                              "Stamp \(expectedName) lost its contents or appearance")
             }
             if mark.kind == .squiggly {

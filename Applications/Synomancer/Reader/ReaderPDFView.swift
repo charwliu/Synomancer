@@ -1264,7 +1264,7 @@ struct ReaderPDFView: View {
                     Button {
                         selectStamp(stamp)
                     } label: {
-                        ReaderPDFStampPreview(stamp: stamp).frame(height: 31)
+                        ReaderPDFStampPreview(stamp: stamp).frame(height: 40)
                             .padding(6)
                             .frame(maxWidth: .infinity, minHeight: 52)
                             .background(.quaternary, in: .rect(cornerRadius: 6))
@@ -1275,7 +1275,7 @@ struct ReaderPDFView: View {
                             }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(stamp.text)
+                    .accessibilityLabel(stamp.accessibleName)
                     .accessibilityAddTraits(selectedStamp == stamp ? .isSelected : [])
                     .contextMenu {
                         if stamp.standard == nil {
@@ -1375,7 +1375,7 @@ struct ReaderPDFView: View {
                 operationError = error.localizedDescription
             }
         } else if let stamp = mark?.stamp {
-            selectedStamp = stamp
+            selectedStamp = ReaderPDFStamp.standardStamps.first { $0.standard == stamp.standard } ?? stamp
             showingCustomStamps = stamp.standard == nil
         }
     }
@@ -1395,9 +1395,15 @@ struct ReaderPDFView: View {
         selectedStamp = stamp
         guard let id = replacingPlacement?.id, let original = marks.first(where: { $0.id == id }),
               original.kind == .stamp else { return }
+        let applied: ReaderPDFStamp
+        if let previous = original.stamp, previous.id == stamp.id {
+            applied = previous
+        } else {
+            applied = stamp.applied()
+        }
         var updated = original
-        updated.stamp = stamp
-        updated.contents = stamp.text
+        updated.stamp = applied
+        updated.contents = applied.annotationContents
         closePlacementPanel()
         if updated != original { persist([updated], replacing: original) }
     }
@@ -1465,14 +1471,16 @@ struct ReaderPDFView: View {
         guard pageIDs.indices.contains(index) else { return }
         let pageBox = page.bounds(for: .cropBox)
         let anchor = pdfView.convert(viewPoint(point), to: page)
-        let width = min(pageBox.width, panel == .stamp ? min(228, max(86, CGFloat(selectedStamp.text.count) * 9)) : 145)
-        let height = min(pageBox.height, panel == .stamp ? 36 : 58)
+        let size = panel == .stamp ? selectedStamp.nominalSize : CGSize(width: 145, height: 58)
+        let width = min(pageBox.width, size.width)
+        let height = min(pageBox.height, size.height)
         let bounds = CGRect(x: min(max(pageBox.minX, anchor.x - width / 2), pageBox.maxX - width),
                             y: min(max(pageBox.minY, anchor.y - height / 2), pageBox.maxY - height),
                             width: width, height: height)
         if panel == .stamp {
+            let stamp = selectedStamp.applied()
             persist([ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
-                                   kind: .stamp, contents: selectedStamp.text, stamp: selectedStamp)])
+                                   kind: .stamp, contents: stamp.annotationContents, stamp: stamp)])
         } else if let selectedSignature, let paths = fittedSignature(selectedSignature, in: bounds) {
             persist([ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
                                    kind: .signature, contents: "", color: .black, paths: paths,

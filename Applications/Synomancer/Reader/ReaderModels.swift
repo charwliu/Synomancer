@@ -622,11 +622,14 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
         case notForPublicRelease = "NotForPublicRelease"
         case preliminary = "PreliminaryResults"
         case information = "ForInformation"
-        case signHere = "SignHere"
-        case witness = "Witness"
-        case initialHere = "InitialHere"
         case check = "Check"
         case cross = "Cross"
+        case blackCheck = "BlackCheck"
+        case blackCross = "BlackCross"
+        case witness = "Witness"
+        case initialHere = "InitialHere"
+        case signHere = "SignHere"
+        case revised = "Revised"
 
         var label: String {
             switch self {
@@ -638,8 +641,8 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
             case .information: "INFORMATION ONLY"
             case .signHere: "SIGN HERE"
             case .initialHere: "INITIAL HERE"
-            case .check: "✓"
-            case .cross: "✕"
+            case .check, .blackCheck: "✓"
+            case .cross, .blackCross: "✕"
             default: rawValue.uppercased()
             }
         }
@@ -648,7 +651,9 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
             switch self {
             case .approved, .final, .completed, .check: .init(red: 0.24, green: 0.42, blue: 0.16, alpha: 1)
             case .rejected, .void, .signHere, .cross: .init(red: 0.67, green: 0.19, blue: 0.14, alpha: 1)
+            case .blackCheck, .blackCross: .init(red: 0, green: 0, blue: 0, alpha: 1)
             case .witness: .init(red: 0.52, green: 0.33, blue: 0.09, alpha: 1)
+            case .initialHere: .init(red: 0.36, green: 0.28, blue: 0.65, alpha: 1)
             default: .init(red: 0.21, green: 0.30, blue: 0.58, alpha: 1)
             }
         }
@@ -657,12 +662,51 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     let text: String
     let standard: Standard?
     let color: ReaderPDFAnnotationStyle.Color
+    var revisionLine: String? = nil
 
     static let standardStamps = Standard.allCases.map { Self(text: $0.label, standard: $0, color: $0.color) }
     var id: String { standard?.rawValue ?? text }
+    var accessibleName: String {
+        switch standard {
+        case .check: String(localized: "Green Checkmark")
+        case .cross: String(localized: "Red Cross")
+        case .blackCheck: String(localized: "Black Checkmark")
+        case .blackCross: String(localized: "Black Cross")
+        default: text
+        }
+    }
+    var annotationContents: String {
+        revisionLine.map { "\(text)\n\($0)" } ?? text
+    }
+    var nominalSize: CGSize {
+        switch standard {
+        case .check, .cross, .blackCheck, .blackCross: CGSize(width: 42, height: 42)
+        case .witness, .initialHere, .signHere: CGSize(width: 127, height: 34)
+        case .revised: CGSize(width: 110, height: 52)
+        default: CGSize(width: min(228, max(86, CGFloat(text.count) * 9)), height: 36)
+        }
+    }
+
     var isValid: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.unicodeScalars.count <= 64
-            && !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) && color.isValid
+        Self.isValidLabel(text) && color.isValid
+            && (revisionLine.map { standard == .revised && Self.isValidLabel($0) } ?? true)
+    }
+
+    func applied(at date: Date = .now, timeZone: TimeZone = .current) -> Self {
+        guard standard == .revised, revisionLine == nil else { return self }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "HH:mm, MMM d, yyyy"
+        var stamp = self
+        stamp.revisionLine = formatter.string(from: date)
+        return stamp
+    }
+
+    private static func isValidLabel(_ label: String) -> Bool {
+        !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && label.unicodeScalars.count <= 64
+            && !label.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
     }
 }
 

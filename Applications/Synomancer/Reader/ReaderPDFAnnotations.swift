@@ -888,38 +888,160 @@ enum ReaderPDFAnnotations {
         }
     }
 
-    static func drawStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
+    static func drawStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext, showsFrame: Bool = true) {
         guard bounds.width > 2, bounds.height > 2 else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        if showsFrame {
+            switch stamp.standard {
+            case .check, .cross, .blackCheck, .blackCross:
+                drawStampSymbol(stamp, in: bounds, context: context)
+                return
+            case .witness, .initialHere, .signHere:
+                drawStampTag(stamp, in: bounds, context: context)
+                return
+            case .revised:
+                drawRevisionStamp(stamp, in: bounds, context: context)
+                return
+            default:
+                break
+            }
+        }
+
         let ink = stamp.color.cgColor
         let lineWidth = max(0.6, bounds.height * 0.045)
         let frame = bounds.insetBy(dx: lineWidth, dy: lineWidth)
-        let radius = frame.height * 0.18
+        if showsFrame {
+            let radius = frame.height * 0.18
+            let outline = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            drawStampFrame(outline, fill: CGColor(srgbRed: 0.97, green: 0.97, blue: 0.96, alpha: 1),
+                           border: ink, width: lineWidth, context: context)
+        }
+        drawStampText(stamp.text, size: frame.height * 0.55, color: ink,
+                      in: frame.insetBy(dx: frame.width * 0.06, dy: 0), context: context)
+    }
+
+    private static func drawStampSymbol(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
+        let size = min(bounds.width, bounds.height)
+        context.translateBy(x: bounds.midX - size / 2, y: bounds.midY - size / 2)
+        context.scaleBy(x: size / 100, y: size / 100)
+        let symbol = CGMutablePath()
+        let color = stamp.color.cgColor
+        switch stamp.standard {
+        case .check:
+            symbol.addLines(between: [
+                CGPoint(x: 10, y: 44), CGPoint(x: 24, y: 49), CGPoint(x: 36, y: 32),
+                CGPoint(x: 77, y: 88), CGPoint(x: 92, y: 76), CGPoint(x: 35, y: 13)
+            ])
+            symbol.closeSubpath()
+            drawStampFrame(symbol, fill: CGColor(srgbRed: 0.50, green: 0.67, blue: 0.32, alpha: 1),
+                           border: color, width: 4.5, context: context)
+        case .cross:
+            symbol.addLines(between: [
+                CGPoint(x: 15, y: 26), CGPoint(x: 39, y: 50), CGPoint(x: 15, y: 74), CGPoint(x: 26, y: 85),
+                CGPoint(x: 50, y: 61), CGPoint(x: 74, y: 85), CGPoint(x: 85, y: 74), CGPoint(x: 61, y: 50),
+                CGPoint(x: 85, y: 26), CGPoint(x: 74, y: 15), CGPoint(x: 50, y: 39), CGPoint(x: 26, y: 15)
+            ])
+            symbol.closeSubpath()
+            drawStampFrame(symbol, fill: CGColor(srgbRed: 0.88, green: 0.29, blue: 0.22, alpha: 1),
+                           border: color, width: 4.5, context: context)
+        case .blackCheck:
+            symbol.move(to: CGPoint(x: 22, y: 47))
+            symbol.addQuadCurve(to: CGPoint(x: 28, y: 25), control: CGPoint(x: 22, y: 24))
+            symbol.addQuadCurve(to: CGPoint(x: 79, y: 78), control: CGPoint(x: 48, y: 42))
+            context.setStrokeColor(color)
+            context.setLineWidth(13)
+            context.setLineCap(.round)
+            context.addPath(symbol)
+            context.strokePath()
+        case .blackCross:
+            symbol.move(to: CGPoint(x: 22, y: 22))
+            symbol.addLine(to: CGPoint(x: 78, y: 78))
+            symbol.move(to: CGPoint(x: 22, y: 78))
+            symbol.addLine(to: CGPoint(x: 78, y: 22))
+            context.setStrokeColor(color)
+            context.setLineWidth(9)
+            context.addPath(symbol)
+            context.strokePath()
+        default:
+            break
+        }
+    }
+
+    private static func drawStampTag(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
+        let width = max(0.5, bounds.height * 0.035)
+        let frame = bounds.insetBy(dx: width, dy: width)
+        let tip = min(frame.width * 0.24, frame.height * 0.62)
+        let corner = min(frame.width * 0.16, frame.height * 0.23)
+        let outline = CGMutablePath()
+        outline.move(to: CGPoint(x: frame.minX, y: frame.midY))
+        outline.addLine(to: CGPoint(x: frame.minX + tip, y: frame.maxY))
+        outline.addLine(to: CGPoint(x: frame.maxX - corner, y: frame.maxY))
+        outline.addQuadCurve(to: CGPoint(x: frame.maxX, y: frame.maxY - corner),
+                             control: CGPoint(x: frame.maxX, y: frame.maxY))
+        outline.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + corner))
+        outline.addQuadCurve(to: CGPoint(x: frame.maxX - corner, y: frame.minY),
+                             control: CGPoint(x: frame.maxX, y: frame.minY))
+        outline.addLine(to: CGPoint(x: frame.minX + tip, y: frame.minY))
+        outline.closeSubpath()
+        let fill: CGColor = switch stamp.standard {
+        case .witness: CGColor(srgbRed: 1, green: 0.92, blue: 0.53, alpha: 1)
+        case .initialHere: CGColor(srgbRed: 0.76, green: 0.71, blue: 0.93, alpha: 1)
+        default: CGColor(srgbRed: 1, green: 0.47, blue: 0.34, alpha: 1)
+        }
+        drawStampFrame(outline, fill: fill, border: stamp.color.cgColor, width: width, context: context)
+        let label = CGRect(x: frame.minX + tip, y: frame.minY, width: frame.width - tip - corner * 0.6, height: frame.height)
+        drawStampText(stamp.text, size: frame.height * 0.43, color: CGColor(gray: 0.06, alpha: 1),
+                      in: label, context: context, trailing: true)
+    }
+
+    private static func drawRevisionStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
+        let width = max(0.5, bounds.height * 0.033)
+        let frame = bounds.insetBy(dx: width, dy: width)
+        let radius = min(frame.width, frame.height) * 0.17
         let outline = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let ink = stamp.color.cgColor
+        drawStampFrame(outline, fill: CGColor(srgbRed: 0.78, green: 0.82, blue: 0.91, alpha: 1),
+                       border: ink, width: width, context: context)
+        let label = frame.insetBy(dx: frame.width * 0.09, dy: frame.height * 0.10)
+        guard let revisionLine = stamp.revisionLine else {
+            drawStampText(stamp.text, size: frame.height * 0.43, color: ink, in: label, context: context)
+            return
+        }
+        let title = CGRect(x: label.minX, y: label.midY, width: label.width, height: label.height * 0.50)
+        let time = CGRect(x: label.minX, y: label.minY, width: label.width, height: label.height * 0.42)
+        drawStampText(stamp.text, size: frame.height * 0.37, color: ink, in: title, context: context)
+        drawStampText(revisionLine, size: frame.height * 0.23, color: ink, in: time, context: context)
+    }
 
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.setFillColor(CGColor(srgbRed: 0.97, green: 0.97, blue: 0.96, alpha: 1))
-        context.addPath(outline)
-        context.fillPath()
-        context.setStrokeColor(ink)
-        context.setLineWidth(lineWidth)
-        context.addPath(outline)
-        context.strokePath()
+    private static func drawStampFrame(_ path: CGPath, fill: CGColor, border: CGColor, width: CGFloat,
+                                       context: CGContext) {
+        context.setFillColor(fill)
+        context.setStrokeColor(border)
+        context.setLineWidth(width)
+        context.setLineJoin(.round)
+        context.addPath(path)
+        context.drawPath(using: .fillStroke)
+    }
 
-        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, frame.height * 0.55, nil)
-            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, frame.height * 0.55, nil)
-        let text = NSAttributedString(string: stamp.text, attributes: [
+    private static func drawStampText(_ label: String, size: CGFloat, color: CGColor, in frame: CGRect,
+                                      context: CGContext, trailing: Bool = false) {
+        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil)
+            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, size, nil)
+        let text = NSAttributedString(string: label, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): ink
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
         ])
         let line = CTLineCreateWithAttributedString(text)
         let textBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-        guard !textBounds.isEmpty else { return }
-        let scale = min(1, frame.width * 0.88 / textBounds.width)
-        context.translateBy(x: frame.midX, y: frame.midY)
+        guard !textBounds.isEmpty, !frame.isEmpty else { return }
+        let scale = min(1, frame.width / textBounds.width, frame.height / textBounds.height)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: trailing ? frame.maxX : frame.midX, y: frame.midY)
         context.scaleBy(x: scale, y: scale)
         context.textMatrix = .identity
-        context.textPosition = CGPoint(x: -textBounds.midX, y: -textBounds.midY)
+        context.textPosition = CGPoint(x: trailing ? -textBounds.maxX : -textBounds.midX, y: -textBounds.midY)
         CTLineDraw(line, context)
     }
 

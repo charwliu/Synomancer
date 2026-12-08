@@ -39,13 +39,17 @@ struct ReaderPDFStampPreview: View {
     let stamp: ReaderPDFStamp
 
     var body: some View {
+        let preview = stamp.applied()
+        let nominalSize = preview.nominalSize
         Canvas { context, size in
-            let width = min(size.width, max(size.height * 1.15, size.height * CGFloat(stamp.text.count) / 4))
+            let scale = min(size.width / nominalSize.width, size.height / nominalSize.height)
+            let width = nominalSize.width * scale
+            let height = nominalSize.height * scale
             context.withCGContext { graphics in
                 graphics.saveGState()
-                graphics.translateBy(x: size.width / 2 - width / 2, y: size.height)
+                graphics.translateBy(x: (size.width - width) / 2, y: (size.height + height) / 2)
                 graphics.scaleBy(x: 1, y: -1)
-                ReaderPDFAnnotations.drawStamp(stamp, in: CGRect(x: 0, y: 0, width: width, height: size.height),
+                ReaderPDFAnnotations.drawStamp(preview, in: CGRect(x: 0, y: 0, width: width, height: height),
                                               context: graphics)
                 graphics.restoreGState()
             }
