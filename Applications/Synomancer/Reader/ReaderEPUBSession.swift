@@ -63,6 +63,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let illustrationHost: Address?
     }
 
+    private enum PreviewPagination {
+        case pending
+        case available(ReaderEbookPosition.ChapterPages)
+        case unavailable
+    }
+
     private struct SelectionDrag {
         let id = UUID()
         let section: Int
@@ -172,7 +178,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String, id: Int)]] = [:]
     private var precedingSectionTitles: [Int: String] = [:]
     private var indexedPages: [Int: IndexedPages] = [:]
-    private var previewPages: (section: Int, pages: ReaderEbookPosition.ChapterPages)?
+    private var previewPagination: (section: Int, result: PreviewPagination)?
     private var countingPages = false
     private var chapterPageStarts: [Int] = []
     private var pageEntries: [Entry] = []
@@ -207,7 +213,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
     @ObservationIgnored private var progressPagination: (id: UUID, configuration: ReaderEPUBLayout.Configuration,
                                                           task: Task<Void, Never>)?
-    @ObservationIgnored private var preparingPreviewPages: (section: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var preparingPreviewPages: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private var spreadPlansCache: (viewport: CGSize, columns: ReaderWebAppearance.Columns,
                                                         plans: [Int: ReaderEPUBSpread])?
     @ObservationIgnored private var imageProbe: (section: Int, task: Task<Void, Never>)?
@@ -1301,9 +1307,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func resetProgressPagination() {
         progressPagination?.task.cancel()
         progressPagination = nil
-        preparingPreviewPages?.task.cancel()
-        preparingPreviewPages = nil
-        previewPages = nil
+        cancelEbookPreview()
         indexedPages.removeAll()
         chapterPageStarts.removeAll()
         countingPages = false
@@ -1541,23 +1545,30 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func prepareEbookPreview(_ fraction: Double?) {
         guard !usesFixedPageNumbers, let fraction, let package, let pagination = progressPagination,
               let target = progressSource(at: fraction, count: package.spine.count),
-              indexedPages[target.section] == nil, previewPages?.section != target.section else {
-            preparingPreviewPages?.task.cancel()
-            preparingPreviewPages = nil
+              indexedPages[target.section] == nil else {
+            cancelEbookPreview()
             return
         }
         let section = target.section
-        guard preparingPreviewPages?.section != section else { return }
-        preparingPreviewPages?.task.cancel()
+        guard previewPagination?.section != section else { return }
+        cancelEbookPreview()
+        previewPagination = (section, .pending)
+        let id = UUID()
         let titles = sectionTitleEntries[section] ?? []
         let task = Task { [weak self, readingLease] in
             let pages = try? await Self.readProgressPages(section, in: package, configuration: pagination.configuration,
                                                           titles: titles, lease: readingLease)
-            guard !Task.isCancelled, let self, progressPagination?.id == pagination.id else { return }
+            guard !Task.isCancelled, let self, preparingPreviewPages?.id == id else { return }
             preparingPreviewPages = nil
-            if let pages { previewPages = (section, pages.pages) }
+            previewPagination = (section, pages.map { .available($0.pages) } ?? .unavailable)
         }
-        preparingPreviewPages = (section, task)
+        preparingPreviewPages = (id, task)
+    }
+
+    private func cancelEbookPreview() {
+        preparingPreviewPages?.task.cancel()
+        preparingPreviewPages = nil
+        previewPagination = nil
     }
 
     func previewEbookPosition(_ fraction: Double) -> ReaderEbookPosition? {
@@ -1570,7 +1581,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         guard let target = progressSource(at: fraction, count: count) else { return nil }
         let indexed = indexedPages[target.section]
-        let chapter = indexed?.chapter ?? (previewPages?.section == target.section ? previewPages?.pages : nil)
+        let preview = previewPagination?.section == target.section ? previewPagination?.result : nil
+        let previewChapter: ReaderEbookPosition.ChapterPages?
+        if case .available(let pages) = preview { previewChapter = pages } else { previewChapter = nil }
+        let chapter = indexed?.chapter ?? previewChapter
+        let isCounting = switch preview {
+        case .pending: indexed == nil
+        case .unavailable, .available: false
+        case nil: countingPages
+        }
         let offset = target.textOffset(length: chapter?.length ?? 0)
         let title = chapter?.titles.last { $0.offset <= offset }?.title
             ?? (chapter == nil ? sectionTitleEntries[target.section]?.first?.title : nil)
@@ -1580,7 +1599,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                      label: .section(title: title, index: target.section, count: count),
                      renderedPage: indexed.flatMap { entry in page.map { entry.firstPage + $0 } },
                      chapterPage: page.map { $0 + 1 },
-                     countsPages: countingPages || preparingPreviewPages?.section == target.section)
+                     countsPages: isCounting)
     }
 
     private func fixedEbookPosition(at index: Int, spread: ReaderEPUBSpread?) -> ReaderEbookPosition? {

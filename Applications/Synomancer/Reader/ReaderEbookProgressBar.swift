@@ -366,12 +366,17 @@ struct ReaderEbookProgressBar: View {
 
     private func floatingPositionLabel(maxWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
-            if let page = displayedPosition.authoredPage ?? displayedPosition.renderedPage.map(String.init) {
-                Text(page).font(.caption.monospacedDigit()).lineLimit(1)
+            if draft != nil {
+                if let title = displayedPosition.previewTitle {
+                    Text(title).font(.caption.weight(.semibold)).lineLimit(1)
+                }
+                Text(displayedPosition.previewDetail).font(.caption2.monospacedDigit()).lineLimit(1)
+            } else {
+                if let page = position.authoredPage ?? position.renderedPage.map(String.init) {
+                    Text(page).font(.caption.monospacedDigit()).lineLimit(1)
+                }
+                Text(position.description).font(.caption2.monospacedDigit()).lineLimit(1)
             }
-            Text(displayedPosition.description)
-                .font(.caption2.monospacedDigit())
-                .lineLimit(1)
         }
         .minimumScaleFactor(0.75)
         .foregroundStyle(.white)

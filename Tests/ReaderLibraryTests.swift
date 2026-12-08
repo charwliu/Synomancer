@@ -6924,6 +6924,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFloatMargins(in: root)
         try await checkNativeEPUBStandaloneIllustration(in: root)
         try await checkNativeEPUBChapterOpening(in: root)
+        try await checkNativeEPUBProgressPreviewAfterUnavailableChapter(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try await checkNativeEPUBImageTheme(in: root)
         try checkNativeEPUBFonts(in: root)
@@ -10379,6 +10380,93 @@ struct ReaderLibraryTests {
                                         for: session.presentation)
         }
         print("Native EPUB used the empty column for the next chapter and preserved the numbered reading order")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBProgressPreviewAfterUnavailableChapter(in root: URL) async throws {
+        let paragraphs = (1...22).map { "<p>Harbor log \($0). The ship follows the coast to the next port.</p>" }.joined()
+        let file = try makeEPUB(in: root, name: "EPUB progress with an unreadable chapter",
+            chapterMarkup: "<html><body><h1>Departure</h1>\(paragraphs)</body></html>",
+            additionalChapters: ["<html><body>Missing log entry</body></html>",
+                                 "<html><body><h1>Arrival</h1>\(paragraphs)</body></html>"],
+            navigationLists: """
+            <nav epub:type="toc"><ol><li><a href="chapter.xhtml">Departure</a></li>
+            <li><a href="chapter-2.xhtml">Crossing</a></li><li><a href="chapter-3.xhtml">Arrival</a></li></ol></nav>
+            """)
+        var archive = try Data(contentsOf: file)
+        let localChapterName = archive.range(of: Data("chapter-2.xhtml".utf8))!.lowerBound
+        let signature = localChapterName - 30
+        precondition(archive[signature..<(signature + 4)].elementsEqual([0x50, 0x4b, 0x03, 0x04]))
+        archive[signature] = 0
+        try archive.write(to: file)
+        let package = try ReaderEPUBPackage(file: file)
+        precondition(package.spine.count == 3)
+        do {
+            _ = try package.chapter(at: 1)
+            preconditionFailure("The middle chapter should have an unreadable local ZIP header")
+        } catch ReaderEPUBError.invalidArchive {}
+
+        let library = ReaderLibrary(root: root.appending(path: "Progress preview recovery library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        var writes: [ReaderLocation] = []
+        session.setViewport(CGSize(width: 340, height: 340))
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(columns: .single),
+                           location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+        precondition(session.ready && session.layout?.chapter.spineIndex == 0)
+        let presentation = session.presentation
+        let initialOffset = session.readingOffset
+        let unreadable = 0.45
+        let reachable = 0.85
+        session.prepareEbookPreview(unreadable)
+        precondition(session.previewEbookPosition(unreadable)?.countsPages == true)
+        for _ in 0..<300 where session.previewEbookPosition(unreadable)?.countsPages != false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let failed = session.previewEbookPosition(unreadable) else {
+            preconditionFailure("An unreadable chapter should retain its progress preview")
+        }
+        precondition(failed.previewTitle == "Crossing" && !failed.countsPages)
+        precondition(failed.renderedPage == nil && failed.chapterPage == nil
+            && failed.previewDetail == failed.fraction.formatted(.percent.precision(.fractionLength(0))))
+        session.prepareEbookPreview(unreadable + 0.02)
+        precondition(session.previewEbookPosition(unreadable)?.countsPages == false)
+
+        session.prepareEbookPreview(nil)
+        session.prepareEbookPreview(unreadable)
+        precondition(session.previewEbookPosition(unreadable)?.countsPages == true)
+        session.prepareEbookPreview(reachable)
+        for _ in 0..<300 where session.previewEbookPosition(reachable)?.chapterPage == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let valid = session.previewEbookPosition(reachable) else {
+            preconditionFailure("The readable chapter after a damaged one should still offer a preview")
+        }
+        precondition(valid.previewTitle == "Arrival" && (valid.chapterPage ?? 0) > 1
+            && valid.renderedPage == nil && !valid.countsPages)
+        precondition(session.presentation == presentation && session.readingOffset == initialOffset && writes.isEmpty)
+
+        session.prepareEbookPreview(nil)
+        session.seekEbookPosition(unreadable)
+        for _ in 0..<300 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.positionError != nil && session.presentation == presentation
+            && session.readingOffset == initialOffset && writes.isEmpty && !session.canGoBack)
+        session.clearPositionError()
+
+        session.seekEbookPosition(reachable)
+        for _ in 0..<300 where session.presentation == presentation && session.positionError == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let layout = session.layout, layout.chapter.spineIndex == 2 else {
+            preconditionFailure("The readable chapter should remain reachable from the progress bar")
+        }
+        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+        for _ in 0..<300 where writes.isEmpty && session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.positionError == nil && writes.count == 1 && writes.first?.resource == "chapter-3.xhtml"
+            && session.canGoBack && session.ebookPageCount == nil)
+        print("Native EPUB progress preview recovered from a damaged chapter and confirmed only the readable jump")
     }
 
     private static func checkNativeEPUBDelayedImageDimensions(in root: URL) throws {
