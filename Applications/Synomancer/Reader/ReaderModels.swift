@@ -453,9 +453,10 @@ struct ReaderBookmark: Codable, Identifiable, Equatable, Sendable {
     var id = UUID().uuidString
     let bookID: String
     let location: ReaderLocation
-    let title: String
+    var title: String
     var createdAt = Date()
     var libraryGeneration: Int?
+    var hasCustomTitle: Bool?
 }
 
 struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {

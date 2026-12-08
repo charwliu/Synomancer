@@ -2152,6 +2152,22 @@ actor ReaderLibrary {
         try deleteBookmarks([id])
     }
 
+    func renameBookmark(_ id: String, in scope: ReaderBookGeneration, title: String) throws -> ReaderBookmark? {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        let database = try store()
+        return try database.transaction {
+            guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  book.generation == scope, book.removedAt == nil,
+                  var bookmark = try database.read(.bookmark, id: id, as: ReaderBookmark.self),
+                  bookmark.bookID == scope.bookID, (bookmark.libraryGeneration ?? 0) == scope.number else { return nil }
+            bookmark.title = title
+            bookmark.hasCustomTitle = true
+            try database.save(bookmark, kind: .bookmark, id: bookmark.id)
+            return bookmark
+        }
+    }
+
     func deleteBookmarks(_ ids: Set<String>) throws {
         guard !ids.isEmpty else { return }
         let database = try store()

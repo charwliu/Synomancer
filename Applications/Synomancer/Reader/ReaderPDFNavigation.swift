@@ -33,6 +33,62 @@ enum ReaderPDFPageLookup: Equatable {
     }
 }
 
+struct ReaderPDFChapterTitles {
+    private struct Entry {
+        let page: Int
+        let offset: CGFloat
+        let depth: Int
+        let title: String
+    }
+
+    private let entries: [Entry]
+
+    init(document: PDFDocument) {
+        guard let root = document.outlineRoot else { entries = []; return }
+        var pending = [(item: root, depth: 0)]
+        var visited: Set<PDFOutline> = []
+        var entries: [Entry] = []
+        while let (item, depth) = pending.popLast() {
+            guard visited.insert(item).inserted else { continue }
+            for index in (0..<item.numberOfChildren).reversed() {
+                if let child = item.child(at: index) { pending.append((child, depth + 1)) }
+            }
+            guard depth > 0, let title = item.label?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+                  let destination = item.destination, let page = destination.page, page.document === document else { continue }
+            let index = document.index(for: page)
+            guard (0..<document.pageCount).contains(index) else { continue }
+            entries.append(Entry(page: index, offset: Self.offset(of: destination.point, on: page) ?? 0,
+                                 depth: depth, title: title))
+        }
+        self.entries = entries.sorted { ($0.page, $0.offset, $0.depth) < ($1.page, $1.offset, $1.depth) }
+    }
+
+    func title(at index: Int, on page: PDFPage, point: ReaderPDFPagePoint?) -> String? {
+        if let point, let offset = Self.offset(of: CGPoint(x: point.x, y: point.y), on: page) {
+            return entries.last { $0.page < index || ($0.page == index && $0.offset <= offset) }?.title
+        }
+        // Older bookmarks may identify only the page. Use the first heading on that page.
+        return entries.first { $0.page == index }.flatMap { first in
+            entries.last { $0.page == index && $0.offset == first.offset }
+        }?.title ?? entries.last { $0.page < index }?.title
+    }
+
+    private static func offset(of point: CGPoint, on page: PDFPage) -> CGFloat? {
+        let box = page.bounds(for: .cropBox)
+        let coordinate: CGFloat
+        let origin: CGFloat
+        let length: CGFloat
+        switch ((page.rotation % 360) + 360) % 360 {
+        case 90: (coordinate, origin, length) = (point.x, box.minX, box.width)
+        case 180: (coordinate, origin, length) = (point.y, box.minY, box.height)
+        case 270: (coordinate, origin, length) = (-point.x, -box.maxX, box.width)
+        default: (coordinate, origin, length) = (-point.y, -box.maxY, box.height)
+        }
+        guard coordinate.isFinite, abs(coordinate) != abs(kPDFDestinationUnspecifiedValue), length > 0 else { return nil }
+        return min(1, max(0, (coordinate - origin) / length))
+    }
+}
+
 struct ReaderPDFJumpHistory {
     enum Direction { case backward, forward }
 
@@ -1863,6 +1919,23 @@ final class ReaderPDFNavigationView: PDFView {
 
     #if os(macOS)
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
+
+    func visibleBookmarkCorners(minimumTop: CGFloat) -> [Int: CGRect] {
+        guard let document else { return [:] }
+        let viewport = readingViewport
+        return visiblePages.reduce(into: [:]) { corners, page in
+            let paper = convert(page.bounds(for: displayBox), from: page).standardized
+            guard !paper.intersection(viewport).isEmpty else { return }
+            let top = isFlipped ? paper.minY : bounds.maxY - paper.maxY
+            let visibleTop = isFlipped ? viewport.minY : bounds.maxY - viewport.maxY
+            let visibleBottom = isFlipped ? viewport.maxY : bounds.maxY - viewport.minY
+            let visiblePaper = paper.intersection(viewport)
+            let bottom = min(visibleBottom, top + paper.height)
+            let markerTop = max(top, visibleTop, minimumTop)
+            guard visiblePaper.width >= 40, markerTop + 25 <= bottom else { return }
+            corners[document.index(for: page)] = CGRect(x: visiblePaper.maxX - 37, y: markerTop, width: 29, height: 30)
+        }
+    }
 
     func panReadingViewport(by delta: CGSize) {
         guard let scrollView else { return }

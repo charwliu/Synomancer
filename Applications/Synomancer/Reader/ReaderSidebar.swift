@@ -947,29 +947,79 @@ struct ReaderBookmarkPanel {
     var select: ((ReaderBookmark) -> Void)?
     var remove: ((ReaderBookmark) -> Void)?
     var removeMultiple: (@MainActor (Set<String>) async throws -> Void)?
+    var editingBookmark: Binding<String?>?
+    var selectedBookmark: Binding<String?>?
+    var rename: ((String, String) -> Void)?
 
     @ViewBuilder
     func content(afterSelection: @escaping () -> Void = {}, interactive: Bool = true,
+                 editsOnClick: Bool = false,
                  publicationDetails: ((ReaderLocation) -> (chapter: String?, page: Int?))? = nil) -> some View {
         if bookmarks.isEmpty {
             ContentUnavailableView("No Bookmarks", systemImage: "bookmark")
         } else {
-            List(bookmarks.sorted { $0.createdAt > $1.createdAt }) { bookmark in
-                if interactive, let select {
-                    ReaderPublicationSelectableRow(id: bookmark.id, action: {
-                        select(bookmark)
-                        afterSelection()
-                    }) {
-                        label(bookmark, publicationDetails: publicationDetails)
-                    } menu: {
-                        if let remove {
-                            Button("Remove Bookmark", role: .destructive) { remove(bookmark) }
+            ScrollViewReader { proxy in
+                List(bookmarks.sorted { $0.createdAt > $1.createdAt }) { bookmark in
+                    Group {
+                        if interactive, let editingBookmark, editingBookmark.wrappedValue == bookmark.id, let rename {
+                            ReaderBookmarkTitleEditor(title: displayTitle(bookmark, chapter: publicationDetails?(bookmark.location).chapter),
+                                                      isSelected: selectedBookmark?.wrappedValue == bookmark.id,
+                                                      save: { rename(bookmark.id, $0) }, close: {
+                                if editingBookmark.wrappedValue == bookmark.id { editingBookmark.wrappedValue = nil }
+                            })
+                        } else {
+                            row(bookmark, afterSelection: afterSelection, interactive: interactive, editsOnClick: editsOnClick,
+                                publicationDetails: publicationDetails)
                         }
                     }
-                } else {
-                    label(bookmark, publicationDetails: publicationDetails)
+                    .id(bookmark.id)
+                    .listRowBackground(editsOnClick && selectedBookmark?.wrappedValue == bookmark.id
+                                       ? Color.accentColor.opacity(0.19) : nil)
+                }
+                .onChange(of: editingBookmark?.wrappedValue, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id) }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ bookmark: ReaderBookmark, afterSelection: @escaping () -> Void, interactive: Bool,
+                     editsOnClick: Bool,
+                     publicationDetails: ((ReaderLocation) -> (chapter: String?, page: Int?))?) -> some View {
+        if interactive, let select {
+            ReaderPublicationSelectableRow(id: bookmark.id, action: {
+                if editsOnClick, let editingBookmark, let selectedBookmark, rename != nil {
+                    if selectedBookmark.wrappedValue == bookmark.id {
+                        editingBookmark.wrappedValue = bookmark.id
+                    } else {
+                        selectedBookmark.wrappedValue = bookmark.id
+                        select(bookmark)
+                        afterSelection()
+                    }
+                } else {
+                    select(bookmark)
+                    afterSelection()
+                }
+            }) {
+                label(bookmark, publicationDetails: publicationDetails)
+            } menu: {
+                if editsOnClick {
+                    Button("Go to Bookmark") { select(bookmark); afterSelection() }
+                }
+                if let editingBookmark, rename != nil {
+                    Button("Rename Bookmark") {
+                        selectedBookmark?.wrappedValue = bookmark.id
+                        editingBookmark.wrappedValue = bookmark.id
+                    }
+                }
+                if let remove {
+                    Button("Remove Bookmark", role: .destructive) { remove(bookmark) }
+                }
+            }
+            .accessibilityAddTraits(editsOnClick && selectedBookmark?.wrappedValue == bookmark.id ? .isSelected : [])
+        } else {
+            label(bookmark, publicationDetails: publicationDetails)
         }
     }
 
@@ -978,11 +1028,88 @@ struct ReaderBookmarkPanel {
                        publicationDetails: ((ReaderLocation) -> (chapter: String?, page: Int?))?) -> some View {
         if let details = publicationDetails?(bookmark.location) {
             ReaderPublicationRow(page: details.page, date: bookmark.createdAt) {
-                Text(details.chapter ?? bookmark.title)
+                Text(displayTitle(bookmark, chapter: details.chapter))
             }
         } else {
             Text(bookmark.title)
         }
+    }
+
+    private func displayTitle(_ bookmark: ReaderBookmark, chapter: String?) -> String {
+        bookmark.hasCustomTitle == true ? bookmark.title : chapter ?? bookmark.title
+    }
+}
+
+#if os(macOS)
+struct ReaderPageBookmarkButton: View {
+    static let size = CGSize(width: 29, height: 30)
+
+    let marked: Bool
+    let enabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: marked ? "bookmark.fill" : "bookmark")
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(marked ? Color.red : Color.blue)
+                .opacity(marked || hovering ? 1 : 0)
+                .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(marked ? "Remove Page Bookmark" : "Add Page Bookmark")
+        .disabled(!enabled)
+    }
+}
+#endif
+
+private struct ReaderBookmarkTitleEditor: View {
+    @State private var title: String
+    private let originalTitle: String
+    @State private var finished = false
+    @FocusState private var focused: Bool
+    let isSelected: Bool
+    let save: (String) -> Void
+    let close: () -> Void
+
+    init(title: String, isSelected: Bool, save: @escaping (String) -> Void, close: @escaping () -> Void) {
+        _title = State(initialValue: title)
+        originalTitle = title
+        self.isSelected = isSelected
+        self.save = save
+        self.close = close
+    }
+
+    var body: some View {
+        TextField("Bookmark Name", text: $title)
+            .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            .accessibilityIdentifier("ReaderBookmarkName")
+            .task { focused = true }
+            .onSubmit(commit)
+            .onChange(of: focused) { wasFocused, isFocused in
+                if wasFocused && !isFocused { commit() }
+            }
+            .onChange(of: isSelected) { _, selected in
+                if !selected { commit() }
+            }
+            .onDisappear(perform: commit)
+            #if os(macOS)
+            .onExitCommand { finish(saving: false) }
+            #endif
+    }
+
+    private func commit() { finish(saving: true) }
+
+    private func finish(saving: Bool) {
+        guard !finished else { return }
+        finished = true
+        close()
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if saving, !name.isEmpty, name != originalTitle { save(name) }
     }
 }
 

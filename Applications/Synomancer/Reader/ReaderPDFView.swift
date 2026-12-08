@@ -18,7 +18,7 @@ struct ReaderPDFView: View {
     var resumeRequest: ReaderPositionRequest? = nil
     var onPositionRestored: ((ReaderLocation) -> Void)? = nil
     var onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil
-    var onAddBookmark: ((ReaderLocation) -> Void)? = nil
+    var onAddBookmark: ((ReaderLocation, String?, Bool) -> Void)? = nil
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerBookToolbar) private var bookToolbar
     @Environment(\.readerReadingPositionWriter) private var positionWriter
@@ -52,12 +52,14 @@ struct ReaderPDFView: View {
     @State private var pencilOverlay = ReaderPDFPencilOverlay()
     #endif
     @State private var document: PDFDocument?
+    @State private var chapterTitles: ReaderPDFChapterTitles?
     @State private var pageIndex = 0
     @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
     #if os(macOS)
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     @State private var positionBadgeSize = CGSize.zero
     @State private var pageArrowsVisible = false
+    @State private var bookmarkCorners: [Int: CGRect] = [:]
     @State private var slideIdentity = UUID()
     @State private var readySlideIdentity: UUID?
     @State private var finishSlideHandoff: Task<Void, Never>?
@@ -558,6 +560,9 @@ struct ReaderPDFView: View {
             let metrics = pdfView.positionScrollMetrics
             if positionScrollMetrics != metrics { positionScrollMetrics = metrics }
             captureReadingScroll()
+            #if os(macOS)
+            refreshBookmarkCorners()
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
             guard let positionWriter, event.object as? ReaderReadingPositionWriter === positionWriter else { return }
@@ -566,6 +571,7 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
             #if os(macOS)
             slideIdentity = UUID()
+            refreshBookmarkCornersAfterLayout()
             #else
             if pdfView.usesStablePageTurns { pdfView.requestFitUpdate() }
             #endif
@@ -645,10 +651,17 @@ struct ReaderPDFView: View {
         if let onAddBookmark {
             toolbar.addBookmark = {
                 guard let location = displayedLocation(capturingPoint: true) else { return }
-                onAddBookmark(location)
+                onAddBookmark(location, bookmarkDetails(at: location).chapter, false)
             }
         }
         return toolbar
+    }
+
+    private func bookmarkDetails(at location: ReaderLocation) -> (chapter: String?, page: Int?) {
+        guard let index = ReaderPDFAnchor.index(in: pageIDs, id: location.pdfPageID, legacyIndex: location.pageIndex),
+              let page = document?.page(at: index) else { return (nil, nil) }
+        let chapter = chapterTitles?.title(at: index, on: page, point: location.pdfPagePoint)
+        return (chapter, index + 1)
     }
 
     private var pdfSurface: some View {
@@ -656,6 +669,12 @@ struct ReaderPDFView: View {
             #if os(macOS)
             .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true, turn: turnWithArrow))
             .overlay { trackpadPageSlide }
+            .overlay { pageBookmarkMarkers }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in refreshBookmarkCornersAfterLayout() }
+            .onChange(of: overlaidToolbarHeight) { refreshBookmarkCornersAfterLayout() }
+            .onChange(of: pageIndex) { refreshBookmarkCornersAfterLayout() }
+            .onChange(of: documentFingerprint) { refreshBookmarkCornersAfterLayout() }
+            .onAppear(perform: refreshBookmarkCornersAfterLayout)
             .onChange(of: mode) { _, _ in slideIdentity = UUID() }
             #endif
             .overlay { editingOverlay }
@@ -753,6 +772,49 @@ struct ReaderPDFView: View {
     private var usesCompactPositionFooter: Bool { usesFullReader }
 
     #if os(macOS)
+    private func refreshBookmarkCornersAfterLayout() {
+        Task { @MainActor in
+            await Task.yield()
+            refreshBookmarkCorners()
+        }
+    }
+
+    private func refreshBookmarkCorners() {
+        let corners = pdfView.visibleBookmarkCorners(minimumTop: overlaidToolbarHeight)
+        if bookmarkCorners != corners { bookmarkCorners = corners }
+    }
+
+    private func bookmarks(onPage index: Int) -> Set<String> {
+        guard pageIDs.indices.contains(index), let bookmarkPanel else { return [] }
+        let pageID = pageIDs[index]
+        return Set(bookmarkPanel.bookmarks.filter { ReaderPDFAnchor.pageID(for: $0.location) == pageID }.map(\.id))
+    }
+
+    @ViewBuilder
+    private var pageBookmarkMarkers: some View {
+        if isTabActive, !showingPages, drawTool == nil, !choosingOCRRegion, let toolbar = bookmarkToolbar {
+            ZStack {
+                ForEach(bookmarkCorners.keys.sorted(), id: \.self) { index in
+                    if let corner = bookmarkCorners[index] {
+                        let ids = bookmarks(onPage: index)
+                        ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: toolbar.canBookmark) {
+                            if !ids.isEmpty {
+                                toolbar.removeBookmarks(ids)
+                            } else if let document, let page = document.page(at: index),
+                                      let location = pageLocation(at: index, in: document, point: pdfView.readingPagePoint(on: page)) {
+                                controls?.show()
+                                sidebarSection = .bookmarks
+                                onAddBookmark?(location, bookmarkDetails(at: location).chapter, true)
+                            }
+                        }
+                        .accessibilityIdentifier("ReaderPDFCornerBookmark-\(index)")
+                        .position(x: corner.midX, y: corner.midY)
+                    }
+                }
+            }
+        }
+    }
+
     private var paneHeaderInset: CGFloat {
         if let pane {
             return pane.toolbarTopInset(titlebarHeight: windowTitlebarHeight) + ReaderPresentation.toolbarHeight
@@ -1147,9 +1209,11 @@ struct ReaderPDFView: View {
                                      showsPositionRail: positionRailVisible,
                                      overlaidToolbarHeight: overlaidToolbarHeight,
                                      showsImmersiveBookmark: usesFullReader && controls?.hidden == true
-                                         && bookmarkToolbar?.isBookmarked == true,
+                                         && bookmarkToolbar?.isBookmarked == true && bookmarkCorners.isEmpty,
                                      showsBottomControls: usesCompactPositionFooter || controls?.hidden == true,
                                      turnWithArrow: keyboardTurn, pansPDF: isTabActive && !showingPages && pansPDF && drawTool == nil,
+                                     bookmarkCorners: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
+                                         ? Array(bookmarkCorners.values) : [],
                                      didNavigate: { readerDidNavigate() })
         #else
         let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
@@ -1519,7 +1583,12 @@ struct ReaderPDFView: View {
     private func sidebar(_ section: ReaderSidebarSection, didNavigate: @escaping () -> Void) -> some View {
         switch section {
         case .contents: outline(didNavigate: didNavigate)
-        case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate)
+        case .bookmarks:
+            #if os(macOS)
+            bookmarkPanel?.content(afterSelection: didNavigate, editsOnClick: true, publicationDetails: bookmarkDetails)
+            #else
+            bookmarkPanel?.content(afterSelection: didNavigate, publicationDetails: bookmarkDetails)
+            #endif
         case .annotations: marksPanel(didNavigate: didNavigate)
         case .ai: aiPanel
         case .pages:
@@ -1912,9 +1981,11 @@ struct ReaderPDFView: View {
             HStack(spacing: 12) {
                 aiToolbarButton(round: true)
                 readingMenu(round: true)
+                #if os(iOS)
                 if let bookmarkToolbar {
                     bookmarkToolbar.bookmarkButton(round: true, dark: true)
                 }
+                #endif
             }
             .buttonStyle(.plain)
         }
@@ -2650,6 +2721,7 @@ struct ReaderPDFView: View {
         self.revision = revision
         displayedAnnotationVersion = sourceBook.nativePDFAnnotationVersion
         self.document = document
+        chapterTitles = ReaderPDFChapterTitles(document: document)
         pageIDs = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
         snapshotAnnotations = ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
                                                                    from: document, pages: pageIDs)
@@ -4174,6 +4246,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let showsBottomControls: Bool
     let turnWithArrow: ((Bool) -> Void)?
     let pansPDF: Bool
+    let bookmarkCorners: [CGRect]
     let didNavigate: () -> Void
 
     @MainActor
@@ -4192,6 +4265,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var showsImmersiveBookmark = false
         private var showsBottomControls = false
         private var pansPDF = false
+        private var bookmarkCorners: [CGRect] = []
         private var panPoint: CGPoint?
         private var positionMouseDown = false
         private var monitor: Any?
@@ -4204,7 +4278,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     toggleControls: (() -> Void)?, showsPageEdgeControls: Bool,
                     pageArrowsVisible: Bool, positionBadgeSize: CGSize,
                     positionRailInset: CGFloat, showsPositionRail: Bool, overlaidToolbarHeight: CGFloat,
-                    showsImmersiveBookmark: Bool, showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?, pansPDF: Bool) {
+                    showsImmersiveBookmark: Bool, showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?,
+                    pansPDF: Bool, bookmarkCorners: [CGRect]) {
             self.view = view
             self.pane = pane
             self.didNavigate = didNavigate
@@ -4219,6 +4294,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             self.showsImmersiveBookmark = showsImmersiveBookmark
             self.showsBottomControls = showsBottomControls
             self.pansPDF = pansPDF
+            self.bookmarkCorners = bookmarkCorners
             if !pansPDF { endPan() }
             if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords {
                 stop()
@@ -4248,6 +4324,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                       textClickPoint(event, view: view) != nil else { return false }
                 pendingToggle?.cancel()
                 panPoint = event.locationInWindow
+                endFieldEditing(in: window, focusing: view)
                 NSCursor.closedHand.push()
                 pane?.activate()
                 return true
@@ -4273,6 +4350,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             guard panPoint != nil else { return }
             NSCursor.pop()
             panPoint = nil
+        }
+
+        private func endFieldEditing(in window: NSWindow, focusing view: PDFView) {
+            if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
+                window.makeFirstResponder(view)
+            }
         }
 
         private func handleWord(_ event: NSEvent) -> Bool {
@@ -4379,6 +4462,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             let right = view.bounds.maxX - point.x
             let bottom = view.isFlipped ? view.bounds.maxY - point.y : point.y - view.bounds.minY
             let top = view.bounds.height - bottom
+            if bookmarkCorners.contains(where: { $0.contains(CGPoint(x: point.x, y: top)) }) { return true }
             if top < overlaidToolbarHeight { return true }
             if showsImmersiveBookmark, top < ReaderPresentation.toolbarHeight,
                right < 12 + ReaderRoundButtonLabel.diameter { return true }
@@ -4423,7 +4507,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 }
                 let plainClick = event.clickCount == 1 && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
                 let clearsWord = plainClick && (view.selectedOCRText != nil || view.isSelectingOCR)
-                if plainClick { view.clearOCRSelection() }
+                if plainClick {
+                    endFieldEditing(in: window, focusing: view)
+                    view.clearOCRSelection()
+                }
                 let canToggle = plainClick && !clearsWord && pane?.isReading != false && toggleControls != nil
                     && canToggleReadingControls(at: point, in: view)
                 clickOrigin = canToggle ? point : nil
@@ -4475,7 +4562,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                                    positionRailInset: positionRailInset, showsPositionRail: showsPositionRail,
                                    overlaidToolbarHeight: overlaidToolbarHeight, showsImmersiveBookmark: showsImmersiveBookmark,
                                    showsBottomControls: showsBottomControls,
-                                   turnWithArrow: turnWithArrow, pansPDF: pansPDF)
+                                   turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkCorners: bookmarkCorners)
     }
 
     static func dismantleNSView(_ view: ReaderPDFNavigationView, coordinator: Coordinator) {

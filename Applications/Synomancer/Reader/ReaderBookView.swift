@@ -22,6 +22,8 @@ struct ReaderBookView: View {
     @State private var catalogUpdate = UUID()
     @State private var reflowSidebar: ReaderSidebarSection?
     @State private var bookmarks: [ReaderBookmark] = []
+    @State private var bookmarkToRename: String?
+    @State private var selectedBookmark: String?
     @State private var changingBookmark = false
     @State private var bookmarkFeedback: ReaderBookmarkFeedback?
     @State private var lastPosition: ReaderLocation?
@@ -48,7 +50,7 @@ struct ReaderBookView: View {
                         onLocation: updateLocation, initialLocation: initialLocation, bookmarkPanel: bookmarkPanel,
                         readingLease: readingLease, resumeRequest: pendingResume?.request,
                         onPositionRestored: didRestorePDFPosition, onResume: didResumePosition,
-                        onAddBookmark: { addBookmark(at: $0) })
+                        onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) })
                     .id(book.generation)
                 } else {
                     let editionID = edition?.id
@@ -240,7 +242,25 @@ struct ReaderBookView: View {
             }
         }, removeMultiple: { ids in
             try await deleteBookmarks(ids)
+        }, editingBookmark: $bookmarkToRename, selectedBookmark: $selectedBookmark, rename: { id, title in
+            renameBookmark(id, title: title)
         })
+    }
+
+    private func renameBookmark(_ id: String, title: String) {
+        guard let book else { return }
+        let request = loadID
+        Task {
+            do {
+                guard let updated = try await library.renameBookmark(id, in: book.generation, title: title) else { return }
+                if request == loadID, let index = bookmarks.firstIndex(where: { $0.id == id }) {
+                    bookmarks[index] = updated
+                }
+                notify()
+            } catch {
+                if request == loadID { self.error = error.localizedDescription }
+            }
+        }
     }
 
     private func deleteBookmarks(_ selection: Set<String>) async throws {
@@ -250,6 +270,8 @@ struct ReaderBookView: View {
         try await library.deleteBookmarks(ids)
         if request == loadID {
             bookmarks.removeAll { ids.contains($0.id) }
+            if let selectedBookmark, ids.contains(selectedBookmark) { self.selectedBookmark = nil }
+            if let bookmarkToRename, ids.contains(bookmarkToRename) { self.bookmarkToRename = nil }
             bookmarkFeedback = .init(change: .removed)
         }
         notify()
@@ -348,6 +370,8 @@ struct ReaderBookView: View {
     private func resetNavigation() {
         lastPosition = nil
         jump = nil
+        bookmarkToRename = nil
+        selectedBookmark = nil
         beginPositionBranch(.init())
         openingPosition = nil
         pendingResume = nil
@@ -391,10 +415,13 @@ struct ReaderBookView: View {
         }
     }
 
-    private func addBookmark(at visibleLocation: ReaderLocation? = nil) {
+    private func addBookmark(at visibleLocation: ReaderLocation? = nil, chapterTitle: String? = nil,
+                             renameAfterAdding: Bool = false) {
         guard !changingBookmark, let location = visibleLocation ?? lastPosition, let book else { return }
         let title: String
-        if let index = location.pageIndex {
+        if let chapterTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !chapterTitle.isEmpty {
+            title = chapterTitle
+        } else if let index = location.pageIndex {
             title = String(localized: "Page \(index + 1)")
         } else if let quote = location.quote, !quote.isEmpty {
             title = String(quote.prefix(70))
@@ -411,6 +438,10 @@ struct ReaderBookView: View {
                 try await library.addBookmark(bookmark)
                 if request == loadID {
                     if !bookmarks.contains(where: { $0.id == bookmark.id }) { bookmarks.append(bookmark) }
+                    if renameAfterAdding {
+                        selectedBookmark = bookmark.id
+                        bookmarkToRename = bookmark.id
+                    }
                     bookmarkFeedback = .init(change: .added)
                 }
                 notify()
