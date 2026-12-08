@@ -188,13 +188,12 @@ final class ReaderEPUBSVGClips {
             $0.scope.properties(of: $0.element, instanceRoot: $0.element.path, instanceVariables: variables,
                                  instancePathData: style["d"])
         } ?? style
-        guard style["display"] != "none", shapeStyle["display"] != "none",
-              Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "hidden",
-              Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "collapse" else { return nil }
+        guard style["display"] != "none", shapeStyle["display"] != "none" else { return nil }
         let outline: CGPath
         var raw: CGPath
         let textReferenceBox: CGRect?
         if ReaderEPUBMarkup.svgTextRoots.contains(geometry.name) {
+            // Visibility can change within a text run. The glyph geometry filters individual layers.
             var values = shapeStyle
             for key in Self.inheritedKeys {
                 values[key] = Self.cascaded(key, in: [shapeStyle, style, inherited])
@@ -214,7 +213,9 @@ final class ReaderEPUBSVGClips {
             raw = text.cells
             textReferenceBox = text.referenceBox
         } else {
-            guard let shape = ReaderEPUBFixedPage.svgShape(geometry, viewport: view.size, attributes: shapeStyle) else { return nil }
+            let visibility = Self.cascaded("visibility", in: [shapeStyle, style, inherited])
+            guard ReaderEPUBFixedPage.svgVisibility(visibility),
+                  let shape = ReaderEPUBFixedPage.svgShape(geometry, viewport: view.size, attributes: shapeStyle) else { return nil }
             outline = shape
             raw = shape
             textReferenceBox = nil
