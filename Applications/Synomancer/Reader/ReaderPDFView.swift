@@ -2054,6 +2054,38 @@ struct ReaderPDFView: View {
         }
     }
 
+    private func drawingHandle(at point: CGPoint, for mark: ReaderPDFMark, in frame: CGRect) -> DrawingHandle? {
+        drawingHandles(for: mark, in: frame).first {
+            hypot($0.1.x - point.x, $0.1.y - point.y) <= 9
+        }?.0
+    }
+
+    private static func resizeCursor(horizontal: Int, vertical: Int) -> NSCursor {
+        let position: NSCursor.FrameResizePosition = switch (horizontal, vertical) {
+        case (0, _): .top
+        case (_, 0): .left
+        case let (x, y) where x == y: .topLeft
+        default: .topRight
+        }
+        return .frameResize(position: position, directions: .all)
+    }
+
+    private func drawingResizeCursor(for handle: DrawingHandle, mark: ReaderPDFMark, frame: CGRect) -> NSCursor {
+        switch handle {
+        case .edge(let horizontal, let vertical):
+            return Self.resizeCursor(horizontal: horizontal, vertical: vertical)
+        case .endpoint:
+            let endpoints = drawingHandles(for: mark, in: frame).map(\.1)
+            guard endpoints.count == 2 else { return .crosshair }
+            let dx = endpoints[1].x - endpoints[0].x
+            let dy = endpoints[1].y - endpoints[0].y
+            let angle = atan2(abs(dy), abs(dx))
+            let horizontal = angle > 3 * .pi / 8 ? 0 : dx < 0 ? -1 : 1
+            let vertical = angle < .pi / 8 ? 0 : dy < 0 ? -1 : 1
+            return Self.resizeCursor(horizontal: horizontal, vertical: vertical)
+        }
+    }
+
     private func annotationCursor(at point: CGPoint) -> NSCursor? {
         guard (pane?.isVisible ?? isTabActive), !showingPages, !editsBodyText, !choosingOCRRegion,
               textBoxDraft == nil, !placingNote, !erasingInk, drawTool == nil else { return nil }
@@ -2062,9 +2094,24 @@ struct ReaderPDFView: View {
               let frame = selectedAnnotationFrame, !frame.isEmpty,
               let mark = marks.first(where: { $0.id == styledMarkID }) else { return nil }
         if textDragOffset != .zero { return .closedHand }
+        let location = viewPoint(point)
+        if let handle = drawingHandle(at: location, for: mark, in: frame) {
+            return drawingResizeCursor(for: handle, mark: mark, frame: frame)
+        }
+        if showsTextProperties, mark.kind == .textBox || mark.isInlineNote,
+           let annotation = renderedMarks[mark.id], let page = annotation.page {
+            let style = previewingAnnotationStyle(mark).textStyle ?? textStyle
+            let sideways = style.rotation % 180 != 0
+            let first = textWidthHandlePoint(annotation.bounds, on: page, sideways: sideways, fromMinimum: true)
+            let last = textWidthHandlePoint(annotation.bounds, on: page, sideways: sideways, fromMinimum: false)
+            if textResize != nil || [first, last].contains(where: { abs($0.x - location.x) <= 9 && abs($0.y - location.y) <= 9 }) {
+                let horizontal = abs(last.x - first.x) >= abs(last.y - first.y)
+                return Self.resizeCursor(horizontal: horizontal ? 1 : 0, vertical: horizontal ? 0 : 1)
+            }
+        }
         let inset: CGFloat = mark.kind.hasDrawingHandles || mark.kind == .textBox || mark.isInlineNote ? 7 : 0
         let body = frame.insetBy(dx: min(inset, frame.width / 4), dy: min(inset, frame.height / 4))
-        return body.contains(viewPoint(point)) ? .openHand : nil
+        return body.contains(location) ? .openHand : nil
     }
 
     @ViewBuilder
@@ -4520,11 +4567,11 @@ struct ReaderPDFView: View {
                                  sideways: Bool, fromMinimum: Bool, move: CGSize) -> some View {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let start = viewPoint(pdfView.convert(center, from: page))
-        let end = viewPoint(pdfView.convert(textWidthEdge(bounds, sideways: sideways, fromMinimum: fromMinimum), from: page))
+        let end = textWidthHandlePoint(bounds, on: page, sideways: sideways, fromMinimum: fromMinimum)
         let horizontal = abs(end.x - start.x) >= abs(end.y - start.y)
         let direction: CGFloat = (horizontal ? end.x - start.x : end.y - start.y) >= 0 ? 1 : -1
         let scale = max(pdfView.scaleFactor, 0.01)
-        let edge = viewPoint(pdfView.convert(textWidthEdge(preview, sideways: sideways, fromMinimum: fromMinimum), from: page))
+        let edge = textWidthHandlePoint(preview, on: page, sideways: sideways, fromMinimum: fromMinimum)
         return Circle().fill(Color.accentColor)
             .frame(width: 8, height: 8)
             .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
@@ -4551,9 +4598,10 @@ struct ReaderPDFView: View {
             .position(x: edge.x + move.width, y: edge.y + move.height)
     }
 
-    private func textWidthEdge(_ bounds: CGRect, sideways: Bool, fromMinimum: Bool) -> CGPoint {
-        sideways ? CGPoint(x: bounds.midX, y: fromMinimum ? bounds.minY : bounds.maxY)
+    private func textWidthHandlePoint(_ bounds: CGRect, on page: PDFPage, sideways: Bool, fromMinimum: Bool) -> CGPoint {
+        let edge = sideways ? CGPoint(x: bounds.midX, y: fromMinimum ? bounds.minY : bounds.maxY)
             : CGPoint(x: fromMinimum ? bounds.minX : bounds.maxX, y: bounds.midY)
+        return viewPoint(pdfView.convert(edge, from: page))
     }
 
     private func resizeInlineText(_ mark: ReaderPDFMark, on page: PDFPage, from displayed: CGRect,
@@ -4640,12 +4688,7 @@ struct ReaderPDFView: View {
         guard replacingPlacement != nil || placementPanel == nil else { return nil }
         let selected = marks.first { $0.id == styledMarkID }
         let handle = selected.flatMap { mark in
-            selectedAnnotationFrame.flatMap { frame in
-                let click = viewPoint(point)
-                return drawingHandles(for: mark, in: frame).first {
-                    hypot($0.1.x - click.x, $0.1.y - click.y) <= 9
-                }?.0
-            }
+            selectedAnnotationFrame.flatMap { drawingHandle(at: viewPoint(point), for: mark, in: $0) }
         }
         guard canAnnotate, !writingMarks, let mark = handle == nil ? annotation(at: point) : selected,
               mark.kind.hasDrawingHandles,
@@ -4699,7 +4742,7 @@ struct ReaderPDFView: View {
             guard updated != current, updated.hasValidGeometry else { return }
             pendingAnnotationStyles.removeValue(forKey: mark.id)
             persist([updated], replacing: current)
-        }, movesAnnotation: handle == nil)
+        }, cursor: handle.map { drawingResizeCursor(for: $0, mark: mark, frame: frame) } ?? .closedHand)
     }
 
     private func stickyNoteDrag(at point: CGPoint) -> ReaderPDFNoteDrag? {
@@ -6984,7 +7027,7 @@ private struct ReaderPDFNoteDrag {
     let click: () -> Void
     let preview: (CGPoint?) -> Void
     let commit: (CGPoint) -> Void
-    var movesAnnotation = true
+    var cursor = NSCursor.closedHand
 }
 
 private struct ReaderPDFPlatformView: NSViewRepresentable {
@@ -7171,7 +7214,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 let point = view.convert(event.locationInWindow, from: nil)
                 if !drag.moved, hypot(point.x - drag.origin.x, point.y - drag.origin.y) >= 4 {
                     drag.moved = true
-                    if drag.interaction.movesAnnotation { NSCursor.closedHand.push() }
+                    drag.interaction.cursor.push()
                 }
                 if drag.moved { drag.interaction.preview(point) }
                 noteDrag = drag
@@ -7192,7 +7235,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private func endNoteDrag() {
             guard let drag = noteDrag else { return }
             noteDrag = nil
-            if drag.moved, drag.interaction.movesAnnotation { NSCursor.pop() }
+            if drag.moved { NSCursor.pop() }
             drag.interaction.preview(nil)
         }
 
