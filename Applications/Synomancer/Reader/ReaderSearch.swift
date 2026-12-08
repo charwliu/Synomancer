@@ -13,7 +13,7 @@ struct ReaderSearchDocument: Sendable {
     // Advance the affected formats when passage boundaries or normalization change.
     var key: String {
         let languages = languagePreferences.isEmpty ? "" : "@\(languagePreferences.joined(separator: ","))"
-        return "\(textVersion ?? 2)\(languages):\(keySuffix)"
+        return "\(textVersion ?? (format == .pdf ? 3 : 2))\(languages):\(keySuffix)"
     }
     var matchingVersions: String { "*:\(keySuffix)" }
 
@@ -26,6 +26,23 @@ struct ReaderSearchDocument: Sendable {
 struct ReaderSearchPassage: Sendable {
     let text: String
     var layoutRemovals: [Range<Int>] = []
+    var pdfGeometry: ReaderPDFSearchGeometry? = nil
+}
+
+struct ReaderPDFSearchGeometry: Codable, Sendable {
+    struct Span: Codable, Sendable {
+        let local: Range<Int>
+        let page: Range<Int>
+        let followsInterleaving: Bool
+    }
+
+    var spans: [Span] = []
+    var breaks: [Int] = []
+}
+
+struct ReaderPDFSearchFragment: Sendable {
+    let range: Range<Int>
+    let text: String
 }
 
 struct ReaderSearchHit: Identifiable, Sendable {
@@ -41,6 +58,7 @@ struct ReaderSearchHit: Identifiable, Sendable {
     let match: String
     let excerpt: String
     var normalizedMatch: String? = nil
+    var pdfFragments: [ReaderPDFSearchFragment] = []
 
     var id: ID { .init(unit: unit, passage: passage, offset: range.location) }
 }
@@ -58,6 +76,7 @@ enum ReaderSearchText {
 
     static func hits(in original: String, normalizedQuery: String, unit: Int, passage: Int,
                      limit: Int, removingLayout layout: [Range<Int>] = [],
+                     pdfGeometry: ReaderPDFSearchGeometry? = nil,
                      including: (ReaderSearchHit) -> Bool = { _ in true }) -> [ReaderSearchHit] {
         guard !normalizedQuery.isEmpty, limit > 0 else { return [] }
         let index = transform(original, removingLayout: layout, recordingOffsets: true)
@@ -73,15 +92,30 @@ enum ReaderSearchText {
             let start = index.offsets[next.location].location
             let end = NSMaxRange(index.offsets[NSMaxRange(next) - 1])
             let sourceRange = NSRange(location: start, length: end - start)
-            if sourceRange != previous {
-                let excerpt = preview(original, around: sourceRange)
-                let hit = ReaderSearchHit(unit: unit, passage: passage, range: sourceRange,
-                                          match: original.substring(with: sourceRange), excerpt: excerpt,
-                                          normalizedMatch: layout.contains { $0.overlaps(start..<end) } ? normalizedQuery : nil)
-                if including(hit) { hits.append(hit) }
-            }
+            defer { cursor = NSMaxRange(next) }
+            guard sourceRange != previous else { continue }
             previous = sourceRange
-            cursor = NSMaxRange(next)
+            if pdfGeometry?.breaks.contains(where: { start < $0 && $0 < end }) == true { continue }
+            let fragments: [ReaderPDFSearchFragment]
+            if let spans = pdfGeometry?.spans, !spans.isEmpty {
+                let matching = spans.filter { $0.local.overlaps(start..<end) }
+                // Hits within uninterrupted source text are already in the page's main passage.
+                guard matching.dropFirst().contains(where: \.followsInterleaving) else { continue }
+                fragments = matching.map { span in
+                    let local = span.local.clamped(to: start..<end)
+                    let sourceStart = span.page.lowerBound + local.lowerBound - span.local.lowerBound
+                    return ReaderPDFSearchFragment(range: sourceStart..<(sourceStart + local.count),
+                                                   text: original.substring(with: NSRange(local)))
+                }
+            } else {
+                fragments = []
+            }
+            let hit = ReaderSearchHit(unit: unit, passage: passage, range: sourceRange,
+                                      match: original.substring(with: sourceRange),
+                                      excerpt: preview(original, around: sourceRange, removingLayout: layout),
+                                      normalizedMatch: layout.contains { $0.overlaps(start..<end) } ? normalizedQuery : nil,
+                                      pdfFragments: fragments)
+            if including(hit) { hits.append(hit) }
         }
         return hits
     }
@@ -90,11 +124,18 @@ enum ReaderSearchText {
         "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    private static func preview(_ text: NSString, around match: NSRange) -> String {
+    private static func preview(_ text: NSString, around match: NSRange, removingLayout layout: [Range<Int>]) -> String {
         let start = max(0, match.location - 46)
         let end = min(text.length, NSMaxRange(match) + 62)
         let range = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
-        let body = text.substring(with: range).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let snippet = NSMutableString(string: text.substring(with: range))
+        for removed in layout.reversed() {
+            let clipped = NSIntersectionRange(range, NSRange(removed))
+            if clipped.length > 0 {
+                snippet.deleteCharacters(in: NSRange(location: clipped.location - range.location, length: clipped.length))
+            }
+        }
+        let body = (snippet as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return (range.location > 0 ? "…" : "") + body + (NSMaxRange(range) < text.length ? "…" : "")
     }
 
@@ -192,16 +233,21 @@ enum ReaderAIBookSearch {
             let hit: ReaderSearchHit
             var score: Int
         }
-        var byPassage: [Int: [Int: Candidate]] = [:]
+        struct PassageKey: Hashable {
+            let index: Int
+            var ocr = false
+        }
+        var byPassage: [Int: [PassageKey: Candidate]] = [:]
         let terms = terms(in: question)
         for term in terms {
             try Task.checkCancellation()
             let matches = try await library.searchIndexedText(term, in: document, unit: nil, limit: 80, firstInPassage: true)
             for hit in matches {
-                if byPassage[hit.unit]?[hit.passage] != nil {
-                    byPassage[hit.unit]?[hit.passage]?.score += 1
+                let key = PassageKey(index: hit.passage)
+                if byPassage[hit.unit]?[key] != nil {
+                    byPassage[hit.unit]?[key]?.score += 1
                 } else {
-                    byPassage[hit.unit, default: [:]][hit.passage] = Candidate(hit: hit, score: 1)
+                    byPassage[hit.unit, default: [:]][key] = Candidate(hit: hit, score: 1)
                 }
             }
         }
@@ -215,12 +261,15 @@ enum ReaderAIBookSearch {
                     guard let term = matching.first,
                           let hit = ReaderSearchText.hits(in: text, normalizedQuery: term, unit: unit, passage: offset + 1,
                                                           limit: 1).first else { continue }
-                    byPassage[unit, default: [:]][hit.passage] = Candidate(hit: hit, score: matching.count)
+                    byPassage[unit, default: [:]][PassageKey(index: hit.passage, ocr: true)] = Candidate(hit: hit, score: matching.count)
                 }
             }
         }
         let ranked = byPassage.values.flatMap(\.values).sorted {
             if $0.score != $1.score { return $0.score > $1.score }
+            if $0.hit.unit == $1.hit.unit, $0.hit.passage == $1.hit.passage {
+                return !$0.hit.pdfFragments.isEmpty && $1.hit.pdfFragments.isEmpty
+            }
             return ($0.hit.unit, $0.hit.passage) < ($1.hit.unit, $1.hit.passage)
         }
         var units: Set<Int> = []

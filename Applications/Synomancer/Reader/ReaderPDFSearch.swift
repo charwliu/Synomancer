@@ -90,34 +90,79 @@ struct ReaderPDFOCRSearchResult: Identifiable, Sendable {
 }
 
 enum ReaderPDFNativeSearch {
-    static func passage(on page: PDFPage, text: String) throws -> ReaderSearchPassage {
-        var passage = ReaderSearchPassage(text: text)
-        let rows = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard zip(rows, rows.dropFirst()).contains(where: { before, after in
-            let left = before.trimmingCharacters(in: .whitespaces)
-            guard let start = after.first(where: { !$0.isWhitespace }) else { return false }
-            return removesLayout(after: left, before: start)
-        }) else { return passage }
+    private struct Line {
+        let text: String
+        let range: Range<Int>
+    }
 
+    static func passages(on page: PDFPage, text: String) throws -> [ReaderSearchPassage] {
         let source = text as NSString
-        for paragraph in ReaderPDFTranslation.searchParagraphs(on: page) {
-            try Task.checkCancellation()
-            for (before, after) in zip(paragraph, paragraph.dropFirst()) {
-                guard let end = before.text.last, let start = after.text.first, removesLayout(after: before.text, before: start),
-                      let beforeRange = before.sourceRange, let afterRange = after.sourceRange else { continue }
-                let beforeText = source.range(of: before.text, options: .literal, range: NSRange(beforeRange))
-                let afterText = source.range(of: after.text, options: .literal, range: NSRange(afterRange))
-                guard beforeText.location != NSNotFound, afterText.location != NSNotFound,
-                      NSMaxRange(beforeText) < afterText.location else { continue }
-                let gap = NSMaxRange(beforeText)..<afterText.location
-                let between = source.substring(with: NSRange(gap))
-                guard between.allSatisfy(\.isWhitespace), between.filter(\.isNewline).count == 1 else { continue }
-                let lower = end == "\u{00AD}" ? gap.lowerBound - 1 : gap.lowerBound
-                passage.layoutRemovals.append(lower..<gap.upperBound)
+        var raw = ReaderSearchPassage(text: text)
+        var projections: [ReaderSearchPassage] = []
+        var placed: [(range: Range<Int>, column: Int)] = []
+        for (column, paragraphs) in ReaderPDFTranslation.searchColumns(on: page).enumerated() {
+            for paragraph in paragraphs {
+                try Task.checkCancellation()
+                let lines = paragraph.compactMap { line -> Line? in
+                    guard let bounds = line.sourceRange, bounds.lowerBound >= 0, bounds.upperBound <= source.length else { return nil }
+                    let range = source.range(of: line.text, options: .literal, range: NSRange(bounds))
+                    guard range.location != NSNotFound, range.length > 0 else { return nil }
+                    return Line(text: line.text, range: range.location..<NSMaxRange(range))
+                }
+                guard lines.count == paragraph.count, let first = lines.first else { continue }
+                placed.append(contentsOf: lines.map { ($0.range, column) })
+                var logical = first.text
+                var spans = [ReaderPDFSearchGeometry.Span(local: 0..<logical.utf16.count, page: first.range,
+                                                          followsInterleaving: false)]
+                var removals: [Range<Int>] = []
+                func finishProjection() {
+                    if spans.contains(where: \.followsInterleaving) {
+                        projections.append(ReaderSearchPassage(text: logical, layoutRemovals: removals,
+                                                               pdfGeometry: ReaderPDFSearchGeometry(spans: spans)))
+                    }
+                }
+                for (before, after) in zip(lines, lines.dropFirst()) {
+                    let gap = before.range.upperBound <= after.range.lowerBound
+                        ? before.range.upperBound..<after.range.lowerBound : nil
+                    let between = gap.map { source.substring(with: NSRange($0)) }
+                    let blank = between.map { $0.allSatisfy(\.isWhitespace) && $0.filter(\.isNewline).count > 1 } ?? false
+                    if before.range.overlaps(after.range) || blank {
+                        finishProjection()
+                        logical = after.text
+                        spans = [.init(local: 0..<logical.utf16.count, page: after.range, followsInterleaving: false)]
+                        removals = []
+                        continue
+                    }
+                    let interleaved = !(between?.allSatisfy(\.isWhitespace) ?? false)
+                    let joins = after.text.first.map { removesLayout(after: before.text, before: $0) } ?? false
+                    let leftEnd = logical.utf16.count
+                    logical.append("\n")
+                    let rightStart = leftEnd + 1
+                    if joins {
+                        let softHyphen = before.text.last == "\u{00AD}"
+                        removals.append((softHyphen ? leftEnd - 1 : leftEnd)..<rightStart)
+                        if let gap, !interleaved, between?.contains(where: \.isNewline) == true {
+                            raw.layoutRemovals.append((softHyphen ? gap.lowerBound - 1 : gap.lowerBound)..<gap.upperBound)
+                        }
+                    }
+                    logical.append(contentsOf: after.text)
+                    spans.append(.init(local: rightStart..<logical.utf16.count, page: after.range, followsInterleaving: interleaved))
+                }
+                finishProjection()
             }
         }
-        passage.layoutRemovals.sort { $0.lowerBound < $1.lowerBound }
-        return passage
+        raw.layoutRemovals.sort { $0.lowerBound < $1.lowerBound }
+        if !projections.isEmpty {
+            let ordered = placed.sorted { $0.range.lowerBound < $1.range.lowerBound }
+            let breaks = zip(ordered, ordered.dropFirst()).compactMap { before, after -> Int? in
+                let end = before.range.upperBound
+                guard before.column != after.column, end <= after.range.lowerBound,
+                      source.substring(with: NSRange(end..<after.range.lowerBound)).allSatisfy(\.isWhitespace) else { return nil }
+                return end
+            }
+            raw.pdfGeometry = ReaderPDFSearchGeometry(breaks: breaks)
+        }
+        return [raw] + projections
     }
 
     private static func removesLayout(after text: some StringProtocol, before start: Character) -> Bool {
@@ -130,12 +175,23 @@ enum ReaderPDFNativeSearch {
     }
 
     static func selection(for hit: ReaderSearchHit, on page: PDFPage) -> PDFSelection? {
-        let range = hit.range
-        guard range.location >= 0, range.location <= page.numberOfCharacters,
-              range.length > 0, range.length <= page.numberOfCharacters - range.location,
-              let selection = page.selection(for: range), let text = selection.string,
-              ReaderSearchText.normalize(text) == ReaderSearchText.normalize(hit.match) else { return nil }
-        return selection
+        func exact(_ range: NSRange, text expected: String) -> PDFSelection? {
+            guard range.location >= 0, range.location <= page.numberOfCharacters,
+                  range.length > 0, range.length <= page.numberOfCharacters - range.location,
+                  let selection = page.selection(for: range), let text = selection.string,
+                  ReaderSearchText.normalize(text) == ReaderSearchText.normalize(expected) else { return nil }
+            return selection
+        }
+        if hit.pdfFragments.isEmpty { return exact(hit.range, text: hit.match) }
+        guard let document = page.document else { return nil }
+        var pieces: [PDFSelection] = []
+        for fragment in hit.pdfFragments {
+            guard let selection = exact(NSRange(fragment.range), text: fragment.text) else { return nil }
+            pieces.append(selection)
+        }
+        let result = PDFSelection(document: document)
+        result.add(pieces)
+        return result
     }
 }
 
@@ -154,7 +210,7 @@ actor ReaderPDFSearchPages {
         try Task.checkCancellation()
         guard let page = try openDocument().page(at: index) else { throw ReaderFailure.missingBook }
         guard let text = page.string, !text.isEmpty else { return [] }
-        return [try ReaderPDFNativeSearch.passage(on: page, text: text)]
+        return try ReaderPDFNativeSearch.passages(on: page, text: text)
     }
 
     func recognizedPassages(_ cache: [String: [ReaderPDFRecognizedLine]], pageIDs: [String])

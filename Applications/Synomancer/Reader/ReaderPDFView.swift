@@ -1265,7 +1265,7 @@ struct ReaderPDFView: View {
             throw CancellationError()
         }
         let passages = hits.compactMap { hit -> ReaderAITextPassage? in
-            if hit.passage == 0 {
+            if hit.passage == 0 || !hit.pdfFragments.isEmpty {
                 return ReaderAIPDFCitation.bookPassage(for: hit, in: document, fingerprint: fingerprint, pageIDs: ids)
             }
             guard let options = recognized[hit.unit], options.indices.contains(hit.passage - 1) else { return nil }

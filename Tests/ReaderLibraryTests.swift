@@ -1246,7 +1246,10 @@ struct ReaderLibraryTests {
         try await reopened.indexSearchUnit(0, passages: raw, in: legacyPDF)
         let legacyHits = try await reopened.searchIndexedText("火车站", in: legacyPDF, unit: nil, limit: 8)
         precondition(legacyHits.isEmpty)
-        try runTestSQL("ALTER TABLE reader_search_passages DROP COLUMN layout_removals", at: databaseURL)
+        try runTestSQL("""
+            ALTER TABLE reader_search_passages DROP COLUMN layout_removals;
+            ALTER TABLE reader_search_passages DROP COLUMN pdf_geometry;
+            """, at: databaseURL)
         let migrated = ReaderLibrary(root: root)
         let wrappedIndex = try await wrappedPages.passages(on: 0)
         precondition(wrappedIndex.map(\.text) == raw)
@@ -1279,6 +1282,56 @@ struct ReaderLibraryTests {
             precondition(crossing.isEmpty)
         }
         print("Native PDF search joined wrapped Chinese words and authored hyphens at original text ranges after migrating and reopening the index")
+
+        let columnsURL = root.appending(path: "Interleaved PDF columns.pdf")
+        var columnsBox = CGRect(x: 0, y: 0, width: 520, height: 320)
+        let columnsPDF = CGContext(columnsURL as CFURL, mediaBox: &columnsBox, nil)!
+        columnsPDF.beginPDFPage(nil)
+        for (row, pair) in [("登山时看到火", "海风把灯吹"), ("车站依然开门", "灭时船已靠岸"),
+                            ("左栏正文仍可读", "这里只是另一栏")].enumerated() {
+            for (x, text) in [(34.0, pair.0), (285.0, pair.1)] {
+                columnsPDF.textPosition = CGPoint(x: x, y: 282 - Double(row) * 20)
+                let line = NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): cjk])
+                CTLineDraw(CTLineCreateWithAttributedString(line), columnsPDF)
+            }
+        }
+        columnsPDF.endPDFPage()
+        columnsPDF.closePDF()
+        let columns = PDFDocument(url: columnsURL)!
+        let columnsPage = columns.page(at: 0)!
+        precondition(columnsPage.string?.contains("火 海风把灯吹\n车站") == true, "The fixture must reproduce interleaving")
+        let columnsCorpus = ReaderSearchDocument(bookID: "interleaved", fingerprint: "raw", format: .pdf)
+        let columnsLoader = ReaderPDFSearchPages(file: columnsURL)
+        try await migrated.indexSearchUnit(0, mappedPassages: columnsLoader.passages(on: 0), in: columnsCorpus)
+        let columnsIDs = ReaderPDFAnchor.originalPages(count: 1)
+        for (query, parts) in [("火车站", ["火", "车站"]), ("吹灭时", ["吹", "灭时"])] {
+            let results = try await reloaded.searchIndexedText(query, in: columnsCorpus, unit: nil, limit: 8)
+            guard results.count == 1, let hit = results.first,
+                  let selection = ReaderPDFNativeSearch.selection(for: hit, on: columnsPage) else {
+                preconditionFailure("Missing the projected PDF search result for \(query)")
+            }
+            precondition(hit.pdfFragments.map(\.text) == parts && hit.excerpt.contains(query))
+            precondition(selection.selectionsByLine().count == 2 && ReaderPDFTranslation.text(for: selection) == query)
+            let citation = ReaderAIPDFCitation.bookPassage(for: hit, in: columns, fingerprint: fingerprint, pageIDs: columnsIDs)
+            precondition(citation?.text == query)
+            let restored = citation?.citation.flatMap {
+                ReaderAIPDFCitation.resolve($0, in: columns, fingerprint: fingerprint, pageIDs: columnsIDs)
+            }
+            precondition(restored.map(ReaderPDFTranslation.text(for:)) == query)
+            var staleHit = hit
+            staleHit.pdfFragments[0] = .init(range: hit.pdfFragments[0].range, text: "错")
+            precondition(ReaderPDFNativeSearch.selection(for: staleHit, on: columnsPage) == nil)
+        }
+        let oneLine = try await reloaded.searchIndexedText("车站", in: columnsCorpus, unit: nil, limit: 8)
+        precondition(oneLine.count == 1 && oneLine[0].pdfFragments.isEmpty)
+        for wrong in ["火 海风", "吹 车站", "门 灭时"] {
+            let acrossColumns = try await reloaded.searchIndexedText(wrong, in: columnsCorpus, unit: nil, limit: 8)
+            precondition(acrossColumns.isEmpty)
+        }
+        let cited = try await ReaderAIBookSearch.hits(for: "火车站", in: columnsCorpus, library: reloaded,
+                                                      recognizedPDFText: [0: ["OCR 火车站"]])
+        precondition(cited.contains { !$0.pdfFragments.isEmpty } && cited.contains { $0.match == "火车站" && $0.excerpt.hasPrefix("OCR") })
+        print("Interleaved PDF columns found both cross-line phrases, kept exact disjoint selections and citations, and skipped cross-column matches")
 
         let lockedURL = root.appending(path: "Locked.pdf")
         let permissions: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",

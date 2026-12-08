@@ -2333,6 +2333,7 @@ extension ReaderDatabase {
                     original BLOB NOT NULL,
                     normalized TEXT NOT NULL,
                     layout_removals BLOB,
+                    pdf_geometry BLOB,
                     UNIQUE (corpus, unit, passage)
                 );
                 CREATE TABLE IF NOT EXISTS reader_note_search_revisions (
@@ -2358,16 +2359,17 @@ extension ReaderDatabase {
                     VALUES ('delete', old.id, old.normalized);
                 END;
                 """)
-            let hasLayoutRemovals = try withStatement(
-                "SELECT 1 FROM pragma_table_info('reader_search_passages') WHERE name = 'layout_removals'"
-            ) { statement in
-                switch sqlite3_step(statement) {
-                case SQLITE_ROW: return true
-                case SQLITE_DONE: return false
-                default: throw failure
+            for column in ["layout_removals", "pdf_geometry"] {
+                let exists = try withStatement("SELECT 1 FROM pragma_table_info('reader_search_passages') WHERE name = ?1") { statement in
+                    try bind(column, at: 1, statement)
+                    switch sqlite3_step(statement) {
+                    case SQLITE_ROW: return true
+                    case SQLITE_DONE: return false
+                    default: throw failure
+                    }
                 }
+                if !exists { try execute("ALTER TABLE reader_search_passages ADD COLUMN \(column) BLOB") }
             }
-            if !hasLayoutRemovals { try execute("ALTER TABLE reader_search_passages ADD COLUMN layout_removals BLOB") }
         }
         searchSchemaReady = true
     }
@@ -2404,8 +2406,8 @@ extension ReaderDatabase {
         }
         guard sqlite3_changes(connection) != 0 else { return }
         try withStatement("""
-            INSERT INTO reader_search_passages (corpus, unit, passage, original, normalized, layout_removals)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO reader_search_passages (corpus, unit, passage, original, normalized, layout_removals, pdf_geometry)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             """) { statement in
             try bind(corpus, at: 1, statement)
             try bindSearchInteger(unit, at: 2, statement)
@@ -2418,6 +2420,7 @@ extension ReaderDatabase {
                 try bind(normalized, at: 5, statement)
                 let layout = source.layoutRemovals.isEmpty ? nil : try JSONEncoder().encode(source.layoutRemovals)
                 try bindOptional(layout, at: 6, statement)
+                try bindOptional(source.pdfGeometry.map { try JSONEncoder().encode($0) }, at: 7, statement)
                 guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_reset(statement) == SQLITE_OK
                 else { throw failure }
             }
@@ -2436,7 +2439,8 @@ extension ReaderDatabase {
         var hits: [ReaderSearchHit] = []
         try scanSearchPassages(query, corpus: document.key, unit: unit) { unit, passage, source in
             hits += ReaderSearchText.hits(in: source.text, normalizedQuery: query, unit: unit, passage: passage,
-                                          limit: firstInPassage ? 1 : limit - hits.count, removingLayout: source.layoutRemovals)
+                                          limit: firstInPassage ? 1 : limit - hits.count,
+                                          removingLayout: source.layoutRemovals, pdfGeometry: source.pdfGeometry)
             return hits.count < limit
         }
         return hits
@@ -2554,7 +2558,7 @@ extension ReaderDatabase {
         let scope = visibleNotesOnly ? "unit IN (SELECT unit FROM reader_note_search_scope) AND ?2 IS NULL"
             : unit == nil ? "?2 IS NULL" : "unit = ?2"
         try withStatement("""
-            SELECT unit, passage, original, layout_removals FROM reader_search_passages
+            SELECT unit, passage, original, layout_removals, pdf_geometry FROM reader_search_passages
             WHERE corpus = ?1 AND \(scope) AND \(candidate)
             ORDER BY unit, passage
             """) { statement in
@@ -2569,7 +2573,8 @@ extension ReaderDatabase {
                     guard let original = data(statement, 2), let text = String(data: original, encoding: .utf8)
                     else { throw failure }
                     let removals = try data(statement, 3).map { try JSONDecoder().decode([Range<Int>].self, from: $0) } ?? []
-                    let source = ReaderSearchPassage(text: text, layoutRemovals: removals)
+                    let geometry = try data(statement, 4).map { try JSONDecoder().decode(ReaderPDFSearchGeometry.self, from: $0) }
+                    let source = ReaderSearchPassage(text: text, layoutRemovals: removals, pdfGeometry: geometry)
                     if !visit(Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)), source) {
                         return
                     }
