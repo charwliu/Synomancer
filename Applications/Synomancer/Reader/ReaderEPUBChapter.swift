@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 13
+    static let searchTextVersion = 14
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
@@ -30,6 +30,7 @@ struct ReaderEPUBChapter: Sendable {
         var svgDefinitionRange: Range<Int>? = nil
         var selectorURLAttributes: [String: String] = [:]
         var childElementCount = 0
+        var typePosition: (index: Int, count: Int) = (1, 1)
 
         var id: String? { attributes["id"] ?? attributes["xml:id"] }
         var isBlock: Bool { ReaderEPUBChapterBuilder.isBlock(name) }
@@ -513,6 +514,16 @@ extension ReaderEPUBPackage {
 struct ReaderEPUBChapterBuilder {
     static let preferredSVGLanguages = Locale.preferredLanguages.map(normalizedLanguage)
 
+    private struct ElementType: Hashable {
+        let name: String
+        let namespace: String?
+
+        init(_ node: ReaderEPUBMarkup.Node) {
+            name = node.name
+            namespace = node.namespace
+        }
+    }
+
     struct Context {
         var language: String?
         var direction: String?
@@ -767,8 +778,11 @@ struct ReaderEPUBChapterBuilder {
             }
         }
         let artwork = name == "object" && !isSVG ? objectImage(for: node) : image(for: node)
-        let childElementCount = node.content.reduce(into: 0) { count, item in
-            if case .element = item { count += 1 }
+        var childElementCount = 0
+        var childTypeCounts: [ElementType: Int] = [:]
+        for case .element(let child) in node.content {
+            childElementCount += 1
+            childTypeCounts[ElementType(child), default: 0] += 1
         }
         elements.append(.init(path: path, name: name, namespace: isSVG ? ReaderEPUBMarkup.svgNamespace : node.namespace,
                               attributes: attributes,
@@ -788,6 +802,7 @@ struct ReaderEPUBChapterBuilder {
             text.breakLine()
         } else if !isAuxiliary {
             var childIndex = 0
+            var childTypeIndexes: [ElementType: Int] = [:]
             var previousChunkLength = 0
             let ignoresRubySpacing = name == "rbc" || name == "rtc"
                 || (name == "ruby" && node.children.contains { $0.name.lowercased() == "rb" || $0.name.lowercased() == "rbc" })
@@ -795,6 +810,9 @@ struct ReaderEPUBChapterBuilder {
                 switch item {
                 case .element(let child):
                     childIndex += 1
+                    let type = ElementType(child)
+                    childTypeIndexes[type, default: 0] += 1
+                    let typePosition = (index: childTypeIndexes[type] ?? 1, count: childTypeCounts[type] ?? 1)
                     let step = childIndex * 2
                     let childPath = path + [step]
                     let elementCount = elements.count
@@ -810,7 +828,10 @@ struct ReaderEPUBChapterBuilder {
                         let selectors = Self.selectorAttributes(of: child)
                         omittedSelectorElements[childPath] = .init(path: childPath, name: child.name.lowercased(),
                             namespace: child.namespace, attributes: selectors.attributes, language: nil, direction: nil,
-                            link: nil, image: nil, auxiliaryText: nil, range: 0..<0, selectorURLAttributes: selectors.urls)
+                            link: nil, image: nil, auxiliaryText: nil, range: 0..<0, selectorURLAttributes: selectors.urls,
+                            typePosition: typePosition)
+                    } else {
+                        elements[elementCount].typePosition = typePosition
                     }
                     previousChunkLength = 0
                 case .text(let value):

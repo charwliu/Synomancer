@@ -128,17 +128,22 @@ struct ReaderEPUBCSS {
         let direction: Direction
         let step: Int
         let offset: Int
+        let ofType: Bool
 
         init?(_ name: String, argument: Substring?) {
-            switch name {
-            case "first-child", "last-child", "only-child":
+            let suffix = name.hasSuffix("-of-type") ? "-of-type" : "-child"
+            guard name.hasSuffix(suffix) else { return nil }
+            ofType = suffix == "-of-type"
+            let position = name.dropLast(suffix.count)
+            switch position {
+            case "first", "last", "only":
                 guard argument == nil else { return nil }
-                direction = name == "first-child" ? .forward : name == "last-child" ? .reverse : .only
+                direction = position == "first" ? .forward : position == "last" ? .reverse : .only
                 step = 0
                 offset = 1
-            case "nth-child", "nth-last-child":
+            case "nth", "nth-last":
                 guard let argument, let (step, offset) = Self.formula(argument) else { return nil }
-                direction = name == "nth-child" ? .forward : .reverse
+                direction = position == "nth" ? .forward : .reverse
                 self.step = step
                 self.offset = offset
             default: return nil
@@ -170,13 +175,21 @@ struct ReaderEPUBCSS {
             return (step, Int(offset))
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter) -> Bool {
+        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
             // Structural steps count authored element siblings, even when a sibling has no layout object.
-            let forward = element.path.last.map { $0 / 2 } ?? 1
+            // The root of a reused SVG subtree has no siblings in the instance.
+            let instancePosition = element.path == instanceRoot ? (index: 1, count: 1) : element.typePosition
+            let forward = ofType ? instancePosition.index : element.path.last.map { $0 / 2 } ?? 1
             let index: Int
             if direction == .forward { index = forward }
             else {
-                let count = element.path.isEmpty ? 1 : chapter.element(at: Array(element.path.dropLast()))?.childElementCount
+                let count: Int? = if ofType {
+                    instancePosition.count
+                } else if element.path.isEmpty {
+                    1
+                } else {
+                    chapter.element(at: Array(element.path.dropLast()))?.childElementCount
+                }
                 guard let count, count >= forward else { return false }
                 if direction == .only { return count == 1 }
                 index = count - forward + 1
@@ -253,10 +266,10 @@ struct ReaderEPUBCSS {
             self.root = root
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter) -> Bool {
+        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
             guard !root || element.path.isEmpty, tag == nil || tag == element.name, id == nil || id == element.id,
                   attributes.allSatisfy({ $0.matches(element) }),
-                  positions.allSatisfy({ $0.matches(element, in: chapter) }) else { return false }
+                  positions.allSatisfy({ $0.matches(element, in: chapter, instanceRoot: instanceRoot) }) else { return false }
             guard !classes.isEmpty else { return true }
             let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
             return classes.allSatisfy { tokens.contains(Substring($0)) }
@@ -302,7 +315,7 @@ struct ReaderEPUBCSS {
         }
 
         func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
-            guard let last = terms.last, last.matches(element, in: chapter) else { return false }
+            guard let last = terms.last, last.matches(element, in: chapter, instanceRoot: instanceRoot) else { return false }
             var candidates = [element.path]
             for termIndex in relations.indices.reversed() {
                 let relation = relations[termIndex]
@@ -320,7 +333,8 @@ struct ReaderEPUBCSS {
                             path[path.count - 1] = step - 2
                         }
                         guard examined.insert(path).inserted else { break }
-                        if let relative = chapter.selectorElement(at: path), terms[termIndex].matches(relative, in: chapter) {
+                        if let relative = chapter.selectorElement(at: path),
+                           terms[termIndex].matches(relative, in: chapter, instanceRoot: instanceRoot) {
                             if termIndex == 0 { return true }
                             next.append(path)
                         }

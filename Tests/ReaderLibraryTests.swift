@@ -7094,6 +7094,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBCSSAttributeSelectors(in: root)
         try await checkNativeEPUBCSSSiblingSelectors(in: root)
+        try await checkNativeEPUBCSSOfTypeSelectors(in: root)
         try await checkNativeEPUBCSSMediaQueries(in: root)
         try checkNativeEPUBVerseIndent(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
@@ -17042,6 +17043,131 @@ struct ReaderLibraryTests {
             precondition(!layout.selectionRects(for: literal.range, onPage: 0).isEmpty)
         }
         print("Native CSS variables preserved inheritance, cycles, shorthands, resource bases, SVG instance styles and hit geometry")
+    }
+
+    private static func checkNativeEPUBCSSOfTypeSelectors(in root: URL) async throws {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:q="urn:unrelated" width="360" height="220">
+          <style>
+            #mixed > rect:first-of-type { fill: red; }
+            #mixed > rect:nth-of-type(2n) { fill: #247bb9; }
+            #mixed > rect:nth-last-of-type(2) { fill: #16844c; }
+            #mixed > rect:last-of-type { fill: #8653b0; }
+            #single > rect:only-of-type { fill: #ad5220; }
+            #mixed > rect:nth-of-type(1 of rect) { fill: red !important; }
+            #tile:first-of-type > rect { fill: #16844c; }
+            #tile:nth-of-type(2) > rect { fill: red !important; }
+            #captions > text:last-of-type { visibility: hidden; }
+          </style>
+          <defs>
+            <g id="original-first"/>
+            <g id="tile">
+              <circle display="none" r="3"/>
+              <rect width="66" height="44" fill="#a94020"/>
+            </g>
+          </defs>
+          <g id="mixed">
+            <circle display="none" r="8"/>
+            <rect display="none" width="8" height="8"/>
+            <q:rect hidden="hidden"/>
+            <rect x="20" y="26" width="68" height="44" fill="#a94020"/>
+            <ellipse display="none" rx="4" ry="4"/>
+            <rect x="116" y="26" width="68" height="44" fill="#a94020"/>
+            <rect x="212" y="26" width="68" height="44" fill="#a94020"/>
+          </g>
+          <g id="single">
+            <circle display="none" r="8"/>
+            <rect x="20" y="105" width="66" height="44" fill="#247bb9"/>
+          </g>
+          <use href="#tile" x="116" y="105"/>
+          <a href="chapter-2.xhtml#target"><rect x="212" y="105" width="66" height="44" fill="#247bb9"/></a>
+          <g id="captions">
+            <text x="22" y="188">Kept annotation</text>
+            <circle display="none" r="3"/>
+            <text x="155" y="188">Hidden annotation</text>
+          </g>
+          <rect x="5" y="5" width="8" height="8" fill="magenta"/>
+          <rect x="347" y="207" width="8" height="8" fill="magenta"/>
+        </svg>
+        """#
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=360,height=220"/></head>
+          <body style="margin:0"><p id="target" style="position:absolute;top:30px;left:20px">Type selector destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native EPUB type selectors", chapterMarkup: svg,
+                                additionalChapters: [target], fixedLayout: true, svgChapter: true)
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                .init(x: page.minX + x * page.width / 360, y: page.minY + y * page.height / 220)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let pixel = point(x, y)
+                let start = Int(pixel.y) * bitmap.bytesPerRow + Int(pixel.x) * 4
+                let actual = (0..<3).map { Int(bytes[start + $0]) }
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 8 },
+                             "Type selector at \(x), \(y), \(zoom): got \(actual), expected \(rgb)")
+            }
+            check(52, 48, [36, 123, 185])
+            check(148, 48, [22, 132, 76])
+            check(244, 48, [134, 83, 176])
+            check(52, 127, [173, 82, 32])
+            check(148, 127, [22, 132, 76])
+            check(244, 127, [36, 123, 185])
+            precondition(layout.graphicalLink(at: point(244, 127), onPage: 0) ==
+                .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+            precondition(layout.graphicalLink(at: point(52, 127), onPage: 0) == nil)
+        }
+        precondition(chapter.searchPassages() == ["Kept annotation"])
+
+        let html = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:q="urn:unrelated"><head><style>
+          #group > p:first-child { font-size: 45px; }
+          #group > p:first-of-type { font-size: 42px; }
+          #group > p:nth-of-type(2n) { text-indent: 24px; }
+          #group > p:nth-last-of-type(-n + 2) { line-height: 2; }
+          #group > p:last-of-type { font-weight: bold; }
+          #single > p:only-of-type { letter-spacing: 2px; }
+        </style></head><body>
+          <section id="group"><h2>Field notes</h2>
+            <p hidden="hidden">Omitted first paragraph</p><q:p hidden="hidden">Different type</q:p>
+            <p id="first">First visible paragraph</p><hr hidden="hidden"/>
+            <p id="second">Second visible paragraph</p>
+          </section>
+          <section id="single"><h2>End notes</h2><p id="only">Single paragraph</p></section>
+        </body></html>
+        """#
+        let reflowFile = try makeEPUB(in: root, name: "Reflow EPUB type selectors", chapterMarkup: html)
+        let reflow = try ReaderEPUBPackage(file: reflowFile)
+        let reflowChapter = try reflow.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let first = reflowChapter.element(withFragment: "first")!
+        let second = reflowChapter.element(withFragment: "second")!
+        let only = reflowChapter.element(withFragment: "only")!
+        let firstStyle = css.declarations(for: first)
+        let secondStyle = css.declarations(for: second)
+        precondition(firstStyle["font-size"] == nil)
+        precondition(firstStyle["text-indent"] == "24px" && secondStyle["text-indent"] == nil)
+        precondition(firstStyle["line-height"] == "2" && secondStyle["line-height"] == "2")
+        precondition(firstStyle["font-weight"] == nil && secondStyle["font-weight"] == "bold")
+        precondition(css.declarations(for: only)["letter-spacing"] == "2px")
+        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+            configuration: .init(viewport: .init(width: 390, height: 540), appearance: .init(columns: .single)))
+        let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
+        let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
+        precondition(abs(firstLine.minX - secondLine.minX - 24) < 0.1)
+        precondition(layout.chapter.logicalRange(for: reflowChapter.selector(for: first.range)!) == first.range)
+        print("Native EPUB type selectors respected namespaces, hidden siblings, SVG instances, links and reflow anchors")
     }
 
     private static func checkNativeEPUBCSSSiblingSelectors(in root: URL) async throws {
