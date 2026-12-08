@@ -23811,8 +23811,12 @@ struct ReaderLibraryTests {
               <title>Accessible title</title>
               <desc>Text for accessibility that has no drawn glyphs. Visible caption.</desc>
               <metadata>Illustrator's production reference.</metadata>
+              <style>.not-on-page { display: none; } .covered { visibility: hidden; }</style>
               <rect x="45" y="55" width="350" height="440" fill="darkgreen"/>
               <text id="caption" x="70" y="155" font-size="24">Visible caption on the paper.</text>
+              <g class="not-on-page"><text id="removed" x="70" y="200">Discarded label</text></g>
+              <text x="70" y="250" font-size="24" class="covered"><tspan id="hidden">Invisible draft</tspan><tspan
+                    id="revealed" visibility="visible">Restored wording</tspan></text>
             </svg>
             """, fixedLayout: true, coverInSpine: true, svgChapter: true)
         let library = ReaderLibrary(root: root.appending(path: "Native fixed SVG bookmark library"))
@@ -23827,11 +23831,33 @@ struct ReaderLibraryTests {
         let oldMatches = try await library.searchIndexedText(ReaderSearchText.normalize("Visible caption"),
                                                              in: oldIndex, unit: nil, limit: 8)
         precondition(oldMatches.count == 2)
+        let oldHidden = try await library.searchIndexedText(ReaderSearchText.normalize("Invisible draft"),
+                                                            in: oldIndex, unit: nil, limit: 8)
+        precondition(oldHidden.count == 1)
         let point = ReaderPagePoint(x: 0.31, y: 0.72)
         let viewport = CGSize(width: 360, height: 340)
         let appearance = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
         let sheet = try ReaderEPUBLayout(package: package, chapter: svg, configuration: .init(viewport: viewport, appearance: appearance))
         precondition(svg.text.string.hasPrefix("Accessible title") && sheet.fixedTextPoint(for: 0, onPage: 0) == nil)
+        let hidden = svg.element(withFragment: "hidden")!.range
+        let removed = svg.element(withFragment: "removed")!.range
+        let revealed = svg.element(withFragment: "revealed")!.range
+        precondition(svg.logicalRange(for: svg.selector(for: revealed)!) == revealed)
+        precondition(sheet.selectionRects(for: hidden, onPage: 0).isEmpty)
+        precondition(sheet.selectionRects(for: removed, onPage: 0).isEmpty)
+        precondition(sheet.selectionRects(for: revealed, onPage: 0).first.map { $0.minX > 120 } == true,
+                     "Visibility-hidden glyphs must still take up space before the visible span")
+        let spoken = sheet.accessibilityText(onPage: 0)
+        precondition(!spoken.contains("Invisible draft") && !spoken.contains("Discarded label") && spoken.contains("Restored wording"),
+                     "SVG accessibility exposed hidden text or dropped a visible descendant")
+        let suspended = SpeechReadingStream.Position(section: 0, offset: removed.lowerBound)
+        let endOfCaption = SpeechReadingStream.Position(section: 0, offset: revealed.upperBound)
+        let narration = ReaderEPUBSpeech(start: suspended, end: endOfCaption, publication: package, currentChapter: svg) { index in
+            try package.chapter(at: index)
+        }
+        let segment = try await narration.segment(after: suspended)
+        precondition(segment?.text == "Restored wording" && segment?.start.offset == revealed.lowerBound && segment?.end == endOfCaption,
+                     "SVG narration read through hidden text or changed its source cursor")
         var legacy = ReaderEPUBAnchor.location(in: svg, range: 0..<0, revision: book.id,
                                                spineID: package.spine[0].resource.id, sectionCount: 2)!
         legacy.pagePoint = point
@@ -23911,10 +23937,16 @@ struct ReaderLibraryTests {
             precondition(session.textIndex.indexedUnits == package.spine.count)
             return session.textIndex.matches
         }
-        for description in ["Accessible title", "drawn glyphs", "production reference"] {
-            let results = try await search(description)
+        for unpainted in ["Accessible title", "drawn glyphs", "production reference", "Invisible draft", "Discarded label"] {
+            let results = try await search(unpainted)
             precondition(results.isEmpty)
         }
+        let restoredSearch = try await search("Restored wording")
+        precondition(restoredSearch.count == 1)
+        let restoredHit = restoredSearch.first.flatMap(svg.searchTarget(for:))
+        if case .body(let range)? = restoredHit {
+            precondition(range == revealed)
+        } else { preconditionFailure("A visible SVG descendant did not retain its original search offsets") }
         let matches = try await search("Visible caption")
         let expected = glyph..<(glyph + "Visible caption".utf16.count)
         guard matches.count == 1, let result = matches.first,
@@ -23933,8 +23965,26 @@ struct ReaderLibraryTests {
         session.showReadingViewport(visible, for: session.presentation)
         for _ in 0..<200 where session.selection == nil { try await Task.sleep(for: .milliseconds(5)) }
         precondition(session.selection == expected && writes.count == 2 && session.searchNavigationError == nil)
+
+        let embeddedFile = try makeEPUB(in: root, name: "Hidden embedded SVG text", chapterMarkup: """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=400,height=300"/></head>
+            <body><div style="display:none"><svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <text x="10" y="40">Hidden by the XHTML host</text>
+            </svg></div><svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <text x="10" y="40">Visible embedded caption</text>
+            </svg></body></html>
+            """, fixedLayout: true)
+        let embeddedPackage = try ReaderEPUBPackage(file: embeddedFile)
+        let embedded = try embeddedPackage.chapter(at: 0)
+        let embeddedSheet = try ReaderEPUBLayout(package: embeddedPackage, chapter: embedded,
+            configuration: .init(viewport: viewport, appearance: appearance))
+        let embeddedSearch = embedded.searchPassages().joined(separator: "\n")
+        let embeddedSpeech = embeddedSheet.accessibilityText(onPage: 0)
+        for visibleText in [embeddedSearch, embeddedSpeech] {
+            precondition(!visibleText.contains("Hidden by the XHTML host") && visibleText.contains("Visible embedded caption"))
+        }
         print("Native SVG viewport bookmarks skipped undrawn metadata, confirmed the same-edition point onscreen, and preserved real text anchors")
-        print("Native fixed SVG search rebuilt the existing index and located only drawable text with original offsets")
+        print("Native fixed SVG search rebuilt the existing index and preserved visible text offsets in search, accessibility, and narration")
     }
 
     @MainActor

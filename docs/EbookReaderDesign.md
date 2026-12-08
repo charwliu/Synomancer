@@ -410,6 +410,8 @@ Mac Release 阅读窗口从正常入口打开合成固定页，在屏幕截图�
 
 固定页按 SVG 的绘制顺序和元素计算后的 `pointer-events` 确定书内链接、图片预览和指针取字的目标。`none` 允许点按穿过装饰，其他模式可按填充、描边或图形包围盒响应，使用同一几何变换和裁剪。未绘制的路径也可按作者指定的模式作为热区，透明度独立用于绘制，`visibility` 只限制要求可见的命中模式。文字按字格命中，禁止指针交互的可见文字仍可从原文搜索或用书内位置找回。 [SVG 点击区域规范](https://www.w3.org/TR/SVG2/interact.html#PointerEventsProperty)
 
+固定版式的 SVG 文字在 `display:none` 的图形组或 XHTML 容器内时，从搜索、无障碍正文和朗读中跳过。SVG `visibility:hidden` 同样排除这些文字，并保留字形的排版空间。子段显式设为 `visibility:visible` 时可绘制、选取、搜索和朗读。原文范围和 CFI 保持一致，已有索引在下次书内搜索时更新。 [SVG 渲染树与可见性](https://www.w3.org/TR/SVG2/render.html#VisibilityControl)
+
 描边先在图形自己的坐标系中应用线宽、端点、接角和虚线样式，再把描边轮廓变换到页面坐标系。绘制、书内链接命中和图形定位共用轮廓。回归覆盖非等比变换、虚线空隙、路径长度校准及填充和描边透明度。
 
 SVG 图形的 `paint-order` 可指定填充、描边和路径标记的先后顺序，省略的操作按默认次序补到末尾。图形的整体透明度、裁剪和滤镜应用于绘制完成的组合。`vector-effect="non-scaling-stroke"` 在 SVG 外层视口中计算线宽、端点、接角和虚线，因此书内的非等比缩放和错切保持线宽。使用描边宽度作为单位的标记也在该视口设置尺寸。描边的渐变继续使用原图形的坐标，点击采用实际的描边轮廓。阅读器的适页和放大仍整体缩放固定书页。 [SVG 绘制顺序](https://www.w3.org/TR/SVG2/painting.html#PaintOrder) · [SVG 矢量效果](https://www.w3.org/TR/SVG2/painting.html#VectorEffects)

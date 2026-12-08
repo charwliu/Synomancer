@@ -864,7 +864,8 @@ struct ReaderEPUBFixedPage {
             let offset = element.range.lowerBound
             return .init(source: offset..<offset, graphic: graphic)
         }
-        let exclusions = accessibility.excluded.map { AccessibilitySourceItem(source: $0, graphic: nil) }
+        let hiddenText = try chapter.hiddenSVGTextRanges(using: css)
+        let exclusions = (accessibility.excluded + hiddenText).map { AccessibilitySourceItem(source: $0, graphic: nil) }
         accessibilitySourceItems = (graphics + exclusions).enumerated().sorted {
             ($0.element.source.lowerBound, $0.offset) < ($1.element.source.lowerBound, $1.offset)
         }.map(\.element)

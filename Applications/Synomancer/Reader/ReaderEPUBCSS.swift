@@ -700,6 +700,16 @@ struct ReaderEPUBCSS {
         resolved(for: element, instanceRoot: instanceRoot).mapValues(\.value)
     }
 
+    var hasDisplayOrVisibilityStyles: Bool {
+        indexed.values.contains { rules in
+            rules.contains { $0.declarations["display"] != nil || $0.declarations["visibility"] != nil }
+        } || chapter.elements.contains { element in
+            element.attributes["display"] != nil || element.attributes["visibility"] != nil
+                || element.attributes["style"]?.localizedCaseInsensitiveContains("display") == true
+                || element.attributes["style"]?.localizedCaseInsensitiveContains("visibility") == true
+        }
+    }
+
     func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
                          instanceVariables: Variables = [:], instancePathData: String? = nil) -> [String: String] {
         let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace

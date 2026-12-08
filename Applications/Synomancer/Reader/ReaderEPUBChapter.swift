@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 9
+    static let searchTextVersion = 10
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
@@ -79,6 +79,7 @@ struct ReaderEPUBChapter: Sendable {
     private let packageSteps: [ReaderEPUBCFI.Step]
     private let elementsByPath: [[Int]: Int]
     private let fragments: [String: Int]
+    private let hiddenSVGText: [Range<Int>]
     private let searchableBody: [Range<Int>]
     private let kindle: ReaderKF8Publication.Chapter?
     private let kindleText: ReaderKF8TextSource?
@@ -87,7 +88,7 @@ struct ReaderEPUBChapter: Sendable {
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
                      text: ReaderEPUBText, svgDefinitionText: ReaderEPUBText, elements: [Element], formulas: [ReaderEPUBFormula],
                      stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?, fixedMarkup: Bool,
-                     fixedPageSize: CGSize?,
+                     fixedPageSize: CGSize?, hiddenSVGTextPaths: Set<[Int]>,
                      kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?,
                      cfiSource: ReaderEPUBCFI.SourceText.Loader?) {
         self.spineIndex = spineIndex
@@ -105,7 +106,9 @@ struct ReaderEPUBChapter: Sendable {
         self.kindle = kindle
         self.kindleText = kindleText
         self.cfiSource = cfiSource
-        searchableBody = fixedMarkup ? Self.searchBodyRanges(in: text, elements: elements) : text.paragraphs
+        let hidden = Self.svgTextRanges(in: text, paths: hiddenSVGTextPaths)
+        hiddenSVGText = hidden
+        searchableBody = fixedMarkup ? Self.searchBodyRanges(in: text, elements: elements, hiddenSVGText: hidden) : text.paragraphs
         let elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
         self.elementsByPath = elementsByPath
         var fragments: [String: Int] = [:]
@@ -139,30 +142,75 @@ struct ReaderEPUBChapter: Sendable {
         rubyReadings = readings
     }
 
-    private static func searchBodyRanges(in text: ReaderEPUBText, elements: [Element]) -> [Range<Int>] {
+    private static func searchBodyRanges(in text: ReaderEPUBText, elements: [Element],
+                                         hiddenSVGText: [Range<Int>]) -> [Range<Int>] {
         let descriptions = elements.compactMap { element -> Range<Int>? in
             guard element.namespace == ReaderEPUBMarkup.svgNamespace, svgDescriptionElements.contains(element.name),
                   !element.range.isEmpty else { return nil }
             return element.range
         }
-        guard !descriptions.isEmpty else { return text.paragraphs }
+        return paragraphs(in: text, omitting: descriptions + hiddenSVGText)
+    }
+
+    func narrationParagraphs() -> [Range<Int>] {
+        Self.paragraphs(in: text, omitting: hiddenSVGText)
+    }
+
+    private static func paragraphs(in text: ReaderEPUBText, omitting rangesToOmit: [Range<Int>]) -> [Range<Int>] {
+        guard !rangesToOmit.isEmpty else { return text.paragraphs }
+        let excluded = rangesToOmit.sorted { $0.lowerBound < $1.lowerBound }
 
         // Keep the logical text and CFI offsets intact for accessibility and saved locations.
-        // Split passages at undrawn SVG descriptions so a hit always maps back to a single range.
+        // Split passages at unpainted text so a hit always maps back to a single range.
         var ranges: [Range<Int>] = []
         var next = 0
         for paragraph in text.paragraphs {
             var start = paragraph.lowerBound
-            while next < descriptions.count, descriptions[next].lowerBound < paragraph.upperBound {
-                let description = descriptions[next]
-                if start < description.lowerBound { ranges.append(start..<description.lowerBound) }
-                start = max(start, description.upperBound)
+            while next < excluded.count, excluded[next].lowerBound < paragraph.upperBound {
+                let missing = excluded[next]
+                if start < missing.lowerBound { ranges.append(start..<missing.lowerBound) }
+                start = max(start, missing.upperBound)
                 if start >= paragraph.upperBound { break }
                 next += 1
             }
             if start < paragraph.upperBound { ranges.append(start..<paragraph.upperBound) }
         }
         return ranges
+    }
+
+    private static func svgTextRanges(in text: ReaderEPUBText, paths: Set<[Int]>) -> [Range<Int>] {
+        guard !paths.isEmpty else { return [] }
+        return text.plainTextRuns().compactMap { run in
+            paths.contains(Array(run.path.dropLast())) ? run.range : nil
+        }
+    }
+
+    func hiddenSVGTextRanges(using css: ReaderEPUBCSS) throws -> [Range<Int>] {
+        try Self.svgTextRanges(in: text, paths: hiddenSVGTextPaths(using: css))
+    }
+
+    fileprivate func hiddenSVGTextPaths(using css: ReaderEPUBCSS) throws -> Set<[Int]> {
+        guard elements.contains(where: {
+            $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name) && !$0.range.isEmpty
+        }), css.hasDisplayOrVisibilityStyles else { return [] }
+        var displayNone: Set<[Int]> = []
+        var visibilityHidden: Set<[Int]> = []
+        var hiddenText: Set<[Int]> = []
+        for element in elements {
+            try Task.checkCancellation()
+            let parent = Array(element.path.dropLast())
+            let svg = element.namespace == ReaderEPUBMarkup.svgNamespace
+            let style = svg ? css.svgDeclarations(for: element) : css.declarations(for: element)
+            let display = style["display"] ?? (svg ? element.attributes["display"] : nil)
+            let excluded = displayNone.contains(parent) || display?.lowercased() == "none"
+            if excluded { displayNone.insert(element.path) }
+            guard svg else { continue }
+            let visibility = style["visibility"] ?? element.attributes["visibility"]
+            let visible = ReaderEPUBFixedPage.svgVisibility(visibility, inheriting: !visibilityHidden.contains(parent))
+            if !visible { visibilityHidden.insert(element.path) }
+            if (excluded || !visible), !element.range.isEmpty { hiddenText.insert(element.path) }
+        }
+        return hiddenText
     }
 
     func searchPassages() -> [String] {
@@ -429,6 +477,7 @@ struct ReaderEPUBChapterBuilder {
     private var viewport: String?
     private var hasViewport = false
     private var svgWhitespace: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
+    private var hiddenSVGTextPaths: Set<[Int]> = []
     private var objectImages: ReaderEPUBSVGResources?
 
     init(reference: ReaderEPUBReference, usesMobipocketAttributes: Bool = false,
@@ -458,10 +507,11 @@ struct ReaderEPUBChapterBuilder {
         try visit(root, path: [], inherited: context)
         guard fixedMarkup,
               elements.contains(where: { $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name) }),
-              !stylesheets.isEmpty || !sharedStyles.isEmpty || elements.contains(where: {
-                  $0.attributes["xml:space"] != nil || $0.attributes["{http://www.w3.org/XML/1998/namespace}space"] != nil
-                      || $0.attributes["white-space"] != nil
-                      || $0.attributes["style"]?.localizedCaseInsensitiveContains("white-space") == true
+              !stylesheets.isEmpty || !sharedStyles.isEmpty || elements.contains(where: { element in
+                  element.attributes["xml:space"] != nil || element.attributes["{http://www.w3.org/XML/1998/namespace}space"] != nil
+                      || ["white-space", "display", "visibility"].contains { property in
+                          element.attributes[property] != nil || element.attributes["style"]?.localizedCaseInsensitiveContains(property) == true
+                      }
               }) else { return }
         // Stylesheet selectors depend on the complete tree, including sheets following the text.
         // Rebuild source spans only for documents whose SVG rules change whitespace handling.
@@ -470,6 +520,7 @@ struct ReaderEPUBChapterBuilder {
                                      fixedPageSize: fixedPageSize, sharedStyles: sharedStyles)
         let css = if let stylesheetPublication { ReaderEPUBCSS(chapter: chapter, publication: stylesheetPublication) }
                   else { ReaderEPUBCSS(embeddedSVG: chapter) }
+        let hiddenTextPaths = try chapter.hiddenSVGTextPaths(using: css)
         var modes: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
         for element in elements {
             try Task.checkCancellation()
@@ -485,13 +536,17 @@ struct ReaderEPUBChapterBuilder {
                 && (["tspan", "textpath", "a"].contains($0.name) || ReaderEPUBMarkup.svgTextRoots.contains($0.name)
                     || ReaderEPUBMarkup.svgFlowBlocks.contains($0.name) || ReaderEPUBMarkup.svgFlowSpans.contains($0.name))
                 && modes[$0.path] != nil
-        }) else { return }
+        }) else {
+            hiddenSVGTextPaths = hiddenTextPaths
+            return
+        }
         self = .init(reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
                      preferredSVGLanguages: svgLanguages, resolveReference: resolveReference)
         stylesheets = prologStylesheets
         text.tracksInlineWhitespace = fixedMarkup
         svgDefinitionText.tracksInlineWhitespace = fixedMarkup
         svgWhitespace = modes
+        hiddenSVGTextPaths = hiddenTextPaths
         self.objectImages = objectImages
         try visit(root, path: [], inherited: context)
     }
@@ -504,7 +559,8 @@ struct ReaderEPUBChapterBuilder {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(),
                           svgDefinitionText: svgDefinitionText.finish(), elements: elements, formulas: formulas,
                           stylesheets: sharedStyles + stylesheets, imagePage: imagePage, viewport: viewport ?? sharedViewport, fixedMarkup: fixedMarkup,
-                          fixedPageSize: fixedPageSize, kindle: kindle, kindleText: kindleText, cfiSource: cfiSource)
+                          fixedPageSize: fixedPageSize, hiddenSVGTextPaths: hiddenSVGTextPaths,
+                          kindle: kindle, kindleText: kindleText, cfiSource: cfiSource)
     }
 
     private static let blocks: Set<String> = [

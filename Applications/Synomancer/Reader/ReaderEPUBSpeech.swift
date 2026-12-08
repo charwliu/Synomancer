@@ -14,12 +14,14 @@ final class ReaderEPUBSpeech {
     private struct Chapter {
         let value: ReaderEPUBChapter
         let source: NSString
+        let paragraphs: [Range<Int>]
         let languages: [LanguageRun]
 
         init(_ value: ReaderEPUBChapter, language: String?) {
             self.value = value
             let source = value.text.string as NSString
             self.source = source
+            paragraphs = value.narrationParagraphs()
             var runs: [LanguageRun] = []
             var scopes: [LanguageRun] = [.init(end: value.text.length, language: language)]
             var offset = 0
@@ -111,7 +113,7 @@ final class ReaderEPUBSpeech {
     }
 
     private func segment(in chapter: Chapter, lower: Int, upper: Int) -> Segment? {
-        let paragraphs = chapter.value.text.paragraphs
+        let paragraphs = chapter.paragraphs
         let section = chapter.value.spineIndex
         let firstParagraph = firstIndex(in: paragraphs, endingAfter: lower, endAt: \.upperBound)
         var languageIndex = firstIndex(in: chapter.languages, endingAfter: lower, endAt: \.end)
