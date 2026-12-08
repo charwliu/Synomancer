@@ -1218,7 +1218,7 @@ struct ReaderEPUBFixedPage {
                 if !ReaderEPUBSVGGradients.elementNames.contains(element.name), element.name != "pattern",
                    !supportsSVGTransform(element, style: properties,
                                          outerViewport: element.name == "svg" && svgViewports[parent] == nil,
-                                         allowsGroupBox: !flowGeometry) { return false }
+                                         allowsContainerBox: !flowGeometry && !clipDefinitions.contains(parent)) { return false }
                 if element.name == "mask" || maskDefinitions.contains(parent) {
                     maskDefinitions.insert(element.path)
                 }
@@ -4032,12 +4032,65 @@ struct ReaderEPUBFixedPage {
                 return layers
             }
 
+            typealias InstanceRenderer = (CGAffineTransform, CGRect, Bool, SVGObjectGeometry?) throws -> [Layer]
+            func referencedInstance() throws -> (translation: CGAffineTransform, render: InstanceRenderer)? {
+                guard let target = useTarget(style["href"], from: element, in: textLayout.chapter,
+                                             resources: textLayout.svgResources),
+                      resourceChain.count < 32, !resourceChain.contains(target.reference) else { return nil }
+                let translation = CGAffineTransform(translationX: svgGeometryLength(style["x"], relative: viewBox.width) ?? 0,
+                                                    y: svgGeometryLength(style["y"], relative: viewBox.height) ?? 0)
+                let composer = if let scope = target.scope { try resources.resourceComposer(scope) } else { self }
+                let variables = css.computedVariables(for: element, instanceRoot: instance?.root,
+                                                      instanceVariables: instance?.variables ?? [:])
+                var inherited = style.filter { svgCarriedStyles.contains($0.key) }
+                let frame: CGRect?
+                if target.element.name == "svg" || target.element.name == "symbol" {
+                    let own = svgProperties(target.element, css: composer.css.svgDeclarations(for: target.element,
+                        instanceRoot: target.element.path, instanceVariables: variables),
+                                            inherited: inherited)
+                    guard let viewport = useViewport(style, for: own, in: viewBox.size), !viewport.isEmpty else { return nil }
+                    frame = viewport
+                } else { frame = nil }
+                let ancestors = instance?.ancestors ?? (0..<element.path.count).compactMap { depth -> ReaderEPUBTypography.SVGAncestor? in
+                    guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))) else { return nil }
+                    return (ancestor, css.svgDeclarations(for: ancestor))
+                }
+                var hostDeclarations = declarations
+                var paintScopes = instance?.paintScopes ?? [:]
+                if target.scope != nil {
+                    // Keep inherited URL paints in the document that supplied the value.
+                    for key in ["fill", "stroke"] {
+                        guard let value = inherited[key], paintScopes[value] == nil,
+                              ReaderEPUBCSS.address(in: value[...]) != nil else { continue }
+                        let token = "url(about:synomancer-svg-paint-\(paintScopes.count))"
+                        paintScopes[token] = PaintScope(value: value, composer: self)
+                        inherited[key] = token
+                        hostDeclarations[key] = token
+                    }
+                }
+                let clone = UseInstance(root: target.element.path, ancestors: ancestors + [(element, hostDeclarations)], frame: frame,
+                                        nonScalingStroke: style["vector-effect"] == "non-scaling-stroke", paintScopes: paintScopes,
+                                        variables: variables, pathData: style["d"])
+                let instanceView = viewBox
+                return (translation, { transform, clip, needsGeometry, measuring in
+                    try composer.svgNode(target.element, transform: transform, clip: clip, inherited: inherited, link: link,
+                        viewport: instanceView.size, resources: resources, needsGeometry: needsGeometry, parentOpacity: opacity,
+                        resourceChain: resourceChain.union([target.reference]), parentViewBox: instanceView, contextPaint: contextPaint,
+                        instance: clone, measuring: measuring)
+                })
+            }
+
+            let use = element.name == "use" && objectBox != nil ? try referencedInstance() : nil
             let referenceBox: CGRect?
-            var groupGeometry: SVGObjectGeometry?
-            if let objectBox, Self.isTransformGroup(element) {
+            var containerGeometry: SVGObjectGeometry?
+            if let objectBox, use != nil || Self.isTransformGroup(element) {
                 let measured = SVGObjectGeometry(includesStroke: objectBox == .stroke || geometry?.includesStroke == true)
-                _ = try childLayers(transform: .identity, clip: .infinite, view: viewBox, needsGeometry: false, measuring: measured)
-                groupGeometry = measured
+                if let use {
+                    _ = try use.render(use.translation, .infinite, false, measured)
+                } else {
+                    _ = try childLayers(transform: .identity, clip: .infinite, view: viewBox, needsGeometry: false, measuring: measured)
+                }
+                containerGeometry = measured
                 referenceBox = measured.bounds(includingStroke: objectBox == .stroke)
             } else if let objectBox, let textGeometry {
                 referenceBox = try textLayout.bounds(of: textGeometry, in: viewBox.size, includingStroke: objectBox == .stroke)
@@ -4157,56 +4210,20 @@ struct ReaderEPUBFixedPage {
                                 isolate: isolates, layers: &layers, in: layers.indices)
                 return layers
             }
+            if let geometry, let containerGeometry {
+                geometry.fill.addPath(containerGeometry.fill, transform: map)
+                geometry.stroke.addPath(containerGeometry.stroke, transform: map)
+                return []
+            }
             if element.name == "use" {
-                guard let target = useTarget(style["href"], from: element, in: textLayout.chapter,
-                                             resources: textLayout.svgResources),
-                      resourceChain.count < 32, !resourceChain.contains(target.reference) else { return [] }
-                let position = CGAffineTransform(translationX: svgGeometryLength(style["x"], relative: viewport.width) ?? 0,
-                                                 y: svgGeometryLength(style["y"], relative: viewport.height) ?? 0).concatenating(map)
-                let composer = if let scope = target.scope { try resources.resourceComposer(scope) } else { self }
-                let variables = css.computedVariables(for: element, instanceRoot: instance?.root,
-                                                      instanceVariables: instance?.variables ?? [:])
-                var inherited = style.filter { svgCarriedStyles.contains($0.key) }
-                let frame: CGRect?
-                if target.element.name == "svg" || target.element.name == "symbol" {
-                    let own = svgProperties(target.element, css: composer.css.svgDeclarations(for: target.element,
-                        instanceRoot: target.element.path, instanceVariables: variables),
-                                            inherited: inherited)
-                    guard let viewport = useViewport(style, for: own, in: viewport), !viewport.isEmpty else { return [] }
-                    frame = viewport
-                } else { frame = nil }
-                let ancestors = instance?.ancestors ?? (0..<element.path.count).compactMap { depth -> ReaderEPUBTypography.SVGAncestor? in
-                    guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))) else { return nil }
-                    return (ancestor, css.svgDeclarations(for: ancestor))
-                }
-                var hostDeclarations = declarations
-                var paintScopes = instance?.paintScopes ?? [:]
-                if target.scope != nil {
-                    // Keep inherited URL paints in the document that supplied the value.
-                    for key in ["fill", "stroke"] {
-                        guard let value = inherited[key], paintScopes[value] == nil,
-                              ReaderEPUBCSS.address(in: value[...]) != nil else { continue }
-                        let token = "url(about:synomancer-svg-paint-\(paintScopes.count))"
-                        paintScopes[token] = PaintScope(value: value, composer: self)
-                        inherited[key] = token
-                        hostDeclarations[key] = token
-                    }
-                }
-                let clone = UseInstance(root: target.element.path, ancestors: ancestors + [(element, hostDeclarations)], frame: frame,
-                                        nonScalingStroke: style["vector-effect"] == "non-scaling-stroke", paintScopes: paintScopes,
-                                        variables: variables, pathData: style["d"])
-                let content = try composer.svgNode(target.element, transform: position, clip: clip, inherited: inherited, link: link,
-                    viewport: viewport, resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity,
-                    resourceChain: resourceChain.union([target.reference]), parentViewBox: viewBox, contextPaint: contextPaint,
-                    instance: clone, measuring: geometry)
+                guard let use = try use ?? referencedInstance() else { return [] }
+                let position = use.translation.concatenating(map)
+                let content = try use.render(position, clip, retainGeometry, geometry)
                 if geometry != nil { return [] }
                 return try finish(content, in: position)
             }
             if let geometry {
-                if let groupGeometry {
-                    geometry.fill.addPath(groupGeometry.fill, transform: map)
-                    geometry.stroke.addPath(groupGeometry.stroke, transform: map)
-                } else if let textGeometry {
+                if let textGeometry {
                     try textLayout.appendGeometry(of: textGeometry, in: viewport, transform: map, to: geometry)
                 } else if let frame = embeddedFrame ?? imageFrame {
                     geometry.fill.addRect(frame, transform: map)
@@ -6391,11 +6408,11 @@ struct ReaderEPUBFixedPage {
     }
 
     static func supportsSVGTransform(_ element: ReaderEPUBChapter.Element, style: [String: String],
-                                     outerViewport: Bool = false, allowsGroupBox: Bool = false) -> Bool {
+                                     outerViewport: Bool = false, allowsContainerBox: Bool = false) -> Bool {
         let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
         let frame = outerViewport ? viewport : nil
         let usesGeometry = element.name == "image" || ReaderEPUBMarkup.svgTextRoots.contains(element.name)
-            || (allowsGroupBox && Composer.isTransformGroup(element))
+            || (allowsContainerBox && (element.name == "use" || Composer.isTransformGroup(element)))
         return svgTransform(element, style: style, view: viewport, em: 16,
                             cssTransform: false, outerFrame: frame,
                             shape: element.name == "foreignobject" ? CGPath(rect: viewport, transform: nil) : nil,

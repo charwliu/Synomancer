@@ -6974,6 +6974,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
         try await checkNativeEPUBSVGUse(in: root)
+        try await checkNativeEPUBSVGUseTransformBoxes(in: root)
         try await checkNativeEPUBSVGBaseline(in: root)
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBCSSAttributeSelectors(in: root)
@@ -16512,6 +16513,86 @@ struct ReaderLibraryTests {
             precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
         }
         print("Native SVG use resolved local and packaged symbols, group inheritance, viewport transforms, clipping, cycles and links")
+    }
+
+    private static func checkNativeEPUBSVGUseTransformBoxes(in root: URL) async throws {
+        let sprite = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <symbol id="panel" viewBox="0 0 20 10">
+            <rect x="5" height="10" fill="#008000" style="width:var(--panel-width, 10px)"/>
+          </symbol>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 350">
+          <style>
+            .shift { transform-box: fill-box; transform: translateX(100%); }
+            .stroke-shift { transform-box: stroke-box; transform: translateX(100%); }
+            .stroke { stroke:blue; stroke-width:18; stroke-opacity:0; stroke-dasharray:1 400; }
+          </style>
+          <defs>
+            <rect id="badge" x="8" y="4" width="34" height="18"/>
+            <g id="nested"><use href="#badge" class="shift"/></g>
+            <g id="cycle"><use href="#cycle" class="shift"/></g>
+            <clipPath id="half"><rect width="25" height="35"/></clipPath>
+          </defs>
+          <a href="chapter-2.xhtml#destination">
+            <use id="turn" href="#badge" x="57" y="65" fill="red" clip-path="url(#half)"
+                 style="transform-box:fill-box;transform-origin:center;transform:rotate(90deg)"/>
+            <use id="panel" href="art/panels.svg#panel" class="shift" x="250" y="80"
+                 width="100" height="70" style="--panel-width:8px"/>
+          </a>
+          <use href="#badge" x="50" y="170" class="shift stroke" fill="magenta"/>
+          <use href="#badge" x="50" y="230" class="stroke-shift stroke" fill="magenta"/>
+          <use href="#nested" class="shift" x="390" y="275" fill="blue"/>
+          <use href="#cycle" class="shift"/>
+          <use href="#missing" class="shift"/>
+          <text x="262" y="210" font-size="24">Instance geometry</text>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=350"/></head>
+        <body><p id="destination">The instance link arrived.</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "SVG use transform boxes", chapterMarkup: svg,
+            additionalChapters: [destination], fixedLayout: true, svgChapter: true, svgImages: ["art/panels.svg": sprite])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "SVG instance transform reference boxes must open in the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 530, height: 370), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8]) {
+                let probe = point(x, y)
+                let i = Int(probe.y) * bitmap.bytesPerRow + Int(probe.x) * 4
+                let actual = Array(UnsafeBufferPointer(start: pixels + i, count: 3))
+                precondition(actual == expected, "SVG use at (\(x), \(y)) was \(actual), expected \(expected)")
+            }
+            check(82, 66, [255, 0, 0])
+            check(82, 88, [255, 255, 255])
+            check(336, 113, [0, 128, 0])
+            check(307, 113, [255, 255, 255])
+            check(96, 183, [255, 0, 255])
+            check(96, 242, [255, 255, 255])
+            check(138, 242, [255, 0, 255])
+            check(483, 290, [0, 0, 255])
+            precondition(layout.graphicalLink(at: point(82, 66), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(82, 88), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(336, 113), onPage: 0) == target)
+            let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "panel")!)!
+            precondition(abs(anchor.x * 600 - 335) < 1 && abs(anchor.y * 350 - 115) < 1)
+        }
+        print("Native SVG instance transform boxes preserved positioned symbols, clipping, links, bookmarks and nested references")
     }
 
     private static func checkNativeEPUBSVGBaseline(in root: URL) async throws {
