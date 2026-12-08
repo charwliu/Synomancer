@@ -235,6 +235,13 @@ struct ReaderPDFView: View {
         } tools: {
             readerToolbar
         }
+        #if os(iOS)
+        .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive
+            && document != nil && !locked && sidebarSection == nil && tools == .read && drawTool == nil
+            && !showingPageJump && !showingNote && !showingSignature && !showingTranslation
+            && !choosingOCRRegion && !selectedText && !confirmingDiscardEdit && operationError == nil
+            && !exporting && !exportingNotes && !importingPDF && !presentingPrint))
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
             let scale = pdfView.scaleFactor
             zoomPercentage = scale.isFinite && scale > 0 && scale < 100 ? Int((scale * 100).rounded()) : nil

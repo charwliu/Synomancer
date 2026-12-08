@@ -10,15 +10,125 @@ import UIKit
 @Observable
 final class ReaderControls {
     private(set) var hidden = false
+    private(set) var lastActivity = ContinuousClock.now
 
-    func toggle() { hidden.toggle() }
-    func show() { hidden = false }
+    func toggle() {
+        if hidden { show() } else { hide() }
+    }
+
+    func show() {
+        recordActivity()
+        hidden = false
+    }
+
+    func hide() { hidden = true }
+    func recordActivity() { lastActivity = .now }
 }
 
 extension EnvironmentValues {
     @Entry var readerControls: ReaderControls? = nil
     @Entry var readerReadingPositionWriter: ReaderReadingPositionWriter? = nil
 }
+
+#if os(iOS)
+struct ReaderIdleImmersion: ViewModifier {
+    let enabled: Bool
+    var delay: Duration = .seconds(5)
+    @Environment(\.readerControls) private var controls
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var touching = false
+
+    private var monitoring: Bool {
+        enabled && scenePhase == .active && controls?.hidden == false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if monitoring {
+                    ReaderActivityObserver { active in
+                        touching = active
+                        controls?.recordActivity()
+                    }
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+            .onChange(of: monitoring, initial: true) { _, active in
+                touching = false
+                if active { controls?.recordActivity() }
+            }
+            .task(id: monitoring && !touching ? controls?.lastActivity : nil) {
+                guard monitoring, !touching, let controls else { return }
+                let activity = controls.lastActivity
+                do { try await ContinuousClock().sleep(until: activity.advanced(by: delay)) }
+                catch { return }
+                guard !Task.isCancelled, controls.lastActivity == activity else { return }
+                controls.hide()
+            }
+    }
+}
+
+private struct ReaderActivityObserver: UIViewRepresentable {
+    let onTouch: (Bool) -> Void
+
+    func makeUIView(context: Context) -> Attachment { Attachment() }
+
+    func updateUIView(_ view: Attachment, context: Context) {
+        view.gesture.onTouch = onTouch
+    }
+
+    final class Attachment: UIView {
+        let gesture = TouchObserver(target: nil, action: nil)
+        private weak var observedWindow: UIWindow?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            observedWindow?.removeGestureRecognizer(gesture)
+            observedWindow = window
+            gesture.cancelsTouchesInView = false
+            gesture.delaysTouchesBegan = false
+            gesture.delaysTouchesEnded = false
+            window?.addGestureRecognizer(gesture)
+        }
+    }
+
+    final class TouchObserver: UIGestureRecognizer {
+        var onTouch: ((Bool) -> Void)?
+        private var active: Set<UITouch> = []
+
+        override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            let wasEmpty = active.isEmpty
+            active.formUnion(touches)
+            if wasEmpty { onTouch?(true) }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            active.subtract(touches)
+            if active.isEmpty {
+                onTouch?(false)
+                state = .failed
+            }
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            touchesEnded(touches, with: event)
+        }
+
+        override func reset() {
+            if !active.isEmpty {
+                active.removeAll()
+                onTouch?(false)
+            }
+            super.reset()
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 extension EnvironmentValues {

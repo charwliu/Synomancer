@@ -117,7 +117,8 @@ struct ReaderReflowBookView: View {
                                          publicationTitle: book.title, publicationTheme: appearance.theme,
                                          publicationPosition: publicationNavigatorPosition,
                                          publicationDeletion: publicationDeletion,
-                                         spreadChapterTitle: spreadChapterTitle) {
+                                         spreadChapterTitle: spreadChapterTitle,
+                                         publicationReadingStatus: publicationReadingStatus) {
             readingContent
         } panel: { section, didNavigate in
             sidebarContent(section, didNavigate: didNavigate)
@@ -125,6 +126,12 @@ struct ReaderReflowBookView: View {
             readerToolbar
         }
         return layout
+        #if os(iOS)
+        .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive && session.ready
+            && session.error == nil && sidebarSection == nil && !showingAppearance && !editingNote
+            && lookup == nil && session.selectedLocation == nil && !exportingNotes
+            && exportError == nil && excerptError == nil))
+        #endif
         #if os(macOS)
         .modifier(ReaderEbookImmersiveTitlebar(enabled: isTabActive && controls?.hidden == true,
                                               title: book.title, paper: ebookPaperColors.paper,
@@ -197,10 +204,23 @@ struct ReaderReflowBookView: View {
     private var spreadChapterTitle: String? {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad, session.showsTwoPages {
+            if book.format == .epub, let viewport = session.layout?.configuration.viewport,
+               viewport.height >= viewport.width {
+                return nil
+            }
             return session.progress?.chapter ?? session.ebookPosition?.previewTitle ?? ""
         }
         #endif
         return nil
+    }
+
+    private var publicationReadingStatus: String? {
+        guard book.format == .epub else { return nil }
+        guard let viewport = session.layout?.configuration.viewport,
+              viewport.height >= viewport.width || session.showsTwoPages,
+              let remaining = session.ebookFooter?.pagesRemaining else { return nil }
+        return remaining == 1 ? String(localized: "1 page left in chapter")
+            : String(localized: "\(remaining) pages left in chapter")
     }
 
     private var readingContent: some View {

@@ -14,6 +14,20 @@ extension EnvironmentValues {
 }
 #endif
 
+struct ReaderBookmarkFeedback: Equatable {
+    enum Change { case added, removed }
+
+    let change: Change
+    let shownAt = ContinuousClock.now
+
+    var title: String {
+        switch change {
+        case .added: String(localized: "Bookmark: Added")
+        case .removed: String(localized: "Bookmark: Removed")
+        }
+    }
+}
+
 struct ReaderBookToolbar: View {
     let continueLatest: (() -> Void)?
     let continueOther: (() -> Void)?
@@ -22,6 +36,7 @@ struct ReaderBookToolbar: View {
     let switchEdition: (() -> Void)?
     let switchingEdition: Bool
     var isBookmarked = false
+    var bookmarkFeedback: ReaderBookmarkFeedback?
 
     var bookmarkIcon: String { isBookmarked ? "bookmark.fill" : "bookmark" }
 

@@ -1764,6 +1764,38 @@
     "Bookmark" : {
 
     },
+    "Bookmark: Added" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已添加书签"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已新增書籤"
+          }
+        }
+      }
+    },
+    "Bookmark: Removed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除书签"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除書籤"
+          }
+        }
+      }
+    },
     "Bookmarks" : {
 
     },

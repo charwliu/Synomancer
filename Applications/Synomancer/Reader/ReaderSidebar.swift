@@ -101,6 +101,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var publicationPosition: String? = nil
     var publicationDeletion: ((ReaderSidebarSection) -> ReaderPublicationDeletion?)? = nil
     var spreadChapterTitle: String? = nil
+    var publicationReadingStatus: String? = nil
     var independentAI: Binding<Bool>? = nil
     var usesGroupedDocumentToolbar = false
     @ViewBuilder let reader: () -> Reader
@@ -235,6 +236,29 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                             openBooksNavigation
                         }
                     }
+                    .overlay(alignment: .top) {
+                        if usesGroupedDocumentToolbar, isActive, let feedback = bookToolbar?.bookmarkFeedback {
+                            GeometryReader { geometry in
+                                let inset = geometry.safeAreaInsets.top
+                                Text(feedback.title)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(controlsVisible ? Color.primary : Color.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 3)
+                                    .background {
+                                        if !controlsVisible {
+                                            Capsule().fill(.black.opacity(0.72))
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: inset)
+                                    .offset(y: -inset)
+                                    .accessibilityIdentifier("ReaderPDFBookmarkFeedback")
+                            }
+                            .allowsHitTesting(false)
+                        }
+                    }
                     .background(.background, ignoresSafeAreaEdges: .top)
             }
         } else {
@@ -267,20 +291,24 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private func publicationHeader(_ title: String) -> some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let titleInset: CGFloat = isPad ? 32 : 0
+        let feedback = isPad && isActive ? bookToolbar?.bookmarkFeedback?.title : nil
+        let status = feedback ?? (isPad && controlsVisible ? publicationReadingStatus : nil)
+        let leadingTitle = spreadChapterTitle == nil ? status ?? title : title
+        let trailingTitle = spreadChapterTitle.map { status ?? $0 }
         return Group {
             if controlsVisible {
                 ViewThatFits(in: .horizontal) {
-                    if let spreadChapterTitle {
+                    if let trailingTitle {
                         ReaderSpreadTitlebarLayout {
                             publicationNavigation
-                            publicationPageTitle(title)
-                            publicationPageTitle(spreadChapterTitle)
+                            publicationPageTitle(leadingTitle)
+                            publicationPageTitle(trailingTitle)
                             publicationTools
                         }
                     } else {
                         HStack(spacing: 12) {
                             publicationNavigation
-                            publicationPageTitle(title)
+                            publicationPageTitle(leadingTitle)
                                 .frame(maxWidth: .infinity)
                             publicationTools
                         }
@@ -288,22 +316,22 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: 12) {
                             publicationNavigation
-                            publicationPageTitle(title)
-                            if let spreadChapterTitle { publicationPageTitle(spreadChapterTitle) }
+                            publicationPageTitle(leadingTitle)
+                            if let trailingTitle { publicationPageTitle(trailingTitle) }
                             publicationTools
                         }
-                        .environment(\.layoutDirection, spreadChapterTitle == nil ? layoutDirection : .leftToRight)
+                        .environment(\.layoutDirection, trailingTitle == nil ? layoutDirection : .leftToRight)
                     }
                     .scrollIndicators(.hidden)
                 }
                 .accessibilityIdentifier("ReaderToolbar")
             } else {
                 HStack(spacing: 12) {
-                    publicationPageTitle(title)
+                    publicationPageTitle(leadingTitle)
                         .padding(.horizontal, titleInset)
                         .frame(maxWidth: .infinity)
-                    if let spreadChapterTitle {
-                        publicationPageTitle(spreadChapterTitle)
+                    if let trailingTitle {
+                        publicationPageTitle(trailingTitle)
                             .padding(.horizontal, titleInset)
                             .frame(maxWidth: .infinity)
                     }

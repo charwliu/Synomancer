@@ -14,6 +14,7 @@ struct ReaderBookView: View {
     var editionSwitch: UUID? = nil
     @Environment(\.readerTabIsActive) private var isActive
     @Environment(\.readerTabBar) private var tabBar
+    @Environment(\.readerControls) private var controls
     @State private var book: ReaderBook?
     @State private var edition: ReaderDerivedEPUB?
     @State private var file: URL?
@@ -21,6 +22,7 @@ struct ReaderBookView: View {
     @State private var catalogUpdate = UUID()
     @State private var reflowSidebar: ReaderSidebarSection?
     @State private var bookmarks: [ReaderBookmark] = []
+    @State private var bookmarkFeedback: ReaderBookmarkFeedback?
     @State private var lastPosition: ReaderLocation?
     @State private var positionBasis = ReaderPositionBasis()
     @State private var positionBranch = UUID()
@@ -63,6 +65,12 @@ struct ReaderBookView: View {
         }
         .environment(\.readerBookToolbar, bookToolbar)
         .task(id: cloud.libraryRevision) { await load() }
+        .task(id: bookmarkFeedback) {
+            guard let feedback = bookmarkFeedback else { return }
+            do { try await ContinuousClock().sleep(until: feedback.shownAt.advanced(by: .seconds(2))) }
+            catch { return }
+            if bookmarkFeedback == feedback { bookmarkFeedback = nil }
+        }
         .onChange(of: editionSwitch) { _, request in
             if request != nil { Task { await load(keepingEdition: true) } }
         }
@@ -179,7 +187,8 @@ struct ReaderBookView: View {
         } else { nil }
         return ReaderBookToolbar(continueLatest: resumeLatest, continueOther: resumeAlternate,
                                  canBookmark: lastPosition != nil, addBookmark: { addBookmark() },
-                                 switchEdition: switchEdition, switchingEdition: switchingEdition)
+                                 switchEdition: switchEdition, switchingEdition: switchingEdition,
+                                 bookmarkFeedback: bookmarkFeedback)
     }
 
     private func resume(_ position: ReaderPositionCandidate, resolving other: ReaderPositionCandidate?) {
@@ -228,7 +237,10 @@ struct ReaderBookView: View {
         guard !ids.isEmpty else { return }
         let request = loadID
         try await library.deleteBookmarks(ids)
-        if request == loadID { bookmarks.removeAll { ids.contains($0.id) } }
+        if request == loadID {
+            bookmarks.removeAll { ids.contains($0.id) }
+            bookmarkFeedback = .init(change: .removed)
+        }
         notify()
     }
 
@@ -316,6 +328,7 @@ struct ReaderBookView: View {
         loadedRevision = nil
         readingLease = nil
         bookmarks = []
+        bookmarkFeedback = nil
         switchingEdition = false
         editionError = nil
         resetNavigation()
@@ -337,6 +350,7 @@ struct ReaderBookView: View {
     private func updateLocation(_ location: ReaderLocation, _ end: Bool, _ userNavigation: Bool) {
         lastPosition = location
         onViewportLocation?(location)
+        if isActive && userNavigation && controls?.hidden == false { controls?.recordActivity() }
         guard userNavigation, canWritePosition?() ?? isActive, let expected = loadedRevision, let book,
               expected == cloud.libraryRevision else { return }
         openingPosition = nil
@@ -378,12 +392,18 @@ struct ReaderBookView: View {
         }
         let bookmark = ReaderBookmark(bookID: bookID, location: location, title: title,
                                       libraryGeneration: book.libraryGeneration)
+        let request = loadID
         Task {
             do {
                 try await library.addBookmark(bookmark)
-                bookmarks.append(bookmark)
+                if request == loadID {
+                    if !bookmarks.contains(where: { $0.id == bookmark.id }) { bookmarks.append(bookmark) }
+                    bookmarkFeedback = .init(change: .added)
+                }
                 notify()
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                if request == loadID { self.error = error.localizedDescription }
+            }
         }
     }
 
