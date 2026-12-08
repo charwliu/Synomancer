@@ -222,7 +222,7 @@ enum ReaderPDFAnnotations {
         case .underline: .underline
         case .strikeOut: .strikeOut
         case .note: .text
-        case .ink, .signature: .ink
+        case .ink, .signature, .squiggly: .ink
         case .rectangle: .square
         case .ellipse: .circle
         case .arrow: .line
@@ -265,6 +265,29 @@ enum ReaderPDFAnnotations {
             }
         case .rectangle, .ellipse:
             annotation.border = border(width: 2)
+        case .squiggly:
+            // PDFKit can save and redraw an ink path for a wavy underline.
+            let width = mark.bounds.width
+            let height = mark.bounds.height
+            let stroke = min(1.2, min(width, height) / 4)
+            let amplitude = min(1.2, height / 5)
+            let baseline = stroke / 2 + amplitude
+            let waves = max(1, Int(min(256, width / 4).rounded()))
+            let steps = waves * 4
+            let path = AnnotationPath()
+            path.move(to: CGPoint(x: stroke / 2, y: baseline))
+            for step in 1...steps {
+                let phase = CGFloat(step) * .pi / 2
+                let point = CGPoint(x: stroke / 2 + (width - stroke) * CGFloat(step) / CGFloat(steps),
+                                    y: baseline + amplitude * sin(phase))
+                #if os(macOS)
+                path.line(to: point)
+                #else
+                path.addLine(to: point)
+                #endif
+            }
+            annotation.border = border(width: stroke)
+            annotation.add(path)
         case .arrow:
             guard let endpoints = mark.paths?.first else { return nil }
             annotation.border = border(width: 2)
@@ -272,7 +295,13 @@ enum ReaderPDFAnnotations {
             annotation.endPoint = local(endpoints[1], in: mark.bounds)
             annotation.endLineStyle = .openArrow
         case .highlight, .underline, .strikeOut:
-            annotation.quadrilateralPoints = mark.quadrilateralPoints?.map { value(for: local($0, in: mark.bounds)) }
+            let points = mark.quadrilateralPoints?.map { local($0, in: mark.bounds) } ?? [
+                CGPoint(x: 0, y: mark.bounds.height),
+                CGPoint(x: mark.bounds.width, y: mark.bounds.height),
+                .zero,
+                CGPoint(x: mark.bounds.width, y: 0)
+            ]
+            annotation.quadrilateralPoints = points.map { value(for: $0) }
         case .note:
             break
         }

@@ -306,7 +306,7 @@ final class ReaderPDFNavigationView: PDFView {
     var findRecognizedWord: RecognizedWordFinder?
     var ocrSelectionPage: ((Int) -> ReaderPDFOCRSelection.Page?)?
     var loadOCRSelectionPages: (([Int]) async throws -> Void)?
-    var highlightRecognizedWord: (() -> Void)?
+    var annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
     var selectsReaderWords = false {
         didSet { if !selectsReaderWords { clearOCRSelection() } }
     }
@@ -975,7 +975,7 @@ final class ReaderPDFNavigationView: PDFView {
             add(String(localized: "Copy"), action: #selector(copy(_:)))
             add(String(localized: "Look Up"), action: #selector(lookUpReaderWord))
             if offersSelectionTranslation { add(String(localized: "Translate Selection"), action: #selector(translateSelectedPDFText)) }
-            if highlightRecognizedWord != nil { add(String(localized: "Highlight"), action: #selector(markRecognizedWord)) }
+            addAnnotationItems(to: menu)
             if addSelectionToNote != nil {
                 add(String(localized: "Add to Note"), action: #selector(saveSelectionToNote))
             }
@@ -989,6 +989,7 @@ final class ReaderPDFNavigationView: PDFView {
             currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(pagePoint) } == true
         } else { false }
         let menu = super.menu(for: event) ?? NSMenu()
+        removePageDisplayItems(from: menu)
         if inSelection, let word = wordNeedingMenuOverride {
             if let item = menu.items.first(where: { isLookupTitle($0.title) }) {
                 item.title = String(localized: "Look Up “\(word)”")
@@ -1003,6 +1004,7 @@ final class ReaderPDFNavigationView: PDFView {
             let item = menu.addItem(withTitle: String(localized: "Add to Note"), action: #selector(saveSelectionToNote), keyEquivalent: "")
             item.target = self
         }
+        if inSelection { addAnnotationItems(to: menu) }
         if offersSelectionTranslation, let command = menu.items.first(where: { ReaderPDFTranslation.isSystemTranslationTitle($0.title) }) {
             command.action = #selector(translateSelectedPDFText)
             command.target = self
@@ -1019,10 +1021,48 @@ final class ReaderPDFNavigationView: PDFView {
         return menu
     }
 
+    private func removePageDisplayItems(from menu: NSMenu) {
+        let actions: Set<Selector> = [
+            NSSelectorFromString("_setAutoSize:"), NSSelectorFromString("_setActualSize:"),
+            NSSelectorFromString("_setSinglePage:"), NSSelectorFromString("_setSinglePageScrolling:"),
+            NSSelectorFromString("_setDoublePage:"), NSSelectorFromString("_setDoublePageScrolling:"),
+            #selector(zoomIn(_:)), #selector(zoomOut(_:)),
+            #selector(goToFirstPage(_:)), #selector(goToPreviousPage(_:)),
+            #selector(goToNextPage(_:)), #selector(goToLastPage(_:))
+        ]
+        for item in menu.items {
+            if let action = item.action, actions.contains(action) { menu.removeItem(item) }
+        }
+        for (index, item) in menu.items.enumerated().reversed()
+            where item.isSeparatorItem && (index == 0 || menu.item(at: index - 1)?.isSeparatorItem == true) {
+            menu.removeItem(item)
+        }
+        if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
+    }
+
     private func addReadingAction(_ title: String, origin: ReaderPDFSpeech.Origin, to menu: NSMenu) {
         let item = menu.addItem(withTitle: title, action: #selector(performReadingAction(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = origin
+    }
+
+    private func addAnnotationItems(to menu: NSMenu) {
+        guard annotateSelection != nil else { return }
+        let actions: [(String, ReaderPDFMark.Kind)] = [
+            (String(localized: "Highlight"), .highlight),
+            (String(localized: "Squiggly"), .squiggly),
+            (String(localized: "Strikeout"), .strikeOut)
+        ]
+        for (title, kind) in actions {
+            let item = menu.addItem(withTitle: title, action: #selector(annotatePDFSelection(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = kind
+        }
+    }
+
+    @objc private func annotatePDFSelection(_ item: NSMenuItem) {
+        guard let kind = item.representedObject as? ReaderPDFMark.Kind else { return }
+        annotateSelection?(kind)
     }
 
     @objc private func performReadingAction(_ item: NSMenuItem) {
@@ -1121,9 +1161,6 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     @objc private func saveSelectionToNote() { addSelectionToNote?() }
-    @objc private func markRecognizedWord() {
-        if selectedOCRText != nil { highlightRecognizedWord?() }
-    }
 
     func prepareNavigation(_ update: () -> Void) {
         let previous = isAppNavigation
@@ -2765,9 +2802,9 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
                 [weak self] _ in self?.translateSelectedPDFText()
             })
         }
-        if highlightRecognizedWord != nil {
+        if annotateSelection != nil {
             actions.append(UIAction(title: String(localized: "Highlight"), image: UIImage(systemName: "highlighter")) {
-                [weak self] _ in self?.markRecognizedWord()
+                [weak self] _ in self?.annotateSelection?(.highlight)
             })
         }
         if addSelectionToNote != nil {

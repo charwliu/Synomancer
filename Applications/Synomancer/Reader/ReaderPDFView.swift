@@ -1222,8 +1222,8 @@ struct ReaderPDFView: View {
         let recognizeWord: ReaderPDFNavigationView.RecognizedWordFinder = { page, point, completion in
             findRecognizedWord(page, point, completion)
         }
-        let highlightWord: (() -> Void)? = selectsReaderWords && canAnnotate && !writingMarks
-            ? { markRecognizedWord(.highlight) } : nil
+        let annotateSelection: ((ReaderPDFMark.Kind) -> Void)? = selectsReaderWords && canAnnotate && !writingMarks
+            ? { addMark($0) } : nil
         let translate: (() -> Void)? = if isTabActive { { translateSelection() } } else { nil }
         let readAloud: ((ReaderPDFSpeech.Origin) -> Void)? = if isTabActive && canExtractText {
             { readPDF($0) }
@@ -1242,7 +1242,7 @@ struct ReaderPDFView: View {
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
-                                     highlightRecognizedWord: highlightWord,
+                                     annotateSelection: annotateSelection,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      toggleControls: pane == nil ? toggleControls : nil,
@@ -1270,7 +1270,7 @@ struct ReaderPDFView: View {
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
-                                     highlightRecognizedWord: highlightWord,
+                                     annotateSelection: annotateSelection,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords,
                                      toggleControls: toggleControls,
@@ -1294,7 +1294,7 @@ struct ReaderPDFView: View {
         if document.allowsCopying, !document.isEncrypted {
             if let mark {
                 switch mark.kind {
-                case .highlight, .underline, .strikeOut: selection = page?.selection(for: mark.bounds)
+                case .highlight, .underline, .squiggly, .strikeOut: selection = page?.selection(for: mark.bounds)
                 default: selection = nil
                 }
             } else {
@@ -2318,6 +2318,7 @@ struct ReaderPDFView: View {
         if canAnnotate {
             annotationButton(.highlight, icon: "highlighter")
             annotationButton(.underline, icon: "underline")
+            annotationButton(.squiggly, icon: "waveform.path")
             annotationButton(.strikeOut, icon: "strikethrough")
             annotationButton(.note, icon: "note.text")
             Menu("Drawing Tools", systemImage: "pencil.tip") {
@@ -4339,7 +4340,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let addSelectionToNote: (() -> Void)?
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
-    let highlightRecognizedWord: (() -> Void)?
+    let annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -4656,7 +4657,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.addSelectionToNote = addSelectionToNote
         view.canFindRecognizedWord = canFindRecognizedWord
         view.findRecognizedWord = findRecognizedWord
-        view.highlightRecognizedWord = highlightRecognizedWord
+        view.annotateSelection = annotateSelection
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -4676,7 +4677,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.addSelectionToNote = nil
         view.canFindRecognizedWord = nil
         view.findRecognizedWord = nil
-        view.highlightRecognizedWord = nil
+        view.annotateSelection = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false
@@ -4835,7 +4836,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let addSelectionToNote: (() -> Void)?
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
-    let highlightRecognizedWord: (() -> Void)?
+    let annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -5108,7 +5109,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.addSelectionToNote = addSelectionToNote
         view.canFindRecognizedWord = canFindRecognizedWord
         view.findRecognizedWord = findRecognizedWord
-        view.highlightRecognizedWord = highlightRecognizedWord
+        view.annotateSelection = annotateSelection
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -5151,7 +5152,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.addSelectionToNote = nil
         view.canFindRecognizedWord = nil
         view.findRecognizedWord = nil
-        view.highlightRecognizedWord = nil
+        view.annotateSelection = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false

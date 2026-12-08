@@ -461,7 +461,7 @@ struct ReaderBookmark: Codable, Identifiable, Equatable, Sendable {
 
 struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
-        case highlight, underline, strikeOut, note, ink, rectangle, ellipse, arrow, textBox, signature
+        case highlight, underline, squiggly, strikeOut, note, ink, rectangle, ellipse, arrow, textBox, signature
 
         var id: Self { self }
 
@@ -469,6 +469,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
             switch self {
             case .highlight: String(localized: "Highlight")
             case .underline: String(localized: "Underline")
+            case .squiggly: String(localized: "Squiggly")
             case .strikeOut: String(localized: "Strikethrough")
             case .note: String(localized: "Note")
             case .ink: String(localized: "Freehand")
