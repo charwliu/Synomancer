@@ -7099,6 +7099,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSOfTypeSelectors(in: root)
         try await checkNativeEPUBCSSLogicalSelectors(in: root)
         try await checkNativeEPUBCSSFilteredSiblings(in: root)
+        try await checkNativeEPUBCSSLanguageSelectors(in: root)
         try await checkNativeEPUBCSSMediaQueries(in: root)
         try checkNativeEPUBVerseIndent(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
@@ -17481,6 +17482,130 @@ struct ReaderLibraryTests {
         precondition(abs(firstLine.minX - secondLine.minX - 24) < 0.1)
         precondition(reflowChapter.logicalRange(for: reflowChapter.selector(for: first.range)!) == first.range)
         print("Native EPUB filtered siblings matched forward and reverse positions, SVG scope, links, search, and reflow anchors")
+    }
+
+    private static func checkNativeEPUBCSSLanguageSelectors(in root: URL) async throws {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" width="360" height="220" xml:lang="en">
+          <style>
+            rect { fill: #b75335; }
+            .tile:lang(fr, "*-hant") { fill: #306caf; }
+            .tile:lang(DE-de) { fill: #288759; }
+            .tile:lang(he, yue-TW) { fill: #8a52ab; }
+            .tile:lang("") { fill: #d8872a; }
+            .tile:is(:lang(en), :lang(und)):not(:lang("")) { fill: #258d90; }
+            .tile:lang("*") { stroke: #202020; stroke-width: 4; }
+            .tile:lang(tlh) { fill: #288759; }
+            .tile:lang(fr, ) { fill: red !important; }
+            .tile:lang(fr)::unsupported { fill: red !important; }
+            .caption:lang(en) { visibility: hidden; }
+            a:lang(fr) > rect { transform: translateX(8px); }
+          </style>
+          <g xml:lang="FR-CA">
+            <rect class="tile" x="20" y="20" width="52" height="36"/>
+            <text class="caption" x="20" y="177">Harbor lantern</text>
+          </g>
+          <rect class="tile" xml:lang="zh-Hant-TW" x="104" y="20" width="52" height="36"/>
+          <rect class="tile" xml:lang="de-Latn-DE" x="188" y="20" width="52" height="36"/>
+          <rect class="tile" xml:lang="de-x-DE" x="272" y="20" width="52" height="36"/>
+          <rect class="tile" xml:lang="iw-IL" x="20" y="82" width="52" height="36"/>
+          <rect class="tile" xml:lang="zh-yue-TW" x="104" y="82" width="52" height="36"/>
+          <g xml:lang=""><rect class="tile" x="188" y="82" width="52" height="36"/></g>
+          <a xml:lang="fr" href="chapter-2.xhtml#target">
+            <rect class="tile" x="272" y="82" width="52" height="36"/>
+          </a>
+          <rect class="tile" xml:lang="und" x="20" y="133" width="52" height="18"/>
+          <rect class="tile" xml:lang="i-klingon" x="104" y="133" width="52" height="18"/>
+          <rect class="tile" x="188" y="133" width="52" height="18"/>
+          <text class="caption" x="20" y="201">Secret pilot</text>
+          <rect x="5" y="5" width="7" height="7" style="fill:magenta"/>
+          <rect x="348" y="208" width="7" height="7" style="fill:magenta"/>
+        </svg>
+        """#
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml" lang="es"><head>
+          <meta name="viewport" content="width=360,height=220"/>
+          <style>.extra:lang(es) { display: none; }</style>
+        </head><body style="margin:0">
+          <p id="target" style="position:absolute;top:30px;left:20px">Language selector destination</p>
+          <p class="extra">Secret destination</p>
+        </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native EPUB language selectors", chapterMarkup: svg,
+                                additionalChapters: [target], fixedLayout: true, svgChapter: true)
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                .init(x: page.minX + x * page.width / 360, y: page.minY + y * page.height / 220)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let pixel = point(x, y)
+                let start = Int(pixel.y) * bitmap.bytesPerRow + Int(pixel.x) * 4
+                let actual = (0..<3).map { Int(bytes[start + $0]) }
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 8 },
+                             "Language selector at \(x), \(y), \(zoom): got \(actual), expected \(rgb)")
+            }
+            check(46, 38, [48, 108, 175])
+            check(130, 38, [48, 108, 175])
+            check(214, 38, [40, 135, 89])
+            check(298, 38, [183, 83, 53])
+            check(46, 100, [138, 82, 171])
+            check(130, 100, [138, 82, 171])
+            check(189, 100, [216, 135, 42])
+            check(300, 100, [48, 108, 175])
+            check(46, 142, [37, 141, 144])
+            check(130, 142, [40, 135, 89])
+            check(214, 142, [37, 141, 144])
+            precondition(layout.graphicalLink(at: point(300, 100), onPage: 0) ==
+                .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+            precondition(layout.graphicalLink(at: point(274, 100), onPage: 0) == nil)
+        }
+        precondition(chapter.searchPassages() == ["Harbor lantern"])
+        let destination = try package.chapter(at: 1)
+        precondition(destination.searchPassages() == ["Language selector destination"])
+
+        let xhtml = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+          #group > p:lang(zh) { text-indent: 24px; }
+          #group > p:where(:lang(zh)) { letter-spacing: 3px; }
+          #group > p { letter-spacing: 1px; }
+          #group > p:nth-child(2 of :lang(zh)) { line-height: 1.7; }
+          #group > p:lang("") { font-weight: bold; }
+          #group > p:lang("*") { font-style: italic; }
+        </style></head><body><section id="group">
+          <span hidden="hidden">Hidden sibling inherits the publication language</span>
+          <p id="first">海港图例</p>
+          <p id="second" lang="zh" xml:lang="">Unknown language at the margin</p>
+        </section></body></html>
+        """#
+        let reflow = try ReaderEPUBPackage(file: makeEPUB(in: root, name: "Reflow EPUB language selectors", chapterMarkup: xhtml))
+        let reflowChapter = try reflow.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let first = reflowChapter.element(withFragment: "first")!
+        let second = reflowChapter.element(withFragment: "second")!
+        let firstStyle = css.declarations(for: first)
+        let secondStyle = css.declarations(for: second)
+        precondition(firstStyle["text-indent"] == "24px" && secondStyle["text-indent"] == nil)
+        precondition(firstStyle["line-height"] == "1.7" && secondStyle["line-height"] == nil)
+        precondition(firstStyle["font-style"] == "italic" && secondStyle["font-style"] == nil)
+        precondition(firstStyle["font-weight"] == nil && secondStyle["font-weight"] == "bold")
+        precondition(firstStyle["letter-spacing"] == "1px")
+        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+            configuration: .init(viewport: .init(width: 390, height: 540), appearance: .init(columns: .single)))
+        let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
+        let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
+        precondition(abs(firstLine.minX - secondLine.minX - 24) < 0.1)
+        precondition(reflowChapter.logicalRange(for: reflowChapter.selector(for: first.range)!) == first.range)
+        print("Native EPUB language selectors styled inherited, unknown and aliased languages, keeping links, search and source anchors")
     }
 
     private static func checkNativeEPUBCSSOfTypeSelectors(in root: URL) async throws {

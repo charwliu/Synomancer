@@ -122,6 +122,66 @@ struct ReaderEPUBCSS {
         }
     }
 
+    private struct LanguageSelector {
+        private let ranges: [[Substring]]
+        private let matchesUnknown: Bool
+
+        init?(_ argument: Substring) {
+            var ranges: [[Substring]] = []
+            var matchesUnknown = false
+            for part in ReaderEPUBCSS.components(argument, separatedBy: ",") {
+                let source = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                let range: String
+                if let (quoted, remainder) = ReaderEPUBCSS.quotedCSSString(source[...]) {
+                    guard remainder.allSatisfy(ReaderEPUBCSS.isCSSWhitespace) else { return nil }
+                    range = quoted
+                } else {
+                    guard let first = source.first, first.isLetter || first == "_" || first == "-",
+                          !(first == "-" && source.dropFirst().first?.isNumber == true),
+                          source.allSatisfy(ReaderEPUBCSS.isIdentifierCharacter) else { return nil }
+                    range = source
+                }
+                if range.isEmpty { matchesUnknown = true }
+                else if let subtags = ReaderEPUBLanguage.subtags(range, asRange: true) { ranges.append(subtags) }
+            }
+            self.ranges = ranges
+            self.matchesUnknown = matchesUnknown
+        }
+
+        func matches(_ language: String?, in context: SelectorMatch) -> Bool {
+            guard let language, !language.isEmpty else { return matchesUnknown }
+            let key = language as NSString
+            let canonical: ContentLanguage
+            if let cached = context.languages.object(forKey: key) {
+                canonical = cached
+            } else {
+                canonical = ContentLanguage(ReaderEPUBLanguage.subtags(language, asRange: false))
+                context.languages.setObject(canonical, forKey: key)
+            }
+            guard let tag = canonical.subtags else { return false }
+            return ranges.contains { range in
+                guard range[0] == "*" || range[0] == tag[0] else { return false }
+                var next = 1
+                // Extended filtering can skip subtags, but cannot skip an extension or private-use singleton.
+                for expected in range.dropFirst() where expected != "*" {
+                    while next < tag.count, tag[next] != expected {
+                        if tag[next].utf8.count == 1 { return false }
+                        next += 1
+                    }
+                    guard next < tag.count else { return false }
+                    next += 1
+                }
+                return true
+            }
+        }
+    }
+
+    private final class ContentLanguage {
+        let subtags: [Substring]?
+
+        init(_ subtags: [Substring]?) { self.subtags = subtags }
+    }
+
     private struct ChildPosition {
         enum Direction { case forward, reverse, only }
 
@@ -238,6 +298,7 @@ struct ReaderEPUBCSS {
         let chapter: ReaderEPUBChapter
         let instanceRoot: [Int]?
         let siblingPositions: NSCache<NSString, FilteredSiblingPositions>
+        let languages: NSCache<NSString, ContentLanguage>
     }
 
     private final class FilteredSiblingPositions {
@@ -331,11 +392,12 @@ struct ReaderEPUBCSS {
         let attributes: [AttributeSelector]
         let positions: [ChildPosition]
         let logicalSelectors: [LogicalSelector]
+        let languageSelectors: [LanguageSelector]
         let rootCount: Int
 
         var key: String { ids.first.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
         var specificity: Specificity {
-            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + rootCount,
+            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + languageSelectors.count + rootCount,
                                    types: tag == nil ? 0 : 1)
             let structural = positions.reduce(base) { $0 + $1.specificity }
             return logicalSelectors.reduce(structural) { $0 + $1.specificity }
@@ -348,6 +410,7 @@ struct ReaderEPUBCSS {
             var attributes: [AttributeSelector] = []
             var positions: [ChildPosition] = []
             var logicalSelectors: [LogicalSelector] = []
+            var languageSelectors: [LanguageSelector] = []
             var rootCount = 0
             var index = source.startIndex
             if source.first == "*" { source.formIndex(after: &index) }
@@ -374,6 +437,8 @@ struct ReaderEPUBCSS {
                     }
                     if key == "root", argument == nil {
                         rootCount += 1
+                    } else if key == "lang", let argument, let selector = LanguageSelector(argument) {
+                        languageSelectors.append(selector)
                     } else if let position = ChildPosition(key, argument: argument, namespaces: namespaces, depth: depth) {
                         positions.append(position)
                     } else if let logical = LogicalSelector(key, argument: argument, namespaces: namespaces, depth: depth) {
@@ -399,6 +464,7 @@ struct ReaderEPUBCSS {
             self.attributes = attributes
             self.positions = positions
             self.logicalSelectors = logicalSelectors
+            self.languageSelectors = languageSelectors
             self.rootCount = rootCount
         }
 
@@ -412,6 +478,7 @@ struct ReaderEPUBCSS {
             }
             return positions.allSatisfy { $0.matches(element, in: context) }
                 && logicalSelectors.allSatisfy { $0.matches(element, in: context) }
+                && languageSelectors.allSatisfy { $0.matches(element.language, in: context) }
         }
     }
 
@@ -542,6 +609,11 @@ struct ReaderEPUBCSS {
     private let indexed: [String: [Rule]]
     private let hasCustomProperties: Bool
     private let variableCache: VariableCache
+    private let languages: NSCache<NSString, ContentLanguage> = {
+        let cache = NSCache<NSString, ContentLanguage>()
+        cache.countLimit = 256
+        return cache
+    }()
     private let siblingPositions: NSCache<NSString, FilteredSiblingPositions> = {
         let entries = NSCache<NSString, FilteredSiblingPositions>()
         entries.countLimit = 256
@@ -1075,7 +1147,8 @@ struct ReaderEPUBCSS {
     }
 
     private func cascaded(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
-        let context = SelectorMatch(chapter: chapter, instanceRoot: instanceRoot, siblingPositions: siblingPositions)
+        let context = SelectorMatch(chapter: chapter, instanceRoot: instanceRoot, siblingPositions: siblingPositions,
+                                    languages: languages)
         let classKeys = element.attributes["class"]?.split(whereSeparator: \.isWhitespace).map { ".\($0)" } ?? []
         var keys = Set(classKeys + ["*", element.name])
         if let id = element.id { keys.insert("#\(id)") }

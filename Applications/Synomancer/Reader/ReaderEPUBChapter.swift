@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 18
+    static let searchTextVersion = 19
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
@@ -855,7 +855,8 @@ struct ReaderEPUBChapterBuilder {
                         // An authored sibling can influence CSS even when it contributes no layout or text.
                         let selectors = Self.selectorAttributes(of: child)
                         omittedSelectorElements[childPath] = .init(path: childPath, name: child.name.lowercased(),
-                            namespace: child.namespace, attributes: selectors.attributes, language: nil, direction: nil,
+                            namespace: child.namespace, attributes: selectors.attributes,
+                            language: child.attributes["xml:lang"] ?? child.attributes["lang"] ?? context.language, direction: nil,
                             link: nil, image: nil, auxiliaryText: nil, range: 0..<0, selectorURLAttributes: selectors.urls,
                             typePosition: typePosition)
                     } else {
