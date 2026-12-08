@@ -418,14 +418,18 @@ struct ReaderEPUBTypography {
             let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
             let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
             let vertical = output.attribute(verticalForms, at: start, effectiveRange: nil) as? Bool == true
-            let annotation = NSAttributedString(string: reading.text.string, attributes: [
+            let annotation = NSMutableAttributedString(string: reading.text.string, attributes: [
                 .init(kCTFontAttributeName as String): font,
                 .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
                 verticalForms: vertical
             ])
+            Self.applyFontFallbacks(to: annotation)
             return Ruby(source: reading, line: CTLineCreateWithAttributedString(annotation),
                         baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize)
         }
+        Self.applyFontFallbacks(to: output)
+        Self.applyFontFallbacks(to: definitionOutput)
+        try Task.checkCancellation()
         if hasVertical { Self.orientVerticalRuns(in: output, excluding: horizontalRanges) }
         combinedText = if hasVertical, !combinationScopes.isEmpty {
             try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
@@ -447,6 +451,7 @@ struct ReaderEPUBTypography {
                 let vertical = style.mode != .horizontal
                 if vertical { attributes[Self.svgOrientation] = "upright" }
                 let token = NSMutableAttributedString(string: vertical ? "⋮" : "…", attributes: attributes)
+                Self.applyFontFallbacks(to: token)
                 if vertical { Self.formatSVGVerticalForms(in: token) }
                 return token
             }
@@ -504,6 +509,8 @@ struct ReaderEPUBTypography {
             }
             try format(root, inherited: hostStyle, paragraph: nil)
             try Self.applyWordSpacing(to: result, source: original, offset: range.lowerBound, spacings: wordSpacings, scale: textScale)
+            Self.applyFontFallbacks(to: result)
+            try Task.checkCancellation()
             Self.formatSVGVerticalForms(in: result)
             return result
         }
@@ -523,6 +530,7 @@ struct ReaderEPUBTypography {
         let vertical = (mode ?? writingMode) != .horizontal
         style[.init(kCTVerticalFormsAttributeName as String)] = vertical
         let text = NSMutableAttributedString(string: value, attributes: style)
+        Self.applyFontFallbacks(to: text)
         if vertical { Self.orientVerticalRuns(in: text) }
         return text
     }
@@ -1149,24 +1157,96 @@ struct ReaderEPUBTypography {
     }
 
     private static func makeFont(_ key: FontKey, embedded: inout EmbeddedFonts) -> CTFont {
-        var font = CTFontCreateWithName("Georgia" as CFString, key.size, nil)
+        var primary: CTFont?
+        var cascade: [CTFontDescriptor] = []
+        var usesEmbeddedSerif = false
         for family in key.families {
-            if key.useEmbeddedFonts, let authored = embedded.font(for: family, key: key) { return authored }
-            let name: String
-            switch family.lowercased() {
-            case "serif": name = "Georgia"
-            case "sans-serif", "system-ui": name = "Helvetica Neue"
-            case "monospace": name = "Menlo"
-            default: name = family
-            }
-            let option = CTFontCreateWithName(name as CFString, key.size, nil)
-            if [CTFontCopyPostScriptName(option), CTFontCopyFamilyName(option), CTFontCopyFullName(option)].contains(where: {
-                ($0 as String).caseInsensitiveCompare(name) == .orderedSame
-            }) {
-                font = option
-                break
+            let authored = key.useEmbeddedFonts ? embedded.font(for: family, key: key) : nil
+            guard let font = authored ?? installedFont(for: family, key: key) else { continue }
+            if primary == nil {
+                primary = font
+                usesEmbeddedSerif = authored.map(isEmbeddedSerif) ?? false
+            } else {
+                cascade.append(CTFontCopyFontDescriptor(font))
             }
         }
+        let font = primary ?? installedFont(for: "serif", key: key)
+            ?? CTFontCreateWithName("Georgia" as CFString, key.size, nil)
+        if usesEmbeddedSerif, let serif = installedFont(for: "TimesNewRomanPSMT", key: key) {
+            let attributes = [kCTFontCharacterSetAttribute as String: phoneticLetters] as CFDictionary
+            cascade.append(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(serif), attributes))
+        }
+        guard !cascade.isEmpty else { return font }
+        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontCascadeListAttribute as String: cascade] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(font, 0, nil, descriptor)
+    }
+
+    private static func applyFontFallbacks(to text: NSMutableAttributedString) {
+        struct Face {
+            let font: CTFont
+            let coverage: CharacterSet
+        }
+
+        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+        let source = text.string as NSString
+        var families: [CTFont: [Face]] = [:]
+        var changes: [(NSRange, CTFont)] = []
+        text.enumerateAttribute(fontKey, in: NSRange(location: 0, length: source.length)) { value, range, stop in
+            guard !Task.isCancelled else {
+                stop.pointee = true
+                return
+            }
+            guard let value else { return }
+            let font = value as! CTFont
+            if families[font] == nil {
+                let descriptors = CTFontCopyAttribute(font, kCTFontCascadeListAttribute) as? [CTFontDescriptor] ?? []
+                families[font] = descriptors.isEmpty ? [] : [
+                    Face(font: font, coverage: CTFontCopyCharacterSet(font) as CharacterSet)
+                ] + descriptors.map { descriptor in
+                    let candidate = CTFontCreateWithFontDescriptor(descriptor, CTFontGetSize(font), nil)
+                    let coverage = CTFontCopyCharacterSet(candidate) as CharacterSet
+                    let restricted = CTFontDescriptorCopyAttribute(descriptor, kCTFontCharacterSetAttribute) as? CharacterSet
+                    return Face(font: candidate, coverage: restricted.map(coverage.intersection) ?? coverage)
+                }
+            }
+            guard let faces = families[font], let primary = faces.first else { return }
+            var offset = range.location
+            while offset < NSMaxRange(range) {
+                if offset.isMultiple(of: 256), Task.isCancelled {
+                    stop.pointee = true
+                    break
+                }
+                let cluster = source.rangeOfComposedCharacterSequence(at: offset)
+                offset = NSMaxRange(cluster)
+                guard cluster.location >= range.location, offset <= NSMaxRange(range) else { continue }
+                let characters = source.substring(with: cluster)
+                let original = characters.unicodeScalars
+                guard !original.allSatisfy(primary.coverage.contains) else { continue }
+                let composed = characters.precomposedStringWithCanonicalMapping.unicodeScalars
+                guard !composed.allSatisfy(primary.coverage.contains) else { continue }
+                // Resolve full graphemes against the authored order before Core Text's platform fallback.
+                if let face = faces.dropFirst().first(where: {
+                    original.allSatisfy($0.coverage.contains) || composed.allSatisfy($0.coverage.contains)
+                }) {
+                    changes.append((cluster, face.font))
+                }
+            }
+        }
+        for (range, font) in changes { text.addAttribute(fontKey, value: font, range: range) }
+    }
+
+    private static func installedFont(for family: String, key: FontKey) -> CTFont? {
+        let name: String
+        switch family.lowercased() {
+        case "serif": name = "Georgia"
+        case "sans-serif", "system-ui": name = "Helvetica Neue"
+        case "monospace": name = "Menlo"
+        default: name = family
+        }
+        var font = CTFontCreateWithName(name as CFString, key.size, nil)
+        guard [CTFontCopyPostScriptName(font), CTFontCopyFamilyName(font), CTFontCopyFullName(font)].contains(where: {
+            ($0 as String).caseInsensitiveCompare(name) == .orderedSame
+        }) else { return nil }
         var traits: CTFontSymbolicTraits = []
         if key.bold { traits.insert(.boldTrait) }
         if key.italic { traits.insert(.italicTrait) }
@@ -1174,6 +1254,18 @@ struct ReaderEPUBTypography {
             font = CTFontCreateCopyWithSymbolicTraits(font, 0, nil, traits, traits) ?? font
         }
         return settingFeatures(key.features, on: font)
+    }
+
+    private static let phoneticLetters = CharacterSet(charactersIn: "\u{0250}"..."\u{02af}")
+        .union(CharacterSet(charactersIn: "\u{1d00}"..."\u{1dbf}"))
+
+    private static func isEmbeddedSerif(_ font: CTFont) -> Bool {
+        guard let data = CTFontCopyTable(font, CTFontTableTag(kCTFontTableOS2), []),
+              CFDataGetLength(data) >= 34, let bytes = CFDataGetBytePtr(data) else { return false }
+        // The OS/2 table can identify a serif face through its family class or PANOSE Latin Text serif style.
+        let familyClass = bytes[30]
+        return (1...5).contains(familyClass) || familyClass == 7
+            || (familyClass == 0 && bytes[32] == 2 && (2...10).contains(bytes[33]))
     }
 
     private static func settingFeatures(_ features: [String: Int], on font: CTFont) -> CTFont {

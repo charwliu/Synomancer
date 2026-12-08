@@ -328,6 +328,10 @@ SVG 与 XHTML 的 `word-spacing` 按原文元素的样式为普通空格和不�
 
 SVG 和 XHTML 的 `font-variant-ligatures` 支持普通、可选、历史连字及上下文替代字形。关闭可选连字时仍由字体塑形保留书写系统所需的连字。`font-feature-settings` 可指定字体中的 OpenType 特性，例如比例数字。字形按字体内默认设置、`@font-face` 声明、连字属性及显式特性的顺序解析。文字仍保留源字符范围，字形变化后的宽度用于绘制、选区和书内定位。 [CSS 字体特性优先级](https://www.w3.org/TR/css-fonts-4/#feature-precedence) · [CSS 连字属性](https://www.w3.org/TR/css-fonts-4/#font-variant-ligatures-prop)
 
+SVG 和 XHTML 按书稿的 `font-family` 顺序为缺字选择可覆盖整字素的字体，先尝试作者指定的内嵌或系统字体，再使用系统回退。内嵌衬线字体缺少国际音标及语音扩展字形时，若书稿所列字体也未覆盖，优先采用可用的衬线字形。《Sous le vent》将小型大写姓名编码在这些区段。正文绘制使用回退字形的度量，SVG 的绝对定位沿用原稿坐标，选区和 CFI 继续指向原文字素。 [CSS 字体匹配](https://www.w3.org/TR/css-fonts-4/#font-matching-algorithm) · [OpenType OS/2 字体分类](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#panose)
+
+Mac 离屏原生绘制对照《Sous le vent》两种 EPUB 版本的第 2、5、12 页。第 2、5 页的小型大写改用衬线字形，原生选区的横向起点均保持在 0.02 pt 容差内，第 12 页的图像像素一致。M5 iPad 模拟器的 Core Text 诊断核对了同一内嵌字体和作者显式备选字体的顺序。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
+
 固定版式 SVG 的文字可按作者指定的 `inline-size` 自动折行。百分比在横排中以视口宽度为准，在竖排中以视口高度为准。SVG 层按 `white-space`、`word-break`、`overflow-wrap` 和实际字形的进宽安排换行，并逐行应用对齐及作者指定的行高。启用溢出裁剪时，字形、文字选区和命中区域共用裁剪后的几何。折行前后的书内文字定位共用原文偏移。 [SVG 自动折行](https://www.w3.org/TR/SVG2/text.html#TextLayoutAutoWrapped)
 
 书页声明 `text-overflow: ellipsis` 时，原生绘制在溢出行的阅读方向末端留出省略号的位置。横排依双向文字的实际显示顺序决定保留哪些字形，竖排使用纵向的省略号。省略号沿用文字元素的字体、填色和描边。选区仍对应绘制出的原文字，搜索和朗读使用完整原文。被省略字词的搜索结果和书内位置跳转到对应行的省略号。 [SVG 文字溢出规范](https://www.w3.org/TR/SVG2/text.html#TextOverflowProperty)
