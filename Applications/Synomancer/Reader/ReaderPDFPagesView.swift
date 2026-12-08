@@ -2,6 +2,11 @@ import CoreTransferable
 import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 private struct ReaderPDFPageDrag: Codable, Transferable {
     let sidebar: UUID
@@ -150,13 +155,9 @@ private struct ReaderPDFThumbnail: View {
 }
 
 enum ReaderPDFPageExportDestination {
-    case file
-    #if os(iOS)
-    case clipboard, share
-    #endif
+    case file, clipboard, share
 }
 
-#if os(iOS)
 struct ReaderPDFPageOrganizer: View {
     let title: String
     let document: PDFDocument
@@ -217,13 +218,24 @@ struct ReaderPDFPageOrganizer: View {
             grid
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(macOS)
+        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
+        #else
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        #endif
         .accessibilityIdentifier("ReaderPDFPageOrganizer")
         .onAppear(perform: refreshClipboard)
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshClipboard() }
+        .onContinuousHover { phase in
+            if case .active = phase { refreshClipboard() }
+        }
+        #else
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in refreshClipboard() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             refreshClipboard()
         }
+        #endif
         .onChange(of: filter) { selection.removeAll() }
         .accessibilityAction(.escape, close)
     }
@@ -298,7 +310,11 @@ struct ReaderPDFPageOrganizer: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 14)
         .frame(minHeight: 48)
+        #if os(macOS)
+        .background(.bar)
+        #else
         .background(Color(uiColor: .secondarySystemGroupedBackground))
+        #endif
     }
 
     private func pageActions(_ pages: Set<String>, insertionPage: String?, cannotEdit: Bool,
@@ -431,7 +447,11 @@ struct ReaderPDFPageOrganizer: View {
     }
 
     private func refreshClipboard() {
+        #if os(macOS)
+        hasClipboardPDF = NSPasteboard.general.availableType(from: [.pdf]) != nil
+        #else
         hasClipboardPDF = UIPasteboard.general.contains(pasteboardTypes: [UTType.pdf.identifier])
+        #endif
     }
 }
 
@@ -454,6 +474,23 @@ final class ReaderPDFPageShare: Identifiable {
     deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
+#if os(macOS)
+struct ReaderPDFPageShareSheet: View {
+    let pages: ReaderPDFPageShare
+    let completed: @MainActor () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text(pages.url.lastPathComponent).font(.headline)
+            HStack {
+                Button("Done", action: completed).keyboardShortcut(.cancelAction)
+                ShareLink(item: pages.url)
+            }
+        }
+        .padding(24)
+    }
+}
+#elseif os(iOS)
 struct ReaderPDFPageShareSheet: UIViewControllerRepresentable {
     let pages: ReaderPDFPageShare
     let completed: @MainActor () -> Void

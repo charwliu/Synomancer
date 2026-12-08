@@ -17,9 +17,11 @@ struct ReaderEbookProgressBar: View {
     static let horizontalPadding: CGFloat = 40
     static let bottomPadding: CGFloat = 8
     static let footerHeight: CGFloat = 28
-    static let bottomStatusHeight: CGFloat = 32
     #if os(macOS)
+    static let bottomStatusHeight = ReaderRoundButtonLabel.diameter
     static let stripHeight: CGFloat = 16
+    #else
+    static let bottomStatusHeight: CGFloat = 32
     #endif
     private static let height: CGFloat = 47
 

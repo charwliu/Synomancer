@@ -27,15 +27,11 @@ struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
                 Button("Stop Reading", systemImage: "stop") { session.stopReading() }
             }
         } label: {
-            #if os(iOS)
             if round {
                 ReaderRoundButtonLabel(symbol: symbol).accessibilityLabel("Read Aloud")
             } else {
                 Label("Read Aloud", systemImage: symbol)
             }
-            #else
-            Label("Read Aloud", systemImage: symbol)
-            #endif
         }
         .disabled(!session.ready)
     }

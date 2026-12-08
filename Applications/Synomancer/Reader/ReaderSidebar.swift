@@ -112,8 +112,9 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var spreadChapterTitle: String? = nil
     var publicationReadingStatus: String? = nil
     var independentAI: Binding<Bool>? = nil
+    var usesFullReader = false
     var usesGroupedDocumentToolbar = false
-    var iPadToolOptions: AnyView? = nil
+    var documentToolOptions: AnyView? = nil
     @ViewBuilder let reader: () -> Reader
     @ViewBuilder let panel: (ReaderSidebarSection, @escaping () -> Void) -> Panel
     @ViewBuilder let tools: () -> Tools
@@ -144,7 +145,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var usesLeadingDocumentPanel: Bool {
         #if os(macOS)
-        publicationTitle == nil
+        publicationTitle == nil && !usesFullReader
         #else
         false
         #endif
@@ -153,12 +154,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private var controlsVisible: Bool { isActive && controls?.hidden != true }
 
     private var showsPublicationNavigator: Bool {
-        #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .pad && isVisible && publicationTitle != nil
-            && section?.isPublicationNavigation == true
-        #else
-        false
-        #endif
+        usesFullReader && isVisible && publicationTitle != nil && section?.isPublicationNavigation == true
     }
 
     private var showsPublicationSearch: Bool {
@@ -189,7 +185,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        #if os(iOS)
         .overlay {
             if showsPublicationNavigator, let publicationTitle, let current = section {
                 ReaderPublicationNavigator(title: publicationTitle, position: publicationPosition,
@@ -209,10 +204,9 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 .accessibilityIdentifier("ReaderPublicationSearch")
             }
         }
-        #endif
         #if os(macOS)
         .toolbar {
-            if isActive, controls?.hidden != true {
+            if !usesFullReader, controlsVisible {
                 ToolbarItem(placement: .principal) {
                     ReaderWindowToolbarStrip {
                         if publicationTitle != nil {
@@ -235,10 +229,9 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     @ViewBuilder
     private var readerColumn: some View {
-        #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        if usesFullReader {
             if let publicationTitle {
-                ReaderStabilizedTopSafeArea { statusBarInset in
+                withStableTopInset { statusBarInset in
                     VStack(spacing: 0) {
                         publicationHeader(publicationTitle)
                         reader()
@@ -251,14 +244,14 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     .background(publicationChromeBackground, ignoresSafeAreaEdges: .vertical)
                 }
             } else if usesGroupedDocumentToolbar {
-                ReaderStabilizedTopSafeArea { statusBarInset in
+                withStableTopInset { statusBarInset in
                     reader()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .overlay(alignment: .top) {
                             if controlsVisible {
                                 VStack(spacing: 0) {
                                     toolbar
-                                    iPadToolOptions
+                                    documentToolOptions
                                     if let tabBar { tabBar }
                                 }
                                 .padding(.top, statusBarInset)
@@ -270,7 +263,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                         .overlay(alignment: .topTrailing) {
                             if isActive, !controlsVisible, let bookToolbar, bookToolbar.isBookmarked {
                                 bookToolbar.bookmarkButton(round: true, immersive: true)
-                                    .padding(.top, statusBarInset + (iPadToolbarHeight - ReaderRoundButtonLabel.diameter) / 2)
+                                    .padding(.top, statusBarInset + (ReaderPresentation.toolbarHeight - ReaderRoundButtonLabel.diameter) / 2)
                                     .padding(.trailing, 12)
                             }
                         }
@@ -278,16 +271,17 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                             if isActive, let feedback = bookToolbar?.bookmarkFeedback {
                                 Text(feedback.title)
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(controlsVisible ? Color.primary : Color.white)
+                                    .foregroundStyle(controlsVisible && statusBarInset > 0 ? Color.primary : Color.white)
                                     .lineLimit(1)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 3)
                                     .background {
-                                        if !controlsVisible {
+                                        if !controlsVisible || statusBarInset == 0 {
                                             Capsule().fill(.black.opacity(0.72))
                                         }
                                     }
-                                    .frame(height: statusBarInset)
+                                    .padding(.top, statusBarInset == 0 ? ReaderPresentation.toolbarHeight + 4 : 0)
+                                    .frame(height: statusBarInset > 0 ? statusBarInset : nil)
                                     .allowsHitTesting(false)
                                     .accessibilityIdentifier("ReaderPDFBookmarkFeedback")
                             }
@@ -304,18 +298,25 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     .background(.background, ignoresSafeAreaEdges: .top)
             }
         } else {
+            #if os(iOS)
             VStack(spacing: 0) {
                 readerHeader
                 reader().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            #else
+            reader().frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
         }
-        #else
-        reader().frame(maxWidth: .infinity, maxHeight: .infinity)
-        #endif
     }
 
-    #if os(iOS)
-    private var iPadToolbarHeight: CGFloat { 54 }
+    @ViewBuilder
+    private func withStableTopInset<Content: View>(@ViewBuilder content: @escaping (CGFloat) -> Content) -> some View {
+        #if os(iOS)
+        ReaderStabilizedTopSafeArea(content: content)
+        #else
+        content(0)
+        #endif
+    }
 
     @ViewBuilder
     private var readerHeader: some View {
@@ -328,8 +329,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private func publicationHeader(_ title: String) -> some View {
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let feedback = isPad && isActive ? bookToolbar?.bookmarkFeedback?.title : nil
+        let feedback = usesFullReader && isActive ? bookToolbar?.bookmarkFeedback?.title : nil
         let status = feedback ?? (controlsVisible ? publicationReadingStatus : nil)
         let leadingTitle = spreadChapterTitle == nil ? status ?? title : title
         let trailingTitle = spreadChapterTitle.map { status ?? $0 }
@@ -342,7 +342,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             .allowsHitTesting(controlsVisible)
             .accessibilityHidden(!controlsVisible)
         return Group {
-            if isPad || controlsVisible {
+            if usesFullReader || controlsVisible {
                 ViewThatFits(in: .horizontal) {
                     if let trailingTitle {
                         ReaderSpreadTitlebarLayout {
@@ -371,7 +371,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     .scrollIndicators(.hidden)
                 }
                 .overlay(alignment: .trailing) {
-                    if isPad, isActive, !controlsVisible, let bookToolbar, bookToolbar.isBookmarked {
+                    if usesFullReader, isActive, !controlsVisible, let bookToolbar, bookToolbar.isBookmarked {
                         bookToolbar.bookmarkButton(round: true, immersive: true)
                     }
                 }
@@ -393,7 +393,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
         .padding(.horizontal, 12)
-        .frame(height: isPad ? iPadToolbarHeight : 44)
+        .frame(height: usesFullReader ? ReaderPresentation.toolbarHeight : 44)
         .foregroundStyle(publicationTheme == .dark ? Color.white : Color.black)
         .background(publicationChromeBackground)
     }
@@ -409,23 +409,13 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         case .dark: Color(white: 0.10)
         }
     }
-    #endif
-
     private var publicationNavigation: some View {
-        #if os(iOS)
         let ink: Color = publicationTheme == .dark ? .white : .black
-        let showsBack = showsPublicationBackButton
-        #else
-        let ink = Color.primary
-        let showsBack = false
-        #endif
         return HStack(spacing: 12) {
-            if showsBack {
-                #if os(iOS)
+            if showsPublicationBackButton {
                 if let tabBar {
                     ReaderLibraryBackButton { tabBar.select(.library) }
                 }
-                #endif
             } else {
                 if let tabBar { tabBar.navigationMenu }
                 if let navigationToggle { navigationToggle }
@@ -443,27 +433,18 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         HStack(spacing: 12) {
             tools()
             if let bookToolbar {
-                #if os(iOS)
-                if UIDevice.current.userInterfaceIdiom == .pad {
+                if usesFullReader {
                     bookToolbar.otherActions
                     bookToolbar.bookmarkButton(round: true)
                 } else {
                     bookToolbar
                 }
-                #else
-                bookToolbar
-                #endif
             }
         }
     }
 
-    #if !os(macOS)
     private var toolbar: some View {
-        #if os(iOS)
-        let grouped = usesGroupedDocumentToolbar && UIDevice.current.userInterfaceIdiom == .pad
-        #else
-        let grouped = false
-        #endif
+        let grouped = usesGroupedDocumentToolbar && usesFullReader
         return Group {
             if grouped {
                 tools()
@@ -476,23 +457,24 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 }
             }
         }
-        #if os(iOS)
-        .frame(height: grouped ? iPadToolbarHeight : nil)
-        #endif
+        .frame(height: grouped ? ReaderPresentation.toolbarHeight : nil)
         .fixedSize(horizontal: false, vertical: true)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityIdentifier("ReaderToolbar")
     }
-    #endif
 
     private var toolbarItems: some View {
         HStack(spacing: 10) {
-            #if os(iOS)
             if let tabBar {
-                Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
+                if tabBar.showsLibraryTab {
+                    #if os(iOS)
+                    Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
+                    #endif
+                } else {
+                    ReaderLibraryBackButton(dark: usesGroupedDocumentToolbar) { tabBar.select(.library) }
+                }
             }
-            #endif
             if let navigationToggle { navigationToggle }
             if let bookToolbar { bookToolbar }
             tools()
@@ -516,8 +498,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 .frame(width: sidebarWidth)
             if leading { resizeHandle(leading: true) }
         }
-        #if os(iOS)
-        if current == .ai, publicationTitle != nil, UIDevice.current.userInterfaceIdiom == .pad {
+        if current == .ai, publicationTitle != nil, usesFullReader {
             column
                 .background(.background, ignoresSafeAreaEdges: .vertical)
                 .backgroundStyle(Color(cgColor: ReaderEPUBTypography.background(publicationTheme)))
@@ -525,9 +506,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         } else {
             column
         }
-        #else
-        column
-        #endif
     }
 
     private func panelView(_ current: ReaderSidebarSection, close: @escaping () -> Void, showsSections: Bool) -> some View {
@@ -625,6 +603,8 @@ private struct ReaderStabilizedTopSafeArea<Content: View>: View {
         }
     }
 }
+
+#endif
 
 private struct ReaderPublicationPanel<Content: View>: View {
     let close: () -> Void
@@ -830,7 +810,6 @@ private struct ReaderSpreadTitlebarLayout: Layout {
         title.place(at: CGPoint(x: x, y: y), anchor: .leading, proposal: ProposedViewSize(width: width, height: 44))
     }
 }
-#endif
 
 @MainActor
 struct ReaderBookmarkPanel {

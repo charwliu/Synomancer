@@ -15,7 +15,6 @@ struct ReaderEbookFooterPosition {
     var pagesRemaining: Int? = nil
 }
 
-#if os(iOS)
 struct ReaderRoundButtonLabel: View {
     static let diameter: CGFloat = 44
 
@@ -76,7 +75,6 @@ struct ReaderEbookFooterHistoryButton: View {
         }
     }
 }
-#endif
 
 struct ReaderEbookPageFooter: View {
     let position: ReaderEbookFooterPosition?

@@ -58,21 +58,15 @@ struct ReaderBookView: View {
             } else if loadedRevision == cloud.libraryRevision, let catalogPreview {
                 catalogReader(catalogPreview)
             } else {
-                #if os(iOS)
                 if let tabBar, controls?.hidden != true {
                     if !tabBar.showsLibraryTab {
-                        Button("Back", systemImage: "chevron.backward") { tabBar.select(.library) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.circle)
-                            .controlSize(.large)
+                        ReaderLibraryBackButton { tabBar.select(.library) }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
                     }
                     tabBar
                 }
-                #endif
                 openingBook
             }
         }
@@ -146,7 +140,8 @@ struct ReaderBookView: View {
     }
 
     private func catalogReader(_ preview: ReaderLibrary.ReadingPreview) -> some View {
-        ReaderSidebarLayout(section: $reflowSidebar, sections: [.bookmarks, .annotations]) {
+        ReaderSidebarLayout(section: $reflowSidebar, sections: [.bookmarks, .annotations],
+                            usesFullReader: ReaderPresentation.usesFullReader) {
             openingBook
         } panel: { section, _ in
             VStack(spacing: 0) {

@@ -1,4 +1,21 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+enum ReaderPresentation {
+    static let toolbarHeight: CGFloat = 54
+
+    @MainActor static var usesFullReader: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #elseif os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+}
 
 extension EnvironmentValues {
     @Entry var readerTabIsActive = true
@@ -7,12 +24,6 @@ extension EnvironmentValues {
     @Entry var readerBookToolbar: ReaderBookToolbar? = nil
     @Entry var readerPDFRevisionWrites: ReaderPDFRevisionWrites? = nil
 }
-
-#if os(macOS)
-extension EnvironmentValues {
-    @Entry var readerTabBarHeight: CGFloat = 0
-}
-#endif
 
 struct ReaderBookmarkFeedback: Equatable {
     enum Change { case added, removed }
@@ -67,7 +78,6 @@ struct ReaderBookToolbar: View {
 
     func bookmarkButton(round: Bool = false, dark: Bool = false, immersive: Bool = false) -> some View {
         Group {
-            #if os(iOS)
             if round {
                 Button(action: toggleBookmark) {
                     ReaderRoundButtonLabel(symbol: bookmarkIcon, dark: dark && !isBookmarked,
@@ -78,9 +88,6 @@ struct ReaderBookToolbar: View {
             } else {
                 standardBookmarkButton
             }
-            #else
-            standardBookmarkButton
-            #endif
         }
         .accessibilityAddTraits(isBookmarked ? .isSelected : [])
         .accessibilityIdentifier(immersive ? "ReaderImmersiveBookmark" : "ReaderAddBookmark")
@@ -99,7 +106,6 @@ struct ReaderBookToolbar: View {
     }
 }
 
-#if os(iOS)
 struct ReaderLibraryBackButton: View {
     var dark = false
     let action: () -> Void
@@ -113,22 +119,9 @@ struct ReaderLibraryBackButton: View {
         .accessibilityIdentifier("ReaderPublicationBack")
     }
 }
-#endif
-
-struct ReaderImmersiveBookmark: View {
-    var body: some View {
-        Image(systemName: "bookmark.fill")
-            .foregroundStyle(.red)
-            .frame(width: 28, height: 28)
-            .background(.primary.opacity(0.10), in: .circle)
-            .accessibilityLabel("Bookmark")
-            .accessibilityAddTraits(.isSelected)
-            .accessibilityIdentifier("ReaderImmersiveBookmark")
-            .allowsHitTesting(false)
-    }
-}
 
 struct ReaderTabBar: View {
+    static let height: CGFloat = 38
     let tabs: ReaderTabs
     let select: (ReaderTabs.Selection) -> Void
     let close: (String) -> Void
@@ -155,7 +148,7 @@ struct ReaderTabBar: View {
                 scroll.scrollTo(selection, anchor: .center)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: Self.height)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityLabel("Reading Tabs")

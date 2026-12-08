@@ -84,6 +84,28 @@ private struct ReaderCollectionDropFrames: PreferenceKey {
 
 #endif
 
+private struct ReaderLibraryDrops: ViewModifier {
+    let handle: ([ReaderLibraryDrop], String?) -> Bool
+    let importFiles: ([URL]) -> Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        // Resolve both book-row and card anchors in the drop receiver's coordinates.
+        content.backgroundPreferenceValue(ReaderCollectionDropFrames.self) { frames in
+            GeometryReader { geometry in
+                Color.clear.contentShape(.rect)
+                    .dropDestination(for: ReaderLibraryDrop.self) { items, point in
+                        let target = frames.first { geometry[$0.value].contains(point) }?.key
+                        return handle(items, target)
+                    }
+            }
+        }
+        #else
+        content.dropDestination(for: URL.self) { urls, _ in importFiles(urls) }
+        #endif
+    }
+}
+
 private extension View {
     func collectionDropTarget(for bookID: String, drop: @escaping ([ReaderLibraryDrop]) -> Bool) -> some View {
         #if os(macOS)
@@ -154,7 +176,6 @@ struct ReaderLibraryView: View {
     @State private var controls = ReaderControls()
     #if os(macOS)
     @State private var windowWidth: CGFloat = 0
-    @State private var readingTabBarHeight: CGFloat = 0
     @FocusState private var librarySearchFocused: Bool
     @State private var pdfMergeRequest: ReaderPDFMergeRequest?
     @State private var orderedPDFsToMerge: [ReaderBook] = []
@@ -279,19 +300,7 @@ struct ReaderLibraryView: View {
 
     private var isImmersive: Bool { controls.hidden && selection != .library }
 
-    private var usesSeparateReadingPage: Bool {
-        #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .pad
-        #else
-        false
-        #endif
-    }
-
-    #if os(macOS)
-    private var hasEbookTitlebar: Bool {
-        readingTabs.books.contains { selection == .book($0.id) && $0.format != .pdf }
-    }
-    #endif
+    private var usesSeparateReadingPage: Bool { ReaderPresentation.usesFullReader }
 
     private var tabBar: ReaderTabBar? {
         guard usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
@@ -390,25 +399,8 @@ struct ReaderLibraryView: View {
                     }
                 }
             }
-            #if os(macOS)
-            .overlay(alignment: .topLeading) { readingWorkspaceChrome }
-            #endif
         }
     }
-
-    #if os(macOS)
-    @ViewBuilder
-    private var readingWorkspaceChrome: some View {
-        if selection != .library {
-            VStack(alignment: .leading, spacing: 0) {
-                if let tabBar {
-                    tabBar.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readingTabBarHeight = $0 }
-                }
-                if readingNavigationVisible { openBooksSidebar.frame(width: 190) }
-            }
-        }
-    }
-    #endif
 
     private var libraryContent: some View {
         workspace
@@ -425,10 +417,9 @@ struct ReaderLibraryView: View {
         .environment(\.readerReadingPositionWriter, positionWriter)
         #if os(macOS)
         .environment(\.readerWindowWidth, windowWidth)
-        .environment(\.readerTabBarHeight, tabBar == nil ? 0 : readingTabBarHeight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
-        .modifier(ReaderWindowTitleStyle(replacesTitle: selection != .library, transparent: isImmersive,
-                                        retainsToolbarHeight: isImmersive && !hasEbookTitlebar))
+        .toolbar(removing: selection == .library ? nil : .title)
+        .toolbarBackgroundVisibility(isImmersive ? .hidden : .automatic, for: .windowToolbar)
         .onExitCommand { controls.show() }
         #elseif os(iOS)
         .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
@@ -605,21 +596,7 @@ struct ReaderLibraryView: View {
         } detail: {
             libraryDetail
         }
-        #if os(macOS)
-        // A single receiver handles imported files and book moves. Resolve row and card
-        // anchors in the receiver itself so scrolling and the toolbar inset are accounted for.
-        .backgroundPreferenceValue(ReaderCollectionDropFrames.self) { frames in
-            GeometryReader { geometry in
-                Color.clear.contentShape(.rect)
-                    .dropDestination(for: ReaderLibraryDrop.self) { items, point in
-                        let target = frames.first { geometry[$0.value].contains(point) }?.key
-                        return handleLibraryDrop(items, onto: target)
-                    }
-            }
-        }
-        #else
-        .dropDestination(for: URL.self) { urls, _ in importDroppedFiles(urls) }
-        #endif
+        .modifier(ReaderLibraryDrops(handle: handleLibraryDrop, importFiles: importDroppedFiles))
     }
 
     private var notesWorkspace: some View {
@@ -628,9 +605,7 @@ struct ReaderLibraryView: View {
             showShelf(previousShelf)
         }
         .id(cloud.libraryRevision)
-        #if os(iOS)
-        .dropDestination(for: URL.self) { urls, _ in _ = importDroppedFiles(urls) }
-        #endif
+        .modifier(ReaderLibraryDrops(handle: handleLibraryDrop, importFiles: importDroppedFiles))
     }
 
     private var unifiedWorkspace: ReaderUnifiedNotesWorkspace {
@@ -842,8 +817,6 @@ struct ReaderLibraryView: View {
                 Button("Done", systemImage: "xmark", action: onClose)
             }
         }
-        #else
-        ToolbarItem(placement: .navigation) { openNotesButton }
         #endif
         if let onOpenChat {
             ToolbarItem {
