@@ -691,15 +691,21 @@ struct ReaderPositionDragInput: NSViewRepresentable {
         view.input = self
     }
 
+    static func dismantleNSView(_ view: Surface, coordinator: ()) {
+        view.stopMonitoringCancellation()
+    }
+
     final class Surface: NSView {
         var input: ReaderPositionDragInput?
         private var dragging = false
         private var pendingClick: CGPoint?
+        private var cancellationMonitor: Any?
 
         override var acceptsFirstResponder: Bool { true }
 
         override func mouseDown(with event: NSEvent) {
             if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+            monitorCancellation()
             if input?.click != nil { pendingClick = event.locationInWindow }
             else { startDrag(at: event.locationInWindow) }
         }
@@ -710,6 +716,7 @@ struct ReaderPositionDragInput: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
+            stopMonitoringCancellation()
             beginDragIfMoved(to: event.locationInWindow)
             if let origin = pendingClick {
                 pendingClick = nil
@@ -737,10 +744,29 @@ struct ReaderPositionDragInput: NSViewRepresentable {
         }
 
         override func cancelOperation(_ sender: Any?) {
+            stopMonitoringCancellation()
             pendingClick = nil
             guard dragging else { return }
             dragging = false
             input?.cancel()
+        }
+
+        private func monitorCancellation() {
+            guard cancellationMonitor == nil else { return }
+            // The surrounding SwiftUI view can take keyboard focus when the preview appears.
+            cancellationMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window, (event.window ?? NSApp.keyWindow) === window,
+                      event.keyCode == 53, dragging || pendingClick != nil,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
+                cancelOperation(nil)
+                return nil
+            }
+        }
+
+        func stopMonitoringCancellation() {
+            guard let cancellationMonitor else { return }
+            NSEvent.removeMonitor(cancellationMonitor)
+            self.cancellationMonitor = nil
         }
 
         override func keyDown(with event: NSEvent) {

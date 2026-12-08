@@ -24,6 +24,7 @@ struct ReaderEbookProgressBar: View {
     static let bottomStatusHeight: CGFloat = 32
     #endif
     private static let height: CGFloat = 47
+    private static let floatingThumbWidth: CGFloat = 34
 
     static func contains(_ point: CGPoint, in viewport: CGRect) -> Bool {
         let band = CGRect(x: viewport.minX, y: viewport.maxY - bottomPadding - height,
@@ -256,6 +257,7 @@ struct ReaderEbookProgressBar: View {
             let trackInset = floating ? (geometry.size.width - width) / 2 : inset
             let distance = width * displayedFraction
             let thumb = rightToLeft ? width - distance : distance
+            let thumbRadius = floating ? Self.floatingThumbWidth / 2 : inset
             ZStack(alignment: .leading) {
                 if floating {
                     ZStack(alignment: .leading) {
@@ -267,9 +269,9 @@ struct ReaderEbookProgressBar: View {
                             .font(.system(size: 11, weight: .semibold))
                             .rotationEffect(.degrees(90))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 23)
+                            .frame(width: Self.floatingThumbWidth, height: 23)
                             .background(.black.opacity(0.8), in: Capsule())
-                            .offset(x: thumb - 17)
+                            .offset(x: thumb - thumbRadius)
                     }
                     .frame(maxHeight: .infinity, alignment: inBottomStatusArea ? .center : .top)
                 } else {
@@ -303,19 +305,23 @@ struct ReaderEbookProgressBar: View {
             }
             .padding(.horizontal, trackInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .contentShape(.interaction, floating && !tracking && draft == nil
-                          ? Path(CGRect(x: trackInset + thumb - 22, y: 0, width: 44, height: geometry.size.height))
-                          : Path(CGRect(origin: .zero, size: geometry.size)))
             #if os(macOS)
+            .contentShape(.interaction, Path(floating
+                          ? CGRect(x: trackInset - thumbRadius, y: 0, width: width + 2 * thumbRadius,
+                                   height: geometry.size.height)
+                          : CGRect(origin: .zero, size: geometry.size)))
             .overlay {
                 ReaderPositionDragInput(vertical: false,
                                         begin: { cancelled = false; draft = fraction(at: $0, width: width, inset: trackInset) },
                                         update: { if !cancelled { draft = fraction(at: $0, width: width, inset: trackInset) } },
                                         finish: { completeDrag(at: $0, width: width, inset: trackInset) },
                                         cancel: cancel, seek: seekFromKeyboard, step: { stepFromKeyboard($0 != rightToLeft) },
-                                        click: { clickTrack(at: $0, thumb: (trackInset + thumb - inset)...(trackInset + thumb + inset)) })
+                                        click: { clickTrack(at: $0, thumb: (trackInset + thumb - thumbRadius)...(trackInset + thumb + thumbRadius)) })
             }
             #else
+            .contentShape(.interaction, floating && !tracking && draft == nil
+                          ? Path(CGRect(x: trackInset + thumb - 22, y: 0, width: 44, height: geometry.size.height))
+                          : Path(CGRect(origin: .zero, size: geometry.size)))
             .gesture(drag(width: width, inset: trackInset))
             #endif
             .overlay(alignment: .topLeading) {
