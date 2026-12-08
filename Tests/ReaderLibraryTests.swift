@@ -3623,12 +3623,21 @@ struct ReaderLibraryTests {
             (.textBox, CGRect(x: 28, y: 170, width: 110, height: 28), nil, "Research 研究笔记"),
             (.squiggly, CGRect(x: 40, y: 142, width: 90, height: 14), nil, "Wavy underline"),
         ]
-        let marks = inputs.map { kind, bounds, paths, text in
+        var marks = inputs.map { kind, bounds, paths, text in
             let fontSize = kind == .textBox ? ReaderPDFAnnotations.textSize(for: text, in: bounds) : nil
             if kind == .textBox { precondition(fontSize != nil) }
             return ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0", bounds: bounds, kind: kind,
                                  contents: text, color: kind == .signature ? .black : .red, paths: paths,
                                  fontSize: fontSize)
+        }
+        let stamps = [
+            ReaderPDFStamp.standardStamps[0],
+            ReaderPDFStamp(text: "审核完成", standard: nil, color: ReaderPDFStamp.Standard.draft.color)
+        ]
+        marks += stamps.enumerated().map { index, stamp in
+            ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
+                          bounds: CGRect(x: 26, y: 205 + index * 29, width: 115, height: 22),
+                          kind: .stamp, contents: stamp.text, stamp: stamp)
         }
         let edits = marks.map { ReaderPDFMarkEdit(before: nil, after: $0) }
         try await library.applyPDFMarkEdits(edits, for: book.id)
@@ -3668,7 +3677,9 @@ struct ReaderLibraryTests {
         guard let exported = PDFDocument(data: copy), let exportedPage = exported.page(at: 0)
         else { preconditionFailure("Could not reopen annotated PDF copy") }
         precondition(exported.pageCount == pdf.pageCount)
-        let nativeTypes: [PDFAnnotationSubtype] = [.ink, .ink, .line, .circle, .square, .freeText, .init(rawValue: "/Squiggly")]
+        let nativeTypes: [PDFAnnotationSubtype] = [
+            .ink, .ink, .line, .circle, .square, .freeText, .init(rawValue: "/Squiggly"), .stamp, .stamp
+        ]
         for (mark, subtype) in zip(marks, nativeTypes) {
             guard let annotation = exportedPage.annotations.first(where: { $0.value(forAnnotationKey: .name) as? String == mark.id })
             else { preconditionFailure("Native annotation was not exported") }
@@ -3677,6 +3688,13 @@ struct ReaderLibraryTests {
             precondition(annotation.bounds == mark.bounds, "\(mark.kind) exported at \(annotation.bounds), expected \(mark.bounds)")
             if mark.kind == .signature { precondition(annotation.paths?.count == 2) }
             if mark.kind == .textBox { precondition(annotation.contents == mark.contents) }
+            if let stamp = mark.stamp {
+                let actualName = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let expectedName = stamp.standard?.rawValue ?? "Custom"
+                precondition(actualName == expectedName, "Expected stamp \(expectedName), found \(String(describing: actualName))")
+                precondition(annotation.contents == stamp.text && annotation.hasAppearanceStream,
+                             "Stamp \(expectedName) lost its contents or appearance")
+            }
             if mark.kind == .squiggly {
                 precondition(annotation.contents == mark.contents)
                 let points = ReaderPDFAnnotations.squigglyQuadrilaterals(annotation)

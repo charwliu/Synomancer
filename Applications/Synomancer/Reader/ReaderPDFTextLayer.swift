@@ -386,7 +386,7 @@ enum ReaderPDFExportData {
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
-            && !hasSquigglyAnnotations(in: document) {
+            && !hasSquigglyAnnotations(in: document) && !hasNamedStamps(in: document) {
             guard document.write(to: url) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
             let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: navigation)
@@ -423,7 +423,7 @@ enum ReaderPDFExportData {
                                        options: [PDFDocumentWriteOption: Any] = [:],
                                        insertedPages: ReaderPDFInsertedPages) throws -> Data {
         guard var bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
-        bytes = try restoringMarkupGeometry(in: bytes, from: document)
+        bytes = try restoringAnnotationProperties(in: bytes, from: document)
         guard forms.hasWidgets || !labels.isEmpty || insertedPages.hasDestinationsToRestore else { return bytes }
         var output = try IncrementalPDF(source: bytes)
         if forms.hasWidgets {
@@ -450,7 +450,12 @@ enum ReaderPDFExportData {
         }
     }
 
-    static func restoringMarkupGeometry(in bytes: Data, from source: PDFDocument) throws -> Data {
+    static func restoringAnnotationProperties(in bytes: Data, from source: PDFDocument) throws -> Data {
+        let bytes = try restoringMarkupGeometry(in: bytes, from: source)
+        return try restoringStampNames(in: bytes, from: source)
+    }
+
+    private static func restoringMarkupGeometry(in bytes: Data, from source: PDFDocument) throws -> Data {
         guard hasSquigglyAnnotations(in: source) else { return bytes }
         // PDFKit can omit the required geometry and emit a PDF 1.3 header for this PDF 1.4 subtype.
         var versionedBytes = bytes
@@ -483,6 +488,45 @@ enum ReaderPDFExportData {
         guard !changes.isEmpty else { return versionedBytes }
         var output = try IncrementalPDF(source: versionedBytes)
         try output.restoreSquigglyQuadrilaterals(changes)
+        return try output.finish()
+    }
+
+    private static func stampName(_ annotation: PDFAnnotation) -> String? {
+        guard annotation.type == "Stamp",
+              let name = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+              !name.isEmpty, name.utf8.count <= 127,
+              name.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
+        else { return nil }
+        return name
+    }
+
+    private static func hasNamedStamps(in document: PDFDocument) -> Bool {
+        (0..<document.pageCount).contains { index in
+            document.page(at: index)?.annotations.contains { stampName($0) != nil } == true
+        }
+    }
+
+    private static func restoringStampNames(in bytes: Data, from source: PDFDocument) throws -> Data {
+        guard hasNamedStamps(in: source) else { return bytes }
+        guard let written = PDFDocument(data: bytes), written.pageCount == source.pageCount
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        var changes: [Int: [Int: String]] = [:]
+        for index in 0..<source.pageCount {
+            var saved = written.page(at: index)?.annotations.enumerated().filter { $0.element.type == "Stamp" } ?? []
+            for annotation in source.page(at: index)?.annotations ?? [] {
+                guard let name = stampName(annotation) else { continue }
+                let id = annotation.value(forAnnotationKey: .name) as? String
+                let match = id.flatMap { id in saved.firstIndex { $0.element.value(forAnnotationKey: .name) as? String == id } }
+                    ?? saved.firstIndex { $0.element.bounds.matches(annotation.bounds) && $0.element.contents == annotation.contents }
+                guard let match else { continue }
+                let entry = saved.remove(at: match)
+                if name != stampName(entry.element) { changes[index, default: [:]][entry.offset] = name }
+            }
+        }
+        guard !changes.isEmpty else { return bytes }
+        // On pages loaded from a PDF, PDFKit can serialize a custom stamp's name as /Draft.
+        var output = try IncrementalPDF(source: bytes)
+        try output.restoreStampNames(changes)
         return try output.finish()
     }
 
@@ -1664,6 +1708,12 @@ private struct IncrementalPDF {
                 String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double($0))
             }
             fields["QuadPoints"] = Data(("[" + coordinates.joined(separator: " ") + "]").utf8)
+        }
+    }
+
+    mutating func restoreStampNames(_ changes: [Int: [Int: String]]) throws {
+        try rewriteAnnotations(changes, subtype: "Stamp") { _, fields, name in
+            fields["Name"] = Data(("/" + name).utf8)
         }
     }
 

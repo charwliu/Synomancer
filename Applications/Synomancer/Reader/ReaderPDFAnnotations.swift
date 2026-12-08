@@ -1,3 +1,4 @@
+import CoreText
 import PDFKit
 
 #if os(macOS)
@@ -41,6 +42,15 @@ private final class ReaderPDFStyledFreeText: PDFAnnotation {
             bounds = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height - padding)
         }
         super.draw(with: box, in: context)
+    }
+}
+
+private final class ReaderPDFRubberStamp: PDFAnnotation {
+    var stamp: ReaderPDFStamp?
+
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        guard let stamp else { return }
+        ReaderPDFAnnotations.drawStamp(stamp, in: bounds, context: context)
     }
 }
 
@@ -353,7 +363,8 @@ enum ReaderPDFAnnotations {
     }
 
     static func usesPDFReaderAppearance(_ mark: ReaderPDFMark) -> Bool {
-        mark.kind == .textBox || mark.isInlineNote || mark.kind == .squiggly || mark.kind == .ink || mark.kind.isShape
+        mark.kind == .textBox || mark.isInlineNote || mark.kind == .squiggly || mark.kind == .ink
+            || mark.kind == .stamp || mark.kind.isShape
     }
 
     #if os(macOS)
@@ -373,7 +384,7 @@ enum ReaderPDFAnnotations {
         document.insert(workingPage, at: 0)
         for annotation in annotations { workingPage.addAnnotation(annotation) }
         guard let raw = document.dataRepresentation(),
-              let bytes = try? ReaderPDFExportData.restoringMarkupGeometry(in: raw, from: document),
+              let bytes = try? ReaderPDFExportData.restoringAnnotationProperties(in: raw, from: document),
               let copy = PDFDocument(data: bytes),
               let copiedPage = copy.page(at: 0) else {
             for annotation in annotations { workingPage.removeAnnotation(annotation) }
@@ -639,9 +650,15 @@ enum ReaderPDFAnnotations {
         case .ellipse: .circle
         case .arrow: .line
         case .textBox: .freeText
+        case .stamp: .stamp
         }
         let annotation: PDFAnnotation
-        if mark.kind == .ink || mark.kind == .signature {
+        if let stamp = mark.stamp {
+            let rubberStamp = ReaderPDFRubberStamp(bounds: bounds, forType: subtype, withProperties: nil)
+            rubberStamp.stamp = stamp
+            rubberStamp.stampName = stamp.standard?.rawValue ?? "Custom"
+            annotation = rubberStamp
+        } else if mark.kind == .ink || mark.kind == .signature {
             let pen = ReaderPDFStyledPen(bounds: bounds, forType: subtype, withProperties: nil)
             pen.style = mark.penStyle ?? ReaderPDFPenStyle()
             pen.strokes = mark.paths ?? []
@@ -709,6 +726,8 @@ enum ReaderPDFAnnotations {
             if mark.kind == .squiggly { annotation.border = border(width: 0) }
         case .note:
             break
+        case .stamp:
+            annotation.color = mark.stamp.map { platformColor($0.color) } ?? .clear
         }
         if let style = mark.nativeStyle { apply(style, to: annotation, mark: mark, strokeColor: strokeColor) }
         if mark.markupColor != nil { annotation.color = strokeColor }
@@ -754,6 +773,41 @@ enum ReaderPDFAnnotations {
             CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY),
             CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY)
         ]
+    }
+
+    static func drawStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
+        guard bounds.width > 2, bounds.height > 2 else { return }
+        let ink = stamp.color.cgColor
+        let lineWidth = max(0.6, bounds.height * 0.045)
+        let frame = bounds.insetBy(dx: lineWidth, dy: lineWidth)
+        let radius = frame.height * 0.18
+        let outline = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setFillColor(CGColor(srgbRed: 0.97, green: 0.97, blue: 0.96, alpha: 1))
+        context.addPath(outline)
+        context.fillPath()
+        context.setStrokeColor(ink)
+        context.setLineWidth(lineWidth)
+        context.addPath(outline)
+        context.strokePath()
+
+        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, frame.height * 0.55, nil)
+            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, frame.height * 0.55, nil)
+        let text = NSAttributedString(string: stamp.text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): ink
+        ])
+        let line = CTLineCreateWithAttributedString(text)
+        let textBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        guard !textBounds.isEmpty else { return }
+        let scale = min(1, frame.width * 0.88 / textBounds.width)
+        context.translateBy(x: frame.midX, y: frame.midY)
+        context.scaleBy(x: scale, y: scale)
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: -textBounds.midX, y: -textBounds.midY)
+        CTLineDraw(line, context)
     }
 
     private static func underlineRegions(for mark: ReaderPDFMark) -> [CGRect] {

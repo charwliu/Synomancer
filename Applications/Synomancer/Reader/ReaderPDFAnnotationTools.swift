@@ -1,0 +1,145 @@
+import Security
+import SwiftUI
+
+struct ReaderPDFAnnotationToolButton<Icon: View>: View {
+    let title: LocalizedStringKey
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let icon: (Bool) -> Icon
+
+    @State private var hovered = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            icon(selected || (hovered && enabled))
+                .frame(minWidth: 36, minHeight: 34)
+                .background {
+                    if selected || (hovered && enabled) {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.09))
+                    }
+                }
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor)
+                    }
+                }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct ReaderPDFStampPreview: View {
+    let stamp: ReaderPDFStamp
+
+    var body: some View {
+        Canvas { context, size in
+            let width = min(size.width, max(size.height * 1.15, size.height * CGFloat(stamp.text.count) / 4))
+            context.withCGContext { graphics in
+                graphics.saveGState()
+                graphics.translateBy(x: size.width / 2 - width / 2, y: size.height)
+                graphics.scaleBy(x: 1, y: -1)
+                ReaderPDFAnnotations.drawStamp(stamp, in: CGRect(x: 0, y: 0, width: width, height: size.height),
+                                              context: graphics)
+                graphics.restoreGState()
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct ReaderPDFStampToolIcon: View {
+    var color: Color?
+
+    var body: some View {
+        let handle = Path { path in
+            path.move(to: CGPoint(x: 8, y: 14))
+            path.addLine(to: CGPoint(x: 9, y: 10))
+            path.addQuadCurve(to: CGPoint(x: 7, y: 5), control: CGPoint(x: 7, y: 8))
+            path.addQuadCurve(to: CGPoint(x: 11, y: 1.5), control: CGPoint(x: 7, y: 1.5))
+            path.addQuadCurve(to: CGPoint(x: 15, y: 5), control: CGPoint(x: 15, y: 1.5))
+            path.addQuadCurve(to: CGPoint(x: 13, y: 10), control: CGPoint(x: 15, y: 8))
+            path.addLine(to: CGPoint(x: 14, y: 14))
+            path.closeSubpath()
+        }
+        let base = Path(roundedRect: CGRect(x: 2, y: 14, width: 18, height: 6), cornerRadius: 2)
+        ZStack {
+            if let color {
+                handle.fill(color.opacity(0.68))
+                base.fill(color.opacity(0.68))
+            }
+            handle.stroke(.primary, lineWidth: 1.4)
+            base.stroke(.primary, lineWidth: 1.4)
+        }
+        .frame(width: 22, height: 22)
+        .accessibilityHidden(true)
+    }
+}
+
+struct ReaderPDFSignaturePreset: Codable, Identifiable {
+    var id = UUID()
+    let paths: [[CGPoint]]
+    var color = ReaderPDFAnnotationStyle.Color(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)
+
+    static let maximumCount = 12
+    private static let query: [String: String] = [
+        kSecClass as String: kSecClassGenericPassword as String,
+        kSecAttrService as String: "Synomancer.PDFSignatures",
+        kSecAttrAccount as String: "HandwrittenSignatures"
+    ]
+
+    private struct StoreError: LocalizedError {
+        let status: OSStatus
+        var errorDescription: String? { String(localized: "Unable to access saved signatures (\(status)).") }
+    }
+
+    @MainActor static func load() throws -> [Self] {
+        var item = query as [String: Any]
+        item[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(item as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let data = result as? Data else { throw StoreError(status: status) }
+        return try PropertyListDecoder().decode([Self].self, from: data)
+    }
+
+    @MainActor static func store(_ presets: [Self]) throws {
+        if presets.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreError(status: status) }
+            return
+        }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let attributes = [kSecValueData as String: try encoder.encode(presets)]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var insertion = query as [String: Any]
+            insertion[kSecValueData as String] = attributes[kSecValueData as String]
+            insertion[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(insertion as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw StoreError(status: status) }
+    }
+}
+
+struct ReaderPDFSignaturePreview: View {
+    let preset: ReaderPDFSignaturePreset
+    var lineWidth: CGFloat = 2
+
+    var body: some View {
+        Canvas { context, size in
+            let bounds = CGRect(origin: .zero, size: size).insetBy(dx: lineWidth, dy: lineWidth)
+            guard let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: bounds) else { return }
+            context.stroke(ReaderPDFDrawingView.path(for: fitted), with: .color(Color(cgColor: preset.color.cgColor)),
+                           style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+        }
+        .accessibilityHidden(true)
+    }
+}

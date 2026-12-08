@@ -461,7 +461,7 @@ struct ReaderBookmark: Codable, Identifiable, Equatable, Sendable {
 
 struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
-        case highlight, underline, squiggly, strikeOut, note, ink, rectangle, ellipse, arrow, textBox, signature
+        case highlight, underline, squiggly, strikeOut, note, ink, rectangle, ellipse, arrow, textBox, stamp, signature
 
         var id: Self { self }
 
@@ -477,6 +477,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
             case .ellipse: String(localized: "Oval")
             case .arrow: String(localized: "Arrow")
             case .textBox: String(localized: "Text Box")
+            case .stamp: String(localized: "Stamp")
             case .signature: String(localized: "Handwritten Signature")
             }
         }
@@ -528,6 +529,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var shapeStyle: ReaderPDFShapeStyle?
     var penStyle: ReaderPDFPenStyle?
     var noteStyle: ReaderPDFNoteStyle?
+    var stamp: ReaderPDFStamp?
 
     static let maximumPathPoints = 2_048
     var hasEditableText: Bool { kind.hasEditableText || nativeStyle != nil }
@@ -569,8 +571,9 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               textStyle.map({ (kind == .textBox || isInlineNote) && $0.isValid }) ?? true,
               markupColor.map({ kind.isTextMarkup && $0.isValid }) ?? true,
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,
-              penStyle.map({ kind == .ink && $0.isValid }) ?? true,
-              noteStyle.map({ kind == .note && $0.isValid }) ?? true else { return false }
+              penStyle.map({ (kind == .ink || kind == .signature) && $0.isValid }) ?? true,
+              noteStyle.map({ kind == .note && $0.isValid }) ?? true,
+              kind == .stamp ? stamp?.isValid == true : stamp == nil else { return false }
         if let points = quadrilateralPoints {
             guard kind.isTextMarkup,
                   !points.isEmpty, points.count.isMultiple(of: 4), points.count <= Self.maximumPathPoints,
@@ -600,6 +603,64 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
         return ReaderCloudMerge.isFingerprint(nativeOriginID)
             && pageID == ReaderPDFAnchor.originalID(at: pageIndex)
             && id == Self.nativeID(nativeOriginID, for: .init(bookID: bookID, number: libraryGeneration ?? 0))
+    }
+}
+
+struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
+    enum Standard: String, CaseIterable, Codable, Sendable {
+        case approved = "Approved"
+        case rejected = "NotApproved"
+        case draft = "Draft"
+        case final = "Final"
+        case void = "Void"
+        case forComment = "ForComment"
+        case completed = "Completed"
+        case confidential = "Confidential"
+        case forPublicRelease = "ForPublicRelease"
+        case notForPublicRelease = "NotForPublicRelease"
+        case preliminary = "PreliminaryResults"
+        case information = "ForInformation"
+        case signHere = "SignHere"
+        case witness = "Witness"
+        case initialHere = "InitialHere"
+        case check = "Check"
+        case cross = "Cross"
+
+        var label: String {
+            switch self {
+            case .rejected: "NOT APPROVED"
+            case .forComment: "FOR COMMENT"
+            case .forPublicRelease: "FOR PUBLIC RELEASE"
+            case .notForPublicRelease: "NOT FOR PUBLIC RELEASE"
+            case .preliminary: "PRELIMINARY RESULTS"
+            case .information: "INFORMATION ONLY"
+            case .signHere: "SIGN HERE"
+            case .initialHere: "INITIAL HERE"
+            case .check: "✓"
+            case .cross: "✕"
+            default: rawValue.uppercased()
+            }
+        }
+
+        var color: ReaderPDFAnnotationStyle.Color {
+            switch self {
+            case .approved, .final, .completed, .check: .init(red: 0.24, green: 0.42, blue: 0.16, alpha: 1)
+            case .rejected, .void, .signHere, .cross: .init(red: 0.67, green: 0.19, blue: 0.14, alpha: 1)
+            case .witness: .init(red: 0.52, green: 0.33, blue: 0.09, alpha: 1)
+            default: .init(red: 0.21, green: 0.30, blue: 0.58, alpha: 1)
+            }
+        }
+    }
+
+    let text: String
+    let standard: Standard?
+    let color: ReaderPDFAnnotationStyle.Color
+
+    static let standardStamps = Standard.allCases.map { Self(text: $0.label, standard: $0, color: $0.color) }
+    var id: String { standard?.rawValue ?? text }
+    var isValid: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.unicodeScalars.count <= 64
+            && !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) && color.isValid
     }
 }
 
