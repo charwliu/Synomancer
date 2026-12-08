@@ -54,6 +54,15 @@ private final class ReaderPDFRubberStamp: PDFAnnotation {
     }
 }
 
+private final class ReaderPDFStickyNote: PDFAnnotation {
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        if let page { page.transform(context, for: box) }
+        ReaderPDFAnnotations.drawNoteIcon(in: bounds, fill: color.cgColor, context: context)
+    }
+}
+
 private final class ReaderPDFStyledShape: PDFAnnotation {
     var shape: ReaderPDFMark.Kind = .rectangle
     var style = ReaderPDFShapeStyle()
@@ -107,11 +116,12 @@ private struct ReaderPDFUnderlineWave {
     let stroke: CGFloat
 
     init(region: CGRect) {
-        stroke = min(1.55, min(region.width, region.height) / 4)
-        let amplitude = min(1.35, region.height / 5)
+        stroke = min(0.9, min(region.width, region.height) / 4)
+        let amplitude = min(1.05, region.height / 5)
         let left = region.minX + stroke / 2
         let width = region.width - stroke
-        let baseline = region.minY + stroke / 2 + amplitude
+        let gap = min(2.2, region.height * 0.12)
+        let baseline = region.minY - gap - stroke / 2 - amplitude
         let waves = max(1, Int(min(128, width / 6).rounded()))
         let period = width / CGFloat(waves)
         let segments = waves * 2
@@ -126,6 +136,8 @@ private struct ReaderPDFUnderlineWave {
         }
         path = wave
     }
+
+    var paintedBounds: CGRect { path.boundingBoxOfPath.insetBy(dx: -stroke / 2, dy: -stroke / 2) }
 }
 
 enum ReaderPDFPenDrawing {
@@ -151,15 +163,9 @@ enum ReaderPDFPenDrawing {
             }
             let last = points.count - 1
             for index in 0..<last {
-                let start = points[index]
                 let end = points[index + 1]
-                let previous = points[max(0, index - 1)]
-                let next = points[min(last, index + 2)]
-                let firstControl = CGPoint(x: start.x + (end.x - previous.x) / 6,
-                                           y: start.y + (end.y - previous.y) / 6)
-                let secondControl = CGPoint(x: end.x + (start.x - next.x) / 6,
-                                            y: end.y + (start.y - next.y) / 6)
-                context.addCurve(to: end, control1: firstControl, control2: secondControl)
+                let controls = curveControls(in: points, from: index)
+                context.addCurve(to: end, control1: controls.first, control2: controls.second)
                 if style.variableWidth {
                     let progress = (CGFloat(index) + 0.5) / CGFloat(last)
                     context.setLineWidth(style.width * (0.5 + 0.5 * sin(progress * .pi)))
@@ -170,6 +176,34 @@ enum ReaderPDFPenDrawing {
             if !style.variableWidth { context.strokePath() }
             else { context.beginPath() }
         }
+    }
+
+    static func contains(_ point: CGPoint, in strokes: [[CGPoint]], width: CGFloat) -> Bool {
+        let path = CGMutablePath()
+        for points in strokes where points.count >= 2 {
+            path.move(to: points[0])
+            if points.count == 2 {
+                path.addLine(to: points[1])
+                continue
+            }
+            for index in 0..<(points.count - 1) {
+                let controls = curveControls(in: points, from: index)
+                path.addCurve(to: points[index + 1], control1: controls.first, control2: controls.second)
+            }
+        }
+        return path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1).contains(point)
+    }
+
+    private static func curveControls(in points: [CGPoint], from index: Int) -> (first: CGPoint, second: CGPoint) {
+        let start = points[index]
+        let end = points[index + 1]
+        let previous = points[max(0, index - 1)]
+        let next = points[min(points.count - 1, index + 2)]
+        let first = CGPoint(x: start.x + (end.x - previous.x) / 6,
+                            y: start.y + (end.y - previous.y) / 6)
+        let second = CGPoint(x: end.x + (start.x - next.x) / 6,
+                             y: end.y + (start.y - next.y) / 6)
+        return (first, second)
     }
 }
 
@@ -413,10 +447,63 @@ enum ReaderPDFAnnotations {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    static func resizedTextBounds(_ bounds: CGRect, on page: CGRect, width: CGFloat, rotated: Bool) -> CGRect {
-        let limit = rotated ? page.height : page.maxX - bounds.minX
-        let width = min(limit, max(min(24, limit), width))
-        return CGRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)
+    static func transformingDrawing(_ mark: ReaderPDFMark, to bounds: CGRect) -> ReaderPDFMark? {
+        guard mark.kind.hasDrawingHandles, !mark.bounds.isEmpty, !bounds.isEmpty else { return nil }
+        var updated = mark
+        updated.bounds = bounds
+        updated.paths = mark.paths?.map { path in
+            path.map { point in
+                let x = (point.x - mark.bounds.minX) / mark.bounds.width
+                let y = (point.y - mark.bounds.minY) / mark.bounds.height
+                return CGPoint(x: min(bounds.maxX, bounds.minX + x * bounds.width),
+                               y: min(bounds.maxY, bounds.minY + y * bounds.height))
+            }
+        }
+        return updated.hasValidGeometry ? updated : nil
+    }
+
+    static func movingDrawingEndpoint(_ mark: ReaderPDFMark, at index: Int, by delta: CGSize,
+                                      in page: CGRect) -> ReaderPDFMark? {
+        guard mark.kind == .arrow, let original = mark.paths?.first, original.count == 2,
+              original.indices.contains(index) else { return nil }
+        var points = original
+        let old = points[index]
+        points[index] = CGPoint(x: min(page.maxX, max(page.minX, old.x + delta.width)),
+                                y: min(page.maxY, max(page.minY, old.y + delta.height)))
+        let fixed = points[1 - index]
+        guard hypot(fixed.x - points[index].x, fixed.y - points[index].y) >= 1 else { return nil }
+        let left = min(original[0].x, original[1].x) - mark.bounds.minX
+        let bottom = min(original[0].y, original[1].y) - mark.bounds.minY
+        let right = mark.bounds.maxX - max(original[0].x, original[1].x)
+        let top = mark.bounds.maxY - max(original[0].y, original[1].y)
+        let x = min(points[0].x, points[1].x) - left
+        let y = min(points[0].y, points[1].y) - bottom
+        var updated = mark
+        updated.bounds = CGRect(x: x, y: y, width: max(1, max(points[0].x, points[1].x) + right - x),
+                                height: max(1, max(points[0].y, points[1].y) + top - y))
+        updated.paths = [points]
+        return updated.hasValidGeometry ? updated : nil
+    }
+
+    static func resizedTextBounds(_ bounds: CGRect, on page: CGRect, outwardBy delta: CGFloat,
+                                  sideways: Bool, fromMinimum: Bool) -> CGRect {
+        let start = sideways ? bounds.minY : bounds.minX
+        let end = sideways ? bounds.maxY : bounds.maxX
+        let limit = fromMinimum ? (sideways ? page.minY : page.minX) : (sideways ? page.maxY : page.maxX)
+        let available = fromMinimum ? end - limit : limit - start
+        let width = min(available, max(min(24, available), end - start + delta))
+        let origin = fromMinimum ? end - width : start
+        if sideways {
+            return CGRect(x: bounds.minX, y: origin, width: bounds.width, height: width)
+        }
+        return CGRect(x: origin, y: bounds.minY, width: width, height: bounds.height)
+    }
+
+    static func textResizeAnchor(_ displayed: CGRect, sideways: Bool) -> CGRect {
+        guard sideways else { return displayed }
+        // Storage uses width in text coordinates and maxY as the top anchor, even for rotated text.
+        return CGRect(x: displayed.minX, y: displayed.maxY - displayed.width,
+                      width: displayed.height, height: displayed.width)
     }
 
     static func textPlacement(at point: CGPoint, in page: CGRect) -> CGRect {
@@ -635,9 +722,12 @@ enum ReaderPDFAnnotations {
         guard mark.hasValidGeometry else { return nil }
         let inlineNote = mark.isInlineNote && page != nil
         let textStyle = mark.textStyle ?? (inlineNote ? ReaderPDFTextStyle() : nil)
+        let waveRegions = mark.kind == .squiggly ? underlineRegions(for: mark) : []
         let bounds = if let textStyle, let page {
             inlineTextBounds(for: mark.contents, style: textStyle, anchor: mark.bounds,
                              in: page.bounds(for: .cropBox), resizeWidth: inlineNote && mark.bounds.width <= 24)
+        } else if !waveRegions.isEmpty {
+            waveRegions.reduce(mark.bounds) { $0.union(ReaderPDFUnderlineWave(region: $1).paintedBounds) }
         } else { mark.bounds }
         let subtype: PDFAnnotationSubtype = switch mark.kind {
         case .highlight: .highlight
@@ -658,6 +748,8 @@ enum ReaderPDFAnnotations {
             rubberStamp.stamp = stamp
             rubberStamp.stampName = stamp.standard?.rawValue ?? "Custom"
             annotation = rubberStamp
+        } else if mark.isStickyNote, mark.nativeOriginID == nil || mark.noteStyle != nil {
+            annotation = ReaderPDFStickyNote(bounds: bounds, forType: subtype, withProperties: nil)
         } else if mark.kind == .ink || mark.kind == .signature {
             let pen = ReaderPDFStyledPen(bounds: bounds, forType: subtype, withProperties: nil)
             pen.style = mark.penStyle ?? ReaderPDFPenStyle()
@@ -665,7 +757,7 @@ enum ReaderPDFAnnotations {
             annotation = pen
         } else if mark.kind == .squiggly {
             let underline = ReaderPDFWavyUnderline(bounds: bounds, forType: subtype, withProperties: nil)
-            underline.regions = underlineRegions(for: mark)
+            underline.regions = waveRegions
             underline.pageQuadrilaterals = markupQuadrilaterals(for: mark)
             annotation = underline
         } else if let shapeStyle = mark.shapeStyle {
@@ -688,7 +780,7 @@ enum ReaderPDFAnnotations {
         annotation.shouldPrint = true
         annotation.userName = "Synomancer"
         _ = annotation.setValue(mark.id, forAnnotationKey: .name)
-        let strokeColor = defaultColor(for: mark)
+        let strokeColor = mark.isStickyNote && mark.color == nil ? .yellow : defaultColor(for: mark)
         annotation.color = mark.kind == .highlight ? strokeColor.withAlphaComponent(0.55) : strokeColor
 
         annotation.contents = mark.contents.isEmpty ? nil : mark.contents
@@ -775,6 +867,27 @@ enum ReaderPDFAnnotations {
         ]
     }
 
+    static func contains(_ point: CGPoint, in mark: ReaderPDFMark, bounds: CGRect, tolerance: CGFloat) -> Bool {
+        switch mark.kind {
+        case .note, .textBox, .stamp:
+            return bounds.contains(point)
+        case .rectangle, .ellipse, .arrow:
+            return ReaderPDFShapeDrawing.contains(point, in: mark, tolerance: tolerance)
+        case .ink, .signature:
+            let width = mark.penStyle?.width ?? mark.nativeStyle?.lineWidth ?? 2.2
+            let margin = width / 2 + tolerance
+            guard bounds.insetBy(dx: -margin, dy: -margin).contains(point), let paths = mark.paths else { return false }
+            return ReaderPDFPenDrawing.contains(point, in: paths, width: width + 2 * tolerance)
+        case .squiggly:
+            return underlineRegions(for: mark).contains {
+                let painted = ReaderPDFUnderlineWave(region: $0).paintedBounds
+                return $0.union(painted).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+            }
+        case .highlight, .underline, .strikeOut:
+            return underlineRegions(for: mark).contains { $0.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }
+        }
+    }
+
     static func drawStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {
         guard bounds.width > 2, bounds.height > 2 else { return }
         let ink = stamp.color.cgColor
@@ -808,6 +921,43 @@ enum ReaderPDFAnnotations {
         context.textMatrix = .identity
         context.textPosition = CGPoint(x: -textBounds.midX, y: -textBounds.midY)
         CTLineDraw(line, context)
+    }
+
+    static func usesNoteIcon(_ annotation: PDFAnnotation) -> Bool {
+        annotation is ReaderPDFStickyNote
+    }
+
+    static func drawNoteIcon(in bounds: CGRect, fill: CGColor, context: CGContext) {
+        let side = min(bounds.width, bounds.height)
+        guard side > 0 else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: bounds.midX - side / 2, y: bounds.midY - side / 2)
+        context.scaleBy(x: side, y: side)
+        context.setLineWidth(0.033)
+        context.setLineJoin(.round)
+        context.setStrokeColor(gray: 0, alpha: 1)
+        context.setFillColor(fill)
+        let tile = CGPath(roundedRect: CGRect(x: 0.04, y: 0.04, width: 0.92, height: 0.92),
+                          cornerWidth: 0.05, cornerHeight: 0.05, transform: nil)
+        context.addPath(tile)
+        context.drawPath(using: .fillStroke)
+        let bubble = CGMutablePath()
+        bubble.move(to: CGPoint(x: 0.31, y: 0.34))
+        bubble.addCurve(to: CGPoint(x: 0.15, y: 0.55), control1: CGPoint(x: 0.20, y: 0.39),
+                        control2: CGPoint(x: 0.15, y: 0.46))
+        bubble.addCurve(to: CGPoint(x: 0.50, y: 0.80), control1: CGPoint(x: 0.15, y: 0.69),
+                        control2: CGPoint(x: 0.31, y: 0.80))
+        bubble.addCurve(to: CGPoint(x: 0.85, y: 0.55), control1: CGPoint(x: 0.69, y: 0.80),
+                        control2: CGPoint(x: 0.85, y: 0.69))
+        bubble.addCurve(to: CGPoint(x: 0.48, y: 0.30), control1: CGPoint(x: 0.85, y: 0.41),
+                        control2: CGPoint(x: 0.69, y: 0.30))
+        bubble.addQuadCurve(to: CGPoint(x: 0.25, y: 0.19), control: CGPoint(x: 0.38, y: 0.21))
+        bubble.addQuadCurve(to: CGPoint(x: 0.31, y: 0.34), control: CGPoint(x: 0.31, y: 0.26))
+        bubble.closeSubpath()
+        context.setFillColor(gray: 1, alpha: 1)
+        context.addPath(bubble)
+        context.drawPath(using: .fillStroke)
     }
 
     private static func underlineRegions(for mark: ReaderPDFMark) -> [CGRect] {

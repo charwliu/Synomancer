@@ -293,6 +293,10 @@ private final class ReaderPDFAnnotationSurface: NSView {
 
     var pages: [Page] = [] { didSet { needsDisplay = true } }
     var displayBox: PDFDisplayBox = .cropBox
+    var annotationMove: (annotation: PDFAnnotation, offset: CGSize)? { didSet { needsDisplay = true } }
+    var drawingPreview: (original: PDFAnnotation, replacement: PDFAnnotation)? {
+        didSet { needsDisplay = true }
+    }
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: CGPoint) -> NSView? { nil }
@@ -304,10 +308,14 @@ private final class ReaderPDFAnnotationSurface: NSView {
         for page in pages where page.frame.intersects(dirtyRect) {
             context.saveGState()
             context.clip(to: page.frame)
-            context.translateBy(x: page.frame.minX, y: page.frame.maxY)
-            context.scaleBy(x: page.scale.width, y: -page.scale.height)
-            for annotation in page.annotations {
+            for original in page.annotations {
+                let annotation = drawingPreview.flatMap { $0.original === original ? $0.replacement : nil } ?? original
                 context.saveGState()
+                context.translateBy(x: page.frame.minX, y: page.frame.maxY)
+                if let move = annotationMove, move.annotation === annotation {
+                    context.translateBy(x: move.offset.width, y: move.offset.height)
+                }
+                context.scaleBy(x: page.scale.width, y: -page.scale.height)
                 annotation.draw(with: displayBox, in: context)
                 context.restoreGState()
             }
@@ -340,7 +348,8 @@ final class ReaderPDFNavigationView: PDFView {
         for page in visible {
             let previous = Set(surfaceAnnotations[page] ?? [])
             let annotations = page.annotations.filter {
-                Self.surfaceAnnotationTypes.contains($0.type ?? "") && ($0.shouldDisplay || previous.contains($0))
+                (Self.surfaceAnnotationTypes.contains($0.type ?? "") || ReaderPDFAnnotations.usesNoteIcon($0))
+                    && ($0.shouldDisplay || previous.contains($0))
             }
             for annotation in annotations where annotation.shouldDisplay { annotation.shouldDisplay = false }
             surfaceAnnotations[page] = annotations.isEmpty ? nil : annotations
@@ -370,7 +379,18 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
+    func previewAnnotationMove(_ annotation: PDFAnnotation?, offset: CGSize = .zero) {
+        annotationSurface.annotationMove = annotation.map { ($0, offset) }
+    }
+
+    func previewDrawing(_ original: PDFAnnotation, as replacement: PDFAnnotation?) {
+        replacement?.page = original.page
+        annotationSurface.drawingPreview = replacement.map { (original, $0) }
+    }
+
     func resetAnnotationSurface() {
+        previewAnnotationMove(nil)
+        annotationSurface.drawingPreview = nil
         for annotations in surfaceAnnotations.values {
             for annotation in annotations { annotation.shouldDisplay = true }
         }
@@ -390,6 +410,19 @@ final class ReaderPDFNavigationView: PDFView {
 
     func screenAnnotations(on page: PDFPage) -> [PDFAnnotation] {
         surfaceAnnotations[page]?.filter { $0.page === page } ?? []
+    }
+
+    func editableAnnotation(at location: CGPoint, marks: [ReaderPDFMark],
+                            rendered: [String: PDFAnnotation]) -> ReaderPDFMark? {
+        guard let page = page(for: location, nearest: false) else { return nil }
+        let point = convert(location, to: page)
+        let tolerance = 4 / max(scaleFactor, 0.01)
+        let displayedOnSurface = surfaceAnnotations[page] ?? []
+        return marks.last { mark in
+            guard let annotation = rendered[mark.id], annotation.page === page,
+                  annotation.shouldDisplay || displayedOnSurface.contains(where: { $0 === annotation }) else { return false }
+            return ReaderPDFAnnotations.contains(point, in: mark, bounds: annotation.bounds, tolerance: tolerance)
+        }
     }
 
     func forgetScreenAnnotation(_ annotation: PDFAnnotation) {

@@ -486,6 +486,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
 
         var isShape: Bool { self == .rectangle || self == .ellipse || self == .arrow }
 
+        var hasDrawingHandles: Bool { isShape || self == .ink || self == .stamp || self == .signature }
+
         var isTextMarkup: Bool {
             switch self {
             case .highlight, .underline, .squiggly, .strikeOut: true
@@ -670,7 +672,7 @@ struct ReaderPDFNoteStyle: Codable, Equatable, Sendable {
         var id: Self { self }
     }
 
-    var color: ReaderPDFAnnotationStyle.Color? = .init(red: 1, green: 0.96, blue: 0.65, alpha: 1)
+    var color: ReaderPDFAnnotationStyle.Color? = .init(red: 1, green: 0.94, blue: 0, alpha: 1)
     var size: CGFloat = 12
     var weight = Weight.regular
 
@@ -852,6 +854,7 @@ enum ReaderFailure: LocalizedError {
     case pdfEditPending
     case pdfMarkChanged
     case pdfTextBoxOverflow
+    case unsupportedPDFBodyText
     case invalidEdition
     case editionChanged
     case unsupportedPDFEdit
@@ -934,6 +937,8 @@ enum ReaderFailure: LocalizedError {
             String(localized: "An annotation changed in another window or device. Try again with the latest annotations.")
         case .pdfTextBoxOverflow:
             String(localized: "Use a larger text box or shorten the text.")
+        case .unsupportedPDFBodyText:
+            String(localized: "This line cannot be edited directly. You can add new page text in an empty area.")
         case .invalidEdition: String(localized: "Choose a valid EPUB and enter the converter name and version.")
         case .editionChanged: String(localized: "The reading edition changed. Reopen the edition list and try again.")
         case .unsupportedPDFEdit:

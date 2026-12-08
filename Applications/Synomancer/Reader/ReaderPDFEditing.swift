@@ -11,6 +11,7 @@ enum ReaderPDFEditing {
         case blank(after: String)
         case insert(PDFDocument, after: String)
         case retain(Set<String>)
+        case bodyText(ReaderPDFBodyText.Edit)
     }
 
     enum Direction: String, Codable, Sendable { case earlier, later }
@@ -61,6 +62,7 @@ enum ReaderPDFEditing {
         case blank(after: String)
         case insert(after: String)
         case retain(Set<String>)
+        case bodyText(ReaderPDFBodyText.Edit)
 
         var needsInsertedDocument: Bool {
             if case .insert = self { return true }
@@ -78,6 +80,7 @@ enum ReaderPDFEditing {
         case .blank(let page): (.blank(after: page), nil)
         case .insert(let document, let page): (.insert(after: page), document)
         case .retain(let pages): (.retain(pages), nil)
+        case .bodyText(let edit): (.bodyText(edit), nil)
         }
     }
 
@@ -98,6 +101,10 @@ enum ReaderPDFEditing {
             guard let inserted else { throw ReaderFailure.unsupportedPDFEdit }
             change = .insert(inserted, after: page)
         case .retain(let pages): change = .retain(pages)
+        case .bodyText:
+            guard !isProtected(document), document.allowsDocumentChanges, document.pageCount == pageIDs.count
+            else { throw ReaderFailure.unsupportedPDFEdit }
+            return pageIDs
         }
         return try apply(change, document: document, pageIDs: pageIDs)
     }
@@ -360,6 +367,8 @@ enum ReaderPDFEditing {
             updated = retained
         case .retain(let ids):
             return try apply(.delete(Set(pageIDs).subtracting(ids)), document: document, pageIDs: pageIDs)
+        case .bodyText:
+            throw ReaderFailure.unsupportedPDFEdit
         case .move(let ids, let direction):
             switch direction {
             case .earlier:

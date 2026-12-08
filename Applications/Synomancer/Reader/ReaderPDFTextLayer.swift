@@ -947,6 +947,17 @@ private struct PDFScanner {
     let bytes: Data
     var cursor: Int
 
+    mutating func contentValue() throws -> (value: PDFValue, keyword: String?)? {
+        skipWhitespace()
+        guard cursor < bytes.count else { return nil }
+        let value = try value()
+        let byte = bytes[value.range.lowerBound]
+        guard case .scalar = value.kind,
+              byte != 40, byte != 60 else { return (value, nil) }
+        let token = String(decoding: bytes[value.range], as: UTF8.self)
+        return (value, Double(token) != nil || ["true", "false", "null"].contains(token) ? nil : token)
+    }
+
     mutating func token() throws -> String {
         skipWhitespace()
         let start = cursor
@@ -1045,6 +1056,218 @@ private struct PDFScanner {
 
     private static func delimiter(_ byte: UInt8) -> Bool {
         whitespace(byte) || [37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(byte)
+    }
+}
+
+private struct PDFBodyTextShows {
+    struct Show {
+        let origin: CGPoint
+        let operand: Range<Int>
+        let replacement: Data
+        let font: String?
+    }
+
+    private struct State {
+        var graphics = CGAffineTransform.identity
+        var leading: CGFloat = 0
+        var rendering = 0
+        var font: String?
+    }
+
+    let shows: [Show]
+
+    init(_ bytes: Data) throws {
+        var scanner = PDFScanner(bytes: bytes, cursor: 0)
+        var state = State()
+        var graphicsStack: [State] = []
+        var line: CGAffineTransform?
+        var operands: [PDFValue] = []
+        var shows: [Show] = []
+        while let token = try scanner.contentValue() {
+            guard let keyword = token.keyword else {
+                guard operands.count < 512 else { throw ReaderFailure.unsupportedPDFBodyText }
+                operands.append(token.value)
+                continue
+            }
+            func numbers(_ count: Int) throws -> [CGFloat] {
+                guard operands.count == count else { throw ReaderFailure.unsupportedPDFBodyText }
+                return try operands.map {
+                    guard let value = Double(String(decoding: bytes[$0.range], as: UTF8.self)), value.isFinite else {
+                        throw ReaderFailure.unsupportedPDFBodyText
+                    }
+                    return CGFloat(value)
+                }
+            }
+            switch keyword {
+            case "BI":
+                // An inline image can contain bytes that look like PDF operators.
+                throw ReaderFailure.unsupportedPDFBodyText
+            case "q":
+                graphicsStack.append(state)
+            case "Q":
+                guard let previous = graphicsStack.popLast() else { throw ReaderFailure.unsupportedPDFBodyText }
+                state = previous
+            case "cm", "Tm":
+                let n = try numbers(6)
+                let transform = CGAffineTransform(a: n[0], b: n[1], c: n[2], d: n[3], tx: n[4], ty: n[5])
+                if keyword == "cm" { state.graphics = transform.concatenating(state.graphics) }
+                else { line = transform }
+            case "BT":
+                line = .identity
+            case "ET":
+                line = nil
+            case "Td", "TD":
+                let n = try numbers(2)
+                if keyword == "TD" { state.leading = -n[1] }
+                line = line?.translatedBy(x: n[0], y: n[1])
+            case "TL":
+                state.leading = try numbers(1)[0]
+            case "Tf":
+                if let operand = operands.first, case .name(let font) = operand.kind { state.font = font }
+            case "Tr":
+                let value = try numbers(1)[0]
+                guard (0...7).contains(value) else { throw ReaderFailure.unsupportedPDFBodyText }
+                state.rendering = Int(value)
+            case "T*":
+                line = line?.translatedBy(x: 0, y: -state.leading)
+            case "Tj", "TJ", "'", "\"":
+                if keyword == "'" || keyword == "\"" { line = line?.translatedBy(x: 0, y: -state.leading) }
+                if let line, let operand = operands.last, state.rendering < 3 {
+                    let placement = line.concatenating(state.graphics)
+                    if abs(placement.b) < 0.001, abs(placement.c) < 0.001, placement.a > 0, placement.d > 0 {
+                        let hasString: Bool
+                        if case .array(let values) = operand.kind {
+                            hasString = values.contains { bytes[$0.range.lowerBound] == 40 || bytes[$0.range.lowerBound] == 60 }
+                        } else {
+                            hasString = operand.range.count > 2 && (bytes[operand.range.lowerBound] == 40
+                                || bytes[operand.range.lowerBound] == 60)
+                        }
+                        if hasString {
+                            shows.append(Show(origin: CGPoint(x: placement.tx, y: placement.ty), operand: operand.range,
+                                              replacement: Data((keyword == "TJ" ? "[]" : "()").utf8), font: state.font))
+                        }
+                    }
+                }
+            default:
+                break
+            }
+            operands.removeAll(keepingCapacity: true)
+        }
+        self.shows = shows
+    }
+
+    func line(near bounds: CGRect) throws -> [Show] {
+        let margin = min(2, bounds.height / 8)
+        let candidates = shows.filter {
+            $0.origin.x >= bounds.minX - margin && $0.origin.x <= bounds.maxX + margin
+                && $0.origin.y >= bounds.minY - margin && $0.origin.y <= bounds.maxY
+        }
+        guard let start = candidates.min(by: {
+            abs($0.origin.x - bounds.minX) < abs($1.origin.x - bounds.minX)
+        }), abs(start.origin.x - bounds.minX) <= margin else { throw ReaderFailure.unsupportedPDFBodyText }
+        return candidates.filter { abs($0.origin.y - start.origin.y) <= 0.75 }
+    }
+}
+
+extension ReaderPDFBodyText {
+    #if os(macOS)
+    static func installedFont(for selection: PDFSelection, on page: PDFPage, size: CGFloat) -> NSFont? {
+        guard let pageRef = page.pageRef, let bytes = try? pageContent(pageRef),
+              let shows = try? PDFBodyTextShows(bytes).line(near: selection.bounds(for: page)),
+              let resource = shows.first?.font else { return nil }
+        let stream = CGPDFContentStreamCreateWithPage(pageRef)
+        defer { CGPDFContentStreamRelease(stream) }
+        guard let object = CGPDFContentStreamGetResource(stream, "Font", resource) else { return nil }
+        var font: CGPDFDictionaryRef?
+        var base: UnsafePointer<CChar>?
+        guard CGPDFObjectGetValue(object, .dictionary, &font), let font,
+              CGPDFDictionaryGetName(font, "BaseFont", &base), let base else { return nil }
+        let name = String(cString: base).components(separatedBy: "+").last ?? ""
+        let postScriptName = name.hasSuffix("-Identity-H") ? String(name.dropLast("-Identity-H".count)) : name
+        return NSFont(name: postScriptName, size: size)
+    }
+    #endif
+
+    static func write(_ edit: Edit, on index: Int, into file: URL) throws {
+        guard edit.isValid else { throw ReaderFailure.unsupportedPDFBodyText }
+        let source = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard let document = PDFDocument(data: source), let page = document.page(at: index),
+              let pageRef = page.pageRef else { throw ReaderFailure.unsupportedPDFBodyText }
+        let crop = page.bounds(for: .cropBox)
+        guard crop.insetBy(dx: -0.5, dy: -0.5).contains(CGPoint(x: edit.frame.minX, y: edit.frame.maxY))
+        else { throw ReaderFailure.unsupportedPDFBodyText }
+        var content = try pageContent(pageRef)
+        var baseline: CGFloat?
+        var remaining = comparable(page.string ?? "")
+        if let original = edit.original {
+            guard let selection = selection(at: original.point, on: page), selection.string == original.string else {
+                throw ReaderFailure.unsupportedPDFBodyText
+            }
+            remaining = try textWithoutSelection(selection, on: page)
+            let shows = try PDFBodyTextShows(content).line(near: selection.bounds(for: page))
+            baseline = shows.first?.origin.y
+            for show in shows.reversed() { content.replaceSubrange(show.operand, with: show.replacement) }
+
+            // PDFKit's extraction must agree that only the selected line was removed.
+            var check = try IncrementalPDF(source: source)
+            try check.replaceBodyContent(content, generated: nil, on: index)
+            let stripped = try check.finish()
+            guard let checkedDocument = PDFDocument(data: stripped), let strippedPage = checkedDocument.page(at: index),
+                  comparable(strippedPage.string ?? "") == remaining,
+                  ReaderPDFBodyText.preservesOtherLines(of: page, excluding: selection, in: strippedPage) else {
+                throw ReaderFailure.unsupportedPDFBodyText
+            }
+        }
+
+        let added = comparable(edit.text)
+        guard edit.original != nil || !added.isEmpty else { return }
+        let generated = try added.isEmpty ? nil : typeset(edit, baseline: baseline, page: crop)
+        var output = try IncrementalPDF(source: source)
+        try output.replaceBodyContent(content, generated: generated, on: index)
+        let bytes = try output.finish()
+        guard let proof = PDFDocument(data: bytes), proof.pageCount == document.pageCount,
+              let changed = proof.page(at: index) else { throw ReaderFailure.unsupportedPDFBodyText }
+        let result = comparable(changed.string ?? "")
+        if added.isEmpty {
+            guard result == remaining else { throw ReaderFailure.unsupportedPDFBodyText }
+        } else {
+            var search = result.startIndex..<result.endIndex
+            var matched = false
+            while let inserted = result.range(of: added, range: search) {
+                if String(result[..<inserted.lowerBound]) + String(result[inserted.upperBound...]) == remaining {
+                    matched = true
+                    break
+                }
+                search = inserted.upperBound..<result.endIndex
+            }
+            guard matched else { throw ReaderFailure.unsupportedPDFBodyText }
+        }
+        try bytes.write(to: file, options: .atomic)
+    }
+
+    fileprivate static func pageContent(_ page: CGPDFPage) throws -> Data {
+        guard let dictionary = page.dictionary else { throw ReaderFailure.unsupportedPDFBodyText }
+        var result = Data()
+        func append(_ stream: CGPDFStreamRef) throws {
+            var format = CGPDFDataFormat.raw
+            guard let data = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw,
+                  data.count < 32 * 1024 * 1024 - result.count else { throw ReaderFailure.unsupportedPDFBodyText }
+            result.append(data)
+            result.append(10)
+        }
+        var stream: CGPDFStreamRef?
+        var streams: CGPDFArrayRef?
+        if CGPDFDictionaryGetStream(dictionary, "Contents", &stream), let stream {
+            try append(stream)
+        } else if CGPDFDictionaryGetArray(dictionary, "Contents", &streams), let streams {
+            for index in 0..<CGPDFArrayGetCount(streams) {
+                guard CGPDFArrayGetStream(streams, index, &stream), let stream else {
+                    throw ReaderFailure.unsupportedPDFBodyText
+                }
+                try append(stream)
+            }
+        }
+        return result
     }
 }
 
@@ -1204,6 +1427,68 @@ private struct IncrementalPDF {
         sequence.append(Data("\(overlay.token)]".utf8))
         entries["Contents"] = sequence
         appended[page.reference] = serialize(entries)
+    }
+
+    mutating func replaceBodyContent(_ content: Data, generated: Data?, on index: Int) throws {
+        let pages = try pages()
+        guard pages.indices.contains(index) else { throw ReaderFailure.unsupportedPDFBodyText }
+        let page = pages[index]
+        var entries = page.entries.mapValues(raw)
+        var updated = content
+        if let generated {
+            var resources = try page.resources.map { try dictionary($0).mapValues(raw) } ?? [:]
+            let added = try importBodyText(generated, into: &resources, prior: page.resources)
+            entries["Resources"] = serialize(resources)
+            updated = Data("q\n".utf8)
+            updated.append(content)
+            updated.append(Data("\nQ\n".utf8))
+            updated.append(added)
+        }
+        let stream = append(Data("<< /Length \(updated.count) >>\nstream\n".utf8) + updated + Data("\nendstream".utf8))
+        entries["Contents"] = Data(stream.token.utf8)
+        appended[page.reference] = serialize(entries)
+    }
+
+    private mutating func importBodyText(_ generated: Data, into resources: inout [String: Data],
+                                         prior: PDFValue?) throws -> Data {
+        guard let provider = CGDataProvider(data: generated as CFData), let document = CGPDFDocument(provider),
+              let page = document.page(at: 1), let dictionary = page.dictionary else {
+            throw ReaderFailure.unsupportedPDFBodyText
+        }
+        var rawResources: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(dictionary, "Resources", &rawResources), let rawResources else {
+            throw ReaderFailure.unsupportedPDFBodyText
+        }
+        var capture = PDFAppearanceCapture()
+        guard case .dictionary(let captured) = try capture.appearance(rawResources) else {
+            throw ReaderFailure.unsupportedPDFBodyText
+        }
+        let oldResources = try prior.map { try self.dictionary($0) } ?? [:]
+        var renames: [String: String] = [:]
+        var references: [Int: PDFObjectReference] = [:]
+        let prefix = "SynomancerText" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        for (category, entries) in captured where category != "ProcSet" {
+            guard case .dictionary(let entries) = entries else { throw ReaderFailure.unsupportedPDFBodyText }
+            var merged = try oldResources[category].map { try self.dictionary($0).mapValues(raw) } ?? [:]
+            for (name, value) in entries {
+                let renamed = prefix + name
+                renames[name] = renamed
+                merged[renamed] = importAppearance(value, resources: capture.resources, references: &references)
+            }
+            resources[category] = serialize(merged)
+        }
+        let source = try ReaderPDFBodyText.pageContent(page)
+        var scanner = PDFScanner(bytes: source, cursor: 0)
+        var result = Data()
+        var start = 0
+        while let token = try scanner.contentValue() {
+            guard case .name(let name) = token.value.kind, let renamed = renames[name] else { continue }
+            result.append(source[start..<token.value.range.lowerBound])
+            result.append(Data("/\(renamed)".utf8))
+            start = token.value.range.upperBound
+        }
+        result.append(source[start...])
+        return result
     }
 
     var hasChanges: Bool { !appended.isEmpty }

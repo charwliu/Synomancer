@@ -1106,7 +1106,7 @@ actor ReaderLibrary {
                 let document = try Self.editablePDF(at: inputTarget, pages: pages)
                 let manifest = try embedPDFAnnotations(in: document, pages: pages, scope: scope,
                                                        fallback: fallback, database: database)
-                let identity: ReaderFileIdentity
+                var identity: ReaderFileIdentity
                 if manifest.isEmpty && fallback.isEmpty {
                     identity = .init(fingerprint: hash, bytes: length)
                 } else {
@@ -1115,6 +1115,14 @@ actor ReaderLibrary {
                     try Self.syncPDFEditFile(annotated)
                     try FileManager.default.removeItem(at: inputTarget)
                     try FileManager.default.moveItem(at: annotated, to: inputTarget)
+                    let (digest, size) = try Self.hashBookFile(inputTarget)
+                    identity = .init(fingerprint: digest, bytes: size)
+                }
+                if case .bodyText(let body) = command {
+                    guard document.allowsDocumentChanges, let index = pages.firstIndex(of: body.pageID)
+                    else { throw ReaderFailure.unsupportedPDFBodyText }
+                    try ReaderPDFBodyText.write(body, on: index, into: inputTarget)
+                    try Self.syncPDFEditFile(inputTarget)
                     let (digest, size) = try Self.hashBookFile(inputTarget)
                     identity = .init(fingerprint: digest, bytes: size)
                 }
@@ -1267,9 +1275,13 @@ actor ReaderLibrary {
         let pageIDs = Set(pages)
         let manifest = (edit.embeddedAnnotations ?? []).filter { pageIDs.contains($0.pageID) }
         // Copied PDFKit widgets can resolve their field names through the inserted document until serialization.
-        try withExtendedLifetime(inserted) {
-            try ReaderPDFAnnotations.writeSnapshot(document, to: output, pages: pages, manifest: manifest,
-                                                   insertedPages: insertedPages)
+        if case .bodyText = edit.command {
+            try FileManager.default.copyItem(at: input, to: output)
+        } else {
+            try withExtendedLifetime(inserted) {
+                try ReaderPDFAnnotations.writeSnapshot(document, to: output, pages: pages, manifest: manifest,
+                                                       insertedPages: insertedPages)
+            }
         }
         let reopened = try Self.editablePDF(at: output, pages: pages)
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: pages),

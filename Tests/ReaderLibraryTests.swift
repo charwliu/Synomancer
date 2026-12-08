@@ -88,6 +88,12 @@ struct ReaderLibraryTests {
             try await checkLinkedBookFolder(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-body-text" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFBodyText(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--github-notes" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -194,6 +200,7 @@ struct ReaderLibraryTests {
         try await checkLibraryBackup(root: temporary.appending(path: "Backups"), first: first, second: second)
         try await checkBackupAfterPermanentDeletion(root: temporary.appending(path: "Closed Backup"), first: first, second: second)
         try await checkPDFEditRecovery(root: temporary.appending(path: "PDF Edit Recovery"), first: first, second: second)
+        try await checkPDFBodyText(in: temporary.appending(path: "PDF Body Text"))
         try await checkNativeAnnotationImport(in: temporary)
         try await checkPDFAnnotationSnapshots(in: temporary, original: first)
         try await checkPersonalNotes(in: temporary)
@@ -295,6 +302,8 @@ struct ReaderLibraryTests {
         try await checkPDFUnspecifiedDestinations(in: temporary.appending(path: "PDF Unspecified Navigation"))
         try await checkPDFRectangleNavigation()
         try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
+        checkEditablePDFAnnotationHits()
+        checkPDFTextResizeFromBothEdges()
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
         try checkSearchablePDF(second)
@@ -3600,6 +3609,181 @@ struct ReaderLibraryTests {
         precondition(finished?.status == .finished && finished?.location == lastPage)
     }
 
+    private static func checkPDFTextResizeFromBothEdges() {
+        let crop = CGRect(x: 10, y: 20, width: 240, height: 200)
+        let box = CGRect(x: 70, y: 65, width: 90, height: 38)
+        let left = ReaderPDFAnnotations.resizedTextBounds(box, on: crop, outwardBy: 25, sideways: false, fromMinimum: true)
+        let right = ReaderPDFAnnotations.resizedTextBounds(box, on: crop, outwardBy: 25, sideways: false, fromMinimum: false)
+        precondition(left.minX == 45 && left.maxX == box.maxX && left.height == box.height)
+        precondition(right.minX == box.minX && right.maxX == 185 && right.height == box.height)
+        let clamped = ReaderPDFAnnotations.resizedTextBounds(box, on: crop, outwardBy: 800, sideways: false, fromMinimum: true)
+        precondition(clamped.minX == crop.minX && clamped.maxX == box.maxX)
+        let minimum = ReaderPDFAnnotations.resizedTextBounds(box, on: crop, outwardBy: -800, sideways: false, fromMinimum: false)
+        precondition(minimum.width == 24 && minimum.minX == box.minX)
+        let lower = ReaderPDFAnnotations.resizedTextBounds(box, on: crop, outwardBy: 18, sideways: true, fromMinimum: true)
+        let upper = ReaderPDFAnnotations.resizedTextBounds(box, on: crop, outwardBy: 18, sideways: true, fromMinimum: false)
+        precondition(lower.minY == 47 && lower.maxY == box.maxY)
+        precondition(upper.minY == box.minY && upper.maxY == 121)
+        let rotatedAnchor = ReaderPDFAnnotations.textResizeAnchor(upper, sideways: true)
+        precondition(rotatedAnchor.maxY == upper.maxY && rotatedAnchor.width == upper.height)
+        print("FreeText resize kept the opposite handle fixed on both width axes")
+    }
+
+    @MainActor
+    private static func checkEditablePDFAnnotationHits() {
+        let document = PDFDocument()
+        let page = PDFPage()
+        let paper = CGRect(x: 0, y: 0, width: 300, height: 280)
+        page.setBounds(paper, for: .mediaBox)
+        page.setBounds(paper, for: .cropBox)
+        document.insert(page, at: 0)
+        let fixtures: [(kind: ReaderPDFMark.Kind, box: CGRect, hit: CGPoint)] = [
+            (.rectangle, CGRect(x: 30, y: 30, width: 45, height: 30), CGPoint(x: 31, y: 45)),
+            (.textBox, CGRect(x: 30, y: 70, width: 65, height: 22), CGPoint(x: 45, y: 80)),
+            (.ink, CGRect(x: 30, y: 105, width: 60, height: 40), CGPoint(x: 55, y: 130)),
+            (.squiggly, CGRect(x: 30, y: 155, width: 65, height: 42), CGPoint(x: 45, y: 158)),
+            (.note, CGRect(x: 30, y: 212, width: 24, height: 24), CGPoint(x: 42, y: 224)),
+        ]
+        let marks = fixtures.map { fixture in
+            var mark = ReaderPDFMark(bookID: "PDF click fixture", pageIndex: 0, bounds: fixture.box,
+                                     kind: fixture.kind, contents: "Annotation")
+            if mark.kind == .ink { mark.paths = [[CGPoint(x: 35, y: 113), fixture.hit, CGPoint(x: 80, y: 138)]] }
+            if mark.kind == .squiggly {
+                mark.quadrilateralPoints = [CGPoint(x: 30, y: 165), CGPoint(x: 95, y: 165),
+                                            CGPoint(x: 30, y: 155), CGPoint(x: 95, y: 155),
+                                            CGPoint(x: 60, y: 197), CGPoint(x: 95, y: 197),
+                                            CGPoint(x: 60, y: 187), CGPoint(x: 95, y: 187)]
+            }
+            return mark
+        }
+        let rendered = Dictionary(uniqueKeysWithValues: marks.map { mark in
+            let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true)!
+            page.addAnnotation(annotation)
+            return (mark.id, annotation)
+        })
+        let frame = CGRect(x: 0, y: 0, width: 700, height: 650)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.document = document
+        view.autoScales = false
+        view.scaleFactor = 2
+        view.layoutDocumentView()
+        window.layoutIfNeeded()
+        view.updateAnnotationSurface()
+
+        func hit(_ point: CGPoint) -> ReaderPDFMark? {
+            view.editableAnnotation(at: view.convert(point, from: page), marks: marks, rendered: rendered)
+        }
+        for (mark, fixture) in zip(marks, fixtures) {
+            let annotation = rendered[mark.id]!
+            precondition(!annotation.shouldDisplay, "Expected a vector surface for \(mark.kind)")
+            precondition(hit(fixture.hit)?.id == mark.id, "Could not click \(mark.kind)")
+        }
+        precondition(hit(CGPoint(x: 38, y: 138)) == nil, "Empty space next to the ink stroke was selected")
+        precondition(hit(CGPoint(x: 45, y: 175)) == nil, "The gap between markup lines was selected")
+        let ink = marks[2]
+        let resized = ReaderPDFAnnotations.transformingDrawing(ink, to: CGRect(x: 50, y: 90, width: 120, height: 20))!
+        precondition(resized.paths?.first?[1] == CGPoint(x: 100, y: 102.5))
+        precondition(resized.hasValidGeometry)
+        var arrow = ReaderPDFMark(bookID: ink.bookID, pageIndex: 0, bounds: CGRect(x: 2, y: 4, width: 80, height: 60),
+                                  kind: .arrow, contents: "")
+        arrow.paths = [[CGPoint(x: 6, y: 8), CGPoint(x: 78, y: 60)]]
+        let adjusted = ReaderPDFAnnotations.movingDrawingEndpoint(arrow, at: 1, by: CGSize(width: -90, height: 10), in: paper)!
+        precondition(adjusted.paths == [[CGPoint(x: 6, y: 8), CGPoint(x: 0, y: 70)]])
+        precondition(adjusted.hasValidGeometry)
+        var signature = ink
+        signature.kind = .signature
+        let movedSignature = ReaderPDFAnnotations.transformingDrawing(signature, to: ink.bounds.offsetBy(dx: 10, dy: 7))!
+        precondition(movedSignature.paths?.first?[1] == CGPoint(x: 65, y: 137))
+        let stamp = ReaderPDFStamp.standardStamps[0]
+        let stamped = ReaderPDFMark(bookID: ink.bookID, pageIndex: 0, bounds: CGRect(x: 2, y: 4, width: 80, height: 30),
+                                    kind: .stamp, contents: stamp.text, stamp: stamp)
+        let stampBounds = CGRect(x: 20, y: 30, width: 110, height: 42)
+        let resizedStamp = ReaderPDFAnnotations.transformingDrawing(stamped, to: stampBounds)!
+        precondition(resizedStamp.stamp == stamp && ReaderPDFAnnotations.annotation(for: resizedStamp)?.bounds == stampBounds)
+        let wave = rendered[marks[3].id]!
+        precondition(wave.bounds.minY < marks[3].bounds.minY && wave.bounds.maxY == marks[3].bounds.maxY)
+        let note = rendered[marks.last!.id]!
+        view.forgetScreenAnnotation(note)
+        note.shouldDisplay = false
+        precondition(hit(fixtures.last!.hit) == nil, "Hidden note was selected")
+        let textBox = rendered[marks[1].id]!
+        view.forgetScreenAnnotation(textBox)
+        page.removeAnnotation(textBox)
+        precondition(hit(fixtures[1].hit) == nil, "Detached text annotation was selected")
+        view.resetAnnotationSurface()
+        print("PDF annotation hit testing selected vector shapes, text, ink and markup at 200% zoom")
+    }
+
+    @MainActor
+    private static func checkPDFBodyText(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appending(path: "Page Text.pdf")
+        var box = CGRect(x: 0, y: 0, width: 400, height: 260)
+        let context = CGContext(input as CFURL, mediaBox: &box, nil)!
+        context.beginPDFPage(nil)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
+        func printLine(_ text: String, at y: CGFloat) {
+            let string = NSAttributedString(string: text, attributes: [.font: font])
+            let line = CTLineCreateWithAttributedString(string)
+            context.textPosition = CGPoint(x: 30, y: y)
+            CTLineDraw(line, context)
+        }
+        printLine("An original line", at: 190)
+        printLine("A line to keep", at: 145)
+        context.endPDFPage()
+        context.beginPDFPage(nil)
+        printLine("Another page", at: 190)
+        context.endPDFPage()
+        context.closePDF()
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: input)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let initialDocument = PDFDocument(url: input)!
+        let page = initialDocument.page(at: 0)!
+        let point = CGPoint(x: 42, y: 194)
+        let selected = ReaderPDFBodyText.selection(at: point, on: page)!
+        precondition(selected.string == "An original line")
+        let edit = ReaderPDFBodyText.Edit(pageID: pages[0], original: .init(point: point, string: selected.string!),
+            text: "修订正文 Revised", frame: selected.bounds(for: page).insetBy(dx: -1, dy: 0),
+            style: ReaderPDFTextStyle(fontName: "Helvetica", size: 14), alignment: .left)
+        let snapshot = root.appending(path: "Editing snapshot.pdf")
+        try ReaderPDFExportData.writeSnapshot(of: initialDocument, to: snapshot)
+        let pending = try await library.queuePDFEdit(.bodyText(edit), input: snapshot, inserted: nil,
+            scope: book.generation, expectedParent: nil, pages: pages)
+        let revision = try await library.commitPDFEdit(pending).revision
+        let file = try await library.file(for: revision)
+        let changed = PDFDocument(url: file)!
+        let changedPage = changed.page(at: 0)!
+        precondition(changedPage.string?.contains("修订正文 Revised") == true)
+        precondition(changedPage.string?.contains("An original line") == false && changedPage.annotations.isEmpty)
+        precondition(changedPage.string?.contains("A line to keep") == true)
+        let replacedBounds = changed.findString("修订正文 Revised", withOptions: []).first?.bounds(for: changedPage)
+        precondition(replacedBounds.map { abs($0.minX - edit.frame.minX) <= 3 } == true)
+        precondition(changed.page(at: 1)?.string == initialDocument.page(at: 1)?.string)
+
+        let addition = ReaderPDFBodyText.Edit(pageID: pages[0], original: nil, text: "Additional searchable text",
+            frame: CGRect(x: 30, y: 75, width: 250, height: 22), style: ReaderPDFTextStyle(), alignment: .left)
+        try ReaderPDFExportData.writeSnapshot(of: changed, to: snapshot)
+        let queued = try await library.queuePDFEdit(.bodyText(addition), input: snapshot, inserted: nil,
+            scope: book.generation, expectedParent: revision.id, pages: pages)
+        let updated = try await library.commitPDFEdit(queued).revision
+        let resultFile = try await library.file(for: updated)
+        let final = PDFDocument(url: resultFile)!
+        precondition(final.findString(addition.text, withOptions: []).count == 1)
+        let addedBounds = final.findString(addition.text, withOptions: [])[0].bounds(for: final.page(at: 0)!)
+        precondition(abs(addedBounds.minX - addition.frame.minX) <= 3)
+        precondition(final.page(at: 0)?.annotations.isEmpty == true)
+        let source = PDFDocument(url: input)!
+        precondition(source.page(at: 0)?.string?.contains("An original line") == true)
+        let exported = PDFDocument(data: try ReaderPDFExportData.representation(of: final))!
+        precondition(exported.findString(addition.text, withOptions: []).count == 1)
+        print("PDF body text replaced and added searchable glyphs through two library revisions and export")
+    }
+
     @MainActor
     private static func checkPDFAnnotations(_ library: ReaderLibrary, book: ReaderBook, original: URL) async throws {
         let crop = CGRect(x: 30, y: 64, width: 200, height: 180)
@@ -3685,7 +3869,12 @@ struct ReaderLibraryTests {
             else { preconditionFailure("Native annotation was not exported") }
             precondition(annotation.type == subtype.rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
                          "Native subtype \(String(describing: annotation.type)) differs from \(subtype.rawValue)")
-            precondition(annotation.bounds == mark.bounds, "\(mark.kind) exported at \(annotation.bounds), expected \(mark.bounds)")
+            if mark.kind == .squiggly {
+                precondition(annotation.bounds.minY < mark.bounds.minY && annotation.bounds.contains(mark.bounds))
+            } else {
+                precondition(annotation.bounds == mark.bounds,
+                             "\(mark.kind) exported at \(annotation.bounds), expected \(mark.bounds)")
+            }
             if mark.kind == .signature { precondition(annotation.paths?.count == 2) }
             if mark.kind == .textBox { precondition(annotation.contents == mark.contents) }
             if let stamp = mark.stamp {
