@@ -2022,10 +2022,27 @@ struct ReaderLibraryTests {
         checkBoundary([(14, outgoing), (14, incoming), (14, secondLine), (15, nextPageLine)],
                       expected: outgoing + incoming + secondLine + "\n" + nextPageLine)
         for (start, number, columnBreak, pageBreak) in [(12, 31, "\n", ""), (14, 33, "", "\n")] {
+            let expected = outgoing + columnBreak + incoming + secondLine + pageBreak + nextPageLine
             checkBoundary([(start, columnHeader), (start, outgoing), (start, incoming), (start, secondLine),
                            (start, "第\(number)页"), (start + 1, columnHeader), (start + 1, nextPageLine),
                            (start + 1, "第\(number + 1)页")],
-                          expected: outgoing + columnBreak + incoming + secondLine + pageBreak + nextPageLine)
+                          expected: expected)
+
+            let firstPage = document.page(at: start)!
+            let lastPage = document.page(at: start + 1)!
+            let firstLine = firstPage.selection(for: (firstPage.string! as NSString).range(of: outgoing))!.bounds(for: firstPage)
+            let lastLine = lastPage.selection(for: (lastPage.string! as NSString).range(of: nextPageLine))!.bounds(for: lastPage)
+            let firstPoint = CGPoint(x: firstLine.minX + 0.2, y: firstLine.midY)
+            let lastPoint = CGPoint(x: lastLine.maxX - 0.2, y: lastLine.midY)
+            let forward = document.selection(from: firstPage, at: firstPoint, to: lastPage, at: lastPoint)
+            let backward = document.selection(from: lastPage, at: lastPoint, to: firstPage, at: firstPoint)
+            for selection in [forward, backward] {
+                let selection = selection!
+                let raw = selection.string!
+                precondition(raw.contains("第\(number)页") && raw.contains(columnHeader))
+                precondition(ReaderPDFTranslation.text(for: selection) == expected)
+                precondition(selection.string == raw)
+            }
         }
 
         func selectPages(_ indices: [Int], region: CGRect? = nil) -> PDFSelection {
