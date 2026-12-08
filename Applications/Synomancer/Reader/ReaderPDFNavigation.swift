@@ -422,6 +422,9 @@ final class ReaderPDFNavigationView: PDFView {
     private var pendingRestore: ReadingRestore?
     private var restoreTask: Task<Void, Never>?
     private var confirmedReadingPoint: (page: PDFPage, point: ReaderPDFPagePoint)?
+    #if os(macOS)
+    private weak var steppedContinuousPage: PDFPage?
+    #endif
     private var readingViewportIsActive = true
     var isRestoringReadingPage: Bool { pendingRestore != nil }
     private var observesPositionScroll = false
@@ -1138,6 +1141,9 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func configureReadingLayout(_ mode: PDFDisplayMode) {
+        #if os(macOS)
+        steppedContinuousPage = nil
+        #endif
         #if os(iOS)
         let page = readingCurrentPage
         cancelPageTurnDrag()
@@ -1177,11 +1183,25 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     var readingCurrentPage: PDFPage? {
-        #if os(iOS)
+        #if os(macOS)
+        if let page = visibleSteppedContinuousPage { return page }
+        #else
         if usesStablePageTurns, let continuousPage, continuousPage.document === document { return continuousPage }
         #endif
         return currentPage
     }
+
+    #if os(macOS)
+    private var visibleSteppedContinuousPage: PDFPage? {
+        guard displayMode == .singlePageContinuous, let page = steppedContinuousPage,
+              isReadingPageVisible(page) else { return nil }
+        return page
+    }
+
+    func clearContinuousReadingStep() {
+        steppedContinuousPage = nil
+    }
+    #endif
 
     private var readingDisplayMode: PDFDisplayMode {
         #if os(iOS)
@@ -1220,6 +1240,9 @@ final class ReaderPDFNavigationView: PDFView {
 
     func restoreReadingTarget(_ target: ReadingTarget, canProceed: (() -> Bool)? = nil, notifyOnReplacement: Bool = true,
                               followsFit: Bool = false, finished: @escaping (ReadingRestoreResult) -> Void) {
+        #if os(macOS)
+        if !followsFit { clearContinuousReadingStep() }
+        #endif
         cancelReadingRestore(notify: notifyOnReplacement)
         guard let document, target.page.document === document else {
             finished(.unavailable)
@@ -1283,6 +1306,9 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     var readingFocusPage: PDFPage? {
+        #if os(macOS)
+        if let page = visibleSteppedContinuousPage { return page }
+        #endif
         if usesStablePageTurns { return readingCurrentPage }
         let viewport = readingViewport
         if !viewport.isEmpty, let page = page(for: CGPoint(x: viewport.midX, y: viewport.midY), nearest: false) { return page }
@@ -1616,6 +1642,14 @@ final class ReaderPDFNavigationView: PDFView {
             layoutReadingViewport()
             restoreReadingPoint(readingPoint.point, on: readingPoint.page, followsFit: true)
         }
+    }
+
+    func go(toAdjacentReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
+        #if os(macOS)
+        // PDFKit can report a large neighboring page as current even when the requested short page is visible.
+        if displayMode == .singlePageContinuous { steppedContinuousPage = page }
+        #endif
+        go(toReaderPage: page, viewport: viewport)
     }
 
     func go(toReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport? = nil) {

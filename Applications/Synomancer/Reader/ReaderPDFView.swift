@@ -1076,7 +1076,7 @@ struct ReaderPDFView: View {
             guard let page = adjacentPDFPage(right) else { return }
             let viewport = viewport ?? pdfView.pageTurnViewport
             navigate(preservesOCRCitation: true) {
-                pdfView.go(toReaderPage: page, viewport: viewport)
+                pdfView.go(toAdjacentReaderPage: page, viewport: viewport)
             }
             return
         }
@@ -2923,6 +2923,9 @@ struct ReaderPDFView: View {
         pendingJump = nil
         pendingBookmarkJump = nil
         if let request = resumeRequest { finishResume(request, at: nil) }
+        #if os(macOS)
+        pdfView.clearContinuousReadingStep()
+        #endif
         pdfView.cancelReadingRestore(notify: false)
     }
 

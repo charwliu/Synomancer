@@ -2708,6 +2708,65 @@ struct ReaderLibraryTests {
         try await checkPDFReadingEnd(source: url)
         try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
         try await checkPDFFitPreservesReadingPoint()
+        try await checkPDFContinuousPageSteps()
+    }
+
+    @MainActor
+    private static func checkPDFContinuousPageSteps() async throws {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 640, height: 1600)
+        let canvas = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil)!
+        for size in [CGSize(width: 640, height: 1600), .init(width: 620, height: 116),
+                     .init(width: 500, height: 136), .init(width: 620, height: 1020)] {
+            var media = CGRect(origin: .zero, size: size)
+            let bytes = withUnsafeBytes(of: &media) { Data($0) }
+            canvas.beginPDFPage([kCGPDFContextMediaBox: bytes] as CFDictionary)
+            canvas.fill(CGRect(x: 50, y: 55, width: 80, height: 25))
+            canvas.endPDFPage()
+        }
+        canvas.closePDF()
+        let document = PDFDocument(data: data as Data)!
+        let rotated = document.page(at: 3)!
+        rotated.setBounds(CGRect(x: 40, y: 50, width: 500, height: 870), for: .cropBox)
+        rotated.rotation = 90
+
+        let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 880, height: 650),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        view.prepareNavigation {
+            view.document = document
+            view.displayBox = .cropBox
+            view.configureReadingLayout(.singlePageContinuous)
+        }
+
+        for fit in [ReaderPDFFitMode.width, .page] {
+            view.go(toReaderPage: document.page(at: 0)!)
+            view.fit(fit)
+            try await Task.sleep(for: .milliseconds(90))
+            for index in [1, 2, 3, 2, 1, 0] {
+                let page = document.page(at: index)!
+                view.go(toAdjacentReaderPage: page, viewport: nil)
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(60))
+                precondition(view.isReadingPageVisible(page), "The stepped-to PDF page must be visible")
+                precondition(view.readingCurrentPage === page && view.readingFocusPage === page,
+                             "A neighboring page stole the discrete step to page \(index + 1) with \(fit) fit")
+            }
+            view.go(toAdjacentReaderPage: document.page(at: 1)!, viewport: nil)
+            view.clearContinuousReadingStep()
+            view.scrollToPositionFraction(0)
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(60))
+            precondition(view.readingFocusPage === document.page(at: 0),
+                         "Scrolling after a discrete step must track the visible PDF page")
+        }
+        print("Continuous PDF steps retained each short page and released the focus for scrolling")
+
     }
 
     @MainActor
