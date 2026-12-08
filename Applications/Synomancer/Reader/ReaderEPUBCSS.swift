@@ -1168,6 +1168,9 @@ struct ReaderEPUBCSS {
             }
             output[key] = value.map { Declaration(value: $0, important: declaration.important, path: declaration.path) }
         }
+        if let display = output["display"], display.value != "none", display.value.lowercased() == "none" {
+            output["display"] = Declaration(value: "none", important: display.important, path: display.path)
+        }
         return output
     }
 

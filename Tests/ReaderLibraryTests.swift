@@ -7078,6 +7078,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
         try await checkNativeEPUBFixedXHTMLWhitespace(in: root)
+        try await checkNativeEPUBFixedHiddenXHTML(in: root)
         try await checkNativeEPUBOmittedSVGText(in: root)
         try checkNativeEPUBWordSpacing(in: root)
         try checkNativeEPUBFontKerning(in: root)
@@ -15729,6 +15730,101 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedHiddenXHTML(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head>
+          <meta name="viewport" content="width=360,height=240"/>
+          <link rel="stylesheet" type="text/css" href="layout.css"/>
+        </head>
+        <body>
+          <p id="title">Harbor<span class="omit" id="hidden-inline">Secret inline</span> light</p>
+          <div class="variant" id="fallback">
+            <canvas style="position:sticky"><p id="secret">Secret engine fallback</p></canvas>
+            <p style="display:block !important">Secret child override</p>
+            <p><ruby>秘<rt>Hidden ruby reading</rt></ruby></p>
+            <math xmlns="http://www.w3.org/1998/Math/MathML" alttext="Hidden equation"><mtext>x</mtext></math>
+            <svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
+              <defs><g id="badge"><rect width="160" height="54" fill="#176cba"/></g></defs>
+            </svg>
+          </div>
+          <p id="second">Visible route</p>
+          <p id="lines">Same<br class="omit"/> line</p>
+          <svg xmlns="http://www.w3.org/2000/svg" id="art" width="360" height="240">
+            <a href="chapter-2.xhtml#route"><use href="#badge" x="50" y="123"/></a>
+            <rect x="5" y="5" width="8" height="8" fill="magenta"/>
+            <rect x="347" y="227" width="8" height="8" fill="magenta"/>
+          </svg>
+        </body></html>
+        """
+        let styles = """
+        html, body { margin:0; }
+        p { position:absolute; left:36px; width:275px; margin:0; font-size:24px; font-family: sans-serif; }
+        #title { top:20px; }
+        #second { top:60px; color: #a92035; }
+        #lines { top:95px; font-size:17px; }
+        #art { position:absolute; top:0; left:0; }
+        .omit { display: NoNe; }
+        @media (min-width:350px) {
+            .variant { --alternate-layout: nOnE; display:var(--alternate-layout); }
+        }
+        .variant + #second { color: #118342; }
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=360,height=240"/></head>
+        <body style="margin:0"><p id="route" style="position:absolute;top:30px;left:34px">Visible route destination</p></body></html>
+        """
+        let url = try makeEPUB(in: root, name: "Fixed XHTML hidden alternate branch", chapterMarkup: markup,
+                               additionalChapters: [destination], stylesheet: styles, fixedLayout: true)
+        let package = try ReaderEPUBPackage(file: url)
+        let chapter = try package.chapter(at: 0)
+        let result = chapter.text.string
+        precondition(!result.contains("Secret"), "Hidden fixed XHTML leaked into the text: \(result.debugDescription)")
+        precondition(chapter.searchPassages() == ["Harbor light", "Visible route", "Same line"])
+        precondition(chapter.rubyReadings.isEmpty && chapter.formulas.isEmpty)
+        precondition(chapter.element(withFragment: "hidden-inline")?.range.isEmpty == true)
+        precondition(chapter.element(withFragment: "secret")?.range.isEmpty == true)
+        let prose = result as NSString
+        precondition(chapter.narrationParagraphs().map { prose.substring(with: NSRange($0)) } ==
+            ["Harbor light", "Visible route", "Same line"])
+        try await ReaderEPUBSession.validateNative(file: url, format: .epub)
+        let second = chapter.element(withFragment: "second")!
+        precondition(chapter.logicalRange(for: chapter.selector(for: second.range)!) == second.range)
+        let css = ReaderEPUBCSS(chapter: chapter, publication: package)
+        precondition(css.declarations(for: second)["color"] == "#118342")
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 300, height: 218), appearance: .init(fixedZoom: zoom)))
+            let words = layout.accessibilityText(onPage: 0)
+            precondition(words.contains("Harbor light") && words.contains("Visible route") && !words.contains("Secret"))
+            for id in ["title", "lines"] {
+                let range = chapter.element(withFragment: id)!.range
+                let first = layout.selectionRects(for: range.lowerBound..<range.lowerBound + 1, onPage: 0).first!
+                let last = layout.selectionRects(for: range.upperBound - 1..<range.upperBound, onPage: 0).last!
+                precondition(abs(first.midY - last.midY) < 1, "Hidden node forced a line break in \(id) at \(zoom)")
+            }
+            let paper = layout.fixedPageBounds(onPage: 0)!
+            let hit = CGPoint(x: paper.minX + paper.width * 90 / 360, y: paper.minY + paper.height * 145 / 240)
+            precondition(layout.graphicalLink(at: hit, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "route")))
+            precondition(!layout.selectionRects(for: second.range, onPage: 0).isEmpty)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixel = Int(hit.y) * bitmap.bytesPerRow + Int(hit.x) * 4
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let actual = (0..<3).map { Int(bytes[pixel + $0]) }
+            precondition(zip(actual, [23, 108, 186]).allSatisfy { abs($0 - $1) < 8 },
+                         "A visible SVG instance lost its hidden host's resource: \(actual)")
+        }
+
+        let visible = try makeEPUB(in: root, name: "Visible fixed canvas still requires support",
+                                   chapterMarkup: markup, stylesheet: "", fixedLayout: true)
+        do {
+            try await ReaderEPUBSession.validateNative(file: visible, format: .epub)
+            preconditionFailure("The visible canvas must still be detected")
+        } catch ReaderFailure.unsupportedFixedLayout(page: 1) {}
+        print("Fixed XHTML skipped authored hidden branches in layout, search, speech and accessibility, retaining CSS order, CFI and SVG references")
+    }
+
     private static func checkNativeEPUBFixedXHTMLWhitespace(in root: URL) async throws {
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml">

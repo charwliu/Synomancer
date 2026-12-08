@@ -1186,11 +1186,18 @@ struct ReaderEPUBFixedPage {
         var clipTextPaths = Set<[Int]>()
         var maskDefinitions = Set<[Int]>()
         var filterDefinitions = Set<[Int]>()
+        var displayNone = Set<[Int]>()
         var validatedUses = Set<ReaderEPUBReference>()
         return !Task.isCancelled && elements.allSatisfy { element in
             let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace || element.name == "svg"
             let style = css.svgDeclarations(for: element)
             let parent = Array(element.path.dropLast())
+            let display = style["display"] ?? (isSVG ? element.attributes["display"] : nil)
+            if displayNone.contains(parent) || display?.lowercased() == "none" {
+                displayNone.insert(element.path)
+                // SVG definitions remain available to references from outside this subtree.
+                if !isSVG { return true }
+            }
             if isSVG, element.name == "filter" || filterDefinitions.contains(parent) {
                 filterDefinitions.insert(element.path)
                 return true
@@ -1199,7 +1206,6 @@ struct ReaderEPUBFixedPage {
             let clipText = isSVG && (clipTextPaths.contains(parent) || (textRoot
                 && (clipDefinitions.contains(parent) || (clipTextReferences.contains(element.path) && !maskDefinitions.contains(parent)))))
             if isSVG {
-                let display = style["display"] ?? element.attributes["display"]
                 if omittedSVGTextPaths.contains(parent)
                     || ((svgTextPaths.contains(parent) || clipTextPaths.contains(parent)) && display?.lowercased() == "none") {
                     omittedSVGTextPaths.insert(element.path)
@@ -2770,6 +2776,7 @@ struct ReaderEPUBFixedPage {
             func append(_ element: ReaderEPUBChapter.Element, link inherited: ReaderEPUBChapter.Link?) {
                 guard ownsBox(element) else { return }
                 let style = css.svgDeclarations(for: element)
+                if style["display"] == "none", element.range.isEmpty { return }
                 let link = element.link ?? inherited
                 let display = style["display"] ?? ""
                 let inlineGrid = ReaderEPUBGridLayout.Display(display) == .inline
