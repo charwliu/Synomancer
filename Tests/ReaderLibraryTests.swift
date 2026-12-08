@@ -214,6 +214,7 @@ struct ReaderLibraryTests {
         try await checkCoordinatedImport(root: temporary.appending(path: "Coordinated Import"), source: first)
         try await checkPublicationImport(in: temporary.appending(path: "Publication Imports"))
         #if READER_LIBRARY_TESTS
+        try await checkSQLiteWALStartup(root: temporary.appending(path: "SQLite WAL Startup"))
         try await checkSQLiteFullRecovery(root: temporary.appending(path: "SQLite Full Library"))
         #endif
 
@@ -29757,6 +29758,55 @@ struct ReaderLibraryTests {
     }
 
     #if READER_LIBRARY_TESTS
+    @MainActor
+    private static func checkSQLiteWALStartup(root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appending(path: "Library.sqlite")
+        let saved = ReaderCollection(name: "Saved before opening")
+        do {
+            let database = try ReaderDatabase(url: url)
+            try database.save(saved, kind: .collection, id: saved.id)
+        }
+        var handle: OpaquePointer?
+        guard sqlite3_open(url.path, &handle) == SQLITE_OK, let handle else {
+            preconditionFailure("Could not open the SQLite contention fixture")
+        }
+        defer {
+            sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
+            sqlite3_close(handle)
+        }
+        precondition(sqlite3_exec(handle, "PRAGMA journal_mode = DELETE", nil, nil, nil) == SQLITE_OK)
+        // A reserved rollback-journal writer makes a competing WAL promotion return SQLITE_BUSY immediately.
+        precondition(sqlite3_exec(handle, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        let first = ReaderLibrary(root: root)
+        let second = ReaderLibrary(root: root)
+        var finished = false
+        let opening = Task {
+            defer { finished = true }
+            return try await first.snapshot()
+        }
+        defer { opening.cancel() }
+        let cancelled = Task { try await second.snapshot() }
+        defer { cancelled.cancel() }
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(!finished, "A transient WAL lock should keep the open pending")
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("An opening cancelled while waiting for WAL must stop")
+        } catch is CancellationError {}
+
+        precondition(sqlite3_exec(handle, "COMMIT", nil, nil, nil) == SQLITE_OK)
+        let snapshot = try await opening.value
+        precondition(snapshot.collections == [saved])
+        async let firstAdded = first.addCollection(name: "First reader")
+        async let secondAdded = second.addCollection(name: "Second reader")
+        let additions = try await [firstAdded, secondAdded]
+        let reopened = try await ReaderLibrary(root: root).snapshot()
+        precondition(Set(reopened.collections.map(\.id)) == Set(([saved] + additions).map(\.id)))
+        print("SQLite WAL startup waited for a reserved writer, honored cancellation and preserved concurrent library writes")
+    }
+
     private static func checkSQLiteFullRecovery(root: URL) async throws {
         let original = try await ReaderLibrary(root: root).addCollection(name: "Saved Collection")
         do {

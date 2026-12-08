@@ -33,6 +33,7 @@ struct ReaderCloudUpload: Sendable {
 }
 
 final class ReaderDatabase {
+    private static let busyTimeoutMilliseconds: Int32 = 5_000
     private let connection: OpaquePointer
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private var searchSchemaReady = false
@@ -47,8 +48,8 @@ final class ReaderDatabase {
             throw ReaderFailure.storage(String(localized: "Could not open the book library."))
         }
         connection = handle
-        sqlite3_busy_timeout(handle, 5_000)
-        try execute("PRAGMA journal_mode = WAL")
+        try enableWAL()
+        sqlite3_busy_timeout(handle, Self.busyTimeoutMilliseconds)
         try execute("PRAGMA synchronous = FULL")
         try execute("""
             CREATE TABLE IF NOT EXISTS reader_records (
@@ -1829,6 +1830,19 @@ final class ReaderDatabase {
 
     private func execute(_ sql: String) throws {
         guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else { throw failure }
+    }
+
+    private func enableWAL() throws {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(Self.busyTimeoutMilliseconds))
+        // Promoting a lock during a journal mode change can bypass SQLite's busy handler.
+        // Use a single deadline for this retry before installing the normal statement timeout.
+        while true {
+            try Task.checkCancellation()
+            let result = sqlite3_exec(connection, "PRAGMA journal_mode = WAL", nil, nil, nil)
+            if result == SQLITE_OK { return }
+            guard result == SQLITE_BUSY, ContinuousClock.now < deadline else { throw failure }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
     }
 
     private func withStatement<Value>(_ sql: String, _ body: (OpaquePointer) throws -> Value) throws -> Value {
