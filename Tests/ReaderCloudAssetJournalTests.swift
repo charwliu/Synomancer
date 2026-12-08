@@ -79,6 +79,7 @@ struct ReaderCloudAssetJournalTests {
         try await checkCatalogBeforeOriginal(root: filesRoot.directory, server: server, journal: journal)
         try await checkNoteAttachmentTransfer(root: filesRoot.directory, server: server, journal: journal)
         try await checkNoteAttachmentRecovery(root: filesRoot.directory, server: server, journal: journal)
+        try await checkNoteAttachmentReclamation(root: filesRoot.directory, server: server, journal: journal)
         try await checkDownloadResumption(root: filesRoot.directory, server: server, journal: journal)
         print("Cloud asset checks passed for catalog-first publication, interrupted transfers, legacy migration, and scope isolation")
     }
@@ -352,6 +353,97 @@ struct ReaderCloudAssetJournalTests {
         print("Attachment recovery verified cloud bytes, repaired missing records and kept an independent late download")
     }
 
+    private static func checkNoteAttachmentReclamation(root: URL, server: SimulatedAssetServer,
+                                                        journal: ReaderCloudAssetJournal) async throws {
+        var payload = Data(repeating: 0x4c, count: ReaderCloudAssetJournal.chunkSize)
+        payload.append(contentsOf: [0x2f, 0xe9])
+        let bytes = payload
+        let file = ReaderFileIdentity(fingerprint: digest(bytes), bytes: Int64(bytes.count))
+        func attachment(_ name: String) throws -> ReaderNoteAttachment {
+            .init(id: UUID(), noteID: UUID(), filename: name, file: file, isImage: false, name: name,
+                  revision: try .advancing())
+        }
+        func original(_ item: ReaderNoteAttachment, _ suffix: String) -> CKRecord.ID {
+            .init(recordName: "note-attachment.\(item.id.uuidString).\(file.fingerprint).\(suffix)", zoneID: journal.fileZone)
+        }
+        func retained(_ suffix: String) -> CKRecord.ID {
+            .init(recordName: "retained-note-content.\(file.fingerprint).\(suffix)", zoneID: journal.fileZone)
+        }
+        let one = try attachment("Closed note.txt")
+        let two = try attachment("Second closed note.txt")
+        let three = try attachment("Concurrent upload.txt")
+        let source = root.appending(path: "Cloud reclamation source")
+        try bytes.write(to: source)
+        let transfer = ReaderCloudAssetTransfer(journal: journal)
+        for item in [one, two, three] {
+            try await transfer.ensureNoteAttachment(item, source: source)
+        }
+
+        try await transfer.reclaimNoteAttachment(one, stillUnreferenced: { false })
+        let pausedOriginal = await server.contains(original(one, "1"))
+        let archived = await server.contains(retained("manifest"))
+        precondition(pausedOriginal && archived)
+        await server.failNextDeletion(afterRemovingFirst: true)
+        do {
+            try await transfer.reclaimNoteAttachment(one, stillUnreferenced: { true })
+            preconditionFailure("An interrupted sweep claimed success")
+        } catch SimulatedAssetServer.Failure.interrupted {}
+        let partiallyRemoved = await server.contains(original(one, "0"))
+        let remainingChunk = await server.contains(original(one, "1"))
+        precondition(!partiallyRemoved && remainingChunk)
+        let directReads = await server.bodyFetchCount(original(one, "0"))
+        let recovered = ReaderCloudAssetTransfer(journal: journal)
+        let cache = ReaderCloudDownloadCache.noteAttachment(in: root, attachment: one)
+        try await recovered.withDownloadedNoteAttachment(one, cache: cache) { url in
+            let restored = try Data(contentsOf: url)
+            precondition(restored == bytes)
+        }
+        let afterLateDownload = await server.bodyFetchCount(original(one, "0"))
+        precondition(directReads == afterLateDownload)
+        try await recovered.reclaimNoteAttachment(one, stillUnreferenced: { true })
+        try await recovered.reclaimNoteAttachment(one, stillUnreferenced: { true })
+        let firstGone = await server.contains(original(one, "0"))
+        let lastGone = await server.contains(original(one, "1"))
+        let originalReceipt = await server.contains(original(one, "manifest"))
+        let otherNoteFiles = await server.contains(original(two, "1"))
+        precondition(!firstGone && !lastGone && originalReceipt && otherNoteFiles)
+
+        let secondTail = original(two, "1")
+        await server.beforeBodyFetch(secondTail) {
+            try await recovered.reclaimNoteAttachment(two, stillUnreferenced: { true })
+        }
+        let secondCache = ReaderCloudDownloadCache.noteAttachment(in: root, attachment: two)
+        try await transfer.withDownloadedNoteAttachment(two, cache: secondCache) { url in
+            let restored = try Data(contentsOf: url)
+            precondition(restored == bytes)
+        }
+        let secondSwept = await server.contains(secondTail)
+        precondition(!secondSwept)
+
+        let thirdTail = original(three, "1")
+        try await server.access.delete([thirdTail])
+        await server.beforeNextChunkSave {
+            try await recovered.reclaimNoteAttachment(three, stillUnreferenced: { true })
+        }
+        try await transfer.verifyNoteAttachmentRecovery(three, repairMissingFrom: { source })
+        let afterLateUpload = await server.contains(thirdTail)
+        precondition(!afterLateUpload)
+        try FileManager.default.removeItem(at: source)
+        for item in [one, two, three] {
+            try await recovered.ensureNoteAttachment(item, source: nil)
+            let cache = ReaderCloudDownloadCache.noteAttachment(in: root, attachment: item)
+            try await recovered.withDownloadedNoteAttachment(item, cache: cache) { url in
+                let restored = try Data(contentsOf: url)
+                precondition(restored == bytes)
+            }
+        }
+        for suffix in ["0", "1", "manifest"] {
+            let stillRetained = await server.contains(retained(suffix))
+            precondition(stillRetained)
+        }
+        print("Cloud note attachments reclaimed original chunks and restored late reads and writes from shared retained bytes")
+    }
+
     private static func checkCatalogBeforeOriginal(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)
         async throws {
         let bytes = Data(repeating: 0x31, count: ReaderCloudAssetJournal.chunkSize + 1)
@@ -536,10 +628,11 @@ private actor SimulatedAssetServer {
     private let assets: URL
     private var version = 0
     private var records: [CKRecord.ID: CKRecord] = [:]
-    private var interruptDeletion = false
+    private var interruptDeletionAfterRemovingFirst: Bool?
     private var interruptedBodyFetch: CKRecord.ID?
     private var bodyFetches: [CKRecord.ID: Int] = [:]
     private var race: (@Sendable () async throws -> Void)?
+    private var bodyFetchRace: (CKRecord.ID, @Sendable () async throws -> Void)?
 
     init(assets: URL) { self.assets = assets }
 
@@ -550,15 +643,23 @@ private actor SimulatedAssetServer {
     }
 
     func contains(_ id: CKRecord.ID) -> Bool { records[id] != nil }
-    func failNextDeletion() { interruptDeletion = true }
+    func failNextDeletion(afterRemovingFirst: Bool = false) { interruptDeletionAfterRemovingFirst = afterRemovingFirst }
     func beforeNextChunkSave(_ action: @escaping @Sendable () async throws -> Void) { race = action }
 
     func failNextBodyFetch(_ id: CKRecord.ID) { interruptedBodyFetch = id }
     func bodyFetchCount(_ id: CKRecord.ID) -> Int { bodyFetches[id, default: 0] }
 
-    private func fetch(_ id: CKRecord.ID, fields: [String]?) throws -> CKRecord? {
+    func beforeBodyFetch(_ id: CKRecord.ID, _ action: @escaping @Sendable () async throws -> Void) {
+        bodyFetchRace = (id, action)
+    }
+
+    private func fetch(_ id: CKRecord.ID, fields: [String]?) async throws -> CKRecord? {
         if fields?.contains("asset") == true {
             bodyFetches[id, default: 0] += 1
+            if let (target, action) = bodyFetchRace, target == id {
+                bodyFetchRace = nil
+                try await action()
+            }
             if interruptedBodyFetch == id {
                 interruptedBodyFetch = nil
                 throw Failure.interrupted
@@ -596,8 +697,9 @@ private actor SimulatedAssetServer {
     }
 
     private func delete(_ ids: [CKRecord.ID]) throws {
-        if interruptDeletion {
-            interruptDeletion = false
+        if let afterRemovingFirst = interruptDeletionAfterRemovingFirst {
+            interruptDeletionAfterRemovingFirst = nil
+            if afterRemovingFirst, let id = ids.first { records.removeValue(forKey: id) }
             throw Failure.interrupted
         }
         for id in ids { records.removeValue(forKey: id) }

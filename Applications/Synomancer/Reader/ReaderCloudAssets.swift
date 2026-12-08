@@ -174,6 +174,16 @@ struct ReaderCloudDownloadCache: Sendable {
 struct ReaderCloudAssetTransfer: Sendable {
     enum DownloadSource: String, Sendable { case scoped, legacy }
 
+    private enum NoteStorage: Equatable { case original, retained }
+    private struct NoteGate {
+        let record: CKRecord
+        let closed: Bool
+        let cleanupPending: Bool
+
+        var storage: NoteStorage { closed ? .retained : .original }
+    }
+    private struct NoteStorageMoved: Error {}
+
     private static let chunkSize = ReaderCloudAssetJournal.chunkSize
     let journal: ReaderCloudAssetJournal
 
@@ -211,23 +221,34 @@ struct ReaderCloudAssetTransfer: Sendable {
 
     func ensureNoteAttachment(_ attachment: ReaderNoteAttachment, source: URL?,
                               betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
-        if try await hasNoteAttachmentManifest(attachment) { return }
-        guard let source else { throw ReaderFailure.cloudFileNotReady }
-        try await writeNoteAttachment(attachment, from: source, betweenChunks: betweenChunks)
+        func ensure(in storage: NoteStorage) async throws {
+            if try await hasNoteAttachmentManifest(attachment, in: storage) { return }
+            guard let source else { throw ReaderFailure.cloudFileNotReady }
+            try await writeNoteAttachment(attachment, in: storage, from: source, betweenChunks: betweenChunks)
+        }
+        do { try await ensure(in: noteGate(attachment).storage) }
+        catch is NoteStorageMoved { try await ensure(in: .retained) }
     }
 
-    private func writeNoteAttachment(_ attachment: ReaderNoteAttachment, from source: URL,
+    private func writeNoteAttachment(_ attachment: ReaderNoteAttachment, in storage: NoteStorage, from source: URL,
                                      betweenChunks: (@Sendable () async throws -> Void)?) async throws {
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
-        try await writeFile(attachment.file, from: handle, recordID: { noteRecordID(attachment, suffix: $0) },
-                            save: saveNoteFileRecord,
-                            betweenChunks: betweenChunks)
+        try await writeFile(attachment.file, from: handle,
+                            recordID: { noteRecordID(attachment, in: storage, suffix: $0) },
+                            save: { record in
+            if storage == .retained { return try await saveNoteFileRecord(record) }
+            return try await withNoteGate(attachment) { gate in
+                guard !gate.closed else { throw NoteStorageMoved() }
+                gate.record["stamp"] = UUID().uuidString
+                return try await saveNoteFileRecord(record, alongside: [gate.record])
+            }
+        }, betweenChunks: betweenChunks)
     }
 
-    private func saveNoteFileRecord(_ record: CKRecord) async throws -> CKRecord {
+    private func saveNoteFileRecord(_ record: CKRecord, alongside records: [CKRecord] = []) async throws -> CKRecord {
         do {
-            guard let saved = try await journal.records.save([record], [])[record.recordID]
+            guard let saved = try await journal.records.save(records + [record], [])[record.recordID]
             else { throw ReaderFailure.invalidCloudData }
             return saved
         } catch let conflict as ReaderCloudWriteConflict where conflict.id == record.recordID {
@@ -238,9 +259,38 @@ struct ReaderCloudAssetTransfer: Sendable {
         }
     }
 
-    private func noteRecordID(_ attachment: ReaderNoteAttachment, suffix: String) -> CKRecord.ID {
-        .init(recordName: "note-attachment.\(attachment.id.uuidString).\(attachment.file.fingerprint).\(suffix)",
-              zoneID: journal.fileZone)
+    private func noteRecordID(_ attachment: ReaderNoteAttachment, in storage: NoteStorage = .original,
+                              suffix: String) -> CKRecord.ID {
+        let prefix = switch storage {
+        case .original: "note-attachment.\(attachment.id.uuidString)"
+        case .retained: "retained-note-content"
+        }
+        return .init(recordName: "\(prefix).\(attachment.file.fingerprint).\(suffix)", zoneID: journal.fileZone)
+    }
+
+    private func noteGate(_ attachment: ReaderNoteAttachment) async throws -> NoteGate {
+        guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
+        let id = noteRecordID(attachment, suffix: "gate")
+        if let record = try await journal.records.fetch(id, nil) {
+            let pending = record["head"] as? String
+            guard record.recordType == ReaderCloudAssetJournal.gateType, let closed = record["closed"] as? NSNumber,
+                  record["head"] == nil || (closed.boolValue && pending == attachment.file.fingerprint)
+            else { throw ReaderFailure.invalidCloudData }
+            return .init(record: record, closed: closed.boolValue, cleanupPending: pending != nil)
+        }
+        let record = CKRecord(recordType: ReaderCloudAssetJournal.gateType, recordID: id)
+        record["closed"] = false as NSNumber
+        return .init(record: record, closed: false, cleanupPending: false)
+    }
+
+    private func withNoteGate<T>(_ attachment: ReaderNoteAttachment, _ update: (NoteGate) async throws -> T) async throws -> T {
+        let id = noteRecordID(attachment, suffix: "gate")
+        for attempt in 0...8 {
+            try Task.checkCancellation()
+            do { return try await update(noteGate(attachment)) }
+            catch let conflict as ReaderCloudWriteConflict where conflict.id == id && attempt < 8 {}
+        }
+        throw ReaderCloudWriteConflict(id: id, server: nil)
     }
 
     private func writeFile(_ file: ReaderFileIdentity, from handle: FileHandle, recordID: (String) -> CKRecord.ID,
@@ -324,9 +374,22 @@ struct ReaderCloudAssetTransfer: Sendable {
 
     func withDownloadedNoteAttachment<Result: Sendable>(_ attachment: ReaderNoteAttachment, cache: ReaderCloudDownloadCache,
                                                          use: @Sendable (URL) async throws -> Result) async throws -> Result {
-        guard try await hasNoteAttachmentManifest(attachment) else { throw ReaderFailure.cloudFileNotReady }
-        return try await withVerifiedFile(attachment.file, cache: cache, recordID: { noteRecordID(attachment, suffix: $0) },
-                                          use: use)
+        let publishing = Mutex(false)
+        func download(from storage: NoteStorage) async throws -> Result {
+            guard try await hasNoteAttachmentManifest(attachment, in: storage) else { throw ReaderFailure.cloudFileNotReady }
+            return try await withVerifiedFile(attachment.file, cache: cache,
+                recordID: { noteRecordID(attachment, in: storage, suffix: $0) }) { url in
+                publishing.withLock { $0 = true }
+                return try await use(url)
+            }
+        }
+
+        let storage = try await noteGate(attachment).storage
+        do { return try await download(from: storage) }
+        catch ReaderFailure.cloudFileNotReady where storage == .original && !publishing.withLock({ $0 }) {
+            guard try await noteGate(attachment).closed else { throw ReaderFailure.cloudFileNotReady }
+            return try await download(from: .retained)
+        }
     }
 
     static func publishCopy(from source: URL, to destination: URL) throws {
@@ -340,36 +403,92 @@ struct ReaderCloudAssetTransfer: Sendable {
     }
 
     func hasNoteAttachmentManifest(_ attachment: ReaderNoteAttachment) async throws -> Bool {
-        guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
-        return try await hasManifest(attachment.file, id: noteRecordID(attachment, suffix: "manifest"))
+        try await hasNoteAttachmentManifest(attachment, in: noteGate(attachment).storage)
+    }
+
+    private func hasNoteAttachmentManifest(_ attachment: ReaderNoteAttachment, in storage: NoteStorage) async throws -> Bool {
+        try await hasManifest(attachment.file, id: noteRecordID(attachment, in: storage, suffix: "manifest"))
     }
 
     func verifyNoteAttachmentRecovery(_ attachment: ReaderNoteAttachment,
                                       repairMissingFrom: (@Sendable () async throws -> URL?)? = nil,
                                       betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
-        func verify() async throws {
-            try Task.checkCancellation()
-            guard try await hasNoteAttachmentManifest(attachment) else { throw ReaderFailure.cloudFileNotReady }
-            let file = attachment.file
-            var aggregate = SHA256()
-            for index in 0..<parts(file) {
-                if index > 0 { try await betweenChunks?() }
-                try Task.checkCancellation()
-                let id = noteRecordID(attachment, suffix: String(index))
-                let chunk = try await verifiedChunk(id: id, length: expectedLength(file, index: index))
-                aggregate.update(data: chunk.bytes)
-            }
-            try Task.checkCancellation()
-            guard hex(aggregate.finalize()) == file.fingerprint else { throw ReaderFailure.invalidCloudData }
-        }
-
         do {
-            try await verify()
+            let storage = try await noteGate(attachment).storage
+            try await verifyNoteAttachment(attachment, in: storage, betweenChunks: betweenChunks)
         } catch ReaderFailure.cloudFileNotReady {
+            let storage = try await noteGate(attachment).storage
+            if storage == .retained {
+                do {
+                    try await verifyNoteAttachment(attachment, in: storage, betweenChunks: betweenChunks)
+                    return
+                } catch ReaderFailure.cloudFileNotReady {}
+            }
             guard let source = try await repairMissingFrom?() else { throw ReaderFailure.cloudFileNotReady }
             // Reuse the existing attachment IDs and verify the server copy again after repair.
-            try await writeNoteAttachment(attachment, from: source, betweenChunks: betweenChunks)
-            try await verify()
+            do { try await writeNoteAttachment(attachment, in: storage, from: source, betweenChunks: betweenChunks) }
+            catch is NoteStorageMoved {}
+            try await verifyNoteAttachment(attachment, in: noteGate(attachment).storage, betweenChunks: betweenChunks)
+        }
+    }
+
+    private func verifyNoteAttachment(_ attachment: ReaderNoteAttachment, in storage: NoteStorage,
+                                      betweenChunks: (@Sendable () async throws -> Void)?) async throws {
+        try Task.checkCancellation()
+        guard try await hasNoteAttachmentManifest(attachment, in: storage) else { throw ReaderFailure.cloudFileNotReady }
+        let file = attachment.file
+        var aggregate = SHA256()
+        for index in 0..<parts(file) {
+            if index > 0 { try await betweenChunks?() }
+            try Task.checkCancellation()
+            let id = noteRecordID(attachment, in: storage, suffix: String(index))
+            let chunk = try await verifiedChunk(id: id, length: expectedLength(file, index: index))
+            aggregate.update(data: chunk.bytes)
+        }
+        try Task.checkCancellation()
+        guard hex(aggregate.finalize()) == file.fingerprint else { throw ReaderFailure.invalidCloudData }
+    }
+
+    func reclaimNoteAttachment(_ attachment: ReaderNoteAttachment,
+                               stillUnreferenced: @Sendable () async throws -> Bool,
+                               betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
+        let initial = try await noteGate(attachment)
+        if initial.closed && !initial.cleanupPending { return }
+        if !initial.closed, try await !hasNoteAttachmentManifest(attachment, in: .retained) {
+            guard try await hasNoteAttachmentManifest(attachment, in: .original) else {
+                throw ReaderFailure.cloudFileNotReady
+            }
+            do {
+                try await withVerifiedFile(attachment.file, cache: nil, recordID: { noteRecordID(attachment, suffix: $0) }) { url in
+                    try await writeNoteAttachment(attachment, in: .retained, from: url, betweenChunks: betweenChunks)
+                }
+            } catch ReaderFailure.cloudFileNotReady {
+                guard try await noteGate(attachment).closed else { throw ReaderFailure.cloudFileNotReady }
+            }
+        }
+        try await verifyNoteAttachment(attachment, in: .retained, betweenChunks: betweenChunks)
+        guard try await stillUnreferenced() else { return }
+        try await withNoteGate(attachment) { gate in
+            guard !gate.closed else { return }
+            gate.record["closed"] = true as NSNumber
+            gate.record["head"] = attachment.file.fingerprint
+            gate.record["stamp"] = UUID().uuidString
+            _ = try await journal.records.save([gate.record], [])
+        }
+        // The retained file is now authoritative and original writers are fenced.
+        let chunks = parts(attachment.file)
+        for start in stride(from: 0, to: chunks, by: 40) {
+            guard try await stillUnreferenced() else { return }
+            try Task.checkCancellation()
+            let ids = (start..<min(chunks, start + 40)).map { noteRecordID(attachment, suffix: String($0)) }
+            try await journal.records.delete(ids)
+        }
+        // Keep the original manifest to prevent older uploaders from starting a new upload.
+        try await withNoteGate(attachment) { gate in
+            guard gate.closed && gate.cleanupPending else { return }
+            gate.record["head"] = nil
+            gate.record["stamp"] = UUID().uuidString
+            _ = try await journal.records.save([gate.record], [])
         }
     }
 

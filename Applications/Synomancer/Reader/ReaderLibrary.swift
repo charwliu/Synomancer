@@ -2532,6 +2532,18 @@ actor ReaderLibrary {
         return .noteAttachment(in: try root().standardizedFileURL, attachment: attachment)
     }
 
+    func reclaimableCloudNoteAttachments(after cursor: UUID?, limit: Int) throws -> [ReaderNoteAttachment] {
+        guard limit > 0 else { return [] }
+        let candidates = try store().reclaimableNoteAttachments()
+        return Array(candidates.filter { attachment in
+            cursor.map { attachment.id.uuidString > $0.uuidString } ?? true
+        }.sorted { $0.id.uuidString < $1.id.uuidString }.prefix(limit))
+    }
+
+    func canReclaimCloudNoteAttachment(_ attachment: ReaderNoteAttachment) throws -> Bool {
+        try store().reclaimableNoteAttachments().contains { $0.sameFile(as: attachment) }
+    }
+
     func reclaimableNoteAttachmentCaches(after cursor: UUID?, limit: Int) throws -> [ReaderNoteAttachment] {
         guard limit > 0 else { return [] }
         let candidates = try store().reclaimableNoteAttachments().sorted { $0.id.uuidString < $1.id.uuidString }

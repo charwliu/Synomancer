@@ -49,6 +49,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private var failedInDelegate: (any Error)?
     private var shouldResetCheckpoint = false
     private var attachmentCacheCursor: UUID?
+    private var cloudAttachmentCursor: UUID?
 
     init(library: ReaderLibrary, account: String, assets: ReaderCloudAssets,
          notify: @escaping @Sendable (ReaderCloudEvent) async -> Void) {
@@ -85,9 +86,10 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             let catalogError = try await sendChanges(.catalog, using: engine)
             if let error = originalError ?? revisionError ?? catalogError { throw error }
             try await migrateLegacyAssets(using: engine)
+            let moreCloudAttachments = try await reclaimCloudNoteAttachments(using: engine)
             let moreAttachmentCaches = try await reclaimNoteAttachmentCaches(using: engine)
             try check(engine)
-            if !moreAttachmentCaches, try await library.finishCloudSyncIfDrained() {
+            if !moreCloudAttachments, !moreAttachmentCaches, try await library.finishCloudSyncIfDrained() {
                 try check(engine)
                 return .init(complete: true, cleanupPending: false, continueOriginalUploads: false, nextLegacyAssetAttempt: nil)
             }
@@ -95,7 +97,8 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             let hasCleanup = try await !library.pendingCloudAssetCleanup(limit: 1).isEmpty
             let nextLegacyAssetAttempt = try await library.nextLegacyCloudAssetAttempt()
             try check(engine)
-            return .init(complete: false, cleanupPending: hasCleanup || moreAttachmentCaches, continueOriginalUploads: hasOriginals,
+            return .init(complete: false, cleanupPending: hasCleanup || moreCloudAttachments || moreAttachmentCaches,
+                         continueOriginalUploads: hasOriginals,
                          nextLegacyAssetAttempt: nextLegacyAssetAttempt)
         } catch {
             if (error as? CKError)?.code == .changeTokenExpired {
@@ -106,6 +109,43 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             if failedInDelegate != nil { try await discardFailedEngine() }
             throw failure
         }
+    }
+
+    private func reclaimCloudNoteAttachments(using engine: CKSyncEngine) async throws -> Bool {
+        let batchSize = 4
+        let candidates = try await library.reclaimableCloudNoteAttachments(after: cloudAttachmentCursor, limit: batchSize + 1)
+        let batch = candidates.prefix(batchSize)
+        for attachment in batch {
+            try check(engine)
+            let stillUnreferenced: @Sendable () async throws -> Bool = {
+                try await self.check(engine)
+                return try await self.library.canReclaimCloudNoteAttachment(attachment)
+            }
+            let betweenChunks: @Sendable () async throws -> Void = { try await self.check(engine) }
+            do {
+                do {
+                    try await assets.transfer.reclaimNoteAttachment(attachment, stillUnreferenced: stillUnreferenced,
+                                                                    betweenChunks: betweenChunks)
+                } catch ReaderFailure.cloudFileNotReady {
+                    try await assets.transfer.verifyNoteAttachmentRecovery(attachment, repairMissingFrom: {
+                        try await self.check(engine)
+                        do { return try await self.library.file(for: attachment) }
+                        catch ReaderNoteAttachmentError.notDownloaded { return nil }
+                    }, betweenChunks: betweenChunks)
+                    try await assets.transfer.reclaimNoteAttachment(attachment, stillUnreferenced: stillUnreferenced,
+                                                                    betweenChunks: betweenChunks)
+                }
+            } catch ReaderFailure.cloudFileNotReady {
+                continue
+            } catch ReaderFailure.invalidCloudData {
+                await notify(.report(ReaderFailure.invalidCloudData.localizedDescription))
+            } catch ReaderNoteAttachmentError.integrity {
+                await notify(.report(ReaderNoteAttachmentError.integrity.localizedDescription))
+            }
+        }
+        let more = candidates.count > batchSize
+        cloudAttachmentCursor = more ? batch.last?.id : nil
+        return more
     }
 
     private func reclaimNoteAttachmentCaches(using engine: CKSyncEngine) async throws -> Bool {
