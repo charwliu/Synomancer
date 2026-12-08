@@ -3989,10 +3989,21 @@ struct ReaderEPUBFixedPage {
             let embeddedFrame = element.name == "foreignobject" ? foreignViewport(style, viewport: viewBox.size, em: em) : nil
             let naturalImageSize = element.name == "image" && !staticResource ? element.image.flatMap(resources.imageSize) : nil
             let imageFrame = element.name == "image" ? svgImageViewport(style, viewport: viewBox.size, natural: naturalImageSize) : nil
+            let isTextRoot = ReaderEPUBMarkup.svgTextRoots.contains(element.name)
+            let typography = isTextRoot ? instance.map {
+                ReaderEPUBTypography.SVGInstance.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables)
+            } : nil
+            let textBox: CGRect?
+            if isTextRoot, let box = svgTextTransformBox(style) {
+                let measured = try textLayout.layers(for: element, style: style, transform: .identity, clip: .infinite,
+                    link: nil, viewport: viewBox.size, viewBox: viewBox, opacity: opacity, instance: typography,
+                    instanceRoot: instance?.root, instanceVariables: instance?.variables ?? [:])
+                textBox = try textLayout.bounds(of: measured, in: viewBox.size, includingStroke: box == .stroke)
+            } else { textBox = nil }
             guard let local = svgTransform(element, style: style, view: viewBox, em: em,
                                            cssTransform: declarations["transform"] != nil, outerFrame: rootViewport?.frame,
                                            shape: embeddedFrame.map { CGPath(rect: $0, transform: nil) },
-                                           referenceBox: imageFrame, pageViewport: resources.pageViewport) else { return [] }
+                                           referenceBox: imageFrame ?? textBox, pageViewport: resources.pageViewport) else { return [] }
             var map = local.concatenating(transform)
             let determinant = map.a * map.d - map.b * map.c
             guard determinant.isFinite, determinant != 0 else { return [] }
@@ -4145,10 +4156,7 @@ struct ReaderEPUBFixedPage {
                     resourceChain: resourceChain.union([target.reference]), parentViewBox: viewBox, contextPaint: contextPaint, instance: clone)
                 return try finish(content, in: position)
             }
-            if ReaderEPUBMarkup.svgTextRoots.contains(element.name) {
-                let typography = instance.map {
-                    ReaderEPUBTypography.SVGInstance.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables)
-                }
+            if isTextRoot {
                 var layers = try textLayout.layers(for: element, style: style, transform: map, clip: clip, link: link,
                                                   viewport: viewport, viewBox: viewBox, opacity: opacity, instance: typography,
                                                   instanceRoot: instance?.root,
@@ -4512,7 +4520,7 @@ struct ReaderEPUBFixedPage {
         }
 
         func clipGeometry(for element: ReaderEPUBChapter.Element, instance: ReaderEPUBTypography.SVGInstance?, style: [String: String],
-                          viewport: CGSize) throws -> (outline: CGPath, cells: CGPath) {
+                          viewport: CGSize) throws -> (outline: CGPath, cells: CGPath, referenceBox: CGRect?) {
             let outline = CGMutablePath()
             let cells = CGMutablePath()
             let variables: ReaderEPUBCSS.Variables = switch instance {
@@ -4540,7 +4548,32 @@ struct ReaderEPUBFixedPage {
                     cells.addPath(path, transform: transform)
                 }
             }
-            return (outline, cells)
+            let referenceBox = try svgTextTransformBox(style).map { box in
+                try bounds(of: layers, in: viewport, includingStroke: box == .stroke)
+            }
+            return (outline, cells, referenceBox)
+        }
+
+        func bounds(of layers: [Layer], in viewport: CGSize, includingStroke: Bool) throws -> CGRect {
+            var box = CGRect.null
+            let paint = ReaderEPUBTypography.svgPaint.rawValue
+            for layer in layers {
+                try Task.checkCancellation()
+                guard case .positionedText(let text) = layer.content else { continue }
+                let (cell, map) = text.cellOutline
+                box = box.union(ReaderEPUBSVGClips.map(cell, through: map).boundingBoxOfPath)
+                guard includingStroke else { continue }
+                try text.glyphOutlines(where: { ($0[paint] as? [String: String])?["stroke"] != nil }) { path, attributes in
+                    guard var style = attributes[paint] as? [String: String],
+                          let value = attributes[kCTFontAttributeName] else { return }
+                    let em = CTFontGetSize(value as! CTFont)
+                    style["stroke-dasharray"] = nil
+                    let outline = strokeOutline(text.warp?.outline(path) ?? path, style: style,
+                                                transform: .identity, viewport: viewport, em: em)
+                    if let outline { box = box.union(outline.path.boundingBoxOfPath) }
+                }
+            }
+            return box.isNull ? .zero : box
         }
 
         func layers(for element: ReaderEPUBChapter.Element, style: [String: String], transform: CGAffineTransform,
@@ -6284,14 +6317,21 @@ struct ReaderEPUBFixedPage {
         }
     }
 
+    private static func svgTextTransformBox(_ style: [String: String]) -> SVGTransformBox? {
+        guard transformValue(style) != nil,
+              let box = SVGTransformBox(style["transform-box"], hasLayoutBox: false), box != .viewport else { return nil }
+        return box
+    }
+
     static func supportsSVGTransform(_ element: ReaderEPUBChapter.Element, style: [String: String],
                                      outerViewport: Bool = false) -> Bool {
         let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
         let frame = outerViewport ? viewport : nil
+        let usesGeometry = element.name == "image" || ReaderEPUBMarkup.svgTextRoots.contains(element.name)
         return svgTransform(element, style: style, view: viewport, em: 16,
                             cssTransform: false, outerFrame: frame,
                             shape: element.name == "foreignobject" ? CGPath(rect: viewport, transform: nil) : nil,
-                            referenceBox: element.name == "image" ? viewport : nil,
+                            referenceBox: usesGeometry ? viewport : nil,
                             pageViewport: viewport.size, checking: true) != nil
     }
 

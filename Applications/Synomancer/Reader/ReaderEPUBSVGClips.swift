@@ -7,7 +7,7 @@ final class ReaderEPUBSVGClips {
     typealias Element = ReaderEPUBChapter.Element
     typealias Scope = ReaderEPUBSVGResources.Scope
     typealias TextGeometry = (Scope, Element, ReaderEPUBTypography.SVGInstance?, [String: String], CGSize) throws
-        -> (outline: CGPath, cells: CGPath)
+        -> (outline: CGPath, cells: CGPath, referenceBox: CGRect?)
 
     private typealias Target = (reference: ReaderEPUBReference, scope: Scope, element: Element)
     private enum Status { case usable, invalid, unsupported }
@@ -192,6 +192,7 @@ final class ReaderEPUBSVGClips {
               Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "collapse" else { return nil }
         let outline: CGPath
         var raw: CGPath
+        let textReferenceBox: CGRect?
         if ReaderEPUBMarkup.svgTextRoots.contains(geometry.name) {
             var values = shapeStyle
             for key in Self.inheritedKeys {
@@ -210,10 +211,12 @@ final class ReaderEPUBSVGClips {
             let text = try textGeometry(geometryScope, geometry, instance, values, view.size)
             outline = text.outline
             raw = text.cells
+            textReferenceBox = text.referenceBox
         } else {
             guard let shape = ReaderEPUBFixedPage.svgShape(geometry, viewport: view.size, attributes: shapeStyle) else { return nil }
             outline = shape
             raw = shape
+            textReferenceBox = nil
         }
         let rule: CGPathFillRule = Self.cascaded("clip-rule", in: [shapeStyle, style, inherited]) == "evenodd" ? .evenOdd : .winding
         var result = outline.normalized(using: rule)
@@ -222,10 +225,11 @@ final class ReaderEPUBSVGClips {
         try clip(&result, to: shapeStyle["clip-path"], in: geometryScope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
                  pageViewport: pageViewport, rightToLeft: direction, textGeometry: textGeometry)
         guard var map = affine(element, style: style, view: view, in: scope, pageViewport: pageViewport,
-                                   shape: reference == nil ? raw : nil) else { return nil }
+                               shape: reference == nil ? raw : nil,
+                               referenceBox: reference == nil ? textReferenceBox : nil) else { return nil }
         if reference != nil {
             guard let referenceTransform = affine(geometry, style: shapeStyle, view: view, in: geometryScope,
-                                                  pageViewport: pageViewport, shape: raw) else { return nil }
+                                                  pageViewport: pageViewport, shape: raw, referenceBox: textReferenceBox) else { return nil }
             result = Self.map(result, through: referenceTransform)
             raw = Self.map(raw, through: referenceTransform)
             try clip(&result, to: style["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
@@ -326,11 +330,12 @@ final class ReaderEPUBSVGClips {
     }
 
     private func affine(_ element: Element, style: [String: String], view: CGRect, in scope: Scope,
-                        pageViewport: CGSize, shape: CGPath? = nil) -> CGAffineTransform? {
+                        pageViewport: CGSize, shape: CGPath? = nil, referenceBox: CGRect? = nil) -> CGAffineTransform? {
         let declarations = style["transform"] == nil ? [:] : scope.css.svgDeclarations(for: element)
         let em = ReaderEPUBFixedPage.length(style["font-size"], relative: 16) ?? 16
         return ReaderEPUBFixedPage.svgTransform(element, style: style, view: view, em: em,
-                                                cssTransform: declarations["transform"] != nil, shape: shape, pageViewport: pageViewport)
+                                                cssTransform: declarations["transform"] != nil, shape: shape,
+                                                referenceBox: referenceBox, pageViewport: pageViewport)
     }
 
     private static func cascaded(_ property: String, in values: [[String: String]]) -> String? {

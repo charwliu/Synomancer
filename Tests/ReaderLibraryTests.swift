@@ -6962,6 +6962,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBOpacityExpressions(in: root)
         try await checkNativeEPUBSVGCSSTransforms(in: root)
+        try await checkNativeEPUBSVGTextTransformBoxes(in: root)
         try await checkNativeEPUBIndividualTransforms(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
@@ -20544,6 +20545,80 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG opacity isolated objects, nested groups, referenced shapes, raster images and shaped text without changing links")
+    }
+
+    private static func checkNativeEPUBSVGTextTransformBoxes(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" font-family="Menlo">
+          <style>
+            .turned { transform-box: fill-box; transform-origin: center; transform: rotate(90deg); }
+            .stroke-box { transform-box: stroke-box; transform: translateX(100%); stroke: blue; stroke-width: 40; stroke-opacity: 0; }
+          </style>
+          <defs>
+            <clipPath id="letter-clip"><text x="42" y="356" font-size="48"
+                style="transform-box: fill-box; transform: translateX(100%)">H</text></clipPath>
+          </defs>
+          <text id="plain" x="35" y="105" font-size="40">Quay</text>
+          <a href="chapter-2.xhtml#destination"><text id="turned" class="turned" x="195" y="105"
+              font-size="40" fill="red">Quay</text></a>
+          <text id="control" x="35" y="255" font-size="40">H</text>
+          <text id="solid" x="205" y="255" font-size="40" class="stroke-box">H</text>
+          <text id="dashed" x="385" y="255" font-size="40" class="stroke-box" stroke-dasharray="1 400">H</text>
+          <rect x="30" y="294" width="180" height="74" fill="#008000" clip-path="url(#letter-clip)"/>
+        </svg>
+        """
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+        <body><p id="destination">The rotated title link arrived.</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "SVG text transform boxes", chapterMarkup: svg,
+                                additionalChapters: [target], fixedLayout: true, svgChapter: true)
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported, "SVG text transform reference boxes must open in the native reader")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 490, height: 340), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func bounds(_ id: String) -> CGRect {
+                let range = chapter.element(withFragment: id)!.range
+                return layout.selectionRects(for: range, onPage: 0).reduce(.null) { $0.union($1) }
+            }
+            let plain = bounds("plain"), turned = bounds("turned")
+            precondition(abs(turned.midX - plain.midX - 160 * scale) < 1 && abs(turned.midY - plain.midY) < 1)
+            precondition(abs(turned.width - plain.height) < 1 && abs(turned.height - plain.width) < 1)
+            let turnedRange = chapter.element(withFragment: "turned")!.range
+            let center = CGPoint(x: turned.midX, y: turned.midY)
+            precondition(layout.sourceCharacter(at: center, onPage: 0).map(turnedRange.overlaps) == true)
+            let hit = layout.hit(at: center, onPage: 0)
+            precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == link)
+            precondition(chapter.selector(for: turnedRange).flatMap(chapter.logicalRange(for:)) == turnedRange)
+
+            let control = bounds("control"), solid = bounds("solid"), dashed = bounds("dashed")
+            precondition(solid.minX - control.minX - 170 * scale > control.width + 8 * scale)
+            precondition(abs(dashed.minX - solid.minX - 180 * scale) < 1)
+
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let area = CGRect(x: page.minX + 30 * scale, y: page.minY + 295 * scale,
+                              width: 180 * scale, height: 72 * scale).integral
+            var green: CGRect = .null
+            for y in Int(area.minY)..<Int(area.maxY) {
+                for x in Int(area.minX)..<Int(area.maxX) {
+                    let i = y * bitmap.bytesPerRow + x * 4
+                    if bytes[i] < 24, (95...145).contains(bytes[i + 1]), bytes[i + 2] < 24 {
+                        green = green.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    }
+                }
+            }
+            precondition(!green.isEmpty && green.minX > page.minX + 69 * scale && green.maxX < page.minX + 101 * scale,
+                         "The fill-box translation of the clip text must move the painted silhouette")
+        }
+        print("Native SVG text transform boxes preserved glyph-cell rotation, stroke geometry, clipping, links and CFI")
     }
 
     private static func checkNativeEPUBSVGCSSTransforms(in root: URL) async throws {
