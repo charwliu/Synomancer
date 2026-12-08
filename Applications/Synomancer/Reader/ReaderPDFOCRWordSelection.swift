@@ -3,6 +3,7 @@ import Foundation
 struct ReaderPDFOCRWordSelection: Sendable {
     let text: String
     let regions: [CGRect]
+    let excerpts: [String]
     let startLineID: UUID
     let startOffset: Int
     let endLineID: UUID
@@ -40,11 +41,13 @@ struct ReaderPDFOCRWordSelection: Sendable {
               let word = ReaderWordSelection.word(in: text, paragraph: 0..<length,
                                                   at: row.logical.lowerBound + hit.glyph.range.lowerBound) else { return nil }
         var regions: [CGRect] = []
+        var excerpts: [String] = []
         for row in rows where row.logical.overlaps(word) {
             let overlap = row.logical.clamped(to: word)
             let selected = (overlap.lowerBound - row.logical.lowerBound)..<(overlap.upperBound - row.logical.lowerBound)
             guard let bounds = bounds(of: selected, in: row.line) else { return nil }
             regions.append(bounds)
+            excerpts.append((row.line.text as NSString).substring(with: NSRange(selected)))
         }
         let result = ReaderTranslationText.text(text, paragraphs: [word])
             .replacingOccurrences(of: "\u{200B}", with: "")
@@ -54,7 +57,7 @@ struct ReaderPDFOCRWordSelection: Sendable {
         let hitText = hit.line.text as NSString
         let sharesBox = hit.line.glyphs?.contains { $0.bounds == hit.glyph.bounds && $0.range != hit.glyph.range } == true
         let hitOffset = sharesBox ? nil : hitText.rangeOfComposedCharacterSequence(at: hit.glyph.range.lowerBound).location
-        return Self(text: result, regions: regions,
+        return Self(text: result, regions: regions, excerpts: excerpts,
                     startLineID: first.line.id, startOffset: word.lowerBound - first.logical.lowerBound,
                     endLineID: last.line.id, endOffset: word.upperBound - last.logical.lowerBound,
                     hitLineID: hit.line.id, hitOffset: hitOffset)
@@ -97,6 +100,7 @@ struct ReaderPDFOCRSelection: Sendable {
     struct Fragment: Sendable {
         let page: Int
         let regions: [CGRect]
+        let excerpts: [String]
     }
 
     struct Page {
@@ -181,7 +185,7 @@ struct ReaderPDFOCRSelection: Sendable {
         end = Endpoint(page: page, line: word.endLineID, offset: word.endOffset)
         wordHit = word.hitOffset.map { Endpoint(page: page, line: word.hitLineID, offset: $0) }
         text = word.text
-        fragments = [Fragment(page: page, regions: word.regions)]
+        fragments = [Fragment(page: page, regions: word.regions, excerpts: word.excerpts)]
     }
 
     init?(from anchor: Endpoint, to head: Endpoint, pages: [Int: Page]) {
@@ -210,6 +214,7 @@ struct ReaderPDFOCRSelection: Sendable {
         }.map(\.page)).count > 1
         var selected: [ReaderPDFTranslation.Line] = []
         var regions: [Int: [CGRect]] = [:]
+        var excerpts: [Int: [String]] = [:]
         for index in first...last {
             let line = ordered[index]
             guard let row = line.recognition else { return nil }
@@ -228,6 +233,7 @@ struct ReaderPDFOCRSelection: Sendable {
                 return nil
             }
             regions[line.page, default: []].append(bounds)
+            excerpts[line.page, default: []].append(value)
             selected.append(.init(text: value, page: line.page, bounds: line.bounds, startsParagraph: line.startsParagraph))
         }
         let value = ReaderPDFTranslation.text(from: selected) { index in
@@ -237,6 +243,8 @@ struct ReaderPDFOCRSelection: Sendable {
         }.replacingOccurrences(of: "\u{200B}", with: "")
         guard !value.isEmpty else { return nil }
         text = value
-        fragments = regions.keys.sorted().map { Fragment(page: $0, regions: regions[$0, default: []]) }
+        fragments = regions.keys.sorted().map {
+            Fragment(page: $0, regions: regions[$0, default: []], excerpts: excerpts[$0, default: []])
+        }
     }
 }

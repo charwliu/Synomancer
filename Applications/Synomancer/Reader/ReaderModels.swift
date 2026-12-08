@@ -512,8 +512,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     let bookID: String
     let pageIndex: Int
     var pageID: String?
-    let bounds: CGRect
-    let kind: Kind
+    var bounds: CGRect
+    var kind: Kind
     var contents: String
     var color: Color?
     var paths: [[CGPoint]]?
@@ -527,9 +527,12 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var markupColor: ReaderPDFAnnotationStyle.Color?
     var shapeStyle: ReaderPDFShapeStyle?
     var penStyle: ReaderPDFPenStyle?
+    var noteStyle: ReaderPDFNoteStyle?
 
     static let maximumPathPoints = 2_048
     var hasEditableText: Bool { kind.hasEditableText || nativeStyle != nil }
+    var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
+    var isStickyNote: Bool { kind == .note && !isInlineNote }
 
     func navigationRegion(in pageBox: CGRect) -> CGRect? {
         guard hasValidGeometry else { return nil }
@@ -563,10 +566,11 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
                   $0.isFinite && abs($0) <= 10_000_000
               }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true,
               nativeStyle?.isValid ?? true,
-              textStyle.map({ kind == .textBox && $0.isValid }) ?? true,
+              textStyle.map({ (kind == .textBox || isInlineNote) && $0.isValid }) ?? true,
               markupColor.map({ kind.isTextMarkup && $0.isValid }) ?? true,
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,
-              penStyle.map({ kind == .ink && $0.isValid }) ?? true else { return false }
+              penStyle.map({ kind == .ink && $0.isValid }) ?? true,
+              noteStyle.map({ kind == .note && $0.isValid }) ?? true else { return false }
         if let points = quadrilateralPoints {
             guard kind.isTextMarkup,
                   !points.isEmpty, points.count.isMultiple(of: 4), points.count <= Self.maximumPathPoints,
@@ -597,6 +601,19 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
             && pageID == ReaderPDFAnchor.originalID(at: pageIndex)
             && id == Self.nativeID(nativeOriginID, for: .init(bookID: bookID, number: libraryGeneration ?? 0))
     }
+}
+
+struct ReaderPDFNoteStyle: Codable, Equatable, Sendable {
+    enum Weight: String, CaseIterable, Codable, Identifiable {
+        case regular, medium, bold, italic
+        var id: Self { self }
+    }
+
+    var color: ReaderPDFAnnotationStyle.Color? = .init(red: 1, green: 0.96, blue: 0.65, alpha: 1)
+    var size: CGFloat = 12
+    var weight = Weight.regular
+
+    var isValid: Bool { (6...48).contains(size) && (color?.isValid ?? true) }
 }
 
 struct ReaderPDFPenStyle: Codable, Equatable, Sendable {

@@ -348,6 +348,8 @@ struct ReaderPDFOriginalNotes {
     let file: URL
     let pages: [String]
     let scope: ReaderBookGeneration
+    var editedStyles: [String: ReaderPDFNoteStyle] = [:]
+    var editedBounds: [String: CGRect] = [:]
 }
 
 enum ReaderPDFExportData {
@@ -505,6 +507,7 @@ enum ReaderPDFExportData {
             let sourceAnnotations = sourcePage.annotations
             for (annotation, mark) in ReaderPDFAnnotations.originals(on: sourcePage, index: originalIndex, scope: source.scope)
                 where mark.kind == .note {
+                if let edit = source.editedStyles[mark.id], edit.color != mark.nativeStyle?.color { continue }
                 let matches = live.filter { $0.element.value(forAnnotationKey: .name) as? String == mark.id }
                 guard matches.count == 1, let destination = matches.first,
                       let position = sourceAnnotations.firstIndex(where: { $0 === annotation }),
@@ -519,7 +522,16 @@ enum ReaderPDFExportData {
                 CGPDFDictionaryGetString(record, "Contents", &contents)
                 let text = contents.flatMap(CGPDFStringCopyTextString).map { $0 as String } ?? ""
                 guard text == mark.contents else { continue }
-                replacements[index, default: [:]][destination.offset] = try capture.fields(record, keeping: noteAppearanceKeys)
+                var appearance = try capture.fields(record, keeping: noteAppearanceKeys)
+                if let moved = source.editedBounds[mark.id], moved != mark.bounds {
+                    let offset = CGPoint(x: moved.minX - mark.bounds.minX, y: moved.maxY - mark.bounds.maxY)
+                    let position = bounds.offsetBy(dx: offset.x, dy: offset.y)
+                    let coordinates = [position.minX, position.minY, position.maxX, position.maxY]
+                    appearance["Rect"] = .array(coordinates.map { value in
+                        .raw(Data(String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(value)).utf8))
+                    })
+                }
+                replacements[index, default: [:]][destination.offset] = appearance
             }
         }
         guard !replacements.isEmpty else { return bytes }

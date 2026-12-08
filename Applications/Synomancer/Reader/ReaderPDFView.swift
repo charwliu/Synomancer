@@ -6,6 +6,222 @@ import UniformTypeIdentifiers
 import PencilKit
 #endif
 
+private struct ReaderPDFMarkupPreview: TextRenderer {
+    let kind: ReaderPDFMark.Kind
+    let color: Color
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            let bounds = line.typographicBounds.rect
+            if kind == .highlight {
+                context.fill(Path(bounds), with: .color(color))
+            }
+            context.draw(line)
+            switch kind {
+            case .underline, .strikeOut, .squiggly:
+                let y = kind == .strikeOut ? bounds.midY : bounds.maxY - 1
+                let path = Path { path in
+                    path.move(to: CGPoint(x: bounds.minX, y: y))
+                    if kind == .squiggly {
+                        for x in stride(from: bounds.minX + 1, to: bounds.maxX, by: 1) {
+                            path.addLine(to: CGPoint(x: x, y: y + sin((x - bounds.minX) * .pi / 3)))
+                        }
+                    }
+                    path.addLine(to: CGPoint(x: bounds.maxX, y: y))
+                }
+                context.stroke(path, with: .color(color), lineWidth: 1.1)
+            default:
+                break
+            }
+        }
+    }
+}
+
+#if os(macOS)
+private struct ReaderPDFMarkupLine: Shape {
+    let wavy: Bool
+
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            if wavy {
+                let waves = max(1, Int((rect.width / 10).rounded()))
+                let steps = waves * 8
+                for step in 1...steps {
+                    let progress = CGFloat(step) / CGFloat(steps)
+                    path.addLine(to: CGPoint(x: rect.minX + rect.width * progress,
+                                             y: rect.midY + rect.height * 0.3 * sin(progress * CGFloat(waves) * 2 * .pi)))
+                }
+            } else {
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            }
+        }
+    }
+}
+
+private struct ReaderPDFMarkupIcon: View {
+    let kind: ReaderPDFMark.Kind
+
+    var body: some View {
+        ZStack {
+            if kind == .highlight {
+                RoundedRectangle(cornerRadius: 3).fill(.primary.opacity(0.8)).frame(width: 20, height: 20)
+            }
+            Text(verbatim: "A")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(kind == .highlight ? Color(nsColor: .windowBackgroundColor) : .primary)
+            if kind != .highlight {
+                ReaderPDFMarkupLine(wavy: kind == .squiggly)
+                    .stroke(.primary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+                    .frame(width: 19, height: 5)
+                    .offset(y: kind == .strikeOut ? -0.8 : 9.5)
+            }
+        }
+        .frame(width: 23, height: 23)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ReaderPDFTextToolIcon: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 2).strokeBorder(.primary, lineWidth: 1.4)
+            Text(verbatim: "T").font(.system(size: 15, weight: .semibold))
+            Circle().fill(.primary).frame(width: 4, height: 4).offset(x: -9)
+            Circle().fill(.primary).frame(width: 4, height: 4).offset(x: 9)
+        }
+        .frame(width: 19, height: 19)
+        .frame(width: 23, height: 23)
+        .accessibilityHidden(true)
+    }
+}
+
+private extension ReaderPDFAnnotationStyle.Color {
+    init?(_ color: Color) {
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        self.init(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, alpha: rgb.alphaComponent)
+    }
+
+    var swiftUI: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha) }
+}
+
+private struct ReaderPDFTextProperties: View {
+    @Binding var style: ReaderPDFTextStyle
+
+    private var fonts: NSFontManager { .shared }
+    private var font: NSFont {
+        style.fontName.flatMap { NSFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
+    }
+
+    private var family: String { font.familyName ?? "" }
+    private var faces: [FontFace] {
+        (fonts.availableMembers(ofFontFamily: family) ?? []).compactMap { row in
+            guard row.count > 1, let name = row[0] as? String, let title = row[1] as? String else { return nil }
+            return FontFace(id: name, title: title)
+        }
+    }
+
+    var body: some View {
+        Text("Sample")
+            .font(Font(font))
+            .foregroundStyle(style.foreground?.swiftUI ?? .black)
+            .padding(5)
+            .background { Color.white.overlay(style.background?.swiftUI ?? .clear) }
+            .rotationEffect(.degrees(-Double(style.rotation)))
+            .frame(maxWidth: .infinity, minHeight: 90)
+            .background(.quaternary, in: .rect(cornerRadius: 8))
+            .clipped()
+        Picker("Font", selection: Binding(
+            get: { style.fontName == nil ? "" : family },
+            set: { family in
+                style.fontName = family.isEmpty ? nil
+                    : fonts.font(withFamily: family, traits: [], weight: 5, size: style.size)?.fontName
+                        ?? fonts.availableMembers(ofFontFamily: family)?.first?.first as? String
+            }
+        )) {
+            Text("System").tag("")
+            ForEach(fonts.availableFontFamilies, id: \.self) { Text($0).tag($0) }
+        }
+        if !faces.isEmpty && style.fontName != nil {
+            Picker("Typeface", selection: Binding(get: { font.fontName }, set: { style.fontName = $0 })) {
+                ForEach(faces) { face in Text(face.title).tag(face.id) }
+            }
+        }
+        Stepper("Size  \(Int(style.size)) pt", value: $style.size, in: 4...144)
+        HStack {
+            traitButton("Bold", symbol: "bold", modifier: .boldFontMask)
+            traitButton("Italic", symbol: "italic", modifier: .italicFontMask)
+        }
+        ReaderPDFColorChoices(title: "Text Color", selection: $style.foreground,
+                              defaultColor: .black, presets: [.red, .black, .blue, .green, .orange])
+        ReaderPDFColorChoices(title: "Background Color", selection: $style.background,
+                              defaultColor: .clear, presets: [.white, .gray, .yellow, .green], allowsClear: true)
+        HStack {
+            Button("Left", systemImage: "rotate.left") { style.rotation = (style.rotation + 90) % 360 }
+            Button("Right", systemImage: "rotate.right") { style.rotation = (style.rotation + 270) % 360 }
+        }
+    }
+
+    private struct FontFace: Identifiable {
+        let id: String
+        let title: String
+    }
+
+    private func traitButton(_ title: LocalizedStringKey, symbol: String, modifier: NSFontTraitMask) -> some View {
+        let active = fonts.traits(of: font).contains(modifier)
+        return Button(title, systemImage: symbol) {
+            let adjusted = active ? fonts.convert(font, toNotHaveTrait: modifier) : fonts.convert(font, toHaveTrait: modifier)
+            if adjusted.fontName != font.fontName { style.fontName = adjusted.fontName }
+        }
+        .labelStyle(.iconOnly)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private struct ReaderPDFColorChoices: View {
+    let title: LocalizedStringKey
+    @Binding var selection: ReaderPDFAnnotationStyle.Color?
+    let defaultColor: Color
+    let presets: [Color]
+    var allowsClear = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                if allowsClear {
+                    Button { selection = nil } label: { Image(systemName: "nosign") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("No Background")
+                        .accessibilityAddTraits(selection == nil ? .isSelected : [])
+                }
+                ForEach(presets.indices, id: \.self) { index in
+                    let color = presets[index]
+                    let value = ReaderPDFAnnotationStyle.Color(color)
+                    Button { selection = value } label: {
+                        Circle().fill(color)
+                            .frame(width: 15, height: 15)
+                            .padding(3)
+                            .overlay {
+                                Circle().strokeBorder(selection == value ? Color.accentColor : .clear)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(color.description)
+                    .accessibilityAddTraits(selection == value ? .isSelected : [])
+                }
+                ColorPicker(title, selection: Binding(
+                    get: { selection?.swiftUI ?? defaultColor },
+                    set: { selection = ReaderPDFAnnotationStyle.Color($0) }
+                ))
+                .labelsHidden()
+                .help("Custom Color")
+            }
+        }
+    }
+}
+#endif
+
 struct ReaderPDFView: View {
     let file: URL
     let book: ReaderBook
@@ -118,9 +334,6 @@ struct ReaderPDFView: View {
     @State private var restoring = false
     @State private var marks: [ReaderPDFMark] = []
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
-    #if os(macOS)
-    @State private var annotationAppearanceSources: [String: PDFDocument] = [:]
-    #endif
     @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
     @State private var pendingSnapshotAnnotations: Set<String> = []
     @State private var committedWhileWaiting: [ReaderPDFMark] = []
@@ -129,6 +342,38 @@ struct ReaderPDFView: View {
     @State private var noteText = ""
     @State private var noteToEdit: ReaderPDFMark?
     @State private var textBoxDraft: ReaderPDFMark?
+    @State private var textStyle = ReaderPDFTextStyle()
+    @State private var shapeStyle = ReaderPDFShapeStyle()
+    @State private var penStyle = ReaderPDFPenStyle()
+    #if os(macOS)
+    @State private var showsTextProperties = false
+    @State private var pendingTextStyles: [String: ReaderPDFTextStyle] = [:]
+    @State private var textStyleWrite: Task<Void, Never>?
+    @FocusState private var textEditorFocused: Bool
+    @State private var textDragOffset: CGSize = .zero
+    @State private var shapeTool: ReaderPDFDrawingTool?
+    @State private var showsPenProperties = false
+    @State private var erasingInk = false
+    @State private var eraserSize: CGFloat = 10
+    @State private var eraserPoints: [CGPoint] = []
+    @State private var placingNote = false
+    @State private var showsNoteProperties = false
+    @State private var noteStyle = ReaderPDFNoteStyle()
+    @State private var stickyNoteDraft: ReaderPDFMark?
+    @State private var stickyNoteAnchor: CGPoint?
+    @FocusState private var stickyNoteFocused: Bool
+    @State private var draggingNoteFrame: CGRect?
+    @State private var draggingNoteColor: Color = .yellow
+    @State private var styledMarkID: String?
+    @State private var selectedAnnotationFrame: CGRect?
+    @State private var hiddenInlineTextID: String?
+    @State private var annotationAppearanceSources: [String: PDFDocument] = [:]
+    @GestureState private var textWidthDelta: CGFloat = 0
+    @State private var markupTool: ReaderPDFMark.Kind?
+    @State private var underlineStyle = ReaderPDFMark.Kind.squiggly
+    @State private var markupColor: ReaderPDFAnnotationStyle.Color?
+    @State private var markupColors: [ReaderPDFMark.Kind: ReaderPDFAnnotationStyle.Color] = [:]
+    #endif
     @State private var drawTool: ReaderPDFDrawingTool?
     @State private var drawColor: ReaderPDFMark.Color = .blue
     @State private var drawingSamples: [CGPoint] = []
@@ -137,6 +382,9 @@ struct ReaderPDFView: View {
     @State private var showingSignature = false
     @State private var writingMarks = false
     @State private var queuedMarkAdds: [[ReaderPDFMarkEdit]] = []
+    #if os(macOS)
+    @State private var queuedNoteEdits: [[ReaderPDFMarkEdit]] = []
+    #endif
     @State private var markUndo: [[ReaderPDFMarkEdit]] = []
     @State private var markRedo: [[ReaderPDFMarkEdit]] = []
     @State private var markFilter: ReaderPDFMark.Kind?
@@ -346,6 +594,8 @@ struct ReaderPDFView: View {
         }
         .onChange(of: isTabActive) { _, active in
             if !active {
+                if textBoxDraft != nil { finishInlineTextEdit(save: true) }
+                if stickyNoteDraft != nil { finishStickyNote() }
                 showingZoomOptions = false
                 showingPages = false
             }
@@ -598,6 +848,7 @@ struct ReaderPDFView: View {
             captureReadingScroll()
             #if os(macOS)
             refreshBookmarkCorners()
+            refreshSelectedAnnotationFrame()
             scheduleComparisonSync()
             #endif
         }
@@ -640,6 +891,9 @@ struct ReaderPDFView: View {
         }
         .onDisappear {
             #if os(macOS)
+            if textBoxDraft != nil { finishInlineTextEdit(save: true) }
+            if stickyNoteDraft != nil { finishStickyNote() }
+            flushTextStyles()
             finishSlideHandoff?.cancel()
             finishSlideHandoff = nil
             pdfView.animatePageTurn = nil
@@ -707,15 +961,21 @@ struct ReaderPDFView: View {
             #if os(macOS)
             .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true, turn: turnWithArrow))
             .overlay { trackpadPageSlide }
+            .overlay { stickyNoteDragOutline }
+            .overlay { annotationSelectionOutline }
             .overlay { pageBookmarkMarkers }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in refreshBookmarkCornersAfterLayout() }
             .onChange(of: overlaidToolbarHeight) { refreshBookmarkCornersAfterLayout() }
             .onChange(of: pageIndex) { refreshBookmarkCornersAfterLayout() }
             .onChange(of: documentFingerprint) { refreshBookmarkCornersAfterLayout() }
+            .onChange(of: styledMarkID) { refreshSelectedAnnotationFrame() }
             .onAppear(perform: refreshBookmarkCornersAfterLayout)
             .onChange(of: mode) { _, _ in slideIdentity = UUID() }
             #endif
             .overlay { editingOverlay }
+            #if os(macOS)
+            .coordinateSpace(name: "ReaderPDFEditingSurface")
+            #endif
         #if os(iOS)
         return Group {
             if UIDevice.current.userInterfaceIdiom == .pad {
@@ -733,7 +993,415 @@ struct ReaderPDFView: View {
         #endif
     }
 
+    @ViewBuilder
     private var documentView: some View {
+        #if os(macOS)
+        HStack(spacing: 0) {
+            pdfDocumentContent
+            if (showsTextProperties || markupTool != nil || shapeTool != nil || showsPenProperties || erasingInk || showsNoteProperties),
+               isTabActive, controls?.hidden != true, canAnnotate {
+                Divider()
+                pdfAnnotationProperties
+                    .frame(width: 255)
+                    .padding(.top, overlaidToolbarHeight)
+                    .background(.background)
+            }
+        }
+        #else
+        pdfDocumentContent
+        #endif
+    }
+
+    #if os(macOS)
+    private var pdfAnnotationProperties: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    if let markupTool {
+                        Text("\(markupTool.name) Tool").font(.headline)
+                    } else if let shapeTool {
+                        Text(shapeTool.name).font(.headline)
+                    } else if showsPenProperties {
+                        Text("Pen Tool").font(.headline)
+                    } else if erasingInk {
+                        Text("Eraser Tool").font(.headline)
+                    } else if showsNoteProperties {
+                        Text("Note Tool").font(.headline)
+                    } else {
+                        Text("Text Tool").font(.headline)
+                    }
+                    Spacer()
+                    Button("Close Properties", systemImage: "xmark", action: closeAnnotationProperties)
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                }
+                if let markupTool {
+                    let fallback = markupTool == .highlight ? Color.yellow.opacity(0.55) : .orange
+                    Text("Sample").font(.title2)
+                        .textRenderer(ReaderPDFMarkupPreview(kind: markupTool, color: markupColor?.swiftUI ?? fallback))
+                        .frame(maxWidth: .infinity, minHeight: 85)
+                        .background(.quaternary, in: .rect(cornerRadius: 8))
+                    ReaderPDFColorChoices(title: "Color", selection: $markupColor, defaultColor: fallback,
+                                          presets: [.yellow, .red, .orange, .green, .purple])
+                    if markupTool == .underline || markupTool == .squiggly {
+                        Text("Style").foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            underlineStyleButton(.underline, title: "Straight underline")
+                            underlineStyleButton(.squiggly, title: "Wavy underline")
+                        }
+                    }
+                    if styledMarkID != nil {
+                        Button("Apply Changes", action: saveTextProperties)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(writingMarks)
+                    }
+                } else if let shapeTool {
+                    shapeProperties(shapeTool)
+                } else if showsPenProperties {
+                    penProperties
+                } else if erasingInk {
+                    eraserProperties
+                } else if showsNoteProperties {
+                    noteProperties
+                } else {
+                    ReaderPDFTextProperties(style: Binding(get: { textStyle }, set: changeTextStyle))
+                }
+            }
+            .padding(14)
+        }
+        .accessibilityIdentifier("ReaderPDFAnnotationProperties")
+        .onChange(of: markupColor) { _, color in
+            if let markupTool, styledMarkID == nil { markupColors[markupColorKey(markupTool)] = color }
+        }
+    }
+
+    private func underlineStyleButton(_ style: ReaderPDFMark.Kind, title: LocalizedStringKey) -> some View {
+        let selected = markupTool == style
+        return Button {
+            markupTool = style
+            underlineStyle = style
+        } label: {
+            ReaderPDFMarkupLine(wavy: style == .squiggly)
+                .stroke(.primary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+                .frame(height: 6)
+                .padding(.horizontal, 11)
+                .frame(maxWidth: .infinity, minHeight: 28)
+                .background(.quaternary, in: .rect(cornerRadius: 5))
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? Color.accentColor : .secondary.opacity(0.3)) }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func markupColorKey(_ kind: ReaderPDFMark.Kind) -> ReaderPDFMark.Kind {
+        kind == .underline ? .squiggly : kind
+    }
+
+    private func closeAnnotationProperties() {
+        if textBoxDraft != nil { finishInlineTextEdit(save: true) }
+        finishStickyNote()
+        flushTextStyles()
+        showsTextProperties = false
+        showsPenProperties = false
+        erasingInk = false
+        eraserPoints.removeAll()
+        placingNote = false
+        showsNoteProperties = false
+        stickyNoteDraft = nil
+        stickyNoteAnchor = nil
+        styledMarkID = nil
+        selectedAnnotationFrame = nil
+        textDragOffset = .zero
+        markupTool = nil
+        if drawTool == .textBox || drawTool == .freehand || shapeTool != nil { endDrawing() }
+        shapeTool = nil
+    }
+
+    private func selectMarkupTool(_ kind: ReaderPDFMark.Kind) {
+        let hasSelection = selectedText
+        closeAnnotationProperties()
+        endDrawing()
+        showsTextProperties = false
+        shapeTool = nil
+        styledMarkID = nil
+        markupTool = kind
+        markupColor = markupColors[markupColorKey(kind)]
+        if hasSelection { addMark(kind) }
+    }
+
+    private var penProperties: some View {
+        Group {
+            Canvas { context, size in
+                let points = (0...90).map { index in
+                    let t = Double(index) / 90
+                    return CGPoint(x: 22 + (size.width - 44) * t,
+                                   y: size.height / 2 + 18 * sin(t * 2 * .pi))
+                }
+                context.withCGContext { ReaderPDFPenDrawing.draw([points], style: penStyle, in: $0) }
+            }
+            .frame(height: 86)
+            .background(.quaternary, in: .rect(cornerRadius: 8))
+            .accessibilityLabel("Pen Preview")
+            Text("Line Width").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $penStyle.width, in: 0.5...24, step: 0.5).accessibilityLabel("Line Width")
+                Text("\(penStyle.width, format: .number) pt").monospacedDigit()
+            }
+            Picker("Pen Sensitivity", selection: $penStyle.variableWidth) {
+                Text("Uniform").tag(false)
+                Text("Tapered").tag(true)
+            }
+            .pickerStyle(.segmented)
+            Text("Opacity").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $penStyle.opacity, in: 0...1).accessibilityLabel("Opacity")
+                Text(penStyle.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            ReaderPDFColorChoices(title: "Color", selection: $penStyle.color, defaultColor: .red,
+                                  presets: [.red, .black, .green, .orange, .purple])
+            if styledMarkID != nil {
+                Button("Apply Changes", action: saveTextProperties)
+                    .buttonStyle(.borderedProminent).disabled(writingMarks)
+            }
+        }
+    }
+
+    private var eraserProperties: some View {
+        Group {
+            Rectangle().strokeBorder(.secondary, lineWidth: 1.5)
+                .frame(width: eraserSize * 2, height: eraserSize * 2)
+                .frame(maxWidth: .infinity, minHeight: 86)
+                .background(.quaternary, in: .rect(cornerRadius: 8))
+                .accessibilityLabel("Eraser Preview")
+            Text("Size").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $eraserSize, in: 2...40, step: 1).accessibilityLabel("Eraser Size")
+                Text("\(Int(eraserSize)) px").monospacedDigit()
+            }
+        }
+    }
+
+    private var noteProperties: some View {
+        Group {
+            Image(systemName: "ellipsis.bubble.fill")
+                .font(.system(size: 36))
+                .foregroundStyle(noteStyle.color?.swiftUI ?? .yellow)
+                .frame(maxWidth: .infinity, minHeight: 86)
+                .background(.quaternary, in: .rect(cornerRadius: 8))
+                .accessibilityLabel("Note Preview")
+            ReaderPDFColorChoices(title: "Color", selection: $noteStyle.color, defaultColor: .yellow,
+                                  presets: [Color.yellow.opacity(0.55), Color.red.opacity(0.35),
+                                            Color.orange.opacity(0.35), Color.green.opacity(0.35),
+                                            Color.blue.opacity(0.35), Color.purple.opacity(0.45)])
+            Picker("Font Style", selection: $noteStyle.weight) {
+                Text("Regular").tag(ReaderPDFNoteStyle.Weight.regular)
+                Text("Medium").tag(ReaderPDFNoteStyle.Weight.medium)
+                Text("Bold").tag(ReaderPDFNoteStyle.Weight.bold)
+                Text("Italic").tag(ReaderPDFNoteStyle.Weight.italic)
+            }
+            Stepper("Size  \(Int(noteStyle.size)) pt", value: $noteStyle.size, in: 6...48)
+        }
+    }
+
+    private var stickyNoteFont: Font {
+        let font = Font.system(size: noteStyle.size, weight: noteStyle.weight == .bold ? .bold
+                               : noteStyle.weight == .medium ? .medium : .regular)
+        return noteStyle.weight == .italic ? font.italic() : font
+    }
+
+    private func stickyNoteEditor(_ note: ReaderPDFMark, anchor: CGPoint) -> some View {
+        GeometryReader { geometry in
+            let width = min(345, geometry.size.width)
+            let height = min(230, geometry.size.height)
+            let x = min(max(anchor.x, 0), geometry.size.width - width)
+            let y = min(max(anchor.y + 8, 0), geometry.size.height - height)
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture { finishStickyNote() }
+                .accessibilityHidden(true)
+            VStack(spacing: 8) {
+                TextEditor(text: $noteText)
+                    .font(stickyNoteFont)
+                    .foregroundStyle(.black)
+                    .scrollContentBackground(.hidden)
+                    .focused($stickyNoteFocused)
+                    .accessibilityLabel("Note Text")
+                HStack {
+                    Spacer()
+                    Button("Delete Note", systemImage: "trash", role: .destructive) {
+                        discardStickyNote()
+                        if let original = marks.first(where: { $0.id == note.id }) { removeAnnotation(original) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(writingMarks)
+                }
+            }
+            .padding(12)
+            .frame(width: width, height: height)
+            .background {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(.white)
+                RoundedRectangle(cornerRadius: 8)
+                    .fill((noteStyle.color?.swiftUI ?? .yellow).opacity(0.36))
+            }
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.black.opacity(0.15)) }
+            .shadow(radius: 5)
+            .position(x: x + width / 2, y: y + height / 2)
+            .environment(\.colorScheme, .light)
+            .onExitCommand { finishStickyNote() }
+            .task(id: note.id) { stickyNoteFocused = true }
+            .onChange(of: stickyNoteFocused) { wasFocused, focused in
+                if wasFocused, !focused, !isShowingColorPanel { finishStickyNote() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { event in
+            guard event.object as? NSWindow === pdfView.window else { return }
+            Task { @MainActor in
+                await Task.yield()
+                if !isShowingColorPanel { finishStickyNote() }
+            }
+        }
+    }
+
+    private var isShowingColorPanel: Bool { NSApp.keyWindow is NSColorPanel }
+
+    private func startStickyNoteTool() {
+        closeAnnotationProperties()
+        endDrawing()
+        placingNote = true
+        showsNoteProperties = true
+    }
+
+    private func openStickyNote(_ mark: ReaderPDFMark, at point: CGPoint) {
+        if let style = mark.noteStyle {
+            noteStyle = style
+        } else if let color = mark.nativeStyle?.color {
+            noteStyle = ReaderPDFNoteStyle(color: color)
+        } else {
+            noteStyle = ReaderPDFNoteStyle()
+        }
+        controls?.show()
+        showsNoteProperties = true
+        noteText = mark.contents
+        stickyNoteDraft = mark
+        stickyNoteAnchor = point
+    }
+
+    private func discardStickyNote() {
+        if styledMarkID == stickyNoteDraft?.id { styledMarkID = nil }
+        stickyNoteDraft = nil
+        stickyNoteAnchor = nil
+        stickyNoteFocused = false
+        showsNoteProperties = false
+        placingNote = false
+    }
+
+    private func finishStickyNote(movingTo bounds: CGRect? = nil) {
+        guard let draft = stickyNoteDraft, canAnnotate else { return }
+        let exists = styledMarkID == draft.id
+        let contents = String(noteText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
+        var updated = draft
+        if let bounds { updated.bounds = bounds }
+        if noteText != draft.contents { updated.contents = contents }
+        updated.noteStyle = noteStyle
+        discardStickyNote()
+        guard exists ? updated != draft : !contents.isEmpty else { return }
+        // Use the version opened for editing so a concurrent update is detected by the library.
+        let edit = ReaderPDFMarkEdit(before: exists ? draft : nil, after: updated)
+        if writingMarks {
+            queuedNoteEdits.append([edit])
+        } else {
+            commitMarkEdits([edit])
+        }
+    }
+
+    private func shapeProperties(_ tool: ReaderPDFDrawingTool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Canvas { context, size in
+                let bounds = CGRect(x: size.width / 2 - 49, y: size.height / 2 - 28, width: 98, height: 56)
+                context.withCGContext {
+                    ReaderPDFShapeDrawing.draw(tool.kind, style: shapeStyle, bounds: bounds,
+                                               endpoints: [CGPoint(x: bounds.minX, y: bounds.maxY),
+                                                           CGPoint(x: bounds.maxX, y: bounds.minY)], in: $0)
+                }
+            }
+            .frame(height: 86)
+            .background(.quaternary, in: .rect(cornerRadius: 8))
+            .accessibilityLabel("Shape Preview")
+            HStack {
+                shapeChoice(.rectangle, icon: "rectangle", title: "Rectangle")
+                shapeChoice(.ellipse, icon: "oval", title: "Oval")
+                shapeChoice(.line, icon: "line.diagonal", title: "Line Tool")
+                shapeChoice(.arrow, icon: "arrow.up.right", title: "Arrow Tool")
+                shapeChoice(.doubleArrow, icon: "arrow.up.left.and.arrow.down.right", title: "Double Arrow Tool")
+            }
+            Text("Stroke Width").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $shapeStyle.width, in: 0.5...24, step: 0.5).accessibilityLabel("Stroke Width")
+                Text("\(shapeStyle.width, format: .number) pt").monospacedDigit()
+            }
+            Picker("Border Style", selection: $shapeStyle.line) {
+                Text("Solid").tag(ReaderPDFShapeStyle.Line.solid)
+                Text("Dotted").tag(ReaderPDFShapeStyle.Line.dotted)
+                Text("Dashed").tag(ReaderPDFShapeStyle.Line.dashed)
+                Text("Long Dash").tag(ReaderPDFShapeStyle.Line.longDash)
+                Text("Dash Dot").tag(ReaderPDFShapeStyle.Line.dashDot)
+                Text("Scalloped").tag(ReaderPDFShapeStyle.Line.scalloped)
+            }
+            if tool.lineEnds == nil {
+                Picker("Hatch Pattern", selection: $shapeStyle.pattern) {
+                    Text("None").tag(ReaderPDFShapeStyle.Pattern.none)
+                    Text("Grid").tag(ReaderPDFShapeStyle.Pattern.grid)
+                    Text("Dots").tag(ReaderPDFShapeStyle.Pattern.dots)
+                    Text("Diagonal").tag(ReaderPDFShapeStyle.Pattern.diagonal)
+                    Text("Crosshatch").tag(ReaderPDFShapeStyle.Pattern.crosshatch)
+                    Text("Stipple").tag(ReaderPDFShapeStyle.Pattern.stipple)
+                }
+            }
+            Text("Opacity").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $shapeStyle.opacity, in: 0...1).accessibilityLabel("Opacity")
+                Text(shapeStyle.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            ReaderPDFColorChoices(title: "Stroke Color", selection: $shapeStyle.stroke, defaultColor: .red,
+                                  presets: [.red, .black, .green, .purple], allowsClear: true)
+            if tool.lineEnds == nil {
+                ReaderPDFColorChoices(title: "Fill Color", selection: $shapeStyle.fill, defaultColor: .clear,
+                                      presets: [.white, .gray, .green, .blue], allowsClear: true)
+            }
+            if styledMarkID != nil {
+                HStack {
+                    Button("Apply Changes", action: saveTextProperties)
+                        .buttonStyle(.borderedProminent)
+                    Button("Delete Shape", systemImage: "trash", role: .destructive, action: deleteSelectedAnnotation)
+                        .labelStyle(.iconOnly)
+                }
+                .disabled(writingMarks)
+            }
+        }
+    }
+
+    private func shapeChoice(_ tool: ReaderPDFDrawingTool, icon: String, title: LocalizedStringKey) -> some View {
+        let selected = shapeTool == tool
+        return Button(title, systemImage: icon) {
+            if styledMarkID == nil {
+                beginDrawing(tool)
+            } else {
+                shapeTool = tool
+                if let ends = tool.lineEnds { shapeStyle.ends = ends }
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .tint(selected ? .accentColor : nil)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(title)
+        .disabled(styledMarkID != nil && (shapeTool?.lineEnds != nil) != (tool.lineEnds != nil))
+    }
+    #endif
+
+    private var pdfDocumentContent: some View {
         let immersive = controls?.hidden == true
         return Group {
             if locked {
@@ -814,12 +1482,61 @@ struct ReaderPDFView: View {
         Task { @MainActor in
             await Task.yield()
             refreshBookmarkCorners()
+            refreshSelectedAnnotationFrame()
         }
     }
 
     private func refreshBookmarkCorners() {
         let corners = pdfView.visibleBookmarkCorners(minimumTop: overlaidToolbarHeight)
         if bookmarkCorners != corners { bookmarkCorners = corners }
+    }
+
+    private func refreshSelectedAnnotationFrame() {
+        var frame: CGRect?
+        if let draft = textBoxDraft, let page = annotationPage(for: draft) {
+            let bounds = noteToEdit.flatMap { renderedMarks[$0.id]?.bounds } ?? draft.bounds
+            frame = annotationFrame(bounds, on: page)
+        } else if let styledMarkID, let annotation = renderedMarks[styledMarkID], let page = annotation.page {
+            frame = annotationFrame(annotation.bounds, on: page)
+        }
+        if selectedAnnotationFrame != frame { selectedAnnotationFrame = frame }
+    }
+
+    private func annotationPage(for mark: ReaderPDFMark) -> PDFPage? {
+        ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex).flatMap { document?.page(at: $0) }
+    }
+
+    private func annotationFrame(_ bounds: CGRect, on page: PDFPage) -> CGRect {
+        let viewport = pdfView.convert(bounds, from: page).standardized
+        let origin = pdfView.isFlipped ? viewport.origin : CGPoint(x: viewport.minX, y: viewport.maxY)
+        return CGRect(origin: viewPoint(origin), size: viewport.size)
+    }
+
+    @ViewBuilder
+    private var annotationSelectionOutline: some View {
+        if isTabActive, !showingPages, (shapeTool != nil || showsNoteProperties), let frame = selectedAnnotationFrame {
+            Canvas { context, _ in
+                context.stroke(Path(frame.insetBy(dx: -3, dy: -3)), with: .color(.accentColor),
+                               style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var stickyNoteDragOutline: some View {
+        if let frame = draggingNoteFrame {
+            Image(systemName: "ellipsis.bubble.fill")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(draggingNoteColor)
+                .frame(width: frame.width, height: frame.height)
+                .position(x: frame.midX, y: frame.midY)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private func bookmarks(onPage index: Int) -> Set<String> {
@@ -1222,6 +1939,11 @@ struct ReaderPDFView: View {
 
     private var platformPDFView: ReaderPDFPlatformView {
         let selectsReaderWords = isTabActive && !showingPages && canExtractText && drawTool == nil && !choosingOCRRegion
+        #if os(macOS)
+        let handlesPageClick = !placingNote && stickyNoteDraft == nil && !erasingInk && textBoxDraft == nil
+        #else
+        let handlesPageClick = true
+        #endif
         let recognizeWord: ReaderPDFNavigationView.RecognizedWordFinder = { page, point, completion in
             findRecognizedWord(page, point, completion)
         }
@@ -1234,7 +1956,8 @@ struct ReaderPDFView: View {
         let addSelection: (() -> Void)? = if isTabActive && canExtractText && document?.isEncrypted == false && saveReaderNoteExcerpt != nil {
             { saveExcerpt() }
         } else { nil }
-        let toggleControls: (() -> Void)? = if isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion, let controls {
+        let toggleControls: (() -> Void)? = if isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion,
+                                              handlesPageClick, let controls {
             { [weak controls, weak navigationInput] in
                 navigationInput?.reset()
                 controls?.toggle()
@@ -1242,10 +1965,25 @@ struct ReaderPDFView: View {
         } else { nil }
         #if os(macOS)
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
+        let applyMarkupOnSelection: (() -> Void)? = if selectsReaderWords, canAnnotate, let markupTool, styledMarkID == nil {
+            { if pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false { addMark(markupTool) } }
+        } else { nil }
+        let selectAnnotation: ((CGPoint) -> Bool)? = if (pane?.isVisible ?? isTabActive) && !showingPages
+                                                           && (handlesPageClick || textBoxDraft != nil) && canAnnotate && drawTool == nil
+                                                           && !choosingOCRRegion && markupTool == nil {
+            { selectAnnotation(at: $0) }
+        } else { nil }
+        let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)? = if (pane?.isVisible ?? isTabActive) && !showingPages
+            && !placingNote && !erasingInk && textBoxDraft == nil && drawTool == nil && !choosingOCRRegion && markupTool == nil {
+            { stickyNoteDrag(at: $0) }
+        } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      annotateSelection: annotateSelection,
+                                     applyMarkupOnSelection: applyMarkupOnSelection,
+                                     selectAnnotation: selectAnnotation,
+                                     dragNote: dragNote,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      toggleControls: pane == nil ? toggleControls : nil,
@@ -1753,27 +2491,51 @@ struct ReaderPDFView: View {
                 Group {
                     if canAnnotate {
                         #if os(macOS)
-                        Button(ReaderPDFDrawingTool.freehand.name, systemImage: "pencil.tip.crop.circle") {
+                        Button("Pen", systemImage: "pencil.tip.crop.circle") {
                             beginDrawing(.freehand)
+                        }
+                        Button("Eraser", systemImage: "eraser") {
+                            closeAnnotationProperties()
+                            endDrawing()
+                            erasingInk = true
                         }
                         #else
                         Button(ReaderPDFDrawingTool.pencil.name, systemImage: "pencil.tip.crop.circle") {
                             beginDrawing(.pencil)
                         }
                         #endif
-                        Button("Text Box", systemImage: "textformat") { beginDrawing(.textBox) }
+                        textToolButton
+                        #if os(macOS)
+                        Button("Shapes", systemImage: "square.on.circle") { beginDrawing(.rectangle) }
+                        #endif
                     }
                     annotationActions
                 }
                 .labelStyle(.iconOnly)
             case .edit: editingActions(includesPageChanges: true)
             case .fillAndSign:
-                Button("Text Box", systemImage: "textformat") { beginDrawing(.textBox) }
-                    .disabled(!canAnnotate || writingMarks)
+                textToolButton
                 signActions
             case .export: exportActions
             }
         }
+    }
+
+    private var textToolButton: some View {
+        #if os(macOS)
+        Button {
+            beginDrawing(.textBox)
+        } label: {
+            ReaderPDFTextToolIcon()
+        }
+        .help("Text Tool")
+        .accessibilityLabel("Text Tool")
+        .accessibilityAddTraits(drawTool == .textBox ? .isSelected : [])
+        .disabled(!canAnnotate || writingMarks)
+        #else
+        Button("Text Box", systemImage: "textformat") { beginDrawing(.textBox) }
+            .disabled(!canAnnotate || writingMarks)
+        #endif
     }
 
     private var documentNavigation: some View {
@@ -2133,6 +2895,9 @@ struct ReaderPDFView: View {
 
     private func toggleToolMode(_ mode: ToolMode) {
         endDrawing()
+        #if os(macOS)
+        closeAnnotationProperties()
+        #endif
         choosingOCRRegion = false
         regionStart = nil
         regionEnd = nil
@@ -2317,17 +3082,23 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var annotationActions: some View {
+        #if os(iOS)
         Button("Show Annotations", systemImage: "list.bullet.rectangle") { sidebarSection = .annotations }
+        #endif
         if canAnnotate {
+            #if os(macOS)
+            markupToolbarButton(.highlight, title: "Highlight")
+            markupToolbarButton(underlineStyle, title: "Underline or Squiggly")
+            markupToolbarButton(.strikeOut, title: "Strikeout")
+            annotationButton(.note, icon: "ellipsis.bubble")
+            #else
             annotationButton(.highlight, icon: "highlighter")
             annotationButton(.underline, icon: "underline")
             annotationButton(.squiggly, icon: "waveform.path")
             annotationButton(.strikeOut, icon: "strikethrough")
             annotationButton(.note, icon: "note.text")
             Menu("Drawing Tools", systemImage: "pencil.tip") {
-                #if os(iOS)
                 Button(ReaderPDFDrawingTool.pencil.name) { beginDrawing(.pencil) }
-                #endif
                 ForEach([ReaderPDFDrawingTool.freehand, .rectangle, .ellipse, .arrow, .textBox]) { tool in
                     Button(tool.name) { beginDrawing(tool) }
                 }
@@ -2336,6 +3107,7 @@ struct ReaderPDFView: View {
                 }
             }
             .disabled(writingMarks)
+            #endif
             Button("Undo Annotation", systemImage: "arrow.uturn.backward") { restoreMarkHistory(undo: true) }
                 .disabled(writingMarks || markUndo.isEmpty)
             Button("Redo Annotation", systemImage: "arrow.uturn.forward") { restoreMarkHistory(undo: false) }
@@ -2343,9 +3115,46 @@ struct ReaderPDFView: View {
         }
     }
 
+    #if os(macOS)
+    private func markupToolbarButton(_ kind: ReaderPDFMark.Kind, title: LocalizedStringKey) -> some View {
+        let selected = markupTool.map { markupColorKey($0) == markupColorKey(kind) } ?? false
+        return Button {
+            selectMarkupTool(kind)
+        } label: {
+            ReaderPDFMarkupIcon(kind: kind)
+                .padding(4)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.14))
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor)
+                    }
+                }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(writingMarks)
+    }
+    #endif
+
     private func annotationButton(_ kind: ReaderPDFMark.Kind, icon: String) -> some View {
-        Button(kind.name, systemImage: icon) { addMark(kind) }
-            .disabled(writingMarks || (kind != .note && !selectedText))
+        Button(kind.name, systemImage: icon) {
+            #if os(macOS)
+            if kind.isTextMarkup { selectMarkupTool(kind) }
+            else if kind == .note { startStickyNoteTool() }
+            else { addMark(kind) }
+            #else
+            addMark(kind)
+            #endif
+        }
+        #if os(macOS)
+        .accessibilityAddTraits((markupTool == kind || (kind == .note && showsNoteProperties)) ? .isSelected : [])
+        .disabled(writingMarks)
+        #else
+        .disabled(writingMarks || (kind != .note && !selectedText))
+        #endif
     }
 
     private var editingMenu: some View {
@@ -2677,6 +3486,36 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var editingOverlay: some View {
+        #if os(macOS)
+        if isTabActive, textBoxDraft != nil, let frame = selectedAnnotationFrame {
+            inlineTextEditor(frame: frame)
+        } else if isTabActive, showsTextProperties, let styledMarkID, let frame = selectedAnnotationFrame,
+                  let mark = marks.first(where: { $0.id == styledMarkID && ($0.kind == .textBox || $0.isInlineNote) }) {
+            selectedInlineText(mark, frame: frame)
+        } else if erasingInk, isTabActive {
+            inkEraserOverlay
+        } else if isTabActive && (placingNote || stickyNoteDraft != nil) {
+            ZStack {
+                if placingNote, stickyNoteDraft == nil {
+                    Color.clear.contentShape(.rect)
+                        .onTapGesture { point in placeStickyNote(at: point) }
+                        .accessibilityLabel("Place Note")
+                }
+                if let stickyNoteDraft, let stickyNoteAnchor {
+                    let anchor = selectedAnnotationFrame.map { CGPoint(x: $0.midX, y: $0.maxY) } ?? stickyNoteAnchor
+                    stickyNoteEditor(stickyNoteDraft, anchor: anchor)
+                }
+            }
+        } else {
+            drawingOverlay
+        }
+        #else
+        drawingOverlay
+        #endif
+    }
+
+    @ViewBuilder
+    private var drawingOverlay: some View {
         if choosingOCRRegion {
             ocrRegionPicker
         } else if let drawTool {
@@ -2687,10 +3526,403 @@ struct ReaderPDFView: View {
             case .green: .green
             }
             ReaderPDFDrawingView(tool: drawTool, color: drawTool == .signature ? .black : color,
-                                 samples: drawingSamples, update: appendDrawingPoint,
+                                 samples: drawingSamples,
+                                 shapeStyle: activeShapeStyle(for: drawTool),
+                                 penStyle: drawTool == .freehand ? activePenStyle : nil,
+                                 update: appendDrawingPoint,
                                  finish: { point in appendDrawingPoint(point); submitDrawing() }, cancel: endDrawing)
         }
     }
+
+    private var activePenStyle: ReaderPDFPenStyle? {
+        #if os(macOS)
+        return penStyle
+        #else
+        return nil
+        #endif
+    }
+
+    private func activeShapeStyle(for tool: ReaderPDFDrawingTool) -> ReaderPDFShapeStyle? {
+        #if os(macOS)
+        return tool.kind.isShape ? shapeStyle : nil
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(macOS)
+    private var inlineEditorFrame: CGRect? {
+        selectedAnnotationFrame.map { frame in
+            CGRect(origin: frame.origin, size: CGSize(width: max(56, frame.width), height: max(26, frame.height)))
+        }
+    }
+
+    private func inlineTextEditor(frame: CGRect) -> some View {
+        let width = max(56, frame.width)
+        let height = max(26, frame.height)
+        let size = max(6, textStyle.size * pdfView.scaleFactor)
+        let font = textStyle.fontName.map { Font.custom($0, size: size) } ?? .system(size: size)
+        let padding = max(2, 4 * pdfView.scaleFactor)
+        return TextField("Annotation Text", text: $noteText, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(font)
+            .foregroundStyle(textStyle.foreground?.swiftUI ?? .black)
+            .padding(.horizontal, padding)
+            .frame(width: width, alignment: .leading)
+            .frame(minHeight: height, alignment: .leading)
+            .background { Color.white.overlay(textStyle.background?.swiftUI ?? .clear) }
+            .overlay { Rectangle().strokeBorder(Color.accentColor) }
+            .position(x: frame.minX + width / 2, y: frame.minY + height / 2)
+            .focused($textEditorFocused)
+            .onSubmit { finishInlineTextEdit(save: true) }
+            .onExitCommand { finishInlineTextEdit(save: false) }
+            .background(inlineTextSaveShortcut)
+            .task { textEditorFocused = true }
+    }
+
+    private var inlineTextSaveShortcut: some View {
+        Button("Save Text") { finishInlineTextEdit(save: true) }
+            .keyboardShortcut(.return, modifiers: .command)
+            .frame(width: 0, height: 0)
+            .clipped()
+            .accessibilityHidden(true)
+    }
+
+    private func selectedInlineText(_ mark: ReaderPDFMark, frame: CGRect) -> some View {
+        let target = frame.insetBy(dx: -2.5, dy: -2.5)
+        return Rectangle().fill(.clear)
+            .overlay { Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3])) }
+            .contentShape(.rect)
+            .frame(width: target.width, height: target.height)
+            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("ReaderPDFEditingSurface"))
+                .onChanged { textDragOffset = $0.translation }
+                .onEnded { value in
+                    textDragOffset = .zero
+                    moveInlineText(mark, by: value.translation, from: frame)
+                })
+            .onTapGesture(count: 2) { startInlineTextEdit(mark, replacing: true) }
+            .accessibilityLabel(mark.contents)
+            .accessibilityAction(named: Text("Edit Annotation Text")) { startInlineTextEdit(mark, replacing: true) }
+            .position(x: target.midX, y: target.midY)
+            .overlay {
+                textWidthHandle(mark, frame: frame)
+                if textDragOffset != .zero {
+                    Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                        .frame(width: target.width, height: target.height)
+                        .position(x: target.midX + textDragOffset.width, y: target.midY + textDragOffset.height)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func textWidthHandle(_ mark: ReaderPDFMark, frame: CGRect) -> some View {
+        if let annotation = renderedMarks[mark.id], let page = annotation.page {
+            let bounds = annotation.bounds
+            let rotation = (pendingTextStyles[mark.id] ?? mark.textStyle ?? textStyle).rotation
+            let sideways = rotation % 180 != 0
+            let forward = rotation == 0 || rotation == 90
+            let origin = viewPoint(pdfView.convert(CGPoint(x: bounds.midX, y: bounds.midY), from: page))
+            let pageEdge = sideways ? CGPoint(x: bounds.midX, y: forward ? bounds.maxY : bounds.minY)
+                : CGPoint(x: forward ? bounds.maxX : bounds.minX, y: bounds.midY)
+            let edge = viewPoint(pdfView.convert(pageEdge, from: page))
+            let horizontal = abs(edge.x - origin.x) >= abs(edge.y - origin.y)
+            let direction: CGFloat = (horizontal ? edge.x - origin.x : edge.y - origin.y) >= 0 ? 1 : -1
+            let crop = page.bounds(for: .cropBox)
+            let limit = max(0, ((sideways ? crop.height : crop.maxX - bounds.minX) - (sideways ? bounds.height : bounds.width))
+                            * pdfView.scaleFactor)
+            let dimension = horizontal ? frame.width : frame.height
+            let minimum = min(dimension, max(1, 24 * pdfView.scaleFactor))
+            let delta = max(minimum - dimension, min(limit, textWidthDelta))
+            let handle = CGPoint(x: edge.x + (horizontal ? direction * delta : 0),
+                                 y: edge.y + (horizontal ? 0 : direction * delta))
+            Circle().fill(Color.accentColor)
+                .frame(width: 8, height: 8)
+                .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
+                .padding(5)
+                .contentShape(.rect)
+                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("ReaderPDFEditingSurface"))
+                    .updating($textWidthDelta) { value, offset, _ in
+                        offset = direction * (horizontal ? value.translation.width : value.translation.height)
+                    }
+                    .onEnded { value in
+                        let offset = direction * (horizontal ? value.translation.width : value.translation.height)
+                        resizeInlineText(mark, on: page, from: bounds, by: offset)
+                    })
+                .help("Resize Text Width")
+                .accessibilityLabel("Text Box Width")
+                .accessibilityAdjustableAction { adjustment in
+                    switch adjustment {
+                    case .increment: resizeInlineText(mark, on: page, from: bounds, by: 12)
+                    case .decrement: resizeInlineText(mark, on: page, from: bounds, by: -12)
+                    @unknown default: break
+                    }
+                }
+                .position(handle)
+        }
+    }
+
+    private func resizeInlineText(_ mark: ReaderPDFMark, on page: PDFPage, from displayed: CGRect, by offset: CGFloat) {
+        guard !writingMarks, abs(offset) >= 1 else { return }
+        let style = pendingTextStyles[mark.id] ?? mark.textStyle ?? textStyle
+        let sideways = style.rotation % 180 != 0
+        let width = (sideways ? displayed.height : displayed.width) + offset / max(pdfView.scaleFactor, 0.01)
+        let crop = page.bounds(for: .cropBox)
+        var updated = mark
+        updated.textStyle = style
+        let anchor = CGRect(x: displayed.minX, y: mark.bounds.minY, width: mark.bounds.width, height: mark.bounds.height)
+        updated.bounds = ReaderPDFAnnotations.resizedTextBounds(anchor, on: crop, width: width, rotated: sideways)
+        if updated != mark {
+            pendingTextStyles.removeValue(forKey: mark.id)
+            persist([updated], replacing: mark)
+        }
+    }
+
+    private func startInlineTextEdit(_ mark: ReaderPDFMark, replacing: Bool) {
+        guard canAnnotate, !writingMarks else { return }
+        if replacing, styledMarkID != mark.id { editAnnotationProperties(mark) }
+        if replacing { pendingTextStyles.removeValue(forKey: mark.id) }
+        textBoxDraft = mark
+        noteToEdit = replacing ? mark : nil
+        noteText = mark.contents
+        refreshSelectedAnnotationFrame()
+        if replacing, let annotation = renderedMarks[mark.id], let page = annotation.page {
+            hiddenInlineTextID = mark.id
+            pdfView.forgetScreenAnnotation(annotation)
+            page.removeAnnotation(annotation)
+            pdfView.updateAnnotationSurface()
+        }
+    }
+
+    private func finishInlineTextEdit(save: Bool) {
+        guard let draft = textBoxDraft else { return }
+        let original = noteToEdit
+        textBoxDraft = nil
+        noteToEdit = nil
+        textEditorFocused = false
+        hiddenInlineTextID = nil
+        defer {
+            if let original { refreshRenderedText(original.id) }
+            refreshSelectedAnnotationFrame()
+        }
+        let contents = String(noteText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
+        guard save, canAnnotate else { return }
+        guard !contents.isEmpty || original != nil else { return }
+        var updated = draft
+        if !contents.isEmpty { updated.contents = contents }
+        updated.textStyle = textStyle
+        guard updated != original else { return }
+        persist([updated], replacing: original)
+    }
+
+    private func moveInlineText(_ mark: ReaderPDFMark, by offset: CGSize, from frame: CGRect) {
+        guard !writingMarks, let page = annotationPage(for: mark) else { return }
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        let newCenter = CGPoint(x: center.x + offset.width, y: center.y + offset.height)
+        let start = pdfView.convert(viewPoint(center), to: page)
+        let end = pdfView.convert(viewPoint(newCenter), to: page)
+        let crop = page.bounds(for: .cropBox)
+        let bounds = mark.bounds
+        var updated = mark
+        updated.bounds.origin.x = max(crop.minX, min(bounds.minX + end.x - start.x, crop.maxX - bounds.width))
+        updated.bounds.origin.y = max(crop.minY, min(bounds.minY + end.y - start.y, crop.maxY - bounds.height))
+        if updated != mark { persist([updated], replacing: mark) }
+    }
+
+    private func stickyNoteDrag(at point: CGPoint) -> ReaderPDFNoteDrag? {
+        guard canAnnotate, !writingMarks, let mark = annotation(at: point), mark.isStickyNote,
+              let annotation = renderedMarks[mark.id], let page = annotation.page else { return nil }
+        let crop = page.bounds(for: .cropBox)
+        let start = pdfView.convert(point, to: page)
+        let position = viewPoint(point)
+        func movedBounds(_ location: CGPoint) -> CGRect {
+            let end = pdfView.convert(location, to: page)
+            return ReaderPDFAnnotations.movedNoteBounds(mark.bounds, from: start, to: end, in: crop)
+        }
+        return ReaderPDFNoteDrag(click: {
+            if styledMarkID != mark.id { editAnnotationProperties(mark, noteAnchor: position) }
+        }, preview: { location in
+            draggingNoteFrame = location.map { annotationFrame(movedBounds($0), on: page) }
+            draggingNoteColor = Color(nsColor: annotation.color)
+            let visible = location == nil
+            if annotation.shouldDisplay != visible { annotation.shouldDisplay = visible }
+        }, commit: { location in
+            guard !writingMarks else { return }
+            let bounds = movedBounds(location)
+            if stickyNoteDraft?.id == mark.id {
+                finishStickyNote(movingTo: bounds)
+                return
+            }
+            var updated = mark
+            updated.bounds = bounds
+            guard updated != mark else { return }
+            if styledMarkID == mark.id { closeAnnotationProperties() }
+            persist([updated], replacing: mark)
+        })
+    }
+
+    private func placeStickyNote(at point: CGPoint) {
+        if let mark = annotation(at: viewPoint(point)), mark.isStickyNote {
+            editAnnotationProperties(mark, noteAnchor: point)
+            return
+        }
+        guard canAnnotate, let document,
+              let page = pdfView.page(for: viewPoint(point), nearest: false) else { return }
+        let index = document.index(for: page)
+        guard pageIDs.indices.contains(index) else { return }
+        let position = pdfView.convert(viewPoint(point), to: page)
+        let crop = page.bounds(for: .cropBox)
+        let icon = CGRect(x: position.x - 10, y: position.y - 10, width: 20, height: 20).intersection(crop)
+        let note = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index],
+                                 bounds: icon, kind: .note, contents: "", noteStyle: noteStyle)
+        openStickyNote(note, at: point)
+    }
+
+    private func selectAnnotation(at viewLocation: CGPoint) -> Bool {
+        let point = viewPoint(viewLocation)
+        if textBoxDraft != nil {
+            if inlineEditorFrame?.contains(point) != true { finishInlineTextEdit(save: true) }
+            return false
+        }
+        if styledMarkID != nil, showsTextProperties,
+           selectedAnnotationFrame?.insetBy(dx: -10, dy: -10).contains(point) == true { return false }
+        let hit = annotation(at: viewLocation)
+        if let hit {
+            if styledMarkID != hit.id { editAnnotationProperties(hit, noteAnchor: point) }
+        } else if styledMarkID != nil, shapeTool != nil || showsTextProperties {
+            closeAnnotationProperties()
+        }
+        return hit != nil
+    }
+
+    private func annotation(at viewLocation: CGPoint) -> ReaderPDFMark? {
+        guard let page = pdfView.page(for: viewLocation, nearest: false) else { return nil }
+        let point = pdfView.convert(viewLocation, to: page)
+        let tolerance = 4 / max(pdfView.scaleFactor, 0.01)
+        return marks.last { mark in
+            guard let annotation = renderedMarks[mark.id],
+                  annotation.page === page, annotation.shouldDisplay else { return false }
+            if mark.kind == .note || mark.kind == .textBox { return annotation.bounds.contains(point) }
+            guard mark.kind.isShape else { return false }
+            return ReaderPDFShapeDrawing.contains(point, in: mark, tolerance: tolerance)
+        }
+    }
+
+    private func editAnnotationProperties(_ mark: ReaderPDFMark, noteAnchor: CGPoint? = nil) {
+        closeAnnotationProperties()
+        controls?.show()
+        pdfView.clearSelection()
+        pdfView.clearOCRSelection()
+        styledMarkID = mark.id
+        let color = ReaderPDFAnnotations.previewStyleColor(for: mark)
+        switch mark.kind {
+        case .note where mark.isStickyNote:
+            openStickyNote(mark, at: noteAnchor ?? CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY))
+        case .ink:
+            penStyle = mark.penStyle ?? ReaderPDFPenStyle(width: mark.nativeStyle?.lineWidth ?? 2.2, color: color)
+            showsPenProperties = true
+        case .rectangle, .ellipse, .arrow:
+            shapeStyle = ReaderPDFShapeDrawing.style(for: mark, stroke: color)
+            shapeTool = switch mark.kind {
+            case .rectangle: .rectangle
+            case .ellipse: .ellipse
+            default:
+                switch shapeStyle.ends {
+                case .none: .line
+                case .arrow: .arrow
+                case .doubleArrow: .doubleArrow
+                }
+            }
+        case .highlight, .underline, .squiggly, .strikeOut:
+            markupTool = mark.kind
+            markupColor = color
+        default:
+            textStyle = pendingTextStyles[mark.id] ?? mark.textStyle ?? ReaderPDFTextStyle(fontName: mark.nativeStyle?.fontName,
+                size: mark.fontSize ?? mark.nativeStyle?.fontSize ?? 13,
+                foreground: renderedMarks[mark.id]?.fontColor.flatMap { ReaderPDFAnnotationStyle.Color(Color(nsColor: $0)) })
+            showsTextProperties = true
+        }
+        refreshSelectedAnnotationFrame()
+    }
+
+    private func deleteSelectedAnnotation() {
+        guard let styledMarkID, !writingMarks,
+              let mark = marks.first(where: { $0.id == styledMarkID }) else { return }
+        removeAnnotation(mark)
+    }
+    #endif
+
+    private func removeAnnotation(_ mark: ReaderPDFMark) {
+        guard canAnnotate, !writingMarks else { return }
+        #if os(macOS)
+        if stickyNoteDraft?.id == mark.id { discardStickyNote() }
+        if styledMarkID == mark.id { closeAnnotationProperties() }
+        #endif
+        commitMarkEdits([ReaderPDFMarkEdit(before: mark, after: nil)])
+    }
+
+    #if os(macOS)
+    private var inkEraserOverlay: some View {
+        Color.clear.contentShape(.rect)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if eraserPoints.count == 1_024 {
+                        eraserPoints = ReaderPDFStrokeGeometry.sampled(eraserPoints, maximum: 512)
+                    }
+                    if eraserPoints.last != value.location { eraserPoints.append(value.location) }
+                }
+                .onEnded { value in
+                    if eraserPoints.last != value.location { eraserPoints.append(value.location) }
+                    eraseInk()
+                })
+            .overlay(alignment: .topLeading) {
+                if let point = eraserPoints.last {
+                    Rectangle().strokeBorder(.secondary)
+                        .frame(width: eraserSize, height: eraserSize)
+                        .position(point)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityLabel("Erase Pen Marks")
+            .onExitCommand(perform: closeAnnotationProperties)
+    }
+
+    private func eraseInk() {
+        defer { eraserPoints.removeAll() }
+        guard canAnnotate, !writingMarks, let document else { return }
+        let radius = eraserSize / (2 * max(pdfView.scaleFactor, 0.01))
+        var byPage: [String: [CGPoint]] = [:]
+        var visitedPages: [String: PDFPage] = [:]
+        for point in eraserPoints {
+            let viewLocation = viewPoint(point)
+            guard let page = pdfView.page(for: viewLocation, nearest: false) else { continue }
+            let index = document.index(for: page)
+            guard pageIDs.indices.contains(index) else { continue }
+            let id = pageIDs[index]
+            visitedPages[id] = page
+            byPage[id, default: []].append(pdfView.convert(viewLocation, to: page))
+        }
+        let edits = marks.compactMap { mark -> ReaderPDFMarkEdit? in
+            let id = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
+            guard mark.kind == .ink, let paths = mark.paths,
+                  let gesture = byPage[id], let first = gesture.first, let page = visitedPages[id] else { return nil }
+            let gestureBounds = ReaderPDFStrokeGeometry.bounds(of: [gesture]).insetBy(dx: -radius, dy: -radius)
+            guard gestureBounds.intersects(mark.bounds) else { return nil }
+            let lineWidth = mark.penStyle?.width ?? mark.nativeStyle?.lineWidth ?? 2.2
+            let remaining = ReaderPDFStrokeGeometry.erase(paths, along: gesture, radius: radius + lineWidth / 2, first: first)
+            guard remaining != paths else { return nil }
+            guard !remaining.isEmpty else { return ReaderPDFMarkEdit(before: mark, after: nil) }
+            var updated = mark
+            updated.paths = remaining
+            let padding = lineWidth / 2 + 1
+            updated.bounds = ReaderPDFStrokeGeometry.bounds(of: remaining).insetBy(dx: -padding, dy: -padding)
+                .intersection(page.bounds(for: .cropBox))
+            guard updated.hasValidGeometry else { return nil }
+            return ReaderPDFMarkEdit(before: mark, after: updated)
+        }
+        commitMarkEdits(edits)
+    }
+    #endif
 
     private func marksPanel(didNavigate: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -2709,7 +3941,14 @@ struct ReaderPDFView: View {
                     if revealAnnotation(mark) { didNavigate() }
                 } label: {
                     VStack(alignment: .leading) {
-                        Text(mark.contents.isEmpty ? mark.kind.name : mark.contents).lineLimit(3)
+                        if mark.kind.isTextMarkup {
+                            Text(mark.contents.isEmpty ? mark.kind.name : mark.contents)
+                                .lineLimit(3)
+                                .textRenderer(ReaderPDFMarkupPreview(kind: mark.kind,
+                                                                     color: Color(cgColor: ReaderPDFAnnotations.previewColor(for: mark))))
+                        } else {
+                            Text(mark.contents.isEmpty ? mark.kind.name : mark.contents).lineLimit(3)
+                        }
                         if let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) {
                             Text("Page \(index + 1) · \(mark.kind.name)")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -2726,6 +3965,16 @@ struct ReaderPDFView: View {
                     }
                     if mark.hasEditableText {
                         Button("Edit Annotation Text") {
+                            #if os(macOS)
+                            if mark.isStickyNote {
+                                if revealAnnotation(mark) { editAnnotationProperties(mark) }
+                                return
+                            }
+                            if mark.kind == .textBox || mark.isInlineNote {
+                                if revealAnnotation(mark) { startInlineTextEdit(mark, replacing: true) }
+                                return
+                            }
+                            #endif
                             noteToEdit = mark
                             noteText = mark.contents
                             didNavigate()
@@ -2733,12 +3982,27 @@ struct ReaderPDFView: View {
                         }
                         .disabled(writingMarks)
                     }
+                    #if os(macOS)
+                    if mark.kind == .textBox || mark.kind == .note || mark.kind.isTextMarkup
+                        || mark.kind.isShape || mark.kind == .ink {
+                        Button("Properties", systemImage: "slider.horizontal.3") {
+                            if revealAnnotation(mark) { editAnnotationProperties(mark) }
+                        }
+                        .disabled(writingMarks || !canAnnotate)
+                    }
+                    #endif
                     if mark.kind != .signature {
                         Menu("Color") {
                             ForEach(ReaderPDFMark.Color.allCases) { color in
                                 Button(color.name) {
                                     var updated = mark
                                     updated.color = color
+                                    updated.markupColor = nil
+                                    if let chosen = ReaderPDFAnnotations.previewStyleColor(for: updated) {
+                                        updated.textStyle?.foreground = chosen
+                                        updated.penStyle?.color = chosen
+                                        updated.shapeStyle?.stroke = chosen
+                                    }
                                     persist([updated], replacing: mark)
                                 }
                             }
@@ -2746,8 +4010,8 @@ struct ReaderPDFView: View {
                         .disabled(writingMarks)
                     }
                     Button("Remove Annotation", role: .destructive) {
-                        commitMarkEdits([ReaderPDFMarkEdit(before: mark, after: nil)])
-                    }.disabled(writingMarks)
+                        removeAnnotation(mark)
+                    }.disabled(writingMarks || !canAnnotate)
                 }
             }
         }
@@ -2765,10 +4029,13 @@ struct ReaderPDFView: View {
     private func revealAnnotation(_ mark: ReaderPDFMark) -> Bool {
         guard let document, let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
               let page = document.page(at: index) else { return false }
-        guard let region = mark.navigationRegion(in: page.bounds(for: pdfView.displayBox)) else {
+        let pageBounds = page.bounds(for: pdfView.displayBox)
+        guard let region = renderedMarks[mark.id]?.bounds.intersection(pageBounds) ?? mark.navigationRegion(in: pageBounds),
+              !region.isEmpty else {
             operationError = String(localized: "Could not display the requested PDF page.")
             return false
         }
+        pdfView.clearOCRSelection()
         jumpToConfirmedTarget(.page(page, region: region), in: document)
         return true
     }
@@ -2799,6 +4066,9 @@ struct ReaderPDFView: View {
                               selectedBook: ReaderBook? = nil) {
         let sourceBook = selectedBook ?? book
         endDrawing()
+        #if os(macOS)
+        closeAnnotationProperties()
+        #endif
         restoring = true
         pdfView.cancelReadingRestore(notify: false)
         pendingJump = nil
@@ -2820,8 +4090,9 @@ struct ReaderPDFView: View {
         selectedPageIDs.formIntersection(Set(pageIDs))
         renderedMarks.removeAll()
         #if os(macOS)
-        pdfView.resetAnnotationSurface()
+        hiddenInlineTextID = nil
         annotationAppearanceSources.removeAll()
+        pdfView.resetAnnotationSurface()
         #endif
         marks.removeAll()
         matches.removeAll()
@@ -3573,9 +4844,26 @@ struct ReaderPDFView: View {
 
     private func beginDrawing(_ tool: ReaderPDFDrawingTool) {
         guard canAnnotate else { return }
+        #if os(macOS)
+        if textBoxDraft != nil { finishInlineTextEdit(save: true) }
+        if stickyNoteDraft != nil { finishStickyNote() }
+        #endif
         clearDrawingSamples()
         choosingOCRRegion = false
         drawTool = tool
+        #if os(macOS)
+        markupTool = nil
+        showsTextProperties = tool == .textBox
+        showsPenProperties = tool == .freehand
+        erasingInk = false
+        placingNote = false
+        showsNoteProperties = false
+        stickyNoteDraft = nil
+        stickyNoteAnchor = nil
+        shapeTool = tool.kind.isShape ? tool : nil
+        if let ends = tool.lineEnds { shapeStyle.ends = ends }
+        styledMarkID = nil
+        #endif
         if tool != .signature { signaturePaths.removeAll() }
         pdfView.clearSelection()
     }
@@ -3628,46 +4916,84 @@ struct ReaderPDFView: View {
               let start = drawingSamples.first, let end = drawingSamples.last else { return }
         let crop = page.bounds(for: .cropBox)
         let viewBounds = rectangle(from: start, to: end)
+        #if os(macOS)
+        if drawTool.kind.isShape, max(viewBounds.width, viewBounds.height) < 4,
+           let mark = annotation(at: viewPoint(end)) {
+            editAnnotationProperties(mark, noteAnchor: end)
+            return
+        }
+        #endif
         let pageBounds = pdfView.convert(rectangle(from: viewPoint(start), to: viewPoint(end)), to: page)
         let paths: [[CGPoint]]?
         let bounds: CGRect
         switch drawTool {
         case .pencil:
             return
-        case .freehand, .arrow, .signature:
+        case .freehand, .line, .arrow, .doubleArrow, .signature:
             let rawPaths: [[CGPoint]]
             switch drawTool {
             case .freehand: rawPaths = [drawingSamples.map { pdfView.convert(viewPoint($0), to: page) }]
-            case .arrow: rawPaths = [[pdfView.convert(viewPoint(start), to: page),
-                                      pdfView.convert(viewPoint(end), to: page)]]
+            case .line, .arrow, .doubleArrow:
+                rawPaths = [[pdfView.convert(viewPoint(start), to: page), pdfView.convert(viewPoint(end), to: page)]]
             case .signature:
                 guard viewBounds.width >= 12, viewBounds.height >= 8,
                       let fitted = ReaderPDFStrokeGeometry.fit(signaturePaths, inside: viewBounds) else { return }
                 rawPaths = fitted.map { $0.map { pdfView.convert(viewPoint($0), to: page) } }
             default: return
             }
-            let padding: CGFloat = drawTool == .arrow ? 10 : 3
+            let padding: CGFloat = switch drawTool {
+            case .line, .arrow, .doubleArrow: max(10, (activeShapeStyle(for: drawTool)?.width ?? 2) * 2)
+            case .freehand: max(3, (activePenStyle?.width ?? 0) / 2 + 1)
+            default: 3
+            }
             guard let ink = ReaderPDFStrokeGeometry.ink(rawPaths, in: crop, padding: padding) else { return }
             bounds = ink.bounds
             paths = ink.paths
-        case .rectangle, .ellipse, .textBox:
+        case .rectangle, .ellipse:
             bounds = pageBounds.intersection(crop)
             guard bounds.width >= 4, bounds.height >= 4 else { return }
-            if drawTool == .textBox, (bounds.width < 16 || bounds.height < 14) { return }
+            paths = nil
+        case .textBox:
+            let drawn = pageBounds.intersection(crop)
+            if drawn.width >= 16 && drawn.height >= 14 {
+                bounds = drawn
+            } else {
+                #if os(macOS)
+                let point = pdfView.convert(viewPoint(start), to: page)
+                bounds = ReaderPDFAnnotations.textPlacement(at: point, in: crop)
+                #else
+                return
+                #endif
+            }
             paths = nil
         }
         let mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: drawingPage, bounds: bounds,
                                  kind: drawTool.kind, contents: "", color: drawTool == .signature ? .black : drawColor,
-                                 paths: paths)
+                                 paths: paths,
+                                 shapeStyle: activeShapeStyle(for: drawTool),
+                                 penStyle: drawTool == .freehand ? activePenStyle : nil)
         guard mark.hasValidGeometry else { return }
         if drawTool == .textBox {
             endDrawing()
+            #if os(macOS)
+            if let existing = annotation(at: viewPoint(start)), existing.kind == .textBox || existing.isInlineNote,
+               max(viewBounds.width, viewBounds.height) < 4 {
+                startInlineTextEdit(existing, replacing: true)
+            } else {
+                startInlineTextEdit(mark, replacing: false)
+            }
+            #else
             noteToEdit = nil
             textBoxDraft = mark
             noteText = ""
             showingNote = true
+            #endif
         } else {
+            #if os(macOS)
+            if drawTool == .signature { endDrawing() }
+            #else
             if drawTool != .freehand { endDrawing() }
+            #endif
             persist([mark])
         }
     }
@@ -3678,9 +5004,10 @@ struct ReaderPDFView: View {
             let index = fragment.page
             guard pageIDs.indices.contains(index), let page = document.page(at: index) else { return [] }
             let crop = page.bounds(for: .cropBox)
-            return fragment.regions.map { rect in
+            return zip(fragment.regions, fragment.excerpts).map { rect, excerpt in
                 ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index],
-                              bounds: rect.intersection(crop), kind: kind, contents: "")
+                              bounds: rect.intersection(crop), kind: kind, contents: String(excerpt.prefix(4_000)),
+                              markupColor: selectedMarkupColor(for: kind))
             }.filter(\.hasValidGeometry)
         }
         guard !marks.isEmpty else { return }
@@ -3700,6 +5027,18 @@ struct ReaderPDFView: View {
             noteToEdit = nil
             noteText = ""
             showingNote = true
+            #if os(macOS)
+            shapeTool = nil
+            showsPenProperties = false
+            erasingInk = false
+            markupTool = nil
+            styledMarkID = nil
+            showsTextProperties = true
+            placingNote = false
+            showsNoteProperties = false
+            stickyNoteDraft = nil
+            stickyNoteAnchor = nil
+            #endif
             return
         }
         guard let selection = pdfView.currentSelection else { return }
@@ -3709,7 +5048,8 @@ struct ReaderPDFView: View {
                 let index = document.index(for: page)
                 guard pageIDs.indices.contains(index), !bounds.isNull, !bounds.isEmpty else { return nil }
                 return ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds, kind: kind,
-                                     contents: line.string ?? "")
+                                     contents: String((line.string ?? "").prefix(4_000)),
+                                     markupColor: selectedMarkupColor(for: kind))
             }
         }
         persist(new)
@@ -3723,7 +5063,13 @@ struct ReaderPDFView: View {
         let contents = String(text.prefix(4_000))
         let existing = noteToEdit ?? textBoxDraft
         let fontSize: CGFloat?
-        if let existing, existing.kind == .textBox, existing.nativeStyle == nil {
+        #if os(macOS)
+        let usesTextProperties = textBoxDraft != nil
+        #else
+        let usesTextProperties = false
+        #endif
+        if let existing, existing.kind == .textBox, existing.nativeStyle == nil,
+           existing.textStyle == nil, !usesTextProperties {
             guard let size = ReaderPDFAnnotations.textSize(for: contents, in: existing.bounds) else {
                 operationError = ReaderFailure.pdfTextBoxOverflow.localizedDescription
                 return
@@ -3738,18 +5084,99 @@ struct ReaderPDFView: View {
         } else if var draft = textBoxDraft {
             draft.contents = contents
             draft.fontSize = fontSize
+            if usesTextProperties { draft.textStyle = textStyle }
             persist([draft])
         } else {
             guard let page = pdfView.readingCurrentPage, let document else { return }
             let pageBounds = page.bounds(for: .cropBox)
-            let noteBounds = CGRect(x: pageBounds.midX - 12, y: pageBounds.midY - 12, width: 24, height: 24)
+            let selection = pdfView.currentSelection?.bounds(for: page)
+            let x = selection.flatMap { $0.isEmpty ? nil : $0.minX } ?? pageBounds.midX - 12
+            let y = selection.flatMap { $0.isEmpty ? nil : $0.minY - 4 } ?? pageBounds.midY + 12
+            let noteBounds = CGRect(x: x, y: y - 24, width: 24, height: 24)
             let index = document.index(for: page)
             guard pageIDs.indices.contains(index) else { return }
             let note = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index],
                                      bounds: noteBounds, kind: .note, contents: contents)
             persist([note])
+            pdfView.clearSelection()
+            pdfView.clearOCRSelection()
         }
     }
+
+    private func selectedMarkupColor(for kind: ReaderPDFMark.Kind) -> ReaderPDFAnnotationStyle.Color? {
+        #if os(macOS)
+        if markupTool == kind, styledMarkID == nil { return markupColor }
+        return markupColors[markupColorKey(kind)]
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(macOS)
+    private func changeTextStyle(_ style: ReaderPDFTextStyle) {
+        guard style.isValid else { return }
+        textStyle = style
+        guard textBoxDraft == nil, let styledMarkID,
+              let mark = marks.first(where: { $0.id == styledMarkID && ($0.kind == .textBox || $0.isInlineNote) }) else { return }
+        pendingTextStyles[mark.id] = style
+        refreshRenderedText(mark.id)
+        refreshSelectedAnnotationFrame()
+        textStyleWrite?.cancel()
+        textStyleWrite = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(160)) }
+            catch { return }
+            flushTextStyles()
+        }
+    }
+
+    private func refreshRenderedText(_ id: String) {
+        guard var mark = marks.first(where: { $0.id == id }), let page = annotationPage(for: mark) else { return }
+        if let style = pendingTextStyles[id] { mark.textStyle = style }
+        guard let replacement = ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true) else { return }
+        if let current = renderedMarks[id] {
+            pdfView.forgetScreenAnnotation(current)
+            current.page?.removeAnnotation(current)
+        }
+        let appearance = ReaderPDFAnnotations.readerAppearances(for: [replacement], on: page).first
+        annotationAppearanceSources[id] = appearance?.source
+        attachRenderedAnnotation(appearance?.annotation ?? replacement, for: mark, to: page)
+        pdfView.updateAnnotationSurface()
+    }
+
+    private func flushTextStyles() {
+        textStyleWrite?.cancel()
+        textStyleWrite = nil
+        guard !writingMarks, !pendingTextStyles.isEmpty else { return }
+        let styles = pendingTextStyles
+        pendingTextStyles.removeAll()
+        let edits = marks.compactMap { mark -> ReaderPDFMarkEdit? in
+            guard let style = styles[mark.id], style != mark.textStyle else { return nil }
+            var updated = mark
+            updated.textStyle = style
+            return ReaderPDFMarkEdit(before: mark, after: updated)
+        }
+        commitMarkEdits(edits)
+    }
+
+    private func saveTextProperties() {
+        guard let styledMarkID, let mark = marks.first(where: { $0.id == styledMarkID }),
+              !writingMarks else { return }
+        var updated = mark
+        if let shapeTool {
+            updated.kind = shapeTool.kind
+            updated.shapeStyle = shapeStyle
+        } else if showsPenProperties, mark.kind == .ink {
+            updated.penStyle = penStyle
+        } else if let markupTool, mark.kind.isTextMarkup {
+            updated.kind = markupTool
+            updated.markupColor = markupColor
+        } else {
+            return
+        }
+        guard updated != mark else { return }
+        persist([updated], replacing: mark)
+    }
+    #endif
 
     private func persist(_ changes: [ReaderPDFMark], replacing original: ReaderPDFMark? = nil) {
         commitMarkEdits(changes.map { ReaderPDFMarkEdit(before: original, after: $0) })
@@ -3765,10 +5192,18 @@ struct ReaderPDFView: View {
         Task {
             defer {
                 writingMarks = false
-                if !queuedMarkAdds.isEmpty {
+                #if os(macOS)
+                if !queuedNoteEdits.isEmpty {
+                    commitMarkEdits(queuedNoteEdits.removeFirst())
+                }
+                #endif
+                if !writingMarks, !queuedMarkAdds.isEmpty {
                     let next = queuedMarkAdds.removeFirst()
                     commitMarkEdits(next)
                 }
+                #if os(macOS)
+                flushTextStyles()
+                #endif
             }
             do {
                 try await library.applyPDFMarkEdits(edits, for: book.id, expectedGeneration: book.generation.number)
@@ -3790,6 +5225,12 @@ struct ReaderPDFView: View {
                     if undo == false { markRedo.removeLast() }
                     await loadMarks()
                 }
+                #if os(macOS)
+                for edit in edits {
+                    if let mark = edit.before, mark.kind == .textBox || mark.isInlineNote { refreshRenderedText(mark.id) }
+                }
+                refreshSelectedAnnotationFrame()
+                #endif
                 operationError = error.localizedDescription
             }
         }
@@ -3856,16 +5297,20 @@ struct ReaderPDFView: View {
             var styledByPage: [Int: [(ReaderPDFMark, PDFAnnotation)]] = [:]
             #endif
             for mark in marks where renderedMarks[mark.id] == nil {
+                var presentationMark = mark
+                #if os(macOS)
+                if let style = pendingTextStyles[mark.id] { presentationMark.textStyle = style }
+                #endif
                 guard let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
                       let page = document.page(at: index),
-                      let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true) else { continue }
+                      let annotation = ReaderPDFAnnotations.annotation(for: presentationMark, on: page, forReading: true) else { continue }
                 #if os(macOS)
-                if ReaderPDFAnnotations.usesPDFReaderAppearance(mark) {
-                    styledByPage[index, default: []].append((mark, annotation))
+                if ReaderPDFAnnotations.usesPDFReaderAppearance(presentationMark) {
+                    styledByPage[index, default: []].append((presentationMark, annotation))
                     continue
                 }
                 #endif
-                attachRenderedAnnotation(annotation, for: mark, to: page)
+                attachRenderedAnnotation(annotation, for: presentationMark, to: page)
             }
             #if os(macOS)
             for (index, entries) in styledByPage {
@@ -3877,6 +5322,12 @@ struct ReaderPDFView: View {
                 }
             }
             pdfView.updateAnnotationSurface()
+            if let styledMarkID, !marks.contains(where: { $0.id == styledMarkID }) {
+                if stickyNoteDraft?.id == styledMarkID { discardStickyNote() }
+                closeAnnotationProperties()
+            } else {
+                refreshSelectedAnnotationFrame()
+            }
             #endif
             return true
         } catch {
@@ -3886,7 +5337,11 @@ struct ReaderPDFView: View {
     }
 
     private func attachRenderedAnnotation(_ annotation: PDFAnnotation, for mark: ReaderPDFMark, to page: PDFPage) {
+        #if os(macOS)
+        if hiddenInlineTextID != mark.id { page.addAnnotation(annotation) }
+        #else
         page.addAnnotation(annotation)
+        #endif
         renderedMarks[mark.id] = annotation
     }
 
@@ -3911,6 +5366,14 @@ struct ReaderPDFView: View {
 
     private func committedPDFData(_ document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
         finishFormEditing()
+        #if os(macOS)
+        let editingAnnotation = hiddenInlineTextID.flatMap { renderedMarks[$0] }
+        let editingPage = noteToEdit.flatMap { annotationPage(for: $0) }
+        if let editingAnnotation, let editingPage { editingPage.addAnnotation(editingAnnotation) }
+        defer {
+            if let editingAnnotation, let editingPage { editingPage.removeAnnotation(editingAnnotation) }
+        }
+        #endif
         let markup = marks.compactMap { mark -> (PDFAnnotation, String)? in
             guard mark.kind.isTextMarkup, let annotation = renderedMarks[mark.id] else { return nil }
             return (annotation, mark.contents)
@@ -3927,8 +5390,11 @@ struct ReaderPDFView: View {
             }
         }
         let provisional = (revision?.embeddedAnnotations ?? []).filter { pendingSnapshotAnnotations.contains($0.id) }
-        let hasAuthoredNotes = (marks + committedWhileWaiting).contains { $0.kind == .note && $0.nativeOriginID != nil }
-        let originalNotes = hasAuthoredNotes ? ReaderPDFOriginalNotes(file: file, pages: pageIDs, scope: book.generation) : nil
+        let authoredNotes = (marks + committedWhileWaiting).filter { $0.isStickyNote && $0.nativeOriginID != nil }
+        let originalNotes = authoredNotes.isEmpty ? nil : ReaderPDFOriginalNotes(
+            file: file, pages: pageIDs, scope: book.generation,
+            editedStyles: authoredNotes.reduce(into: [:]) { $0[$1.id] = $1.noteStyle },
+            editedBounds: authoredNotes.reduce(into: [:]) { $0[$1.id] = $1.bounds })
         let representation = {
             try ReaderPDFAnnotations.committedRepresentation(of: document, pages: self.pageIDs, provisional: provisional,
                                                                replacingWith: self.committedWhileWaiting, options: options,
@@ -3954,11 +5420,11 @@ struct ReaderPDFView: View {
                 guard self.document === document, isTabActive else { throw ReaderFailure.pdfRevisionChanged }
                 let printable: PDFDocument
                 #if os(macOS)
-                let needsAnnotationCopy = pdfView.hasSurfaceAnnotations
+                let needsEditingCopy = hiddenInlineTextID != nil || pdfView.hasSurfaceAnnotations
                 #else
-                let needsAnnotationCopy = false
+                let needsEditingCopy = false
                 #endif
-                if document.isEncrypted || (pendingSnapshotAnnotations.isEmpty && !needsAnnotationCopy) {
+                if document.isEncrypted || (pendingSnapshotAnnotations.isEmpty && !needsEditingCopy) {
                     printable = document
                 } else {
                     guard let data = committedPDFData(document), let committed = PDFDocument(data: data),
@@ -4407,6 +5873,12 @@ private extension PDFView {
 }
 
 #if os(macOS)
+private struct ReaderPDFNoteDrag {
+    let click: () -> Void
+    let preview: (CGPoint?) -> Void
+    let commit: (CGPoint) -> Void
+}
+
 private struct ReaderPDFPlatformView: NSViewRepresentable {
     let view: ReaderPDFNavigationView
     let followLink: (PDFDestination) -> Void
@@ -4417,6 +5889,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
     let annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
+    let applyMarkupOnSelection: (() -> Void)?
+    let selectAnnotation: ((CGPoint) -> Bool)?
+    let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -4457,6 +5932,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var clickTime: TimeInterval?
         private var pendingToggle: Task<Void, Never>?
         private var ocrMouseDown: (point: CGPoint, anchor: ReaderPDFOCRSelection.Endpoint)?
+        var applyMarkupOnSelection: (() -> Void)?
+        var selectAnnotation: ((CGPoint) -> Bool)?
+        var dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
+        private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
 
         func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
                     toggleControls: (() -> Void)?, showsPageEdgeControls: Bool,
@@ -4479,12 +5958,31 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             self.pansPDF = pansPDF
             self.bookmarkCorners = bookmarkCorners
             if !pansPDF { endPan() }
-            if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords {
+            if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords
+                && selectAnnotation == nil {
                 stop()
             } else if monitor == nil {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
                                                                       .scrollWheel, .keyDown, .magnify]) { [weak self] event in
                     guard let self else { return event }
+                    if handleNoteDrag(event) { return nil }
+                    if let pdf = self.view, event.window === pdf.window {
+                        let point = pdf.convert(event.locationInWindow, from: nil)
+                        if pdf.bounds.contains(point) {
+                            if event.type == .leftMouseDown, event.clickCount == 1, let selectAnnotation,
+                               let location = textClickPoint(event, view: pdf), selectAnnotation(location) {
+                                pendingToggle?.cancel()
+                                clickOrigin = nil
+                                clickTime = nil
+                                ocrMouseDown = nil
+                                pane?.activate()
+                                return nil
+                            }
+                            if event.type == .leftMouseUp, applyMarkupOnSelection != nil {
+                                Task { @MainActor [weak self] in self?.applyMarkupOnSelection?() }
+                            }
+                        }
+                    }
                     if handlePan(event) { return nil }
                     if handlePageKey(event) { return nil }
                     if event.type == .leftMouseDown {
@@ -4497,6 +5995,39 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     return event
                 }
             }
+        }
+
+        private func handleNoteDrag(_ event: NSEvent) -> Bool {
+            guard let view, let window = view.window, event.window === window else { return false }
+            switch event.type {
+            case .leftMouseDown:
+                guard event.clickCount == 1, let point = textClickPoint(event, view: view),
+                      let interaction = dragNote?(point) else { return false }
+                pendingToggle?.cancel()
+                clickOrigin = nil
+                clickTime = nil
+                ocrMouseDown = nil
+                pane?.activate()
+                noteDrag = (point, interaction, false)
+            case .leftMouseDragged:
+                guard var drag = noteDrag else { return false }
+                let point = view.convert(event.locationInWindow, from: nil)
+                drag.moved = drag.moved || hypot(point.x - drag.origin.x, point.y - drag.origin.y) >= 4
+                if drag.moved { drag.interaction.preview(point) }
+                noteDrag = drag
+            case .leftMouseUp:
+                guard let drag = noteDrag else { return false }
+                noteDrag = nil
+                drag.interaction.preview(nil)
+                if drag.moved { drag.interaction.commit(view.convert(event.locationInWindow, from: nil)) }
+                else { drag.interaction.click() }
+            case .keyDown:
+                guard event.keyCode == 53, let drag = noteDrag else { return false }
+                noteDrag = nil
+                drag.interaction.preview(nil)
+            default: return false
+            }
+            return true
         }
 
         private func handlePan(_ event: NSEvent) -> Bool {
@@ -4619,6 +6150,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
 
         func stop() {
             endPan()
+            noteDrag?.interaction.preview(nil)
+            noteDrag = nil
             pendingToggle?.cancel()
             pendingToggle = nil
             clickOrigin = nil
@@ -4734,6 +6267,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.canFindRecognizedWord = canFindRecognizedWord
         view.findRecognizedWord = findRecognizedWord
         view.annotateSelection = annotateSelection
+        context.coordinator.applyMarkupOnSelection = applyMarkupOnSelection
+        context.coordinator.selectAnnotation = selectAnnotation
+        context.coordinator.dragNote = dragNote
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -4754,6 +6290,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.canFindRecognizedWord = nil
         view.findRecognizedWord = nil
         view.annotateSelection = nil
+        coordinator.applyMarkupOnSelection = nil
+        coordinator.selectAnnotation = nil
+        coordinator.dragNote = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false

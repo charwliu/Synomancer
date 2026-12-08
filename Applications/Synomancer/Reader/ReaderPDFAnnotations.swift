@@ -164,6 +164,41 @@ enum ReaderPDFPenDrawing {
 }
 
 enum ReaderPDFShapeDrawing {
+    static func style(for mark: ReaderPDFMark, stroke: ReaderPDFAnnotationStyle.Color?) -> ReaderPDFShapeStyle {
+        if let style = mark.shapeStyle { return style }
+        let native = mark.nativeStyle
+        let width = min(24, max(0.5, native?.lineWidth ?? 2))
+        let line = ReaderPDFShapeStyle.Line.allCases.first { $0.dashes == native?.dashPattern }
+            ?? (native?.borderStyle == PDFBorderStyle.dashed.rawValue ? .dashed : .solid)
+        let hasStart = native?.startLine.map { $0 != PDFLineStyle.none.rawValue } ?? false
+        let hasEnd = native?.endLine.map { $0 != PDFLineStyle.none.rawValue } ?? true
+        return ReaderPDFShapeStyle(width: width, line: line,
+                                   ends: hasStart ? .doubleArrow : hasEnd ? .arrow : .none,
+                                   stroke: native?.lineWidth == 0 ? nil : stroke, fill: native?.interiorColor)
+    }
+
+    static func contains(_ point: CGPoint, in mark: ReaderPDFMark, tolerance: CGFloat) -> Bool {
+        let bounds = mark.bounds
+        guard bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(point) else { return false }
+        let width = mark.shapeStyle?.width ?? mark.nativeStyle?.lineWidth ?? 2
+        if mark.kind == .arrow {
+            guard let endpoints = mark.paths?.first, endpoints.count == 2 else { return false }
+            let line = CGMutablePath()
+            line.move(to: endpoints[0])
+            line.addLine(to: endpoints[1])
+            let ends = style(for: mark, stroke: nil).ends
+            if ends != .none { addArrowhead(from: endpoints[0], to: endpoints[1], width: width, to: line) }
+            if ends == .doubleArrow { addArrowhead(from: endpoints[1], to: endpoints[0], width: width, to: line) }
+            return line.copy(strokingWithWidth: width + 2 * tolerance, lineCap: .round, lineJoin: .round,
+                             miterLimit: 1).contains(point)
+        }
+        // Respect the oval's outline so a click in a corner can still select text or a different mark.
+        if mark.kind == .ellipse {
+            return CGPath(ellipseIn: bounds.insetBy(dx: -tolerance, dy: -tolerance), transform: nil).contains(point)
+        }
+        return mark.kind == .rectangle
+    }
+
     static func draw(_ kind: ReaderPDFMark.Kind, style: ReaderPDFShapeStyle, bounds: CGRect,
                      endpoints: [CGPoint], in context: CGContext) {
         guard !bounds.isEmpty else { return }
@@ -318,7 +353,7 @@ enum ReaderPDFAnnotations {
     }
 
     static func usesPDFReaderAppearance(_ mark: ReaderPDFMark) -> Bool {
-        mark.kind == .textBox || mark.kind == .squiggly || mark.kind == .ink || mark.kind.isShape
+        mark.kind == .textBox || mark.isInlineNote || mark.kind == .squiggly || mark.kind == .ink || mark.kind.isShape
     }
 
     #if os(macOS)
@@ -358,6 +393,20 @@ enum ReaderPDFAnnotations {
         return rendered.map { ReaderAppearance(annotation: $0, source: copy) }
     }
     #endif
+
+    static func movedNoteBounds(_ bounds: CGRect, from start: CGPoint, to end: CGPoint, in page: CGRect) -> CGRect {
+        let width = min(bounds.width, page.width)
+        let height = min(bounds.height, page.height)
+        let x = max(page.minX, min(bounds.minX + end.x - start.x, page.maxX - width))
+        let y = max(page.minY, min(bounds.minY + end.y - start.y, page.maxY - height))
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    static func resizedTextBounds(_ bounds: CGRect, on page: CGRect, width: CGFloat, rotated: Bool) -> CGRect {
+        let limit = rotated ? page.height : page.maxX - bounds.minX
+        let width = min(limit, max(min(24, limit), width))
+        return CGRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)
+    }
 
     static func textPlacement(at point: CGPoint, in page: CGRect) -> CGRect {
         let width = min(160, page.width)
@@ -573,17 +622,18 @@ enum ReaderPDFAnnotations {
     static func annotation(for mark: ReaderPDFMark, on page: PDFPage? = nil,
                            forReading: Bool = false) -> PDFAnnotation? {
         guard mark.hasValidGeometry else { return nil }
-        let textStyle = mark.textStyle
+        let inlineNote = mark.isInlineNote && page != nil
+        let textStyle = mark.textStyle ?? (inlineNote ? ReaderPDFTextStyle() : nil)
         let bounds = if let textStyle, let page {
             inlineTextBounds(for: mark.contents, style: textStyle, anchor: mark.bounds,
-                             in: page.bounds(for: .cropBox))
+                             in: page.bounds(for: .cropBox), resizeWidth: inlineNote && mark.bounds.width <= 24)
         } else { mark.bounds }
         let subtype: PDFAnnotationSubtype = switch mark.kind {
         case .highlight: .highlight
         case .underline: .underline
         case .squiggly: squigglySubtype
         case .strikeOut: .strikeOut
-        case .note: .text
+        case .note: inlineNote ? .freeText : .text
         case .ink, .signature: .ink
         case .rectangle: .square
         case .ellipse: .circle
@@ -686,6 +736,10 @@ enum ReaderPDFAnnotations {
             let color = style.color.map(platformColor) ?? .systemRed
             annotation.color = color.withAlphaComponent(color.cgColor.alpha * style.opacity)
         }
+        if let style = mark.noteStyle {
+            if mark.nativeStyle?.noteIcon == nil { annotation.iconType = .comment }
+            annotation.color = style.color.map(platformColor) ?? .yellow
+        }
         if forReading, mark.kind.isTextMarkup {
             annotation.contents = nil
             // The PDF ReadOnly flag leaves the mark visible while disabling annotation interaction.
@@ -714,6 +768,25 @@ enum ReaderPDFAnnotations {
         let flag = 1 << 6
         let flags = (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0
         _ = annotation.setValue(NSNumber(value: readOnly ? flags | flag : flags & ~flag), forAnnotationKey: .flags)
+    }
+
+    static func previewColor(for mark: ReaderPDFMark) -> CGColor {
+        resolvedPreviewColor(for: mark).cgColor
+    }
+
+    static func previewStyleColor(for mark: ReaderPDFMark) -> ReaderPDFAnnotationStyle.Color? {
+        components(resolvedPreviewColor(for: mark))
+    }
+
+    private static func resolvedPreviewColor(for mark: ReaderPDFMark) -> AnnotationColor {
+        if let color = mark.markupColor {
+            return platformColor(color)
+        }
+        if mark.color == nil, let color = mark.nativeStyle?.color {
+            return platformColor(color)
+        }
+        let color = defaultColor(for: mark)
+        return mark.kind == .highlight ? color.withAlphaComponent(0.55) : color
     }
 
     private static func defaultColor(for mark: ReaderPDFMark) -> AnnotationColor {
@@ -819,18 +892,19 @@ enum ReaderPDFAnnotations {
     }
 
     private static func inlineTextBounds(for text: String, style: ReaderPDFTextStyle, anchor: CGRect,
-                                         in page: CGRect) -> CGRect {
+                                         in page: CGRect, resizeWidth: Bool) -> CGRect {
         let sideways = style.rotation % 180 != 0
         let available = sideways ? page.height : page.width
-        let widthLimit = min(available, max(24, anchor.width))
+        let widthLimit = min(available, resizeWidth ? 360 : max(24, anchor.width))
         let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) }
             ?? .systemFont(ofSize: style.size)
         let size = styledTextSize(text, style: style, width: widthLimit)
+        let textWidth = resizeWidth ? min(widthLimit, max(24, size.width.rounded(.up) + 12)) : widthLimit
         let lineHeight = (font.ascender + abs(font.descender) + font.leading).rounded(.up)
         let textHeight = min(sideways ? page.width : page.height,
                              max(24, max(size.height.rounded(.up), lineHeight) + 12))
-        let width = sideways ? textHeight : widthLimit
-        let height = sideways ? widthLimit : textHeight
+        let width = sideways ? textHeight : textWidth
+        let height = sideways ? textWidth : textHeight
         let x = min(max(anchor.minX, page.minX), page.maxX - width)
         let top = max(min(anchor.maxY, page.maxY), page.minY + height)
         return CGRect(x: x, y: top - height, width: width, height: height)
@@ -857,6 +931,48 @@ enum ReaderPDFAnnotations {
 }
 
 enum ReaderPDFStrokeGeometry {
+    static func erase(_ paths: [[CGPoint]], along gesture: [CGPoint], radius: CGFloat, first: CGPoint) -> [[CGPoint]] {
+        let eraserSegments = gesture.count == 1 ? [(first, first)] : Array(zip(gesture, gesture.dropFirst()))
+        let squaredRadius = radius * radius
+        var changed = false
+        func hit(_ point: CGPoint) -> Bool {
+            eraserSegments.contains { start, end in
+                let dx = end.x - start.x
+                let dy = end.y - start.y
+                let distance = dx * dx + dy * dy
+                let fraction = distance == 0 ? 0 : min(1, max(0, ((point.x - start.x) * dx + (point.y - start.y) * dy) / distance))
+                let x = point.x - start.x - dx * fraction
+                let y = point.y - start.y - dy * fraction
+                return x * x + y * y <= squaredRadius
+            }
+        }
+        let step = max(0.5, radius / 2)
+        var fragments: [[CGPoint]] = []
+        for path in paths {
+            var fragment: [CGPoint] = []
+            for (start, end) in zip(path, path.dropFirst()) {
+                let count = min(256, max(1, Int(ceil(hypot(end.x - start.x, end.y - start.y) / step))))
+                for sample in 0..<count {
+                    let t = CGFloat(sample) / CGFloat(count)
+                    let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+                    if hit(point) {
+                        changed = true
+                        if fragment.count > 1 { fragments.append(fragment) }
+                        fragment.removeAll(keepingCapacity: true)
+                    } else {
+                        fragment.append(point)
+                    }
+                }
+            }
+            if let last = path.last {
+                if hit(last) { changed = true } else { fragment.append(last) }
+            }
+            if fragment.count > 1 { fragments.append(fragment) }
+        }
+        guard changed else { return paths }
+        return fragments.prefix(64).map { sampled($0, maximum: ReaderPDFMark.maximumPathPoints / min(64, fragments.count)) }
+    }
+
     static func ink(_ paths: [[CGPoint]], in crop: CGRect, padding: CGFloat = 3)
         -> (bounds: CGRect, paths: [[CGPoint]])? {
         let clamped = paths.map { path in
