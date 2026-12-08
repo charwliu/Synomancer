@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 14
+    static let searchTextVersion = 15
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {

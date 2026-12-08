@@ -200,26 +200,78 @@ struct ReaderEPUBCSS {
         }
     }
 
+    private struct Specificity: Comparable {
+        var ids = 0
+        var classes = 0
+        var types = 0
+
+        static func + (lhs: Self, rhs: Self) -> Self {
+            .init(ids: lhs.ids + rhs.ids, classes: lhs.classes + rhs.classes, types: lhs.types + rhs.types)
+        }
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            (lhs.ids, lhs.classes, lhs.types) < (rhs.ids, rhs.classes, rhs.types)
+        }
+    }
+
+    private struct LogicalSelector {
+        private enum Kind: String {
+            case any = "is"
+            case none = "not"
+            case zeroSpecificity = "where"
+        }
+
+        private let kind: Kind
+        private let selectors: [Selector]
+
+        var specificity: Specificity {
+            kind == .zeroSpecificity ? .init() : selectors.map(\.specificity).max() ?? .init()
+        }
+
+        init?(_ name: String, argument: Substring?, namespaces: [String: String], depth: Int) {
+            guard let kind = Kind(rawValue: name), let argument, depth < 16 else { return nil }
+            var selectors: [Selector] = []
+            for part in ReaderEPUBCSS.components(argument, separatedBy: ",", skippingBrackets: true) {
+                if let selector = Selector(part, namespaces: namespaces, depth: depth + 1) {
+                    selectors.append(selector)
+                } else if kind == .none {
+                    return nil
+                }
+            }
+            self.kind = kind
+            self.selectors = selectors
+        }
+
+        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
+            let found = selectors.contains { $0.matches(element, in: chapter, instanceRoot: instanceRoot) }
+            return kind == .none ? !found : found
+        }
+    }
+
     private struct Compound {
         let tag: String?
-        let id: String?
+        let ids: [String]
         let classes: [String]
         let attributes: [AttributeSelector]
         let positions: [ChildPosition]
-        let root: Bool
+        let logicalSelectors: [LogicalSelector]
+        let rootCount: Int
 
-        var key: String { id.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
-        var specificity: Int {
-            (id == nil ? 0 : 10_000) + (classes.count + attributes.count + positions.count + (root ? 1 : 0)) * 100 + (tag == nil ? 0 : 1)
+        var key: String { ids.first.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
+        var specificity: Specificity {
+            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + positions.count + rootCount,
+                                   types: tag == nil ? 0 : 1)
+            return logicalSelectors.reduce(base) { $0 + $1.specificity }
         }
 
-        init?(_ source: Substring, namespaces: [String: String]) {
+        init?(_ source: Substring, namespaces: [String: String], depth: Int) {
             var tag: String?
-            var id: String?
+            var ids: [String] = []
             var classes: [String] = []
             var attributes: [AttributeSelector] = []
             var positions: [ChildPosition] = []
-            var root = false
+            var logicalSelectors: [LogicalSelector] = []
+            var rootCount = 0
             var index = source.startIndex
             if source.first == "*" { source.formIndex(after: &index) }
             while index < source.endIndex {
@@ -243,9 +295,15 @@ struct ReaderEPUBCSS {
                         argument = body[..<end]
                         index = source.index(after: end)
                     }
-                    if key == "root", argument == nil, !root { root = true }
-                    else if let position = ChildPosition(key, argument: argument) { positions.append(position) }
-                    else { return nil }
+                    if key == "root", argument == nil {
+                        rootCount += 1
+                    } else if let position = ChildPosition(key, argument: argument) {
+                        positions.append(position)
+                    } else if let logical = LogicalSelector(key, argument: argument, namespaces: namespaces, depth: depth) {
+                        logicalSelectors.append(logical)
+                    } else {
+                        return nil
+                    }
                     continue
                 }
                 let explicit = prefix == "." || prefix == "#"
@@ -253,26 +311,30 @@ struct ReaderEPUBCSS {
                 let token = source[start...].prefix(while: ReaderEPUBCSS.isIdentifierCharacter)
                 guard !token.isEmpty else { return nil }
                 if prefix == "." { classes.append(String(token)) }
-                else if prefix == "#", id == nil { id = String(token) }
+                else if prefix == "#" { ids.append(String(token)) }
                 else if !explicit, index == source.startIndex { tag = token.lowercased() }
                 else { return nil }
                 index = token.endIndex
             }
             self.tag = tag
-            self.id = id
+            self.ids = ids
             self.classes = classes
             self.attributes = attributes
             self.positions = positions
-            self.root = root
+            self.logicalSelectors = logicalSelectors
+            self.rootCount = rootCount
         }
 
         func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
-            guard !root || element.path.isEmpty, tag == nil || tag == element.name, id == nil || id == element.id,
+            guard rootCount == 0 || element.path.isEmpty, tag == nil || tag == element.name,
+                  ids.allSatisfy({ $0 == element.id }),
                   attributes.allSatisfy({ $0.matches(element) }),
                   positions.allSatisfy({ $0.matches(element, in: chapter, instanceRoot: instanceRoot) }) else { return false }
-            guard !classes.isEmpty else { return true }
-            let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
-            return classes.allSatisfy { tokens.contains(Substring($0)) }
+            if !classes.isEmpty {
+                let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
+                guard classes.allSatisfy({ tokens.contains(Substring($0)) }) else { return false }
+            }
+            return logicalSelectors.allSatisfy { $0.matches(element, in: chapter, instanceRoot: instanceRoot) }
         }
     }
 
@@ -286,15 +348,16 @@ struct ReaderEPUBCSS {
 
         let terms: [Compound]
         private let relations: [Relation]
+        let specificity: Specificity
 
-        init?(_ source: Substring, namespaces: [String: String]) {
+        init?(_ source: Substring, namespaces: [String: String], depth: Int = 0) {
             var terms: [Compound] = []
             var relations: [Relation] = []
             var pendingRelation: Relation?
             var start = source.startIndex
             func append(_ part: Substring) -> Bool {
                 if !part.isEmpty {
-                    guard let term = Compound(part, namespaces: namespaces), terms.count < 16 else { return false }
+                    guard terms.count < 16, let term = Compound(part, namespaces: namespaces, depth: depth) else { return false }
                     if !terms.isEmpty { relations.append(pendingRelation ?? .descendant) }
                     terms.append(term)
                     pendingRelation = nil
@@ -312,6 +375,7 @@ struct ReaderEPUBCSS {
             guard append(source[start...]), !terms.isEmpty, pendingRelation == nil else { return nil }
             self.terms = terms
             self.relations = relations
+            specificity = terms.reduce(.init()) { $0 + $1.specificity }
         }
 
         func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
@@ -351,7 +415,6 @@ struct ReaderEPUBCSS {
     private struct Rule {
         let selector: Selector
         let declarations: [String: Declaration]
-        let specificity: Int
         let order: Int
     }
 
@@ -480,8 +543,7 @@ struct ReaderEPUBCSS {
                     guard !values.isEmpty else { continue }
                     for part in Self.components(selectorList, separatedBy: ",", skippingBrackets: true) where order < 4096 {
                         guard let selector = Selector(part, namespaces: namespaces), let last = selector.terms.last else { continue }
-                        let weight = selector.terms.reduce(0) { $0 + $1.specificity }
-                        indexed[last.key, default: []].append(Rule(selector: selector, declarations: values, specificity: weight, order: order))
+                        indexed[last.key, default: []].append(Rule(selector: selector, declarations: values, order: order))
                         order += 1
                     }
                 }
@@ -920,7 +982,7 @@ struct ReaderEPUBCSS {
         let matching = keys.flatMap { indexed[$0] ?? [] }.filter {
             $0.selector.matches(element, in: chapter, instanceRoot: instanceRoot)
         }.sorted {
-            ($0.specificity, $0.order) < ($1.specificity, $1.order)
+            ($0.selector.specificity, $0.order) < ($1.selector.specificity, $1.order)
         }
         var result: [String: Declaration] = [:]
         for rule in matching { result.merge(rule.declarations, uniquingKeysWith: Self.preferred) }
