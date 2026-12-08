@@ -7096,6 +7096,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSSiblingSelectors(in: root)
         try await checkNativeEPUBCSSOfTypeSelectors(in: root)
         try await checkNativeEPUBCSSLogicalSelectors(in: root)
+        try await checkNativeEPUBCSSFilteredSiblings(in: root)
         try await checkNativeEPUBCSSMediaQueries(in: root)
         try checkNativeEPUBVerseIndent(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
@@ -17182,6 +17183,128 @@ struct ReaderLibraryTests {
         precondition(abs(firstLine.minX - secondLine.minX - 24) < 0.1)
         precondition(reflowChapter.logicalRange(for: reflowChapter.selector(for: first.range)!) == first.range)
         print("Native EPUB logical selectors matched nested branches, specificity, SVG instance scope, links, search, and reflow anchors")
+    }
+
+    private static func checkNativeEPUBCSSFilteredSiblings(in root: URL) async throws {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" width="360" height="220">
+          <style>
+            #series > rect:nth-child(2n of .counted, [data-selected="a,b"]) { fill: #247bb9; }
+            #series > rect:nth-last-child(2 of .counted, [data-selected="a,b"]) { fill: #16844c; }
+            .strict:nth-child(1 of .candidate, :unsupported),
+            .strict:nth-child(1 of .candidate, ),
+            .strict:first-child(of .candidate),
+            .strict:nth-of-type(1 of rect) { fill: red !important; }
+            #specific > rect:nth-child(1 of #missing, .selected) { fill: #8653b0; }
+            #specific > .selected.priority { fill: red; }
+            #graph > a:nth-child(2 of :is(.anchor, .never)) > rect { fill: #ad5220; transform: translateX(20px); }
+            #tile:nth-child(1 of #tile, .other) > rect { fill: #16844c; }
+            #tile:nth-child(2 of #tile, .other) > rect { fill: red; }
+            #captions > text:nth-child(2 of :not(.ignored-caption)) { visibility: hidden; }
+          </style>
+          <defs>
+            <g class="other"/>
+            <g id="tile"><rect width="60" height="40" fill="#a94020"/></g>
+          </defs>
+          <g id="series">
+            <circle class="counted" hidden="hidden" r="1"/>
+            <rect x="20" y="20" width="60" height="40" fill="#a94020"/>
+            <rect class="counted" x="110" y="20" width="60" height="40" fill="#a94020"/>
+            <rect x="200" y="20" width="60" height="40" fill="#a94020"/>
+            <rect data-selected="a,b" x="290" y="20" width="60" height="40" fill="#a94020"/>
+            <rect class="counted" hidden="hidden" width="1" height="1"/>
+          </g>
+          <g><rect class="strict candidate" x="20" y="90" width="60" height="40" fill="#a94020"/></g>
+          <g id="specific"><rect class="selected priority" x="110" y="90" width="60" height="40" fill="#a94020"/></g>
+          <g id="graph">
+            <circle class="anchor" hidden="hidden" r="1"/>
+            <circle display="none" r="1"/>
+            <a class="anchor" href="chapter-2.xhtml#target"><rect x="180" y="90" width="60" height="40" fill="#a94020"/></a>
+          </g>
+          <use href="#tile" x="290" y="90"/>
+          <g id="captions">
+            <text class="ignored-caption" x="22" y="175">Readable caption</text>
+            <circle hidden="hidden" r="1"/>
+            <text x="155" y="175">Hidden filtered caption</text>
+          </g>
+          <rect x="5" y="5" width="8" height="8" fill="magenta"/>
+          <rect x="347" y="207" width="8" height="8" fill="magenta"/>
+        </svg>
+        """#
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=360,height=220"/></head>
+          <body style="margin:0"><p id="target" style="position:absolute;top:30px;left:20px">Filtered selector destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native EPUB filtered siblings", chapterMarkup: svg,
+                                additionalChapters: [target], fixedLayout: true, svgChapter: true)
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                .init(x: page.minX + x * page.width / 360, y: page.minY + y * page.height / 220)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let pixel = point(x, y)
+                let start = Int(pixel.y) * bitmap.bytesPerRow + Int(pixel.x) * 4
+                let actual = (0..<3).map { Int(bytes[start + $0]) }
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 8 },
+                             "Filtered sibling at \(x), \(y), \(zoom): got \(actual), expected \(rgb)")
+            }
+            check(140, 40, [36, 123, 185])
+            check(50, 40, [169, 64, 32])
+            check(230, 40, [169, 64, 32])
+            check(320, 40, [22, 132, 76])
+            check(50, 110, [169, 64, 32])
+            check(140, 110, [134, 83, 176])
+            check(250, 110, [173, 82, 32])
+            check(320, 110, [22, 132, 76])
+            precondition(layout.graphicalLink(at: point(250, 110), onPage: 0) ==
+                .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+            precondition(layout.graphicalLink(at: point(190, 110), onPage: 0) == nil)
+        }
+        precondition(chapter.searchPassages() == ["Readable caption"])
+
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+            #group > p:nth-child(2n of :is(.choice, [data-choice="x,y"])) { text-indent: 24px; }
+            #group > p:nth-last-child(1 OF .choice) { font-weight: bold; }
+            #group > p:nth-child(2 of.choice) { letter-spacing: 1px; }
+            #group > p:nth-child(-n + 2 of :nth-child(even)) { line-height: 1.7; }
+        </style></head><body><section id="group">
+            <span hidden="hidden" class="choice">Omitted sibling</span>
+            <h2>Uncounted heading</h2>
+            <p id="first" class="choice">First paragraph with filtered style</p>
+            <p id="second" class="choice">Second paragraph at the margin</p>
+        </section></body></html>
+        """
+        let reflowFile = try makeEPUB(in: root, name: "Reflow EPUB filtered siblings", chapterMarkup: xhtml)
+        let reflow = try ReaderEPUBPackage(file: reflowFile)
+        let reflowChapter = try reflow.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let first = reflowChapter.element(withFragment: "first")!
+        let second = reflowChapter.element(withFragment: "second")!
+        let firstStyle = css.declarations(for: first)
+        let secondStyle = css.declarations(for: second)
+        precondition(firstStyle["text-indent"] == "24px" && secondStyle["text-indent"] == nil)
+        precondition(firstStyle["letter-spacing"] == "1px" && secondStyle["letter-spacing"] == nil)
+        precondition(firstStyle["font-weight"] == nil && secondStyle["font-weight"] == "bold")
+        precondition(firstStyle["line-height"] == nil && secondStyle["line-height"] == "1.7")
+        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+            configuration: .init(viewport: .init(width: 390, height: 540), appearance: .init(columns: .single)))
+        let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
+        let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
+        precondition(abs(firstLine.minX - secondLine.minX - 24) < 0.1)
+        precondition(reflowChapter.logicalRange(for: reflowChapter.selector(for: first.range)!) == first.range)
+        print("Native EPUB filtered siblings matched forward and reverse positions, SVG scope, links, search, and reflow anchors")
     }
 
     private static func checkNativeEPUBCSSOfTypeSelectors(in root: URL) async throws {

@@ -129,8 +129,13 @@ struct ReaderEPUBCSS {
         let step: Int
         let offset: Int
         let ofType: Bool
+        private let filter: SiblingFilter?
 
-        init?(_ name: String, argument: Substring?) {
+        var specificity: Specificity {
+            .init(classes: 1) + (filter?.specificity ?? .init())
+        }
+
+        init?(_ name: String, argument: Substring?, namespaces: [String: String], depth: Int) {
             let suffix = name.hasSuffix("-of-type") ? "-of-type" : "-child"
             guard name.hasSuffix(suffix) else { return nil }
             ofType = suffix == "-of-type"
@@ -141,8 +146,16 @@ struct ReaderEPUBCSS {
                 direction = position == "first" ? .forward : position == "last" ? .reverse : .only
                 step = 0
                 offset = 1
+                filter = nil
             case "nth", "nth-last":
-                guard let argument, let (step, offset) = Self.formula(argument) else { return nil }
+                guard let argument else { return nil }
+                let (expression, selectors) = Self.splitFormula(argument)
+                guard let (step, offset) = Self.formula(expression) else { return nil }
+                if let selectors {
+                    guard !ofType, depth < 16,
+                          let list = Selector.list(selectors, namespaces: namespaces, depth: depth + 1) else { return nil }
+                    filter = SiblingFilter(selectors: list)
+                } else { filter = nil }
                 direction = position == "nth" ? .forward : .reverse
                 self.step = step
                 self.offset = offset
@@ -151,6 +164,16 @@ struct ReaderEPUBCSS {
         }
 
         private static let progression = try! NSRegularExpression(pattern: #"^([+-]?[0-9]*)n(?:\s*([+-])\s*([0-9]+))?$"#)
+
+        private static func splitFormula(_ argument: Substring) -> (Substring, Substring?) {
+            for separator in argument.indices where ReaderEPUBCSS.isCSSWhitespace(argument[separator]) {
+                let suffix = argument[argument.index(after: separator)...]
+                guard suffix.first == "o" || suffix.first == "O" else { continue }
+                let word = suffix.prefix(while: ReaderEPUBCSS.isIdentifierCharacter)
+                if word.lowercased() == "of" { return (argument[..<separator], suffix[word.endIndex...]) }
+            }
+            return (argument, nil)
+        }
 
         private static func formula(_ source: Substring) -> (Int, Int)? {
             let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -175,28 +198,87 @@ struct ReaderEPUBCSS {
             return (step, Int(offset))
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
+        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch) -> Bool {
+            if let filter {
+                guard let position = filter.position(of: element, in: context) else { return false }
+                let index = direction == .forward ? position.index : position.count - position.index + 1
+                return matches(index: index)
+            }
             // Structural steps count authored element siblings, even when a sibling has no layout object.
             // The root of a reused SVG subtree has no siblings in the instance.
-            let instancePosition = element.path == instanceRoot ? (index: 1, count: 1) : element.typePosition
-            let forward = ofType ? instancePosition.index : element.path.last.map { $0 / 2 } ?? 1
+            let isRoot = element.path.isEmpty || element.path == context.instanceRoot
+            let forward = if isRoot { 1 }
+                else if ofType { element.typePosition.index }
+                else { element.path.last.map { $0 / 2 } ?? 1 }
             let index: Int
             if direction == .forward { index = forward }
             else {
-                let count: Int? = if ofType {
-                    instancePosition.count
-                } else if element.path.isEmpty {
+                let count: Int? = if isRoot {
                     1
+                } else if ofType {
+                    element.typePosition.count
                 } else {
-                    chapter.element(at: Array(element.path.dropLast()))?.childElementCount
+                    context.chapter.selectorElement(at: Array(element.path.dropLast()))?.childElementCount
                 }
                 guard let count, count >= forward else { return false }
                 if direction == .only { return count == 1 }
                 index = count - forward + 1
             }
+            return matches(index: index)
+        }
+
+        private func matches(index: Int) -> Bool {
             if step == 0 { return index == offset }
             let difference = index - offset
             return (step > 0 ? difference >= 0 : difference <= 0) && difference.isMultiple(of: step)
+        }
+    }
+
+    private struct SelectorMatch {
+        let chapter: ReaderEPUBChapter
+        let instanceRoot: [Int]?
+        let siblingPositions: NSCache<NSString, FilteredSiblingPositions>
+    }
+
+    private final class FilteredSiblingPositions {
+        let indices: [Int: Int]
+
+        init(indices: [Int: Int]) { self.indices = indices }
+    }
+
+    private struct SiblingFilter {
+        private let id = UUID()
+        let selectors: [Selector]
+
+        var specificity: Specificity { selectors.map(\.specificity).max() ?? .init() }
+
+        func position(of element: ReaderEPUBChapter.Element, in context: SelectorMatch) -> (index: Int, count: Int)? {
+            if element.path == context.instanceRoot || element.path.isEmpty {
+                return selectors.contains { $0.matches(element, in: context) } ? (1, 1) : nil
+            }
+            guard let step = element.path.last else { return nil }
+            let parent = Array(element.path.dropLast())
+            let parentKey = parent.map(String.init).joined(separator: "/")
+            let scopeKey = context.instanceRoot?.map(String.init).joined(separator: "/") ?? "document"
+            let key = "\(id)|\(parentKey)|\(scopeKey)" as NSString
+            if let positions = context.siblingPositions.object(forKey: key)?.indices {
+                return positions[step].map { ($0, positions.count) }
+            }
+            guard let parentElement = context.chapter.selectorElement(at: parent) else { return nil }
+            var positions: [Int: Int] = [:]
+            var path = parent + [0]
+            for index in 0..<parentElement.childElementCount {
+                let siblingStep = (index + 1) * 2
+                path[path.count - 1] = siblingStep
+                // CFI steps include hidden and otherwise omitted authored siblings.
+                if let sibling = context.chapter.selectorElement(at: path),
+                   selectors.contains(where: { $0.matches(sibling, in: context) }) {
+                    positions[siblingStep] = positions.count + 1
+                }
+            }
+            context.siblingPositions.setObject(.init(indices: positions), forKey: key,
+                                               cost: positions.count * 32 + key.length * 2)
+            return positions[step].map { ($0, positions.count) }
         }
     }
 
@@ -229,21 +311,15 @@ struct ReaderEPUBCSS {
         }
 
         init?(_ name: String, argument: Substring?, namespaces: [String: String], depth: Int) {
-            guard let kind = Kind(rawValue: name), let argument, depth < 16 else { return nil }
-            var selectors: [Selector] = []
-            for part in ReaderEPUBCSS.components(argument, separatedBy: ",", skippingBrackets: true) {
-                if let selector = Selector(part, namespaces: namespaces, depth: depth + 1) {
-                    selectors.append(selector)
-                } else if kind == .none {
-                    return nil
-                }
-            }
+            guard let kind = Kind(rawValue: name), let argument, depth < 16,
+                  let selectors = Selector.list(argument, namespaces: namespaces, depth: depth + 1,
+                                                forgiving: kind != .none) else { return nil }
             self.kind = kind
             self.selectors = selectors
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
-            let found = selectors.contains { $0.matches(element, in: chapter, instanceRoot: instanceRoot) }
+        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch) -> Bool {
+            let found = selectors.contains { $0.matches(element, in: context) }
             return kind == .none ? !found : found
         }
     }
@@ -259,9 +335,10 @@ struct ReaderEPUBCSS {
 
         var key: String { ids.first.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
         var specificity: Specificity {
-            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + positions.count + rootCount,
+            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + rootCount,
                                    types: tag == nil ? 0 : 1)
-            return logicalSelectors.reduce(base) { $0 + $1.specificity }
+            let structural = positions.reduce(base) { $0 + $1.specificity }
+            return logicalSelectors.reduce(structural) { $0 + $1.specificity }
         }
 
         init?(_ source: Substring, namespaces: [String: String], depth: Int) {
@@ -297,7 +374,7 @@ struct ReaderEPUBCSS {
                     }
                     if key == "root", argument == nil {
                         rootCount += 1
-                    } else if let position = ChildPosition(key, argument: argument) {
+                    } else if let position = ChildPosition(key, argument: argument, namespaces: namespaces, depth: depth) {
                         positions.append(position)
                     } else if let logical = LogicalSelector(key, argument: argument, namespaces: namespaces, depth: depth) {
                         logicalSelectors.append(logical)
@@ -325,16 +402,16 @@ struct ReaderEPUBCSS {
             self.rootCount = rootCount
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
+        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch) -> Bool {
             guard rootCount == 0 || element.path.isEmpty, tag == nil || tag == element.name,
                   ids.allSatisfy({ $0 == element.id }),
-                  attributes.allSatisfy({ $0.matches(element) }),
-                  positions.allSatisfy({ $0.matches(element, in: chapter, instanceRoot: instanceRoot) }) else { return false }
+                  attributes.allSatisfy({ $0.matches(element) }) else { return false }
             if !classes.isEmpty {
                 let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
                 guard classes.allSatisfy({ tokens.contains(Substring($0)) }) else { return false }
             }
-            return logicalSelectors.allSatisfy { $0.matches(element, in: chapter, instanceRoot: instanceRoot) }
+            return positions.allSatisfy { $0.matches(element, in: context) }
+                && logicalSelectors.allSatisfy { $0.matches(element, in: context) }
         }
     }
 
@@ -378,8 +455,19 @@ struct ReaderEPUBCSS {
             specificity = terms.reduce(.init()) { $0 + $1.specificity }
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
-            guard let last = terms.last, last.matches(element, in: chapter, instanceRoot: instanceRoot) else { return false }
+        static func list(_ source: Substring, namespaces: [String: String], depth: Int,
+                         forgiving: Bool = false) -> [Self]? {
+            var selectors: [Self] = []
+            for part in ReaderEPUBCSS.components(source, separatedBy: ",", skippingBrackets: true) {
+                if let selector = Self(part, namespaces: namespaces, depth: depth) {
+                    selectors.append(selector)
+                } else if !forgiving { return nil }
+            }
+            return selectors
+        }
+
+        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch) -> Bool {
+            guard let last = terms.last, last.matches(element, in: context) else { return false }
             var candidates = [element.path]
             for termIndex in relations.indices.reversed() {
                 let relation = relations[termIndex]
@@ -387,7 +475,7 @@ struct ReaderEPUBCSS {
                 var examined: Set<[Int]> = []
                 for candidate in candidates {
                     var path = candidate
-                    walk: while path != instanceRoot, let step = path.last {
+                    walk: while path != context.instanceRoot, let step = path.last {
                         switch relation {
                         case .child, .descendant:
                             path.removeLast()
@@ -397,8 +485,8 @@ struct ReaderEPUBCSS {
                             path[path.count - 1] = step - 2
                         }
                         guard examined.insert(path).inserted else { break }
-                        if let relative = chapter.selectorElement(at: path),
-                           terms[termIndex].matches(relative, in: chapter, instanceRoot: instanceRoot) {
+                        if let relative = context.chapter.selectorElement(at: path),
+                           terms[termIndex].matches(relative, in: context) {
                             if termIndex == 0 { return true }
                             next.append(path)
                         }
@@ -454,6 +542,12 @@ struct ReaderEPUBCSS {
     private let indexed: [String: [Rule]]
     private let hasCustomProperties: Bool
     private let variableCache: VariableCache
+    private let siblingPositions: NSCache<NSString, FilteredSiblingPositions> = {
+        let entries = NSCache<NSString, FilteredSiblingPositions>()
+        entries.countLimit = 256
+        entries.totalCostLimit = 1024 * 1024
+        return entries
+    }()
     let fontFaces: [FontFace]
 
     typealias Variables = [String: String]
@@ -976,11 +1070,12 @@ struct ReaderEPUBCSS {
     }
 
     private func cascaded(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
+        let context = SelectorMatch(chapter: chapter, instanceRoot: instanceRoot, siblingPositions: siblingPositions)
         let classKeys = element.attributes["class"]?.split(whereSeparator: \.isWhitespace).map { ".\($0)" } ?? []
         var keys = Set(classKeys + ["*", element.name])
         if let id = element.id { keys.insert("#\(id)") }
         let matching = keys.flatMap { indexed[$0] ?? [] }.filter {
-            $0.selector.matches(element, in: chapter, instanceRoot: instanceRoot)
+            $0.selector.matches(element, in: context)
         }.sorted {
             ($0.selector.specificity, $0.order) < ($1.selector.specificity, $1.order)
         }
