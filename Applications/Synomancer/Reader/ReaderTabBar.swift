@@ -127,29 +127,39 @@ struct ReaderTabBar: View {
     let close: (ReaderTabs.Selection) -> Void
     var showsLibraryTab = true
     var usesWindowTitlebar = false
+    var usesCompactWindowTitlebar = false
     var openNewTab: (() -> Void)?
 
     var body: some View {
         Group {
             if usesWindowTitlebar {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        tabsRow.fixedSize(horizontal: true, vertical: false)
-                        newTabButton
-                    }
-                    HStack(spacing: 6) {
-                        scrollingTabs
-                        navigationMenu
-                            .labelStyle(.iconOnly)
-                            .menuIndicator(.hidden)
-                            .fixedSize()
-                        newTabButton
+                Group {
+                    if usesCompactWindowTitlebar {
+                        // Keep the native toolbar item small enough for AppKit to leave it visible.
+                        HStack(spacing: 6) {
+                            titlebarNavigationMenu
+                            newTabButton
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityElement(children: .contain)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                tabsRow.fixedSize(horizontal: true, vertical: false)
+                                newTabButton
+                            }
+                            HStack(spacing: 6) {
+                                scrollingTabs
+                                titlebarNavigationMenu
+                                newTabButton
+                            }
+                        }
                     }
                 }
                 #if os(macOS)
                 .readerTitlebarControls()
                 #endif
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: usesCompactWindowTitlebar ? nil : .infinity, alignment: .leading)
                 .frame(height: 32)
             } else {
                 scrollingTabs
@@ -160,6 +170,15 @@ struct ReaderTabBar: View {
         }
         .accessibilityLabel("Reading Tabs")
         .accessibilityIdentifier("ReaderReadingTabs")
+    }
+
+    private var titlebarNavigationMenu: some View {
+        navigationMenu
+            .labelStyle(.iconOnly)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityIdentifier("ReaderOpenTabs")
+            .help("Open Tabs")
     }
 
     @ViewBuilder

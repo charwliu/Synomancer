@@ -618,11 +618,20 @@ struct ReaderLibraryView: View {
     private var windowTabs: some View {
         let available = showsWorkspaceTitle || showsComparison ? windowWidth * 0.4 : 900
         let width = max(108, min(available, windowWidth - 208))
+        let usesCompactTabs = windowWidth < 760 && !readingTabs.order.isEmpty
+        let tabWidth: CGFloat? = if readingTabs.order.isEmpty {
+            36
+        } else if usesCompactTabs {
+            nil
+        } else {
+            width
+        }
         return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { tab in
             readingTabs.close(tab)
             if case .newTab(let id) = tab { newTabShelves.removeValue(forKey: id) }
-        }, showsLibraryTab: false, usesWindowTitlebar: true, openNewTab: { readingTabs.openNewTab() })
-        .frame(width: readingTabs.order.isEmpty ? 36 : width)
+        }, showsLibraryTab: false, usesWindowTitlebar: true, usesCompactWindowTitlebar: usesCompactTabs,
+           openNewTab: { readingTabs.openNewTab() })
+        .frame(width: tabWidth)
     }
 
     private var windowLibraryTab: some View {
