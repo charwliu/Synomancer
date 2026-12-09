@@ -3767,6 +3767,7 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFBodyText(in root: URL) async throws {
+        checkPDFDeleteShortcut()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let input = root.appending(path: "Page Text.pdf")
         var box = CGRect(x: 0, y: 0, width: 400, height: 260)
@@ -4161,6 +4162,23 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFDeleteShortcut() {
+        func key(_ character: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
+                 repeated: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: 0, context: nil, characters: character, charactersIgnoringModifiers: character,
+                isARepeat: repeated, keyCode: code)!
+        }
+        let backspace = "\u{7F}"
+        let forwardDelete = "\u{F728}"
+        precondition(ReaderPDFDeleteShortcut.matches(key(backspace, code: 0x33)))
+        precondition(ReaderPDFDeleteShortcut.matches(key(forwardDelete, code: 0x75, modifiers: .function)))
+        precondition(ReaderPDFDeleteShortcut.matches(key("\u{8}", code: 0)))
+        precondition(!ReaderPDFDeleteShortcut.matches(key(backspace, code: 0x33, modifiers: .command)))
+        precondition(!ReaderPDFDeleteShortcut.matches(key(backspace, code: 0x33, repeated: true)))
+        precondition(!ReaderPDFDeleteShortcut.matches(key("a", code: 0)))
+    }
+
     private static func checkPDFParagraphEdit(in root: URL, input: URL, initialDocument: PDFDocument, pageID: String) throws {
         let paragraphPage = initialDocument.page(at: 1)!
         let paragraphs = ReaderPDFBodyText.paragraphs(on: paragraphPage)

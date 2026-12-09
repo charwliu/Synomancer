@@ -430,6 +430,7 @@ struct ReaderPDFView: View {
     @State private var stickyNoteDraft: ReaderPDFMark?
     @State private var stickyNoteAnchor: CGPoint?
     @FocusState private var stickyNoteFocused: Bool
+    @State private var focusesNewStickyNote = false
     @State private var draggingNoteFrame: CGRect?
     @State private var draggingNoteColor: Color = .yellow
     @State private var styledMarkID: String?
@@ -1985,7 +1986,9 @@ struct ReaderPDFView: View {
             .position(x: x + width / 2, y: y + height / 2)
             .environment(\.colorScheme, .light)
             .onExitCommand { finishStickyNote() }
-            .task(id: note.id) { stickyNoteFocused = true }
+            .task(id: note.id) {
+                if focusesNewStickyNote { stickyNoteFocused = true }
+            }
             .onChange(of: stickyNoteFocused) { wasFocused, focused in
                 if wasFocused, !focused, !isShowingColorPanel { finishStickyNote() }
             }
@@ -2010,7 +2013,7 @@ struct ReaderPDFView: View {
         showsNoteProperties = true
     }
 
-    private func openStickyNote(_ mark: ReaderPDFMark, at point: CGPoint) {
+    private func openStickyNote(_ mark: ReaderPDFMark, at point: CGPoint, focusText: Bool) {
         if let style = mark.noteStyle {
             noteStyle = style
         } else if let color = mark.nativeStyle?.color {
@@ -2020,6 +2023,7 @@ struct ReaderPDFView: View {
         }
         controls?.show()
         showsNoteProperties = true
+        focusesNewStickyNote = focusText
         noteText = mark.contents
         stickyNoteDraft = mark
         stickyNoteAnchor = point
@@ -6137,7 +6141,7 @@ struct ReaderPDFView: View {
             return
         }
         guard let note = positionedNote(at: point) else { return }
-        openStickyNote(note, at: point)
+        openStickyNote(note, at: point, focusText: true)
     }
 
     private func selectAnnotation(at viewLocation: CGPoint, clickCount: Int) -> Bool {
@@ -6156,7 +6160,6 @@ struct ReaderPDFView: View {
            selectedAnnotationFrame?.insetBy(dx: -10, dy: -10).contains(point) == true { return false }
         if let hit {
             if styledMarkID != hit.id { editAnnotationProperties(hit, noteAnchor: point) }
-            if hit.kind.isTextMarkup { pdfView.window?.makeFirstResponder(pdfView) }
         } else if styledMarkID != nil {
             closeAnnotationProperties()
         }
@@ -6169,24 +6172,27 @@ struct ReaderPDFView: View {
         return marks.first { $0.id == hit.id }
     }
 
-    private func editAnnotationProperties(_ mark: ReaderPDFMark, noteAnchor: CGPoint? = nil) {
+    private func editAnnotationProperties(_ mark: ReaderPDFMark, noteAnchor: CGPoint? = nil, focusNoteText: Bool = false) {
         pansPDF = false
         closeAnnotationProperties()
         controls?.show()
         pdfView.clearSelection()
         pdfView.clearOCRSelection()
         styledMarkID = mark.id
-        displayAnnotationProperties(for: mark, noteAnchor: noteAnchor)
+        pdfView.window?.makeFirstResponder(pdfView)
+        displayAnnotationProperties(for: mark, noteAnchor: noteAnchor, focusNoteText: focusNoteText)
         refreshSelectedAnnotationFrame()
     }
 
-    private func displayAnnotationProperties(for mark: ReaderPDFMark, noteAnchor: CGPoint? = nil) {
+    private func displayAnnotationProperties(for mark: ReaderPDFMark, noteAnchor: CGPoint? = nil,
+                                             focusNoteText: Bool = false) {
         let mark = previewingAnnotationStyle(mark)
         guard !mark.isHandwrittenSignature else { return }
         let color = ReaderPDFAnnotations.previewStyleColor(for: mark)
         switch mark.kind {
         case .note where mark.isStickyNote:
-            openStickyNote(mark, at: noteAnchor ?? CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY))
+            openStickyNote(mark, at: noteAnchor ?? CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY),
+                           focusText: focusNoteText)
         case .ink:
             penStyle = mark.penStyle ?? ReaderPDFPenStyle(width: mark.nativeStyle?.lineWidth ?? 2.2, color: color)
             showsPenProperties = true
@@ -6357,7 +6363,7 @@ struct ReaderPDFView: View {
                         Button("Edit Annotation Text") {
                             #if os(macOS)
                             if mark.isStickyNote {
-                                if revealAnnotation(mark) { editAnnotationProperties(mark) }
+                                if revealAnnotation(mark) { editAnnotationProperties(mark, focusNoteText: true) }
                                 return
                             }
                             if mark.kind == .textBox || mark.isInlineNote {
@@ -8964,8 +8970,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 }
             }
             guard modifiers.isEmpty else { return false }
-            if !event.isARepeat, key == String(KeyEquivalent.delete.character),
-               editObject?(.delete) == true {
+            if ReaderPDFDeleteShortcut.matches(event), editObject?(.delete) == true {
                 return true
             }
             guard let turnWithArrow else { return false }

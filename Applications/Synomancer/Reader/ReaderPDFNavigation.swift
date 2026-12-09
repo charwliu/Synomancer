@@ -7,6 +7,21 @@ import AppKit
 import UIKit
 #endif
 
+#if os(macOS)
+enum ReaderPDFDeleteShortcut {
+    static func matches(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, !event.isARepeat,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        switch event.keyCode {
+        case 0x33, 0x75: return true // Backspace and forward Delete.
+        default:
+            guard let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first else { return false }
+            return [NSBackspaceCharacter, NSDeleteCharacter, NSDeleteFunctionKey].contains(Int(scalar.value))
+        }
+    }
+}
+#endif
+
 enum ReaderPDFPageLookup: Equatable {
     case page(Int)
     case matches([Int])
