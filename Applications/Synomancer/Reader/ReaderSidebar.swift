@@ -202,16 +202,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         #endif
     }
 
-    private var documentPanelTopInset: CGFloat {
-        #if os(macOS)
-        guard usesGroupedDocumentToolbar, controls?.hidden != true, !usesSharedPDFToolbar else { return 0 }
-        let toolbarHeight = isActive ? ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44) : 0
-        return documentToolbarTopInset + toolbarHeight
-        #else
-        return 0
-        #endif
-    }
-
     #if os(macOS)
     private var documentToolbarTopInset: CGFloat { windowTitlebarHeight }
     #endif
@@ -226,6 +216,12 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(macOS)
+            if placesDocumentToolbarAboveColumns && isActive && !usesSharedPDFToolbar {
+                documentToolbar(statusBarInset: 0)
+                    .padding(.top, documentToolbarTopInset)
+            }
+            #endif
             HStack(spacing: 0) {
                 if showsLocalPanel, usesLeadingDocumentPanel, let section, isVisible, width > 0 {
                     panelColumn(section, leading: true)
@@ -238,7 +234,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     if independentAI.wrappedValue, isVisible, width > 0 {
                         Divider()
                         panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
-                            .padding(.top, documentPanelTopInset)
                             .frame(width: min(350, width * 0.34))
                     }
                 }
@@ -247,21 +242,24 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     panelColumn(section, leading: false)
                 }
             }
+            #if os(macOS)
+            .overlay(alignment: .top) {
+                if placesDocumentToolbarAboveColumns && isActive && !usesSharedPDFToolbar {
+                    documentToolOptions
+                }
+            }
+            #endif
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-        .overlay(alignment: .top) {
-            if placesDocumentToolbarAboveColumns && controlsVisible {
-                #if os(macOS)
-                if !usesSharedPDFToolbar { documentToolbar(statusBarInset: 0).padding(.top, documentToolbarTopInset) }
-                #endif
-            }
-        }
         #if os(macOS)
         .preference(key: ReaderPDFSplitToolbar.self, value: publishesSplitToolbar && usesSharedPDFToolbar
                     && placesDocumentToolbarAboveColumns && isVisible
                     ? [(pane?.side ?? .primary): AnyView(documentToolbar(statusBarInset: 0))] : [:])
+        .preference(key: ReaderPDFSplitModeToolbar.self,
+                    value: publishesSplitToolbar && usesSharedPDFToolbar && isVisible
+                        ? documentToolOptions.map { [(pane?.side ?? .primary): $0] } ?? [:] : [:])
         .preference(key: ReaderPDFSplitNavigation.self, value: splitNavigation)
         #endif
         .overlay {
@@ -622,8 +620,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private func documentToolbar(statusBarInset: CGFloat) -> some View {
         VStack(spacing: 0) {
             toolbar
-            documentToolOptions
             #if os(iOS)
+            documentToolOptions
             if let tabBar { tabBar }
             #endif
         }
@@ -673,7 +671,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 .backgroundStyle(Color(cgColor: ReaderEPUBTypography.background(publicationTheme)))
                 .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
         } else {
-            column.padding(.top, documentPanelTopInset)
+            column
         }
     }
 

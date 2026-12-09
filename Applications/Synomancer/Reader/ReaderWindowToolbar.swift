@@ -31,12 +31,9 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     @Binding var windowWidth: CGFloat
     let immersive: Bool
     let showsWorkspaceTitle: Bool
-    let isPDFReader: Bool
     let showsTabs: Bool
     @ViewBuilder let tabs: () -> Tabs
     @State private var titlebarHeight: CGFloat = 0
-
-    private var hidesPDFToolbar: Bool { immersive && isPDFReader }
 
     func body(content: Content) -> some View {
         content
@@ -52,7 +49,6 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
             .toolbar(removing: showsWorkspaceTitle ? nil : .title)
             .toolbarBackground(.background, for: .windowToolbar)
             .toolbarBackgroundVisibility(immersive ? .hidden : .visible, for: .windowToolbar)
-            .toolbarVisibility(hidesPDFToolbar ? .hidden : .automatic, for: .windowToolbar)
             .toolbar { readingToolbar }
     }
 

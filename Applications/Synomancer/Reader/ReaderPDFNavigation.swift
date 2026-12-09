@@ -321,12 +321,13 @@ private final class ReaderPDFAnnotationSurface: NSView {
     override func hitTest(_ point: CGPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: CGRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let dirtyViewport = bounds.intersection(dirtyRect)
+        guard !dirtyViewport.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
         context.setAllowsAntialiasing(true)
         context.setShouldAntialias(true)
-        for page in pages where page.frame.intersects(dirtyRect) {
+        for page in pages where page.frame.intersects(dirtyViewport) {
             context.saveGState()
-            context.clip(to: page.frame)
+            context.clip(to: page.frame.intersection(dirtyViewport))
             for original in page.annotations {
                 let annotation = drawingPreview.flatMap { $0.original === original ? $0.replacement : nil } ?? original
                 context.saveGState()
@@ -1560,11 +1561,8 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     #if os(macOS)
-    func pasteBounds(on page: PDFPage, obscuredTop: CGFloat) -> CGRect? {
-        guard var viewport = visibleReadingRect(on: page) else { return nil }
-        let obscured = min(viewport.height, max(0, obscuredTop))
-        if isFlipped { viewport.origin.y += obscured }
-        viewport.size.height -= obscured
+    func pasteBounds(on page: PDFPage) -> CGRect? {
+        guard let viewport = visibleReadingRect(on: page) else { return nil }
         let bounds = convert(viewport, to: page).intersection(page.bounds(for: .cropBox))
         return bounds.isEmpty ? nil : bounds
     }
@@ -2280,7 +2278,7 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
-    func visibleBookmarkCorners(minimumTop: CGFloat) -> [Int: CGRect] {
+    func visibleBookmarkCorners() -> [Int: CGRect] {
         guard let document else { return [:] }
         let viewport = readingViewport
         let visibleTop = isFlipped ? viewport.minY : bounds.maxY - viewport.maxY
@@ -2289,8 +2287,7 @@ final class ReaderPDFNavigationView: PDFView {
             let paper = convert(page.bounds(for: displayBox), from: page).standardized
             let top = isFlipped ? paper.minY : bounds.maxY - paper.maxY
             let marker = CGRect(x: paper.maxX - 37, y: top, width: 29, height: 30)
-            guard marker.minX >= paper.minX, marker.height <= paper.height,
-                  marker.minY >= minimumTop, visible.contains(marker) else { return }
+            guard marker.minX >= paper.minX, marker.height <= paper.height, visible.contains(marker) else { return }
             corners[document.index(for: page)] = marker
         }
     }

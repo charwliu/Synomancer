@@ -321,20 +321,12 @@ struct ReaderLibraryView: View {
 
     private var isImmersive: Bool {
         #if os(macOS)
-        if showsComparison { return false }
+        if isPDFReader { return false }
         #endif
         return controls.hidden && !selection.showsWorkspace
     }
 
     private var usesSeparateReadingPage: Bool { ReaderPresentation.usesFullReader }
-
-    #if os(macOS)
-    private var showsComparison: Bool {
-        guard case .book(let id) = selection,
-              let tab = readingTabs.books.first(where: { $0.id == id && $0.format == .pdf }) else { return false }
-        return tab.comparison != .none
-    }
-    #endif
 
     private var tabBar: ReaderTabBar? {
         guard usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
@@ -451,7 +443,7 @@ struct ReaderLibraryView: View {
         .environment(\.readerReadingPositionWriter, positionWriter)
         #if os(macOS)
         .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
-                                            showsWorkspaceTitle: showsWorkspaceTitle, isPDFReader: isPDFReader,
+                                            showsWorkspaceTitle: showsWorkspaceTitle,
                                             showsTabs: snapshotRevision == cloud.libraryRevision) {
             HStack(spacing: 6) {
                 windowLibraryTab
@@ -459,8 +451,8 @@ struct ReaderLibraryView: View {
             }
         })
         .onExitCommand { controls.show() }
-        .onChange(of: showsComparison, initial: true) { _, comparing in
-            if comparing, controls.hidden { controls.show() }
+        .onChange(of: isPDFReader, initial: true) { _, readingPDF in
+            if readingPDF { controls.show() }
         }
         #elseif os(iOS)
         .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)

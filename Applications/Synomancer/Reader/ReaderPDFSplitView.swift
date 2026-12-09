@@ -4,6 +4,21 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct ReaderPDFModeToolbarRegion: NSViewRepresentable {
+    func makeNSView(context: Context) -> Region { Region() }
+    func updateNSView(_ view: Region, context: Context) {}
+
+    final class Region: NSView {
+        override func hitTest(_ point: CGPoint) -> NSView? { nil }
+
+        static func contains(_ point: CGPoint, in view: NSView) -> Bool {
+            guard !view.isHiddenOrHasHiddenAncestor else { return false }
+            if view is Region { return view.bounds.contains(view.convert(point, from: nil)) }
+            return view.subviews.contains { contains(point, in: $0) }
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ReaderPDFSplitFocus {
@@ -76,6 +91,15 @@ struct ReaderPDFSplitToolbar: PreferenceKey {
     }
 }
 
+struct ReaderPDFSplitModeToolbar: PreferenceKey {
+    typealias Side = ReaderPDFSplitFocus.Side
+    static var defaultValue: [Side: AnyView] { [:] }
+
+    static func reduce(value: inout [Side: AnyView], nextValue: () -> [Side: AnyView]) {
+        value.merge(nextValue()) { _, latest in latest }
+    }
+}
+
 struct ReaderPDFSplitNavigation: PreferenceKey {
     typealias Side = ReaderPDFSplitFocus.Side
     static var defaultValue: [Side: AnyView] { [:] }
@@ -139,7 +163,6 @@ struct ReaderPDFSplitView: View {
     let chooseComparison: () -> Void
     let importComparison: (ReaderImportSource) async throws -> ReaderBook
     @Environment(\.readerTabIsActive) private var isTabActive
-    @Environment(\.readerControls) private var controls
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     @State private var focus = ReaderPDFSplitFocus()
     @State private var showsLayoutSidebar = false
@@ -165,7 +188,7 @@ struct ReaderPDFSplitView: View {
 
     private var isSplit: Bool { tab.comparison != .none }
     private var isChoosingPDF: Bool { isSplit && comparison == nil }
-    private var layoutSidebarVisible: Bool { showsLayoutSidebar && isTabActive && (isSplit || controls?.hidden != true) }
+    private var layoutSidebarVisible: Bool { showsLayoutSidebar && isTabActive }
     private var navigationSidebarVisible: Bool { isSplit && isTabActive && navigationSection != nil }
     private var usesSharedToolbar: Bool { isSplit || layoutSidebarVisible }
 
@@ -182,7 +205,7 @@ struct ReaderPDFSplitView: View {
     }
 
     var body: some View {
-        let showsSharedToolbar = usesSharedToolbar && isTabActive && (isSplit || controls?.hidden != true)
+        let showsSharedToolbar = usesSharedToolbar && isTabActive
         let sidebarWidth: CGFloat = 288
         Group {
             if splitDirection == .horizontal {
@@ -205,6 +228,13 @@ struct ReaderPDFSplitView: View {
             }
         }
         .padding(.top, showsSharedToolbar ? windowTitlebarHeight + toolbarHeight : 0)
+        .overlayPreferenceValue(ReaderPDFSplitModeToolbar.self) { toolbars in
+            if showsSharedToolbar, let toolbar = toolbars[focus.side] {
+                toolbar
+                    .padding(.top, windowTitlebarHeight + toolbarHeight)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+        }
         .overlayPreferenceValue(ReaderPDFSplitToolbar.self) { toolbars in
             if showsSharedToolbar, let toolbar = toolbars[focus.side] ?? toolbars[.primary] ?? toolbars[.comparison] {
                 toolbar

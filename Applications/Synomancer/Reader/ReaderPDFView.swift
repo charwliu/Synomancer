@@ -481,8 +481,6 @@ struct ReaderPDFView: View {
     @AppStorage("reader.pdf.animateTrackpadTurns") private var animateTrackpadTurns = true
     @AppStorage("reader.pdf.showsFirstPageAlone") private var showsFirstPageAlone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var viewportWidth: CGFloat = 0
-    @State private var hoveringPositionEdge = false
     #endif
     @State private var password = ""
     @State private var locked = false
@@ -992,14 +990,13 @@ struct ReaderPDFView: View {
             }
         }
         #endif
+        #if os(iOS)
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             guard isTabActive else { return }
-            #if os(macOS)
-            guard pane == nil else { return }
-            #endif
             navigationInput.reset()
             controls?.toggle()
         }
+        #endif
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
         #if os(macOS)
         .focusedSceneValue(\.readerPrint, printCommand)
@@ -1421,7 +1418,6 @@ struct ReaderPDFView: View {
             .overlay { bodyTextHoverOutline }
             .overlay { pageBookmarkMarkers }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in refreshBookmarkCornersAfterLayout() }
-            .onChange(of: overlaidToolbarHeight) { refreshBookmarkCornersAfterLayout() }
             .onChange(of: pageIndex) { refreshBookmarkCornersAfterLayout() }
             .onChange(of: documentFingerprint) { refreshBookmarkCornersAfterLayout() }
             .onChange(of: styledMarkID) { refreshSelectedAnnotationFrame() }
@@ -1441,7 +1437,9 @@ struct ReaderPDFView: View {
             #if os(macOS)
             .coordinateSpace(name: "ReaderPDFEditingSurface")
             #endif
-        #if os(iOS)
+        #if os(macOS)
+        return surface.clipped()
+        #elseif os(iOS)
         return Group {
             if UIDevice.current.userInterfaceIdiom == .pad {
                 GeometryReader { viewport in
@@ -1462,7 +1460,7 @@ struct ReaderPDFView: View {
     private var documentView: some View {
         HStack(spacing: 0) {
             pdfDocumentContent
-            if isTabActive, !showingPages, controls?.hidden != true {
+            if isTabActive, !showingPages, !isImmersivePDF {
                 #if os(macOS)
                 if editsBodyText {
                     annotationPanel {
@@ -1634,9 +1632,6 @@ struct ReaderPDFView: View {
             Divider()
             content()
                 .frame(width: 255)
-                #if os(macOS)
-                .padding(.top, overlaidToolbarHeight)
-                #endif
                 .background(.background)
         }
     }
@@ -2413,8 +2408,16 @@ struct ReaderPDFView: View {
     }
     #endif
 
+    private var isImmersivePDF: Bool {
+        #if os(macOS)
+        false
+        #else
+        controls?.hidden == true
+        #endif
+    }
+
     private var pdfDocumentContent: some View {
-        let immersive = controls?.hidden == true
+        let immersive = isImmersivePDF
         return Group {
             if locked {
                 ContentUnavailableView {
@@ -2474,15 +2477,6 @@ struct ReaderPDFView: View {
                     }
                     .onAppear { pdfView.observePositionScroll(true) }
                     .onDisappear { pdfView.observePositionScroll(false) }
-                    #if os(macOS)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location): hoveringPositionEdge = location.x >= viewportWidth - ReaderPDFPositionRail.width
-                        case .ended: hoveringPositionEdge = false
-                        }
-                    }
-                    #endif
             }
         }
     }
@@ -2499,7 +2493,7 @@ struct ReaderPDFView: View {
     }
 
     private func refreshBookmarkCorners() {
-        let corners = pdfView.visibleBookmarkCorners(minimumTop: overlaidToolbarHeight)
+        let corners = pdfView.visibleBookmarkCorners()
         if bookmarkCorners != corners { bookmarkCorners = corners }
     }
 
@@ -2825,14 +2819,10 @@ struct ReaderPDFView: View {
             .background(.bar)
     }
 
-    private var overlaidToolbarHeight: CGFloat {
-        guard controls?.hidden != true, !usesSharedToolbar else { return 0 }
-        return windowTitlebarHeight + ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44)
-    }
     #endif
 
     private var positionRailInset: CGFloat {
-        guard !usesCompactPositionFooter, controls?.hidden != true, !locked,
+        guard !usesCompactPositionFooter, !isImmersivePDF, !locked,
               let document, hasPositionRail(pageStops(for: document)) else { return 0 }
         return ReaderPDFPositionRail.width
     }
@@ -2841,13 +2831,7 @@ struct ReaderPDFView: View {
         mode.readerIsContinuous ? positionScrollMetrics != nil : stops.count > 1
     }
 
-    private var positionRailVisible: Bool {
-        #if os(macOS)
-        return controls?.hidden != true || hoveringPositionEdge
-        #else
-        return controls?.hidden != true
-        #endif
-    }
+    private var positionRailVisible: Bool { !isImmersivePDF }
 
     private func pageStops(for document: PDFDocument) -> ReaderPDFPageStops {
         #if os(macOS)
@@ -3187,11 +3171,9 @@ struct ReaderPDFView: View {
             && !pansPDF && !choosingOCRRegion && !editsBodyText && pageContentTool == nil
         let handlesPageClick = !placingNote && stickyNoteDraft == nil && !erasingInk && textBoxDraft == nil
             && !pansPDF && !editsBodyText && pageContentTool == nil
-        let togglesControlsOnClick = handlesPageClick && !offersBodyTextSelection
         #else
         let selectsReaderWords = isTabActive && !showingPages && canExtractText && drawTool == nil && !choosingOCRRegion
         let handlesPageClick = true
-        let togglesControlsOnClick = handlesPageClick
         #endif
         let recognizeWord: ReaderPDFNavigationView.RecognizedWordFinder = { page, point, completion in
             findRecognizedWord(page, point, completion)
@@ -3205,13 +3187,15 @@ struct ReaderPDFView: View {
         let addSelection: (() -> Void)? = if isTabActive && canExtractText && document?.isEncrypted == false && saveReaderNoteExcerpt != nil {
             { saveExcerpt() }
         } else { nil }
+        #if os(iOS)
         let toggleControls: (() -> Void)? = if isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion,
-                                              togglesControlsOnClick, let controls {
+                                              handlesPageClick, let controls {
             { [weak controls, weak navigationInput] in
                 navigationInput?.reset()
                 controls?.toggle()
             }
         } else { nil }
+        #endif
         #if os(macOS)
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         let applyMarkupOnSelection: (() -> Void)? = if selectsReaderWords, canAnnotate, let markupTool, styledMarkID == nil {
@@ -3281,13 +3265,11 @@ struct ReaderPDFView: View {
                                      objectMenu: objectMenu,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
-                                     toggleControls: pane == nil ? toggleControls : nil,
                                      pane: showingPages ? nil : pane, showsPageEdgeControls: showsPageEdgeControls,
                                      pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
                                      positionRailInset: positionRailInset,
                                      showsPositionRail: positionRailVisible,
-                                     overlaidToolbarHeight: overlaidToolbarHeight,
-                                     showsBottomControls: usesCompactPositionFooter || controls?.hidden == true,
+                                     showsBottomControls: usesCompactPositionFooter,
                                      turnWithArrow: keyboardTurn, pansPDF: (pane?.isVisible ?? isTabActive) && !showingPages && pansPDF,
                                      bookmarkCorners: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
                                          ? Array(bookmarkCorners.values) : [],
@@ -3778,6 +3760,9 @@ struct ReaderPDFView: View {
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
+        #if os(macOS)
+        .background { ReaderPDFModeToolbarRegion().accessibilityHidden(true) }
+        #endif
         .accessibilityIdentifier("ReaderPDFModeTools")
     }
 
@@ -5843,7 +5828,7 @@ struct ReaderPDFView: View {
               let page = pdfView.readingFocusPage else { return false }
         let index = document.index(for: page)
         guard pageIDs.indices.contains(index),
-              let visible = pdfView.pasteBounds(on: page, obscuredTop: overlaidToolbarHeight) else { return false }
+              let visible = pdfView.pasteBounds(on: page) else { return false }
         let pasteboard = NSPasteboard.general
         let formats: [NSPasteboard.PasteboardType] = [.png, .tiff, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier)]
         if let item = pasteboard.pasteboardItems?.first(where: { item in formats.contains(where: item.types.contains) }),
@@ -9967,18 +9952,18 @@ private struct ReaderPDFOutlineItem: View {
     }
 }
 
+#if os(iOS)
 private extension PDFView {
     func canToggleReadingControls(at point: CGPoint) -> Bool {
-        #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad, ReaderPageEdgeControls.containsHorizontalEdge(point, in: bounds) {
             return false
         }
-        #endif
         guard currentSelection?.string?.isEmpty != false else { return false }
         if let page = page(for: point, nearest: false), page.annotation(at: convert(point, to: page)) != nil { return false }
         return true
     }
 }
+#endif
 
 #if os(macOS)
 private struct ReaderPDFImageCropSheet: View {
@@ -10240,14 +10225,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
-    let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
     let showsPageEdgeControls: Bool
     let pageArrowsVisible: Bool
     let positionBadgeSize: CGSize
     let positionRailInset: CGFloat
     let showsPositionRail: Bool
-    let overlaidToolbarHeight: CGFloat
     let showsBottomControls: Bool
     let turnWithArrow: ((Bool) -> Void)?
     let pansPDF: Bool
@@ -10259,23 +10242,18 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         weak var view: ReaderPDFNavigationView?
         var pane: ReaderPDFPaneContext?
         var didNavigate: (() -> Void)?
-        var toggleControls: (() -> Void)?
         var turnWithArrow: ((Bool) -> Void)?
         private var showsPageEdgeControls = false
         private var pageArrowsVisible = false
         private var positionBadgeSize = CGSize.zero
         private var positionRailInset: CGFloat = 0
         private var showsPositionRail = false
-        private var overlaidToolbarHeight: CGFloat = 0
         private var showsBottomControls = false
         private var pansPDF = false
         private var bookmarkCorners: [CGRect] = []
         private var panPoint: CGPoint?
         private var positionMouseDown = false
         private var monitor: Any?
-        private var clickOrigin: CGPoint?
-        private var clickTime: TimeInterval?
-        private var pendingToggle: Task<Void, Never>?
         private var ocrMouseDown: (point: CGPoint, anchor: ReaderPDFOCRSelection.Endpoint)?
         private var markupMouseDown: CGPoint?
         var applyMarkupOnSelection: (() -> Void)?
@@ -10292,22 +10270,20 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
 
         func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
-                    toggleControls: (() -> Void)?, showsPageEdgeControls: Bool,
+                    showsPageEdgeControls: Bool,
                     pageArrowsVisible: Bool, positionBadgeSize: CGSize,
-                    positionRailInset: CGFloat, showsPositionRail: Bool, overlaidToolbarHeight: CGFloat,
+                    positionRailInset: CGFloat, showsPositionRail: Bool,
                     showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?,
                     pansPDF: Bool, bookmarkCorners: [CGRect]) {
             self.view = view
             self.pane = pane
             self.didNavigate = didNavigate
-            self.toggleControls = toggleControls
             self.turnWithArrow = turnWithArrow
             self.showsPageEdgeControls = showsPageEdgeControls
             self.pageArrowsVisible = pageArrowsVisible
             self.positionBadgeSize = positionBadgeSize
             self.positionRailInset = positionRailInset
             self.showsPositionRail = showsPositionRail
-            self.overlaidToolbarHeight = overlaidToolbarHeight
             self.showsBottomControls = showsBottomControls
             self.pansPDF = pansPDF
             self.bookmarkCorners = bookmarkCorners
@@ -10318,7 +10294,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 return refreshPanCursor(at: point, in: view)
             }
             if applyMarkupOnSelection == nil { markupMouseDown = nil }
-            if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords
+            if pane?.isVisible != true && turnWithArrow == nil && !view.selectsReaderWords
                 && selectAnnotation == nil && dragNote == nil && annotationCursor == nil
                 && exitTool == nil && editObject == nil && objectMenu == nil {
                 stop()
@@ -10359,9 +10335,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                             if event.type == .leftMouseDown, applyMarkupOnSelection == nil, (1...2).contains(event.clickCount),
                                let selectAnnotation,
                                let location = textClickPoint(event, view: pdf), selectAnnotation(location, event.clickCount) {
-                                pendingToggle?.cancel()
-                                clickOrigin = nil
-                                clickTime = nil
                                 ocrMouseDown = nil
                                 pane?.activate()
                                 return nil
@@ -10374,9 +10347,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                                     markupMouseDown = nil
                                     if let start, hypot(point.x - start.x, point.y - start.y) < 4,
                                        let location = textClickPoint(event, view: pdf), selectAnnotation?(location, 1) == true {
-                                        pendingToggle?.cancel()
-                                        clickOrigin = nil
-                                        clickTime = nil
                                         ocrMouseDown = nil
                                         pane?.activate()
                                         return nil
@@ -10454,7 +10424,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             // Escape first dismisses any active input-method composition.
             if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
             if !event.isARepeat {
-                pendingToggle?.cancel()
                 markupMouseDown = nil
                 endNoteDrag()
                 endPan()
@@ -10469,9 +10438,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .leftMouseDown:
                 guard event.clickCount == 1, let point = textClickPoint(event, view: view),
                       let interaction = dragNote?(point) else { return false }
-                pendingToggle?.cancel()
-                clickOrigin = nil
-                clickTime = nil
                 ocrMouseDown = nil
                 pane?.activate()
                 noteDrag = (point, interaction, false)
@@ -10508,9 +10474,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .leftMouseDown:
                 guard window.contentLayoutRect.contains(event.locationInWindow),
                       textClickPoint(event, view: view) != nil else { return false }
-                pendingToggle?.cancel()
-                clickOrigin = nil
-                clickTime = nil
                 ocrMouseDown = nil
                 markupMouseDown = nil
                 panPoint = event.locationInWindow
@@ -10587,9 +10550,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 if view.isSelectingOCR {
                     view.moveOCRDrag(to: point)
                 } else if hypot(point.x - down.point.x, point.y - down.point.y) >= 4 {
-                    pendingToggle?.cancel()
-                    clickOrigin = nil
-                    clickTime = nil
                     window.makeFirstResponder(view)
                     view.beginOCRDrag(anchor: down.anchor, at: point)
                     didNavigate?()
@@ -10656,7 +10616,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             guard isPagePointer(at: point, in: view), let menu = objectMenu(point) else { return false }
             pane?.activate()
             window.makeFirstResponder(view)
-            pendingToggle?.cancel()
             menu.popUp(with: event, in: view)
             return true
         }
@@ -10666,10 +10625,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             endNoteDrag()
             restoreAnnotationCursor()
             view?.updatePanCursor = nil
-            pendingToggle?.cancel()
-            pendingToggle = nil
-            clickOrigin = nil
-            clickTime = nil
             positionMouseDown = false
             markupMouseDown = nil
             if let monitor {
@@ -10687,18 +10642,13 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 && ReaderPageEdgeControls.contains(point, in: view.bounds, trailingInset: positionRailInset)
         }
 
-        private func canToggleReadingControls(at point: CGPoint, in view: PDFView) -> Bool {
-            // The window monitor also sees clicks on the SwiftUI buttons over this PDFView.
-            if isPageArrow(at: point, in: view) { return false }
-            return !isOverlaidControl(at: point, in: view) && view.canToggleReadingControls(at: point)
-        }
-
         private func isOverlaidControl(at point: CGPoint, in view: PDFView) -> Bool {
+            if let content = view.window?.contentView,
+               ReaderPDFModeToolbarRegion.Region.contains(view.convert(point, to: nil), in: content) { return true }
             let right = view.bounds.maxX - point.x
             let bottom = view.isFlipped ? view.bounds.maxY - point.y : point.y - view.bounds.minY
             let top = view.bounds.height - bottom
             if bookmarkCorners.contains(where: { $0.contains(CGPoint(x: point.x, y: top)) }) { return true }
-            if top < overlaidToolbarHeight { return true }
             if showsBottomControls, bottom < max(ReaderEbookProgressBar.bottomStatusHeight, ReaderRoundButtonLabel.diameter) {
                 return true
             }
@@ -10725,49 +10675,26 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 return
             }
             let point = view.convert(event.locationInWindow, from: nil)
-            guard view.bounds.contains(point) else {
-                if event.type == .leftMouseUp { clickOrigin = nil; clickTime = nil }
-                return
-            }
+            guard view.bounds.contains(point) else { return }
             switch event.type {
             case .leftMouseDown:
-                pendingToggle?.cancel()
                 positionMouseDown = isOverlaidControl(at: point, in: view)
-                if positionMouseDown {
-                    clickOrigin = nil
-                    clickTime = nil
-                    return
-                }
+                if positionMouseDown { return }
                 let plainClick = event.clickCount == 1 && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
-                let clearsWord = plainClick && (view.selectedOCRText != nil || view.isSelectingOCR)
                 if plainClick {
                     endFieldEditing(in: window, focusing: view)
                     view.clearOCRSelection()
                 }
-                let canToggle = plainClick && !clearsWord && pane?.isReading != false && toggleControls != nil
-                    && canToggleReadingControls(at: point, in: view)
-                clickOrigin = canToggle ? point : nil
-                clickTime = canToggle ? event.timestamp : nil
                 pane?.activate()
                 if let parent = view.superview, view.hitTest(parent.convert(event.locationInWindow, from: nil)) is NSScroller {
                     didNavigate?()
                 }
             case .leftMouseDragged:
                 if pane?.isReading != false { didNavigate?() }
-            case .leftMouseUp:
-                defer { clickOrigin = nil; clickTime = nil }
-                guard let origin = clickOrigin, let time = clickTime, hypot(point.x - origin.x, point.y - origin.y) < 6,
-                      event.timestamp - time < 0.5, canToggleReadingControls(at: point, in: view) else { return }
-                pendingToggle = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) } catch { return }
-                    self?.toggleControls?()
-                }
             case .scrollWheel:
-                pendingToggle?.cancel()
                 if event.momentumPhase.isEmpty { pane?.activate() }
                 if pane?.isReading != false && !event.modifierFlags.contains(.command) { didNavigate?() }
             case .rightMouseDown, .magnify:
-                pendingToggle?.cancel()
                 pane?.activate()
                 if event.type == .magnify { view.beginManualZoom() }
             default: break
@@ -10799,10 +10726,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
-                                   toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
+                                   showsPageEdgeControls: showsPageEdgeControls,
                                    pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
                                    positionRailInset: positionRailInset, showsPositionRail: showsPositionRail,
-                                   overlaidToolbarHeight: overlaidToolbarHeight, showsBottomControls: showsBottomControls,
+                                   showsBottomControls: showsBottomControls,
                                    turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkCorners: bookmarkCorners)
     }
 
