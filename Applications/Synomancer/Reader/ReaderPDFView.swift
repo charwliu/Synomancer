@@ -11623,6 +11623,14 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                         return event
                     default: break
                     }
+                    if event.type == .leftMouseDown, !pansPDF, clicksEditableFormField(event) {
+                        // Let PDFKit end the previous field and focus the clicked one in the same event.
+                        ocrMouseDown = nil
+                        markupMouseDown = nil
+                        positionMouseDown = false
+                        pane?.activate()
+                        return event
+                    }
                     if handleToolEscape(event) || handleObjectMenu(event) || handlePan(event)
                         || handleNoteDrag(event) || handleMagnification(event) {
                         return nil
@@ -11832,6 +11840,18 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                   let window = view.window, event.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
             let point = view.convert(event.locationInWindow, from: nil)
             return acceptsPagePointer(at: point, in: view) ? point : nil
+        }
+
+        private func clicksEditableFormField(_ event: NSEvent) -> Bool {
+            guard !event.modifierFlags.contains(.control), let view, let window = view.window,
+                  event.window === window, !view.isHiddenOrHasHiddenAncestor,
+                  window.contentLayoutRect.contains(event.locationInWindow) else { return false }
+            let point = view.convert(event.locationInWindow, from: nil)
+            guard isPagePointer(at: point, in: view), let page = view.page(for: point, nearest: false) else { return false }
+            let pagePoint = view.convert(point, to: page)
+            return page.annotations.contains {
+                $0.type == "Widget" && !$0.isReadOnly && $0.shouldDisplay && $0.bounds.contains(pagePoint)
+            }
         }
 
         private func acceptsPagePointer(at point: CGPoint, in view: ReaderPDFNavigationView) -> Bool {
