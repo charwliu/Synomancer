@@ -88,6 +88,10 @@ struct ReaderLibraryTests {
             try await checkPDFAnnotationSidebar(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-annotation-extras" {
+            try checkPDFAnnotationExtras()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -4422,6 +4426,27 @@ struct ReaderLibraryTests {
         let afterConflict = try await library.pdfMarks(for: book.id)
         precondition(afterConflict.contains(where: { $0.id == highlight.id }))
         print("PDF annotation search respects copying permissions and batch deletion is atomic and reversible")
+    }
+
+    private static func checkPDFAnnotationExtras() throws {
+        let time = Date(timeIntervalSince1970: 3_600)
+        let stamp = ReaderPDFStamp(text: "Checked", standard: nil, color: ReaderPDFStamp.Standard.draft.color,
+                                   timestamp: .time)
+        let first = stamp.applied(at: time, timeZone: .gmt)
+        let second = stamp.applied(at: time.addingTimeInterval(90 * 60), timeZone: .gmt)
+        precondition(first.isValid && second.isValid && stamp.revisionLine == nil)
+        precondition(first.annotationContents == "Checked\n01:00" && second.annotationContents == "Checked\n02:30")
+        precondition(first.applied(at: time.addingTimeInterval(90 * 60), timeZone: .gmt) == first)
+        let reloaded = try JSONDecoder().decode(ReaderPDFStamp.self, from: JSONEncoder().encode(first))
+        precondition(reloaded == first)
+        let entries = [ReaderMarkdownNotes.Entry(reference: "Page 2", quote: "A < B", note: "A & B\n中文"),
+                       ReaderMarkdownNotes.Entry(reference: "Page 7", quote: nil, note: "Last note")]
+        let html = String(decoding: ReaderMarkdownNotes(title: "A & B", entries: entries, format: .html).data, as: UTF8.self)
+        precondition(html.contains("<blockquote>A &lt; B</blockquote>") && html.contains("<p>A &amp; B\n中文</p>"))
+        precondition(html.contains("<title>A &amp; B</title>") && !html.contains("< B"))
+        let plain = String(decoding: ReaderMarkdownNotes(title: "A & B", entries: entries, format: .plainText).data, as: UTF8.self)
+        precondition(plain == "A & B\n\nPage 2\nA < B\nA & B\n中文\n\nPage 7\nLast note\n")
+        print("PDF custom stamp placement freezes time and summaries export escaped HTML and plain text")
     }
 
     private static func checkPDFHighlightVisibility() {

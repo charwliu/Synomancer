@@ -705,6 +705,20 @@ enum ReaderPDFSignatureAppearance: Codable, Equatable, Sendable {
 }
 
 struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
+    enum Timestamp: String, Codable, CaseIterable, Identifiable, Sendable {
+        case date, time, dateAndTime
+
+        var id: Self { self }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .date: "Date"
+            case .time: "Time"
+            case .dateAndTime: "Date and Time"
+            }
+        }
+    }
+
     enum Standard: String, CaseIterable, Codable, Sendable {
         case approved = "Approved"
         case rejected = "NotApproved"
@@ -761,6 +775,7 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     var revisionLine: String? = nil
     var image: ReaderPDFSignatureAppearance? = nil
     var rotation: Int? = nil
+    var timestamp: Timestamp? = nil
 
     static let standardStamps = Standard.allCases.map { Self(text: $0.label, standard: $0, color: $0.color) }
     var id: String { standard?.rawValue ?? text }
@@ -777,7 +792,12 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
         revisionLine.map { "\(text)\n\($0)" } ?? text
     }
     var nominalSize: CGSize {
-        switch standard {
+        if let image = image?.image() {
+            let scale = min(144 / CGFloat(image.width), 84 / CGFloat(image.height))
+            return CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        }
+        if timestamp != nil { return CGSize(width: min(228, max(128, CGFloat(text.count) * 9)), height: 52) }
+        return switch standard {
         case .check, .cross, .blackCheck, .blackCross: CGSize(width: 42, height: 42)
         case .witness, .initialHere, .signHere: CGSize(width: 127, height: 34)
         case .revised: CGSize(width: 110, height: 52)
@@ -787,7 +807,8 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
 
     var isValid: Bool {
         Self.isValidLabel(text) && color.isValid
-            && (revisionLine.map { standard == .revised && Self.isValidLabel($0) } ?? true)
+            && (timestamp == nil || (standard == nil && image == nil))
+            && (revisionLine.map { (standard == .revised || timestamp != nil) && Self.isValidLabel($0) } ?? true)
             && hasValidImage
             && (rotation.map { [0, 90, 180, 270].contains($0) } ?? true)
     }
@@ -799,12 +820,16 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     }
 
     func applied(at date: Date = .now, timeZone: TimeZone = .current) -> Self {
-        guard standard == .revised, revisionLine == nil else { return self }
+        guard revisionLine == nil, standard == .revised || timestamp != nil else { return self }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = timeZone
-        formatter.dateFormat = "HH:mm, MMM d, yyyy"
+        formatter.dateFormat = switch timestamp {
+        case .date: "MMM d, yyyy"
+        case .time: "HH:mm"
+        case .dateAndTime, nil: "HH:mm, MMM d, yyyy"
+        }
         var stamp = self
         stamp.revisionLine = formatter.string(from: date)
         return stamp

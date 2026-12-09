@@ -3,6 +3,33 @@ import UniformTypeIdentifiers
 import WebKit
 
 struct ReaderMarkdownNotes: FileDocument {
+    enum Format: String, CaseIterable, Identifiable {
+        case markdown, html, plainText
+
+        var id: Self { self }
+        var title: LocalizedStringResource {
+            switch self {
+            case .markdown: "Markdown"
+            case .html: "HTML"
+            case .plainText: "Plain Text"
+            }
+        }
+        var contentType: UTType {
+            switch self {
+            case .markdown: ReaderMarkdownNotes.contentType
+            case .html: .html
+            case .plainText: .plainText
+            }
+        }
+        var fileExtension: String {
+            switch self {
+            case .markdown: "md"
+            case .html: "html"
+            case .plainText: "txt"
+            }
+        }
+    }
+
     struct Entry {
         let reference: String?
         let quote: String?
@@ -10,7 +37,7 @@ struct ReaderMarkdownNotes: FileDocument {
     }
 
     static let contentType = UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
-    static var readableContentTypes: [UTType] { [contentType] }
+    static var readableContentTypes: [UTType] { Format.allCases.map(\.contentType) }
 
     let data: Data
 
@@ -38,8 +65,29 @@ struct ReaderMarkdownNotes: FileDocument {
         self.init(title: title, entries: entries)
     }
 
-    init(title: String, entries: [Entry]) {
+    init(title: String, entries: [Entry], format: Format = .markdown) {
         let heading = title.split(whereSeparator: \.isNewline).joined(separator: " ")
+        switch format {
+        case .plainText:
+            let sections = entries.map { entry in
+                [entry.reference, entry.quote, entry.note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            }
+            data = Data(([heading] + sections.filter { !$0.isEmpty }).joined(separator: "\n\n").appending("\n").utf8)
+            return
+        case .html:
+            let title = Self.escapeHTML(heading)
+            var body = "<h1>\(title)</h1>\n"
+            for entry in entries {
+                if let reference = entry.reference, !reference.isEmpty { body += "<h2>\(Self.escapeHTML(reference))</h2>\n" }
+                if let quote = entry.quote, !quote.isEmpty { body += "<blockquote>\(Self.escapeHTML(quote))</blockquote>\n" }
+                if let note = entry.note, !note.isEmpty { body += "<p>\(Self.escapeHTML(note))</p>\n" }
+            }
+            let header = "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>\(title)</title>"
+            let style = "<style>p,blockquote{white-space:pre-wrap}</style></head><body>\n"
+            data = Data((header + style + body + "</body></html>\n").utf8)
+            return
+        case .markdown: break
+        }
         var sections = ["# \(Self.escape(heading))"]
         sections += entries.compactMap { entry in
             var lines: [String] = []
@@ -72,5 +120,11 @@ struct ReaderMarkdownNotes: FileDocument {
             escaped.append(character)
         }
         return escaped
+    }
+
+    private static func escapeHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
     }
 }

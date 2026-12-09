@@ -1278,6 +1278,10 @@ enum ReaderPDFAnnotations {
             return
         }
         guard bounds.width > 2, bounds.height > 2 else { return }
+        if stamp.timestamp != nil {
+            drawRevisionStamp(stamp, in: bounds, context: context)
+            return
+        }
         if showsFrame {
             switch stamp.standard {
             case .check, .cross, .blackCheck, .blackCross:

@@ -631,7 +631,6 @@ struct ReaderPDFView: View {
     @State private var showingCustomStamps = false
     @AppStorage("readerPDFCustomStamps") private var customStampData = Data()
     @State private var showingNewStamp = false
-    @State private var newStampText = ""
     @State private var savedSignatures: [ReaderPDFSignaturePreset] = []
     @AppStorage("readerPDFSelectedSignatureID") private var selectedSignatureID = ""
     @State private var drawTool: ReaderPDFDrawingTool?
@@ -666,6 +665,7 @@ struct ReaderPDFView: View {
     @State private var presentingPrint = false
     @State private var exportingNotes = false
     @State private var notesExport: ReaderMarkdownNotes?
+    @State private var notesExportFormat: ReaderMarkdownNotes.Format = .markdown
     @State private var operationError: String?
     @State private var revision: ReaderPDFRevision?
     @State private var revisions: [ReaderPDFRevision] = []
@@ -1021,10 +1021,8 @@ struct ReaderPDFView: View {
                 }
             }
         }
-        .alert("New Custom Stamp", isPresented: $showingNewStamp) {
-            TextField("Stamp Text", text: $newStampText)
-            Button("Cancel", role: .cancel) {}
-            Button("Add", action: addCustomStamp).disabled(newCustomStamp == nil)
+        .sheet(isPresented: $showingNewStamp) {
+            ReaderPDFNewStamp(existingNames: Set(customStamps.map(\.id)), save: addCustomStamp)
         }
         #if os(macOS)
         .alert("Add Outline Entry", isPresented: $showingOutlineTitle) {
@@ -1048,8 +1046,8 @@ struct ReaderPDFView: View {
         } onCancellation: {
             splitExports.removeAll()
         }
-        .fileExporter(isPresented: $exportingNotes, document: notesExport, contentType: ReaderMarkdownNotes.contentType,
-                      defaultFilename: String(localized: "\(book.title) Notes.md")) { result in
+        .fileExporter(isPresented: $exportingNotes, document: notesExport, contentType: notesExportFormat.contentType,
+                      defaultFilename: String(localized: "\(book.title) Notes") + "." + notesExportFormat.fileExtension) { result in
             notesExport = nil
             if case .failure(let error) = result { operationError = error.localizedDescription }
         }
@@ -1713,7 +1711,6 @@ struct ReaderPDFView: View {
             }.pickerStyle(.segmented).labelsHidden()
             if showingCustomStamps {
                 Button("New Stamp", systemImage: "plus") {
-                    newStampText = ""
                     showingNewStamp = true
                 }.disabled(customStamps.count >= 32)
             }
@@ -1782,14 +1779,8 @@ struct ReaderPDFView: View {
         (try? JSONDecoder().decode([ReaderPDFStamp].self, from: customStampData)) ?? []
     }
 
-    private var newCustomStamp: ReaderPDFStamp? {
-        let text = newStampText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stamp = ReaderPDFStamp(text: text, standard: nil, color: ReaderPDFStamp.Standard.draft.color)
-        return stamp.isValid && !customStamps.contains(where: { $0.id == stamp.id }) ? stamp : nil
-    }
-
-    private func addCustomStamp() {
-        guard let stamp = newCustomStamp, customStamps.count < 32,
+    private func addCustomStamp(_ stamp: ReaderPDFStamp) {
+        guard stamp.isValid, customStamps.count < 32, !customStamps.contains(where: { $0.id == stamp.id }),
               let data = try? JSONEncoder().encode(customStamps + [stamp]) else { return }
         customStampData = data
         selectStamp(stamp)
@@ -3504,7 +3495,7 @@ struct ReaderPDFView: View {
                     .disabled(!bookmarkToolbar.canBookmark || bookmarkToolbar.isBookmarked))
             case .annotations:
                 return AnyView(Menu("Annotation Options", systemImage: "ellipsis") {
-                    Button("Export Notes as Markdown", action: exportNotes).disabled(marks.isEmpty)
+                    annotationSummaryExportMenu
                 }
                 .labelStyle(.iconOnly)
                 .menuIndicator(.hidden)
@@ -4741,8 +4732,7 @@ struct ReaderPDFView: View {
             Button("Export Flattened Copy", systemImage: "doc.zipper") { prepareExport(flattened: true) }
                 .disabled(!canStartPDFExport)
         }
-        Button("Export Notes as Markdown", systemImage: "note.text") { exportNotes() }
-            .disabled(marks.isEmpty && committedWhileWaiting.isEmpty)
+        annotationSummaryExportMenu
         if preparingPrint != nil {
             Button("Cancel Preparing to Print", systemImage: "xmark") { preparingPrint?.cancel() }
         } else {
@@ -9286,6 +9276,15 @@ struct ReaderPDFView: View {
         ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true, authoredStamp: authoredStamps[mark.id])
     }
 
+    private var annotationSummaryExportMenu: some View {
+        Menu("Export Annotation Summary", systemImage: "note.text") {
+            ForEach(ReaderMarkdownNotes.Format.allCases) { format in
+                Button { exportNotes(format) } label: { Text(format.title) }
+            }
+        }
+        .disabled((marks.isEmpty && committedWhileWaiting.isEmpty) || writingMarks)
+    }
+
     private func prepareExport(flattened: Bool = false) {
         Task {
             guard let document, protection == nil, !writingMarks, canStartPDFExport,
@@ -9408,22 +9407,24 @@ struct ReaderPDFView: View {
         } catch { operationError = error.localizedDescription }
     }
 
-    private func exportNotes() {
-        let entries = (marks + committedWhileWaiting).sorted {
-            ($0.pageIndex, $0.createdAt, $0.id) < ($1.pageIndex, $1.createdAt, $1.id)
-        }
-            .map { mark in
-                let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex)
-                let reference = if let index {
-                    String(localized: "Page \(index + 1) · \(mark.kind.name)")
-                } else {
-                    String(localized: "Page Removed · \(mark.kind.name)")
-                }
-                return ReaderMarkdownNotes.Entry(reference: reference,
-                                                 quote: mark.hasEditableText ? nil : mark.contents,
-                                                 note: mark.hasEditableText ? mark.contents : nil)
+    private func exportNotes(_ format: ReaderMarkdownNotes.Format) {
+        guard !writingMarks else { return }
+        let entries = (marks + committedWhileWaiting).map { mark in
+            (mark, ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex))
+        }.sorted {
+            ($0.1 ?? Int.max, $0.0.createdAt, $0.0.id) < ($1.1 ?? Int.max, $1.0.createdAt, $1.0.id)
+        }.map { mark, index in
+            let reference = if let index {
+                String(localized: "Page \(index + 1) · \(mark.kind.name)")
+            } else {
+                String(localized: "Page Removed · \(mark.kind.name)")
             }
-        notesExport = ReaderMarkdownNotes(title: book.title, entries: entries)
+            let quote = mark.kind.isTextMarkup ? annotationListExcerpt(mark) : nil
+            let note = !mark.kind.isTextMarkup || mark.nativeOriginID != nil ? mark.contents : nil
+            return ReaderMarkdownNotes.Entry(reference: reference, quote: quote, note: note)
+        }
+        notesExportFormat = format
+        notesExport = ReaderMarkdownNotes(title: book.title, entries: entries, format: format)
         exportingNotes = true
     }
 
@@ -9760,6 +9761,92 @@ struct ReaderPDFView: View {
                 return
             } catch {
                 operationError = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct ReaderPDFNewStamp: View {
+    let existingNames: Set<String>
+    let save: (ReaderPDFStamp) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var usesImage = false
+    @State private var name = ""
+    @State private var timestamp: ReaderPDFStamp.Timestamp?
+    @State private var appearance: ReaderPDFSignatureAppearance?
+    @State private var importing = false
+    @State private var preparingImage = false
+    @State private var error: String?
+
+    private var draft: ReaderPDFStamp {
+        .init(text: name.trimmingCharacters(in: .whitespacesAndNewlines), standard: nil,
+              color: ReaderPDFStamp.Standard.draft.color, image: usesImage ? appearance : nil,
+              timestamp: usesImage ? nil : timestamp)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("New Custom Stamp").font(.headline)
+            Picker("Stamp Source", selection: $usesImage) {
+                Text("Text").tag(false)
+                Text("Image").tag(true)
+            }
+            .pickerStyle(.segmented)
+            TextField(usesImage ? "Stamp Name" : "Stamp Text", text: $name).textFieldStyle(.roundedBorder)
+            if usesImage {
+                Button("Choose Image…", systemImage: "photo") { importing = true }.disabled(preparingImage)
+                if preparingImage { ProgressView() }
+                if let error { Text(error).foregroundStyle(.secondary) }
+            } else {
+                Picker("Include Timestamp", selection: $timestamp) {
+                    Text("None").tag(nil as ReaderPDFStamp.Timestamp?)
+                    ForEach(ReaderPDFStamp.Timestamp.allCases) { option in
+                        Text(option.title).tag(Optional(option))
+                    }
+                }
+            }
+            if draft.isValid, !usesImage || appearance != nil {
+                ReaderPDFStampPreview(stamp: draft.applied()).frame(height: 72)
+            }
+            if existingNames.contains(draft.id) {
+                Text("A custom stamp already uses this name.").foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add") {
+                    save(draft)
+                    dismiss()
+                }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(preparingImage || !draft.isValid || (usesImage && appearance == nil) || existingNames.contains(draft.id))
+            }
+        }
+        .padding(20)
+        .frame(idealWidth: 380)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.image], onCompletion: importImage)
+    }
+
+    private func importImage(_ result: Result<URL, any Error>) {
+        guard case .success(let url) = result else { return }
+        preparingImage = true
+        error = nil
+        Task {
+            let image = await Task.detached(priority: .userInitiated) {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      (1...ReaderPDFSignatureAppearance.maximumInputBytes).contains(size),
+                      let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil as ReaderPDFSignatureAppearance? }
+                return ReaderPDFSignatureAppearance.importingImage(data)
+            }.value
+            preparingImage = false
+            if let image {
+                appearance = image
+                if name.isEmpty { name = String(url.deletingPathExtension().lastPathComponent.prefix(64)) }
+            } else {
+                error = String(localized: "Could not open this image.")
             }
         }
     }
