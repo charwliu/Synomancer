@@ -79,6 +79,13 @@ enum ReaderPDFEditing {
             if case .insert = self { return true }
             return false
         }
+
+        var preservesViewport: Bool {
+            switch self {
+            case .image, .link: true
+            default: false
+            }
+        }
     }
 
     static func command(for change: Change?) -> (operation: Command, inserted: PDFDocument?) {

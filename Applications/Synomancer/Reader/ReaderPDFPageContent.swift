@@ -156,7 +156,7 @@ enum ReaderPDFPageContent {
     }
 
     struct Link: Codable, Sendable {
-        enum Destination: Codable, Sendable {
+        enum Destination: Codable, Equatable, Sendable {
             case page(String)
             case web(URL)
         }

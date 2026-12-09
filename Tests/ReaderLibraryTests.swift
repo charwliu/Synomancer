@@ -3917,7 +3917,7 @@ struct ReaderLibraryTests {
         let hiddenPage = hidden.page(at: 0)!
         precondition(ReaderPDFPageContent.placedImages(on: hiddenPage).isEmpty && hiddenPage.string == imagePage.string)
         precondition(ReaderPDFPageContent.placedImages(on: imagePage).count == 1)
-        try await checkPDFImageRevisionViewport(before: imageDocument, after: movedDocument,
+        try await checkPDFRevisionViewport(before: imageDocument, after: movedDocument,
                                                 hidden: hidden, imageBounds: insertedImage.bounds)
 
         let crop = pixels.cropping(to: CGRect(x: 0, y: 0, width: 20, height: 20))!
@@ -3982,7 +3982,9 @@ struct ReaderLibraryTests {
         let linked = PDFDocument(url: landingFile)!
         let destination = linked.page(at: 0)?.annotations.compactMap { ($0.action as? PDFActionGoTo)?.destination ?? $0.destination }.first
         precondition(destination?.page === linked.page(at: 1))
-        try checkPDFLinkGeometry(pages: pages, file: landingFile, url: url, output: root.appending(path: "Moved Link.pdf"))
+        let movedLink = try checkPDFLinkGeometry(pages: pages, file: landingFile, url: url,
+                                                 output: root.appending(path: "Moved Link.pdf"))
+        try await checkPDFRevisionViewport(before: linked, after: movedLink)
         print("Image and standard web and page links survived the library revision pipeline")
 
         // Place another image on the same page to make sure deletion only removes the selected image.
@@ -4136,7 +4138,7 @@ struct ReaderLibraryTests {
         print("Redacted exports rebuilt pages with no extractable text, link actions, or source objects")
     }
 
-    private static func checkPDFLinkGeometry(pages: [String], file: URL, url: URL, output: URL) throws {
+    private static func checkPDFLinkGeometry(pages: [String], file: URL, url: URL, output: URL) throws -> PDFDocument {
         let document = PDFDocument(url: file)!
         let page = document.page(at: 0)!
         let link = page.annotations.first { $0.type == "Link" && ($0.action as? PDFActionURL)?.url == url }!
@@ -4145,6 +4147,7 @@ struct ReaderLibraryTests {
         let region = ReaderPDFPageContent.Region(pageID: pages[0], bounds: changedBounds)
         let edit = ReaderPDFPageContent.Link(regions: [region], destination: .page(pages[0]),
                                              replacing: target, preservesDestination: true)
+        precondition(ReaderPDFEditing.Command.link(edit).preservesViewport)
         let navigation = ReaderPDFInsertedPages(document: document, startingAt: 0)
         try ReaderPDFPageContent.addLink(edit, to: document, pageIDs: pages)
         try ReaderPDFExportData.writeSnapshot(of: document, to: output, insertedPages: navigation)
@@ -4154,11 +4157,20 @@ struct ReaderLibraryTests {
         precondition(reopened.page(at: 0)!.annotations.contains {
             (($0.action as? PDFActionGoTo)?.destination ?? $0.destination)?.page === reopened.page(at: 1)
         })
+        let replacement = URL(string: "https://example.com/revised")!
+        let movedTarget = ReaderPDFPageContent.ExistingLink(pageID: pages[0], bounds: changedBounds, occurrence: 0)
+        let update = ReaderPDFPageContent.Link(regions: [region], destination: .web(replacement), replacing: movedTarget)
+        let updated = PDFDocument(url: output)!
+        try ReaderPDFPageContent.addLink(update, to: updated, pageIDs: pages)
+        let webLinks = updated.page(at: 0)!.annotations.compactMap { ($0.action as? PDFActionURL)?.url }
+        precondition(webLinks == [replacement])
+        precondition(updated.page(at: 0)!.annotations.contains { $0.bounds == changedBounds })
+        return reopened
     }
 
     @MainActor
-    private static func checkPDFImageRevisionViewport(before: PDFDocument, after: PDFDocument,
-                                                      hidden: PDFDocument, imageBounds: CGRect) async throws {
+    private static func checkPDFRevisionViewport(before: PDFDocument, after: PDFDocument,
+                                                 hidden: PDFDocument? = nil, imageBounds: CGRect? = nil) async throws {
         let frame = CGRect(x: 0, y: 0, width: 330, height: 240)
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -4189,7 +4201,7 @@ struct ReaderLibraryTests {
             }
             precondition(view.isReadingPageVisible(original))
             precondition(cover.width >= Int(frame.width) && cover.height >= Int(frame.height))
-            if pageIndex == 0 {
+            if pageIndex == 0, let hidden, let imageBounds {
                 let body = hidden.page(at: pageIndex)!
                 let editPreview = view.revisionViewportImage(hiding: (original, body))
                 precondition(editPreview != nil)
@@ -4209,7 +4221,7 @@ struct ReaderLibraryTests {
             precondition(view.readingScrollPosition(fingerprint: "after")?.isNear(targetScroll) == true)
             precondition(abs(view.scaleFactor - 2) < 0.001)
         }
-        print("PDF image revision retained its viewport preview, zoom and scroll in paged and continuous modes")
+        print("PDF revision retained its viewport preview, zoom and scroll in paged and continuous modes")
     }
 
     @MainActor
