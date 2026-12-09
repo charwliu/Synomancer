@@ -1545,7 +1545,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     #if os(macOS)
-    func imagePasteBounds(on page: PDFPage, obscuredTop: CGFloat) -> CGRect? {
+    func pasteBounds(on page: PDFPage, obscuredTop: CGFloat) -> CGRect? {
         guard var viewport = visibleReadingRect(on: page) else { return nil }
         let obscured = min(viewport.height, max(0, obscuredTop))
         if isFlipped { viewport.origin.y += obscured }

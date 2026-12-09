@@ -1215,21 +1215,38 @@ extension ReaderPDFBodyText {
         var baseline: CGFloat?
         var remaining = comparable(page.string ?? "")
         if let original = edit.original {
-            guard let selection = selection(at: original.point, on: page), selection.string == original.string else {
-                throw ReaderFailure.unsupportedPDFBodyText
+            let selected: [PDFSelection]
+            if let ranges = original.paragraphRanges {
+                guard let lines = selections(for: ranges, on: page), paragraphText(lines) == original.string else {
+                    throw ReaderFailure.unsupportedPDFBodyText
+                }
+                selected = lines
+            } else {
+                guard let line = selection(at: original.point, on: page), line.string == original.string else {
+                    throw ReaderFailure.unsupportedPDFBodyText
+                }
+                selected = [line]
             }
-            remaining = try textWithoutSelection(selection, on: page)
-            let shows = try PDFBodyTextShows(content).line(near: selection.bounds(for: page))
+            remaining = try textWithoutSelections(selected, on: page)
+            let operators = try PDFBodyTextShows(content)
+            let shows = try selected.flatMap { try operators.line(near: $0.bounds(for: page)) }
             baseline = shows.first?.origin.y
-            for show in shows.reversed() { content.replaceSubrange(show.operand, with: show.replacement) }
+            if original.paragraphRanges != nil, let originalBaseline = baseline {
+                let sourceTop = selected.map { $0.bounds(for: page).maxY }.max() ?? edit.frame.maxY
+                baseline = originalBaseline + edit.frame.maxY - sourceTop
+            }
+            var replaced = Set<Range<Int>>()
+            for show in shows.sorted(by: { $0.operand.lowerBound > $1.operand.lowerBound }) {
+                if replaced.insert(show.operand).inserted { content.replaceSubrange(show.operand, with: show.replacement) }
+            }
 
-            // PDFKit's extraction must agree that only the selected line was removed.
+            // PDFKit's extraction must agree that only the selected text was removed.
             var check = try IncrementalPDF(source: source)
             try check.replaceBodyContent(content, generated: nil, on: index)
             let stripped = try check.finish()
             guard let checkedDocument = PDFDocument(data: stripped), let strippedPage = checkedDocument.page(at: index),
                   comparable(strippedPage.string ?? "") == remaining,
-                  ReaderPDFBodyText.preservesOtherLines(of: page, excluding: selection, in: strippedPage) else {
+                  ReaderPDFBodyText.preservesOtherLines(of: page, excluding: selected, in: strippedPage) else {
                 throw ReaderFailure.unsupportedPDFBodyText
             }
         }

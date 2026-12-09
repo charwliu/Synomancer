@@ -20,6 +20,12 @@ enum ReaderPDFBodyText {
     struct Line: Codable, Sendable {
         let point: CGPoint
         let string: String
+        var paragraphRanges: [Range<Int>]? = nil
+    }
+
+    struct Paragraph {
+        let bounds: CGRect
+        let ranges: [Range<Int>]
     }
 
     struct Edit: Codable, Sendable {
@@ -32,6 +38,8 @@ enum ReaderPDFBodyText {
 
         var isValid: Bool {
             text.utf8.count <= 65_536 && (original?.string.utf8.count ?? 0) <= 65_536
+                && (original?.paragraphRanges.map { !$0.isEmpty && $0.count <= 1024
+                    && $0.allSatisfy { $0.lowerBound >= 0 && !$0.isEmpty } } ?? true)
                 && style.isValid && style.rotation == 0 && style.background == nil
                 && [frame.minX, frame.minY, frame.width, frame.height,
                     original?.point.x ?? 0, original?.point.y ?? 0].allSatisfy { $0.isFinite && abs($0) <= 1e7 }
@@ -46,15 +54,52 @@ enum ReaderPDFBodyText {
         return selection
     }
 
+    static func paragraphs(on page: PDFPage) -> [Paragraph] {
+        guard page.rotation == 0 else { return [] }
+        return ReaderPDFTranslation.searchColumns(on: page).flatMap { column in
+            column.compactMap { lines in
+                let ranges = lines.compactMap(\.sourceRange)
+                guard ranges.count == lines.count else { return nil }
+                let bounds = lines.compactMap(\.bounds).reduce(CGRect.null) { result, row in
+                    result.union(CGRect(x: row.minX, y: -row.maxY, width: row.width, height: row.height))
+                }
+                guard !bounds.isEmpty else { return nil }
+                return Paragraph(bounds: bounds, ranges: ranges)
+            }
+        }
+    }
+
+    static func selections(for ranges: [Range<Int>], on page: PDFPage) -> [PDFSelection]? {
+        var selections: [PDFSelection] = []
+        let count = page.numberOfCharacters
+        for range in ranges {
+            guard range.lowerBound >= 0, range.upperBound <= count, !range.isEmpty,
+                  let selection = page.selection(for: NSRange(range)), selection.string != nil else { return nil }
+            selections.append(selection)
+        }
+        return selections.isEmpty ? nil : selections
+    }
+
+    static func paragraphText(_ lines: [PDFSelection]) -> String {
+        var result = ""
+        for line in lines {
+            guard let text = line.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
+            if result.isEmpty { result = text }
+            else { ReaderTranslationText.append(text, to: &result) }
+        }
+        return result
+    }
+
     static func comparable(_ text: String) -> String {
         String(text.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace && $0 != "\u{00AD}" })
     }
 
-    static func textWithoutSelection(_ selection: PDFSelection, on page: PDFPage) throws -> String {
+    static func textWithoutSelections(_ selections: [PDFSelection], on page: PDFPage) throws -> String {
         guard let string = page.string else { throw ReaderFailure.unsupportedPDFBodyText }
         let original = string as NSString
-        let count = selection.numberOfTextRanges(on: page)
-        let ranges = (0..<count).map { selection.range(at: $0, on: page) }.sorted { $0.location < $1.location }
+        let ranges = selections.flatMap { selection in
+            (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
+        }.sorted { $0.location < $1.location }
         let remaining = NSMutableString(string: string)
         var end = 0
         var selected = ""
@@ -64,19 +109,18 @@ enum ReaderPDFBodyText {
             selected += original.substring(with: range)
             end = range.location + range.length
         }
-        guard !ranges.isEmpty, comparable(selected) == comparable(selection.string ?? "") else {
+        guard !ranges.isEmpty, comparable(selected) == comparable(selections.compactMap(\.string).joined()) else {
             throw ReaderFailure.unsupportedPDFBodyText
         }
         for range in ranges.reversed() { remaining.deleteCharacters(in: range) }
         return comparable(remaining as String)
     }
 
-    static func preservesOtherLines(of page: PDFPage, excluding removed: PDFSelection, in revised: PDFPage) -> Bool {
+    static func preservesOtherLines(of page: PDFPage, excluding removed: [PDFSelection], in revised: PDFPage) -> Bool {
         let box = page.bounds(for: .cropBox)
         let originalLines = page.selection(for: box)?.selectionsByLine() ?? []
         let remainingLines = revised.selection(for: box)?.selectionsByLine() ?? []
-        let target = removed.bounds(for: page)
-        let removedText = comparable(removed.string ?? "")
+        let targets = removed.map { (comparable($0.string ?? ""), $0.bounds(for: page)) }
         var available: [String: [CGRect]] = [:]
         for line in remainingLines {
             let key = comparable(line.string ?? "")
@@ -85,8 +129,9 @@ enum ReaderPDFBodyText {
         for line in originalLines {
             let key = comparable(line.string ?? "")
             let bounds = line.bounds(for: page)
-            if key.isEmpty || (key == removedText
-                && abs(bounds.minX - target.minX) <= 0.1 && abs(bounds.minY - target.minY) <= 0.1) { continue }
+            if key.isEmpty || targets.contains(where: { text, target in
+                key == text && abs(bounds.minX - target.minX) <= 0.1 && abs(bounds.minY - target.minY) <= 0.1
+            }) { continue }
             guard let match = available[key]?.firstIndex(where: {
                 abs($0.minX - bounds.minX) <= 0.1 && abs($0.minY - bounds.minY) <= 0.1
                     && abs($0.width - bounds.width) <= 0.1 && abs($0.height - bounds.height) <= 0.1

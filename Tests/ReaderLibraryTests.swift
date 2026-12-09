@@ -3773,10 +3773,10 @@ struct ReaderLibraryTests {
         let context = CGContext(input as CFURL, mediaBox: &box, nil)!
         context.beginPDFPage(nil)
         let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
-        func printLine(_ text: String, at y: CGFloat) {
+        func printLine(_ text: String, at y: CGFloat, x: CGFloat = 30) {
             let string = NSAttributedString(string: text, attributes: [.font: font])
             let line = CTLineCreateWithAttributedString(string)
-            context.textPosition = CGPoint(x: 30, y: y)
+            context.textPosition = CGPoint(x: x, y: y)
             CTLineDraw(line, context)
         }
         printLine("An original line", at: 190)
@@ -3784,6 +3784,9 @@ struct ReaderLibraryTests {
         context.endPDFPage()
         context.beginPDFPage(nil)
         printLine("Another page", at: 190)
+        printLine("First wrapped line", at: 140, x: 47)
+        printLine("of this paragraph.", at: 118)
+        printLine("A separate paragraph", at: 72)
         context.endPDFPage()
         context.closePDF()
         let library = ReaderLibrary(root: root.appending(path: "Library"))
@@ -3794,6 +3797,8 @@ struct ReaderLibraryTests {
         let point = CGPoint(x: 42, y: 194)
         let selected = ReaderPDFBodyText.selection(at: point, on: page)!
         precondition(selected.string == "An original line")
+        try checkPDFParagraphEdit(in: root, input: input, initialDocument: initialDocument, pageID: pages[1])
+        try checkPDFMarkupClipboard(in: initialDocument, book: book, pageIDs: pages)
         let edit = ReaderPDFBodyText.Edit(pageID: pages[0], original: .init(point: point, string: selected.string!),
             text: "修订正文 Revised", frame: selected.bounds(for: page).insetBy(dx: -1, dy: 0),
             style: ReaderPDFTextStyle(fontName: "Helvetica", size: 14), alignment: .left)
@@ -4156,6 +4161,63 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFParagraphEdit(in root: URL, input: URL, initialDocument: PDFDocument, pageID: String) throws {
+        let paragraphPage = initialDocument.page(at: 1)!
+        let paragraphs = ReaderPDFBodyText.paragraphs(on: paragraphPage)
+        let paragraph = paragraphs.first { $0.bounds.contains(CGPoint(x: 54, y: 142)) }!
+        precondition(paragraph.bounds.contains(CGPoint(x: 40, y: 120)) && paragraph.ranges.count == 2)
+        precondition(!paragraph.bounds.contains(CGPoint(x: 40, y: 74)))
+        let lines = ReaderPDFBodyText.selections(for: paragraph.ranges, on: paragraphPage)!
+        let paragraphText = ReaderPDFBodyText.paragraphText(lines)
+        precondition(paragraphText == "First wrapped line of this paragraph.")
+        let movedParagraph = root.appending(path: "Moved paragraph.pdf")
+        try FileManager.default.copyItem(at: input, to: movedParagraph)
+        let frame = CGRect(x: 104, y: paragraph.bounds.minY + 8, width: 270, height: paragraph.bounds.height)
+        let paragraphEdit = ReaderPDFBodyText.Edit(pageID: pageID,
+            original: .init(point: CGPoint(x: 54, y: 142), string: paragraphText, paragraphRanges: paragraph.ranges),
+            text: "Edited searchable paragraph", frame: frame,
+            style: ReaderPDFTextStyle(fontName: "Helvetica", size: 18), alignment: .left)
+        try ReaderPDFBodyText.write(paragraphEdit, on: 1, into: movedParagraph)
+        let editedParagraphPDF = PDFDocument(url: movedParagraph)!
+        let editedParagraphPage = editedParagraphPDF.page(at: 1)!
+        let movedText = editedParagraphPDF.findString(paragraphEdit.text, withOptions: []).first!.bounds(for: editedParagraphPage)
+        precondition(abs(movedText.minX - frame.minX) <= 3 && abs(movedText.maxY - frame.maxY) <= 3)
+        precondition(editedParagraphPage.string?.contains("First wrapped line") == false
+            && editedParagraphPage.string?.contains("of this paragraph.") == false)
+        precondition(editedParagraphPage.string?.contains("A separate paragraph") == true
+            && editedParagraphPage.string?.contains("Another page") == true)
+    }
+
+    private static func checkPDFMarkupClipboard(in document: PDFDocument, book: ReaderBook, pageIDs: [String]) throws {
+        let page = document.page(at: 0)!
+        let target = document.page(at: 1)!
+        let lines = ["An original line", "A line to keep"]
+        let regions = lines.map { document.findString($0).first!.bounds(for: page) }
+        let points = regions.flatMap { region in
+            [CGPoint(x: region.minX, y: region.maxY), CGPoint(x: region.maxX, y: region.maxY),
+             CGPoint(x: region.minX, y: region.minY), CGPoint(x: region.maxX, y: region.minY)]
+        }
+        for kind in ReaderPDFMark.Kind.allCases where kind.isTextMarkup {
+            var mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pageIDs[0],
+                bounds: regions[0].union(regions[1]), kind: kind, contents: "Attached comment",
+                nativeOriginID: String(repeating: "a", count: 64), quadrilateralPoints: points)
+            precondition(ReaderPDFAnnotations.markupTextRegions(for: mark) == regions)
+            let copied = ReaderPDFAnnotations.markedText(for: mark, on: page)!
+            precondition(copied == lines.joined(separator: "\n"))
+            let pasted = try ReaderPDFAnnotations.pastedText(copied, bookID: book.id, pageIndex: 1, pageID: pageIDs[1],
+                in: target.bounds(for: .cropBox), style: ReaderPDFTextStyle())!
+            let annotation = ReaderPDFAnnotations.annotation(for: pasted, on: target)!
+            precondition(pasted.pageID == pageIDs[1] && pasted.pageIndex == 1 && pasted.kind == .textBox)
+            precondition(annotation.type == "FreeText" && annotation.contents == copied)
+
+            mark.nativeOriginID = nil
+            mark.contents = "OCR text 识别文字"
+            mark.quadrilateralPoints = nil
+            precondition(ReaderPDFAnnotations.markedText(for: mark, on: page) == mark.contents)
+            precondition(ReaderPDFAnnotations.markupTextRegions(for: mark) == [mark.bounds])
+        }
+    }
+
     private static func checkPDFAnnotations(_ library: ReaderLibrary, book: ReaderBook, original: URL) async throws {
         let crop = CGRect(x: 30, y: 64, width: 200, height: 180)
         let inkPath = [CGPoint(x: 19, y: 70), CGPoint(x: 75, y: 100), CGPoint(x: 115, y: 70)]

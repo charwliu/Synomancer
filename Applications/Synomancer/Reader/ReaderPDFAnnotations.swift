@@ -650,6 +650,20 @@ enum ReaderPDFAnnotations {
                       width: width, height: height)
     }
 
+    static func pastedText(_ text: String, bookID: String, pageIndex: Int, pageID: String,
+                           in visibleBounds: CGRect, style: ReaderPDFTextStyle) throws -> ReaderPDFMark? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard text.utf8.count <= 32 * 1024 else {
+            throw ReaderFailure.storage(String(localized: "Pasted text exceeds the annotation size limit."))
+        }
+        let anchor = CGPoint(x: visibleBounds.midX - 80, y: visibleBounds.midY)
+        let bounds = textPlacement(at: anchor, in: visibleBounds)
+        var style = style
+        style.rotation = 0
+        return ReaderPDFMark(bookID: bookID, pageIndex: pageIndex, pageID: pageID, bounds: bounds,
+                             kind: .textBox, contents: text, textStyle: style)
+    }
+
     static func writeSnapshot(_ document: PDFDocument, to url: URL, pages: [String],
                               manifest: [ReaderPDFEmbeddedAnnotation], formSource: URL? = nil,
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
@@ -938,7 +952,7 @@ enum ReaderPDFAnnotations {
         let textStyle = mark.textStyle ?? (inlineNote ? ReaderPDFTextStyle() : nil)
         let shapeStyle = mark.shapeStyle ?? (mark.kind == .arrow && mark.nativeOriginID == nil
             ? ReaderPDFShapeDrawing.style(for: mark, stroke: components(defaultColor(for: mark))) : nil)
-        let waveRegions = mark.kind == .squiggly ? underlineRegions(for: mark) : []
+        let waveRegions = mark.kind == .squiggly ? markupTextRegions(for: mark) : []
         let bounds = if let textStyle, let page {
             inlineTextBounds(for: mark.contents, style: textStyle, anchor: mark.bounds,
                              in: page.bounds(for: .cropBox), resizeWidth: inlineNote && mark.bounds.width <= 24)
@@ -1125,12 +1139,12 @@ enum ReaderPDFAnnotations {
             guard bounds.insetBy(dx: -margin, dy: -margin).contains(point), let paths = mark.paths else { return false }
             return ReaderPDFPenDrawing.contains(point, in: paths, width: width + 2 * tolerance)
         case .squiggly:
-            return underlineRegions(for: mark).contains {
+            return markupTextRegions(for: mark).contains {
                 let painted = ReaderPDFUnderlineWave(region: $0).paintedBounds
                 return $0.union(painted).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
             }
         case .highlight, .underline, .strikeOut:
-            return underlineRegions(for: mark).contains { $0.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }
+            return markupTextRegions(for: mark).contains { $0.insetBy(dx: -tolerance, dy: -tolerance).contains(point) }
         }
     }
 
@@ -1437,12 +1451,24 @@ enum ReaderPDFAnnotations {
         context.drawPath(using: .fillStroke)
     }
 
-    private static func underlineRegions(for mark: ReaderPDFMark) -> [CGRect] {
-        guard let points = mark.quadrilateralPoints else { return [mark.bounds] }
+    static func markupTextRegions(for mark: ReaderPDFMark) -> [CGRect] {
+        guard let points = mark.quadrilateralPoints, points.count.isMultiple(of: 4) else { return [mark.bounds] }
         let regions = stride(from: 0, to: points.count, by: 4).map { index in
             ReaderPDFStrokeGeometry.bounds(of: [Array(points[index..<(index + 4)])]).intersection(mark.bounds)
         }.filter { !$0.isEmpty }
         return regions.isEmpty ? [mark.bounds] : regions
+    }
+
+    static func markedText(for mark: ReaderPDFMark, on page: PDFPage) -> String? {
+        guard mark.kind.isTextMarkup else { return nil }
+        if mark.nativeOriginID == nil, !mark.contents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return mark.contents
+        }
+        // Imported markup may use /Contents for an attached comment.
+        let lines = markupTextRegions(for: mark).compactMap { region in
+            page.selection(for: region)?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     static func setMarkupReadOnly(_ readOnly: Bool, in annotation: PDFAnnotation) {
