@@ -540,6 +540,9 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var stackOrder: Int64? = nil
     var signatureRotation: Int? = nil
     var signatureColor: ReaderPDFAnnotationStyle.Color? = nil
+    var author: String? = nil
+    var completed: Bool? = nil
+    var modifiedAt: Date? = nil
 
     static let maximumPathPoints = 2_048
     static func stacksBefore(_ lhs: Self, _ rhs: Self) -> Bool {
@@ -552,6 +555,11 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
     var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
     var isStickyNote: Bool { kind == .note && !isInlineNote }
+    var displayAuthor: String? {
+        let name = (author ?? nativeStyle?.author)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name?.isEmpty == false ? name : nil
+    }
+    var displayDate: Date? { modifiedAt ?? (createdAt == Date(timeIntervalSince1970: 0) ? nil : createdAt) }
 
     func navigationRegion(in pageBox: CGRect) -> CGRect? {
         guard hasValidGeometry else { return nil }
@@ -584,7 +592,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy({
                   $0.isFinite && abs($0) <= 10_000_000
               }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true,
-              nativeStyle?.isValid ?? true,
+              nativeStyle?.isValid ?? true, (author?.utf8.count ?? 0) <= 512,
               textStyle.map({ (kind == .textBox || isInlineNote) && $0.isValid }) ?? true,
               markupColor.map({ kind.isTextMarkup && $0.isValid }) ?? true,
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,

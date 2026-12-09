@@ -52,6 +52,32 @@ private struct ReaderPDFNoteIcon: View {
     }
 }
 
+private struct ReaderPDFAnnotationThumbnail: View {
+    let mark: ReaderPDFMark
+    let page: PDFPage
+    let authored: ReaderPDFAnnotations.AuthoredStamp?
+    @State private var thumbnail: CGImage?
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 220, maxHeight: 76)
+                    .padding(8)
+                    .background(.background, in: .rect(cornerRadius: 6))
+                    .accessibilityLabel(mark.kind.name)
+            } else {
+                Text(mark.kind.name)
+            }
+        }
+        .onChange(of: mark, initial: true) {
+            thumbnail = ReaderPDFAnnotations.annotationPreview(for: mark, on: page, authored: authored, maximumSide: 440)
+        }
+    }
+}
+
 #if os(macOS)
 private struct ReaderPDFMarkupLine: Shape {
     let wavy: Bool
@@ -404,6 +430,8 @@ struct ReaderPDFView: View {
     @State private var marks: [ReaderPDFMark] = []
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
     @State private var authoredStamps: [String: ReaderPDFAnnotations.AuthoredStamp] = [:]
+    @State private var originalReviewStates: [String: Bool] = [:]
+    @State private var originalReviewReplies: Set<String> = []
     @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
     @State private var pendingSnapshotAnnotations: Set<String> = []
     @State private var committedWhileWaiting: [ReaderPDFMark] = []
@@ -5397,7 +5425,7 @@ struct ReaderPDFView: View {
         guard !pansPDF, !croppingStamp, pageContentTool == nil, textBoxDraft == nil,
               let mark = annotation(at: point), let page = annotationPage(for: mark) else { return nil }
         let editable = canAnnotate && !writingMarks && !revisionIsBusy
-        let canRotate = mark.kind.hasDrawingHandles || mark.kind == .textBox || mark.isInlineNote
+        let canRotate = mark.kind == .stamp || mark.kind == .signature || mark.kind == .textBox || mark.isInlineNote
         var items: [ReaderPDFObjectMenu.Item] = [
             .init(.delete, enabled: editable),
             .init(.front, enabled: editable),
@@ -6903,25 +6931,20 @@ struct ReaderPDFView: View {
                 Button {
                     if revealAnnotation(mark) { didNavigate() }
                 } label: {
-                    VStack(alignment: .leading) {
-                        if mark.kind.isTextMarkup {
-                            Text(mark.contents.isEmpty ? mark.kind.name : mark.contents)
-                                .lineLimit(3)
-                                .textRenderer(ReaderPDFMarkupPreview(kind: mark.kind,
-                                                                     color: Color(cgColor: ReaderPDFAnnotations.previewColor(for: mark))))
-                        } else {
-                            Text(mark.contents.isEmpty ? mark.kind.name : mark.contents).lineLimit(3)
-                        }
-                        if let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) {
-                            Text("Page \(index + 1) · \(mark.kind.name)")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text("Page Removed").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    annotationListRow(mark)
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 .accessibilityValue(mark.contents.isEmpty ? Text("") : Text(mark.kind.name))
                 .contextMenu {
+                    Button(annotationIsCompleted(mark) ? "Mark as Open" : "Mark as Completed",
+                           systemImage: annotationIsCompleted(mark) ? "circle" : "checkmark.circle") {
+                        var updated = mark
+                        updated.completed = !annotationIsCompleted(mark)
+                        persist([updated], replacing: mark)
+                    }
+                    .disabled(writingMarks || revisionIsBusy || !canAnnotate)
+                    Divider()
                     if saveReaderNoteExcerpt != nil {
                         Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
                             .disabled(ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) == nil)
@@ -6983,6 +7006,111 @@ struct ReaderPDFView: View {
                     }.disabled(writingMarks || !canAnnotate)
                 }
             }
+        }
+    }
+
+    private func annotationListRow(_ mark: ReaderPDFMark) -> some View {
+        let completed = annotationIsCompleted(mark)
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                annotationListIcon(mark)
+                Text(mark.isHandwrittenSignature ? ReaderPDFMark.Kind.signature.name : mark.kind.name)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(completed ? "Completed" : "Open")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(completed ? Color.green : Color.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(.quaternary, in: .rect(cornerRadius: 4))
+            }
+            annotationListPreview(mark)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    annotationListAuthor(mark).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    annotationListDate(mark).fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    annotationListAuthor(mark).lineLimit(1)
+                    annotationListDate(mark)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) {
+                Text("Page \(index + 1)").font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text("Page Removed").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
+        .contentShape(.rect)
+    }
+
+    private func annotationIsCompleted(_ mark: ReaderPDFMark) -> Bool {
+        mark.completed ?? originalReviewStates[mark.id] ?? false
+    }
+
+    private func annotationListAuthor(_ mark: ReaderPDFMark) -> Text {
+        if let author = mark.displayAuthor { return Text("by \(author)") }
+        return Text("Unknown Author")
+    }
+
+    private func annotationListDate(_ mark: ReaderPDFMark) -> Text {
+        if let date = mark.displayDate { return Text(date, format: .dateTime.month(.abbreviated).day().hour().minute()) }
+        return Text("Unknown Date")
+    }
+
+    @ViewBuilder
+    private func annotationListIcon(_ mark: ReaderPDFMark) -> some View {
+        let color = Color(cgColor: ReaderPDFAnnotations.previewColor(for: mark))
+        #if os(macOS)
+        if mark.kind.isTextMarkup {
+            ReaderPDFMarkupIcon(kind: mark.kind, color: color)
+        } else {
+            Image(systemName: annotationListSymbol(mark)).foregroundStyle(Color.accentColor)
+        }
+        #else
+        Image(systemName: annotationListSymbol(mark))
+            .foregroundStyle(mark.kind.isTextMarkup ? color : Color.accentColor)
+        #endif
+    }
+
+    private func annotationListSymbol(_ mark: ReaderPDFMark) -> String {
+        if mark.isHandwrittenSignature { return "signature" }
+        switch mark.kind {
+        case .highlight: return "highlighter"
+        case .underline, .squiggly: return "underline"
+        case .strikeOut: return "strikethrough"
+        case .note: return "note.text"
+        case .textBox: return "textformat"
+        case .ink: return "pencil.tip"
+        case .rectangle: return "rectangle"
+        case .ellipse: return "oval"
+        case .arrow: return "arrow.up.right"
+        case .stamp: return "seal"
+        case .signature: return "signature"
+        }
+    }
+
+    @ViewBuilder
+    private func annotationListPreview(_ mark: ReaderPDFMark) -> some View {
+        if mark.kind.isTextMarkup {
+            let excerpt = canExtractText ? annotationPage(for: mark).flatMap { ReaderPDFAnnotations.markedText(for: mark, on: $0) } : nil
+            if let excerpt {
+                Text(excerpt).lineLimit(4)
+                    .textRenderer(ReaderPDFMarkupPreview(kind: mark.kind,
+                                                         color: Color(cgColor: ReaderPDFAnnotations.previewColor(for: mark))))
+            }
+            if excerpt != mark.contents, !mark.contents.isEmpty { Text(mark.contents).lineLimit(3) }
+        } else if mark.kind.hasDrawingHandles, let page = annotationPage(for: mark) {
+            ReaderPDFAnnotationThumbnail(mark: mark, page: page, authored: authoredStamps[mark.id])
+        } else if !mark.contents.isEmpty {
+            Text(mark.contents).lineLimit(4)
         }
     }
 
@@ -7110,10 +7238,15 @@ struct ReaderPDFView: View {
         latestRecognition.removeAll()
         protection = ReaderPDFEditing.protection(for: document)
         authoredStamps.removeAll()
+        originalReviewStates.removeAll()
+        originalReviewReplies.removeAll()
         if sourceBook.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
            document.allowsCommenting, protection == nil {
             let includesDrawingAnnotations = sourceBook.nativePDFDrawingAnnotationsAdopted == true
             let original = revision != nil || includesDrawingAnnotations ? PDFDocument(url: file) : nil
+            let review = ReaderPDFAnnotations.originalReviewMetadata(in: original ?? document, scope: book.generation)
+            originalReviewStates = review.completed
+            originalReviewReplies = review.replies
             if includesDrawingAnnotations, let original {
                 authoredStamps = ReaderPDFAnnotations.originalStamps(in: original, scope: book.generation)
             }
@@ -8264,9 +8397,18 @@ struct ReaderPDFView: View {
         commitMarkEdits(changes.map { ReaderPDFMarkEdit(before: original, after: $0) })
     }
 
-    private func commitMarkEdits(_ edits: [ReaderPDFMarkEdit], historyDirection: Bool? = nil,
+    private func commitMarkEdits(_ changes: [ReaderPDFMarkEdit], historyDirection: Bool? = nil,
                                  onSaved: (() -> Void)? = nil) {
-        guard canAnnotate, !edits.isEmpty else { return }
+        guard canAnnotate, !changes.isEmpty else { return }
+        let edits = changes.map { edit in
+            guard historyDirection == nil, edit.before == nil, var mark = edit.after,
+                  mark.nativeOriginID == nil, mark.author == nil else { return edit }
+            #if os(macOS)
+            let name = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+            mark.author = !name.isEmpty && name.utf8.count <= 512 ? name : nil
+            #endif
+            return ReaderPDFMarkEdit(before: nil, after: mark)
+        }
         if writingMarks {
             if edits.allSatisfy({ $0.before == nil }) { queuedMarkAdds.append(edits) }
             return
@@ -8331,7 +8473,8 @@ struct ReaderPDFView: View {
         do {
             let presentation = try await library.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
             guard self.document === document, annotationLoad == load, !Task.isCancelled else { return false }
-            committedWhileWaiting = presentation.committedWhileWaiting
+            committedWhileWaiting = presentation.committedWhileWaiting.filter { !originalReviewReplies.contains($0.id) }
+            let incomingMarks = presentation.marks.filter { !originalReviewReplies.contains($0.id) }
             if pendingSnapshotAnnotations != presentation.waitingFor {
                 for item in manifest {
                     guard let annotation = snapshotAnnotations[item.id],
@@ -8349,14 +8492,14 @@ struct ReaderPDFView: View {
                 }
                 pendingSnapshotAnnotations = presentation.waitingFor
             }
-            guard marks != presentation.marks else {
+            guard marks != incomingMarks else {
                 #if os(macOS)
                 pdfView.updateAnnotationSurface()
                 #endif
                 return true
             }
             let previous = Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0) })
-            let incoming = Dictionary(uniqueKeysWithValues: presentation.marks.map { ($0.id, $0) })
+            let incoming = Dictionary(uniqueKeysWithValues: incomingMarks.map { ($0.id, $0) })
             for (id, annotation) in renderedMarks where previous[id] != incoming[id] {
                 #if os(macOS)
                 pdfView.forgetScreenAnnotation(annotation)
@@ -8367,7 +8510,7 @@ struct ReaderPDFView: View {
                 annotationAppearanceSources.removeValue(forKey: id)
                 #endif
             }
-            marks = presentation.marks
+            marks = incomingMarks
             if let markFilter, !marks.contains(where: { $0.kind == markFilter }) { self.markFilter = nil }
             #if os(macOS)
             var styledByPage: [Int: [(ReaderPDFMark, PDFAnnotation)]] = [:]

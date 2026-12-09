@@ -3814,6 +3814,7 @@ struct ReaderLibraryTests {
         let initialDocument = PDFDocument(url: input)!
         let pages = ReaderPDFAnchor.originalPages(count: initialDocument.pageCount)
         let page = initialDocument.page(at: 0)!
+        try checkPDFAnnotationReviewMetadata(book: book)
         try await checkPDFAnnotationDeletionHistory(library: library, book: book, pageID: pages[0])
         let point = CGPoint(x: 42, y: 194)
         let selected = ReaderPDFBodyText.selection(at: point, on: page)!
@@ -4225,6 +4226,33 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFAnnotationReviewMetadata(book: ReaderBook) throws {
+        let bytes = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [20 20 80 50] /NM (parent) /T (Reviewer) /CreationDate (D:20261209080000+08'00') /M (D:20261209090427+08'00') >>",
+            "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /F 26 /IRT 4 0 R /StateModel (Review) /State (Completed) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [105 70 123 90] /Contents (Ordinary comment) >>"
+        ])
+        let document = PDFDocument(data: bytes)!
+        let page = document.page(at: 0)!
+        let marks = ReaderPDFAnnotations.originals(on: page, index: 0, scope: book.generation).map(\.mark)
+        precondition(marks.count == 2)
+        let reviewed = marks.first { $0.kind == .rectangle }!
+        let dates = ISO8601DateFormatter()
+        precondition(reviewed.createdAt == dates.date(from: "2026-12-09T00:00:00Z"))
+        precondition(reviewed.displayDate == dates.date(from: "2026-12-09T01:04:27Z"))
+        precondition(reviewed.completed == true && reviewed.displayAuthor == "Reviewer")
+        let review = ReaderPDFAnnotations.originalReviewMetadata(in: document, scope: book.generation)
+        precondition(review.completed == [reviewed.id: true] && review.replies.count == 1)
+        precondition(marks.first(where: { $0.kind == .note })?.displayAuthor == nil)
+        let decoded = try JSONDecoder().decode(ReaderPDFMark.self, from: JSONEncoder().encode(reviewed))
+        precondition(decoded == reviewed)
+        ReaderPDFAnnotations.removeOriginals(from: document, pages: ReaderPDFAnchor.originalPages(count: 1), scope: book.generation)
+        precondition(page.annotations.isEmpty)
+    }
+
     private static func checkPDFAnnotationDeletionHistory(library: ReaderLibrary, book: ReaderBook, pageID: String) async throws {
         let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pageID,
             bounds: CGRect(x: 12, y: 20, width: 72, height: 17), kind: .highlight, contents: "Marked text",

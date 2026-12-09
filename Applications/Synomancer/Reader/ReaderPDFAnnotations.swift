@@ -552,6 +552,7 @@ enum ReaderPDFAnnotations {
                              maximumSide: CGFloat = 460) -> CGImage? {
         annotationPreview(for: mark, on: page, authored: authored, maximumSide: maximumSide)
     }
+    #endif
 
     static func annotationPreview(for mark: ReaderPDFMark, on page: PDFPage, authored: AuthoredStamp?,
                                   maximumSide: CGFloat = 1024) -> CGImage? {
@@ -573,7 +574,6 @@ enum ReaderPDFAnnotations {
         appearance.draw(with: .cropBox, in: context)
         return context.makeImage()
     }
-    #endif
 
     static func movedNoteBounds(_ bounds: CGRect, from start: CGPoint, to end: CGPoint, in page: CGRect) -> CGRect {
         let width = min(bounds.width, page.width)
@@ -773,33 +773,92 @@ enum ReaderPDFAnnotations {
                           includesDrawingAnnotations: Bool = true, recoversInkOutsideBounds: Bool = true)
         -> [(annotation: PDFAnnotation, mark: ReaderPDFMark)] {
         let annotations = page.annotations
-        let names = annotations.map { $0.value(forAnnotationKey: .name) as? String }
-        let counts = Dictionary(names.compactMap { $0 }.map { ($0, 1) }, uniquingKeysWith: +)
+        let identities = originalIdentities(for: annotations, pageIndex: index)
         let pageID = ReaderPDFAnchor.originalID(at: index)
         var dictionaries: CGPDFArrayRef?
-        if includesDrawingAnnotations, let page = page.pageRef?.dictionary {
+        if let page = page.pageRef?.dictionary {
             CGPDFDictionaryGetArray(page, "Annots", &dictionaries)
         }
+        let replies = reviewReplies(on: page)
         return annotations.enumerated().compactMap { offset, annotation in
-            let identity: String
-            if let name = names[offset], !name.isEmpty, counts[name] == 1 {
-                identity = "name:\(name)"
-            } else {
-                identity = "index:\(offset)"
-            }
-            let origin = ReaderPDFMark.originalIdentity(pageID: pageID, annotation: identity)
+            guard replies.parents[offset] == nil else { return nil }
             var dictionary: CGPDFDictionaryRef?
             if let dictionaries { CGPDFArrayGetDictionary(dictionaries, offset, &dictionary) }
-            guard let mark = originalMark(annotation, pageID: pageID, index: index,
-                                          origin: origin, scope: scope, legacyInk: !includesDrawingAnnotations,
+            guard var mark = originalMark(annotation, pageID: pageID, index: index,
+                                          origin: identities[offset], scope: scope, legacyInk: !includesDrawingAnnotations,
                                           dictionary: dictionary, recoversInkOutsideBounds: recoversInkOutsideBounds) else { return nil }
+            mark.completed = replies.completed[offset]
             return (annotation, mark)
         }
+    }
+
+    private static func originalIdentities(for annotations: [PDFAnnotation], pageIndex: Int) -> [String] {
+        let pageID = ReaderPDFAnchor.originalID(at: pageIndex)
+        let names = annotations.map { $0.value(forAnnotationKey: .name) as? String }
+        let counts = Dictionary(names.compactMap { $0 }.map { ($0, 1) }, uniquingKeysWith: +)
+        return names.enumerated().map { index, name in
+            let identity = if let name, !name.isEmpty, counts[name] == 1 { "name:\(name)" } else { "index:\(index)" }
+            return ReaderPDFMark.originalIdentity(pageID: pageID, annotation: identity)
+        }
+    }
+
+    private static func reviewReplies(on page: PDFPage) -> (parents: [Int: Int], completed: [Int: Bool]) {
+        guard let dictionary = page.pageRef?.dictionary else { return ([:], [:]) }
+        var annotations: CGPDFArrayRef?
+        guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { return ([:], [:]) }
+        var dictionaries: [CGPDFDictionaryRef: Int] = [:]
+        for index in 0..<CGPDFArrayGetCount(annotations) {
+            var entry: CGPDFDictionaryRef?
+            if CGPDFArrayGetDictionary(annotations, index, &entry), let entry { dictionaries[entry] = index }
+        }
+        func string(_ key: String, in entry: CGPDFDictionaryRef) -> String? {
+            var value: CGPDFStringRef?
+            guard CGPDFDictionaryGetString(entry, key, &value), let value else { return nil }
+            return CGPDFStringCopyTextString(value) as String?
+        }
+        var parents: [Int: Int] = [:]
+        var latest: [Int: (date: Date, index: Int, completed: Bool)] = [:]
+        for (entry, index) in dictionaries {
+            var parent: CGPDFDictionaryRef?
+            guard string("StateModel", in: entry) == "Review", let state = string("State", in: entry),
+                  CGPDFDictionaryGetDictionary(entry, "IRT", &parent), let parent, let target = dictionaries[parent],
+                  target != index else { continue }
+            parents[index] = target
+            let date = pdfDate("M", in: entry) ?? pdfDate("CreationDate", in: entry) ?? .distantPast
+            if let previous = latest[target], (previous.date, previous.index) > (date, index) { continue }
+            latest[target] = (date, index, state == "Completed")
+        }
+        return (parents, latest.mapValues(\.completed))
+    }
+
+    private static func pdfDate(_ key: String, in entry: CGPDFDictionaryRef?) -> Date? {
+        var value: CGPDFStringRef?
+        guard let entry, CGPDFDictionaryGetString(entry, key, &value), let value else { return nil }
+        return CGPDFStringCopyDate(value) as Date?
     }
 
     struct AuthoredStamp {
         let annotation: PDFAnnotation
         let document: PDFDocument
+    }
+
+    static func originalReviewMetadata(in document: PDFDocument, scope: ReaderBookGeneration)
+        -> (completed: [String: Bool], replies: Set<String>) {
+        var completed: [String: Bool] = [:]
+        var replies = Set<String>()
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index) else { continue }
+            let review = reviewReplies(on: page)
+            guard !review.parents.isEmpty else { continue }
+            let identities = originalIdentities(for: page.annotations, pageIndex: index)
+            for (offset, state) in review.completed where identities.indices.contains(offset) {
+                completed[ReaderPDFMark.nativeID(identities[offset], for: scope)] = state
+            }
+            for offset in review.parents.keys where identities.indices.contains(offset) {
+                replies.insert(ReaderPDFMark.nativeID(identities[offset], for: scope))
+            }
+        }
+        return (completed, replies)
     }
 
     static func originalStamps(in document: PDFDocument, scope: ReaderBookGeneration) -> [String: AuthoredStamp] {
@@ -842,6 +901,9 @@ enum ReaderPDFAnnotations {
                                                           recoversInkOutsideBounds: recoversInkOutsideBounds)
                     .map { ($0.mark.id, $0.mark) })
             }
+            let originalAnnotations = page.annotations
+            let replies = reviewReplies(on: page).parents
+            var removed = Set<Int>()
             for (annotation, mark) in candidates {
                 if original != nil {
                     let bounds = mark.bounds
@@ -854,7 +916,15 @@ enum ReaderPDFAnnotations {
                           abs(existing.bounds.maxY - bounds.maxY) <= 0.002 else { continue }
                 }
                 if let popup = annotation.popup { page.removeAnnotation(popup) }
+                if let offset = originalAnnotations.firstIndex(where: { $0 === annotation }) { removed.insert(offset) }
                 page.removeAnnotation(annotation)
+            }
+            if !removed.isEmpty {
+                for (index, parent) in replies where removed.contains(parent) && originalAnnotations.indices.contains(index) {
+                    let reply = originalAnnotations[index]
+                    if let popup = reply.popup { page.removeAnnotation(popup) }
+                    page.removeAnnotation(reply)
+                }
             }
         }
     }
@@ -884,10 +954,12 @@ enum ReaderPDFAnnotations {
         let bounds = annotation.bounds
         let contents = annotation.contents ?? ""
         guard contents.utf8.count <= 32 * 1024 else { return nil }
+        let creation = pdfDate("CreationDate", in: dictionary)
         var mark = ReaderPDFMark(id: ReaderPDFMark.nativeID(origin, for: scope), bookID: scope.bookID,
                                  pageIndex: index, pageID: pageID, bounds: bounds, kind: kind, contents: contents,
-                                 createdAt: annotation.modificationDate ?? Date(timeIntervalSince1970: 0),
-                                 libraryGeneration: scope.number == 0 ? nil : scope.number, nativeOriginID: origin)
+                                 createdAt: creation ?? annotation.modificationDate ?? Date(timeIntervalSince1970: 0),
+                                 libraryGeneration: scope.number == 0 ? nil : scope.number, nativeOriginID: origin,
+                                 modifiedAt: annotation.modificationDate)
         switch kind {
         case .highlight, .underline, .strikeOut, .squiggly:
             mark.quadrilateralPoints = annotation.quadrilateralPoints?.map { pagePoint(point(from: $0), in: bounds) }
@@ -1029,7 +1101,8 @@ enum ReaderPDFAnnotations {
             annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
         }
         annotation.shouldPrint = true
-        annotation.userName = "Synomancer"
+        annotation.userName = mark.author ?? "Synomancer"
+        annotation.modificationDate = mark.displayDate
         _ = annotation.setValue(mark.id, forAnnotationKey: .name)
         let strokeColor = mark.isStickyNote && mark.color == nil ? .yellow : defaultColor(for: mark)
         annotation.color = mark.kind == .highlight ? strokeColor.withAlphaComponent(0.55) : strokeColor
@@ -1509,7 +1582,7 @@ enum ReaderPDFAnnotations {
 
     private static func apply(_ style: ReaderPDFAnnotationStyle, to annotation: PDFAnnotation,
                               mark: ReaderPDFMark, strokeColor: AnnotationColor) {
-        annotation.userName = style.author
+        annotation.userName = mark.author ?? style.author
         annotation.shouldDisplay = style.displayed
         annotation.shouldPrint = style.printed
         if mark.color == nil, let color = style.color { annotation.color = platformColor(color) }
