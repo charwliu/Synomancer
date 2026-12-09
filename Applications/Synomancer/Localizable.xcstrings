@@ -1299,6 +1299,22 @@
     "Close Book Inspector" : {
 
     },
+    "Close Conversation History" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭会话记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉會話記錄"
+          }
+        }
+      }
+    },
     "Close every reading tab or pane showing this book before removing its download." : {
 
     },
@@ -1523,6 +1539,38 @@
     },
     "Conversation" : {
 
+    },
+    "Conversation Actions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话操作"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "會話操作"
+          }
+        }
+      }
+    },
+    "Conversation History" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "會話記錄"
+          }
+        }
+      }
     },
     "Conversation Title" : {
       "extractionState" : "stale",
@@ -1779,6 +1827,22 @@
     },
     "Could Not Read PDF" : {
 
+    },
+    "Could Not Rename Conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法重命名会话"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法重新命名會話"
+          }
+        }
+      }
     },
     "Could Not Save Excerpt" : {
 
@@ -2039,6 +2103,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "刪除欄"
+          }
+        }
+      }
+    },
+    "Delete Conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除会话"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除會話"
           }
         }
       }
@@ -4337,6 +4417,22 @@
         }
       }
     },
+    "No conversations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无会话"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚無會話"
+          }
+        }
+      }
+    },
     "No definition found in your dictionaries." : {
 
     },
@@ -4380,6 +4476,22 @@
     },
     "No Matching Books" : {
 
+    },
+    "No matching conversations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的会话"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有相符的會話"
+          }
+        }
+      }
     },
     "No Matching Notes" : {
 
@@ -5812,6 +5924,22 @@
     "Rename Collection" : {
 
     },
+    "Rename Conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重命名会话"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新命名會話"
+          }
+        }
+      }
+    },
     "Rename Notebook" : {
 
     },
@@ -6231,6 +6359,22 @@
     },
     "Search This Book" : {
 
+    },
+    "Search titles or conversation content" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索标题或对话内容"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋標題或對話內容"
+          }
+        }
+      }
     },
     "Search..." : {
       "extractionState" : "stale",
@@ -7201,6 +7345,22 @@
     },
     "This model is unavailable. Choose another model." : {
 
+    },
+    "This Month" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本月"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本月"
+          }
+        }
+      }
     },
     "This note has %lld text blocks. The limit is %lld blocks." : {
       "localizations" : {

@@ -83,6 +83,7 @@ struct ReaderLibraryTests {
 
     static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--direct-open" {
+            checkReaderWindowKinds()
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkDirectOpen(in: root)
@@ -1832,6 +1833,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkReaderTabs(first: ReaderBook, second: ReaderBook) {
+        checkReaderWindowKinds()
         var tabs = ReaderTabs()
         precondition(tabs.selection == .library)
         precondition(tabs.bookToResume == nil)
@@ -1894,6 +1896,24 @@ struct ReaderLibraryTests {
         precondition(tabs.selection == thirdNewTab && tabs.noteTitles.isEmpty)
         tabs.close(thirdNewTab)
         precondition(tabs.selection == .book(first.id) && tabs.order == [.book(first.id)])
+    }
+
+    private static func checkReaderWindowKinds() {
+        precondition(ReaderWindowKind(format: .pdf) == .pdf)
+        for format in [ReaderFormat.epub, .azw3, .mobi] {
+            precondition(ReaderWindowKind(format: format) == .ebooks)
+            let url = URL(fileURLWithPath: "/tmp/Book.\(format.rawValue.uppercased())")
+            precondition(ReaderWindowKind(url: url) == .ebooks)
+        }
+        precondition(ReaderWindowKind(url: URL(fileURLWithPath: "/tmp/Document.PDF")) == .pdf)
+        precondition(ReaderWindowKind(url: URL(fileURLWithPath: "/tmp/Notes.txt")) == nil)
+        precondition(ReaderWindowKind(url: URL(string: "https://example.com/Document.pdf")!) == nil)
+        precondition(ReaderWindowKind.pdf.id != ReaderWindowKind.ebooks.id)
+        let ebook = URL(fileURLWithPath: "/tmp/Book.epub")
+        precondition(ReaderWindowKind.ebookFileID(ebook)
+            == ReaderWindowKind.ebookFileID(URL(fileURLWithPath: "/tmp/./Book.epub")))
+        precondition(ReaderWindowKind.ebookFileID(ebook)
+            != ReaderWindowKind.ebookFileID(URL(fileURLWithPath: "/tmp/Other.epub")))
     }
 
     @MainActor

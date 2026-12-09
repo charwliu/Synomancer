@@ -86,12 +86,18 @@ struct SwiftDataServiceTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let disk = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("test.store"), cloudKitDatabase: .none)
+        let originalDate = Date(timeIntervalSince1970: 100)
         do {
             let writer = SwiftDataService(modelContainer: try ModelContainer(for: schema, configurations: disk))
-            try writer.createConversation(ConversationSD(name: "persisted"))
+            let conversation = ConversationSD(name: "Original title", updatedAt: originalDate)
+            try writer.createConversation(conversation)
+            conversation.name = "Renamed conversation"
+            try writer.renameConversation(conversation)
         }
         let reopened = SwiftDataService(modelContainer: try ModelContainer(for: schema, configurations: disk))
-        expect(try reopened.fetchConversations().map(\.name) == ["persisted"], "disk reopen")
+        let reopenedConversations = try reopened.fetchConversations()
+        expect(reopenedConversations.map(\.name) == ["Renamed conversation"], "renamed title survives disk reopen")
+        expect(reopenedConversations.first?.updatedAt == originalDate, "renaming preserves history order")
         print("12 SwiftData persistence regressions passed")
     }
 

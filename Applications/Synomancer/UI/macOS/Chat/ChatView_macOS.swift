@@ -29,13 +29,61 @@ struct ChatView: View {
     var onDeleteDailyConversations: (_ date: Date) -> ()
     var userInitials: String
     var copyChat: (_ json: Bool) -> ()
+    var detailOnly = false
+    var onRenameConversation: @MainActor (ConversationSD, String) throws -> Void = { _, _ in }
     
     @State private var message = ""
     @State private var editMessage: MessageSD?
+    @State private var showingHistory = false
+    @State private var historyQuery = ""
+    @State private var conversationToRename: ConversationSD?
+    @State private var proposedTitle = ""
+    @State private var showingRename = false
+    @State private var renameError = ""
+    @State private var showingRenameError = false
     @State var isRecording = false
     @FocusState private var isFocusedInput: Bool
     
     var body: some View {
+        Group {
+            if detailOnly {
+                Group {
+                    if showingHistory {
+                        historyPage
+                    } else {
+                        VStack(spacing: 0) {
+                            embeddedToolbar
+                            Divider()
+                            conversationDetail
+                        }
+                    }
+                }
+                .accessibilityIdentifier("ReaderChatDetail")
+            } else {
+                chatAndHistory
+            }
+        }
+        .onChange(of: editMessage) { _, newMessage in
+            if let newMessage {
+                message = newMessage.content
+                isFocusedInput = true
+            }
+        }
+        .alert("Rename Conversation", isPresented: $showingRename) {
+            TextField("Title", text: $proposedTitle)
+            Button("Cancel", role: .cancel) { conversationToRename = nil }
+            Button("Save") { saveConversationTitle() }
+                .disabled(proposedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
+        }
+        .alert("Could Not Rename Conversation", isPresented: $showingRenameError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(renameError)
+        }
+    }
+
+    private var chatAndHistory: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(
                 selectedConversation: selectedConversation,
@@ -61,37 +109,7 @@ struct ChatView: View {
 #endif
             }
         } detail: {
-            VStack(alignment: .center) {
-                if selectedConversation != nil {
-                    MessageListView(
-                        messages: messages,
-                        conversationState: conversationState,
-                        userInitials: userInitials,
-                        editMessage: $editMessage
-                    )
-                } else {
-                    EmptyConversaitonView(sendPrompt: {selectedMessage in
-                        if let selectedModel = selectedModel {
-                            onSendMessageTap(selectedMessage, selectedModel, nil, nil)
-                        }
-                    })
-                }
-                
-                if !reachable {
-                    UnreachableAPIView()
-                }
-                
-                InputFieldsView(
-                    message: $message,
-                    conversationState: conversationState,
-                    onStopGenerateTap: onStopGenerateTap,
-                    selectedModel: selectedModel,
-                    onSendMessageTap: onSendMessageTap,
-                    editMessage: $editMessage
-                )
-                .padding()
-                .frame(maxWidth: 800)
-            }
+            conversationDetail
             .toolbar {
                 #if os(visionOS)
                 ToolbarItemGroup(placement: .topBarLeading) {
@@ -115,22 +133,214 @@ struct ChatView: View {
 
                 
                 ToolbarItemGroup(placement: .automatic) {
-                    ToolbarView(
-                        modelsList: modelsList,
-                        selectedModel: selectedModel,
-                        onSelectModel: onSelectModel,
-                        onNewConversationTap: onNewConversationTap,
-                        copyChat: copyChat
-                    )
+                    conversationTools
                 }
             }
         }
         .navigationTitle("")
-        .onChange(of: editMessage, initial: false) { _, newMessage in
-            if let newMessage = newMessage {
-                message = newMessage.content
-                isFocusedInput = true
+    }
+
+    private var conversationTools: some View {
+        ToolbarView(modelsList: modelsList, selectedModel: selectedModel, onSelectModel: onSelectModel,
+                    onNewConversationTap: onNewConversationTap, copyChat: copyChat, showsNewConversation: !detailOnly)
+    }
+
+    private var embeddedToolbar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                if let conversation = selectedConversation {
+                    Button {
+                        beginRenaming(conversation)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(conversation.name)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Image(systemName: "square.and.pencil")
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .help("Rename Conversation")
+                    .accessibilityIdentifier("ReaderChatRenameConversation")
+                } else {
+                    Text("New Conversation").font(.headline).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 12) {
+                    Button("New Conversation", systemImage: "plus.bubble") {
+                        message = ""
+                        editMessage = nil
+                        onNewConversationTap()
+                    }
+                    .help("New Conversation")
+                    .accessibilityIdentifier("ReaderChatNewConversation")
+                    Button("Conversation History", systemImage: "clock.arrow.circlepath") { showingHistory = true }
+                        .help("Conversation History")
+                        .accessibilityIdentifier("ReaderChatHistory")
+                }
+                .labelStyle(.iconOnly)
+                .fixedSize()
             }
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) { conversationTools }
+            }
+            .scrollIndicators(.hidden)
+            .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private func beginRenaming(_ conversation: ConversationSD) {
+        conversationToRename = conversation
+        proposedTitle = conversation.name
+        showingRename = true
+    }
+
+    private func saveConversationTitle() {
+        guard let conversation = conversationToRename else { return }
+        conversationToRename = nil
+        do {
+            try onRenameConversation(conversation, proposedTitle)
+        } catch {
+            renameError = error.localizedDescription
+            showingRenameError = true
+        }
+    }
+
+    private var filteredHistory: [ConversationSD] {
+        let query = historyQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return conversations.filter { conversation in
+            query.isEmpty || conversation.name.localizedStandardContains(query)
+                || conversation.messages.contains {
+                    $0.role != "system" && $0.content.localizedStandardContains(query)
+                }
+        }
+        .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private var historyPage: some View {
+        let calendar = Calendar.current
+        let groups = Dictionary(grouping: filteredHistory) {
+            calendar.dateInterval(of: .month, for: $0.updatedAt)?.start ?? $0.updatedAt
+        }
+        return VStack(spacing: 14) {
+            Text("Conversation History")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) {
+                    Button("Close Conversation History", systemImage: "xmark") { showingHistory = false }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search titles or conversation content", text: $historyQuery)
+                    .textFieldStyle(.plain)
+                    .accessibilityIdentifier("ReaderChatHistorySearch")
+            }
+            .padding(9)
+            .background(.quaternary, in: Capsule())
+            if groups.isEmpty {
+                Text(historyQuery.isEmpty ? "No conversations" : "No matching conversations")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(groups.keys.sorted(by: >), id: \.self) { month in
+                            if calendar.isDate(month, equalTo: .now, toGranularity: .month) {
+                                Text("This Month").font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text(month, format: .dateTime.month(.wide).year()).font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(groups[month] ?? []) { conversation in
+                                historyRow(conversation)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+        .padding(12)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .onExitCommand { showingHistory = false }
+        .accessibilityIdentifier("ReaderChatHistoryPage")
+    }
+
+    private func historyRow(_ conversation: ConversationSD) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                message = ""
+                editMessage = nil
+                onConversationTap(conversation)
+                showingHistory = false
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(conversation.name).font(.headline).lineLimit(1)
+                    if let snippet = conversation.messages
+                        .filter({ $0.role != "system" && !$0.content.isEmpty })
+                        .max(by: { $0.createdAt < $1.createdAt })?.content {
+                        Text(snippet).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Menu("Conversation Actions", systemImage: "ellipsis") {
+                Button("Rename Conversation") { beginRenaming(conversation) }
+                Button("Delete Conversation", role: .destructive) { onConversationDelete(conversation) }
+            }
+            .menuIndicator(.hidden)
+            .labelStyle(.iconOnly)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+        .padding(8)
+        .background {
+            if selectedConversation?.id == conversation.id {
+                RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+            }
+        }
+    }
+
+    private var conversationDetail: some View {
+        VStack(alignment: .center) {
+            if selectedConversation != nil {
+                MessageListView(
+                    messages: messages,
+                    conversationState: conversationState,
+                    userInitials: userInitials,
+                    editMessage: $editMessage
+                )
+            } else {
+                EmptyConversaitonView(sendPrompt: {selectedMessage in
+                    if let selectedModel = selectedModel {
+                        onSendMessageTap(selectedMessage, selectedModel, nil, nil)
+                    }
+                })
+            }
+
+            if !reachable {
+                UnreachableAPIView()
+            }
+
+            InputFieldsView(
+                message: $message,
+                conversationState: conversationState,
+                onStopGenerateTap: onStopGenerateTap,
+                selectedModel: selectedModel,
+                onSendMessageTap: onSendMessageTap,
+                editMessage: $editMessage
+            )
+            .padding()
+            .frame(maxWidth: 800)
         }
     }
 }

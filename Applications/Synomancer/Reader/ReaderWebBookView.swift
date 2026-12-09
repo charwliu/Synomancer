@@ -85,7 +85,10 @@ struct ReaderReflowBookView: View {
         return actions
     }
 
-    private var aiPanel: ReaderBookAIPanel {
+    private var aiPanel: some View {
+        #if os(macOS)
+        ApplicationEntry(chatDetailOnly: true)
+        #else
         var panel = ReaderBookAIPanel(book: book, revisionID: edition?.id, readSelection: {
             guard isTabActive else { return nil }
             return await session.aiSelectionPassage()
@@ -102,6 +105,7 @@ struct ReaderReflowBookView: View {
             return source
         }
         return panel
+        #endif
     }
 
     private var readerAndSidebar: some View {
@@ -117,6 +121,7 @@ struct ReaderReflowBookView: View {
                                          showsPublicationBookmarkButton: !editsDesktopBookmarks,
                                          usesPublicationPopovers: editsDesktopBookmarks,
                                          spreadChapterTitle: spreadChapterTitle,
+                                         currentChapterTitle: session.currentChapterTitle,
                                          publicationReadingStatus: publicationReadingStatus,
                                          usesFullReader: usesFullReader,
                                          publicationPopoverActions: publicationPopoverActions) {

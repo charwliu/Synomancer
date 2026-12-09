@@ -72,6 +72,19 @@ final class ConversationStore {
     func create(_ conversation: ConversationSD) async throws {
         try swiftDataService.createConversation(conversation)
     }
+
+    func rename(_ conversation: ConversationSD, to name: String) throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousName = conversation.name
+        guard !name.isEmpty, name != previousName else { return }
+        conversation.name = name
+        do {
+            try swiftDataService.renameConversation(conversation)
+        } catch {
+            conversation.name = previousName
+            throw error
+        }
+    }
     
     func reloadConversation(_ conversation: ConversationSD) async throws {
         let (messages, selectedConversation) = try (
@@ -89,13 +102,14 @@ final class ConversationStore {
     }
     
     func delete(_ conversation: ConversationSD) async throws {
-        if selectedConversation?.id == conversation.id { stopGenerate() }
+        let isSelected = selectedConversation?.id == conversation.id
+        if isSelected { stopGenerate() }
         try swiftDataService.deleteConversation(conversation)
-        let fetchedConversations = try swiftDataService.fetchConversations()
-        DispatchQueue.main.async {
-            self.selectedConversation = nil
-            self.conversations = fetchedConversations
+        if isSelected {
+            selectedConversation = nil
+            messages = []
         }
+        conversations = try swiftDataService.fetchConversations()
     }
     
     @MainActor func stopGenerate() {

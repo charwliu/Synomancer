@@ -169,8 +169,7 @@ struct ReaderCommands: Commands {
         panel.allowsMultipleSelection = true
         panel.prompt = String(localized: "Open")
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls { _ = ReaderLibraryPresentation.shared.enqueue(url) }
-        openWindow(id: "reader-library")
+        for url in panel.urls { ReaderLibraryPresentation.open(url, using: openWindow) }
     }
 
     #endif
@@ -179,8 +178,7 @@ struct ReaderCommands: Commands {
         #if os(macOS)
         do {
             let url = try entry.resolve()
-            guard ReaderLibraryPresentation.shared.enqueue(url) else { throw ReaderFailure.invalidFormat }
-            openWindow(id: "reader-library")
+            guard ReaderLibraryPresentation.open(url, using: openWindow) else { throw ReaderFailure.invalidFormat }
         } catch {
             let alert = NSAlert()
             alert.messageText = String(localized: "Could Not Open Book")

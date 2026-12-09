@@ -5,6 +5,7 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var readerWindowWidth: CGFloat = 0
     @Entry var readerWindowTitlebarHeight: CGFloat = 0
+    @Entry var readerUsesNativeEbookTitlebar = false
 }
 
 extension View {

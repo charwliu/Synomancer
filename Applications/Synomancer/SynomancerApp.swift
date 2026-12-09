@@ -25,13 +25,13 @@ struct SynomancerApp: App {
     var body: some Scene {
 #if os(macOS)
         Window("Library", id: "reader-library") {
-            ReaderLibraryView(onOpenChat: { openWindow(id: "chat") })
+            ReaderLibraryView()
                 .onAppear {
                     PanelShortcut.shared.activate { panelManager.togglePanel() }
                     NSWindow.allowsAutomaticWindowTabbing = false
                 }
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-                .onOpenURL { _ = ReaderLibraryPresentation.shared.enqueue($0) }
+                .onOpenURL(perform: openBookInReader)
                 .task {
                     ReaderCloudController.shared.restore()
                     await LocalChatAPIServer.shared.restore()
@@ -47,12 +47,25 @@ struct SynomancerApp: App {
             ReaderCommands()
         }
 
-        WindowGroup("Chat", id: "chat") {
-            ApplicationEntry()
-                .onOpenURL(perform: openBookInLibrary)
+        Window("PDFs", id: ReaderWindowKind.pdf.id) {
+            ReaderLibraryView(presentation: ReaderLibraryPresentation.pdf, windowKind: .pdf)
+                .onOpenURL(perform: openBookInReader)
         }
+        .defaultSize(width: 1100, height: 790)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
+        .windowToolbarStyle(.unified)
+
+        WindowGroup("Ebook", id: ReaderWindowKind.ebooks.id, for: String.self) { $id in
+            if let id {
+                ReaderLibraryView(presentation: ReaderLibraryPresentation.ebook(id), windowKind: .ebooks, ebookWindowID: id)
+                    .onOpenURL(perform: openBookInReader)
+            }
+        }
+        .defaultSize(width: 940, height: 760)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowToolbarStyle(.unified)
 
         SwiftUI.Settings {
             Settings()
@@ -89,8 +102,8 @@ struct SynomancerApp: App {
         if phase == .active { ReaderCloudController.shared.requestSync() }
     }
 
-    private func openBookInLibrary(_ url: URL) {
-        if ReaderLibraryPresentation.shared.enqueue(url) { openWindow(id: "reader-library") }
+    private func openBookInReader(_ url: URL) {
+        ReaderLibraryPresentation.open(url, using: openWindow)
     }
     #endif
 }

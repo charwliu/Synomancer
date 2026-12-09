@@ -18,6 +18,7 @@ struct ToolbarView: View {
     var onSelectModel: @MainActor (_ model: LanguageModelSD?) -> ()
     var onNewConversationTap: () -> ()
     var copyChat: (_ json: Bool) -> ()
+    var showsNewConversation = true
     
     var body: some View {
         ModelSelectorView(
@@ -45,16 +46,18 @@ struct ToolbarView: View {
         }
         AutomaticReadAloudToggle()
         
-        Button(action: onNewConversationTap) {
-            Image(systemName: "square.and.pencil")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(height: 20)
-                .padding(5)
+        if showsNewConversation {
+            Button(action: onNewConversationTap) {
+                Image(systemName: "square.and.pencil")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 20)
+                    .padding(5)
+            }
+            .buttonStyle(PlainButtonStyle())
+            .keyboardShortcut(KeyEquivalent("n"), modifiers: .command)
         }
-        .buttonStyle(PlainButtonStyle())
-        .keyboardShortcut(KeyEquivalent("n"), modifiers: .command)
     }
 }
 

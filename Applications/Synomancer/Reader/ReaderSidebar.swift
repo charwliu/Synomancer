@@ -137,6 +137,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var showsPublicationBookmarkButton = true
     var usesPublicationPopovers = false
     var spreadChapterTitle: String? = nil
+    var currentChapterTitle: String? = nil
     var publicationReadingStatus: String? = nil
     var independentAI: Binding<Bool>? = nil
     var usesFullReader = false
@@ -161,6 +162,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.readerPDFModeToolbarHeight) private var sharedModeToolbarHeight
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
+    @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
     private var pdfSidebarInsetsChanged: ((ReaderPDFSidebarInsets) -> Void)?
     private var pdfModeToolbarHeight: Binding<CGFloat>?
     #endif
@@ -192,6 +194,13 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private var controlsVisible: Bool { isActive && controls?.hidden != true }
+    private var showsNativeEbookToolbar: Bool {
+        #if os(macOS)
+        usesNativeEbookTitlebar && publicationTitle != nil
+        #else
+        false
+        #endif
+    }
 
     private var showsLocalPanel: Bool {
         #if os(macOS)
@@ -328,7 +337,30 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         }
         #if os(macOS)
         .toolbar {
-            if !usesFullReader, !placesDocumentToolbarAboveColumns, isActive {
+            if showsNativeEbookToolbar, let publicationTitle, isActive {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 12) {
+                        publicationNavigation
+                        VStack(spacing: 1) {
+                            Text(publicationTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            if let currentChapterTitle, !currentChapterTitle.isEmpty, currentChapterTitle != publicationTitle {
+                                Text(currentChapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        publicationTools
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .menuIndicator(.hidden)
+                    .readerTitlebarControls()
+                    .opacity(controlsVisible ? 1 : 0)
+                    .disabled(!controlsVisible)
+                    .accessibilityHidden(!controlsVisible)
+                    .accessibilityIdentifier("ReaderEbookWindowToolbar")
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else if !usesFullReader, !placesDocumentToolbarAboveColumns, isActive {
                 ToolbarItem(placement: .primaryAction) {
                     ReaderWindowToolbarStrip {
                         if publicationTitle != nil {
@@ -378,7 +410,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             if let publicationTitle {
                 withStableTopInset { statusBarInset in
                     VStack(spacing: 0) {
-                        publicationHeader(publicationTitle)
+                        if !showsNativeEbookToolbar { publicationHeader(publicationTitle) }
                         reader()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             #if os(iOS)

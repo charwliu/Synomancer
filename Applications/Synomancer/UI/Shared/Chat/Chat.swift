@@ -17,10 +17,14 @@ struct Chat: View, Sendable {
     @AppStorage("defaultMLXModel") private var defaultMLXModel: String = ""
     @State var showMenu = false
     
-    init(languageModelStore: LanguageModelStore, conversationStore: ConversationStore, appStore: AppStore) {
+    private let detailOnly: Bool
+
+    init(languageModelStore: LanguageModelStore, conversationStore: ConversationStore,
+         appStore: AppStore, detailOnly: Bool = false) {
         _languageModelStore = State(initialValue: languageModelStore)
         _conversationStore = State(initialValue: conversationStore)
         _appStore = State(initialValue: appStore)
+        self.detailOnly = detailOnly
     }
     
     func toggleMenu() {
@@ -151,7 +155,9 @@ struct Chat: View, Sendable {
                 onConversationDelete: onConversationDelete,
                 onDeleteDailyConversations: conversationStore.deleteDailyConversations,
                 userInitials: userInitials,
-                copyChat: copyChat
+                copyChat: copyChat,
+                detailOnly: detailOnly,
+                onRenameConversation: conversationStore.rename
             )
 #else
             SideBarStack(sidebarWidth: 300,showSidebar: $showMenu, sidebar: {

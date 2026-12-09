@@ -1,5 +1,29 @@
 import Foundation
 
+enum ReaderWindowKind: Hashable {
+    case pdf, ebooks
+
+    init(format: ReaderFormat) {
+        self = format == .pdf ? .pdf : .ebooks
+    }
+
+    init?(url: URL) {
+        guard url.isFileURL, let format = ReaderFormat(rawValue: url.pathExtension.lowercased()) else { return nil }
+        self.init(format: format)
+    }
+
+    var id: String {
+        switch self {
+        case .pdf: "reader-pdfs"
+        case .ebooks: "reader-ebooks"
+        }
+    }
+
+    static func ebookFileID(_ url: URL) -> String {
+        "file:" + url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+}
+
 struct ReaderTabs {
     enum Selection: Hashable {
         case library

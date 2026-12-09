@@ -3953,6 +3953,9 @@ struct ReaderPDFView: View {
     }
 
     private var aiPanel: some View {
+        #if os(macOS)
+        ApplicationEntry(chatDetailOnly: true)
+        #else
         var panel = ReaderBookAIPanel(book: book, revisionID: revision?.id,
                           pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
                                                       allowsCopying: canExtractText), readSelection: {
@@ -3973,6 +3976,7 @@ struct ReaderPDFView: View {
                     .padding(10)
             }
         }
+        #endif
     }
 
     private func aiCurrentText() -> ReaderAICurrentText? {

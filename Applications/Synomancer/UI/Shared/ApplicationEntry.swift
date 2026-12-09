@@ -16,6 +16,7 @@ import SwiftUI
 import SwiftData
 
 struct ApplicationEntry: View {
+    var chatDetailOnly = false
     @AppStorage("colorScheme") private var colorScheme: AppColorScheme = .system
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false
     @State private var languageModelStore = LanguageModelStore.shared
@@ -25,11 +26,11 @@ struct ApplicationEntry: View {
     
     var body: some View {
         VStack {
-            switch appStore.appState {
-            case .chat:
-                Chat(languageModelStore: languageModelStore, conversationStore: conversationStore, appStore: appStore)
-            case .voice:
+            if !chatDetailOnly && appStore.appState == .voice {
                 Voice(languageModelStore: languageModelStore, conversationStore: conversationStore, appStore: appStore)
+            } else {
+                Chat(languageModelStore: languageModelStore, conversationStore: conversationStore,
+                     appStore: appStore, detailOnly: chatDetailOnly)
             }
         }
         .task {
