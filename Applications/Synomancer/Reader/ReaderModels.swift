@@ -738,6 +738,7 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     let standard: Standard?
     let color: ReaderPDFAnnotationStyle.Color
     var revisionLine: String? = nil
+    var image: ReaderPDFSignatureAppearance? = nil
 
     static let standardStamps = Standard.allCases.map { Self(text: $0.label, standard: $0, color: $0.color) }
     var id: String { standard?.rawValue ?? text }
@@ -765,6 +766,13 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     var isValid: Bool {
         Self.isValidLabel(text) && color.isValid
             && (revisionLine.map { standard == .revised && Self.isValidLabel($0) } ?? true)
+            && hasValidImage
+    }
+
+    private var hasValidImage: Bool {
+        guard let image else { return true }
+        guard case .image = image else { return false }
+        return standard == nil && revisionLine == nil && image.isValid
     }
 
     func applied(at date: Date = .now, timeZone: TimeZone = .current) -> Self {

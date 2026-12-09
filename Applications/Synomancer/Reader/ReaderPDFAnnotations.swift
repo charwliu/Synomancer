@@ -1069,6 +1069,10 @@ enum ReaderPDFAnnotations {
     }
 
     static func drawStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext, showsFrame: Bool = true) {
+        if let image = stamp.image?.image() {
+            context.draw(image, in: bounds)
+            return
+        }
         guard bounds.width > 2, bounds.height > 2 else { return }
         context.saveGState()
         defer { context.restoreGState() }

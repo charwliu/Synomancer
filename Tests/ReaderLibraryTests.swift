@@ -3949,10 +3949,14 @@ struct ReaderLibraryTests {
         print("Image and standard web and page links survived the library revision pipeline")
 
         // Place another image on the same page to make sure deletion only removes the selected image.
-        let otherName = ReaderPDFPageContent.ImageID.makeName()
-        let otherImage = ReaderPDFPageContent.Region(pageID: pages[0], bounds: CGRect(x: 15, y: 25, width: 75, height: 35))
+        let visible = CGRect(x: 15, y: 25, width: 75, height: 55)
+        let otherImage = try ReaderPDFPageContent.pasteImage(cropData, on: pages[0], in: visible, pageRotation: 0,
+                                                            copiedSize: CGSize(width: 24, height: 24))
+        precondition(otherImage.region.bounds.size == CGSize(width: 24, height: 24))
+        precondition(otherImage.region.bounds.midX == visible.midX && otherImage.region.bounds.midY == visible.midY)
+        let otherName = otherImage.name!
         try ReaderPDFExportData.writeSnapshot(of: linked, to: snapshot)
-        let addOther = try await library.queuePDFEdit(.image(.init(region: otherImage, data: cropData, name: otherName)),
+        let addOther = try await library.queuePDFEdit(.image(otherImage),
             input: snapshot, inserted: nil, scope: book.generation, expectedParent: withLanding.id, pages: pages)
         let twoImages = try await library.commitPDFEdit(addOther).revision
         let twoImagesFile = try await library.file(for: twoImages)
@@ -3976,7 +3980,42 @@ struct ReaderLibraryTests {
         precondition(restored?.revision?.id == twoImages.id)
         print("PDF image deletion removed the selected image, preserved the other image and links, and retained the undo revision")
 
-        let bytes = try Data(contentsOf: deletionFile)
+        // Put the cut image back onto the second page through the normal revision transaction.
+        try await library.choosePDFRevision(deletion.revision.id, for: book.id, expected: twoImages.id)
+        let rotatedPaste = try ReaderPDFPageContent.pasteImage(imageData as Data, on: pages[1], in: visible, pageRotation: 90,
+                                                               copiedSize: CGSize(width: 30, height: 15))
+        precondition(rotatedPaste.region.bounds.size == CGSize(width: 15, height: 30))
+        let paste = try ReaderPDFPageContent.pasteImage(cropData, on: pages[1], in: visible, pageRotation: 0)
+        try ReaderPDFExportData.writeSnapshot(of: deletionDocument, to: snapshot)
+        let pasteEdit = try await library.queuePDFEdit(.image(paste), input: snapshot, inserted: nil,
+            scope: book.generation, expectedParent: deletion.revision.id, pages: pages)
+        let pasted = try await library.commitPDFEdit(pasteEdit).revision
+        let pastedFile = try await library.file(for: pasted)
+        let pastedDocument = PDFDocument(url: pastedFile)!
+        precondition(ReaderPDFPageContent.placedImages(on: pastedDocument.page(at: 0)!).map(\.id.name) == [otherName])
+        let pastedImages = ReaderPDFPageContent.placedImages(on: pastedDocument.page(at: 1)!)
+        precondition(pastedImages.count == 1 && pastedImages[0].id.name == paste.name)
+        precondition(abs(pastedImages[0].bounds.midX - visible.midX) < 0.002)
+        precondition(abs(pastedImages[0].bounds.midY - visible.midY) < 0.002)
+        print("Copied and cut PDF images pasted as new objects on the same page and another page")
+
+        let stamp = try ReaderPDFPageContent.imageStamp(from: paste, bookID: book.id, pageIndex: 1, pageRotation: 0)
+        let sidewaysStamp = try ReaderPDFPageContent.imageStamp(from: rotatedPaste, bookID: book.id, pageIndex: 1, pageRotation: 90)
+        let sidewaysPixels = sidewaysStamp.stamp?.image?.image()
+        precondition(abs(Double(sidewaysPixels?.width ?? 0) / Double(sidewaysPixels?.height ?? 1) - 0.5) < 0.06)
+        precondition(stamp.kind == .stamp && stamp.hasValidGeometry)
+        try await library.applyPDFMarkEdits([.init(before: nil, after: stamp)], for: book.id)
+        let storedStamp = try await library.pdfMarks(for: book.id).first { $0.id == stamp.id }!
+        precondition(storedStamp.stamp?.image == stamp.stamp?.image)
+        let stampPage = pastedDocument.page(at: 1)!
+        stampPage.addAnnotation(ReaderPDFAnnotations.annotation(for: storedStamp, on: stampPage)!)
+        let withStamp = PDFDocument(data: try ReaderPDFExportData.representation(of: pastedDocument))!
+        let stampAnnotations = withStamp.page(at: 1)!.annotations
+        precondition(stampAnnotations.contains { $0.type == "Stamp" && $0.hasAppearanceStream })
+        precondition(ReaderPDFPageContent.placedImages(on: withStamp.page(at: 1)!).count == 1)
+        print("Pasted image stamps persisted and exported as editable PDF Stamp annotations")
+
+        let bytes = try Data(contentsOf: pastedFile)
         for style in ReaderPDFPageContent.Redaction.allCases {
             let output = try await ReaderPDFPageContent.redactedCopy(of: bytes, pages: pages, regions: [linkRegion], style: style)
             let redacted = PDFDocument(data: output)!

@@ -1532,6 +1532,17 @@ final class ReaderPDFNavigationView: PDFView {
         return readingRegion(around: point, on: page)
     }
 
+    #if os(macOS)
+    func imagePasteBounds(on page: PDFPage, obscuredTop: CGFloat) -> CGRect? {
+        guard var viewport = visibleReadingRect(on: page) else { return nil }
+        let obscured = min(viewport.height, max(0, obscuredTop))
+        if isFlipped { viewport.origin.y += obscured }
+        viewport.size.height -= obscured
+        let bounds = convert(viewport, to: page).intersection(page.bounds(for: .cropBox))
+        return bounds.isEmpty ? nil : bounds
+    }
+    #endif
+
     private func visibleReadingRect(on page: PDFPage) -> CGRect? {
         guard window != nil, let document, page.document === document else { return nil }
         #if os(iOS)

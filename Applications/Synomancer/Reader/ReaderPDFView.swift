@@ -2755,6 +2755,9 @@ struct ReaderPDFView: View {
         let imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)? = if pageContentTool == .image {
             { imageContextMenu(at: $0) }
         } else { nil }
+        let pasteImage: (() -> Bool)? = if canPastePageImage {
+            { pastePageImage() }
+        } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
@@ -2766,6 +2769,7 @@ struct ReaderPDFView: View {
                                      inlineTextDragCursor: inlineTextDragCursor,
                                      deleteImage: deleteImage,
                                      imageMenu: imageMenu,
+                                     pasteImage: pasteImage,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      toggleControls: pane == nil ? toggleControls : nil,
@@ -4627,6 +4631,10 @@ struct ReaderPDFView: View {
         controls?.show()
         tools = .edit
         pageContentTool = tool
+        if tool == .image {
+            pane?.activate()
+            pdfView.window?.makeFirstResponder(pdfView)
+        }
         pageLinkIsWeb = false
         pageLinkNumber = String(pageIndex + 1)
         if tool != .image, let selection { pageContentRegions = contentRegions(for: selection) }
@@ -4957,9 +4965,13 @@ struct ReaderPDFView: View {
     }
 
     private var canDeletePageImage: Bool {
+        canPastePageImage && pageContentTool == .image && pageImageSelection != nil
+    }
+
+    private var canPastePageImage: Bool {
         isTabActive && !showingPages && !pansPDF && !croppingPageImage && !importingPageImage
-            && (pane?.isReading ?? true) && pageContentTool == .image && canEditBodyText
-            && pageImageSelection != nil && pageImageDrag == nil
+            && (pane?.isReading ?? true) && pageImageDrag == nil && !redacting
+            && (tools == .edit ? canEditBodyText : canAnnotate && !revisionIsBusy && !writingMarks)
     }
 
     private func deleteSelectedPageImage() {
@@ -5001,7 +5013,12 @@ struct ReaderPDFView: View {
             let pixels = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 8192)
             let data = try ReaderPDFPageContent.pngData(for: image.preview(using: pixels, pageRotation: page.rotation) ?? pixels)
             let item = NSPasteboardItem()
-            guard item.setData(data, forType: .png) else { throw ReaderFailure.unsupportedPDFEdit }
+            let size = page.rotation.isMultiple(of: 180) ? image.bounds.size
+                : CGSize(width: image.bounds.height, height: image.bounds.width)
+            let sizeData = try JSONEncoder().encode(size)
+            guard item.setData(data, forType: .png), item.setData(sizeData, forType: Self.pageImageSizeType) else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             guard pasteboard.writeObjects([item]) else { throw ReaderFailure.unsupportedPDFEdit }
@@ -5010,6 +5027,37 @@ struct ReaderPDFView: View {
             operationError = error.localizedDescription
             return false
         }
+    }
+
+    private static let pageImageSizeType = NSPasteboard.PasteboardType("com.synomancer.notebook.pdf-image-size")
+
+    private func pastePageImage() -> Bool {
+        guard canPastePageImage, let document, pdfView.document === document,
+              let page = pdfView.readingFocusPage else { return false }
+        let index = document.index(for: page)
+        guard pageIDs.indices.contains(index),
+              let visible = pdfView.imagePasteBounds(on: page, obscuredTop: overlaidToolbarHeight) else { return false }
+        let formats: [NSPasteboard.PasteboardType] = [.png, .tiff, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier)]
+        guard let item = NSPasteboard.general.pasteboardItems?.first(where: { item in formats.contains(where: item.types.contains) }),
+              let data = formats.lazy.compactMap({ item.data(forType: $0) }).first else { return false }
+        let size = item.data(forType: Self.pageImageSizeType).flatMap { try? JSONDecoder().decode(CGSize.self, from: $0) }
+        do {
+            let image = try ReaderPDFPageContent.pasteImage(data, on: pageIDs[index], in: visible,
+                                                            pageRotation: page.rotation, copiedSize: size)
+            if tools == .edit {
+                if pageContentTool != .image { selectPageContentTool(.image) }
+                performEdit(.image(image))
+            } else {
+                let stamp = try ReaderPDFPageContent.imageStamp(from: image, bookID: book.id, pageIndex: index,
+                                                                pageRotation: page.rotation)
+                closeAnnotationProperties()
+                endDrawing()
+                persist([stamp])
+            }
+        } catch {
+            operationError = error.localizedDescription
+        }
+        return true
     }
 
     private func rotatePageImage(_ quarterTurns: Int) {
@@ -8045,6 +8093,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let inlineTextDragCursor: () -> NSCursor?
     let deleteImage: (() -> Void)?
     let imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)?
+    let pasteImage: (() -> Bool)?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -8093,6 +8142,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var inlineTextDragCursor: (() -> NSCursor?)?
         var deleteImage: (() -> Void)?
         var imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)?
+        var pasteImage: (() -> Bool)?
         private var appliedAnnotationCursor: NSCursor?
         private var annotationTrackingArea: NSTrackingArea?
         private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
@@ -8125,7 +8175,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             }
             if applyMarkupOnSelection == nil { markupMouseDown = nil }
             if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords
-                && selectAnnotation == nil && dragNote == nil && annotationCursor == nil && deleteImage == nil && imageMenu == nil {
+                && selectAnnotation == nil && dragNote == nil && annotationCursor == nil
+                && deleteImage == nil && imageMenu == nil && pasteImage == nil {
                 stop()
                 return
             }
@@ -8399,11 +8450,15 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
 
         private func handlePageKey(_ event: NSEvent) -> Bool {
             guard event.type == .keyDown, let view, let window = view.window, event.window === window,
-                  !view.isHiddenOrHasHiddenAncestor,
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  !view.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
                   let responder = window.firstResponder as? NSView, responder.isDescendant(of: view),
                   !(responder is NSTextView) else { return false }
             let key = event.charactersIgnoringModifiers
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if modifiers == .command, key?.lowercased() == "v", !event.isARepeat {
+                return pasteImage?() == true
+            }
+            guard modifiers.isEmpty else { return false }
             if let deleteImage,
                [KeyEquivalent.delete, .deleteForward].contains(where: { String($0.character) == key }) {
                 if !event.isARepeat { deleteImage() }
@@ -8566,6 +8621,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         context.coordinator.inlineTextDragCursor = inlineTextDragCursor
         context.coordinator.deleteImage = deleteImage
         context.coordinator.imageMenu = imageMenu
+        context.coordinator.pasteImage = pasteImage
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -8593,6 +8649,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         coordinator.inlineTextDragCursor = nil
         coordinator.deleteImage = nil
         coordinator.imageMenu = nil
+        coordinator.pasteImage = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false

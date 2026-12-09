@@ -30,15 +30,62 @@ enum ReaderPDFPageContent {
 
         func graphicsImage() throws -> CGImage {
             guard let data, !data.isEmpty, data.count <= Self.maximumBytes,
-                  let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 4096,
-                ] as CFDictionary)
+                  let image = ReaderPDFPageContent.decodeImage(data, maximumSide: 4096)
             else { throw ReaderFailure.storage(String(localized: "Could not open this image.")) }
             return image
         }
+    }
+
+    static func pasteImage(_ data: Data, on pageID: String, in visible: CGRect,
+                           pageRotation: Int, copiedSize: CGSize? = nil) throws -> Image {
+        guard visible.width >= 1, visible.height >= 1,
+              [visible.minX, visible.minY, visible.width, visible.height].allSatisfy(\.isFinite),
+              let pixels = decodeImage(data, maximumSide: data.count <= Image.maximumBytes ? 4096 : 2048)
+        else { throw ReaderFailure.storage(String(localized: "Could not open this image.")) }
+        let encoded = data.count <= Image.maximumBytes ? data : try pngData(for: pixels)
+        let sideways = !pageRotation.isMultiple(of: 180)
+        let intrinsic = CGSize(width: sideways ? pixels.height : pixels.width, height: sideways ? pixels.width : pixels.height)
+        let room = visible.insetBy(dx: min(12, visible.width * 0.05, (visible.width - 1) / 2),
+                                   dy: min(12, visible.height * 0.05, (visible.height - 1) / 2))
+        let defaultScale = min(room.width * 0.5 / intrinsic.width, room.height * 0.5 / intrinsic.height, 1)
+        let desired: CGSize
+        if let copiedSize, copiedSize.width.isFinite, copiedSize.height.isFinite,
+           copiedSize.width > 0, copiedSize.height > 0 {
+            desired = sideways ? CGSize(width: copiedSize.height, height: copiedSize.width) : copiedSize
+        } else {
+            desired = CGSize(width: intrinsic.width * defaultScale, height: intrinsic.height * defaultScale)
+        }
+        let fit = min(1, room.width / desired.width, room.height / desired.height)
+        let width = max(1, desired.width * fit)
+        let height = max(1, desired.height * fit)
+        let bounds = CGRect(x: room.midX - width / 2, y: room.midY - height / 2, width: width, height: height)
+        return Image(region: .init(pageID: pageID, bounds: bounds), data: encoded, name: ImageID.makeName())
+    }
+
+    static func imageStamp(from image: Image, bookID: String, pageIndex: Int, pageRotation: Int) throws -> ReaderPDFMark {
+        guard let data = image.data, let pixels = decodeImage(data, maximumSide: 640) else {
+            throw ReaderFailure.storage(String(localized: "Could not create an image stamp."))
+        }
+        let turns = pageRotation % 360
+        let transform = CGAffineTransform(scaleX: CGFloat(pixels.width), y: CGFloat(pixels.height))
+            .concatenating(.init(rotationAngle: CGFloat(turns) * .pi / 180))
+        let placement = PlacedImage(id: .init(name: "", occurrence: 0), transform: transform)
+        let oriented = turns == 0 ? pixels : placement.preview(using: pixels, pageRotation: 0)
+        guard let oriented, let appearance = ReaderPDFSignatureAppearance.importingImage(try pngData(for: oriented))
+        else { throw ReaderFailure.storage(String(localized: "Could not create an image stamp.")) }
+        let label = String(localized: "Image Stamp")
+        let stamp = ReaderPDFStamp(text: label, standard: nil, color: ReaderPDFStamp.Standard.draft.color, image: appearance)
+        return .init(bookID: bookID, pageIndex: pageIndex, pageID: image.region.pageID, bounds: image.region.bounds,
+                     kind: .stamp, contents: label, stamp: stamp)
+    }
+
+    private static func decodeImage(_ data: Data, maximumSide: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumSide,
+        ] as CFDictionary)
     }
 
     struct ImageID: Codable, Sendable, Equatable {
