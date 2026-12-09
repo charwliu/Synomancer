@@ -466,7 +466,6 @@ struct ReaderPDFView: View {
     @GestureState private var draggingBodyText = false
     @GestureState private var resizingBodyText: Int?
     @State private var bodyTextMoveOrigin: CGRect?
-    @FocusState private var bodyTextFocused: Bool
     @State private var selectedAnnotationFrame: CGRect?
     @State private var selectedMarkupFrames: [CGRect] = []
     @State private var hiddenInlineTextID: String?
@@ -618,10 +617,13 @@ struct ReaderPDFView: View {
     }
 
     private struct BodyTextDraft {
+        let id = UUID()
         let pageID: String
         let original: ReaderPDFBodyText.Line?
         let initialStyle: ReaderPDFTextStyle
         let initialFrame: CGRect
+        let clickOffset: CGPoint
+        let insertionOffset: Int?
         var frame: CGRect
     }
 
@@ -5665,7 +5667,8 @@ struct ReaderPDFView: View {
             bodyTextStyle.size = min(144, max(4, font?.pointSize ?? 13))
             bodyTextStyle.fontName = ReaderPDFBodyText.installedFont(for: selection, on: page, size: bodyTextStyle.size)?.fontName
                 ?? font?.fontName
-            bodyTextStyle.foreground = color.flatMap { ReaderPDFAnnotationStyle.Color(Color(nsColor: $0)) }
+            bodyTextStyle.foreground = ReaderPDFBodyText.originalForeground(for: selection, on: page)
+                ?? color.flatMap { ReaderPDFAnnotationStyle.Color(Color(nsColor: $0)) }
             bodyTextAlignment = .left
         }
         let crop = page.bounds(for: .cropBox)
@@ -5680,8 +5683,14 @@ struct ReaderPDFView: View {
         }
         bodyText = original?.string ?? ""
         bodyTextHoverFrame = nil
-        bodyTextDraft = BodyTextDraft(pageID: pageID, original: original,
-                                      initialStyle: bodyTextStyle, initialFrame: frame, frame: frame)
+        let viewport = annotationFrame(frame, on: page)
+        let click = viewPoint(pdfView.convert(point, from: page))
+        let insertionOffset = if let paragraph, let lines {
+            ReaderPDFBodyText.insertionOffset(at: point, on: page, lines: lines, ranges: paragraph.ranges)
+        } else { nil as Int? }
+        bodyTextDraft = BodyTextDraft(pageID: pageID, original: original, initialStyle: bodyTextStyle, initialFrame: frame,
+                                      clickOffset: CGPoint(x: click.x - viewport.minX, y: click.y - viewport.minY),
+                                      insertionOffset: insertionOffset, frame: frame)
         refreshBodyTextFrame()
     }
 
@@ -5690,71 +5699,67 @@ struct ReaderPDFView: View {
         if bodyTextViewport != frame { bodyTextViewport = frame }
     }
 
-    private var bodyTextEditorVerticalPadding: CGFloat {
+    private var bodyTextEditorPadding: CGFloat {
         max(4, bodyTextStyle.size * pdfView.scaleFactor * 0.3)
     }
 
     private func bodyTextOutlineFrame(_ frame: CGRect) -> CGRect {
+        let padding = bodyTextEditorPadding
+        return bodyTextContentFrame(frame).insetBy(dx: -padding, dy: -padding)
+    }
+
+    private func bodyTextContentFrame(_ frame: CGRect) -> CGRect {
         let fontSize = bodyTextStyle.size * max(pdfView.scaleFactor, 0.01)
         let guide = NSFont(name: bodyTextStyle.fontName ?? "", size: fontSize) ?? .systemFont(ofSize: fontSize)
         let width = max(32, frame.width)
-        let minimumHeight: CGFloat = bodyTextDraft?.original == nil ? max(18, frame.height) : 18
+        let keepsOriginalHeight = bodyText == bodyTextDraft?.original?.string
+            && bodyTextDraft?.frame.width == bodyTextDraft?.initialFrame.width
+        let minimumHeight = keepsOriginalHeight ? max(18, frame.height) : 18
         let usedHeight = (bodyText as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: guide]).height
         return CGRect(origin: frame.origin, size: CGSize(width: width, height: max(minimumHeight, ceil(usedHeight) + 4)))
-            .insetBy(dx: 0, dy: -bodyTextEditorVerticalPadding)
     }
 
+    @ViewBuilder
     private func bodyTextEditor(in frame: CGRect) -> some View {
-        let fontSize = bodyTextStyle.size * max(pdfView.scaleFactor, 0.01)
-        let font = bodyTextStyle.fontName.map { Font.custom($0, size: fontSize) } ?? .system(size: fontSize)
-        let alignment: TextAlignment = switch bodyTextAlignment {
-        case .left, .justified: .leading
-        case .center: .center
-        case .right: .trailing
-        }
-        let outline = bodyTextOutlineFrame(frame)
-        let width = outline.width
-        let editorHeight = outline.height
-        let verticalPadding = bodyTextEditorVerticalPadding
-        return VStack(spacing: 0) {
-            TextField("Page Text", text: $bodyText, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(font)
-                .multilineTextAlignment(alignment)
-                .foregroundStyle(bodyTextStyle.foreground?.swiftUI ?? .black)
-                .frame(width: width, alignment: .topLeading)
-                .frame(minHeight: editorHeight - 2 * verticalPadding, alignment: .topLeading)
-                .focused($bodyTextFocused)
-        }
-        .background(Color.white)
-        .background(alignment: .topLeading) {
-            if let draft = bodyTextDraft, draft.original != nil, let page = bodyTextEditingPage {
-                let original = annotationFrame(draft.initialFrame, on: page)
-                Color.white.frame(width: original.width, height: original.height)
-                    .offset(x: original.minX - frame.minX, y: original.minY - frame.minY)
-                    .allowsHitTesting(false)
+        if let draft = bodyTextDraft {
+            let fontSize = bodyTextStyle.size * max(pdfView.scaleFactor, 0.01)
+            let font = NSFont(name: bodyTextStyle.fontName ?? "", size: fontSize) ?? .systemFont(ofSize: fontSize)
+            let color = bodyTextStyle.foreground.flatMap { NSColor(cgColor: $0.cgColor) } ?? .black
+            let alignment: NSTextAlignment = switch bodyTextAlignment {
+            case .left: .left
+            case .center: .center
+            case .right: .right
+            case .justified: .justified
             }
+            let inner = bodyTextContentFrame(frame)
+            let outer = bodyTextOutlineFrame(frame)
+            ZStack(alignment: .topLeading) {
+                if draft.original != nil, let page = bodyTextEditingPage {
+                    let original = annotationFrame(draft.initialFrame, on: page)
+                    Color.white.frame(width: original.width, height: original.height)
+                        .offset(x: original.minX - outer.minX, y: original.minY - outer.minY)
+                        .allowsHitTesting(false)
+                }
+                ReaderPDFBodyTextEditor(text: $bodyText, font: font, color: color, alignment: alignment,
+                    click: draft.clickOffset, insertionOffset: draft.insertionOffset,
+                    save: { finishBodyText(save: true) }, cancel: { finishBodyText(save: false) })
+                    .id(draft.id)
+                    .frame(width: inner.width, height: inner.height)
+                    .background(Color.white)
+                    .overlay { Rectangle().strokeBorder(Color.accentColor).allowsHitTesting(false) }
+                    .padding(bodyTextEditorPadding)
+            }
+            .frame(width: outer.width, height: outer.height, alignment: .topLeading)
+            .overlay { Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3])).allowsHitTesting(false) }
+            .overlay(alignment: .top) { bodyTextMoveEdge(horizontal: true) }
+            .overlay(alignment: .bottom) { bodyTextMoveEdge(horizontal: true) }
+            .overlay(alignment: .leading) { bodyTextMoveEdge(horizontal: false) }
+            .overlay(alignment: .trailing) { bodyTextMoveEdge(horizontal: false) }
+            .overlay(alignment: .leading) { bodyTextResizeHandle(fromLeft: true).offset(x: -8) }
+            .overlay(alignment: .trailing) { bodyTextResizeHandle(fromLeft: false).offset(x: 8) }
+            .position(x: outer.midX, y: outer.midY)
         }
-        .padding(.vertical, verticalPadding)
-        .overlay { Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
-        .overlay(alignment: .top) { bodyTextMoveEdge(horizontal: true) }
-        .overlay(alignment: .bottom) { bodyTextMoveEdge(horizontal: true) }
-        .overlay(alignment: .leading) { bodyTextMoveEdge(horizontal: false) }
-        .overlay(alignment: .trailing) { bodyTextMoveEdge(horizontal: false) }
-        .overlay(alignment: .leading) { bodyTextResizeHandle(fromLeft: true) }
-        .overlay(alignment: .trailing) { bodyTextResizeHandle(fromLeft: false) }
-        .background {
-            Button("Save Page Text") { finishBodyText(save: true) }
-                .keyboardShortcut(.return, modifiers: .command)
-                .frame(width: 0, height: 0)
-                .clipped()
-                .accessibilityHidden(true)
-        }
-        .onExitCommand { finishBodyText(save: false) }
-        .task { bodyTextFocused = true }
-        .frame(width: width, height: editorHeight, alignment: .topLeading)
-        .position(x: outline.midX, y: outline.midY)
     }
 
     private func bodyTextMoveEdge(horizontal: Bool) -> some View {
@@ -5786,8 +5791,8 @@ struct ReaderPDFView: View {
     }
 
     private func bodyTextResizeHandle(fromLeft: Bool) -> some View {
-        Circle().fill(Color(nsColor: .windowBackgroundColor))
-            .overlay { Circle().strokeBorder(Color.accentColor, lineWidth: 1.4) }
+        Rectangle().fill(.white)
+            .overlay { Rectangle().strokeBorder(.blue, lineWidth: 1.4) }
             .frame(width: 10, height: 10)
             .padding(3)
             .contentShape(.rect)
@@ -5799,7 +5804,9 @@ struct ReaderPDFView: View {
                 .onChanged { value in
                     guard var draft = bodyTextDraft, let index = pageIDs.firstIndex(of: draft.pageID),
                           let page = document?.page(at: index), page.rotation == 0 else { return }
-                    let x = pdfView.convert(viewPoint(value.location), to: page).x
+                    let padding = bodyTextEditorPadding
+                    let point = CGPoint(x: value.location.x + (fromLeft ? padding : -padding), y: value.location.y)
+                    let x = pdfView.convert(viewPoint(point), to: page).x
                     let crop = page.bounds(for: .cropBox)
                     let left = fromLeft ? max(crop.minX, min(draft.frame.maxX - 24, x)) : draft.frame.minX
                     let right = fromLeft ? draft.frame.maxX : min(crop.maxX, max(draft.frame.minX + 24, x))
@@ -5816,7 +5823,6 @@ struct ReaderPDFView: View {
         bodyTextDraft = nil
         bodyTextMoveOrigin = nil
         bodyTextViewport = nil
-        bodyTextFocused = false
         guard save else { return }
         if let original = draft.original {
             if original.string == bodyText, draft.initialFrame == draft.frame, bodyTextStyle == draft.initialStyle,
@@ -8510,6 +8516,92 @@ private struct ReaderPDFImageCropSheet: View {
         }
         .padding(20)
         .frame(minWidth: 340)
+    }
+}
+
+private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    let font: NSFont
+    let color: NSColor
+    let alignment: NSTextAlignment
+    let click: CGPoint
+    let insertionOffset: Int?
+    let save: () -> Void
+    let cancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> Editor {
+        let editor = Editor(frame: .zero)
+        editor.isRichText = false
+        editor.importsGraphics = false
+        editor.allowsUndo = true
+        editor.drawsBackground = false
+        editor.focusRingType = .none
+        editor.textContainerInset = .zero
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.heightTracksTextView = false
+        editor.selectedTextAttributes = [.backgroundColor: NSColor.clear]
+        editor.setAccessibilityLabel(String(localized: "Page Text"))
+        editor.delegate = context.coordinator
+        editor.initialClick = click
+        editor.initialInsertionOffset = insertionOffset
+        return editor
+    }
+
+    func updateNSView(_ editor: Editor, context: Context) {
+        context.coordinator.text = $text
+        editor.save = save
+        editor.cancel = cancel
+        if editor.string != text, !editor.hasMarkedText() { editor.string = text }
+        if editor.font != font { editor.font = font }
+        if editor.textColor != color { editor.textColor = color }
+        if editor.alignment != alignment { editor.alignment = alignment }
+        editor.insertionPointColor = color
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>?
+
+        func textDidChange(_ notification: Notification) {
+            guard let editor = notification.object as? NSTextView else { return }
+            text?.wrappedValue = editor.string
+        }
+    }
+
+    final class Editor: NSTextView {
+        var initialClick: CGPoint?
+        var initialInsertionOffset: Int?
+        var save: (() -> Void)?
+        var cancel: (() -> Void)?
+
+        override func layout() {
+            super.layout()
+            guard let click = initialClick, !bounds.isEmpty, let window else { return }
+            initialClick = nil
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, self.window === window, window.makeFirstResponder(self) else { return }
+                if let textContainer { layoutManager?.ensureLayout(for: textContainer) }
+                let offset = initialInsertionOffset ?? characterIndexForInsertion(at: click)
+                setSelectedRange(NSRange(location: min(offset, (string as NSString).length), length: 0))
+            }
+        }
+
+        override func keyDown(with event: NSEvent) {
+            if !hasMarkedText() {
+                let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+                if modifiers == .command, event.charactersIgnoringModifiers == "\r" {
+                    save?()
+                    return
+                }
+                if modifiers.isEmpty, event.keyCode == 53 {
+                    cancel?()
+                    return
+                }
+            }
+            super.keyDown(with: event)
+        }
     }
 }
 

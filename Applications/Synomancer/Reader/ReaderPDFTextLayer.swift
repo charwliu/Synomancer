@@ -1080,6 +1080,7 @@ private struct PDFBodyTextShows {
         let operand: Range<Int>
         let replacement: Data
         let font: String?
+        let foreground: ReaderPDFAnnotationStyle.Color?
     }
 
     private struct State {
@@ -1087,12 +1088,35 @@ private struct PDFBodyTextShows {
         var leading: CGFloat = 0
         var rendering = 0
         var font: String?
+        var foreground: ReaderPDFAnnotationStyle.Color? = .init(red: 0, green: 0, blue: 0, alpha: 1)
+        var colorSpace: CGColorSpace?
     }
 
     let shows: [Show]
 
-    init(_ bytes: Data) throws {
+    init(_ bytes: Data, page: CGPDFPage? = nil) throws {
         var scanner = PDFScanner(bytes: bytes, cursor: 0)
+        let stream = page.map(CGPDFContentStreamCreateWithPage)
+        defer { if let stream { CGPDFContentStreamRelease(stream) } }
+
+        func colorSpace(named name: String) -> CGColorSpace? {
+            switch name {
+            case "DeviceGray": return CGColorSpaceCreateDeviceGray()
+            case "DeviceRGB": return CGColorSpaceCreateDeviceRGB()
+            case "DeviceCMYK": return CGColorSpaceCreateDeviceCMYK()
+            default: break
+            }
+            guard let stream, let resource = CGPDFContentStreamGetResource(stream, "ColorSpace", name) else { return nil }
+            var array: CGPDFArrayRef?
+            var kind: UnsafePointer<CChar>?
+            var profile: CGPDFStreamRef?
+            guard CGPDFObjectGetValue(resource, .array, &array), let array,
+                  CGPDFArrayGetName(array, 0, &kind), let kind, String(cString: kind) == "ICCBased",
+                  CGPDFArrayGetStream(array, 1, &profile), let profile else { return nil }
+            var format = CGPDFDataFormat.raw
+            guard let data = CGPDFStreamCopyData(profile, &format), format == .raw else { return nil }
+            return CGColorSpace(iccData: data)
+        }
         var state = State()
         var graphicsStack: [State] = []
         var line: CGAffineTransform?
@@ -1112,6 +1136,9 @@ private struct PDFBodyTextShows {
                     }
                     return CGFloat(value)
                 }
+            }
+            func foreground(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> ReaderPDFAnnotationStyle.Color {
+                .init(red: min(1, max(0, red)), green: min(1, max(0, green)), blue: min(1, max(0, blue)), alpha: 1)
             }
             switch keyword {
             case "BI":
@@ -1139,6 +1166,33 @@ private struct PDFBodyTextShows {
                 state.leading = try numbers(1)[0]
             case "Tf":
                 if let operand = operands.first, case .name(let font) = operand.kind { state.font = font }
+            case "g":
+                let gray = try numbers(1)[0]
+                state.foreground = foreground(gray, gray, gray)
+            case "rg":
+                let rgb = try numbers(3)
+                state.foreground = foreground(rgb[0], rgb[1], rgb[2])
+            case "k":
+                let cmyk = try numbers(4)
+                let source = CGColor(colorSpace: CGColorSpaceCreateDeviceCMYK(), components: cmyk + [1])
+                let rgb = source?.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)
+                state.foreground = rgb?.components.map { foreground($0[0], $0[1], $0[2]) }
+            case "cs":
+                if let operand = operands.first, case .name(let name) = operand.kind {
+                    state.colorSpace = colorSpace(named: name)
+                } else {
+                    state.colorSpace = nil
+                }
+                state.foreground = nil
+            case "sc", "scn":
+                if let space = state.colorSpace, let values = try? numbers(space.numberOfComponents),
+                   let color = CGColor(colorSpace: space, components: values + [1]),
+                   let rgb = color.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil),
+                   let components = rgb.components {
+                    state.foreground = foreground(components[0], components[1], components[2])
+                } else {
+                    state.foreground = nil
+                }
             case "Tr":
                 let value = try numbers(1)[0]
                 guard (0...7).contains(value) else { throw ReaderFailure.unsupportedPDFBodyText }
@@ -1159,7 +1213,8 @@ private struct PDFBodyTextShows {
                         }
                         if hasString {
                             shows.append(Show(origin: CGPoint(x: placement.tx, y: placement.ty), operand: operand.range,
-                                              replacement: Data((keyword == "TJ" ? "[]" : "()").utf8), font: state.font))
+                                              replacement: Data((keyword == "TJ" ? "[]" : "()").utf8), font: state.font,
+                                              foreground: state.foreground))
                         }
                     }
                 }
@@ -1186,6 +1241,11 @@ private struct PDFBodyTextShows {
 
 extension ReaderPDFBodyText {
     #if os(macOS)
+    static func originalForeground(for selection: PDFSelection, on page: PDFPage) -> ReaderPDFAnnotationStyle.Color? {
+        guard let pageRef = page.pageRef, let bytes = try? pageContent(pageRef) else { return nil }
+        return try? PDFBodyTextShows(bytes, page: pageRef).line(near: selection.bounds(for: page)).first?.foreground
+    }
+
     static func installedFont(for selection: PDFSelection, on page: PDFPage, size: CGFloat) -> NSFont? {
         guard let pageRef = page.pageRef, let bytes = try? pageContent(pageRef),
               let shows = try? PDFBodyTextShows(bytes).line(near: selection.bounds(for: page)),

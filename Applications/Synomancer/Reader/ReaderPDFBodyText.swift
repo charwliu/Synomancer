@@ -57,7 +57,18 @@ enum ReaderPDFBodyText {
     static func paragraphs(on page: PDFPage) -> [Paragraph] {
         guard page.rotation == 0 else { return [] }
         return ReaderPDFTranslation.searchColumns(on: page).flatMap { column in
-            column.compactMap { lines in
+            column.flatMap { rows in
+                var blocks: [[ReaderPDFTranslation.Line]] = []
+                for row in rows {
+                    if let block = blocks.last, let previous = block.last,
+                       continuesEditingParagraph(row, after: previous, first: block[0]) {
+                        blocks[blocks.count - 1].append(row)
+                    } else {
+                        blocks.append([row])
+                    }
+                }
+                return blocks
+            }.compactMap { lines in
                 let ranges = lines.compactMap(\.sourceRange)
                 guard ranges.count == lines.count else { return nil }
                 let bounds = lines.compactMap(\.bounds).reduce(CGRect.null) { result, row in
@@ -67,6 +78,23 @@ enum ReaderPDFBodyText {
                 return Paragraph(bounds: bounds, ranges: ranges)
             }
         }
+    }
+
+    private static func continuesEditingParagraph(_ next: ReaderPDFTranslation.Line, after previous: ReaderPDFTranslation.Line,
+                                                  first: ReaderPDFTranslation.Line) -> Bool {
+        let bulletMarkers: Set<Character> = ["•", "‣", "◦", "▪", "▫", "●", "○", "∙"]
+        if let marker = next.text.first, bulletMarkers.contains(marker) { return false }
+        guard let before = previous.bounds, let current = next.bounds else { return true }
+        let height = max(before.height, current.height)
+        guard min(before.height, current.height) >= height * 0.83 else { return false }
+        if let marker = first.text.first, bulletMarkers.contains(marker) {
+            let advance = current.midY - before.midY
+            let markerX = first.bounds?.minX ?? before.minX
+            let endsSentence = previous.text.last.map { ".!?。！？；;".contains($0) } ?? false
+            if endsSentence, current.minX <= markerX + height * 0.8 { return false }
+            return advance < height * 1.55 && current.minX >= markerX
+        }
+        return true
     }
 
     static func selections(for ranges: [Range<Int>], on page: PDFPage) -> [PDFSelection]? {
@@ -88,6 +116,24 @@ enum ReaderPDFBodyText {
             else { ReaderTranslationText.append(text, to: &result) }
         }
         return result
+    }
+
+    static func insertionOffset(at point: CGPoint, on page: PDFPage, lines: [PDFSelection],
+                                ranges: [Range<Int>]) -> Int? {
+        let character = page.characterIndex(at: point)
+        guard let index = ranges.firstIndex(where: { $0.contains(character) }), lines.indices.contains(index),
+              let source = page.string as NSString?, ranges[index].upperBound <= source.length,
+              let first = lines[index].string?.trimmingCharacters(in: .whitespacesAndNewlines).first else { return nil }
+        let range = ranges[index]
+        let raw = source.substring(with: NSRange(range)) as NSString
+        let visible = raw.range(of: String(first))
+        guard visible.location != NSNotFound else { return nil }
+        var prefix = paragraphText(Array(lines.prefix(index)))
+        if prefix.isEmpty { prefix = String(first) }
+        else { ReaderTranslationText.append(String(first), to: &prefix) }
+        let bounds = page.characterBounds(at: character)
+        let trailing = point.x > bounds.midX ? 1 : 0
+        return prefix.utf16.count - String(first).utf16.count + max(0, character - range.lowerBound - visible.location + trailing)
     }
 
     static func comparable(_ text: String) -> String {

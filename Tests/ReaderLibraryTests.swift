@@ -92,6 +92,9 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkPDFBodyText(in: root)
+            if let sample = CommandLine.arguments.dropFirst(2).first {
+                try checkPDFBodyTextSample(at: URL(fileURLWithPath: sample))
+            }
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-original-drawings" {
@@ -3774,8 +3777,11 @@ struct ReaderLibraryTests {
         let context = CGContext(input as CFURL, mediaBox: &box, nil)!
         context.beginPDFPage(nil)
         let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
-        func printLine(_ text: String, at y: CGFloat, x: CGFloat = 30) {
-            let string = NSAttributedString(string: text, attributes: [.font: font])
+        func printLine(_ text: String, at y: CGFloat, x: CGFloat = 30, color: CGColor = CGColor(gray: 0, alpha: 1),
+                       size: CGFloat = 18) {
+            let lineFont = size == 18 ? font : CTFontCreateWithName("Helvetica" as CFString, size, nil)
+            let string = NSAttributedString(string: text, attributes: [.font: lineFont,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color])
             let line = CTLineCreateWithAttributedString(string)
             context.textPosition = CGPoint(x: x, y: y)
             CTLineDraw(line, context)
@@ -3785,21 +3791,44 @@ struct ReaderLibraryTests {
         context.endPDFPage()
         context.beginPDFPage(nil)
         printLine("Another page", at: 190)
-        printLine("First wrapped line", at: 140, x: 47)
-        printLine("of this paragraph.", at: 118)
+        let blueInk = CGColor(srgbRed: 0.15, green: 0.25, blue: 0.55, alpha: 1)
+        printLine("First wrapped line", at: 140, x: 47, color: blueInk)
+        printLine("of this paragraph.", at: 118, color: blueInk)
         printLine("A separate paragraph", at: 72)
+        context.endPDFPage()
+        context.beginPDFPage(nil)
+        printLine("2. Chapter heading", at: 228, size: 20)
+        printLine("2.1 Section heading", at: 204, size: 16)
+        printLine("The first line of the body", at: 188, size: 13)
+        printLine("continues on the second line.", at: 174, size: 13)
+        printLine("The following points differ:", at: 146, size: 13)
+        printLine("• The first item wraps", at: 132, size: 13)
+        printLine("onto another line.", at: 117, x: 39, size: 13)
+        printLine("• The second item stands alone.", at: 102, size: 13)
+        printLine("The next paragraph starts here", at: 87, x: 38, size: 13)
+        printLine("and continues below.", at: 72, size: 13)
         context.endPDFPage()
         context.closePDF()
         let library = ReaderLibrary(root: root.appending(path: "Library"))
         let book = try await library.importBook(from: input)
-        let pages = ReaderPDFAnchor.originalPages(count: 2)
         let initialDocument = PDFDocument(url: input)!
+        let pages = ReaderPDFAnchor.originalPages(count: initialDocument.pageCount)
         let page = initialDocument.page(at: 0)!
         try await checkPDFAnnotationDeletionHistory(library: library, book: book, pageID: pages[0])
         let point = CGPoint(x: 42, y: 194)
         let selected = ReaderPDFBodyText.selection(at: point, on: page)!
         precondition(selected.string == "An original line")
         try checkPDFParagraphEdit(in: root, input: input, initialDocument: initialDocument, pageID: pages[1])
+        let paragraphPage = initialDocument.page(at: 2)!
+        try checkPDFParagraphBoundaries(on: paragraphPage, expected: [
+            ("2. Chapter heading", "2. Chapter heading"),
+            ("2.1 Section heading", "2.1 Section heading"),
+            ("The first line", "continues on the second line."),
+            ("The following points differ:", "The following points differ:"),
+            ("• The first item", "onto another line."),
+            ("• The second item", "stands alone."),
+            ("The next paragraph", "and continues below.")
+        ])
         try checkPDFMarkupClipboard(in: initialDocument, book: book, pageIDs: pages)
         let edit = ReaderPDFBodyText.Edit(pageID: pages[0], original: .init(point: point, string: selected.string!),
             text: "修订正文 Revised", frame: selected.bounds(for: page).insetBy(dx: -1, dy: 0),
@@ -4091,7 +4120,7 @@ struct ReaderLibraryTests {
         for style in ReaderPDFPageContent.Redaction.allCases {
             let output = try await ReaderPDFPageContent.redactedCopy(of: bytes, pages: pages, regions: [linkRegion], style: style)
             let redacted = PDFDocument(data: output)!
-            precondition(redacted.pageCount == 2)
+            precondition(redacted.pageCount == pages.count)
             for index in 0..<redacted.pageCount {
                 let page = redacted.page(at: index)!
                 precondition(page.annotations.isEmpty && (page.string ?? "").isEmpty)
@@ -4209,6 +4238,37 @@ struct ReaderLibraryTests {
         precondition(!ReaderPDFDeleteShortcut.matches(key("a", code: 0)))
     }
 
+    private static func checkPDFBodyTextSample(at url: URL) throws {
+        guard let document = PDFDocument(url: url), let page = (0..<document.pageCount).lazy.compactMap({ document.page(at: $0) })
+            .first(where: { $0.string?.contains("级别来自走势的递归结构") == true }) else {
+            preconditionFailure("Sample page was missing")
+        }
+        try checkPDFParagraphBoundaries(on: page, expected: [
+            ("2. 级别、周期与当下性", "2. 级别、周期与当下性"),
+            ("2.1 级别来自走势的递归结构", "2.1 级别来自走势的递归结构"),
+            ("级别不是人为指定的时间长度", "才能讨论力度、背驰和买卖点。"),
+            ("因此必须区分：", "因此必须区分："),
+            ("• K 线周期是观察工具", "日线；"),
+            ("• 走势级别是被观察对象", "结构层级；"),
+            ("• 一张 1 分钟图", "就是日线级别走势。"),
+            ("不同周期图如同不同倍数的显微镜", "常常需要切换到更小周期。")
+        ])
+        print("Original PDF body text headings, list items and paragraphs are independently editable")
+    }
+
+    private static func checkPDFParagraphBoundaries(on page: PDFPage, expected: [(String, String)]) throws {
+        let blocks = ReaderPDFBodyText.paragraphs(on: page).compactMap { block in
+            ReaderPDFBodyText.selections(for: block.ranges, on: page).map(ReaderPDFBodyText.paragraphText)
+        }.map(ReaderPDFBodyText.comparable)
+        for (start, end) in expected {
+            let prefix = ReaderPDFBodyText.comparable(start)
+            let suffix = ReaderPDFBodyText.comparable(end)
+            guard let block = blocks.first(where: { $0.hasPrefix(prefix) }), block.hasSuffix(suffix) else {
+                throw ReaderFailure.storage("Incorrect PDF paragraph boundary for \(start)")
+            }
+        }
+    }
+
     private static func checkPDFParagraphEdit(in root: URL, input: URL, initialDocument: PDFDocument, pageID: String) throws {
         let paragraphPage = initialDocument.page(at: 1)!
         let paragraphs = ReaderPDFBodyText.paragraphs(on: paragraphPage)
@@ -4218,17 +4278,26 @@ struct ReaderLibraryTests {
         let lines = ReaderPDFBodyText.selections(for: paragraph.ranges, on: paragraphPage)!
         let paragraphText = ReaderPDFBodyText.paragraphText(lines)
         precondition(paragraphText == "First wrapped line of this paragraph.")
+        let characterBounds = paragraphPage.characterBounds(at: paragraph.ranges[1].lowerBound)
+        let click = CGPoint(x: characterBounds.minX + characterBounds.width * 0.25, y: characterBounds.midY)
+        let caret = ReaderPDFBodyText.insertionOffset(at: click, on: paragraphPage, lines: lines, ranges: paragraph.ranges)
+        precondition(caret == "First wrapped line ".utf16.count)
+        let ink = ReaderPDFBodyText.originalForeground(for: lines[0], on: paragraphPage)!
+        precondition(abs(ink.red - 0.15) < 0.02 && abs(ink.green - 0.25) < 0.02 && abs(ink.blue - 0.55) < 0.02)
         let movedParagraph = root.appending(path: "Moved paragraph.pdf")
         try FileManager.default.copyItem(at: input, to: movedParagraph)
         let frame = CGRect(x: 104, y: paragraph.bounds.minY + 8, width: 270, height: paragraph.bounds.height)
         let paragraphEdit = ReaderPDFBodyText.Edit(pageID: pageID,
             original: .init(point: CGPoint(x: 54, y: 142), string: paragraphText, paragraphRanges: paragraph.ranges),
             text: "Edited searchable paragraph", frame: frame,
-            style: ReaderPDFTextStyle(fontName: "Helvetica", size: 18), alignment: .left)
+            style: ReaderPDFTextStyle(fontName: "Helvetica", size: 18, foreground: ink), alignment: .left)
         try ReaderPDFBodyText.write(paragraphEdit, on: 1, into: movedParagraph)
         let editedParagraphPDF = PDFDocument(url: movedParagraph)!
         let editedParagraphPage = editedParagraphPDF.page(at: 1)!
-        let movedText = editedParagraphPDF.findString(paragraphEdit.text, withOptions: []).first!.bounds(for: editedParagraphPage)
+        let movedSelection = editedParagraphPDF.findString(paragraphEdit.text, withOptions: []).first!
+        let movedText = movedSelection.bounds(for: editedParagraphPage)
+        let savedInk = ReaderPDFBodyText.originalForeground(for: movedSelection, on: editedParagraphPage)!
+        precondition(abs(savedInk.red - ink.red) < 0.02 && abs(savedInk.blue - ink.blue) < 0.02)
         precondition(abs(movedText.minX - frame.minX) <= 3 && abs(movedText.maxY - frame.maxY) <= 3)
         precondition(editedParagraphPage.string?.contains("First wrapped line") == false
             && editedParagraphPage.string?.contains("of this paragraph.") == false)
