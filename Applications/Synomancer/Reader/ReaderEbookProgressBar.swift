@@ -46,6 +46,7 @@ struct ReaderEbookProgressBar: View {
     var hidesWhenIdle = false
     var trailingControlWidth: CGFloat = 0
     var inBottomStatusArea = false
+    var registersPDFOverlay = false
     var pageJump: PageJump?
     var onInteractionChange: (Bool) -> Void = { _ in }
 
@@ -108,6 +109,13 @@ struct ReaderEbookProgressBar: View {
                         let inset = (geometry.size.width - floatingTrackWidth(in: geometry.size.width)) / 2
                         let width = min(156, max(1, inset - trailingControlWidth - 30))
                         floatingPositionBadge(maxWidth: width)
+                            #if os(macOS)
+                            .background {
+                                if registersPDFOverlay, pageJump != nil, canFocus, !tracking, draft == nil {
+                                    ReaderPDFOverlayRegion().accessibilityHidden(true)
+                                }
+                            }
+                            #endif
                             .padding(.trailing, 8 + trailingControlWidth)
                             .frame(maxWidth: .infinity, maxHeight: .infinity,
                                    alignment: inBottomStatusArea ? .trailing : .topTrailing)
@@ -306,6 +314,13 @@ struct ReaderEbookProgressBar: View {
             .padding(.horizontal, trackInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             #if os(macOS)
+            .overlay {
+                if registersPDFOverlay, canFocus {
+                    ReaderPDFOverlayRegion()
+                        .frame(width: min(geometry.size.width, width + 2 * thumbRadius))
+                        .accessibilityHidden(true)
+                }
+            }
             .contentShape(.interaction, Path(floating
                           ? CGRect(x: trackInset - thumbRadius, y: 0, width: width + 2 * thumbRadius,
                                    height: geometry.size.height)
@@ -316,7 +331,9 @@ struct ReaderEbookProgressBar: View {
                                         update: { if !cancelled { draft = fraction(at: $0, width: width, inset: trackInset) } },
                                         finish: { completeDrag(at: $0, width: width, inset: trackInset) },
                                         cancel: cancel, seek: seekFromKeyboard, step: { stepFromKeyboard($0 != rightToLeft) },
-                                        click: { clickTrack(at: $0, thumb: (trackInset + thumb - thumbRadius)...(trackInset + thumb + thumbRadius)) })
+                                        click: { clickTrack(at: $0, thumb: (trackInset + thumb - thumbRadius)...(trackInset + thumb + thumbRadius)) },
+                                        horizontalHitRange: registersPDFOverlay
+                                            ? (trackInset - thumbRadius)...(trackInset + width + thumbRadius) : nil)
             }
             #else
             .contentShape(.interaction, floating && !tracking && draft == nil

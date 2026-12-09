@@ -4,6 +4,11 @@ import PDFKit
 import Vision
 
 struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
+    struct Correction: Codable, Equatable, Sendable {
+        let originalText: String
+        let updatedAt: Date
+    }
+
     struct Baseline: Codable, Equatable, Sendable {
         let start: CGPoint
         let end: CGPoint
@@ -22,6 +27,27 @@ struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
     var baseline: Baseline?
     var confidence: Float?
     var glyphs: [Glyph]?
+    var correction: Correction?
+
+    func correcting(_ replacement: String, at date: Date = .now) -> Self? {
+        let value = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.utf16.count <= 4_096, !value.contains(where: \.isNewline) else { return nil }
+        guard !value.utf8.elementsEqual(text.utf8) else { return self }
+        let count = value.count
+        let remapped = glyphs.flatMap { original -> [Glyph]? in
+            guard !original.isEmpty else { return nil }
+            var offset = 0
+            return value.enumerated().map { index, character in
+                let length = character.utf16.count
+                let range = offset..<(offset + length)
+                offset += length
+                let donor = original[min(original.count - 1, index * original.count / count)]
+                return Glyph(range: range, bounds: donor.bounds)
+            }
+        }
+        return .init(id: id, pageID: pageID, text: value, bounds: bounds, baseline: baseline, confidence: nil,
+                     glyphs: remapped, correction: .init(originalText: correction?.originalText ?? text, updatedAt: date))
+    }
 }
 
 struct ReaderPDFRecognitionTarget: Sendable {
@@ -330,7 +356,8 @@ enum ReaderPDFRecognition {
     }
 
     static func sameLine(_ first: ReaderPDFRecognizedLine, _ second: ReaderPDFRecognizedLine) -> Bool {
-        first.pageID == second.pageID && normalized(first.text) == normalized(second.text)
+        first.pageID == second.pageID
+            && normalized(first.correction?.originalText ?? first.text) == normalized(second.correction?.originalText ?? second.text)
             && overlap(first.bounds, second.bounds) > 0.65
     }
 
@@ -339,7 +366,10 @@ enum ReaderPDFRecognition {
         var result = lines
         for candidate in updates {
             if let existing = result.firstIndex(where: { sameLine($0, candidate) }) {
-                if result[existing].glyphs?.isEmpty != false, candidate.glyphs?.isEmpty == false,
+                if let correction = candidate.correction,
+                   correction.updatedAt > (result[existing].correction?.updatedAt ?? .distantPast) {
+                    result[existing] = candidate
+                } else if result[existing].glyphs?.isEmpty != false, candidate.glyphs?.isEmpty == false,
                    result[existing].text.utf8.elementsEqual(candidate.text.utf8) {
                     result[existing].glyphs = candidate.glyphs
                 }

@@ -4,7 +4,7 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ReaderPDFModeToolbarRegion: NSViewRepresentable {
+struct ReaderPDFOverlayRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> Region { Region() }
     func updateNSView(_ view: Region, context: Context) {}
 
@@ -122,6 +122,7 @@ extension EnvironmentValues {
     @Entry var readerPDFComparisonMenu: AnyView? = nil
     @Entry var readerPDFSplitOptions: ReaderPDFSplitOptions? = nil
     @Entry var readerPDFUsesSharedToolbar = false
+    @Entry var readerPDFSidebarInsets = ReaderPDFSidebarInsets()
     @Entry var readerPDFModeToolbarHeight: CGFloat = 0
 }
 
@@ -192,7 +193,9 @@ struct ReaderPDFSplitView: View {
     private var isChoosingPDF: Bool { isSplit && comparison == nil }
     private var layoutSidebarVisible: Bool { showsLayoutSidebar && isTabActive }
     private var navigationSidebarVisible: Bool { isSplit && isTabActive && navigationSection != nil }
-    private var usesSharedToolbar: Bool { isSplit || layoutSidebarVisible }
+    private let sidebarWidth: CGFloat = 288
+    private var coveredWidth: CGFloat { layoutSidebarVisible || navigationSidebarVisible ? sidebarWidth : 0 }
+    @Namespace private var paneSpace
 
     private func candidates(for side: ReaderPDFSplitFocus.Side) -> [ReaderBook] {
         let currentID = side == .primary ? tab.primaryPDFID : comparison?.id
@@ -207,8 +210,7 @@ struct ReaderPDFSplitView: View {
     }
 
     var body: some View {
-        let showsSharedToolbar = usesSharedToolbar && isTabActive
-        let sidebarWidth: CGFloat = 288
+        let showsSharedToolbar = isTabActive
         Group {
             if splitDirection == .horizontal {
                 VSplitView { panes }
@@ -216,7 +218,7 @@ struct ReaderPDFSplitView: View {
                 HSplitView { panes }
             }
         }
-        .padding(.leading, layoutSidebarVisible || navigationSidebarVisible ? sidebarWidth : 0)
+        .coordinateSpace(name: paneSpace)
         .padding(.top, showsSharedToolbar ? windowTitlebarHeight + toolbarHeight : 0)
         .overlayPreferenceValue(ReaderPDFLayoutSidebar.self) { sidebar in
             if layoutSidebarVisible, let sidebar {
@@ -249,8 +251,8 @@ struct ReaderPDFSplitView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
-        .ignoresSafeArea(.container, edges: usesSharedToolbar ? .top : [])
-        .environment(\.readerPDFUsesSharedToolbar, usesSharedToolbar)
+        .ignoresSafeArea(.container, edges: .top)
+        .environment(\.readerPDFUsesSharedToolbar, true)
         .environment(\.readerPDFModeToolbarHeight, modeToolbarHeight)
         .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
         .environment(\.readerPDFSplitOptions, ReaderPDFSplitOptions(
@@ -302,6 +304,7 @@ struct ReaderPDFSplitView: View {
             .frame(width: width - 1)
             Divider()
         }
+        .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
@@ -428,7 +431,19 @@ struct ReaderPDFSplitView: View {
         let context = ReaderPDFPaneContext(side: side, focus: focus, isVisible: isTabActive, positionWriter: positionWriter)
         let split = isSplit
         let initialLocation = side == .primary ? primaryPosition : comparisonPosition ?? comparisonStart
-        return ReaderBookView(bookID: bookID, positionWriter: positionWriter,
+        return GeometryReader { proxy in
+            let rect = proxy.frame(in: .named(paneSpace))
+            let leading = max(0, min(rect.width, coveredWidth - rect.minX))
+            paneDocument(side, bookID: bookID, initialLocation: initialLocation, context: context)
+                .environment(\.readerPDFSidebarInsets, ReaderPDFSidebarInsets(leading: leading))
+        }
+        .frame(minWidth: split && splitDirection == .vertical ? 235 : 0, maxWidth: .infinity,
+               minHeight: split && splitDirection == .horizontal ? 195 : 0, maxHeight: .infinity)
+    }
+
+    private func paneDocument(_ side: ReaderPDFSplitFocus.Side, bookID: String, initialLocation: ReaderLocation?,
+                              context: ReaderPDFPaneContext) -> some View {
+        ReaderBookView(bookID: bookID, positionWriter: positionWriter,
                               initialLocation: initialLocation,
                               canWritePosition: { context.isReading }, onViewportLocation: { location in
             if side == .primary && primaryPosition != location { primaryPosition = location }
@@ -436,10 +451,7 @@ struct ReaderPDFSplitView: View {
         })
         .id(bookID)
         .environment(\.readerTabIsActive, context.isReading)
-        .environment(\.readerPDFPane, split ? context : nil)
-        .frame(minWidth: split && splitDirection == .vertical ? 235 : 0, maxWidth: .infinity,
-               minHeight: split && splitDirection == .horizontal ? 195 : 0, maxHeight: .infinity)
-        .ignoresSafeArea(.container, edges: usesSharedToolbar ? [] : .top)
+        .environment(\.readerPDFPane, isSplit ? context : nil)
     }
 
     private func chooser(_ side: ReaderPDFSplitFocus.Side) -> some View {

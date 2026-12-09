@@ -3,6 +3,89 @@ import PDFKit
 import UIKit
 #endif
 
+#if os(macOS)
+struct ReaderPDFSidebarInsets: Equatable, Sendable {
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+
+    func visibleWidth(in width: CGFloat) -> CGFloat {
+        max(1, width - leading - trailing)
+    }
+}
+
+struct ReaderPDFSidebarPlacement: Equatable {
+    private(set) var offset: CGFloat = 0
+    // A center established in a region with a sidebar survives later sidebar changes.
+    private var centeredOffset: CGFloat?
+    private var zoomCenter: CGFloat?
+    private var previousInsets = ReaderPDFSidebarInsets()
+    private var retainedRightSidebarOrigin: CGFloat?
+    private static let leftGap: CGFloat = 8
+
+    func isOpeningRightSidebar(_ insets: ReaderPDFSidebarInsets) -> Bool {
+        previousInsets.trailing == 0 && insets.trailing > 0
+    }
+
+    mutating func update(viewportWidth: CGFloat, page: CGRect, insets: ReaderPDFSidebarInsets,
+                         scrollbarWidth: CGFloat = 0, centering: Bool = false) {
+        let usableWidth = max(0, viewportWidth - scrollbarWidth)
+        let width = min(viewportWidth, page.width)
+        let base = page.width >= viewportWidth ? 0 : page.minX
+        let right = max(0, usableWidth - insets.trailing)
+        let left = min(insets.leading, right)
+        let hasSidebar = insets.leading > 0 || insets.trailing > 0 || scrollbarWidth > 0
+        let fits = right - left >= width
+        let previous = previousInsets
+        previousInsets = insets
+
+        // Keep the position established by the right sidebar when it closes. A later
+        // zoom or a change to the leading sidebar can establish a new position.
+        if insets.trailing > 0 {
+            let gap = min(Self.leftGap, (right - left) / 2)
+            let origin = fits ? (left + right - width) / 2 : left + gap
+            retainedRightSidebarOrigin = nil
+            offset = origin - base
+            centeredOffset = offset
+            zoomCenter = nil
+            return
+        }
+        if centering || previous.leading != insets.leading {
+            retainedRightSidebarOrigin = nil
+        } else if previous.trailing > 0 {
+            retainedRightSidebarOrigin = base + offset
+        }
+        if let retainedRightSidebarOrigin {
+            offset = retainedRightSidebarOrigin - base
+            centeredOffset = offset
+            zoomCenter = nil
+            return
+        }
+
+        if centering { zoomCenter = (left + right) / 2 }
+        let existing = base + (centeredOffset ?? 0)
+        let origin: CGFloat
+        if let zoomCenter, fits, zoomCenter - width / 2 >= left - 0.25, zoomCenter + width / 2 <= right + 0.25 {
+            // PDFKit can change the page's origin after reporting its new scale.
+            origin = zoomCenter - width / 2
+        } else if !hasSidebar || (fits && centeredOffset != nil && existing >= left && existing + width <= right) {
+            origin = existing
+        } else if !fits {
+            origin = right - width
+        } else {
+            origin = (left + right - width) / 2
+        }
+        // An oversized page can extend under the leading sidebar. Its right edge
+        // still stops before the vertical scrollbar.
+        let alignmentLimit = usableWidth - width
+        offset = min(max(0, alignmentLimit), max(min(0, alignmentLimit), origin)) - base
+        if fits && (hasSidebar || centeredOffset != nil || zoomCenter != nil) {
+            centeredOffset = offset
+            if zoomCenter != nil { zoomCenter = base + offset + width / 2 }
+        }
+    }
+}
+#endif
+
 enum ReaderPDFFitMode {
     case page, width
 

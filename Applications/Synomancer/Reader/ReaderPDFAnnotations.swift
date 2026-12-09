@@ -1692,6 +1692,33 @@ enum ReaderPDFAnnotations {
         color.withAlphaComponent(min(color.cgColor.alpha, highlightOpacity))
     }
 
+    enum MarkupColor: String, CaseIterable {
+        case yellow, red, green, blue, purple
+
+        var title: String {
+            switch self {
+            case .yellow: String(localized: "Yellow")
+            case .red: String(localized: "Red")
+            case .green: String(localized: "Green")
+            case .blue: String(localized: "Blue")
+            case .purple: String(localized: "Purple")
+            }
+        }
+
+        func applying(to mark: ReaderPDFMark) -> ReaderPDFMark {
+            let alpha = mark.markupColor?.alpha ?? mark.nativeStyle?.color?.alpha ?? (mark.kind == .highlight ? highlightOpacity : 1)
+            var updated = mark
+            updated.markupColor = switch self {
+            case .yellow: .init(red: 1, green: 0.83, blue: 0.09, alpha: alpha)
+            case .red: .init(red: 1, green: 0.22, blue: 0.28, alpha: alpha)
+            case .green: .init(red: 0.20, green: 0.72, blue: 0.40, alpha: alpha)
+            case .blue: .init(red: 0.12, green: 0.51, blue: 0.94, alpha: alpha)
+            case .purple: .init(red: 0.62, green: 0.35, blue: 0.91, alpha: alpha)
+            }
+            return updated
+        }
+    }
+
     static func filterColor(for mark: ReaderPDFMark) -> Int? {
         guard let color = mark.stamp?.color ?? mark.signatureColor ?? mark.noteStyle?.color
                 ?? mark.shapeStyle?.stroke ?? mark.penStyle?.color ?? mark.textStyle?.foreground

@@ -102,6 +102,18 @@ struct ReaderLibraryTests {
             try await checkPDFOutlinePersistence(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-zoom-viewport" {
+            checkPDFSidebarPlacement()
+            try await checkPDFZoomAndSidebarViewport()
+            try await checkPDFFitPreservesReadingPoint()
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-editing-gaps" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFEditingGaps(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -2753,6 +2765,8 @@ struct ReaderLibraryTests {
         try await checkPDFReadingEnd(source: url)
         try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
         try await checkPDFFitPreservesReadingPoint()
+        checkPDFSidebarPlacement()
+        try await checkPDFZoomAndSidebarViewport()
         try await checkPDFContinuousPageSteps()
         try await checkPDFOCRRegionPage(source: url)
     }
@@ -2911,6 +2925,252 @@ struct ReaderLibraryTests {
         }
         print("Continuous PDF steps retained each short page and released the focus for scrolling")
 
+    }
+
+    private static func checkPDFSidebarPlacement() {
+        let narrow = CGRect(x: 350, y: 0, width: 300, height: 600)
+        let both = ReaderPDFSidebarInsets(leading: 290, trailing: 290)
+        var placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: narrow, insets: both)
+        precondition(placement.offset == 0)
+        placement.update(viewportWidth: 1_000, page: narrow, insets: .init())
+        precondition(placement.offset == 0)
+
+        let twoPanels = ReaderPDFSidebarInsets(leading: 354, trailing: 256)
+        let screenshotPage = CGRect(x: 354, y: 0, width: 806, height: 1_140)
+        placement.update(viewportWidth: 1_737, page: screenshotPage, insets: twoPanels, centering: true)
+        let leftGap = screenshotPage.minX + placement.offset - twoPanels.leading
+        let rightGap = 1_737 - twoPanels.trailing - screenshotPage.maxX - placement.offset
+        precondition(leftGap == rightGap && leftGap > 0, "Zoom must leave equal gaps between unequal sidebars")
+
+        let page = CGRect(x: 250, y: 0, width: 500, height: 600)
+        placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: page, insets: .init())
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 200))
+        precondition(placement.offset == 100, "Opening the first sidebar must center the PDF in the remaining area")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init())
+        precondition(placement.offset == 100)
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 150))
+        precondition(placement.offset == 100, "An established unobstructed center must stay in place")
+        placement.update(viewportWidth: 1_000, page: narrow, insets: .init(leading: 150), centering: true)
+        precondition(placement.offset == 75, "Zoom must center the page even if the earlier center still fits")
+        let relaidPage = narrow.offsetBy(dx: -75, dy: 0)
+        placement.update(viewportWidth: 1_000, page: relaidPage, insets: .init(leading: 150))
+        precondition(relaidPage.midX + placement.offset == 575,
+                     "A delayed native layout after zoom must preserve equal margins")
+        placement.update(viewportWidth: 1_000, page: relaidPage, insets: .init())
+        precondition(relaidPage.midX + placement.offset == 575,
+                     "Closing a sidebar must retain the zoomed center when the page already fits")
+        placement.update(viewportWidth: 1_000, page: relaidPage, insets: .init(), centering: true)
+        precondition(relaidPage.midX + placement.offset == 500,
+                     "A new zoom without sidebars must center in the full viewport")
+
+        placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 300))
+        precondition(placement.offset == 150, "Centering in the available region must avoid the sidebar")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init())
+        precondition(placement.offset == 150, "Removing a sidebar must keep an unobstructed position")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 600))
+        precondition(placement.offset == 250, "An oversized page must align to the right")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init())
+        precondition(placement.offset == 150, "Removing an overlapping sidebar must restore the previous center")
+
+        placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(trailing: 300))
+        precondition(placement.offset == -150)
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(trailing: 600))
+        precondition(page.minX + placement.offset == 8, "An oversized page must leave a small gap on the left")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init())
+        precondition(page.minX + placement.offset == 8, "Closing the right sidebar must retain left alignment")
+
+        placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(trailing: 200))
+        precondition(placement.offset == -100, "The first right sidebar must center the PDF in the remaining area")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init())
+        precondition(placement.offset == -100, "Closing the right sidebar must retain its center")
+
+        placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: narrow, insets: .init(leading: 200), scrollbarWidth: 28)
+        placement.update(viewportWidth: 1_000, page: narrow, insets: .init(leading: 200, trailing: 150), scrollbarWidth: 28)
+        precondition(narrow.midX + placement.offset == 511, "Opening the right sidebar must center even an unobstructed page")
+        placement.update(viewportWidth: 1_000, page: narrow, insets: .init(leading: 200), scrollbarWidth: 28)
+        precondition(narrow.midX + placement.offset == 511, "Closing the right sidebar must retain the page with the left sidebar open")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 200, trailing: 350), scrollbarWidth: 28)
+        precondition(page.minX + placement.offset == 208, "Align to the visible left edge with both sidebars open")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 200), scrollbarWidth: 28)
+        precondition(page.minX + placement.offset == 208, "Closing the right sidebar must retain left alignment with both sidebars")
+
+        let wide = CGRect(x: -100, y: 0, width: 1_200, height: 600)
+        placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: wide, insets: .init(leading: 300))
+        precondition(placement.offset == 0, "A viewport filled at high zoom should stay at its current scroll position")
+        placement.update(viewportWidth: 1_000, page: wide, insets: .init())
+        precondition(placement.offset == 0, "Restore the original scroll position for a zoomed page")
+
+        let leadingSidebar = ReaderPDFSidebarInsets(leading: 600)
+        placement = ReaderPDFSidebarPlacement()
+        placement.update(viewportWidth: 1_000, page: page, insets: leadingSidebar, scrollbarWidth: 28)
+        precondition(page.maxX + placement.offset == 972, "A right-aligned page must stop before the scrollbar")
+        placement.update(viewportWidth: 1_000, page: wide, insets: leadingSidebar, scrollbarWidth: 28)
+        precondition(placement.offset == -28, "A zoomed page must leave the scrollbar lane uncovered")
+        placement.update(viewportWidth: 1_000, page: page, insets: .init(), scrollbarWidth: 28, centering: true)
+        precondition(page.midX + placement.offset == 486, "Center pages in the width remaining after the scrollbar")
+        print("PDF sidebars retained unobstructed centers and restored them after temporary overlap.")
+    }
+
+    @MainActor
+    private static func checkPDFZoomAndSidebarViewport() async throws {
+        let document = PDFDocument()
+        let page = PDFPage()
+        let paper = CGRect(x: 0, y: 0, width: 1_000, height: 1_200)
+        page.setBounds(paper, for: .mediaBox)
+        page.setBounds(paper, for: .cropBox)
+        document.insert(page, at: 0)
+        let frame = CGRect(x: 0, y: 0, width: 840, height: 500)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSView(frame: frame)
+        window.contentView = host
+        let view = ReaderPDFNavigationView(frame: frame)
+        view.preservesSidebarViewport = true
+        host.addSubview(view)
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        view.document = document
+        view.displayDirection = .horizontal
+        view.applyReaderPageLayout(.singlePageContinuous)
+        precondition(view.displayDirection == .vertical)
+        view.autoScales = false
+        view.scaleFactor = 2
+        view.layoutSubtreeIfNeeded()
+        view.setPanZoomViewport(center: CGPoint(x: 0.63, y: 0.54), scale: 2, on: page)
+
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        var anchor = view.convert(center, to: page)
+        func checkAnchor() {
+            let point = view.convert(view.convert(anchor, from: page), to: nil)
+            precondition(hypot(point.x - center.x, point.y - center.y) < 1.5,
+                         "The current reading point shifted from \(center) to \(point)")
+        }
+        for zoom in [{ view.setReadingZoom(2.82) }, { view.zoomOut(nil) }, { view.zoomIn(nil) }] {
+            let scale = view.scaleFactor
+            zoom()
+            precondition(abs(view.scaleFactor - scale) > 0.01)
+            checkAnchor()
+        }
+
+        let sidebar = ReaderPDFSidebarInsets(leading: 200)
+        view.updateReadingSidebar(sidebar, offset: 0)
+        let openCenter = CGPoint(x: center.x + 100, y: center.y)
+        let sidebarAnchor = view.convert(openCenter, to: page)
+        view.setReadingZoom(3.4)
+        let after = view.convert(sidebarAnchor, from: page)
+        precondition(hypot(after.x - openCenter.x, after.y - openCenter.y) < 1.5,
+                     "Zoom must keep the point under the center of the uncovered viewport")
+
+        let row = view.sidebarPageBounds!
+        precondition(row.minX < -20, "The fixture must start horizontally panned")
+        view.revealLeadingEdge(of: row)
+        let aligned = view.sidebarPageBounds!
+        precondition(abs(aligned.minX) < 2 && abs(aligned.minY - row.minY) < 0.5,
+                     "Revealing the left edge must preserve the vertical reading position")
+        view.setPanZoomViewport(center: CGPoint(x: 0.63, y: 0.54), scale: 3.4, on: page)
+
+        let hostDocument = view.documentView!
+        let previousSubviews = Set(hostDocument.subviews.map(ObjectIdentifier.init))
+        let ink = PDFAnnotation(bounds: CGRect(x: 575, y: 560, width: 120, height: 80), forType: .ink,
+                                withProperties: nil)
+        let stroke = NSBezierPath()
+        stroke.move(to: CGPoint(x: 5, y: 5))
+        stroke.line(to: CGPoint(x: 115, y: 75))
+        ink.add(stroke)
+        page.addAnnotation(ink)
+        view.updateAnnotationSurface()
+        guard let surface = hostDocument.subviews.first(where: { !previousSubviews.contains(ObjectIdentifier($0)) }) else {
+            preconditionFailure("Vector annotations must scroll inside the PDFKit document view")
+        }
+        precondition(view.screenAnnotations(on: page).contains(ink))
+        view.observePositionScroll(true)
+        defer { view.observePositionScroll(false) }
+        precondition(hostDocument.enclosingScrollView?.hasHorizontalScroller == false)
+        let surfaceFrame = surface.frame
+        let inkOrigin = view.convert(ink.bounds.origin, from: page)
+        let surfaceOrigin = surface.convert(CGPoint.zero, to: view)
+        for _ in 0..<8 {
+            view.panReadingViewport(by: CGSize(width: -4, height: -3))
+            let newInkOrigin = view.convert(ink.bounds.origin, from: page)
+            let newSurfaceOrigin = surface.convert(CGPoint.zero, to: view)
+            precondition(surface.frame == surfaceFrame && newInkOrigin != inkOrigin,
+                         "Small pans should reuse the buffered annotation surface")
+            precondition(abs((newInkOrigin.x - inkOrigin.x) - (newSurfaceOrigin.x - surfaceOrigin.x)) < 0.5
+                            && abs((newInkOrigin.y - inkOrigin.y) - (newSurfaceOrigin.y - surfaceOrigin.y)) < 0.5,
+                         "Vector annotations must move together with the PDF page on both axes")
+        }
+        view.forgetScreenAnnotation(ink)
+        page.removeAnnotation(ink)
+        view.updateAnnotationSurface()
+
+        view.fit(.width)
+        let fittedWithSidebar = view.scaleFactor
+        precondition(abs(fittedWithSidebar - 0.64) < 0.02, "Fit width must use the available width")
+        view.updateReadingSidebar(.init(), offset: 0)
+        view.requestFitUpdate()
+        try await Task.sleep(for: .milliseconds(40))
+        precondition(abs(view.scaleFactor - fittedWithSidebar) < 0.0001,
+                     "Closing the sidebar must preserve the selected fit scale")
+        view.setPanZoomViewport(center: CGPoint(x: 0.63, y: 0.54), scale: 2, on: page)
+        anchor = view.convert(center, to: page)
+
+        let scale = view.scaleFactor
+        let sidebarFrames = [
+            CGRect(x: 200, y: 0, width: 640, height: 500),
+            CGRect(x: 200, y: 0, width: 425, height: 500),
+            CGRect(x: 0, y: 0, width: 625, height: 500),
+            frame
+        ]
+        for resized in sidebarFrames {
+            view.frame = resized
+            view.layoutSubtreeIfNeeded()
+            precondition(abs(view.scaleFactor - scale) < 0.0001)
+            checkAnchor()
+        }
+
+        for fit in [ReaderPDFFitMode.width, .page] {
+            view.fit(fit)
+            view.layoutSubtreeIfNeeded()
+            let fitted = view.scaleFactor
+            for resized in sidebarFrames {
+                view.frame = resized
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(40))
+                precondition(abs(view.scaleFactor - fitted) < 0.0001, "Sidebar toggling changed \(fit) zoom")
+            }
+        }
+        view.autoScales = true
+        view.layoutSubtreeIfNeeded()
+        let autoFit = view.scaleFactor
+        view.zoomOut(nil)
+        view.layoutSubtreeIfNeeded()
+        precondition(!view.autoScales && view.scaleFactor < autoFit,
+                     "Zoom Out must leave auto-fit and apply the smaller scale")
+        view.autoScales = true
+        view.layoutSubtreeIfNeeded()
+        let automatic = view.scaleFactor
+        view.frame = sidebarFrames[0]
+        view.layoutSubtreeIfNeeded()
+        precondition(abs(view.scaleFactor - automatic) < 0.0001)
+
+        let minimum = view.minScaleFactor
+        view.setReadingZoom(minimum * 1.0005)
+        precondition(view.scaleFactor > minimum)
+        view.zoomOut(nil)
+        precondition(view.scaleFactor == minimum, "Zoom Out must apply the final step down to the minimum")
+        view.zoomOut(nil)
+        precondition(view.scaleFactor == minimum)
+        view.zoomIn(nil)
+        precondition(view.scaleFactor > minimum)
+        print("PDF zoom kept its center, and both sidebars preserved scale and reading position.")
     }
 
     @MainActor
@@ -4493,6 +4753,14 @@ struct ReaderLibraryTests {
         precondition(first.applied(at: time.addingTimeInterval(90 * 60), timeZone: .gmt) == first)
         let reloaded = try JSONDecoder().decode(ReaderPDFStamp.self, from: JSONEncoder().encode(first))
         precondition(reloaded == first)
+        let markup = ReaderPDFMark(bookID: "qa", pageIndex: 1, pageID: "original-1",
+                                  bounds: CGRect(x: 40, y: 50, width: 100, height: 12), kind: .highlight,
+                                  contents: "Reader note", markupColor: .init(red: 1, green: 0, blue: 0, alpha: 0.4),
+                                  completed: true, reviewer: "Reviewer")
+        var recolored = ReaderPDFAnnotations.MarkupColor.green.applying(to: markup)
+        precondition(recolored.markupColor?.alpha == 0.4 && recolored.markupColor != markup.markupColor)
+        recolored.markupColor = markup.markupColor
+        precondition(recolored == markup)
         let entries = [ReaderMarkdownNotes.Entry(reference: "Page 2", quote: "A < B", note: "A & B\n中文"),
                        ReaderMarkdownNotes.Entry(reference: "Page 7", quote: nil, note: "Last note")]
         let html = String(decoding: ReaderMarkdownNotes(title: "A & B", entries: entries, format: .html).data, as: UTF8.self)
@@ -4500,7 +4768,7 @@ struct ReaderLibraryTests {
         precondition(html.contains("<title>A &amp; B</title>") && !html.contains("< B"))
         let plain = String(decoding: ReaderMarkdownNotes(title: "A & B", entries: entries, format: .plainText).data, as: UTF8.self)
         precondition(plain == "A & B\n\nPage 2\nA < B\nA & B\n中文\n\nPage 7\nLast note\n")
-        print("PDF custom stamp placement freezes time and summaries export escaped HTML and plain text")
+        print("PDF custom stamp placement freezes time, markup recoloring preserves metadata, and summaries export escaped HTML and plain text")
     }
 
     private static func checkPDFOutlinePersistence(in root: URL) async throws {
@@ -4564,6 +4832,47 @@ struct ReaderLibraryTests {
             }
         }
         print("PDF outline saves both entries, retains nesting after indent and outdent, and follows reordered pages")
+    }
+
+    private static func checkPDFEditingGaps(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appending(path: "Edit.pdf")
+        let linked = root.appending(path: "Linked.pdf")
+        let pages = ["original-0", "original-1"]
+        try makePDF(input, pages: pages.count)
+        guard let fixture = PDFDocument(url: input) else { throw ReaderFailure.unsupportedPDFEdit }
+        let region = ReaderPDFPageContent.Region(pageID: pages[0], bounds: CGRect(x: 30, y: 30, width: 70, height: 18))
+        let urls = [URL(string: "https://example.org/first")!, URL(string: "https://example.org/second")!]
+        for url in urls {
+            try ReaderPDFPageContent.addLink(.init(regions: [region], destination: .web(url)), to: fixture, pageIDs: pages)
+        }
+        try ReaderPDFExportData.writeSnapshot(of: fixture, to: linked)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: linked)
+        let command = ReaderPDFEditing.Command.link(.removing(.init(pageID: pages[0], bounds: region.bounds, occurrence: 0)))
+        let pending = try await library.queuePDFEdit(command, input: linked, inserted: nil, scope: book.generation,
+                                                     expectedParent: nil, pages: pages, fallback: [])
+        let result = try await library.commitPDFEdit(pending)
+        let output = try await library.file(for: result.revision)
+        guard result.selected, let edited = PDFDocument(url: output) else { throw ReaderFailure.unsupportedPDFEdit }
+        let remainingLinks = edited.page(at: 0)?.annotations.compactMap { ($0.action as? PDFActionURL)?.url }
+        precondition(remainingLinks == [urls[1]])
+
+        let target = ReaderPDFRecognitionTarget(pageID: pages[0], index: 0, region: nil)
+        let profile = ReaderPDFRecognition.profile(for: ["en-US"])
+        let key = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: target, profile: profile)
+        let first = CGRect(x: 30, y: 60, width: 7, height: 12)
+        let last = first.offsetBy(dx: 8, dy: 0)
+        let line = ReaderPDFRecognizedLine(pageID: pages[0], text: "12", bounds: first.union(last),
+                                          glyphs: [.init(range: 0..<1, bounds: first), .init(range: 1..<2, bounds: last)])
+        _ = try await library.savePDFRecognitionResult([line], key: key, for: book.generation)
+        let corrected = try await library.correctPDFRecognitionLine(line, text: "123", key: key, for: book.generation)
+        precondition(corrected.first?.id == line.id && corrected.first?.bounds == line.bounds)
+        precondition(corrected.first?.glyphs?.last?.range == 2..<3)
+        let reopened = try await library.cachedPDFRecognitionResult(key, for: book.generation)
+        precondition(reopened == corrected)
+        precondition(ReaderPDFRecognition.merge([line], adding: corrected).map(\.text) == ["123"])
+        print("PDF editing removes one overlapping link and keeps OCR corrections at the original location")
     }
 
     private static func checkPDFHighlightVisibility() {

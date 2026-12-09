@@ -157,14 +157,18 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
     @Environment(\.readerPDFUsesSharedToolbar) private var usesSharedPDFToolbar
+    @Environment(\.readerPDFSidebarInsets) private var pdfSidebarInsets
     @Environment(\.readerPDFModeToolbarHeight) private var sharedModeToolbarHeight
-    private var pdfModeToolbarHeight: Binding<CGFloat>?
-    @State private var localModeToolbarHeight: CGFloat = 0
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
+    private var pdfSidebarInsetsChanged: ((ReaderPDFSidebarInsets) -> Void)?
+    private var pdfModeToolbarHeight: Binding<CGFloat>?
     #endif
     @State private var size = CGSize.zero
     @State private var preferredWidth: CGFloat?
+    #if os(macOS)
+    @State private var localModeToolbarHeight: CGFloat = 0
+    #endif
     @GestureState private var adjustment: CGFloat = 0
 
     private var width: CGFloat { size.width }
@@ -208,21 +212,52 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #if os(macOS)
     private var documentToolbarTopInset: CGFloat { windowTitlebarHeight }
 
-    func reportingPDFModeToolbarHeight(_ height: Binding<CGFloat>) -> Self {
+    func reportingPDFSidebarInsets(to report: @escaping (ReaderPDFSidebarInsets) -> Void,
+                                   toolbarHeight: Binding<CGFloat>) -> Self {
         var layout = self
-        layout.pdfModeToolbarHeight = height
+        layout.pdfSidebarInsetsChanged = report
+        layout.pdfModeToolbarHeight = toolbarHeight
         return layout
     }
-    #endif
 
-    private var modeToolbarHeight: CGFloat {
-        #if os(macOS)
-        guard placesDocumentToolbarAboveColumns else { return 0 }
-        return usesSharedPDFToolbar ? sharedModeToolbarHeight : localModeToolbarHeight
-        #else
-        return 0
-        #endif
+    private var modeToolbarHeight: CGFloat { usesSharedPDFToolbar ? sharedModeToolbarHeight : localModeToolbarHeight }
+
+    private var pdfReaderColumn: some View {
+        let top = modeToolbarHeight
+        let localSection = showsLocalPanel && isVisible && width > 0 ? section : nil
+        let leadingSection = usesLeadingDocumentPanel ? localSection : nil
+        let trailingSection = usesLeadingDocumentPanel ? nil : localSection
+        let isAIVisible = !usesFullReader && independentAI?.wrappedValue == true && isVisible && width > 0
+        let aiWidth = isAIVisible ? min(350, width * 0.34) + 1 : 0
+        var insets = pdfSidebarInsets
+        if leadingSection != nil { insets.leading = sidebarWidth + 10 }
+        if trailingSection != nil { insets.trailing += sidebarWidth + 10 }
+        insets.trailing += aiWidth
+
+        return readerColumn
+            .environment(\.layoutDirection, layoutDirection)
+            .onChange(of: insets, initial: true) { _, insets in pdfSidebarInsetsChanged?(insets) }
+            .overlay(alignment: .leading) {
+                if let leadingSection {
+                    panelColumn(leadingSection, leading: true)
+                        .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
+                        .padding(.top, top)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    if isAIVisible, let independentAI {
+                        Divider()
+                        panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
+                            .frame(width: aiWidth - 1)
+                    }
+                    if let trailingSection { panelColumn(trailingSection, leading: false) }
+                }
+                .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
+                .padding(.top, top)
+            }
     }
+    #endif
 
     private var showsPublicationNavigator: Bool {
         usesFullReader && isVisible && publicationTitle != nil && section?.isPublicationNavigation == true
@@ -240,40 +275,24 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     .padding(.top, documentToolbarTopInset)
             }
             #endif
-            HStack(spacing: 0) {
-                if showsLocalPanel, usesLeadingDocumentPanel, let section, isVisible, width > 0 {
-                    panelColumn(section, leading: true)
-                        .padding(.top, modeToolbarHeight)
-                }
-                readerColumn
-                    .environment(\.layoutDirection, layoutDirection)
-                    .accessibilityHidden((showsPublicationNavigator && !usesPublicationPopovers) || showsPublicationSearch)
-
-                if usesGroupedDocumentToolbar, !usesFullReader, let independentAI {
-                    if independentAI.wrappedValue, isVisible, width > 0 {
-                        Divider()
-                        panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
-                            .frame(width: min(350, width * 0.34))
-                            .padding(.top, modeToolbarHeight)
-                    }
-                }
-                if showsLocalPanel, !usesLeadingDocumentPanel, let section, isVisible, width > 0,
-                   !showsPublicationNavigator, !showsPublicationSearch {
-                    panelColumn(section, leading: false)
-                        .padding(.top, modeToolbarHeight)
-                }
-            }
             #if os(macOS)
-            .onChange(of: modeToolbarHeight, initial: true) { _, height in
-                pdfModeToolbarHeight?.wrappedValue = height
+            if placesDocumentToolbarAboveColumns {
+                pdfReaderColumn
+                    .onChange(of: modeToolbarHeight, initial: true) { _, height in
+                        pdfModeToolbarHeight?.wrappedValue = height
+                    }
+                    .overlay(alignment: .top) {
+                        if isActive, !usesSharedPDFToolbar, let documentToolOptions {
+                            documentToolOptions
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { localModeToolbarHeight = $0 }
+                                .onDisappear { localModeToolbarHeight = 0 }
+                        }
+                    }
+            } else {
+                readerAndPanels
             }
-            .overlay(alignment: .top) {
-                if placesDocumentToolbarAboveColumns, isActive, !usesSharedPDFToolbar, let documentToolOptions {
-                    documentToolOptions
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { localModeToolbarHeight = $0 }
-                        .onDisappear { localModeToolbarHeight = 0 }
-                }
-            }
+            #else
+            readerAndPanels
             #endif
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -333,6 +352,24 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             }
         }
         #endif
+    }
+
+    private var readerAndPanels: some View {
+        HStack(spacing: 0) {
+            readerColumn
+                .environment(\.layoutDirection, layoutDirection)
+                .accessibilityHidden((showsPublicationNavigator && !usesPublicationPopovers) || showsPublicationSearch)
+            if usesGroupedDocumentToolbar, !usesFullReader, let independentAI,
+               independentAI.wrappedValue, isVisible, width > 0 {
+                Divider()
+                panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
+                    .frame(width: min(350, width * 0.34))
+            }
+            if showsLocalPanel, let section, isVisible, width > 0,
+               !showsPublicationNavigator, !showsPublicationSearch {
+                panelColumn(section, leading: false)
+            }
+        }
     }
 
     @ViewBuilder

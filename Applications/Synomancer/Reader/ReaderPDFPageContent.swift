@@ -5,7 +5,7 @@ import PDFKit
 import UniformTypeIdentifiers
 
 enum ReaderPDFPageContent {
-    struct Region: Codable, Sendable, Equatable {
+    struct Region: Codable, Sendable, Hashable {
         let pageID: String
         let bounds: CGRect
 
@@ -162,9 +162,13 @@ enum ReaderPDFPageContent {
         }
 
         let regions: [Region]
-        let destination: Destination
+        let destination: Destination?
         var replacing: ExistingLink? = nil
         var preservesDestination: Bool? = nil
+
+        static func removing(_ target: ExistingLink) -> Self {
+            .init(regions: [], destination: nil, replacing: target)
+        }
     }
 
     struct ExistingLink: Codable, Equatable, Sendable {
@@ -180,13 +184,12 @@ enum ReaderPDFPageContent {
     }
 
     static func addLink(_ edit: Link, to document: PDFDocument, pageIDs: [String]) throws {
-        guard document.allowsDocumentChanges, !edit.regions.isEmpty, edit.regions.count <= 512 else {
+        guard document.allowsDocumentChanges, edit.regions.count <= 512 else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         let previous: (PDFPage, PDFAnnotation)?
         if let target = edit.replacing {
-            guard edit.regions.count == 1, edit.regions.first?.pageID == target.pageID,
-                  let index = pageIDs.firstIndex(of: target.pageID), let page = document.page(at: index) else {
+            guard let index = pageIDs.firstIndex(of: target.pageID), let page = document.page(at: index) else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
             let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == target.bounds }
@@ -194,6 +197,17 @@ enum ReaderPDFPageContent {
             previous = (page, matches[target.occurrence])
         } else {
             previous = nil
+        }
+        guard let target = edit.destination else {
+            guard let (page, annotation) = previous, edit.regions.isEmpty, edit.preservesDestination != true else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            page.removeAnnotation(annotation)
+            return
+        }
+        guard !edit.regions.isEmpty,
+              edit.replacing.map({ edit.regions.count == 1 && edit.regions.first?.pageID == $0.pageID }) ?? true else {
+            throw ReaderFailure.unsupportedPDFEdit
         }
         if edit.preservesDestination == true {
             guard let (page, annotation) = previous, let region = edit.regions.first else {
@@ -204,7 +218,7 @@ enum ReaderPDFPageContent {
         }
         let action: PDFActionURL?
         let destination: PDFDestination?
-        switch edit.destination {
+        switch target {
         case .web(let url):
             guard url.absoluteString.utf8.count <= 4096, ReaderExternalLink.isWebURL(url) else {
                 throw ReaderFailure.unsupportedPDFEdit
@@ -241,7 +255,8 @@ enum ReaderPDFPageContent {
     }
 
     @concurrent
-    static func redactedCopy(of source: Data, pages: [String], regions: [Region], style: Redaction) async throws -> Data {
+    static func redactedCopy(of source: Data, pages: [String], regions: [Region], style: Redaction,
+                             searchable: Bool = false) async throws -> Data {
         guard let document = PDFDocument(data: source), let raw = document.documentRef,
               !ReaderPDFEditing.isProtected(document), document.allowsDocumentChanges,
               document.pageCount == pages.count, !regions.isEmpty, regions.count <= 10_000
@@ -253,6 +268,7 @@ enum ReaderPDFPageContent {
         let outputData = NSMutableData()
         guard let consumer = CGDataConsumer(data: outputData as CFMutableData),
               let output = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw ReaderFailure.unsupportedPDFEdit }
+        var masks: [Int: [CGRect]] = [:]
         for (index, id) in pages.enumerated() {
             try Task.checkCancellation()
             try autoreleasepool {
@@ -287,10 +303,12 @@ enum ReaderPDFPageContent {
                 bitmap.setShouldAntialias(false)
                 bitmap.setBlendMode(.copy)
                 bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
+                let margin = max(paper.width / CGFloat(width), paper.height / CGFloat(height))
                 for region in grouped[id] ?? [] {
                     let rect = try region.clipped(to: page).applying(transform)
-                    let margin = max(paper.width / CGFloat(width), paper.height / CGFloat(height))
-                    bitmap.fill(rect.insetBy(dx: -margin, dy: -margin))
+                    let mask = rect.insetBy(dx: -margin, dy: -margin)
+                    bitmap.fill(mask)
+                    if searchable { masks[index, default: []].append(mask) }
                 }
                 guard let image = bitmap.makeImage() else { throw ReaderFailure.unsupportedPDFEdit }
                 let mediaBox = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
@@ -305,6 +323,31 @@ enum ReaderPDFPageContent {
         guard let reopened = PDFDocument(data: bytes), reopened.pageCount == pages.count else {
             throw ReaderFailure.unsupportedPDFEdit
         }
+        guard searchable else { return bytes }
+        return try reRecognizeRedactedPages(bytes, pages: pages, masks: masks)
+    }
+
+    private static func reRecognizeRedactedPages(_ pixels: Data, pages: [String], masks: [Int: [CGRect]]) throws -> Data {
+        // The recognizer receives only the new, already masked raster pages.
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "Redacted.pdf")
+        try pixels.write(to: file, options: .atomic)
+        let profile = ReaderPDFRecognition.profile(for: [])
+        var recognized: [Int: [ReaderPDFRecognizedLine]] = [:]
+        for (index, id) in pages.enumerated() {
+            try Task.checkCancellation()
+            let target = ReaderPDFRecognitionTarget(pageID: id, index: index, region: nil)
+            let regions = masks[index, default: []]
+            let lines = try ReaderPDFRecognition.recognize(source: file, target: target, profile: profile)
+                .filter { line in !regions.contains { $0.intersects(line.bounds) } }
+            if !lines.isEmpty { recognized[index] = lines }
+        }
+        guard !recognized.isEmpty else { return pixels }
+        let bytes = try ReaderPDFTextLayer.write(into: pixels, lines: recognized)
+        guard PDFDocument(data: bytes)?.pageCount == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
         return bytes
     }
 }

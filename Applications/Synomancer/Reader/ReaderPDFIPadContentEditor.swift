@@ -1,0 +1,496 @@
+#if os(iOS)
+import PDFKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum ReaderPDFIPadContentTool: String, CaseIterable, Identifiable {
+    case text, image, link, redact
+
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .text: "Text"
+        case .image: "Image"
+        case .link: "Link"
+        case .redact: "Redact"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .text: "text.cursor"
+        case .image: "photo"
+        case .link: "link"
+        case .redact: "rectangle.and.pencil.and.ellipsis"
+        }
+    }
+}
+
+struct ReaderPDFIPadContentEditor: View {
+    let tool: ReaderPDFIPadContentTool
+    let pdfView: ReaderPDFNavigationView
+    let document: PDFDocument
+    let pageIDs: [String]
+    let canEdit: Bool
+    let edit: (ReaderPDFEditing.Change) -> Void
+    let redact: ([ReaderPDFPageContent.Region], ReaderPDFPageContent.Redaction, Bool) -> Void
+    let dismiss: () -> Void
+    let error: (String) -> Void
+
+    @State private var textDraft: TextDraft?
+    @State private var linkDraft: LinkDraft?
+    @State private var imageTarget: ImageTarget?
+    @State private var imageRegion: ReaderPDFPageContent.Region?
+    @State private var importingImage = false
+    @State private var resizeImage = false
+    @State private var selectingLine = false
+    @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
+    @State private var redactionRegions: [ReaderPDFPageContent.Region] = []
+    @State private var drag: CGRect?
+
+    private struct TextDraft: Identifiable {
+        let id = UUID()
+        let pageID: String
+        let original: ReaderPDFBodyText.Line?
+        let frame: CGRect
+        var text: String
+        var style: ReaderPDFTextStyle
+        var alignment = ReaderPDFBodyText.Alignment.left
+    }
+
+    private struct LinkDraft: Identifiable {
+        let id = UUID()
+        let region: ReaderPDFPageContent.Region
+        var original: ReaderPDFPageContent.ExistingLink?
+        var webpage = true
+        var destination = ""
+    }
+
+    private struct ImageTarget {
+        let region: ReaderPDFPageContent.Region
+        let id: ReaderPDFPageContent.ImageID
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            GeometryReader { _ in
+                Canvas { context, _ in
+                    if let drag {
+                        context.stroke(Path(drag), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    }
+                    if let region = imageTarget?.region, let rect = screenBounds(region) {
+                        context.stroke(Path(rect), with: .color(.accentColor), lineWidth: 1.5)
+                    }
+                    for region in redactionRegions {
+                        if let rect = screenBounds(region) {
+                            context.fill(Path(rect), with: .color(.red.opacity(0.22)))
+                            context.stroke(Path(rect), with: .color(.red), lineWidth: 1)
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+                IPadPDFEditingInput(pdfView: pdfView, enabled: canEdit, taps: tool != .redact,
+                                    drags: tool == .link || tool == .redact || (tool == .image && imageTarget != nil),
+                                    canDrag: canDrag, tapped: tapped, dragged: dragged)
+                    .allowsHitTesting(false)
+            }
+            properties
+                .padding(12)
+                .frame(maxWidth: 285)
+                .background(.regularMaterial, in: .rect(cornerRadius: 12))
+                .padding(8)
+        }
+        .sheet(item: $textDraft) { draft in
+            BodyTextSheet(draft: draft) { result in
+                edit(.bodyText(.init(pageID: result.pageID, original: result.original, text: result.text,
+                                     frame: result.frame, style: result.style, alignment: result.alignment)))
+            }
+        }
+        .sheet(item: $linkDraft) { draft in
+            LinkSheet(draft: draft, pages: pageIDs) { result in
+                edit(.link(result))
+            }
+        }
+        .fileImporter(isPresented: $importingImage, allowedContentTypes: [.image], onCompletion: importImage)
+        .onChange(of: ObjectIdentifier(document)) {
+            imageTarget = nil
+            imageRegion = nil
+            redactionRegions = []
+            drag = nil
+        }
+    }
+
+    private var properties: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(tool.title).font(.headline)
+                Spacer()
+                Button("Close Tool", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
+            }
+            Group {
+                switch tool {
+                case .text:
+                    Picker("Select Text By", selection: $selectingLine) {
+                        Text("Paragraph").tag(false)
+                        Text("Line").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Tap existing text to edit it, or tap an empty area to add a text block.")
+                case .image:
+                    if let target = imageTarget {
+                        Button("Replace Image…") { imageRegion = target.region; importingImage = true }
+                        Button("Rotate Right") {
+                            let bounds = target.region.bounds
+                            let rotated = CGRect(x: bounds.midX - bounds.height / 2, y: bounds.midY - bounds.width / 2,
+                                                 width: bounds.height, height: bounds.width)
+                            if let page = page(for: target.region), page.bounds(for: .cropBox).contains(rotated) {
+                                edit(.image(.init(region: .init(pageID: target.region.pageID, bounds: rotated),
+                                                  data: nil, target: target.id, quarterTurns: -1)))
+                            } else { error(String(localized: "The rotated image would extend beyond this page.")) }
+                        }
+                        Toggle("Resize When Dragging", isOn: $resizeImage)
+                        Button("Delete Image", role: .destructive) {
+                            edit(.image(.init(region: target.region, data: nil, target: target.id, removesTarget: true)))
+                        }
+                    } else {
+                        Text("Tap an image to select it, or tap an empty area to insert one.")
+                    }
+                case .link:
+                    Text("Tap a link to edit it, or drag over the area to link.")
+                case .redact:
+                    Picker("Appearance", selection: $redactionStyle) {
+                        ForEach(ReaderPDFPageContent.Redaction.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Drag over sensitive content. The exported copy contains flattened pages.")
+                    if !redactionRegions.isEmpty {
+                        Button("Clear Marks") { redactionRegions.removeAll() }
+                        Button("Export Redacted Copy…") { redact(redactionRegions, redactionStyle, false) }
+                        Button("Export Searchable Redacted Copy…") { redact(redactionRegions, redactionStyle, true) }
+                    }
+                }
+            }
+            .font(.subheadline)
+            .disabled(!canEdit)
+        }
+    }
+
+    private func page(for region: ReaderPDFPageContent.Region) -> PDFPage? {
+        pageIDs.firstIndex(of: region.pageID).flatMap { document.page(at: $0) }
+    }
+
+    private func screenBounds(_ region: ReaderPDFPageContent.Region) -> CGRect? {
+        page(for: region).map { pdfView.convert(region.bounds, from: $0).standardized }
+    }
+
+    private func tapped(_ location: CGPoint) {
+        guard canEdit, pdfView.document === document, let page = pdfView.page(for: location, nearest: false) else { return }
+        let index = document.index(for: page)
+        let point = pdfView.convert(location, to: page)
+        let crop = page.bounds(for: .cropBox)
+        guard pageIDs.indices.contains(index), crop.contains(point) else { return }
+        let id = pageIDs[index]
+        switch tool {
+        case .text:
+            prepareText(at: point, page: page, pageID: id)
+        case .image:
+            if let image = ReaderPDFPageContent.placedImages(on: page).last(where: { $0.contains(point) }) {
+                imageTarget = .init(region: .init(pageID: id, bounds: image.bounds), id: image.id)
+                resizeImage = false
+            } else {
+                imageTarget = nil
+                imageRegion = .init(pageID: id, bounds: placement(at: point, in: crop, width: 144, height: 108))
+                importingImage = true
+            }
+        case .link:
+            guard let link = page.annotations.last(where: { $0.type == "Link" && $0.bounds.contains(point) }) else { return }
+            let matching = page.annotations.filter { $0.type == "Link" && $0.bounds == link.bounds }
+            guard let occurrence = matching.firstIndex(where: { $0 === link }) else { return }
+            let target = ReaderPDFPageContent.ExistingLink(pageID: id, bounds: link.bounds, occurrence: occurrence)
+            var next = LinkDraft(region: .init(pageID: id, bounds: link.bounds), original: target)
+            if let action = link.action as? PDFActionURL, let url = action.url {
+                next.destination = url.absoluteString
+            } else if let page = link.destination?.page {
+                next.webpage = false
+                let index = document.index(for: page)
+                if pageIDs.indices.contains(index) { next.destination = String(index + 1) }
+            }
+            linkDraft = next
+        case .redact: break
+        }
+    }
+
+    private func prepareText(at point: CGPoint, page: PDFPage, pageID: String) {
+        guard page.rotation == 0 else {
+            error(ReaderFailure.unsupportedPDFBodyText.localizedDescription)
+            return
+        }
+        let paragraph = selectingLine ? nil : ReaderPDFBodyText.paragraphs(on: page).first { $0.bounds.contains(point) }
+        let lines = paragraph.flatMap { ReaderPDFBodyText.selections(for: $0.ranges, on: page) }
+        let line = lines?.first ?? ReaderPDFBodyText.selection(at: point, on: page)
+        let source = line?.string.map { text in
+            ReaderPDFBodyText.Line(point: point, string: lines.map(ReaderPDFBodyText.paragraphText) ?? text,
+                                   paragraphRanges: lines == nil ? nil : paragraph?.ranges)
+        }
+        var style = ReaderPDFTextStyle()
+        if let line, let attributed = line.attributedString, attributed.length > 0 {
+            if let font = attributed.attribute(.font, at: 0, effectiveRange: nil) as? UIFont {
+                style.size = min(144, max(4, font.pointSize))
+                style.fontName = UIFont(name: font.fontName, size: style.size)?.fontName
+            }
+            if let color = attributed.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor {
+                style.foreground = Self.pdfColor(color)
+            }
+        }
+        let crop = page.bounds(for: .cropBox)
+        let frame = paragraph?.bounds ?? line?.bounds(for: page) ?? placement(at: point, in: crop, width: 180, height: 22)
+        textDraft = .init(pageID: pageID, original: source, frame: frame, text: source?.string ?? "", style: style)
+    }
+
+    private func placement(at point: CGPoint, in crop: CGRect, width: CGFloat, height: CGFloat) -> CGRect {
+        let width = min(width, crop.width)
+        let height = min(height, crop.height)
+        return CGRect(x: max(crop.minX, min(crop.maxX - width, point.x)),
+                      y: max(crop.minY, min(crop.maxY - height, point.y - height)), width: width, height: height)
+    }
+
+    private func canDrag(_ point: CGPoint) -> Bool {
+        tool != .image || imageTarget.flatMap { screenBounds($0.region) }?.contains(point) == true
+    }
+
+    private func dragged(from start: CGPoint, to end: CGPoint, finished: Bool) {
+        guard canEdit, pdfView.document === document else { drag = nil; return }
+        let bounds = CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(start.x - end.x), height: abs(start.y - end.y))
+        if tool == .image, let target = imageTarget, let page = page(for: target.region) {
+            let first = pdfView.convert(start, to: page)
+            let last = pdfView.convert(end, to: page)
+            let crop = page.bounds(for: .cropBox)
+            let source = target.region.bounds
+            let adjusted: CGRect
+            if resizeImage {
+                let x = max(source.minX + 4, min(crop.maxX, source.maxX + last.x - first.x))
+                let y = max(source.minY + 4, min(crop.maxY, source.maxY + last.y - first.y))
+                adjusted = .init(x: source.minX, y: source.minY, width: x - source.minX, height: y - source.minY)
+            } else {
+                adjusted = ReaderPDFAnnotations.movedNoteBounds(source, from: first, to: last, in: crop)
+            }
+            drag = finished ? nil : pdfView.convert(adjusted, from: page)
+            if finished && adjusted != source {
+                let region = ReaderPDFPageContent.Region(pageID: target.region.pageID, bounds: adjusted)
+                edit(.image(.init(region: region, data: nil, target: target.id)))
+            }
+            return
+        }
+        drag = finished ? nil : bounds
+        guard finished, bounds.width >= 4, bounds.height >= 4,
+              let target = pdfView.ocrRegion(from: start, to: end), pageIDs.indices.contains(target.pageIndex) else { return }
+        let region = ReaderPDFPageContent.Region(pageID: pageIDs[target.pageIndex], bounds: target.bounds)
+        if tool == .link { linkDraft = .init(region: region) }
+        if tool == .redact, redactionRegions.count < 10_000, !redactionRegions.contains(region) {
+            redactionRegions.append(region)
+        }
+    }
+
+    private func importImage(_ result: Result<URL, any Error>) {
+        guard canEdit, pdfView.document === document, let region = imageRegion, case .success(let url) = result else { return }
+        defer { imageRegion = nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard (1...ReaderPDFPageContent.Image.maximumBytes).contains(bytes) else {
+                throw ReaderFailure.storage(String(localized: "Choose an image smaller than 24 MB."))
+            }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            edit(.image(.init(region: region, data: data, target: imageTarget?.id,
+                              name: ReaderPDFPageContent.ImageID.makeName(), preserveAspectRatio: true)))
+        } catch let failure { error(failure.localizedDescription) }
+    }
+
+    private static func pdfColor(_ color: UIColor) -> ReaderPDFAnnotationStyle.Color? {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
+        return .init(red: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    private struct BodyTextSheet: View {
+        @State var draft: TextDraft
+        let save: (TextDraft) -> Void
+        @Environment(\.dismiss) private var dismiss
+
+        var body: some View {
+            NavigationStack {
+                Form {
+                    TextEditor(text: $draft.text)
+                        .frame(minHeight: 170)
+                        .accessibilityLabel("Page Text")
+                    Picker("Font", selection: $draft.style.fontName) {
+                        Text("System").tag(nil as String?)
+                        if let name = draft.style.fontName, !Self.fonts.contains(name) { Text(name).tag(Optional(name)) }
+                        ForEach(Self.fonts, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                    Stepper("Size \(Int(draft.style.size)) pt", value: $draft.style.size, in: 4...144)
+                    Picker("Alignment", selection: $draft.alignment) {
+                        Text("Left").tag(ReaderPDFBodyText.Alignment.left)
+                        Text("Center").tag(ReaderPDFBodyText.Alignment.center)
+                        Text("Right").tag(ReaderPDFBodyText.Alignment.right)
+                        Text("Justify").tag(ReaderPDFBodyText.Alignment.justified)
+                    }
+                    ColorPicker("Text Color", selection: Binding(
+                        get: { draft.style.foreground.map { Color(cgColor: $0.cgColor) } ?? .black },
+                        set: { draft.style.foreground = ReaderPDFIPadContentEditor.pdfColor(UIColor($0)) }
+                    ))
+                }
+                .navigationTitle("Edit Page Text")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { save(draft); dismiss() }
+                            .disabled(draft.original == nil && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
+
+        private static var fonts: [String] {
+            UIFont.familyNames.flatMap(UIFont.fontNames(forFamilyName:)).sorted()
+        }
+    }
+
+    private struct LinkSheet: View {
+        @State var draft: LinkDraft
+        let pages: [String]
+        let save: (ReaderPDFPageContent.Link) -> Void
+        @Environment(\.dismiss) private var dismiss
+
+        private var destination: ReaderPDFPageContent.Link.Destination? {
+            let input = draft.destination.trimmingCharacters(in: .whitespacesAndNewlines)
+            if draft.webpage {
+                guard let url = URL(string: input), ReaderExternalLink.isWebURL(url) else { return nil }
+                return .web(url)
+            }
+            guard let page = Int(input), page > 0, page <= pages.count else { return nil }
+            return .page(pages[page - 1])
+        }
+
+        var body: some View {
+            NavigationStack {
+                Form {
+                    Picker("Destination", selection: $draft.webpage) {
+                        Text("Web").tag(true)
+                        Text("Page").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    TextField(draft.webpage ? "Web Address" : "Page Number", text: $draft.destination)
+                        .keyboardType(draft.webpage ? .URL : .numberPad)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if let original = draft.original {
+                        Button("Remove Link", role: .destructive) {
+                            save(.removing(original))
+                            dismiss()
+                        }
+                    }
+                }
+                .navigationTitle("Edit Link")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            guard let destination else { return }
+                            save(.init(regions: [draft.region], destination: destination, replacing: draft.original))
+                            dismiss()
+                        }
+                        .disabled(destination == nil)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct IPadPDFEditingInput: UIViewRepresentable {
+    let pdfView: ReaderPDFNavigationView
+    let enabled: Bool
+    let taps: Bool
+    let drags: Bool
+    let canDrag: (CGPoint) -> Bool
+    let tapped: (CGPoint) -> Void
+    let dragged: (CGPoint, CGPoint, Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(pdfView) }
+
+    func makeUIView(context: Context) -> UIView { UIView() }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.canDrag = canDrag
+        coordinator.tapped = tapped
+        coordinator.dragged = dragged
+        coordinator.tap.isEnabled = enabled && taps
+        coordinator.pan.isEnabled = enabled && drags
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.pdfView?.removeGestureRecognizer(coordinator.tap)
+        coordinator.pdfView?.removeGestureRecognizer(coordinator.pan)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var pdfView: ReaderPDFNavigationView?
+        let tap = UITapGestureRecognizer()
+        let pan = UIPanGestureRecognizer()
+        var canDrag: ((CGPoint) -> Bool)?
+        var tapped: ((CGPoint) -> Void)?
+        var dragged: ((CGPoint, CGPoint, Bool) -> Void)?
+        private var start: CGPoint?
+
+        init(_ view: ReaderPDFNavigationView) {
+            pdfView = view
+            super.init()
+            tap.addTarget(self, action: #selector(didTap))
+            pan.addTarget(self, action: #selector(didPan))
+            tap.delegate = self
+            pan.delegate = self
+            pan.maximumNumberOfTouches = 1
+            view.addGestureRecognizer(tap)
+            view.addGestureRecognizer(pan)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let pdfView else { return false }
+            let point = touch.location(in: pdfView)
+            return gestureRecognizer !== pan || canDrag?(point) == true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let pdfView, let view = other.view, view.isDescendant(of: pdfView) else { return false }
+            return gestureRecognizer === tap ? other is UITapGestureRecognizer : other is UIPanGestureRecognizer
+        }
+
+        @objc private func didTap() {
+            if let pdfView { tapped?(tap.location(in: pdfView)) }
+        }
+
+        @objc private func didPan() {
+            guard let pdfView else { return }
+            let point = pan.location(in: pdfView)
+            switch pan.state {
+            case .began:
+                let distance = pan.translation(in: pdfView)
+                start = CGPoint(x: point.x - distance.x, y: point.y - distance.y)
+            case .changed, .ended:
+                if let start { dragged?(start, point, pan.state == .ended) }
+            case .failed, .cancelled:
+                if let start { dragged?(start, start, true) }
+            default: break
+            }
+        }
+    }
+}
+#endif

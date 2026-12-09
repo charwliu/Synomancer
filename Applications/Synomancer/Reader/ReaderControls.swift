@@ -691,6 +691,7 @@ struct ReaderPositionDragInput: NSViewRepresentable {
     let seek: (Double) -> Void
     let step: (Bool) -> Void
     var click: ((CGFloat) -> Void)? = nil
+    var horizontalHitRange: ClosedRange<CGFloat>? = nil
 
     func makeNSView(context: Context) -> Surface { Surface() }
 
@@ -709,6 +710,12 @@ struct ReaderPositionDragInput: NSViewRepresentable {
         private var cancellationMonitor: Any?
 
         override var acceptsFirstResponder: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            if let range = input?.horizontalHitRange, let superview,
+               !range.contains(convert(point, from: superview).x) { return nil }
+            return super.hitTest(point)
+        }
 
         override func mouseDown(with event: NSEvent) {
             if window?.firstResponder !== self { window?.makeFirstResponder(self) }

@@ -304,7 +304,7 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
 #if os(macOS)
 @MainActor
 private final class ReaderPDFAnnotationSurface: NSView {
-    struct Page {
+    struct Page: Equatable {
         let frame: CGRect
         let scale: CGSize
         let annotations: [PDFAnnotation]
@@ -360,11 +360,13 @@ final class ReaderPDFNavigationView: PDFView {
         "Squiggly", "Square", "Circle", "Line", "Ink", "Stamp", "FreeText"
     ]
 
-    func updateAnnotationSurface() {
-        guard let document, documentView != nil, window != nil else {
+    func updateAnnotationSurface(redraw: Bool = true) {
+        guard let document, let host = documentView, window != nil else {
             annotationSurface.removeFromSuperview()
             return
         }
+        let viewport = host.visibleRect
+        guard !viewport.isEmpty else { return }
         let visible = visiblePages.filter { $0.document === document }
         var pages: [ReaderPDFAnnotationSurface.Page] = []
         for page in visible {
@@ -384,7 +386,7 @@ final class ReaderPDFNavigationView: PDFView {
             guard !annotations.isEmpty else { continue }
             let box = page.bounds(for: displayBox)
             let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
-            let frame = convert(box, from: page).standardized
+            let frame = host.convert(convert(box, from: page), from: self).standardized
             guard size.width > 0, size.height > 0, !frame.isEmpty else { continue }
             pages.append(.init(frame: frame, scale: CGSize(width: frame.width / size.width, height: frame.height / size.height),
                                annotations: annotations))
@@ -394,16 +396,29 @@ final class ReaderPDFNavigationView: PDFView {
             annotationSurface.removeFromSuperview()
             return
         }
-        if annotationSurface.superview !== self {
+        let changesHost = annotationSurface.superview !== host
+        if changesHost {
             annotationSurface.removeFromSuperview()
-            addSubview(annotationSurface, positioned: .above, relativeTo: nil)
+            annotationSurface.wantsLayer = true
+            host.addSubview(annotationSurface, positioned: .above, relativeTo: nil)
         }
-        annotationSurface.frame = bounds
+        // Scroll the same backing layer as the page. Keep a buffer around the visible area
+        // so a drag does not move or redraw the layer on every scroll event.
+        let frame = annotationSurface.frame
+        if changesHost || !frame.contains(viewport) || !host.bounds.contains(frame)
+            || frame.width > viewport.width * 1.5 + 2 || frame.height > viewport.height * 1.5 + 2 {
+            let buffered = viewport.insetBy(dx: -viewport.width / 4, dy: -viewport.height / 4)
+            annotationSurface.frame = host.backingAlignedRect(buffered, options: .alignAllEdgesOutward)
+                .intersection(host.bounds)
+        }
+        let changesDisplayBox = annotationSurface.displayBox != displayBox
         annotationSurface.displayBox = displayBox
-        // The surface covers the viewport, so scrolling never retains a whole-page bitmap at high zoom.
-        annotationSurface.pages = pages.map {
-            // Recompute coordinates after moving the surface for this scroll position.
-            .init(frame: annotationSurface.convert($0.frame, from: self).standardized, scale: $0.scale, annotations: $0.annotations)
+        let positionedPages = pages.map {
+            ReaderPDFAnnotationSurface.Page(frame: annotationSurface.convert($0.frame, from: host).standardized,
+                                             scale: $0.scale, annotations: $0.annotations)
+        }
+        if changesHost || changesDisplayBox || redraw || annotationSurface.pages != positionedPages {
+            annotationSurface.pages = positionedPages
         }
     }
 
@@ -493,6 +508,8 @@ final class ReaderPDFNavigationView: PDFView {
     private var nativeMenuReadingOrigin = ReaderPDFSpeech.Origin.fromSelection
     private static let nativeReadingMenu = "NativePDFReading"
     private static let ocrWordPressMenu = "OCRWordPress"
+    private static let markupColorMenu = "PDFMarkupColor"
+    private var chooseMarkupColor: ((ReaderPDFAnnotations.MarkupColor) -> Void)?
     #endif
     private(set) var fitMode: ReaderPDFFitMode?
     private var fitNeedsUpdate = false
@@ -601,6 +618,13 @@ final class ReaderPDFNavigationView: PDFView {
     private var confirmedReadingPoint: (page: PDFPage, point: ReaderPDFPagePoint)?
     #if os(macOS)
     private weak var steppedContinuousPage: PDFPage?
+    var preservesSidebarViewport = false
+    private var lastLayout: (viewport: CGRect, windowWidth: CGFloat)?
+    private var sidebarResize: (anchor: ViewportAnchor?, windowPoint: CGPoint, scale: CGFloat)?
+    private var fitWidthBeforeSidebarResize: CGFloat?
+    var readingSidebarInsets = ReaderPDFSidebarInsets()
+    var readingSidebarOffset: CGFloat = 0
+    private var usesSidebarWidthForFit = false
     #endif
     private var readingViewportIsActive = true
     var isRestoringReadingPage: Bool { pendingRestore != nil }
@@ -1232,6 +1256,7 @@ final class ReaderPDFNavigationView: PDFView {
     private func addAnnotationItems(to menu: NSMenu) {
         guard annotateSelection != nil else { return }
         let actions: [(String, ReaderPDFMark.Kind)] = [
+            (String(localized: "New PDF Note"), .note),
             (String(localized: "Highlight"), .highlight),
             (String(localized: "Squiggly"), .squiggly),
             (String(localized: "Strikeout"), .strikeOut)
@@ -1282,6 +1307,12 @@ final class ReaderPDFNavigationView: PDFView {
         recognizedWordMenu.presentEditMenu(with: .init(identifier: Self.nativeReadingMenu as NSString, sourcePoint: point))
     }
 
+    func presentMarkupColorMenu(at point: CGPoint, choose: @escaping (ReaderPDFAnnotations.MarkupColor) -> Void) {
+        chooseMarkupColor = choose
+        if recognizedWordMenu.view == nil { addInteraction(recognizedWordMenu) }
+        recognizedWordMenu.presentEditMenu(with: .init(identifier: Self.markupColorMenu as NSString, sourcePoint: point))
+    }
+
     func updateSelectionMenu(_ builder: any UIMenuBuilder) {
         guard builder.system == .context, let document, !document.isLocked, document.allowsCopying,
               currentSelection?.string?.isEmpty == false else { return }
@@ -1322,7 +1353,14 @@ final class ReaderPDFNavigationView: PDFView {
                     [weak self] _ in self?.saveSelectionToNote()
                 })
             }
+            if self.annotateSelection != nil { updated.append(self.newPDFNoteAction()) }
             return updated
+        }
+    }
+
+    private func newPDFNoteAction() -> UIAction {
+        UIAction(title: String(localized: "New PDF Note"), image: UIImage(systemName: "square.and.pencil")) {
+            [weak self] _ in self?.annotateSelection?(.note)
         }
     }
 
@@ -1801,7 +1839,10 @@ final class ReaderPDFNavigationView: PDFView {
 
     func fit(_ mode: ReaderPDFFitMode) {
         fitMode = mode
-        #if os(iOS)
+        #if os(macOS)
+        fitWidthBeforeSidebarResize = nil
+        usesSidebarWidthForFit = true
+        #else
         fixedReadingViewport = nil
         cancelPageTurnDrag()
         #endif
@@ -1811,7 +1852,10 @@ final class ReaderPDFNavigationView: PDFView {
 
     func beginManualZoom() {
         fitMode = nil
-        #if os(iOS)
+        #if os(macOS)
+        fitWidthBeforeSidebarResize = nil
+        usesSidebarWidthForFit = false
+        #else
         fixedReadingViewport = nil
         cancelPageTurnDrag()
         #endif
@@ -1968,7 +2012,14 @@ final class ReaderPDFNavigationView: PDFView {
 
     func fittedScale(for page: PDFPage) -> CGFloat? {
         guard let fitMode else { return nil }
-        let viewport = fitViewportSize
+        var viewport = fitViewportSize
+        #if os(macOS)
+        if let fitWidthBeforeSidebarResize {
+            viewport.width = fitWidthBeforeSidebarResize
+        } else if usesSidebarWidthForFit {
+            viewport.width = readingSidebarInsets.visibleWidth(in: viewport.width)
+        }
+        #endif
         #if os(iOS)
         if usesSpreadPageTurns {
             guard let factor = fitMode.factor(current: scaleFactor, row: pageGroupRect(for: page).size,
@@ -1998,13 +2049,21 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     override func zoomIn(_ sender: Any?) {
+        #if os(macOS)
+        if scaleFactor < maxScaleFactor { setReadingZoom(scaleFactor * Self.zoomStep) }
+        #else
         beginManualZoom()
         super.zoomIn(sender)
+        #endif
     }
 
     override func zoomOut(_ sender: Any?) {
+        #if os(macOS)
+        if scaleFactor > minScaleFactor { setReadingZoom(scaleFactor / Self.zoomStep) }
+        #else
         beginManualZoom()
         super.zoomOut(sender)
+        #endif
     }
 
     override func perform(_ action: PDFAction) {
@@ -2015,9 +2074,12 @@ final class ReaderPDFNavigationView: PDFView {
             openWebLink(link.url)
         case let named as PDFActionNamed:
             switch named.name {
-            case .nextPage, .previousPage, .firstPage, .lastPage, .goBack, .goForward, .zoomIn, .zoomOut:
+            case .zoomIn:
+                zoomIn(nil)
+            case .zoomOut:
+                zoomOut(nil)
+            case .nextPage, .previousPage, .firstPage, .lastPage, .goBack, .goForward:
                 // Recreate the permitted navigation action without carrying a document's chained actions.
-                if named.name == .zoomIn || named.name == .zoomOut { beginManualZoom() }
                 super.perform(PDFActionNamed(name: named.name))
             default:
                 break
@@ -2098,8 +2160,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     #if os(macOS)
     @objc private func positionBoundsChanged() {
-        // Keep the vector annotation surface aligned with the PDFKit scroll in the same display pass.
-        updateAnnotationSurface()
+        updateAnnotationSurface(redraw: false)
         schedulePositionUpdate()
     }
     #else
@@ -2214,7 +2275,140 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     #if os(macOS)
+    static let readingBackgroundColor = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark ? NSColor(srgbRed: 0.08, green: 0.08, blue: 0.08, alpha: 1)
+            : NSColor(srgbRed: 0.94, green: 0.94, blue: 0.94, alpha: 1)
+    }
+
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
+    // Match the PDFKit macOS Zoom In / Zoom Out interval.
+    private static let zoomStep = pow(CGFloat(2), 0.25)
+
+    private struct ViewportAnchor {
+        let page: PDFPage
+        let point: CGPoint
+    }
+
+    var sidebarPageBounds: CGRect? {
+        let viewport = readingViewport
+        let center = readingZoomCenter(in: viewport, offset: readingSidebarOffset)
+        guard let page = page(for: center, nearest: false) ?? readingFocusPage else { return nil }
+        return sidebarPageBounds(containing: page)
+    }
+
+    func revealLeadingEdge(of row: CGRect) {
+        guard let scrollView else { return }
+        let clip = scrollView.contentView
+        let bounds = clip.bounds
+        let x = clip.convert(row, from: self).minX
+        let offset = clip.constrainBoundsRect(bounds.offsetBy(dx: x - bounds.minX, dy: 0)).origin
+        guard abs(offset.x - bounds.minX) > 0.25 else { return }
+        clip.scroll(to: CGPoint(x: offset.x, y: bounds.minY))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    private func sidebarPageBounds(containing page: PDFPage) -> CGRect? {
+        guard let document, page.document === document else { return nil }
+        let index = document.index(for: page)
+        let stops = ReaderPDFPageStops(pageCount: document.pageCount, spread: displayMode.readerShowsSpread,
+                                       cover: displaysAsBook)
+        guard let range = stops.pages(containing: index) else { return nil }
+        let row = range.compactMap { document.page(at: $0) }.reduce(CGRect.null) { bounds, page in
+            bounds.union(convert(page.bounds(for: displayBox), from: page).standardized)
+        }
+        return row.isEmpty || row.isInfinite ? nil : row
+    }
+
+    private func viewportAnchor(at point: CGPoint) -> ViewportAnchor? {
+        guard let page = page(for: point, nearest: false) ?? readingFocusPage,
+              page.document === document else { return nil }
+        let paper = convert(page.bounds(for: displayBox), from: page).standardized
+        let anchor = CGPoint(x: min(paper.maxX, max(paper.minX, point.x)),
+                             y: min(paper.maxY, max(paper.minY, point.y)))
+        return .init(page: page, point: convert(anchor, to: page))
+    }
+
+    private func position(_ anchor: ViewportAnchor, at point: CGPoint) {
+        guard anchor.page.document === document, let scrollView else { return }
+        let clip = scrollView.contentView
+        let actual = clip.convert(convert(anchor.point, from: anchor.page), from: self)
+        let target = clip.convert(point, from: self)
+        let bounds = clip.bounds
+        let offset = clip.constrainBoundsRect(bounds.offsetBy(dx: actual.x - target.x, dy: actual.y - target.y)).origin
+        guard abs(offset.x - bounds.minX) > 0.25 || abs(offset.y - bounds.minY) > 0.25 else { return }
+        clip.scroll(to: offset)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    func setReadingZoom(_ scale: CGFloat) {
+        guard scale.isFinite, scale > 0 else { return }
+        let viewport = readingViewport
+        let center = readingZoomCenter(in: viewport, offset: readingSidebarOffset)
+        let anchor = viewport.isEmpty ? nil : viewportAnchor(at: center)
+        let target = boundedScale(scale)
+        let changesScale = autoScales || target != scaleFactor
+        beginManualZoom()
+        autoScales = false
+        if changesScale { scaleFactor = target }
+        guard changesScale, let anchor else { return }
+        layoutReadingViewport()
+        if !displayMode.readerIsContinuous && !visiblePages.contains(where: { $0 === anchor.page }) {
+            prepareNavigation { go(to: anchor.page) }
+            layoutReadingViewport()
+        }
+        let resized = readingViewport
+        let pageWidth = sidebarPageBounds(containing: anchor.page)?.width ?? resized.width
+        let centerAfterZoom = pageWidth >= resized.width
+            ? readingZoomCenter(in: resized, offset: 0)
+            : CGPoint(x: resized.midX, y: resized.midY)
+        position(anchor, at: centerAfterZoom)
+    }
+
+    private func readingZoomCenter(in viewport: CGRect, offset: CGFloat) -> CGPoint {
+        let left = min(bounds.maxX, bounds.minX + readingSidebarInsets.leading)
+        let right = max(left, bounds.maxX - readingSidebarInsets.trailing)
+        let x = (left + right) / 2 - offset
+        return CGPoint(x: min(viewport.maxX, max(viewport.minX, x)), y: viewport.midY)
+    }
+
+    func updateReadingSidebar(_ insets: ReaderPDFSidebarInsets, offset: CGFloat) {
+        if insets != readingSidebarInsets, fitMode != nil, fitWidthBeforeSidebarResize == nil {
+            let width = fitViewportSize.width
+            if width > 0 {
+                fitWidthBeforeSidebarResize = usesSidebarWidthForFit ? readingSidebarInsets.visibleWidth(in: width) : width
+            }
+        }
+        readingSidebarInsets = insets
+        readingSidebarOffset = offset
+    }
+
+    override func setFrameSize(_ newSize: CGSize) {
+        if preservesSidebarViewport, let lastLayout, let window, document != nil,
+           abs(lastLayout.windowWidth - window.contentLayoutRect.width) < 1,
+           abs(newSize.width - frame.width) > 0.5 {
+            if sidebarResize == nil, pendingRestore == nil, !isFitting {
+                // SwiftUI can move the containing view before resizing the PDF view.
+                let viewport = readingViewport
+                let oldViewport = lastLayout.viewport
+                let newOrigin = convert(bounds, to: nil).minX
+                let left = max(oldViewport.minX, newOrigin)
+                let right = min(oldViewport.maxX, newOrigin + newSize.width)
+                let sharedX = left < right ? (left + right) / 2 : oldViewport.midX
+                let localX = viewport.minX + sharedX - oldViewport.minX
+                sidebarResize = (viewportAnchor(at: CGPoint(x: localX, y: viewport.midY)),
+                                 CGPoint(x: sharedX, y: oldViewport.midY), scaleFactor)
+                if fitMode != nil, fitWidthBeforeSidebarResize == nil {
+                    fitWidthBeforeSidebarResize = fitViewportSize.width
+                }
+                if autoScales { autoScales = false }
+            }
+        } else if let window, let lastLayout, abs(lastLayout.windowWidth - window.contentLayoutRect.width) >= 1 {
+            fitWidthBeforeSidebarResize = nil
+            sidebarResize = nil
+        }
+        super.setFrameSize(newSize)
+    }
 
     struct ComparisonViewport {
         let pageIndex: Int
@@ -2308,7 +2502,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     func canScrollWithinPage(verticallyForward forward: Bool) -> Bool {
         guard let scrollView else { return false }
-        if let page = readingCurrentPage, rowSize(for: page).height <= readingViewport.height + 1 { return false }
+        if let row = sidebarPageBounds, row.height <= readingViewport.height + 1 { return false }
         let axis = positionScrollAxis(in: scrollView)
         let edge = forward ? axis.end : axis.start
         return axis.hasTravel && abs(positionScrollOffset(in: scrollView) - edge) > 1
@@ -2316,6 +2510,8 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        lastLayout = nil
+        sidebarResize = nil
         updateAnnotationSurface()
         scheduleRestoreIfLaidOut()
     }
@@ -2331,6 +2527,18 @@ final class ReaderPDFNavigationView: PDFView {
             // Use the same full PDF viewport with the native toolbar shown or hidden.
             scrollView.automaticallyAdjustsContentInsets = false
             scrollView.contentInsets = NSEdgeInsetsZero
+        }
+        if let sidebarResize {
+            self.sidebarResize = nil
+            if pendingRestore == nil {
+                applyFittedScale(sidebarResize.scale)
+                if let anchor = sidebarResize.anchor {
+                    position(anchor, at: convert(sidebarResize.windowPoint, from: nil))
+                }
+            }
+        }
+        if preservesSidebarViewport, let window, !readingViewport.isEmpty {
+            lastLayout = (convert(readingViewport, to: nil), window.contentLayoutRect.width)
         }
         bindPositionScroll()
         updateOCRCitation()
@@ -3001,15 +3209,27 @@ private extension UIScrollView {
 }
 
 extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate {
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+                             animator: any UIEditMenuInteractionAnimating) {
+        if (configuration.identifier as? String) == Self.markupColorMenu { chooseMarkupColor = nil }
+    }
+
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
+        if (configuration.identifier as? String) == Self.markupColorMenu {
+            guard let chooseMarkupColor else { return nil }
+            return UIMenu(children: ReaderPDFAnnotations.MarkupColor.allCases.map { color in
+                UIAction(title: color.title) { _ in chooseMarkupColor(color) }
+            })
+        }
         if (configuration.identifier as? String) == Self.nativeReadingMenu {
             guard currentSelection?.string?.isEmpty == false else { return nil }
             let origin = nativeMenuReadingOrigin
             let fromHere = String(localized: "Read from Here")
             let selected = String(localized: "Read Selection")
+            let note = String(localized: "New PDF Note")
             func withoutReadingActions(_ action: UIMenuElement) -> UIMenuElement? {
-                guard action.title != fromHere, action.title != selected else { return nil }
+                guard action.title != fromHere, action.title != selected, action.title != note else { return nil }
                 guard let menu = action as? UIMenu else { return action }
                 let children = menu.children.compactMap(withoutReadingActions)
                 return children.isEmpty ? nil : menu.replacingChildren(children)
@@ -3021,6 +3241,7 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
             actions.append(UIAction(title: selected, image: UIImage(systemName: "text.cursor")) {
                 [weak self] _ in self?.readAloud?(.selection)
             })
+            if annotateSelection != nil { actions.append(newPDFNoteAction()) }
             return UIMenu(children: actions)
         }
         guard let selection = selectedOCRText else { return nil }
@@ -3036,6 +3257,7 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
             })
         }
         if annotateSelection != nil {
+            actions.append(newPDFNoteAction())
             actions.append(UIAction(title: String(localized: "Highlight"), image: UIImage(systemName: "highlighter")) {
                 [weak self] _ in self?.annotateSelection?(.highlight)
             })

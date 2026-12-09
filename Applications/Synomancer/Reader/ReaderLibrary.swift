@@ -1528,6 +1528,24 @@ actor ReaderLibrary {
         }
     }
 
+    func correctPDFRecognitionLine(_ original: ReaderPDFRecognizedLine, text: String, key: ReaderPDFRecognitionCacheKey,
+                                   for generation: ReaderBookGeneration) throws -> [ReaderPDFRecognizedLine] {
+        guard original.pageID == key.target.pageID, let updated = original.correcting(text)
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        let database = try store()
+        return try database.transaction {
+            guard try canDownload(generation) else { throw ReaderFailure.missingBook }
+            guard var lines = try database.pdfRecognitionResult(key),
+                  let index = lines.firstIndex(where: { $0.id == original.id }), lines[index] == original
+            else { throw ReaderFailure.pdfRevisionChanged }
+            if updated != original {
+                lines[index] = updated
+                try database.writePDFRecognitionResult(lines, key: key)
+            }
+            return lines
+        }
+    }
+
     func savePDFRecognitionPage(_ lines: [ReaderPDFRecognizedLine], pageID: String, fingerprint: String,
                                 for generation: ReaderBookGeneration) throws -> [ReaderPDFRecognizedLine] {
         try Task.checkCancellation()
