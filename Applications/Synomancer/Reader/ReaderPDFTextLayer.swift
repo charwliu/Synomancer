@@ -410,7 +410,7 @@ enum ReaderPDFExportData {
         try navigation.captureUnspecifiedLinks(in: document)
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
             && !hasSquigglyAnnotations(in: document) && !hasNamedStamps(in: document) {
-            guard document.write(to: url) else { throw ReaderFailure.unsupportedPDFEdit }
+            guard performPDFKitWrite({ document.write(to: url) }) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
             let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: navigation)
             try data.write(to: url, options: .atomic)
@@ -422,7 +422,9 @@ enum ReaderPDFExportData {
                                originalNotes: ReaderPDFOriginalNotes? = nil) throws -> Data {
         let labels = try ReaderPDFPageLabels.ranges(in: document)
         if options[.burnInAnnotationsOption] as? Bool == true {
-            guard let bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
+            guard let bytes = performPDFKitWrite({ document.dataRepresentation(options: options) }) else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
             let pdf = CGDataProvider(data: bytes as CFData).flatMap { CGPDFDocument($0) }
             let hasForm = withExtendedLifetime(pdf) {
                 pdf?.catalog.map { CGPDFDictionaryGetDictionary($0, "AcroForm", nil) } ?? false
@@ -445,7 +447,9 @@ enum ReaderPDFExportData {
                                        labels: [ReaderPDFPageLabels.LabelRange],
                                        options: [PDFDocumentWriteOption: Any] = [:],
                                        insertedPages: ReaderPDFInsertedPages) throws -> Data {
-        guard var bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
+        guard var bytes = performPDFKitWrite({ document.dataRepresentation(options: options) }) else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
         bytes = try restoringAnnotationProperties(in: bytes, from: document)
         guard forms.hasWidgets || !labels.isEmpty || insertedPages.hasDestinationsToRestore else { return bytes }
         var output = try IncrementalPDF(source: bytes)
@@ -465,6 +469,14 @@ enum ReaderPDFExportData {
         if !insertedPages.outlineLinks.isEmpty { try output.restoreMergedOutlineLinks(insertedPages.outlineLinks) }
         try output.restorePageLabels(labels)
         return output.hasChanges ? try output.finish() : bytes
+    }
+
+    private static func performPDFKitWrite<T>(_ write: () -> T) -> T {
+        #if os(macOS)
+        // PDFKit creates and releases AppKit annotation adapters while flushing pending edits.
+        if !Thread.isMainThread { return DispatchQueue.main.sync(execute: write) }
+        #endif
+        return write()
     }
 
     private static func hasSquigglyAnnotations(in document: PDFDocument) -> Bool {
