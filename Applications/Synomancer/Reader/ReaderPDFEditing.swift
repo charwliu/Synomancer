@@ -82,7 +82,7 @@ enum ReaderPDFEditing {
 
         var preservesViewport: Bool {
             switch self {
-            case .image, .link: true
+            case .bodyText, .image, .link: true
             default: false
             }
         }

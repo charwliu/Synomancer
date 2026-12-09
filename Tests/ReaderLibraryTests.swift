@@ -3845,8 +3845,9 @@ struct ReaderLibraryTests {
         checkPDFMarkupParagraphSpacing(on: initialDocument.page(at: 3)!, book: book)
         try checkPDFMarkupClipboard(in: initialDocument, book: book, pageIDs: pages)
         let edit = ReaderPDFBodyText.Edit(pageID: pages[0], original: .init(point: point, string: selected.string!),
-            text: "修订正文 Revised", frame: selected.bounds(for: page).insetBy(dx: -1, dy: 0),
+            text: "修订正文 Revised", frame: selected.bounds(for: page).offsetBy(dx: 16, dy: -12),
             style: ReaderPDFTextStyle(fontName: "Helvetica", size: 14), alignment: .left)
+        precondition(ReaderPDFEditing.Command.bodyText(edit).preservesViewport)
         let snapshot = root.appending(path: "Editing snapshot.pdf")
         try ReaderPDFExportData.writeSnapshot(of: initialDocument, to: snapshot)
         let pending = try await library.queuePDFEdit(.bodyText(edit), input: snapshot, inserted: nil,
@@ -3861,6 +3862,7 @@ struct ReaderLibraryTests {
         let replacedBounds = changed.findString("修订正文 Revised", withOptions: []).first?.bounds(for: changedPage)
         precondition(replacedBounds.map { abs($0.minX - edit.frame.minX) <= 3 } == true)
         precondition(changed.page(at: 1)?.string == initialDocument.page(at: 1)?.string)
+        try await checkPDFRevisionViewport(before: initialDocument, after: changed, previewingEditedBody: true)
 
         let addition = ReaderPDFBodyText.Edit(pageID: pages[0], original: nil, text: "Additional searchable text",
             frame: CGRect(x: 30, y: 75, width: 250, height: 22), style: ReaderPDFTextStyle(), alignment: .left)
@@ -4184,7 +4186,8 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFRevisionViewport(before: PDFDocument, after: PDFDocument,
-                                                 hidden: PDFDocument? = nil, imageBounds: CGRect? = nil) async throws {
+                                                 hidden: PDFDocument? = nil, imageBounds: CGRect? = nil,
+                                                 previewingEditedBody: Bool = false) async throws {
         let frame = CGRect(x: 0, y: 0, width: 330, height: 240)
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -4208,13 +4211,29 @@ struct ReaderLibraryTests {
             let original = before.page(at: pageIndex)!
             view.go(toReaderPage: original)
             view.layoutSubtreeIfNeeded()
-            view.panReadingViewport(by: CGSize(width: -75, height: -110))
+            if previewingEditedBody, pageIndex == 0 {
+                view.go(to: CGRect(x: 30, y: 180, width: 80, height: 32), on: original)
+                view.layoutSubtreeIfNeeded()
+            } else {
+                view.panReadingViewport(by: CGSize(width: -75, height: -110))
+            }
             guard let scroll = view.readingScrollPosition(fingerprint: "before"),
                   let cover = view.revisionViewportImage() else {
                 preconditionFailure("Could not capture the visible PDF viewport")
             }
             precondition(view.isReadingPageVisible(original))
             precondition(cover.width >= Int(frame.width) && cover.height >= Int(frame.height))
+            if pageIndex == 0, previewingEditedBody {
+                let edited = after.page(at: pageIndex)!
+                edited.displaysAnnotations = true
+                guard let preview = view.revisionViewportImage(hiding: (original, edited)),
+                      let previewData = preview.dataProvider?.data, let originalData = cover.dataProvider?.data else {
+                    preconditionFailure("Could not capture the edited PDF page before swapping documents")
+                }
+                precondition(preview.width == cover.width && preview.height == cover.height)
+                precondition(!CFEqual(previewData, originalData))
+                precondition(edited.displaysAnnotations)
+            }
             if pageIndex == 0, let hidden, let imageBounds {
                 let body = hidden.page(at: pageIndex)!
                 let editPreview = view.revisionViewportImage(hiding: (original, body))
@@ -4517,6 +4536,15 @@ struct ReaderLibraryTests {
             original: .init(point: CGPoint(x: 54, y: 142), string: paragraphText, paragraphRanges: paragraph.ranges),
             text: "Edited searchable paragraph", frame: frame,
             style: ReaderPDFTextStyle(fontName: "Helvetica", size: 18, foreground: ink), alignment: .left)
+        let (background, removedBounds, baseline) = try ReaderPDFBodyText.dragSource(for: paragraphEdit, at: 1,
+                                                                                     in: Data(contentsOf: input))
+        let backgroundPage = background.page(at: 1)!
+        precondition(backgroundPage.string?.contains("First wrapped line") == false)
+        precondition(backgroundPage.string?.contains("of this paragraph.") == false)
+        precondition(backgroundPage.string?.contains("A separate paragraph") == true)
+        precondition(removedBounds.intersects(paragraph.bounds))
+        precondition(ReaderPDFBodyText.movePreview(for: paragraphEdit, baseline: baseline,
+                                                   crop: paragraphPage.bounds(for: .cropBox))?.page(at: 1) != nil)
         try ReaderPDFBodyText.write(paragraphEdit, on: 1, into: movedParagraph)
         let editedParagraphPDF = PDFDocument(url: movedParagraph)!
         let editedParagraphPage = editedParagraphPDF.page(at: 1)!

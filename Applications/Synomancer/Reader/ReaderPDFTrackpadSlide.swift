@@ -74,8 +74,10 @@ extension ReaderPDFNavigationView {
         context.scaleBy(x: rect.width / size.width, y: -rect.height / size.height)
         let annotations: [PDFAnnotation]
         if let body {
+            let displaysAnnotations = body.displaysAnnotations
             body.displaysAnnotations = false
             body.draw(with: box, to: context)
+            body.displaysAnnotations = displaysAnnotations
             annotations = page.displaysAnnotations ? page.annotations.filter(\.shouldDisplay) + foreground : foreground
         } else {
             page.draw(with: box, to: context)

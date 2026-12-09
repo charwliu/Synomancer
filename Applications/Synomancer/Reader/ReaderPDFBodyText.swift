@@ -234,4 +234,12 @@ enum ReaderPDFBodyText {
         context.closePDF()
         return data as Data
     }
+
+    #if os(macOS)
+    static func movePreview(for edit: Edit, baseline: CGFloat?, crop: CGRect) -> CGPDFDocument? {
+        guard let data = try? typeset(edit, baseline: baseline, page: crop),
+              let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGPDFDocument(provider)
+    }
+    #endif
 }
