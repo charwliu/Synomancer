@@ -236,6 +236,89 @@ struct ReaderPDFSignaturePreview: View {
 #if os(macOS)
 import AppKit
 
+@MainActor
+enum ReaderPDFToolCursor: String, CaseIterable {
+    case highlight, underline, squiggly, strikeOut, pen, eraser, text, note
+    case rectangle, ellipse, line, arrow, doubleArrow, stamp, signature
+    case editText, image, link, redact, linkDestination
+
+    private var symbol: String {
+        switch self {
+        case .highlight: "highlighter"
+        case .underline: "underline"
+        case .squiggly: "waveform.path"
+        case .strikeOut: "strikethrough"
+        case .pen: "pencil.tip"
+        case .eraser: "eraser"
+        case .text: "textformat"
+        case .note: "note.text"
+        case .rectangle: "rectangle"
+        case .ellipse: "oval"
+        case .line: "line.diagonal"
+        case .arrow: "arrow.up.right"
+        case .doubleArrow: "arrow.up.right.and.arrow.down.left"
+        case .stamp: "seal"
+        case .signature: "signature"
+        case .editText: "text.cursor"
+        case .image: "photo"
+        case .link: "link"
+        case .redact: "rectangle.fill"
+        case .linkDestination: "scope"
+        }
+    }
+
+    private var isTextSelection: Bool {
+        self == .highlight || self == .underline || self == .squiggly || self == .strikeOut || self == .text || self == .editText
+    }
+
+    private static let cursors = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.makeCursor()) })
+
+    var cursor: NSCursor { Self.cursors[self] ?? .crosshair }
+
+    private func makeCursor() -> NSCursor {
+        if self == .stamp { return ReaderPDFStampToolIcon.placementCursor }
+        let hotspot = CGPoint(x: 8, y: 9)
+        let symbol = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium).applying(.init(paletteColors: [.black])))
+        let textSelection = isTextSelection
+        let image = NSImage(size: CGSize(width: 26, height: 26), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let pointer = CGMutablePath()
+            pointer.move(to: CGPoint(x: 8, y: 2))
+            pointer.addLine(to: CGPoint(x: 8, y: 16))
+            if textSelection {
+                for y in [2, 16] {
+                    pointer.move(to: CGPoint(x: 4, y: y))
+                    pointer.addLine(to: CGPoint(x: 12, y: y))
+                }
+            } else {
+                pointer.move(to: CGPoint(x: 1, y: 9))
+                pointer.addLine(to: CGPoint(x: 15, y: 9))
+            }
+            context.setLineCap(.round)
+            context.setStrokeColor(NSColor.white.cgColor)
+            context.setLineWidth(3)
+            context.addPath(pointer)
+            context.strokePath()
+            context.setStrokeColor(NSColor.black.cgColor)
+            context.setLineWidth(1)
+            context.addPath(pointer)
+            context.strokePath()
+            if let symbol {
+                let badge = CGRect(x: 11, y: 11, width: 14, height: 14)
+                let background = CGPath(roundedRect: badge, cornerWidth: 3, cornerHeight: 3, transform: nil)
+                context.setFillColor(NSColor.white.cgColor)
+                context.addPath(background)
+                context.drawPath(using: .fillStroke)
+                symbol.draw(in: badge.insetBy(dx: 1.5, dy: 1.5), from: .zero, operation: .sourceOver,
+                            fraction: 1, respectFlipped: true, hints: nil)
+            }
+            return true
+        }
+        return NSCursor(image: image, hotSpot: hotspot)
+    }
+}
+
 extension ReaderPDFStampToolIcon {
     static let placementCursor: NSCursor = {
         let size = NSSize(width: 22, height: 22)

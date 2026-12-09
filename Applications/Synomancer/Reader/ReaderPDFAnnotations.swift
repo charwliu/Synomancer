@@ -1579,6 +1579,76 @@ enum ReaderPDFAnnotations {
         return regions.isEmpty ? [mark.bounds] : regions
     }
 
+    struct MarkupParagraph {
+        struct Span {
+            let text: String
+            let markIDs: [String]
+        }
+
+        let offset: Int
+        let spans: [Span]
+        let markIDs: [String]
+    }
+
+    static func markupParagraphs(for marks: [ReaderPDFMark], on page: PDFPage) -> [MarkupParagraph] {
+        guard page.document?.allowsCopying == true, let source = page.string as NSString?, source.length > 0 else { return [] }
+        let covered = marks.filter(\.kind.isTextMarkup).compactMap { mark -> (id: String, ranges: [NSRange])? in
+            let ranges = markupTextRegions(for: mark).flatMap { region -> [NSRange] in
+                guard let selection = page.selection(for: region) else { return [] }
+                return (0..<selection.numberOfTextRanges(on: page)).compactMap { index in
+                    let range = selection.range(at: index, on: page)
+                    guard range.location < source.length, range.length > 0,
+                          range.length <= source.length - range.location else { return nil }
+                    return source.rangeOfComposedCharacterSequences(for: range)
+                }
+            }
+            return ranges.isEmpty ? nil : (mark.id, ranges)
+        }
+        guard !covered.isEmpty else { return [] }
+        return ReaderPDFBodyText.paragraphs(on: page).compactMap { paragraph in
+            var spans: [MarkupParagraph.Span] = []
+            var markIDs: [String] = []
+            var previousText = ""
+            for range in paragraph.ranges {
+                guard range.lowerBound >= 0, range.upperBound <= source.length, !range.isEmpty else { continue }
+                let line = source.substring(with: NSRange(range))
+                let visible = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !visible.isEmpty else { continue }
+                let visibleRange = (line as NSString).range(of: visible)
+                let start = range.lowerBound + visibleRange.location
+                let end = start + visibleRange.length
+                var boundaries: Set<Int> = [start, end]
+                let hits = covered.compactMap { mark -> (id: String, ranges: [NSRange])? in
+                    let overlaps = mark.ranges.map { NSIntersectionRange($0, NSRange(start..<end)) }.filter { $0.length > 0 }
+                    for overlap in overlaps {
+                        boundaries.insert(overlap.location)
+                        boundaries.insert(NSMaxRange(overlap))
+                    }
+                    return overlaps.isEmpty ? nil : (mark.id, overlaps)
+                }
+                if !previousText.isEmpty {
+                    // CJK line wraps need no separator. Keep any inserted Western word space nonbreaking.
+                    let nonbreakingSpace: Character = "\u{00A0}"
+                    let length = previousText.utf16.count
+                    ReaderTranslationText.append(visible, to: &previousText, separator: nonbreakingSpace)
+                    if previousText.utf16.count > length + visibleRange.length {
+                        spans.append(.init(text: String(nonbreakingSpace), markIDs: []))
+                    }
+                }
+                previousText = visible
+                let ordered = boundaries.sorted()
+                for (lower, upper) in zip(ordered, ordered.dropFirst()) {
+                    let ids = hits.filter { $0.ranges.contains { NSLocationInRange(lower, $0) } }.map(\.id)
+                    for id in ids where !markIDs.contains(id) { markIDs.append(id) }
+                    let text = source.substring(with: NSRange(lower..<upper)).replacingOccurrences(of: "\u{00AD}", with: "")
+                    if !text.isEmpty { spans.append(.init(text: text, markIDs: ids)) }
+                }
+            }
+            guard let offset = paragraph.ranges.first?.lowerBound, !markIDs.isEmpty else { return nil }
+            return MarkupParagraph(offset: offset, spans: spans, markIDs: markIDs)
+        }
+    }
+
     static func markedText(for mark: ReaderPDFMark, on page: PDFPage) -> String? {
         guard mark.kind.isTextMarkup else { return nil }
         if mark.nativeOriginID == nil, !mark.contents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

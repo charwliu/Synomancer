@@ -18,13 +18,17 @@ enum ReaderTranslationText {
     }
 
     static func append(_ next: String, to paragraph: inout String) {
+        append(next, to: &paragraph, separator: " ")
+    }
+
+    static func append(_ next: String, to paragraph: inout String, separator: Character) {
         guard let end = paragraph.last, let start = next.first else { return }
         let continuesHyphenatedWord = (end == "-" || end == "\u{2010}" || end == "\u{2011}")
             && paragraph.dropLast().last?.isLetter == true && start.isLetter
         if end == "\u{00AD}" {
             paragraph.removeLast()
         } else if !continuesHyphenatedWord && !isCJK(end) && !isCJK(start) {
-            paragraph.append(" ")
+            paragraph.append(separator)
         }
         paragraph.append(contentsOf: next)
     }

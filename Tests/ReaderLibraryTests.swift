@@ -3808,6 +3808,10 @@ struct ReaderLibraryTests {
         printLine("The next paragraph starts here", at: 87, x: 38, size: 13)
         printLine("and continues below.", at: 72, size: 13)
         context.endPDFPage()
+        context.beginPDFPage(nil)
+        printLine("这条链不能越级：没有", at: 190)
+        printLine("中枢 及其进入、离开关系。", at: 169)
+        context.endPDFPage()
         context.closePDF()
         let library = ReaderLibrary(root: root.appending(path: "Library"))
         let book = try await library.importBook(from: input)
@@ -3831,6 +3835,8 @@ struct ReaderLibraryTests {
             ("• The second item", "stands alone."),
             ("The next paragraph", "and continues below.")
         ])
+        checkPDFMarkupParagraphs(on: paragraphPage, book: book)
+        checkPDFMarkupParagraphSpacing(on: initialDocument.page(at: 3)!, book: book)
         try checkPDFMarkupClipboard(in: initialDocument, book: book, pageIDs: pages)
         let edit = ReaderPDFBodyText.Edit(pageID: pages[0], original: .init(point: point, string: selected.string!),
             text: "修订正文 Revised", frame: selected.bounds(for: page).insetBy(dx: -1, dy: 0),
@@ -4380,6 +4386,12 @@ struct ReaderLibraryTests {
             ("• 一张 1 分钟图", "就是日线级别走势。"),
             ("不同周期图如同不同倍数的显微镜", "常常需要切换到更小周期。")
         ])
+        let range = document.findString("从数据依赖看").first { $0.pages.contains { $0 === page } }!
+        let mark = ReaderPDFMark(bookID: "fixture", pageIndex: 0, bounds: range.bounds(for: page), kind: .highlight, contents: "")
+        let rows = ReaderPDFAnnotations.markupParagraphs(for: [mark], on: page)
+        precondition(rows.count == 1)
+        let preview = rows[0].spans.map(\.text).joined()
+        precondition(preview.contains("没有中枢") && preview.contains("没有背驰") && preview.contains("被否定"))
         print("Original PDF body text headings, list items and paragraphs are independently editable")
     }
 
@@ -4394,6 +4406,43 @@ struct ReaderLibraryTests {
                 throw ReaderFailure.storage("Incorrect PDF paragraph boundary for \(start)")
             }
         }
+    }
+
+    private static func checkPDFMarkupParagraphs(on page: PDFPage, book: ReaderBook) {
+        func mark(_ kind: ReaderPDFMark.Kind, covering phrases: [String]) -> ReaderPDFMark {
+            let lines = phrases.map { phrase in
+                page.document!.findString(phrase).first { $0.pages.contains { $0 === page } }!.bounds(for: page)
+            }
+            let points = lines.flatMap { rect in
+                [CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY),
+                 CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY)]
+            }
+            return ReaderPDFMark(bookID: book.id, pageIndex: 2, bounds: lines.reduce(.null) { $0.union($1) },
+                                 kind: kind, contents: "", quadrilateralPoints: points)
+        }
+
+        let highlight = mark(.highlight, covering: ["first line"])
+        let underline = mark(.underline, covering: ["line", "second line."])
+        let squiggly = mark(.squiggly, covering: ["first item", "onto another line."])
+        let strikeout = mark(.strikeOut, covering: ["another line.", "second item"])
+        let rows = ReaderPDFAnnotations.markupParagraphs(for: [highlight, underline, squiggly, strikeout], on: page)
+        precondition(rows.count == 3)
+        precondition(rows[0].spans.map(\.text).joined() == "The first line of the body\u{00A0}continues on the second line.")
+        precondition(rows[0].spans.contains { $0.text == "line" && Set($0.markIDs) == [highlight.id, underline.id] })
+        precondition(Set(rows[0].markIDs) == [highlight.id, underline.id])
+        precondition(Set(rows[1].markIDs) == [squiggly.id, strikeout.id])
+        precondition(rows[2].markIDs == [strikeout.id])
+        print("Grouped PDF markup by paragraph, including overlapping spans and marks crossing paragraph boundaries")
+    }
+
+    private static func checkPDFMarkupParagraphSpacing(on page: PDFPage, book: ReaderBook) {
+        let text = page.document!.findString("中枢").first!
+        let highlight = ReaderPDFMark(bookID: book.id, pageIndex: 3, bounds: text.bounds(for: page),
+                                      kind: .highlight, contents: "")
+        let rows = ReaderPDFAnnotations.markupParagraphs(for: [highlight], on: page)
+        precondition(rows.count == 1)
+        precondition(rows[0].spans.map(\.text).joined() == "这条链不能越级：没有中枢 及其进入、离开关系。")
+        print("PDF markup paragraph joins Chinese line wraps and preserves spaces inside the source line")
     }
 
     private static func checkPDFParagraphEdit(in root: URL, input: URL, initialDocument: PDFDocument, pageID: String) throws {

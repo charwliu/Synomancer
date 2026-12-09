@@ -1429,6 +1429,16 @@
     "Compare PDFs" : {
 
     },
+    "Completed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "完成" }
+        },
+        "zh-Hant" : {
+          "stringUnit" : { "state" : "translated", "value" : "完成" }
+        }
+      }
+    },
     "Completions" : {
 
     },
@@ -3372,6 +3382,16 @@
     "Included Context" : {
 
     },
+    "Incomplete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "未完成" }
+        },
+        "zh-Hant" : {
+          "stringUnit" : { "state" : "translated", "value" : "未完成" }
+        }
+      }
+    },
     "Incorrect password" : {
 
     },
@@ -3739,6 +3759,26 @@
     },
     "Mark As" : {
 
+    },
+    "Mark as Completed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "标记为完成" }
+        },
+        "zh-Hant" : {
+          "stringUnit" : { "state" : "translated", "value" : "標記為完成" }
+        }
+      }
+    },
+    "Mark as Incomplete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : { "state" : "translated", "value" : "标记为未完成" }
+        },
+        "zh-Hant" : {
+          "stringUnit" : { "state" : "translated", "value" : "標記為未完成" }
+        }
+      }
     },
     "Markdown" : {
 
