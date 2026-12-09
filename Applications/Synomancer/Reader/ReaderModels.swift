@@ -543,6 +543,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var author: String? = nil
     var completed: Bool? = nil
     var modifiedAt: Date? = nil
+    var reviewer: String? = nil
+    var reviewedAt: Date? = nil
 
     static let maximumPathPoints = 2_048
     static func stacksBefore(_ lhs: Self, _ rhs: Self) -> Bool {
@@ -592,7 +594,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy({
                   $0.isFinite && abs($0) <= 10_000_000
               }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true,
-              nativeStyle?.isValid ?? true, (author?.utf8.count ?? 0) <= 512,
+              nativeStyle?.isValid ?? true, (author?.utf8.count ?? 0) <= 512, (reviewer?.utf8.count ?? 0) <= 512,
               textStyle.map({ (kind == .textBox || isInlineNote) && $0.isValid }) ?? true,
               markupColor.map({ kind.isTextMarkup && $0.isValid }) ?? true,
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,

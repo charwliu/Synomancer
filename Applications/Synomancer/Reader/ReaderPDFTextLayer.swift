@@ -419,7 +419,8 @@ enum ReaderPDFExportData {
 
     static func representation(of document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:],
                                formSource: URL? = nil, insertedPages: ReaderPDFInsertedPages? = nil,
-                               originalNotes: ReaderPDFOriginalNotes? = nil) throws -> Data {
+                               originalNotes: ReaderPDFOriginalNotes? = nil,
+                               reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]) throws -> Data {
         let labels = try ReaderPDFPageLabels.ranges(in: document)
         if options[.burnInAnnotationsOption] as? Bool == true {
             guard let bytes = performPDFKitWrite({ document.dataRepresentation(options: options) }) else {
@@ -437,10 +438,46 @@ enum ReaderPDFExportData {
         }
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
-        let bytes = try representation(of: document, restoring: captureButtons(in: document, source: formSource),
+        var bytes = try representation(of: document, restoring: captureButtons(in: document, source: formSource),
                                        labels: labels, options: options, insertedPages: navigation)
-        guard let originalNotes else { return bytes }
-        return try restoreNoteAppearances(in: bytes, source: originalNotes)
+        if let originalNotes { bytes = try restoreNoteAppearances(in: bytes, source: originalNotes) }
+        guard !reviews.isEmpty else { return bytes }
+        return try writingAnnotationReviews(reviews, in: bytes, from: document)
+    }
+
+    private static func writingAnnotationReviews(_ reviews: [Int: [String: ReaderPDFAnnotations.Review]],
+                                                  in bytes: Data, from source: PDFDocument) throws -> Data {
+        guard let written = PDFDocument(data: bytes), written.pageCount == source.pageCount else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var output = try IncrementalPDF(source: bytes)
+        let pages = try output.pages()
+        guard pages.count == written.pageCount else { throw ReaderFailure.unsupportedPDFEdit }
+        for (index, states) in reviews.sorted(by: { $0.key < $1.key }) {
+            guard pages.indices.contains(index), let original = source.page(at: index), let saved = written.page(at: index) else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            let annotations = saved.annotations
+            var positions: [Int: ReaderPDFAnnotations.Review] = [:]
+            for annotation in original.annotations {
+                guard let id = annotation.value(forAnnotationKey: .name) as? String, let state = states[id] else { continue }
+                let match = annotations.indices.first {
+                    annotations[$0].value(forAnnotationKey: .name) as? String == id
+                }
+                let candidates = match.map { [$0] } ?? annotations.indices.filter {
+                    annotations[$0].value(forAnnotationKey: .name) == nil && annotations[$0].type == annotation.type
+                        && annotations[$0].bounds.matches(annotation.bounds) && annotations[$0].contents == annotation.contents
+                }
+                guard candidates.count == 1, let position = candidates.first,
+                      positions.updateValue(state, forKey: position) == nil else { throw ReaderFailure.unsupportedPDFEdit }
+            }
+            guard positions.count == states.count else { throw ReaderFailure.unsupportedPDFEdit }
+            let existing = ReaderPDFAnnotations.reviewReplies(on: saved).parents
+            let replaced = Set(existing.compactMap { positions[$0.value] == nil ? nil : $0.key })
+            try output.writeAnnotationReviews(positions, replacing: replaced, on: pages[index], annotationCount: annotations.count)
+        }
+        try output.requireReviewAnnotationVersion()
+        return try output.finish()
     }
 
     private static func representation(of document: PDFDocument, restoring forms: PDFButtonAppearances,
@@ -2022,7 +2059,7 @@ private struct IncrementalPDF {
                 suffix += 1
             }
             var entries = try dictionary(child).mapValues(raw)
-            entries["T"] = formName(unique)
+            entries["T"] = pdfTextString(unique)
             appended[reference] = serialize(entries)
         }
     }
@@ -2045,7 +2082,7 @@ private struct IncrementalPDF {
         return CGPDFStringCopyTextString(value) as String?
     }
 
-    private func formName(_ name: String) -> Data {
+    private func pdfTextString(_ name: String) -> Data {
         if name.utf8.allSatisfy({ (32...126).contains($0) }) {
             var literal = Data([40])
             for byte in name.utf8 {
@@ -2206,7 +2243,7 @@ private struct IncrementalPDF {
             if leaves.isEmpty {
                 let ref = append(Data())
                 let children = try rebuildFormFields(group, depth: depth + 1, parent: ref)
-                var field = ["T": formName(name), "Kids": Data("[\(children.map(\.token).joined(separator: " "))]".utf8)]
+                var field = ["T": pdfTextString(name), "Kids": Data("[\(children.map(\.token).joined(separator: " "))]".utf8)]
                 if let parent { field["Parent"] = Data(parent.token.utf8) }
                 appended[ref] = serialize(field)
                 return ref
@@ -2224,7 +2261,7 @@ private struct IncrementalPDF {
         let fieldKeys: Set<String> = ["T", "TU", "TM", "FT", "Ff", "V", "DV", "DA", "Q", "Opt", "TI", "I", "MaxLen", "DS", "RV"]
         let reference = widgets.count == 1 ? first.reference : append(Data())
         var field = first.entries.mapValues(raw)
-        field["T"] = formName(name)
+        field["T"] = pdfTextString(name)
         field["Parent"] = parent.map { Data($0.token.utf8) }
         if widgets.count == 1 {
             field["P"] = Data(first.pageReference.token.utf8)
@@ -2396,6 +2433,71 @@ private struct IncrementalPDF {
             }) else { throw ReaderFailure.unsupportedPDFEdit }
             fields["NM"] = Data("(\(name))".utf8)
         }
+    }
+
+    mutating func writeAnnotationReviews(_ reviews: [Int: ReaderPDFAnnotations.Review], replacing replaced: Set<Int>,
+                                         on page: Page, annotationCount: Int) throws {
+        guard let entry = page.entries["Annots"],
+              case .array(let annotations) = try resolved(entry).kind, annotations.count == annotationCount else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var items = annotations.map(raw)
+        var removed = replaced
+        for index in replaced {
+            if let popup = try dictionary(annotations[index])["Popup"], case .reference(let reference) = popup.kind,
+               let position = annotations.firstIndex(where: {
+                   if case .reference(let candidate) = $0.kind { return candidate == reference }
+                   return false
+               }) {
+                removed.insert(position)
+            }
+        }
+        let dates = DateFormatter()
+        dates.locale = Locale(identifier: "en_US_POSIX")
+        dates.timeZone = TimeZone(secondsFromGMT: 0)
+        dates.dateFormat = "'D:'yyyyMMddHHmmss'Z'"
+        for (index, review) in reviews.sorted(by: { $0.key < $1.key }) {
+            guard annotations.indices.contains(index), !removed.contains(index) else { throw ReaderFailure.unsupportedPDFEdit }
+            let target: PDFObjectReference
+            if case .reference(let reference) = annotations[index].kind {
+                target = reference
+            } else {
+                target = append(items[index])
+                items[index] = Data(target.token.utf8)
+            }
+            let state = review.completed ? "Completed" : "None"
+            var fields = [
+                "Type": Data("/Annot".utf8), "Subtype": Data("/Text".utf8), "Rect": Data("[0 0 1 1]".utf8),
+                "P": Data(page.reference.token.utf8), "IRT": Data(target.token.utf8),
+                "RT": Data("/R".utf8), "F": Data("26".utf8), "StateModel": Data("(Review)".utf8),
+                "State": pdfTextString(state), "T": pdfTextString(review.author ?? "Synomancer")
+            ]
+            if let date = review.date {
+                let timestamp = pdfTextString(dates.string(from: date))
+                fields["CreationDate"] = timestamp
+                fields["M"] = timestamp
+            }
+            items.append(Data(append(serialize(fields)).token.utf8))
+        }
+        var array = Data("[".utf8)
+        for (index, item) in items.enumerated() where !removed.contains(index) {
+            array.append(32)
+            array.append(item)
+        }
+        array.append(Data(" ]".utf8))
+        var fields = page.entries.mapValues(raw)
+        fields["Annots"] = array
+        appended[page.reference] = serialize(fields)
+    }
+
+    mutating func requireReviewAnnotationVersion() throws {
+        let header = Data("%PDF-1.".utf8)
+        guard source.starts(with: header), source.count > header.count, (48...52).contains(source[header.count]),
+              let root = trailer["Root"] else { return }
+        let catalog = try dictionary(root)
+        if let version = catalog["Version"], case .name(let name) = version.kind,
+           let number = Double(name), number >= 1.5 { return }
+        try setCatalogValue(Data("/1.5".utf8), for: "Version")
     }
 
     mutating func restoreSquigglyQuadrilaterals(_ changes: [Int: [Int: [CGPoint]]]) throws {

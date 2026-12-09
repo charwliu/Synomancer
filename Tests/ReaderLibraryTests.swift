@@ -3815,6 +3815,7 @@ struct ReaderLibraryTests {
         let pages = ReaderPDFAnchor.originalPages(count: initialDocument.pageCount)
         let page = initialDocument.page(at: 0)!
         try checkPDFAnnotationReviewMetadata(book: book)
+        try await checkPDFAnnotationReviewExport(in: root)
         try await checkPDFAnnotationDeletionHistory(library: library, book: book, pageID: pages[0])
         let point = CGPoint(x: 42, y: 194)
         let selected = ReaderPDFBodyText.selection(at: point, on: page)!
@@ -4245,12 +4246,77 @@ struct ReaderLibraryTests {
         precondition(reviewed.displayDate == dates.date(from: "2026-12-09T01:04:27Z"))
         precondition(reviewed.completed == true && reviewed.displayAuthor == "Reviewer")
         let review = ReaderPDFAnnotations.originalReviewMetadata(in: document, scope: book.generation)
-        precondition(review.completed == [reviewed.id: true] && review.replies.count == 1)
+        precondition(review.states[reviewed.id]?.completed == true && review.replies.count == 1)
         precondition(marks.first(where: { $0.kind == .note })?.displayAuthor == nil)
         let decoded = try JSONDecoder().decode(ReaderPDFMark.self, from: JSONEncoder().encode(reviewed))
         precondition(decoded == reviewed)
         ReaderPDFAnnotations.removeOriginals(from: document, pages: ReaderPDFAnchor.originalPages(count: 1), scope: book.generation)
         precondition(page.annotations.isEmpty)
+    }
+
+    @MainActor
+    private static func checkPDFAnnotationReviewExport(in root: URL) async throws {
+        let source = root.appending(path: "Review source.pdf")
+        let library = ReaderLibrary(root: root.appending(path: "Review Library"))
+        let original = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [20 20 80 50] /Contents (Square) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /F 26 /IRT 4 0 R /StateModel (Review) /State (Completed) /M (D:20261209010000Z) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /F 26 /IRT 5 0 R /StateModel (Review) /State (None) /M (D:20261209020000Z) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [105 70 123 90] /Contents (Ordinary note) >>"
+        ])
+        try original.write(to: source)
+        let book = try await library.importBook(from: source)
+        let marks = try await library.pdfMarks(for: book.id)
+        precondition(marks.count == 2 && marks.first(where: { $0.kind == .rectangle })?.completed == false)
+        var square = marks.first { $0.kind == .rectangle }!
+        let date = Date(timeIntervalSince1970: 1_797_000_000)
+        square.completed = true
+        square.reviewer = "审阅者 (Reviewer)"
+        square.reviewedAt = date
+        try await library.applyPDFMarkEdits([.init(before: marks.first { $0.id == square.id }, after: square)],
+                                            for: book.id, expectedGeneration: book.generation.number)
+        let pages = ReaderPDFAnchor.originalPages(count: 1)
+        let doc = PDFDocument(data: original)!
+        ReaderPDFAnnotations.removeOriginals(from: doc, pages: pages, scope: book.generation)
+        doc.page(at: 0)!.addAnnotation(ReaderPDFAnnotations.annotation(for: square)!)
+        let note = marks.first { $0.kind == .note }!
+        doc.page(at: 0)!.addAnnotation(ReaderPDFAnnotations.annotation(for: note)!)
+        let completed = ReaderPDFAnnotations.reviewsForExport([square, note], pages: pages, defaults: [:])
+        let bytes = try ReaderPDFAnnotations.committedRepresentation(of: doc, pages: pages, provisional: [],
+                                                                     replacingWith: [], reviews: completed)
+        let imported = PDFDocument(data: bytes)!
+        let page = imported.page(at: 0)!
+        let review = ReaderPDFAnnotations.reviewReplies(on: page)
+        precondition(review.parents.count == 1 && review.states.count == 1)
+        let target = review.parents.values.first!
+        precondition(page.annotations[target].type == "Square")
+        precondition(review.states[target] == .init(completed: true, author: square.reviewer, date: date))
+        var reopened = square
+        reopened.completed = false
+        let open = ReaderPDFAnnotations.reviewsForExport([reopened], pages: pages, defaults: [:])
+        let reopenedBytes = try ReaderPDFAnnotations.committedRepresentation(of: imported, pages: pages, provisional: [],
+                                                                             replacingWith: [], reviews: open)
+        let reopenedPDF = PDFDocument(data: reopenedBytes)!
+        let reloaded = ReaderPDFAnnotations.originals(on: reopenedPDF.page(at: 0)!, index: 0, scope: book.generation).map(\.mark)
+        precondition(reloaded.count == 2 && reloaded.first { $0.kind == .rectangle }?.completed == false)
+        let reopenedReview = ReaderPDFAnnotations.reviewReplies(on: reopenedPDF.page(at: 0)!)
+        precondition(reopenedReview.parents.count == 1)
+        let flatBytes = try ReaderPDFAnnotations.committedRepresentation(of: doc, pages: pages, provisional: [],
+            replacingWith: [], options: [.burnInAnnotationsOption: true], reviews: completed)
+        precondition(PDFDocument(data: flatBytes)?.page(at: 0)?.annotations.isEmpty == true)
+        let secondSource = root.appending(path: "Second review source.pdf")
+        try makePDF(secondSource, pages: 1)
+        let second = try await library.importBook(from: secondSource)
+        let combined = try await library.mergePDFs([second.generation, book.generation]) { _ in
+            preconditionFailure("The review fixtures are already local")
+        }
+        let merged = PDFDocument(data: combined)!
+        let mergedReview = ReaderPDFAnnotations.reviewReplies(on: merged.page(at: 1)!)
+        precondition(mergedReview.states.count == 1 && mergedReview.states.values.first?.completed == true)
+        print("PDF review replies preserved completed and reopened states, including after merging")
     }
 
     private static func checkPDFAnnotationDeletionHistory(library: ReaderLibrary, book: ReaderBook, pageID: String) async throws {
@@ -4659,7 +4725,8 @@ struct ReaderLibraryTests {
             try await library.applyPDFMarkEdits([.init(before: mark, after: moved)], for: legacy.id)
             movedMarks.append(moved)
         }
-        let bytes = try ReaderPDFExportData.representation(of: target)
+        let reviews = ReaderPDFAnnotations.reviewsForExport(movedMarks, pages: pages, defaults: [:])
+        let bytes = try ReaderPDFExportData.representation(of: target, reviews: reviews)
         if let exportedTo { try bytes.write(to: exportedTo) }
         let exported = PDFDocument(data: bytes)!
         for mark in movedMarks {
@@ -4675,6 +4742,10 @@ struct ReaderLibraryTests {
             } else {
                 precondition(annotation.type == "Ink" && annotation.paths?.count == mark.paths?.count)
                 precondition(annotation.border?.lineWidth == 5, "Export lost the edited ink width")
+            }
+            if let completed = mark.completed {
+                let position = page.annotations.firstIndex { $0.value(forAnnotationKey: .name) as? String == mark.id }!
+                precondition(ReaderPDFAnnotations.reviewReplies(on: page).states[position]?.completed == completed)
             }
         }
         let snapshot = directory.appending(path: "Drawings revision input.pdf")

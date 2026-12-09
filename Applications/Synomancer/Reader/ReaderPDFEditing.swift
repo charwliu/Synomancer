@@ -274,7 +274,8 @@ enum ReaderPDFEditing {
         }
     }
 
-    static func mergePreparedCopies(_ sources: [(title: String, document: PDFDocument)]) throws -> Data {
+    static func mergePreparedCopies(_ sources: [(title: String, document: PDFDocument)],
+                                    reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]) throws -> Data {
         guard sources.count >= 2, let first = sources.first else { throw ReaderFailure.unsupportedPDFEdit }
         var total = 0
         for source in sources {
@@ -307,7 +308,7 @@ enum ReaderPDFEditing {
         try Task.checkCancellation()
         let bytes = try withExtendedLifetime(retained) {
             try ReaderPDFExportData.normalized(ReaderPDFExportData.representation(
-                of: output, formSource: output.documentURL, insertedPages: insertedPages))
+                of: output, formSource: output.documentURL, insertedPages: insertedPages, reviews: reviews))
         }
         guard let check = PDFDocument(data: bytes), check.pageCount == total,
               check.outlineRoot?.numberOfChildren == sources.count else { throw ReaderFailure.unsupportedPDFEdit }

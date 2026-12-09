@@ -185,12 +185,13 @@ private struct ReaderPDFUnderlineWave {
     let stroke: CGFloat
 
     init(region: CGRect) {
-        stroke = min(0.9, min(region.width, region.height) / 4)
-        let amplitude = min(1.05, region.height / 5)
+        stroke = min(0.6, min(region.width, region.height) / 4)
+        let amplitude = min(0.75, region.height / 5)
         let left = region.minX + stroke / 2
         let width = region.width - stroke
-        let gap = min(1.1, region.height * 0.06) * 0.25
-        let baseline = region.minY - gap - stroke / 2 - amplitude
+        // Text quadrilaterals include the space below the glyphs.
+        let inset = min(0.75, region.height * 0.055)
+        let baseline = region.minY + inset - stroke / 2 - amplitude
         let waves = max(1, Int(min(128, width / 6).rounded()))
         let period = width / CGFloat(waves)
         let segments = waves * 2
@@ -746,10 +747,11 @@ enum ReaderPDFAnnotations {
     static func committedRepresentation(of document: PDFDocument, pages: [String], provisional: [ReaderPDFEmbeddedAnnotation],
                                         replacingWith marks: [ReaderPDFMark], options: [PDFDocumentWriteOption: Any] = [:],
                                         formSource: URL? = nil, originalNotes: ReaderPDFOriginalNotes? = nil,
-                                        authoredStamps: [String: AuthoredStamp] = [:]) throws -> Data {
+                                        authoredStamps: [String: AuthoredStamp] = [:],
+                                        reviews: [Int: [String: Review]] = [:]) throws -> Data {
         guard !provisional.isEmpty else {
             return try ReaderPDFExportData.representation(of: document, options: options, formSource: formSource,
-                                                          originalNotes: originalNotes)
+                                                          originalNotes: originalNotes, reviews: reviews)
         }
         // PDFKit can retain removed annotations in the view's accessibility tree.
         let workspace = try ReaderBackupWorkspace()
@@ -766,7 +768,7 @@ enum ReaderPDFAnnotations {
             page.addAnnotation(annotation)
         }
         return try ReaderPDFExportData.representation(of: copy, options: options, formSource: source,
-                                                      originalNotes: originalNotes)
+                                                      originalNotes: originalNotes, reviews: reviews)
     }
 
     static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration,
@@ -787,7 +789,11 @@ enum ReaderPDFAnnotations {
             guard var mark = originalMark(annotation, pageID: pageID, index: index,
                                           origin: identities[offset], scope: scope, legacyInk: !includesDrawingAnnotations,
                                           dictionary: dictionary, recoversInkOutsideBounds: recoversInkOutsideBounds) else { return nil }
-            mark.completed = replies.completed[offset]
+            if let review = replies.states[offset] {
+                mark.completed = review.completed
+                mark.reviewer = review.author
+                mark.reviewedAt = review.date
+            }
             return (annotation, mark)
         }
     }
@@ -802,7 +808,28 @@ enum ReaderPDFAnnotations {
         }
     }
 
-    private static func reviewReplies(on page: PDFPage) -> (parents: [Int: Int], completed: [Int: Bool]) {
+    struct Review: Equatable {
+        let completed: Bool
+        let author: String?
+        let date: Date?
+    }
+
+    static func reviewsForExport(_ marks: [ReaderPDFMark], pages: [String], defaults: [String: Review]) -> [Int: [String: Review]] {
+        let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0) })
+        var result: [Int: [String: Review]] = [:]
+        for mark in marks {
+            let page = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
+            guard let index = indices[page] else { continue }
+            let original = defaults[mark.id]
+            guard let completed = mark.completed ?? original?.completed else { continue }
+            let matchingOriginal = original?.completed == completed ? original : nil
+            result[index, default: [:]][mark.id] = Review(completed: completed,
+                author: mark.reviewer ?? matchingOriginal?.author, date: mark.reviewedAt ?? matchingOriginal?.date)
+        }
+        return result
+    }
+
+    static func reviewReplies(on page: PDFPage) -> (parents: [Int: Int], states: [Int: Review]) {
         guard let dictionary = page.pageRef?.dictionary else { return ([:], [:]) }
         var annotations: CGPDFArrayRef?
         guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { return ([:], [:]) }
@@ -816,19 +843,39 @@ enum ReaderPDFAnnotations {
             guard CGPDFDictionaryGetString(entry, key, &value), let value else { return nil }
             return CGPDFStringCopyTextString(value) as String?
         }
-        var parents: [Int: Int] = [:]
-        var latest: [Int: (date: Date, index: Int, completed: Bool)] = [:]
+        var targets: [Int: Int] = [:]
+        var states: [Int: Review] = [:]
         for (entry, index) in dictionaries {
             var parent: CGPDFDictionaryRef?
-            guard string("StateModel", in: entry) == "Review", let state = string("State", in: entry),
+            var subtype: UnsafePointer<CChar>?
+            guard CGPDFDictionaryGetName(entry, "Subtype", &subtype), let subtype, String(cString: subtype) == "Text",
+                  string("StateModel", in: entry) == "Review",
                   CGPDFDictionaryGetDictionary(entry, "IRT", &parent), let parent, let target = dictionaries[parent],
                   target != index else { continue }
-            parents[index] = target
-            let date = pdfDate("M", in: entry) ?? pdfDate("CreationDate", in: entry) ?? .distantPast
-            if let previous = latest[target], (previous.date, previous.index) > (date, index) { continue }
-            latest[target] = (date, index, state == "Completed")
+            targets[index] = target
+            let author = string("T", in: entry)
+            states[index] = Review(completed: string("State", in: entry) == "Completed",
+                                   author: author.flatMap { $0.utf8.count <= 512 ? $0 : nil },
+                                   date: pdfDate("M", in: entry) ?? pdfDate("CreationDate", in: entry))
         }
-        return (parents, latest.mapValues(\.completed))
+        var parents: [Int: Int] = [:]
+        var invalid = Set<Int>()
+        var latest: [Int: Int] = [:]
+        for (index, review) in states {
+            var chain = Set<Int>()
+            var target = index
+            // A subsequent review can reply to the previous review instead of the original mark.
+            while let next = targets[target], !invalid.contains(target) {
+                guard chain.insert(target).inserted else { break }
+                target = parents[target] ?? next
+            }
+            guard targets[target] == nil else { invalid.formUnion(chain); continue }
+            for reply in chain { parents[reply] = target }
+            let date = review.date ?? .distantPast
+            if let previous = latest[target], (states[previous]?.date ?? .distantPast, previous) > (date, index) { continue }
+            latest[target] = index
+        }
+        return (parents, latest.compactMapValues { states[$0] })
     }
 
     private static func pdfDate(_ key: String, in entry: CGPDFDictionaryRef?) -> Date? {
@@ -843,22 +890,22 @@ enum ReaderPDFAnnotations {
     }
 
     static func originalReviewMetadata(in document: PDFDocument, scope: ReaderBookGeneration)
-        -> (completed: [String: Bool], replies: Set<String>) {
-        var completed: [String: Bool] = [:]
+        -> (states: [String: Review], replies: Set<String>) {
+        var states: [String: Review] = [:]
         var replies = Set<String>()
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
             let review = reviewReplies(on: page)
             guard !review.parents.isEmpty else { continue }
             let identities = originalIdentities(for: page.annotations, pageIndex: index)
-            for (offset, state) in review.completed where identities.indices.contains(offset) {
-                completed[ReaderPDFMark.nativeID(identities[offset], for: scope)] = state
+            for (offset, state) in review.states where identities.indices.contains(offset) {
+                states[ReaderPDFMark.nativeID(identities[offset], for: scope)] = state
             }
             for offset in review.parents.keys where identities.indices.contains(offset) {
                 replies.insert(ReaderPDFMark.nativeID(identities[offset], for: scope))
             }
         }
-        return (completed, replies)
+        return (states, replies)
     }
 
     static func originalStamps(in document: PDFDocument, scope: ReaderBookGeneration) -> [String: AuthoredStamp] {

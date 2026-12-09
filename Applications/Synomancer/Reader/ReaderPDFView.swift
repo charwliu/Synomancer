@@ -430,7 +430,7 @@ struct ReaderPDFView: View {
     @State private var marks: [ReaderPDFMark] = []
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
     @State private var authoredStamps: [String: ReaderPDFAnnotations.AuthoredStamp] = [:]
-    @State private var originalReviewStates: [String: Bool] = [:]
+    @State private var originalReviewStates: [String: ReaderPDFAnnotations.Review] = [:]
     @State private var originalReviewReplies: Set<String> = []
     @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
     @State private var pendingSnapshotAnnotations: Set<String> = []
@@ -6941,6 +6941,11 @@ struct ReaderPDFView: View {
                            systemImage: annotationIsCompleted(mark) ? "circle" : "checkmark.circle") {
                         var updated = mark
                         updated.completed = !annotationIsCompleted(mark)
+                        updated.reviewedAt = Date()
+                        #if os(macOS)
+                        let name = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.reviewer = !name.isEmpty && name.utf8.count <= 512 ? name : nil
+                        #endif
                         persist([updated], replacing: mark)
                     }
                     .disabled(writingMarks || revisionIsBusy || !canAnnotate)
@@ -7052,7 +7057,7 @@ struct ReaderPDFView: View {
     }
 
     private func annotationIsCompleted(_ mark: ReaderPDFMark) -> Bool {
-        mark.completed ?? originalReviewStates[mark.id] ?? false
+        mark.completed ?? originalReviewStates[mark.id]?.completed ?? false
     }
 
     private func annotationListAuthor(_ mark: ReaderPDFMark) -> Text {
@@ -7245,7 +7250,7 @@ struct ReaderPDFView: View {
             let includesDrawingAnnotations = sourceBook.nativePDFDrawingAnnotationsAdopted == true
             let original = revision != nil || includesDrawingAnnotations ? PDFDocument(url: file) : nil
             let review = ReaderPDFAnnotations.originalReviewMetadata(in: original ?? document, scope: book.generation)
-            originalReviewStates = review.completed
+            originalReviewStates = review.states
             originalReviewReplies = review.replies
             if includesDrawingAnnotations, let original {
                 authoredStamps = ReaderPDFAnnotations.originalStamps(in: original, scope: book.generation)
@@ -8638,6 +8643,8 @@ struct ReaderPDFView: View {
             }
         }
         let provisional = (revision?.embeddedAnnotations ?? []).filter { pendingSnapshotAnnotations.contains($0.id) }
+        let reviews = ReaderPDFAnnotations.reviewsForExport(marks + committedWhileWaiting, pages: pageIDs,
+                                                            defaults: originalReviewStates)
         let authoredNotes = (marks + committedWhileWaiting).filter { $0.isStickyNote && $0.nativeOriginID != nil }
         let originalNotes = authoredNotes.isEmpty ? nil : ReaderPDFOriginalNotes(
             file: file, pages: pageIDs, scope: book.generation,
@@ -8647,7 +8654,7 @@ struct ReaderPDFView: View {
             try ReaderPDFAnnotations.committedRepresentation(of: document, pages: self.pageIDs, provisional: provisional,
                                                                replacingWith: self.committedWhileWaiting, options: options,
                                                                formSource: document.documentURL, originalNotes: originalNotes,
-                                                               authoredStamps: self.authoredStamps)
+                                                               authoredStamps: self.authoredStamps, reviews: reviews)
         }
         #if os(macOS)
         return try? pdfView.withVisiblePDFAnnotations(representation)

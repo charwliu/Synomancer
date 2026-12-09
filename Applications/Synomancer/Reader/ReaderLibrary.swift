@@ -1193,26 +1193,28 @@ actor ReaderLibrary {
 
     private func embedPDFAnnotations(in document: PDFDocument, pages: [String], scope: ReaderBookGeneration,
                                      fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
-                                     original: PDFDocument? = nil)
+                                     original: PDFDocument? = nil, excluding: Set<String> = [],
+                                     didEmbed: (ReaderPDFMark) -> Void = { _ in })
         throws -> [ReaderPDFEmbeddedAnnotation] {
         let embedded = ReaderPDFAnnotations.detachSnapshot(fallback, from: document, pages: pages)
         let presentation = try pdfAnnotationPresentation(for: scope, embedded: fallback.filter { embedded[$0.id] != nil },
                                                          database: database)
         let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0) })
         let authored = original.map { ReaderPDFAnnotations.originalStamps(in: $0, scope: scope) } ?? [:]
-        var manifest = fallback.filter { presentation.waitingFor.contains($0.id) }
+        var manifest = fallback.filter { presentation.waitingFor.contains($0.id) && !excluding.contains($0.id) }
         for item in manifest {
             if let index = indices[item.pageID], let annotation = embedded[item.id] {
                 document.page(at: index)?.addAnnotation(annotation)
             }
         }
-        for mark in presentation.marks {
+        for mark in presentation.marks where !excluding.contains(mark.id) {
             let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
             guard let index = indices[pageID], let page = document.page(at: index),
                   let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, authoredStamp: authored[mark.id])
             else { continue }
             let version = try database.versionPDFAnnotation(mark.id)
             page.addAnnotation(annotation)
+            didEmbed(mark)
             manifest.append(.init(id: mark.id, pageID: pageID, version: version, nativeOriginID: mark.nativeOriginID))
         }
         return manifest.sorted { $0.id < $1.id }
@@ -1641,6 +1643,8 @@ actor ReaderLibrary {
             return current
         }
         let database = try store()
+        var reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]
+        var pageOffset = 0
         let copies = try database.transaction {
             try selected.map { book in
                 let current = try confirmSelection(book)
@@ -1661,7 +1665,9 @@ actor ReaderLibrary {
                 let includesDrawingAnnotations = current.nativePDFDrawingAnnotationsAdopted == true
                 let original = revision != nil || includesDrawingAnnotations
                     ? (try? file(for: current)).flatMap { PDFDocument(url: $0) } : nil
+                var originalReviews: (states: [String: ReaderPDFAnnotations.Review], replies: Set<String>) = ([:], [])
                 if current.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion, document.allowsCommenting {
+                    originalReviews = ReaderPDFAnnotations.originalReviewMetadata(in: original ?? document, scope: book.generation)
                     if revision == nil {
                         ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation,
                                                              includesDrawingAnnotations: includesDrawingAnnotations,
@@ -1672,12 +1678,20 @@ actor ReaderLibrary {
                                                              recoversInkOutsideBounds: current.nativePDFInkGeometryAdopted == true)
                     }
                 }
+                var marks: [ReaderPDFMark] = []
                 _ = try embedPDFAnnotations(in: document, pages: pages, scope: book.generation,
-                                            fallback: revision?.embeddedAnnotations ?? [], database: database, original: original)
+                                            fallback: revision?.embeddedAnnotations ?? [], database: database,
+                                            original: original, excluding: originalReviews.replies) {
+                    marks.append($0)
+                }
+                for (page, states) in ReaderPDFAnnotations.reviewsForExport(marks, pages: pages, defaults: originalReviews.states) {
+                    reviews[pageOffset + page] = states
+                }
+                pageOffset += pages.count
                 return (title: book.title, document: document)
             }
         }
-        let data = try ReaderPDFEditing.mergePreparedCopies(copies)
+        let data = try ReaderPDFEditing.mergePreparedCopies(copies, reviews: reviews)
         for book in selected { _ = try confirmSelection(book) }
         return data
     }
