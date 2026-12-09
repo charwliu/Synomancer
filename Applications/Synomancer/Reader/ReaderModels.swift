@@ -918,6 +918,49 @@ struct ReaderPDFMarkEdit: Sendable {
     var inverse: Self { Self(before: after, after: before) }
 }
 
+struct ReaderPDFEditHistory {
+    enum Entry {
+        case revision(String?)
+        case annotationDeletion([ReaderPDFMarkEdit])
+
+        func annotationEdits(undo: Bool) -> [ReaderPDFMarkEdit]? {
+            guard case .annotationDeletion(let edits) = self else { return nil }
+            return undo ? edits.reversed().map(\.inverse) : edits
+        }
+    }
+
+    private(set) var undo: [Entry] = []
+    private(set) var redo: [Entry] = []
+
+    func next(undoing: Bool) -> Entry? { undoing ? undo.last : redo.last }
+
+    mutating func record(_ entry: Entry) {
+        undo.append(entry)
+        redo.removeAll()
+    }
+
+    mutating func complete(undoing: Bool, reverse: Entry) {
+        if undoing {
+            undo.removeLast()
+            redo.append(reverse)
+        } else {
+            redo.removeLast()
+            undo.append(reverse)
+        }
+    }
+
+    mutating func discardRedo(for edits: [ReaderPDFMarkEdit]) {
+        let changed = Set(edits.compactMap { ($0.after ?? $0.before)?.id })
+        if redo.contains(where: {
+            guard case .annotationDeletion(let operations) = $0 else { return false }
+            return operations.contains { edit in
+                guard let id = (edit.before ?? edit.after)?.id else { return false }
+                return changed.contains(id)
+            }
+        }) { redo.removeAll() }
+    }
+}
+
 struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
     enum Style: String, Codable, Sendable {
         case highlight, underline

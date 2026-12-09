@@ -3795,6 +3795,7 @@ struct ReaderLibraryTests {
         let pages = ReaderPDFAnchor.originalPages(count: 2)
         let initialDocument = PDFDocument(url: input)!
         let page = initialDocument.page(at: 0)!
+        try await checkPDFAnnotationDeletionHistory(library: library, book: book, pageID: pages[0])
         let point = CGPoint(x: 42, y: 194)
         let selected = ReaderPDFBodyText.selection(at: point, on: page)!
         precondition(selected.string == "An original line")
@@ -4162,6 +4163,35 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFAnnotationDeletionHistory(library: ReaderLibrary, book: ReaderBook, pageID: String) async throws {
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pageID,
+            bounds: CGRect(x: 12, y: 20, width: 72, height: 17), kind: .highlight, contents: "Marked text",
+            markupColor: .init(red: 0, green: 0.7, blue: 0.4, alpha: 0.6), stackOrder: 3)
+        let deletion = ReaderPDFMarkEdit(before: mark, after: nil)
+        var history = ReaderPDFEditHistory()
+        history.record(.revision(nil))
+        try await library.applyPDFMarkEdits([deletion.inverse], for: book.id)
+        try await library.applyPDFMarkEdits([deletion], for: book.id)
+        history.record(.annotationDeletion([deletion]))
+        let afterDelete = try await library.pdfMarks(for: book.id)
+        precondition(afterDelete.isEmpty)
+
+        let undo = history.next(undoing: true)!
+        try await library.applyPDFMarkEdits(undo.annotationEdits(undo: true)!, for: book.id)
+        history.complete(undoing: true, reverse: undo)
+        let restored = try await library.pdfMarks(for: book.id)
+        precondition(restored == [mark])
+        guard case .revision(nil)? = history.next(undoing: true) else {
+            preconditionFailure("Undo skipped the annotation deletion or removed the earlier page revision")
+        }
+
+        let redo = history.next(undoing: false)!
+        try await library.applyPDFMarkEdits(redo.annotationEdits(undo: false)!, for: book.id)
+        history.complete(undoing: false, reverse: redo)
+        let afterRedo = try await library.pdfMarks(for: book.id)
+        precondition(afterRedo.isEmpty && history.next(undoing: false) == nil)
+    }
+
     private static func checkPDFDeleteShortcut() {
         func key(_ character: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
                  repeated: Bool = false) -> NSEvent {

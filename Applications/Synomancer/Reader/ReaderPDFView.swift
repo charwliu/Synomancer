@@ -522,8 +522,7 @@ struct ReaderPDFView: View {
     @State private var selectedPageIDs: Set<String> = []
     @State private var activePageID: String?
     @State private var savingRevision = false
-    @State private var undoRevisions: [String?] = []
-    @State private var redoRevisions: [String?] = []
+    @State private var editHistory = ReaderPDFEditHistory()
     @State private var pendingEdit: ReaderPendingPDFEdit?
     @State private var confirmingDiscardEdit = false
     @State private var importingPDF = false
@@ -2910,7 +2909,8 @@ struct ReaderPDFView: View {
         let hoverBodyText: ((CGPoint?) -> Void)? = if editsBodyText && isTabActive && !showingPages && !pansPDF {
             { updateBodyTextHover(at: $0) }
         } else { nil }
-        let editObject: ((ReaderPDFObjectKey) -> Bool)? = if canDeletePageImage || styledMarkID != nil || canPastePDFObject {
+        let editObject: ((ReaderPDFObjectKey) -> Bool)? = if canDeletePageImage || styledMarkID != nil || canPastePDFObject
+            || editHistory.next(undoing: true) != nil || editHistory.next(undoing: false) != nil {
             { performPDFObjectKey($0) }
         } else { nil }
         let objectMenu: ((CGPoint) -> ReaderPDFObjectMenu?)? = if isTabActive && !showingPages {
@@ -3725,7 +3725,7 @@ struct ReaderPDFView: View {
             ReaderPDFPageOrganizer(
                 title: book.title, document: document, pageIDs: pageIDs, currentID: activePageID,
                 canEdit: canManagePages && !revisionIsBusy, canExport: canExportPages,
-                canUndo: canManagePages && !revisionIsBusy && !undoRevisions.isEmpty,
+                canUndo: canSelectHistory(undo: true),
                 isWorking: revisionIsBusy || preparingPageExport != nil,
                 selection: $selectedPageIDs,
                 close: { showingPages = false },
@@ -4305,14 +4305,14 @@ struct ReaderPDFView: View {
         if preparingPageExport != nil {
             Button("Cancel Page Export", systemImage: "xmark") { preparingPageExport?.cancel() }
         }
-        if canManagePages {
-            if includesPageChanges { insertAndSplitActions }
+        if canManagePages && includesPageChanges { insertAndSplitActions }
+        if canManagePages || canAnnotate {
             Button("Undo PDF Edit", systemImage: "arrow.uturn.backward") { selectHistory(undo: true) }
                 .keyboardShortcut("z", modifiers: .command)
-                .disabled(undoRevisions.isEmpty || revisionIsBusy)
+                .disabled(!canSelectHistory(undo: true))
             Button("Redo PDF Edit", systemImage: "arrow.uturn.forward") { selectHistory(undo: false) }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(redoRevisions.isEmpty || revisionIsBusy)
+                .disabled(!canSelectHistory(undo: false))
         }
         if !revisions.isEmpty {
             Menu("Revisions", systemImage: "clock.arrow.circlepath") {
@@ -5294,6 +5294,10 @@ struct ReaderPDFView: View {
 
     private func performPDFObjectKey(_ key: ReaderPDFObjectKey) -> Bool {
         if key == .paste { return pastePDFObject() }
+        if key == .undo || key == .redo {
+            guard isTabActive, !showingPages else { return false }
+            return selectHistory(undo: key == .undo)
+        }
         if pageContentTool == .image, pageImageSelection != nil {
             switch key {
             case .copy:
@@ -5304,7 +5308,7 @@ struct ReaderPDFView: View {
             case .delete:
                 guard canDeletePageImage else { return false }
                 deleteSelectedPageImage()
-            case .paste:
+            case .paste, .undo, .redo:
                 return false
             }
             return true
@@ -6247,12 +6251,13 @@ struct ReaderPDFView: View {
     }
 
     private func removeAnnotation(_ mark: ReaderPDFMark) {
-        guard canAnnotate, !writingMarks else { return }
+        guard canAnnotate, !writingMarks, !revisionIsBusy else { return }
         if replacingPlacement?.id == mark.id { closePlacementPanel() }
         #if os(macOS)
         pendingAnnotationStyles.removeValue(forKey: mark.id)
         if stickyNoteDraft?.id == mark.id { discardStickyNote() }
         if styledMarkID == mark.id { closeAnnotationProperties() }
+        pdfView.window?.makeFirstResponder(pdfView)
         #endif
         commitMarkEdits([ReaderPDFMarkEdit(before: mark, after: nil)])
     }
@@ -7697,7 +7702,8 @@ struct ReaderPDFView: View {
         commitMarkEdits(changes.map { ReaderPDFMarkEdit(before: original, after: $0) })
     }
 
-    private func commitMarkEdits(_ edits: [ReaderPDFMarkEdit], onSaved: (() -> Void)? = nil) {
+    private func commitMarkEdits(_ edits: [ReaderPDFMarkEdit], historyDirection: Bool? = nil,
+                                 onSaved: (() -> Void)? = nil) {
         guard canAnnotate, !edits.isEmpty else { return }
         if writingMarks {
             if edits.allSatisfy({ $0.before == nil }) { queuedMarkAdds.append(edits) }
@@ -7722,6 +7728,14 @@ struct ReaderPDFView: View {
             }
             do {
                 try await library.applyPDFMarkEdits(edits, for: book.id, expectedGeneration: book.generation.number)
+                if let historyDirection {
+                    let original = historyDirection ? edits.reversed().map(\.inverse) : edits
+                    editHistory.complete(undoing: historyDirection, reverse: .annotationDeletion(original))
+                } else if edits.contains(where: { $0.after == nil }) {
+                    editHistory.record(.annotationDeletion(edits))
+                } else {
+                    editHistory.discardRedo(for: edits)
+                }
                 await loadMarks()
                 announceMarks()
                 onSaved?()
@@ -8198,8 +8212,7 @@ struct ReaderPDFView: View {
         pendingEdit = nil
         announceRevision()
         if saved.selected {
-            undoRevisions.append(edit.parentID)
-            redoRevisions.removeAll()
+            editHistory.record(.revision(edit.parentID))
             #if os(macOS)
             if pageContentTool == .image, case .image(let image) = edit.command {
                 if image.removesTarget == true {
@@ -8237,10 +8250,26 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func selectHistory(undo: Bool) {
-        let stack = undo ? undoRevisions : redoRevisions
-        guard let target = stack.last else { return }
-        selectRevision(target, historyDirection: undo)
+    private func canSelectHistory(undo: Bool) -> Bool {
+        guard !revisionIsBusy, !writingMarks, let entry = editHistory.next(undoing: undo) else { return false }
+        #if os(macOS)
+        guard textBoxDraft == nil, bodyTextDraft == nil, stickyNoteFocused == false else { return false }
+        #endif
+        switch entry {
+        case .revision: return canManagePages
+        case .annotationDeletion: return canAnnotate
+        }
+    }
+
+    @discardableResult
+    private func selectHistory(undo: Bool) -> Bool {
+        guard canSelectHistory(undo: undo), let entry = editHistory.next(undoing: undo) else { return false }
+        if let edits = entry.annotationEdits(undo: undo) {
+            commitMarkEdits(edits, historyDirection: undo)
+        } else if case .revision(let target) = entry {
+            selectRevision(target, historyDirection: undo)
+        }
+        return true
     }
 
     private func selectRevision(_ id: String?, historyDirection: Bool? = nil) {
@@ -8260,15 +8289,10 @@ struct ReaderPDFView: View {
                 }
                 try await library.choosePDFRevision(id, for: book.id, expected: previous,
                                                     expectedGeneration: book.generation.number)
-                if historyDirection == true {
-                    _ = undoRevisions.popLast()
-                    redoRevisions.append(previous)
-                } else if historyDirection == false {
-                    _ = redoRevisions.popLast()
-                    undoRevisions.append(previous)
+                if let historyDirection {
+                    editHistory.complete(undoing: historyDirection, reverse: .revision(previous))
                 } else {
-                    undoRevisions.append(previous)
-                    redoRevisions.removeAll()
+                    editHistory.record(.revision(previous))
                 }
                 await reloadRevision(id)
                 announceRevision()
@@ -8490,7 +8514,7 @@ private struct ReaderPDFImageCropSheet: View {
 }
 
 private enum ReaderPDFObjectKey {
-    case cut, copy, paste, delete
+    case cut, copy, paste, delete, undo, redo
 }
 
 @MainActor
@@ -8961,6 +8985,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                   !(responder is NSTextView) else { return false }
             let key = event.charactersIgnoringModifiers
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if key?.lowercased() == "z", !event.isARepeat {
+                if modifiers == .command { return editObject?(.undo) == true }
+                if modifiers == [.command, .shift] { return editObject?(.redo) == true }
+            }
             if modifiers == .command, !event.isARepeat {
                 switch key?.lowercased() {
                 case "c": return editObject?(.copy) == true
