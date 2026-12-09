@@ -489,6 +489,7 @@ enum ReaderPDFExportData {
                                        labels: [ReaderPDFPageLabels.LabelRange],
                                        options: [PDFDocumentWriteOption: Any] = [:],
                                        insertedPages: ReaderPDFInsertedPages) throws -> Data {
+        let calculation = forms.hasWidgets ? ReaderPDFEditing.formCalculation(in: document) : nil
         guard var bytes = performPDFKitWrite({ document.dataRepresentation(options: options) }) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
@@ -510,7 +511,13 @@ enum ReaderPDFExportData {
         if !insertedPages.links.isEmpty { try output.restorePageLinks(insertedPages.links) }
         if !insertedPages.outlineLinks.isEmpty { try output.restoreMergedOutlineLinks(insertedPages.outlineLinks) }
         try output.restorePageLabels(labels)
-        return output.hasChanges ? try output.finish() : bytes
+        let result = output.hasChanges ? try output.finish() : bytes
+        if let calculation {
+            guard let reopened = PDFDocument(data: result), ReaderPDFEditing.formCalculation(in: reopened) == calculation else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+        }
+        return result
     }
 
     private static func performPDFKitWrite<T>(_ write: () -> T) -> T {

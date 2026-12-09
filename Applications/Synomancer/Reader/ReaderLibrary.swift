@@ -1147,7 +1147,7 @@ actor ReaderLibrary {
                                                         attributes: [.posixPermissions: 0o700])
                 let inputTarget = directory.appending(path: ReaderPendingPDFEdit.inputName)
                 let (hash, length) = try Self.copyAndHash(source: input, destination: inputTarget)
-                let document = try Self.editablePDF(at: inputTarget, pages: pages)
+                let document = try Self.editablePDF(at: inputTarget, pages: pages, command: command)
                 let original = book.nativePDFDrawingAnnotationsAdopted == true
                     ? (try? file(for: book)).flatMap { PDFDocument(url: $0) } : nil
                 if let original, book.nativePDFDrawingAnnotationsAdopted == true {
@@ -1326,7 +1326,7 @@ actor ReaderLibrary {
         if FileManager.default.fileExists(atPath: output.path) { try FileManager.default.removeItem(at: output) }
         let input = directory.appending(path: ReaderPendingPDFEdit.inputName)
         try Self.checkPDFEditFile(input, identity: edit.input)
-        let document = try Self.editablePDF(at: input, pages: edit.pages)
+        let document = try Self.editablePDF(at: input, pages: edit.pages, command: edit.command)
         let inserted = try edit.inserted.map { file in
             let url = directory.appending(path: ReaderPendingPDFEdit.insertedName)
             try Self.checkPDFEditFile(url, identity: file)
@@ -1390,7 +1390,7 @@ actor ReaderLibrary {
                                                        insertedPages: insertedPages)
             }
         }
-        let reopened = try Self.editablePDF(at: output, pages: pages)
+        let reopened = try Self.editablePDF(at: output, pages: pages, command: edit.command)
         if let outlineEntries, outlineEntries != ReaderPDFEditing.outlineEntries(in: reopened) {
             throw ReaderFailure.unsupportedPDFEdit
         }
@@ -1425,12 +1425,19 @@ actor ReaderLibrary {
         try handle.synchronize()
     }
 
-    private static func editablePDF(at url: URL, pages: [String]) throws -> PDFDocument {
+    private static func editablePDF(at url: URL, pages: [String], command: ReaderPDFEditing.Command? = nil) throws -> PDFDocument {
         guard !pages.isEmpty, pages.count <= ReaderPDFRevision.maximumPages,
               pages.allSatisfy(ReaderPDFAnchor.valid), Set(pages).count == pages.count,
-              let document = PDFDocument(url: url), document.pageCount == pages.count,
-              !ReaderPDFEditing.isProtected(document)
+              let document = PDFDocument(url: url), document.pageCount == pages.count
         else { throw ReaderFailure.unsupportedPDFEdit }
+        let protection = ReaderPDFEditing.protection(for: document)
+        if case .saveForm? = command {
+            guard ReaderPDFEditing.allowsFormSaving(protection), document.allowsFormFieldEntry else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+        } else if protection != nil {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
         return document
     }
 

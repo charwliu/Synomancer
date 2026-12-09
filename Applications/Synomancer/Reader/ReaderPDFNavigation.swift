@@ -349,6 +349,61 @@ private final class ReaderPDFAnnotationSurface: NSView {
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
     static let readingViewportDidChange = Notification.Name("ReaderPDFReadingViewportDidChange")
+    private var formCalculation: ReaderPDFEditing.FormCalculation?
+    private var calculationFields: [String: PDFAnnotation] = [:]
+    private var validCalculationInputs: [String: String] = [:]
+    private var calculationUpdateScheduled = false
+
+    func configureFormCalculation(_ calculation: ReaderPDFEditing.FormCalculation?) {
+        let fields = calculation.flatMap { rule in document.map { rule.widgets(in: $0) } } ?? [:]
+        formCalculation = fields.isEmpty ? nil : calculation
+        calculationFields = fields
+        validCalculationInputs = [:]
+        updateFormCalculation()
+    }
+
+    func updateFormCalculation() {
+        guard let formCalculation else { return }
+        let pages = formCalculation.update(calculationFields, previous: &validCalculationInputs)
+        for page in pages {
+            annotationsChanged(on: page)
+            guard let host = documentView else { continue }
+            let frame = host.convert(convert(page.bounds(for: displayBox), from: page), from: self)
+            host.setNeedsDisplay(frame)
+        }
+    }
+
+    @objc private func formFieldDidEndEditing(_ event: Notification) {
+        #if os(macOS)
+        guard let control = event.object as? NSView, control.window === window,
+              control.isDescendant(of: self) || (control as? NSTextView)?.isFieldEditor == true else { return }
+        #else
+        guard let input = event.object as? UIView, input.isDescendant(of: self) else { return }
+        #endif
+        scheduleFormCalculation()
+    }
+
+    func scheduleFormCalculation() {
+        guard formCalculation != nil, !calculationUpdateScheduled else { return }
+        calculationUpdateScheduled = true
+        // The text editor posts its notification before PDFKit commits the field.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            calculationUpdateScheduled = false
+            updateFormCalculation()
+        }
+    }
+
+    private func observeFormEditing() {
+        #if os(macOS)
+        let notifications = [NSText.didEndEditingNotification, NSControl.textDidEndEditingNotification]
+        #else
+        let notifications = [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification]
+        #endif
+        for name in notifications {
+            NotificationCenter.default.addObserver(self, selector: #selector(formFieldDidEndEditing), name: name, object: nil)
+        }
+    }
     #if os(macOS)
     var updatePanCursor: ((CGPoint) -> Bool)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
@@ -740,6 +795,7 @@ final class ReaderPDFNavigationView: PDFView {
         delegate = linkDelegate
         NotificationCenter.default.addObserver(self, selector: #selector(updateOCRCitation),
                                                name: .PDFViewVisiblePagesChanged, object: self)
+        observeFormEditing()
     }
 
     required init?(coder: NSCoder) {
@@ -747,6 +803,7 @@ final class ReaderPDFNavigationView: PDFView {
         delegate = linkDelegate
         NotificationCenter.default.addObserver(self, selector: #selector(updateOCRCitation),
                                                name: .PDFViewVisiblePagesChanged, object: self)
+        observeFormEditing()
     }
 
     var selectedReaderWord: String? {

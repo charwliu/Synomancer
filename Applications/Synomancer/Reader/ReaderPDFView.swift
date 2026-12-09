@@ -1009,13 +1009,13 @@ struct ReaderPDFView: View {
     private var revisionIsBusy: Bool { savingRevision || revisionWrites?.contains(book.id) == true }
 
     private var canSaveForm: Bool {
-        !locked && hasForms && document?.allowsFormFieldEntry == true && protection == nil
+        !locked && hasForms && document?.allowsFormFieldEntry == true && ReaderPDFEditing.allowsFormSaving(protection)
             && !revisionIsBusy && !writingMarks && pendingEdit == nil
     }
 
     private var bookCommands: ReaderCommandActions? {
         guard isTabActive, document != nil, !locked else { return nil }
-        let exportOriginalOnly = protection != nil
+        let exportOriginalOnly = !ReaderPDFEditing.allowsFormSaving(protection)
         var actions = ReaderCommandActions(owner: commandOwner,
                                            exportTitle: exportOriginalOnly ? "Export Original PDF" : "Export PDF Copy")
         actions.find = showSearch
@@ -5223,8 +5223,10 @@ struct ReaderPDFView: View {
     @ViewBuilder
     private var exportActions: some View {
         Button("Export Original PDF", systemImage: "doc.richtext") { exportOriginal() }.disabled(!canStartPDFExport)
-        if protection == nil {
+        if ReaderPDFEditing.allowsFormSaving(protection) {
             Button("Export PDF Copy", systemImage: "doc.on.doc") { prepareExport() }.disabled(!canStartPDFExport)
+        }
+        if protection == nil {
             Button("Export Flattened Copy", systemImage: "doc.zipper") { prepareExport(flattened: true) }
                 .disabled(!canStartPDFExport)
         }
@@ -8975,8 +8977,8 @@ struct ReaderPDFView: View {
                                                      includesShapeGeometry: sourceBook.nativePDFShapeGeometryAdopted == true)
             }
         }
-        hasForms = ReaderPDFEditing.configureFormWidgets(in: document,
-                                                        readOnly: protection != nil || !document.allowsFormFieldEntry)
+        let canFill = ReaderPDFEditing.allowsFormSaving(protection) && document.allowsFormFieldEntry
+        hasForms = ReaderPDFEditing.configureFormWidgets(in: document, readOnly: !canFill)
         let usesDefaultWidthFit = pdfView.document == nil && usesFullReader
         pdfView.prepareNavigation {
             #if os(macOS)
@@ -8988,6 +8990,8 @@ struct ReaderPDFView: View {
             pdfView.pageOverlayViewProvider = pencilOverlay
             #endif
             pdfView.document = document
+            pdfView.configureFormCalculation(canFill && protection == .calculatedForm
+                ? ReaderPDFEditing.formCalculation(in: document) : nil)
             if usesDefaultWidthFit {
                 pdfView.fit(.width)
             } else if let scale {
@@ -10568,7 +10572,8 @@ struct ReaderPDFView: View {
 
     private func prepareExport(flattened: Bool = false) {
         Task {
-            guard let document, protection == nil, !writingMarks, canStartPDFExport,
+            guard let document, (protection == nil || (!flattened && protection == .calculatedForm)),
+                  !writingMarks, canStartPDFExport,
                   await loadMarks(), self.document === document, !writingMarks, canStartPDFExport else { return }
             let options: [PDFDocumentWriteOption: Any] = flattened ? [.burnInAnnotationsOption: true] : [:]
             guard let representation = committedPDFData(document, options: options) else {
@@ -10835,6 +10840,7 @@ struct ReaderPDFView: View {
         #else
         pdfView.endEditing(true)
         #endif
+        pdfView.updateFormCalculation()
     }
 
     private func writePDFEditInput(_ document: PDFDocument, to url: URL,
@@ -11622,6 +11628,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     case .mouseMoved, .mouseEntered, .mouseExited, .cursorUpdate:
                         return event
                     default: break
+                    }
+                    if event.window === self.view?.window {
+                        switch event.type {
+                        case .leftMouseDown, .leftMouseUp, .keyDown: self.view?.scheduleFormCalculation()
+                        default: break
+                        }
                     }
                     if event.type == .leftMouseDown, !pansPDF, clicksEditableFormField(event) {
                         // Let PDFKit end the previous field and focus the clicked one in the same event.

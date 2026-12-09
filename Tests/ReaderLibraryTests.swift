@@ -82,6 +82,14 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--pdf-calculated-form" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFFormProtection(root: root.appending(path: "Protection"))
+            try await checkPDFCalculatedForm(root: root.appending(path: "Calculation"),
+                                             sample: CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-vertical-paging" {
             try await checkPDFVerticalPaging()
             return
@@ -224,6 +232,7 @@ struct ReaderLibraryTests {
         try await checkWebNarration(in: temporary)
         try checkPDFActionPolicy(source: first)
         try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
+        try await checkPDFCalculatedForm(root: temporary.appending(path: "PDF Calculated Form"))
         try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
         try await checkPDFLibraryMerge(root: temporary.appending(path: "Merged PDFs"))
         checkCloudRetryDelay()
@@ -33598,6 +33607,77 @@ struct ReaderLibraryTests {
             let pending = try await library.pendingPDFEdits(for: book.id)
             precondition(pending.isEmpty)
         }
+    }
+
+    @MainActor
+    private static func checkPDFCalculatedForm(root: URL, sample: URL? = nil) async throws {
+        let numeric = #"AFNumber_Keystroke\(2, 0, 0, 0, "", true\);"#
+        let sum = #"AFSimple_Calculate\("SUM", new Array\("QuantityA", "QuantityB"\)\); event.value = Number\(event.value\).toFixed\(2\);"#
+        func fixture(actionSuffix: String = "", extraAction: String = "") -> Data {
+            makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /CO [6 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 280 240] /Annots [4 0 R 5 0 R 6 0 R] >>",
+                "<< /Subtype /Widget /FT /Tx /T (QuantityA) /V () /Rect [20 160 120 180] /P 3 0 R /AA << /K << /S /JavaScript /JS (\(numeric)) >> \(extraAction) >> >>",
+                "<< /Subtype /Widget /FT /Tx /T (QuantityB) /V () /Rect [20 120 120 140] /P 3 0 R /AA << /K << /S /JavaScript /JS (\(numeric)) >> >> >>",
+                "<< /Subtype /Widget /FT /Tx /T (Total) /V (0.00) /Ff 1 /Rect [20 80 120 100] /P 3 0 R /AA << /C << /S /JavaScript /JS (\(sum)\(actionSuffix)) >> >> >>",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            ])
+        }
+        for bytes in [fixture(actionSuffix: " event.rc = false;"),
+                      fixture(extraAction: "/F << /S /JavaScript /JS (unsupported) >>")] {
+            let pdf = PDFDocument(data: bytes)!
+            precondition(ReaderPDFEditing.protection(for: pdf) == .scriptedForm)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appending(path: "Calculation.pdf")
+        try (sample.map { try Data(contentsOf: $0) } ?? fixture()).write(to: input)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: input)
+        let original = try await library.file(for: book)
+        var document = PDFDocument(url: original)!
+        let rule = ReaderPDFEditing.formCalculation(in: document)!
+        let pages = ReaderPDFAnchor.originalPages(count: document.pageCount)
+        var parent: String?
+        for (position, amount, total) in [(0, "12.50", "19.75"), (1, "-2.30", "4.95")] {
+            precondition(ReaderPDFEditing.protection(for: document) == .calculatedForm)
+            let fields = rule.widgets(in: document)
+            let first = fields["QuantityA"]!
+            let second = fields["QuantityB"]!
+            let result = fields["Total"]!
+            precondition(!first.isReadOnly && !second.isReadOnly && result.isReadOnly)
+            var previous: [String: String] = [:]
+            _ = rule.update(fields, previous: &previous)
+            first.widgetStringValue = amount
+            second.widgetStringValue = "7.25"
+            precondition(!rule.update(fields, previous: &previous).isEmpty)
+            precondition(result.widgetStringValue == total)
+            first.widgetStringValue = "3.456"
+            _ = rule.update(fields, previous: &previous)
+            precondition(first.widgetStringValue == amount && result.widgetStringValue == total)
+            let snapshot = root.appending(path: "Filled-\(position).pdf")
+            try ReaderPDFAnnotations.writeSnapshot(document, to: snapshot, pages: pages, manifest: [],
+                                                   formSource: document.documentURL)
+            if position == 0 {
+                do {
+                    _ = try await library.queuePDFEdit(.rotate(Set(pages), 90), input: snapshot, inserted: nil,
+                                                       scope: book.generation, expectedParent: nil, pages: pages)
+                    preconditionFailure("Calculated form accepted an unrelated structural edit")
+                } catch ReaderFailure.unsupportedPDFEdit {}
+            }
+            let edit = try await library.queuePDFEdit(.saveForm, input: snapshot, inserted: nil, scope: book.generation,
+                                                      expectedParent: parent, pages: pages)
+            let revision = try await library.commitPDFEdit(edit).revision
+            parent = revision.id
+            let saved = try await library.file(for: revision)
+            document = PDFDocument(url: saved)!
+            precondition(ReaderPDFEditing.formCalculation(in: document) == rule)
+            let reopened = rule.widgets(in: document)
+            precondition(reopened["QuantityA"]?.widgetStringValue == amount
+                && reopened["QuantityB"]?.widgetStringValue == "7.25" && reopened["Total"]?.widgetStringValue == total)
+            checkFormTree(try Data(contentsOf: saved), expectedWidgets: sample == nil ? 3 : 9)
+        }
+        print("Calculated PDF form kept its rules and values through two saves and reopens")
     }
 
     private static func checkFormTree(_ data: Data, expectedWidgets: Int) {
