@@ -122,6 +122,7 @@ extension EnvironmentValues {
     @Entry var readerPDFComparisonMenu: AnyView? = nil
     @Entry var readerPDFSplitOptions: ReaderPDFSplitOptions? = nil
     @Entry var readerPDFUsesSharedToolbar = false
+    @Entry var readerPDFModeToolbarHeight: CGFloat = 0
 }
 
 enum ReaderPDFSplitLayout: String, CaseIterable, Identifiable {
@@ -177,6 +178,7 @@ struct ReaderPDFSplitView: View {
     @State private var comparisonStart: ReaderLocation?
     @State private var splitDirection: ReaderPDFSplitLayout = .vertical
     @State private var toolbarHeight: CGFloat = ReaderPresentation.toolbarHeight
+    @State private var modeToolbarHeight: CGFloat = 0
 
     private var comparison: ReaderBook? {
         books.first { $0.id == tab.comparisonID && $0.format == .pdf && $0.removedAt == nil }
@@ -215,24 +217,28 @@ struct ReaderPDFSplitView: View {
             }
         }
         .padding(.leading, layoutSidebarVisible || navigationSidebarVisible ? sidebarWidth : 0)
+        .padding(.top, showsSharedToolbar ? windowTitlebarHeight + toolbarHeight : 0)
         .overlayPreferenceValue(ReaderPDFLayoutSidebar.self) { sidebar in
             if layoutSidebarVisible, let sidebar {
                 sidebarColumn(sidebar, width: sidebarWidth)
+                    .padding(.top, windowTitlebarHeight + toolbarHeight + modeToolbarHeight)
             }
         }
         .overlayPreferenceValue(ReaderPDFSplitNavigation.self) { navigation in
             if navigationSidebarVisible {
                 let bookID = focus.side == .primary ? tab.primaryPDFID : comparison?.id
                 sidebarColumn(navigation[focus.side], width: sidebarWidth)
+                    .padding(.top, windowTitlebarHeight + toolbarHeight + modeToolbarHeight)
                     .id(SidebarDocument(side: focus.side, bookID: bookID))
             }
         }
-        .padding(.top, showsSharedToolbar ? windowTitlebarHeight + toolbarHeight : 0)
         .overlayPreferenceValue(ReaderPDFSplitModeToolbar.self) { toolbars in
             if showsSharedToolbar, let toolbar = toolbars[focus.side] {
                 toolbar
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { modeToolbarHeight = $0 }
                     .padding(.top, windowTitlebarHeight + toolbarHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .onDisappear { modeToolbarHeight = 0 }
             }
         }
         .overlayPreferenceValue(ReaderPDFSplitToolbar.self) { toolbars in
@@ -245,6 +251,7 @@ struct ReaderPDFSplitView: View {
         }
         .ignoresSafeArea(.container, edges: usesSharedToolbar ? .top : [])
         .environment(\.readerPDFUsesSharedToolbar, usesSharedToolbar)
+        .environment(\.readerPDFModeToolbarHeight, modeToolbarHeight)
         .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
         .environment(\.readerPDFSplitOptions, ReaderPDFSplitOptions(
             layout: isSplit ? splitDirection : .none, select: selectSplitLayout,

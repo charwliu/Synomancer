@@ -157,6 +157,9 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
     @Environment(\.readerPDFUsesSharedToolbar) private var usesSharedPDFToolbar
+    @Environment(\.readerPDFModeToolbarHeight) private var sharedModeToolbarHeight
+    private var pdfModeToolbarHeight: Binding<CGFloat>?
+    @State private var localModeToolbarHeight: CGFloat = 0
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     #endif
@@ -204,7 +207,22 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     #if os(macOS)
     private var documentToolbarTopInset: CGFloat { windowTitlebarHeight }
+
+    func reportingPDFModeToolbarHeight(_ height: Binding<CGFloat>) -> Self {
+        var layout = self
+        layout.pdfModeToolbarHeight = height
+        return layout
+    }
     #endif
+
+    private var modeToolbarHeight: CGFloat {
+        #if os(macOS)
+        guard placesDocumentToolbarAboveColumns else { return 0 }
+        return usesSharedPDFToolbar ? sharedModeToolbarHeight : localModeToolbarHeight
+        #else
+        return 0
+        #endif
+    }
 
     private var showsPublicationNavigator: Bool {
         usesFullReader && isVisible && publicationTitle != nil && section?.isPublicationNavigation == true
@@ -225,6 +243,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             HStack(spacing: 0) {
                 if showsLocalPanel, usesLeadingDocumentPanel, let section, isVisible, width > 0 {
                     panelColumn(section, leading: true)
+                        .padding(.top, modeToolbarHeight)
                 }
                 readerColumn
                     .environment(\.layoutDirection, layoutDirection)
@@ -235,17 +254,24 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                         Divider()
                         panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
                             .frame(width: min(350, width * 0.34))
+                            .padding(.top, modeToolbarHeight)
                     }
                 }
                 if showsLocalPanel, !usesLeadingDocumentPanel, let section, isVisible, width > 0,
                    !showsPublicationNavigator, !showsPublicationSearch {
                     panelColumn(section, leading: false)
+                        .padding(.top, modeToolbarHeight)
                 }
             }
             #if os(macOS)
+            .onChange(of: modeToolbarHeight, initial: true) { _, height in
+                pdfModeToolbarHeight?.wrappedValue = height
+            }
             .overlay(alignment: .top) {
-                if placesDocumentToolbarAboveColumns && isActive && !usesSharedPDFToolbar {
+                if placesDocumentToolbarAboveColumns, isActive, !usesSharedPDFToolbar, let documentToolOptions {
                     documentToolOptions
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { localModeToolbarHeight = $0 }
+                        .onDisappear { localModeToolbarHeight = 0 }
                 }
             }
             #endif
