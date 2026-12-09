@@ -3,14 +3,6 @@ import AppKit
 import PDFKit
 
 extension ReaderPDFNavigationView {
-    func slideScene(identity: UUID, viewport: CGSize, pages: ClosedRange<Int>, visible: Bool) -> ReaderPageTurnScene? {
-        guard viewport.width > 0, viewport.height > 0, let document else { return nil }
-        let pages = pages.compactMap { document.page(at: $0) }
-        guard !pages.isEmpty else { return nil }
-        let rects = visible ? pages.map { visibleSlideRect(for: $0) } : proposedSlideRects(for: pages, viewport: viewport)
-        return pageScene(identity: identity, viewport: viewport, pages: pages, rectangles: rects)
-    }
-
     func revisionViewportImage(hiding replacement: (page: PDFPage, body: PDFPage)? = nil,
                                moving image: (pixels: CGImage, frame: CGRect)? = nil) -> CGImage? {
         guard window != nil, bounds.width > 0, bounds.height > 0, let document else { return nil }
@@ -101,23 +93,5 @@ extension ReaderPDFNavigationView {
         return CGRect(x: rect.minX - bounds.minX, y: top, width: rect.width, height: rect.height)
     }
 
-    private func proposedSlideRects(for pages: [PDFPage], viewport: CGSize) -> [CGRect] {
-        let sizes = pages.map { Self.slidePageSize($0, box: displayBox) }
-        let rowWidth = sizes.reduce(0) { $0 + $1.width }
-        let rowHeight = sizes.map(\.height).max() ?? 0
-        guard rowWidth > 0, rowHeight > 0 else { return [] }
-        let gap = pages.count == 2 && displaysPageBreaks ? pageBreakMargins.left + pageBreakMargins.right : 0
-        let fitScale = min(max(0, viewport.width - gap) / rowWidth, viewport.height / rowHeight)
-        let scale = fittedScale(for: pages[0]) ?? (autoScales ? fitScale : scaleFactor)
-        let fullWidth = scale * rowWidth + gap
-        var x = displaysRTL ? (viewport.width + fullWidth) / 2 : (viewport.width - fullWidth) / 2
-        return sizes.map { size in
-            let width = size.width * scale
-            let height = size.height * scale
-            let rect = CGRect(x: displaysRTL ? x - width : x, y: (viewport.height - height) / 2, width: width, height: height)
-            x += displaysRTL ? -(width + gap) : width + gap
-            return rect
-        }
-    }
 }
 #endif

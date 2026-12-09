@@ -350,7 +350,6 @@ private final class ReaderPDFAnnotationSurface: NSView {
 final class ReaderPDFNavigationView: PDFView {
     static let readingViewportDidChange = Notification.Name("ReaderPDFReadingViewportDidChange")
     #if os(macOS)
-    var animatePageTurn: ((Bool) -> Bool)?
     var updatePanCursor: ((CGPoint) -> Bool)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
     // Keep the PDF annotations in their pages for editing, export, and print.
@@ -622,6 +621,11 @@ final class ReaderPDFNavigationView: PDFView {
     private var lastLayout: (viewport: CGRect, windowWidth: CGFloat)?
     private var sidebarResize: (anchor: ViewportAnchor?, windowPoint: CGPoint, scale: CGFloat)?
     private var fitWidthBeforeSidebarResize: CGFloat?
+    // Crossing a page boundary keeps the fit chosen for this page until the user requests another fit.
+    private weak var fitReferencePage: PDFPage?
+    private var currentFitReference: PDFPage? {
+        fitReferencePage.flatMap { $0.document === document ? $0 : nil }
+    }
     var readingSidebarInsets = ReaderPDFSidebarInsets()
     var readingSidebarOffset: CGFloat = 0
     private var usesSidebarWidthForFit = false
@@ -633,6 +637,7 @@ final class ReaderPDFNavigationView: PDFView {
     private weak var positionScrollView: ReaderPDFNativeScrollView?
     private var nativeVerticalIndicator = false
     #if os(macOS)
+    private var positionScrollerObservations: [NSKeyValueObservation] = []
     private var nativeHorizontalIndicator = false
     #endif
     #if os(iOS)
@@ -1404,8 +1409,9 @@ final class ReaderPDFNavigationView: PDFView {
     func configureReadingLayout(_ mode: PDFDisplayMode) {
         #if os(macOS)
         steppedContinuousPage = nil
-        #endif
-        #if os(iOS)
+        fitReferencePage = readingFocusPage
+        applyReaderPageLayout(mode.readerShowsSpread ? .twoUpContinuous : .singlePageContinuous)
+        #else
         let page = readingCurrentPage
         cancelPageTurnDrag()
         fixedReadingViewport = nil
@@ -1436,9 +1442,7 @@ final class ReaderPDFNavigationView: PDFView {
         }
         restorePageBreakMargins()
         if let scrollView, scrollView.contentInset != .zero { scrollView.contentInset = .zero }
-        #endif
         applyReaderPageLayout(mode)
-        #if os(iOS)
         if let page, currentPage !== page { go(to: page) }
         #endif
     }
@@ -1454,7 +1458,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     #if os(macOS)
     private var visibleSteppedContinuousPage: PDFPage? {
-        guard displayMode == .singlePageContinuous, let page = steppedContinuousPage,
+        guard displayMode.readerIsContinuous, let page = steppedContinuousPage,
               isReadingPageVisible(page) else { return nil }
         return page
     }
@@ -1840,11 +1844,27 @@ final class ReaderPDFNavigationView: PDFView {
     func fit(_ mode: ReaderPDFFitMode) {
         fitMode = mode
         #if os(macOS)
+        fitReferencePage = readingCurrentPage
         fitWidthBeforeSidebarResize = nil
         usesSidebarWidthForFit = true
         #else
         fixedReadingViewport = nil
         cancelPageTurnDrag()
+        #endif
+        #if os(macOS)
+        if displayMode.readerIsContinuous {
+            if mode == .page, let page = currentFitReference, let scale = fittedScale(for: page) {
+                isFitting = true
+                defer { isFitting = false }
+                prepareNavigation {
+                    applyFittedScale(scale)
+                    go(to: page)
+                }
+            } else {
+                refreshFit()
+            }
+            return
+        }
         #endif
         if mode == .page, let page = readingCurrentPage { go(toReaderPage: page) }
         else { refreshFit() }
@@ -1854,6 +1874,7 @@ final class ReaderPDFNavigationView: PDFView {
         fitMode = nil
         #if os(macOS)
         fitWidthBeforeSidebarResize = nil
+        fitReferencePage = nil
         usesSidebarWidthForFit = false
         #else
         fixedReadingViewport = nil
@@ -1888,9 +1909,15 @@ final class ReaderPDFNavigationView: PDFView {
         }
         #endif
         guard fitMode != nil else { return false }
+        #if os(macOS)
+        guard let page = currentFitReference ?? readingCurrentPage,
+              let scale = fittedScale(for: page) else { return false }
+        return needsFittedScale(scale)
+        #else
         guard usesStablePageTurns else { return true }
         guard let page = readingCurrentPage, let scale = fittedScale(for: page) else { return false }
         return needsFittedScale(scale)
+        #endif
     }
 
     var usesStablePageTurns: Bool {
@@ -1902,13 +1929,22 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func refreshFit(preservingReadingPoint: Bool = true) {
-        guard !isFitting, let page = readingCurrentPage, let scale = fittedScale(for: page) else { return }
+        #if os(macOS)
+        let reference = currentFitReference
+        #else
+        let reference: PDFPage? = nil
+        #endif
+        guard !isFitting, let page = readingCurrentPage, let scale = fittedScale(for: reference ?? page) else { return }
         guard needsFittedScale(scale) else { return }
         let readingPoint: (page: PDFPage, point: ReaderPDFPagePoint)?
         if preservingReadingPoint && pendingRestore == nil {
             // A short page reached by a jump can stay visible above PDFKit's current page.
             if let confirmedReadingPoint, confirmedReadingPoint.page.document === document {
                 readingPoint = confirmedReadingPoint
+            } else if let destination = currentDestination, let destinationPage = destination.page,
+                      destinationPage !== page, isReadingPageVisible(destinationPage),
+                      let point = readingPagePoint(on: destinationPage) {
+                readingPoint = (destinationPage, point)
             } else {
                 readingPoint = readingPagePoint(on: page).map { (page, $0) }
             }
@@ -1946,12 +1982,19 @@ final class ReaderPDFNavigationView: PDFView {
     func go(toAdjacentReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
         #if os(macOS)
         // PDFKit can report a large neighboring page as current even when the requested short page is visible.
-        if displayMode == .singlePageContinuous { steppedContinuousPage = page }
+        if displayMode.readerIsContinuous { steppedContinuousPage = page }
         #endif
         go(toReaderPage: page, viewport: viewport)
     }
 
     func go(toReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport? = nil) {
+        #if os(macOS)
+        if displayMode.readerIsContinuous {
+            // A keyboard step still uses the same zoom as the pages around it.
+            prepareNavigation { go(to: page) }
+            return
+        }
+        #endif
         #if os(iOS)
         if usesStablePageTurns, !isFitting, page.document === document {
             cancelPageTurnDrag()
@@ -2126,6 +2169,7 @@ final class ReaderPDFNavigationView: PDFView {
         let next = observesPositionScroll ? scrollView : nil
         if positionScrollView !== next {
             #if os(macOS)
+            positionScrollerObservations.removeAll()
             if let previous = positionScrollView {
                 NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: previous.contentView)
                 previous.hasVerticalScroller = nativeVerticalIndicator
@@ -2140,8 +2184,14 @@ final class ReaderPDFNavigationView: PDFView {
                 #if os(macOS)
                 nativeVerticalIndicator = next.hasVerticalScroller
                 nativeHorizontalIndicator = next.hasHorizontalScroller
-                next.hasVerticalScroller = false
-                next.hasHorizontalScroller = false
+                positionScrollerObservations = [
+                    next.observe(\.hasHorizontalScroller, options: [.new]) { [weak self] _, change in
+                        if change.newValue == true { self?.hideNativePositionScrollers() }
+                    },
+                    next.observe(\.hasVerticalScroller, options: [.new]) { [weak self] _, change in
+                        if change.newValue == true { self?.hideNativePositionScrollers() }
+                    }
+                ]
                 next.contentView.postsBoundsChangedNotifications = true
                 NotificationCenter.default.addObserver(self, selector: #selector(positionBoundsChanged),
                                                        name: NSView.boundsDidChangeNotification, object: next.contentView)
@@ -2155,10 +2205,22 @@ final class ReaderPDFNavigationView: PDFView {
                 #endif
             }
         }
+        #if os(macOS)
+        hideNativePositionScrollers()
+        #endif
         schedulePositionUpdate()
     }
 
     #if os(macOS)
+    // PDFKit can re-enable its scrollers when a continuous row or fit is laid out.
+    private nonisolated func hideNativePositionScrollers() {
+        Task { @MainActor [weak self] in
+            guard let scroll = self?.positionScrollView else { return }
+            if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+            if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
+        }
+    }
+
     @objc private func positionBoundsChanged() {
         updateAnnotationSurface(redraw: false)
         schedulePositionUpdate()
@@ -2498,14 +2560,6 @@ final class ReaderPDFNavigationView: PDFView {
         let target = clip.bounds.offsetBy(dx: -delta.width, dy: clip.isFlipped ? -delta.height : delta.height)
         clip.scroll(to: clip.constrainBoundsRect(target).origin)
         scrollView.reflectScrolledClipView(clip)
-    }
-
-    func canScrollWithinPage(verticallyForward forward: Bool) -> Bool {
-        guard let scrollView else { return false }
-        if let row = sidebarPageBounds, row.height <= readingViewport.height + 1 { return false }
-        let axis = positionScrollAxis(in: scrollView)
-        let edge = forward ? axis.end : axis.start
-        return axis.hasTravel && abs(positionScrollOffset(in: scrollView) - edge) > 1
     }
 
     override func viewDidMoveToWindow() {

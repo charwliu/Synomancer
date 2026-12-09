@@ -2829,8 +2829,8 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkPDFVerticalPaging() async throws {
         let document = PDFDocument()
-        let paper = CGRect(x: 0, y: 0, width: 400, height: 600)
-        for index in 0..<3 {
+        for index in 0..<6 {
+            let paper = CGRect(x: 0, y: 0, width: index < 2 ? 400 : 580, height: index < 2 ? 600 : 730)
             let page = PDFPage()
             page.setBounds(paper, for: .mediaBox)
             page.setBounds(paper, for: .cropBox)
@@ -2845,29 +2845,46 @@ struct ReaderLibraryTests {
         defer { window.close() }
 
         view.document = document
-        view.displayDirection = .horizontal
-        view.configureReadingLayout(.singlePage)
-        precondition(view.displayMode == .singlePage && view.displayDirection == .vertical)
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
-        view.fit(.page)
-        try await Task.sleep(for: .milliseconds(100))
-        precondition(view.documentView?.enclosingScrollView?.hasHorizontalScroller == false)
-        precondition(!view.canScrollWithinPage(verticallyForward: true), "A fitted page can turn immediately")
-        view.go(toReaderPage: document.page(at: 1)!)
-        precondition(view.readingCurrentPage === document.page(at: 1))
-        view.autoScales = false
-        view.beginManualZoom()
-        view.scaleFactor = 2
-        view.layoutSubtreeIfNeeded()
-        view.panReadingViewport(by: CGSize(width: 0, height: 2_000))
-        precondition(view.canScrollWithinPage(verticallyForward: true), "Keep vertical scrolling within a zoomed page")
-        view.panReadingViewport(by: CGSize(width: 0, height: -2_000))
-        precondition(view.readingCurrentPage === document.page(at: 1), "Panning must stay on the current page")
-        precondition(!view.canScrollWithinPage(verticallyForward: true), "The bottom edge allows a forward turn")
-        view.configureReadingLayout(.twoUp)
-        precondition(view.displayMode == .twoUp && view.displayDirection == .vertical)
-        print("PDF vertical paging retained discrete pages and within-page panning without a horizontal scroller.")
+        let first = document.page(at: 0)!
+        let target = document.page(at: 2)!
+        for (requested, native): (PDFDisplayMode, PDFDisplayMode) in [
+            (.singlePage, .singlePageContinuous), (.twoUp, .twoUpContinuous)
+        ] {
+            view.displayDirection = .horizontal
+            view.configureReadingLayout(requested)
+            precondition(view.displayMode == native && view.displayDirection == .vertical)
+            view.go(toReaderPage: first)
+            view.fit(.page)
+            try await Task.sleep(for: .milliseconds(100))
+            precondition(view.documentView?.enclosingScrollView?.hasHorizontalScroller == false)
+            let scale = view.scaleFactor
+            let initial = try expect(view.positionScrollMetrics)
+            view.panReadingViewport(by: CGSize(width: 0, height: -150))
+            try await Task.sleep(for: .milliseconds(60))
+            let scrolled = try expect(view.positionScrollMetrics)
+            precondition(scrolled.fraction > initial.fraction && scrolled.fraction < 1)
+            view.scrollToPositionFraction(0.66)
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            precondition(!view.isReadingPageVisible(first))
+            precondition(abs(view.scaleFactor - scale) < 0.001, "Crossing onto a different page size must keep the zoom stable")
+            view.go(toAdjacentReaderPage: target, viewport: nil)
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            precondition(view.readingCurrentPage === target && view.isReadingPageVisible(target),
+                         "Layout \(native.rawValue) did not step to the requested page")
+            precondition(abs(view.scaleFactor - scale) < 0.001)
+            view.clearContinuousReadingStep()
+            view.scrollToPositionFraction(0)
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(60))
+            let start = try expect(view.positionScrollMetrics)
+            let paper = view.convert(first.bounds(for: .cropBox), from: first)
+            precondition(start.fraction < 0.001 && paper.intersects(view.visibleRect))
+        }
+        print("Single-page and facing-page PDFs scroll continuously with stable zoom, native page stepping and no horizontal scroller.")
     }
 
     @MainActor
@@ -3274,7 +3291,7 @@ struct ReaderLibraryTests {
         for _ in 0..<100 where restored == nil { try await Task.sleep(for: .milliseconds(20)) }
         precondition(restored == .visible)
 
-        for mode: PDFDisplayMode in [.singlePage, .twoUp, .singlePageContinuous] {
+        for mode: PDFDisplayMode in [.singlePageContinuous, .twoUpContinuous, .singlePageContinuous] {
             guard let anchor = view.readingPagePoint(on: page), let region = view.readingRegion(for: anchor, on: page) else {
                 preconditionFailure("The zoomed fixture lost its visible reading point")
             }
@@ -3289,7 +3306,7 @@ struct ReaderLibraryTests {
         view.changeReadingLayout(to: .singlePage) {}
         view.changeReadingLayout(to: .twoUp) {}
         for _ in 0..<100 where view.isRestoringReadingPage { try await Task.sleep(for: .milliseconds(20)) }
-        precondition(view.displayMode == .twoUp && view.isReadingPageVisible(page, region: view.readingRegion(for: anchor, on: page)!))
+        precondition(view.displayMode == .twoUpContinuous && view.isReadingPageVisible(page, region: view.readingRegion(for: anchor, on: page)!))
 
         var jump: [ReaderPDFNavigationView.ReadingRestoreResult] = []
         view.restoreReadingPage(page, region: upper) { jump.append($0) }
