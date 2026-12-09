@@ -189,7 +189,7 @@ private struct ReaderPDFUnderlineWave {
         let amplitude = min(1.05, region.height / 5)
         let left = region.minX + stroke / 2
         let width = region.width - stroke
-        let gap = min(1.1, region.height * 0.06)
+        let gap = min(1.1, region.height * 0.06) * 0.25
         let baseline = region.minY - gap - stroke / 2 - amplitude
         let waves = max(1, Int(min(128, width / 6).rounded()))
         let period = width / CGFloat(waves)
