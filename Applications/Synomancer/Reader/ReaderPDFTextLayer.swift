@@ -174,6 +174,10 @@ struct ReaderPDFAuthoredDestinations {
     }
 
     func fit(for outline: PDFOutline, to target: PDFPage) -> Fit? {
+        view(for: outline, to: target)?.fit
+    }
+
+    func view(for outline: PDFOutline, to target: PDFPage) -> View? {
         guard let document = target.document, outline.document === document,
               let root = document.outlineRoot, var raw = outlineRoot else { return nil }
         var path: [PDFOutline] = []
@@ -197,7 +201,7 @@ struct ReaderPDFAuthoredDestinations {
                       let label = CGPDFStringCopyTextString(title), label as String == entry.label else { return nil }
             }
             guard let view = view(of: raw), view.target == target.pageRef?.dictionary else { return nil }
-            return view.fit
+            return view
         }
     }
 

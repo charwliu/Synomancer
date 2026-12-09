@@ -522,10 +522,11 @@ struct ReaderPDFView: View {
     @State private var customZoom = ""
     @State private var pansPDF = false
     @State private var panZoom = ReaderPDFPanZoomPanel()
+    #endif
     @State private var showingOutlineTitle = false
     @State private var outlineTitle = ""
-    @State private var addedOutlineTitles: [String: String] = [:]
-    #endif
+    @State private var outlineTitleEdit: OutlineTitleEdit?
+    @State private var outlineTitleFingerprint: String?
     @State private var tools = ToolMode.read
     @State private var showingPageJump = false
     @State private var jumpHistory = ReaderPDFJumpHistory()
@@ -1024,14 +1025,12 @@ struct ReaderPDFView: View {
         .sheet(isPresented: $showingNewStamp) {
             ReaderPDFNewStamp(existingNames: Set(customStamps.map(\.id)), save: addCustomStamp)
         }
-        #if os(macOS)
-        .alert("Add Outline Entry", isPresented: $showingOutlineTitle) {
+        .alert("Outline Entry", isPresented: $showingOutlineTitle) {
             TextField("Title", text: $outlineTitle)
-            Button("Cancel", role: .cancel) {}
-            Button("Add", action: addOutlineEntry)
+            Button("Cancel", role: .cancel) { outlineTitleEdit = nil }
+            Button("Save", action: saveOutlineTitle)
                 .disabled(outlineTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        #endif
         .alert(textBoxDraft != nil || noteToEdit?.kind == .textBox ? "Text Box" : "PDF Note", isPresented: $showingNote) {
             TextField("Note", text: $noteText)
             Button("Cancel", role: .cancel) { textBoxDraft = nil; noteToEdit = nil; positionedNote = nil }
@@ -3502,19 +3501,12 @@ struct ReaderPDFView: View {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.circle))
             case .contents:
-                return AnyView(Button("Add Session Outline Entry", systemImage: "plus") {
-                    outlineTitle = activePageID.flatMap { addedOutlineTitles[$0] } ?? ""
-                    showingOutlineTitle = true
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.circle)
-                .disabled(activePageID == nil))
+                return AnyView(addOutlineButton)
             default: return nil
             }
         }
         #else
-        return nil
+        return { section in section == .contents ? AnyView(addOutlineButton) : nil }
         #endif
     }
 
@@ -4742,24 +4734,11 @@ struct ReaderPDFView: View {
 
     private func outline(didNavigate: @escaping () -> Void) -> some View {
         List {
-            #if os(macOS)
-            if !addedOutlineTitles.isEmpty {
-                Section("This Session") {
-                    ForEach(pageIDs.filter { addedOutlineTitles[$0] != nil }, id: \.self) { id in
-                        if let title = addedOutlineTitles[id] {
-                            Button(title) { go(toID: id); didNavigate() }
-                                .contextMenu {
-                                    Button("Remove Outline Entry", role: .destructive) { addedOutlineTitles.removeValue(forKey: id) }
-                                }
-                        }
-                    }
-                }
-            }
-            #endif
-            if let root = document?.outlineRoot {
+            if let root = document?.outlineRoot, root.numberOfChildren > 0 {
+                let editor: ((PDFOutline, [Int]) -> AnyView)? = canEditOutline ? { AnyView(outlineActions($0, path: $1)) } : nil
                 ForEach(0..<root.numberOfChildren, id: \.self) { index in
                     if let child = root.child(at: index) {
-                        ReaderPDFOutlineItem(item: child) { source, target in
+                        ReaderPDFOutlineItem(item: child, path: [index], edit: editor) { source, target in
                             followInternalLink(target, from: source)
                             didNavigate()
                         }
@@ -4771,13 +4750,64 @@ struct ReaderPDFView: View {
         }
     }
 
-    #if os(macOS)
-    private func addOutlineEntry() {
-        let title = outlineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let activePageID, !title.isEmpty else { return }
-        addedOutlineTitles[activePageID] = title
+    private enum OutlineTitleEdit {
+        case add(pageID: String)
+        case rename(path: [Int], expectedTitle: String?)
     }
-    #endif
+
+    private var canEditOutline: Bool {
+        canManagePages && document?.allowsDocumentChanges == true && !revisionIsBusy && !writingMarks
+    }
+
+    private var addOutlineButton: some View {
+        Button("Add Outline Entry at Current Page", systemImage: "plus") {
+            guard let activePageID, canEditOutline else { return }
+            presentOutlineTitle(.add(pageID: activePageID), title: "")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .disabled(activePageID == nil || !canEditOutline)
+    }
+
+    private func presentOutlineTitle(_ change: OutlineTitleEdit, title: String) {
+        outlineTitle = title
+        outlineTitleEdit = change
+        outlineTitleFingerprint = documentFingerprint
+        showingOutlineTitle = true
+    }
+
+    private func saveOutlineTitle() {
+        defer { outlineTitleEdit = nil; outlineTitleFingerprint = nil }
+        guard canEditOutline, documentFingerprint == outlineTitleFingerprint, let outlineTitleEdit else { return }
+        let change: ReaderPDFEditing.OutlineEdit = switch outlineTitleEdit {
+        case .add(let id): .add(label: outlineTitle, pageID: id)
+        case .rename(let path, let label): .rename(path: path, expected: label, label: outlineTitle)
+        }
+        performEdit(.outline(change))
+    }
+
+    @ViewBuilder
+    private func outlineActions(_ item: PDFOutline, path: [Int]) -> some View {
+        let label = item.label
+        let index = item.index
+        Button("Rename Outline Entry") {
+            presentOutlineTitle(.rename(path: path, expectedTitle: label), title: label ?? "")
+        }
+        Button("Point to Current Page") {
+            if let activePageID { performEdit(.outline(.retarget(path: path, expected: label, pageID: activePageID))) }
+        }
+        .disabled(activePageID == nil)
+        Button("Move Up") { performEdit(.outline(.move(path: path, expected: label, direction: .up))) }
+            .disabled(index == 0)
+        Button("Move Down") { performEdit(.outline(.move(path: path, expected: label, direction: .down))) }
+            .disabled(index + 1 >= (item.parent?.numberOfChildren ?? 0))
+        Button("Indent") { performEdit(.outline(.move(path: path, expected: label, direction: .indent))) }
+            .disabled(index == 0)
+        Button("Outdent") { performEdit(.outline(.move(path: path, expected: label, direction: .outdent))) }
+            .disabled(path.count == 1)
+        Button("Remove Outline Entry", role: .destructive) { performEdit(.outline(.delete(path: path, expected: label))) }
+    }
 
     private func showSearch() {
         sidebarSection = .search
@@ -9883,7 +9913,9 @@ extension Notification.Name {
 
 private struct ReaderPDFOutlineItem: View {
     let item: PDFOutline
+    let path: [Int]
     var depth = 1
+    let edit: ((PDFOutline, [Int]) -> AnyView)?
     let navigate: (PDFOutline, PDFDestination) -> Void
 
     var body: some View {
@@ -9918,16 +9950,18 @@ private struct ReaderPDFOutlineItem: View {
         .disabled(number == nil)
         if item.numberOfChildren == 0 {
             button
+                .contextMenu { if let edit { edit(item, path) } }
         } else {
             DisclosureGroup {
                 if number != nil { button }
                 ForEach(0..<item.numberOfChildren, id: \.self) { index in
                     if let child = item.child(at: index) {
-                        ReaderPDFOutlineItem(item: child, depth: depth + 1, navigate: navigate)
+                        ReaderPDFOutlineItem(item: child, path: path + [index], depth: depth + 1, edit: edit, navigate: navigate)
                     }
                 }
             } label: {
                 row.accessibilityElement(children: .ignore).accessibilityLabel(Text(title)).accessibilityValue(value)
+                    .contextMenu { if let edit { edit(item, path) } }
             }
         }
     }

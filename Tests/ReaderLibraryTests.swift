@@ -92,6 +92,12 @@ struct ReaderLibraryTests {
             try checkPDFAnnotationExtras()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-outline" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFOutlinePersistence(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -4447,6 +4453,69 @@ struct ReaderLibraryTests {
         let plain = String(decoding: ReaderMarkdownNotes(title: "A & B", entries: entries, format: .plainText).data, as: UTF8.self)
         precondition(plain == "A & B\n\nPage 2\nA < B\nA & B\n中文\n\nPage 7\nLast note\n")
         print("PDF custom stamp placement freezes time and summaries export escaped HTML and plain text")
+    }
+
+    private static func checkPDFOutlinePersistence(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appending(path: "Outline.pdf")
+        let pages = ["original-0", "original-1"]
+        try makePDF(input, pages: pages.count)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: input)
+        var current = input
+        var parent: String?
+        struct Entry: Equatable {
+            let path: [Int]
+            let title: String
+            let page: Int
+
+            init(_ path: [Int], _ title: String, _ page: Int) {
+                self.path = path
+                self.title = title
+                self.page = page
+            }
+        }
+        func entries(in document: PDFDocument) -> [Entry] {
+            func walk(_ parent: PDFOutline, at path: [Int]) -> [Entry] {
+                (0..<parent.numberOfChildren).flatMap { index -> [Entry] in
+                    guard let child = parent.child(at: index) else { return [] }
+                    let current = path + [index]
+                    return [Entry(current, child.label ?? "", child.destination?.page.map(document.index(for:)) ?? -1)]
+                        + walk(child, at: current)
+                }
+            }
+            return document.outlineRoot.map { walk($0, at: []) } ?? []
+        }
+        let north = Entry([0], "North", 0)
+        let steps: [(String, ReaderPDFEditing.Command, [Entry])] = [
+            ("add first item", .outline(.add(label: "North", pageID: pages[0])), [north]),
+            ("add second item", .outline(.add(label: "South", pageID: pages[1])), [north, .init([1], "South", 1)]),
+            ("indent second item", .outline(.move(path: [1], expected: "South", direction: .indent)),
+             [north, .init([0, 0], "South", 1)]),
+            ("rename nested item", .outline(.rename(path: [0, 0], expected: "South", label: "East")),
+             [north, .init([0, 0], "East", 1)]),
+            ("retarget nested item", .outline(.retarget(path: [0, 0], expected: "East", pageID: pages[0])),
+             [north, .init([0, 0], "East", 0)]),
+            ("outdent nested item", .outline(.move(path: [0, 0], expected: "East", direction: .outdent)),
+             [north, .init([1], "East", 0)]),
+            ("remove first item", .outline(.delete(path: [0], expected: "North")), [.init([0], "East", 0)]),
+            ("reorder pages", .reorder([pages[1], pages[0]]), [.init([0], "East", 1)])
+        ]
+        for (name, command, expected) in steps {
+            do {
+                let pending = try await library.queuePDFEdit(command, input: current, inserted: nil, scope: book.generation,
+                                                             expectedParent: parent, pages: pages, fallback: [])
+                let result = try await library.commitPDFEdit(pending)
+                parent = result.revision.id
+                current = try await library.file(for: result.revision)
+                guard result.selected, let reopened = PDFDocument(url: current), entries(in: reopened) == expected else {
+                    throw ReaderFailure.storage("The reopened PDF has an unexpected outline.")
+                }
+            } catch {
+                throw ReaderFailure.storage("PDF edit regression failed at \(name): \(error.localizedDescription)")
+            }
+        }
+        print("PDF outline saves both entries, retains nesting after indent and outdent, and follows reordered pages")
     }
 
     private static func checkPDFHighlightVisibility() {

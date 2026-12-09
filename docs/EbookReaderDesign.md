@@ -67,7 +67,7 @@ Mac 书库回归用两个嵌套表单与页面标签复用同一编号，核对�
 | 移除链接与阅读时提示 | 从 Link 工具移除当前链接，保留该区域的正文或图片。Mac 和 iPad 提供阅读时显示链接范围的设置，沿用现有 Edit 模式内的可视提示方式。阅读时的提示仅作用于显示。 [PDF Expert 链接管理](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/work-with-to-page-and-to-web-links) | 同页放置相邻网页及书内链接，删除其中一个，检查重开、撤销和可编辑副本。开关阅读提示后核对两类链接的命中区及跳转，导出中不出现提示底色。 |
 | 逐条确认永久删改 | 激活 Redact 后可直接选取待删改文字，也可继续框选图像区域。查找后提供逐条定位、选择或取消本次命中的操作，保留现有全部标记。继续把执行范围交给独立的删改副本导出流程。 | 在同页和跨页放置重复短语，选中部分匹配和一处图像，分别导出黑框及擦除副本。核对确认的范围已清除，略过的命中仍可见，取消导出后原件及当前修订一致。 [PDF Expert 永久删改](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/remove-sensitive-content) |
 | 保留未删改内容的副本 | 在现有全书位图副本之外，为可验证的文件支持精确删除所选内容并尽量保留范围外的可搜索文字、矢量图及有效导航。受影响的内容流、OCR 层、替代外观、图层、元数据、附件和历史保存痕迹纳入安全验证。无法确认已彻底清除时，可选择已有的位图副本。 | 以包含重叠对象、隐藏文字、批注、附件及增量保存的样本检查两种输出。对精确删改副本分别查找、提取和检查对象，确认敏感内容不可恢复，范围外的文字可搜索、链接可用，原件指纹一致。 |
-| 可持久化的 PDF 目录编辑 | Mac 目前只可添加会话内目录项。Mac 和 iPad 的目录侧栏应可新增、重命名、删除、调整顺序或层级并改目标页，将结果写入 PDF 的目录树。目录目标沿用稳定页 ID 和现有目标位置转换。 [PDF Expert 目录编辑](https://support.readdle.com/pdfexpert/en_US/reading-pdfs/create-a-table-of-contents-in-a-pdf-file) | 用已有多层目录和无目录的 PDF 分别编辑。核对重开、跨端同步及独立 PDF 阅读器中的层级和跳转。重排页面后，每个有效条目仍指向相同内容。 |
+| 可持久化的 PDF 目录编辑（已接入，部分验收） | Mac 和 iPad 的目录侧栏支持新增、重命名、删除、调整顺序或层级和修改目标页。保存前让 PDFKit 重新写出目录，重开并核对层级与目标后才发布修订。 [PDF Expert 目录编辑](https://support.readdle.com/pdfexpert/en_US/reading-pdfs/create-a-table-of-contents-in-a-pdf-file) | Mac 定向回归从无目录的 PDF 新增两项，每次保存后从书库修订文件重开，核对第二项、缩进、取消缩进、改名、换目标、删除及重排后的目标页。补实际阅读窗口、现有多层目录、iPad 真机及跨端同步。 |
 | OCR 预览校正 | 现有 OCR 可搜索并导出文字层。补上识别结果预览，可对照扫描图修改识别错误。校正沿用该处的文字坐标，用于搜索、复制及后续可搜索副本。 [PDF Expert OCR 校正](https://support.readdle.com/pdfexpert/en_US/scan-ocr/convert-scanned-documents-into-text-ocr) | 在中英混排及旋转扫描样本中分别纠正一个字和一段短语，核对选区、检索和导出的文字。检查扫描图、范围外原文及原件指纹一致。 |
 
 ### EPUB、AZW3 与 MOBI

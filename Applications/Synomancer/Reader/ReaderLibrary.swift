@@ -1330,7 +1330,17 @@ actor ReaderLibrary {
                 }
             }
         }
+        let outlineTargets: [ObjectIdentifier: ReaderPDFEditing.OutlineTarget] = if case .outline(let change) = edit.command {
+            ReaderPDFEditing.outlineTargets(in: document, before: change)
+        } else { [:] }
         let pages = try ReaderPDFEditing.replay(edit.command, document: document, pageIDs: edit.pages, inserted: inserted)
+        let outlineEntries: [ReaderPDFEditing.OutlineEntry]?
+        if case .outline = edit.command {
+            var preserved = ReaderPDFInsertedPages(document: document, startingAt: 0)
+            ReaderPDFEditing.recordOutlineTargets(outlineTargets, in: document, into: &preserved)
+            insertedPages = preserved
+            outlineEntries = ReaderPDFEditing.outlineEntries(in: document)
+        } else { outlineEntries = nil }
         if case .link(let link) = edit.command, link.preservesDestination == true,
            let original = link.replacing, let region = link.regions.first,
            let index = pages.firstIndex(of: original.pageID), let page = document.page(at: index) {
@@ -1364,6 +1374,9 @@ actor ReaderLibrary {
             }
         }
         let reopened = try Self.editablePDF(at: output, pages: pages)
+        if let outlineEntries, outlineEntries != ReaderPDFEditing.outlineEntries(in: reopened) {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: pages),
               ReaderPDFAnnotations.detachSnapshot(manifest, from: reopened, pages: pages).count == manifest.count
         else { throw ReaderFailure.unsupportedPDFEdit }
