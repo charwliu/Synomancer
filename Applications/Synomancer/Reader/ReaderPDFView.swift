@@ -437,6 +437,14 @@ struct ReaderPDFView: View {
     @State private var pageContentRegions: [ReaderPDFPageContent.Region] = []
     @State private var pageContentDrag: CGRect?
     @State private var importingPageImage = false
+    @State private var pageImageSelection: PageImageSelection?
+    @State private var pageImageFrame: CGRect?
+    @State private var pageImagePreview: CGImage?
+    @State private var pageImageSourcePreview: CGImage?
+    @State private var pageImageDrag: PageImageDrag?
+    @State private var pageImageCache: [Int: [ReaderPDFPageContent.PlacedImage]] = [:]
+    @State private var croppingPageImage = false
+    @State private var pageImageCrop: CGRect?
     @State private var pageLinkIsWeb = false
     @State private var pageLinkURL = ""
     @State private var pageLinkNumber = ""
@@ -579,6 +587,18 @@ struct ReaderPDFView: View {
             case .redact: "rectangle.and.pencil.and.ellipsis"
             }
         }
+    }
+
+    private struct PageImageSelection {
+        let pageID: String
+        let imageID: ReaderPDFPageContent.ImageID
+    }
+
+    private struct PageImageDrag {
+        let frame: CGRect
+        let horizontal: Int
+        let vertical: Int
+        var isMoving: Bool { horizontal == 0 && vertical == 0 }
     }
 
     private struct BodyTextDraft {
@@ -754,7 +774,17 @@ struct ReaderPDFView: View {
                 closePageContentTool()
             }
         }
-        .onChange(of: documentFingerprint) { closePageContentTool() }
+        .onChange(of: documentFingerprint) {
+            if pageContentTool == .image {
+                pageContentRegions = []
+                pageImageCache = [:]
+                pageImageDrag = nil
+                pageContentDrag = nil
+                refreshPageImageSelection(reloadPreview: true)
+            } else {
+                closePageContentTool()
+            }
+        }
         #endif
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             guard isTabActive else { return }
@@ -1035,6 +1065,7 @@ struct ReaderPDFView: View {
             #if os(macOS)
             refreshBookmarkCorners()
             refreshSelectedAnnotationFrame()
+            if pageImageSelection != nil { refreshPageImageFrame() }
             scheduleComparisonSync()
             #endif
         }
@@ -1046,6 +1077,7 @@ struct ReaderPDFView: View {
             #if os(macOS)
             slideIdentity = UUID()
             refreshBookmarkCornersAfterLayout()
+            if pageImageSelection != nil { refreshPageImageFrame() }
             scheduleComparisonSync()
             #else
             if pdfView.usesStablePageTurns { pdfView.requestFitUpdate() }
@@ -2123,7 +2155,11 @@ struct ReaderPDFView: View {
             return endpoints.enumerated().map { (.endpoint($0.offset), viewPoint(pdfView.convert($0.element, from: page))) }
         }
         guard mark.kind.hasDrawingHandles else { return [] }
-        let outline = Self.drawingOutlineFrame(frame)
+        return Self.edgeHandles(in: frame)
+    }
+
+    private static func edgeHandles(in frame: CGRect) -> [(DrawingHandle, CGPoint)] {
+        let outline = drawingOutlineFrame(frame)
         let xs = [outline.minX, outline.midX, outline.maxX]
         let ys = [outline.minY, outline.midY, outline.maxY]
         return xs.indices.flatMap { x in
@@ -4397,7 +4433,9 @@ struct ReaderPDFView: View {
     @ViewBuilder
     private var editingOverlay: some View {
         #if os(macOS)
-        if pageContentTool != nil, isTabActive, !showingPages {
+        if pageContentTool == .image, isTabActive, !showingPages, !pansPDF {
+            pageImageSelectionOverlay
+        } else if pageContentTool != nil, isTabActive, !showingPages, !pansPDF {
             pageContentSelectionOverlay
         } else if editsBodyText, let frame = bodyTextViewport, isTabActive, !showingPages {
             bodyTextEditor(in: frame)
@@ -4534,6 +4572,10 @@ struct ReaderPDFView: View {
         pageContentRegions = []
         pageContentDrag = nil
         importingPageImage = false
+        pageImageDrag = nil
+        pageImageCache = [:]
+        croppingPageImage = false
+        setPageImageSelection(nil)
         searchingRedaction = false
         redactionQuery = ""
         pageLinkURL = ""
@@ -4612,6 +4654,188 @@ struct ReaderPDFView: View {
             .accessibilityLabel("Select a PDF page region")
     }
 
+    private var pageImageSelectionOverlay: some View {
+        let frame = pageImageDrag == nil ? pageImageFrame : pageContentDrag ?? pageImageFrame
+        return Color.clear
+            .contentShape(.rect)
+            .pointerStyle(.rectSelection)
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    if let drag = pageImageDrag {
+                        updatePageImageCursor(for: drag)
+                    } else if let frame, let handle = pageImageHandle(at: point, in: frame) {
+                        updatePageImageCursor(for: handle)
+                    } else if frame?.insetBy(dx: -4, dy: -4).contains(point) == true {
+                        NSCursor.openHand.set()
+                    } else {
+                        NSCursor.crosshair.set()
+                    }
+                case .ended:
+                    NSCursor.arrow.set()
+                }
+            }
+            .gesture(DragGesture(minimumDistance: 0).onChanged(updatePageImageDrag).onEnded(endPageImageDrag))
+            .overlay {
+                Canvas { context, _ in
+                    if let frame {
+                        if let preview = pageImagePreview, pageImageDrag != nil, pageContentDrag != nil {
+                            var moving = context
+                            moving.opacity = 0.75
+                            moving.draw(Image(decorative: preview, scale: 1), in: frame)
+                        }
+                        context.stroke(Path(Self.drawingOutlineFrame(frame)), with: .color(.accentColor),
+                                       style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                        for (_, point) in Self.edgeHandles(in: frame) {
+                            let square = Path(CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
+                            context.fill(square, with: .color(.white))
+                            context.stroke(square, with: .color(.blue), lineWidth: 1.5)
+                        }
+                    } else if let pageContentDrag {
+                        context.stroke(Path(pageContentDrag), with: .color(.accentColor),
+                                       style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .onExitCommand {
+                if pageImageSelection != nil { setPageImageSelection(nil) }
+                else { closePageContentTool() }
+            }
+            .accessibilityLabel("Select, move or resize a PDF image")
+    }
+
+    private func pageImages(on page: PDFPage, index: Int) -> [ReaderPDFPageContent.PlacedImage] {
+        if let images = pageImageCache[index] { return images }
+        let images = ReaderPDFPageContent.placedImages(on: page)
+        pageImageCache[index] = images
+        return images
+    }
+
+    private func selectedPageImage() -> (PageImageSelection, PDFPage, ReaderPDFPageContent.PlacedImage)? {
+        guard let selection = pageImageSelection, let index = pageIDs.firstIndex(of: selection.pageID),
+              let page = document?.page(at: index),
+              let image = pageImages(on: page, index: index).first(where: { $0.id == selection.imageID }) else { return nil }
+        return (selection, page, image)
+    }
+
+    private func setPageImageSelection(_ selection: PageImageSelection?) {
+        pageImageSelection = selection
+        refreshPageImageSelection(reloadPreview: true)
+    }
+
+    private func refreshPageImageSelection(reloadPreview: Bool) {
+        guard let (selection, page, image) = selectedPageImage() else {
+            pageImageSelection = nil
+            pageImageFrame = nil
+            pageImagePreview = nil
+            pageImageSourcePreview = nil
+            return
+        }
+        refreshPageImageFrame()
+        if reloadPreview {
+            let pixels = try? ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 420)
+            pageImageSourcePreview = pixels
+            pageImagePreview = pixels.flatMap { image.preview(using: $0, pageRotation: page.rotation) } ?? pixels
+        }
+    }
+
+    private func refreshPageImageFrame() {
+        guard let (_, page, image) = selectedPageImage(),
+              pdfView.document === document, pdfView.visiblePages.contains(where: { $0 === page }) else {
+            if pageImageFrame != nil { pageImageFrame = nil }
+            return
+        }
+        let frame = annotationFrame(image.bounds, on: page)
+        if pageImageFrame != frame { pageImageFrame = frame }
+    }
+
+    private func selectPageImage(at location: CGPoint) {
+        let point = viewPoint(location)
+        guard let document, let page = pdfView.page(for: point, nearest: false) else {
+            setPageImageSelection(nil)
+            return
+        }
+        let index = document.index(for: page)
+        let pagePoint = pdfView.convert(point, to: page)
+        guard pageIDs.indices.contains(index),
+              let image = pageImages(on: page, index: index).last(where: { $0.contains(pagePoint) }) else {
+            setPageImageSelection(nil)
+            return
+        }
+        pageContentRegions = []
+        setPageImageSelection(.init(pageID: pageIDs[index], imageID: image.id))
+    }
+
+    private func updatePageImageDrag(_ value: DragGesture.Value) {
+        guard canEditBodyText else { return }
+        if pageImageDrag == nil, pageContentDrag == nil {
+            let start = value.startLocation
+            if let frame = pageImageFrame, let handle = pageImageHandle(at: start, in: frame) {
+                pageImageDrag = handle
+            } else {
+                if pageImageFrame?.insetBy(dx: -4, dy: -4).contains(start) != true {
+                    selectPageImage(at: start)
+                }
+                if let frame = pageImageFrame {
+                    pageImageDrag = .init(frame: frame, horizontal: 0, vertical: 0)
+                }
+            }
+        }
+        guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
+        guard let drag = pageImageDrag, let (_, page, _) = selectedPageImage() else {
+            pageContentDrag = rectangle(from: value.startLocation, to: value.location)
+            return
+        }
+        updatePageImageCursor(for: drag)
+        let paper = annotationFrame(page.bounds(for: .cropBox), on: page)
+        let dx = value.translation.width
+        let dy = value.translation.height
+        let frame = drag.frame
+        if drag.isMoving {
+            let x = max(paper.minX, min(paper.maxX - frame.width, frame.minX + dx))
+            let y = max(paper.minY, min(paper.maxY - frame.height, frame.minY + dy))
+            pageContentDrag = CGRect(origin: CGPoint(x: x, y: y), size: frame.size)
+        } else {
+            let x0 = drag.horizontal < 0 ? max(paper.minX, min(frame.maxX - 8, frame.minX + dx)) : frame.minX
+            let x1 = drag.horizontal > 0 ? min(paper.maxX, max(frame.minX + 8, frame.maxX + dx)) : frame.maxX
+            let y0 = drag.vertical < 0 ? max(paper.minY, min(frame.maxY - 8, frame.minY + dy)) : frame.minY
+            let y1 = drag.vertical > 0 ? min(paper.maxY, max(frame.minY + 8, frame.maxY + dy)) : frame.maxY
+            pageContentDrag = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+        }
+    }
+
+    private func pageImageHandle(at point: CGPoint, in frame: CGRect) -> PageImageDrag? {
+        let nearest = Self.edgeHandles(in: frame).min {
+            hypot($0.1.x - point.x, $0.1.y - point.y) < hypot($1.1.x - point.x, $1.1.y - point.y)
+        }
+        guard let (handle, center) = nearest, hypot(center.x - point.x, center.y - point.y) <= 8,
+              case .edge(let horizontal, let vertical) = handle else { return nil }
+        return .init(frame: frame, horizontal: horizontal, vertical: vertical)
+    }
+
+    private func updatePageImageCursor(for drag: PageImageDrag) {
+        if drag.isMoving { NSCursor.closedHand.set() }
+        else { Self.resizeCursor(horizontal: drag.horizontal, vertical: drag.vertical).set() }
+    }
+
+    private func endPageImageDrag(_ value: DragGesture.Value) {
+        let drag = pageImageDrag
+        let frame = pageContentDrag
+        pageImageDrag = nil
+        pageContentDrag = nil
+        if drag?.isMoving == true { NSCursor.openHand.set() }
+        guard let frame, canEditBodyText else { return }
+        if let drag, let (selection, page, _) = selectedPageImage(), drag.frame != frame {
+            let corners = [frame.origin, CGPoint(x: frame.maxX, y: frame.maxY)].map { pdfView.convert(viewPoint($0), to: page) }
+            let bounds = rectangle(from: corners[0], to: corners[1])
+            performEdit(.image(.init(region: .init(pageID: selection.pageID, bounds: bounds), data: nil,
+                                     target: selection.imageID)))
+        } else if drag == nil {
+            selectPageContentRegion(from: value.startLocation, to: value.location)
+        }
+    }
+
     private func selectPageContentRegion(from start: CGPoint, to end: CGPoint) {
         guard let tool = pageContentTool, canEditBodyText,
               let target = pdfView.ocrRegion(from: viewPoint(start), to: viewPoint(end)),
@@ -4626,17 +4850,138 @@ struct ReaderPDFView: View {
         }
     }
 
+    @ViewBuilder
+    private var pageImageProperties: some View {
+        if let preview = pageImagePreview {
+            Image(decorative: preview, scale: 1)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: 140)
+                .padding(8)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("Selected image preview")
+            HStack(spacing: 12) {
+                Button("Rotate Left", systemImage: "rotate.left") { rotatePageImage(1) }
+                Button("Rotate Right", systemImage: "rotate.right") { rotatePageImage(-1) }
+            }
+            Button("Replace…", systemImage: "photo.on.rectangle") { importingPageImage = true }
+            Button("Export…", systemImage: "square.and.arrow.up", action: exportPageImage)
+            Button("Crop…", systemImage: "crop") {
+                pageImageCrop = nil
+                croppingPageImage = true
+            }
+            .sheet(isPresented: $croppingPageImage) {
+                if let source = pageImageSourcePreview { pageImageCropSheet(source) }
+            }
+        } else {
+            Text("Click an image to select it, or drag on the page to insert one.")
+                .foregroundStyle(.secondary)
+            if !pageContentRegions.isEmpty {
+                Button("Choose Image…", systemImage: "photo") { importingPageImage = true }
+            }
+        }
+    }
+
+    private func rotatePageImage(_ quarterTurns: Int) {
+        guard canEditBodyText, let (selection, page, image) = selectedPageImage() else { return }
+        let box = page.bounds(for: .cropBox)
+        let old = image.bounds
+        let scale = min(1, box.width / old.height, box.height / old.width)
+        let width = old.height * scale
+        let height = old.width * scale
+        let x = max(box.minX, min(box.maxX - width, old.midX - width / 2))
+        let y = max(box.minY, min(box.maxY - height, old.midY - height / 2))
+        let region = ReaderPDFPageContent.Region(pageID: selection.pageID, bounds: .init(x: x, y: y, width: width, height: height))
+        performEdit(.image(.init(region: region, data: nil, target: selection.imageID, quarterTurns: quarterTurns)))
+    }
+
+    private func exportPageImage() {
+        guard let (selection, page, _) = selectedPageImage(), let window = pdfView.window else { return }
+        do {
+            let pixels = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 8192)
+            let bytes = try ReaderPDFPageContent.pngData(for: pixels)
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.png]
+            panel.nameFieldStringValue = "Image.png"
+            panel.beginSheetModal(for: window) { response in
+                guard response == .OK, let url = panel.url else { return }
+                do { try bytes.write(to: url, options: .atomic) }
+                catch { operationError = error.localizedDescription }
+            }
+        } catch { operationError = error.localizedDescription }
+    }
+
+    private func pageImageCropSheet(_ preview: CGImage) -> some View {
+        let scale = min(520 / CGFloat(preview.width), 320 / CGFloat(preview.height))
+        let width = CGFloat(preview.width) * scale
+        let height = CGFloat(preview.height) * scale
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Crop Image").font(.headline)
+            Text("Drag over the part of the image you want to keep.").foregroundStyle(.secondary)
+            Image(decorative: preview, scale: 1)
+                .resizable()
+                .frame(width: width, height: height)
+                .overlay(alignment: .topLeading) {
+                    if let crop = pageImageCrop {
+                        let rect = CGRect(x: crop.minX * width, y: crop.minY * height,
+                                          width: crop.width * width, height: crop.height * height)
+                        Rectangle()
+                            .strokeBorder(.blue, lineWidth: 2)
+                            .background(.blue.opacity(0.12))
+                            .frame(width: rect.width, height: rect.height)
+                            .position(x: rect.midX, y: rect.midY)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(.rect)
+                .pointerStyle(.rectSelection)
+                .gesture(DragGesture(minimumDistance: 2).onChanged { value in
+                    let rect = rectangle(from: value.startLocation, to: value.location)
+                        .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+                    if !rect.isNull {
+                        pageImageCrop = CGRect(x: rect.minX / width, y: rect.minY / height,
+                                               width: rect.width / width, height: rect.height / height)
+                    }
+                })
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { croppingPageImage = false }
+                Button("Crop", action: cropPageImage)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(pageImageCrop.map { $0.width * width < 2 || $0.height * height < 2 } ?? true)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 340)
+    }
+
+    private func cropPageImage() {
+        guard canEditBodyText, let crop = pageImageCrop,
+              let (selection, page, image) = selectedPageImage() else { return }
+        croppingPageImage = false
+        do {
+            let source = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page)
+            let width = CGFloat(source.width)
+            let height = CGFloat(source.height)
+            let rect = CGRect(x: crop.minX * width, y: crop.minY * height,
+                              width: crop.width * width, height: crop.height * height).integral
+            guard let pixels = source.cropping(to: rect) else { throw ReaderFailure.unsupportedPDFEdit }
+            let unit = CGRect(x: rect.minX / width, y: 1 - rect.maxY / height,
+                              width: rect.width / width, height: rect.height / height)
+            let region = ReaderPDFPageContent.Region(pageID: selection.pageID, bounds: unit.applying(image.transform))
+            let data = try ReaderPDFPageContent.pngData(for: pixels)
+            performEdit(.image(.init(region: region, data: data, target: selection.imageID,
+                                     name: ReaderPDFPageContent.ImageID.makeName())))
+        } catch { operationError = error.localizedDescription }
+    }
+
     private func pageContentProperties(_ tool: PageContentTool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 placementHeader(tool.title, dismiss: closePageContentTool)
                 switch tool {
                 case .image:
-                    Text("Drag to select where the image should go.")
-                        .foregroundStyle(.secondary)
-                    if !pageContentRegions.isEmpty {
-                        Button("Choose Image…", systemImage: "photo") { importingPageImage = true }
-                    }
+                    pageImageProperties
                 case .link:
                     pageLinkProperties
                 case .redact:
@@ -4732,7 +5077,10 @@ struct ReaderPDFView: View {
     }
 
     private func insertPageImage(_ result: Result<URL, any Error>) {
-        guard canEditBodyText, pageContentTool == .image, let region = pageContentRegions.first else { return }
+        guard canEditBodyText, pageContentTool == .image else { return }
+        let selected = selectedPageImage()
+        let replacement = selected.map { ReaderPDFPageContent.Region(pageID: $0.0.pageID, bounds: $0.2.bounds) }
+        guard let region = replacement ?? pageContentRegions.first else { return }
         do {
             let url = try result.get()
             let scoped = url.startAccessingSecurityScopedResource()
@@ -4742,7 +5090,8 @@ struct ReaderPDFView: View {
                 throw ReaderFailure.storage(String(localized: "Choose an image smaller than 24 MB."))
             }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            performEdit(.image(.init(region: region, data: data)))
+            performEdit(.image(.init(region: region, data: data, target: selected?.0.imageID,
+                                     name: ReaderPDFPageContent.ImageID.makeName(), preserveAspectRatio: true)))
         } catch {
             operationError = error.localizedDescription
         }
@@ -7198,6 +7547,11 @@ struct ReaderPDFView: View {
         if saved.selected {
             undoRevisions.append(edit.parentID)
             redoRevisions.removeAll()
+            #if os(macOS)
+            if pageContentTool == .image, case .image(let image) = edit.command, let name = image.name {
+                pageImageSelection = .init(pageID: image.region.pageID, imageID: .init(name: name, occurrence: 0))
+            }
+            #endif
             await reloadRevision(saved.revision.id, keeping: location)
         } else {
             let latest = try await library.snapshot()

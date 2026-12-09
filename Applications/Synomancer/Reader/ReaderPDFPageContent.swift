@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import PDFKit
+import UniformTypeIdentifiers
 
 enum ReaderPDFPageContent {
     struct Region: Codable, Sendable, Equatable {
@@ -20,10 +21,14 @@ enum ReaderPDFPageContent {
     struct Image: Codable, Sendable {
         static let maximumBytes = 24 * 1024 * 1024
         let region: Region
-        let data: Data
+        let data: Data?
+        var target: ImageID? = nil
+        var name: String? = nil
+        var quarterTurns: Int? = nil
+        var preserveAspectRatio: Bool? = nil
 
         func graphicsImage() throws -> CGImage {
-            guard !data.isEmpty, data.count <= Self.maximumBytes,
+            guard let data, !data.isEmpty, data.count <= Self.maximumBytes,
                   let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -33,6 +38,73 @@ enum ReaderPDFPageContent {
             else { throw ReaderFailure.storage(String(localized: "Could not open this image.")) }
             return image
         }
+    }
+
+    struct ImageID: Codable, Sendable, Equatable {
+        let name: String
+        let occurrence: Int
+
+        static func makeName() -> String {
+            "SynomancerImage" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        }
+    }
+
+    struct PlacedImage {
+        let id: ImageID
+        let transform: CGAffineTransform
+
+        static let unitSquare = CGRect(x: 0, y: 0, width: 1, height: 1)
+        var bounds: CGRect { Self.unitSquare.applying(transform) }
+
+        func contains(_ point: CGPoint) -> Bool {
+            Self.unitSquare.contains(point.applying(transform.inverted()))
+        }
+
+        func preview(using pixels: CGImage, pageRotation: Int) -> CGImage? {
+            let displayed = transform.concatenating(.init(rotationAngle: -CGFloat(pageRotation) * .pi / 180))
+            let frame = Self.unitSquare.applying(displayed)
+            let size = CGFloat(max(pixels.width, pixels.height))
+            let scale = size / max(frame.width, frame.height)
+            let width = max(1, Int(ceil(frame.width * scale)))
+            let height = max(1, Int(ceil(frame.height * scale)))
+            guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                         bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            bitmap.scaleBy(x: scale, y: scale)
+            bitmap.translateBy(x: -frame.minX, y: -frame.minY)
+            bitmap.concatenate(displayed)
+            bitmap.draw(pixels, in: Self.unitSquare)
+            return bitmap.makeImage()
+        }
+
+        func transformed(to region: CGRect, quarterTurns: Int, aspectRatio: CGFloat?) -> CGAffineTransform {
+            var matrix = transform.concatenating(.init(translationX: -bounds.midX, y: -bounds.midY))
+            if let aspectRatio {
+                let x = hypot(matrix.a, matrix.b)
+                let y = hypot(matrix.c, matrix.d)
+                matrix = CGAffineTransform(scaleX: aspectRatio / x, y: 1 / y)
+                    .concatenating(matrix)
+                let center = Self.unitSquare.applying(matrix)
+                matrix = matrix.concatenating(.init(translationX: -center.midX, y: -center.midY))
+            }
+            matrix = matrix.concatenating(.init(rotationAngle: CGFloat(quarterTurns % 4) * .pi / 2))
+            let rotated = Self.unitSquare.applying(matrix)
+            let sx = region.width / rotated.width
+            let sy = region.height / rotated.height
+            let scale = aspectRatio == nil ? CGAffineTransform(scaleX: sx, y: sy)
+                : CGAffineTransform(scaleX: min(sx, sy), y: min(sx, sy))
+            return matrix.concatenating(scale).concatenating(.init(translationX: region.midX, y: region.midY))
+        }
+    }
+
+    static func pngData(for image: CGImage) throws -> Data {
+        let data = NSMutableData()
+        guard let output = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        CGImageDestinationAddImage(output, image, nil)
+        guard CGImageDestinationFinalize(output) else { throw ReaderFailure.unsupportedPDFEdit }
+        return data as Data
     }
 
     struct Link: Codable, Sendable {

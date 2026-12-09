@@ -3846,16 +3846,87 @@ struct ReaderLibraryTests {
         let withImage = try await library.commitPDFEdit(imageEdit).revision
         let imageFile = try await library.file(for: withImage)
         let imageDocument = PDFDocument(url: imageFile)!
-        precondition(imageDocument.page(at: 0)?.annotations.isEmpty == true)
-        precondition(imageDocument.page(at: 0)?.string == final.page(at: 0)?.string)
+        let imagePage = imageDocument.page(at: 0)!
+        precondition(imagePage.annotations.isEmpty && imagePage.string == final.page(at: 0)?.string)
+        let inserted = ReaderPDFPageContent.placedImages(on: imagePage)
+        precondition(inserted.count == 1)
+        let insertedImage = inserted[0]
+        let pixels = try ReaderPDFPageContent.imagePixels(for: insertedImage.id, on: imagePage)
+        precondition(pixels.width == 40 && pixels.height == 20)
+
+        let moved = ReaderPDFPageContent.Region(pageID: pages[0], bounds: CGRect(x: 105, y: 90, width: 45, height: 90))
+        try ReaderPDFExportData.writeSnapshot(of: imageDocument, to: snapshot)
+        let moveImage = try await library.queuePDFEdit(
+            .image(.init(region: moved, data: nil, target: insertedImage.id, quarterTurns: 1)),
+            input: snapshot, inserted: nil, scope: book.generation, expectedParent: withImage.id, pages: pages)
+        let withMovedImage = try await library.commitPDFEdit(moveImage).revision
+        let movedFile = try await library.file(for: withMovedImage)
+        let movedDocument = PDFDocument(url: movedFile)!
+        let movedPage = movedDocument.page(at: 0)!
+        let moving = ReaderPDFPageContent.placedImages(on: movedPage)
+        precondition(moving.count == 1)
+        let movedImage = moving[0]
+        precondition(movedImage.id == insertedImage.id && movedPage.annotations.isEmpty)
+        precondition(abs(movedImage.bounds.minX - moved.bounds.minX) < 0.01)
+        precondition(abs(movedImage.bounds.minY - moved.bounds.minY) < 0.01)
+        precondition(abs(movedImage.bounds.width - moved.bounds.width) < 0.01)
+        precondition(abs(movedImage.bounds.height - moved.bounds.height) < 0.01)
+        precondition(movedImage.transform.b > 0 && movedImage.transform.c < 0)
+        let movedPixels = try ReaderPDFPageContent.imagePixels(for: movedImage.id, on: movedPage)
+        let originalPNG = try ReaderPDFPageContent.pngData(for: pixels)
+        let movedPNG = try ReaderPDFPageContent.pngData(for: movedPixels)
+        precondition(originalPNG == movedPNG)
+
+        let crop = pixels.cropping(to: CGRect(x: 0, y: 0, width: 20, height: 20))!
+        let cropData = try ReaderPDFPageContent.pngData(for: crop)
+        let newImageName = ReaderPDFPageContent.ImageID.makeName()
+        try ReaderPDFExportData.writeSnapshot(of: movedDocument, to: snapshot)
+        let replaceImage = try await library.queuePDFEdit(.image(.init(region: moved, data: cropData,
+            target: movedImage.id, name: newImageName, preserveAspectRatio: true)),
+            input: snapshot, inserted: nil, scope: book.generation, expectedParent: withMovedImage.id, pages: pages)
+        let withReplacement = try await library.commitPDFEdit(replaceImage).revision
+        let replacementFile = try await library.file(for: withReplacement)
+        let replacementDocument = PDFDocument(url: replacementFile)!
+        let replacementPage = replacementDocument.page(at: 0)!
+        let replacements = ReaderPDFPageContent.placedImages(on: replacementPage)
+        precondition(replacements.count == 1)
+        let replacement = replacements[0]
+        precondition(replacement.id.name == newImageName && replacementPage.annotations.isEmpty)
+        precondition(replacementPage.string == final.page(at: 0)?.string)
+        let replacementPixels = try ReaderPDFPageContent.imagePixels(for: replacement.id, on: replacementPage)
+        precondition(replacementPixels.width == 20 && replacementPixels.height == 20)
+        precondition(abs(replacement.bounds.width - replacement.bounds.height) < 0.01)
+        print("PDF image selection, movement, resize, rotation and cropped replacement survived reopening")
+
+        if let path = ProcessInfo.processInfo.environment["SYNOMANCER_PDF_EXTERNAL_IMAGE_FIXTURE"],
+           let supplied = PDFDocument(url: URL(fileURLWithPath: path)),
+           let suppliedPage = supplied.page(at: 0) {
+            let originalImages = ReaderPDFPageContent.placedImages(on: suppliedPage)
+            precondition(!originalImages.isEmpty)
+            let original = originalImages[0]
+            let originalPixels = try ReaderPDFPageContent.imagePixels(for: original.id, on: suppliedPage)
+            precondition(originalPixels.width > 1 && originalPixels.height > 1)
+            try ReaderPDFExportData.writeSnapshot(of: supplied, to: snapshot)
+            let region = ReaderPDFPageContent.Region(pageID: "external", bounds: original.bounds.offsetBy(dx: 14, dy: 8))
+            try ReaderPDFPageContent.writeImage(.init(region: region, data: nil, target: original.id), on: 0, into: snapshot)
+            let relocated = PDFDocument(url: snapshot)!
+            let relocatedPage = relocated.page(at: 0)!
+            let relocatedImages = ReaderPDFPageContent.placedImages(on: relocatedPage)
+            precondition(relocatedImages.count == originalImages.count)
+            precondition(abs(relocatedImages[0].bounds.minX - region.bounds.minX) < 0.002)
+            precondition(abs(relocatedImages[0].bounds.minY - region.bounds.minY) < 0.002)
+            precondition(relocatedPage.string == suppliedPage.string)
+            precondition(relocatedPage.annotations.count == suppliedPage.annotations.count)
+            print("An external PDF image remained selectable after moving a snapshot of the source")
+        }
 
         let url = URL(string: "https://example.com/reader")!
         let linkRegion = ReaderPDFPageContent.Region(pageID: pages[0], bounds: addedBounds)
         let webLink = ReaderPDFPageContent.Link(regions: [linkRegion], destination: .web(url))
         let internalLink = ReaderPDFPageContent.Link(regions: [imageRegion], destination: .page(pages[1]))
-        try ReaderPDFExportData.writeSnapshot(of: imageDocument, to: snapshot)
+        try ReaderPDFExportData.writeSnapshot(of: replacementDocument, to: snapshot)
         let linkEdit = try await library.queuePDFEdit(.link(webLink), input: snapshot, inserted: nil,
-            scope: book.generation, expectedParent: withImage.id, pages: pages)
+            scope: book.generation, expectedParent: withReplacement.id, pages: pages)
         let withLink = try await library.commitPDFEdit(linkEdit).revision
         let linkFile = try await library.file(for: withLink)
         let linkDocument = PDFDocument(url: linkFile)!
