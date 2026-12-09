@@ -331,6 +331,7 @@ final class ReaderPDFNavigationView: PDFView {
     static let readingViewportDidChange = Notification.Name("ReaderPDFReadingViewportDidChange")
     #if os(macOS)
     var animatePageTurn: ((Bool) -> Bool)?
+    var updatePanCursor: ((CGPoint) -> Bool)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
     // Keep the PDF annotations in their pages for editing, export, and print.
     private var surfaceAnnotations: [PDFPage: [PDFAnnotation]] = [:]
@@ -2169,6 +2170,22 @@ final class ReaderPDFNavigationView: PDFView {
         let viewportAnchor: UnitPoint
     }
 
+    func panZoomViewport(on page: PDFPage) -> CGRect? {
+        guard let viewport = visibleReadingRect(on: page) else { return nil }
+        let paper = convert(page.bounds(for: displayBox), from: page).standardized
+        guard !paper.isEmpty, !viewport.intersection(paper).isEmpty else { return nil }
+        let top = isFlipped ? viewport.minY - paper.minY : paper.maxY - viewport.maxY
+        return CGRect(x: (viewport.minX - paper.minX) / paper.width, y: top / paper.height,
+                      width: viewport.width / paper.width, height: viewport.height / paper.height)
+    }
+
+    func setPanZoomViewport(center: CGPoint, scale: CGFloat, on page: PDFPage) {
+        guard let document, page.document === document, scale.isFinite, scale > 0 else { return }
+        applyComparisonViewport(.init(pageIndex: document.index(for: page), scale: scale,
+                                      pageAnchor: .init(x: center.x, y: isFlipped ? center.y : 1 - center.y),
+                                      viewportAnchor: .center))
+    }
+
     var comparisonViewport: ComparisonViewport? {
         guard window != nil, !isFitting, pendingRestore == nil, let document, !document.isLocked,
               let page = readingFocusPage, page.document === document, scaleFactor.isFinite, scaleFactor > 0 else { return nil }
@@ -2241,6 +2258,11 @@ final class ReaderPDFNavigationView: PDFView {
         super.viewDidMoveToWindow()
         updateAnnotationSurface()
         scheduleRestoreIfLaidOut()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if updatePanCursor?(point) != true { super.cursorUpdate(with: event) }
     }
 
     override func layout() {
