@@ -537,8 +537,17 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var signatureAppearance: ReaderPDFSignatureAppearance?
     var nativeStampName: String?
     var nativeStampSignature: Bool?
+    var stackOrder: Int64? = nil
+    var signatureRotation: Int? = nil
+    var signatureColor: ReaderPDFAnnotationStyle.Color? = nil
 
     static let maximumPathPoints = 2_048
+    static func stacksBefore(_ lhs: Self, _ rhs: Self) -> Bool {
+        let a = lhs.stackOrder ?? 0
+        let b = rhs.stackOrder ?? 0
+        if a != b { return a < b }
+        return lhs.id < rhs.id
+    }
     var hasEditableText: Bool { kind.hasEditableText || (nativeStyle != nil && kind != .stamp && kind != .signature) }
     var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
     var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
@@ -581,6 +590,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,
               penStyle.map({ (kind == .ink || kind == .signature) && $0.isValid }) ?? true,
               signatureAppearance.map({ kind == .signature && paths == nil && $0.isValid }) ?? true,
+              signatureRotation.map({ signatureAppearance != nil && [0, 90, 180, 270].contains($0) }) ?? true,
+              signatureColor.map({ isHandwrittenSignature && $0.isValid }) ?? true,
               noteStyle.map({ kind == .note && $0.isValid }) ?? true,
               kind == .stamp ? stamp?.isValid == true : stamp == nil,
               nativeStampName.map({ kind == .stamp && nativeOriginID != nil && !$0.isEmpty && $0.utf8.count <= 128 }) ?? true,
@@ -739,6 +750,7 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     let color: ReaderPDFAnnotationStyle.Color
     var revisionLine: String? = nil
     var image: ReaderPDFSignatureAppearance? = nil
+    var rotation: Int? = nil
 
     static let standardStamps = Standard.allCases.map { Self(text: $0.label, standard: $0, color: $0.color) }
     var id: String { standard?.rawValue ?? text }
@@ -767,6 +779,7 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
         Self.isValidLabel(text) && color.isValid
             && (revisionLine.map { standard == .revised && Self.isValidLabel($0) } ?? true)
             && hasValidImage
+            && (rotation.map { [0, 90, 180, 270].contains($0) } ?? true)
     }
 
     private var hasValidImage: Bool {

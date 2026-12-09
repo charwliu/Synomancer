@@ -447,7 +447,7 @@ struct ReaderPDFView: View {
     @State private var pageImageDragPreview: PageImageDragPreview?
     @State private var pageImageCache: [Int: [ReaderPDFPageContent.PlacedImage]] = [:]
     @State private var croppingPageImage = false
-    @State private var pageImageCrop: CGRect?
+    @State private var croppingStamp = false
     @State private var pageLinkIsWeb = false
     @State private var pageLinkURL = ""
     @State private var pageLinkNumber = ""
@@ -1282,6 +1282,21 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var annotationToolPanel: some View {
+        #if os(macOS)
+        if placementPanel == nil, let mark = selectedSignatureMark {
+            annotationPanel { signatureProperties(mark) }
+        } else if placementPanel == nil, let mark = selectedStampMark {
+            annotationPanel { stampProperties(mark) }
+        } else {
+            annotationPlacementToolPanel
+        }
+        #else
+        annotationPlacementToolPanel
+        #endif
+    }
+
+    @ViewBuilder
+    private var annotationPlacementToolPanel: some View {
         if let placementPanel {
             annotationPanel {
                 placementProperties(placementPanel)
@@ -1308,6 +1323,103 @@ struct ReaderPDFView: View {
             #endif
         }
     }
+
+    #if os(macOS)
+    private var selectedStampMark: ReaderPDFMark? {
+        guard let styledMarkID else { return nil }
+        return marks.first { $0.id == styledMarkID && $0.kind == .stamp && !$0.isHandwrittenSignature }
+    }
+
+    private var selectedSignatureMark: ReaderPDFMark? {
+        guard let styledMarkID else { return nil }
+        return marks.first { $0.id == styledMarkID && $0.isHandwrittenSignature }
+    }
+
+    private func signatureProperties(_ mark: ReaderPDFMark) -> some View {
+        let preview = annotationPage(for: mark).flatMap {
+            ReaderPDFAnnotations.annotationPreview(for: mark, on: $0, authored: authoredStamps[mark.id], maximumSide: 460)
+        }
+        let color = Binding<ReaderPDFAnnotationStyle.Color?>(
+            get: { mark.signatureColor ?? mark.penStyle?.color ?? mark.stamp?.color
+                ?? ReaderPDFAnnotationStyle.Color(Color.black) },
+            set: { color in
+                guard canAnnotate, !writingMarks, !revisionIsBusy, let color,
+                      let selected = selectedSignatureMark, selected.id == mark.id else { return }
+                var updated = selected
+                updated.signatureColor = color
+                if updated != selected { persist([updated], replacing: selected) }
+            })
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                placementHeader("Signature", dismiss: closeAnnotationProperties)
+                if let preview {
+                    Image(decorative: preview, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 108)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                        .background(.quaternary, in: .rect(cornerRadius: 8))
+                        .accessibilityLabel("Signature Preview")
+                }
+                ReaderPDFColorChoices(title: "Color", selection: color, defaultColor: .black,
+                                      presets: [.purple, .blue, .black])
+                    .disabled(writingMarks || revisionIsBusy || !canAnnotate)
+            }
+            .padding(14)
+        }
+        .accessibilityIdentifier("ReaderPDFSignatureProperties")
+    }
+
+    private func stampProperties(_ mark: ReaderPDFMark) -> some View {
+        let page = annotationPage(for: mark)
+        let preview = page.flatMap {
+            ReaderPDFAnnotations.stampPreview(for: mark, on: $0, authored: authoredStamps[mark.id])
+        }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                placementHeader("Stamp", dismiss: closeAnnotationProperties)
+                if let preview {
+                    Image(decorative: preview, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 108)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                        .background(.quaternary, in: .rect(cornerRadius: 8))
+                        .accessibilityLabel("Stamp Preview")
+                }
+                HStack {
+                    Button("Rotate Left", systemImage: "rotate.left") { rotateSelectedStamp(by: 90) }
+                    Button("Rotate Right", systemImage: "rotate.right") { rotateSelectedStamp(by: -90) }
+                }
+                .disabled(writingMarks || !canAnnotate || page == nil)
+                if mark.stamp?.image != nil, let preview, let page {
+                    Button("Crop…", systemImage: "crop") { croppingStamp = true }
+                        .disabled(writingMarks || !canAnnotate)
+                        .sheet(isPresented: $croppingStamp) {
+                            ReaderPDFImageCropSheet(preview: preview) { crop in
+                                guard selectedStampMark == mark, canAnnotate, !writingMarks else { return }
+                                do {
+                                    let cropped = try ReaderPDFAnnotations.croppingImageStamp(mark, to: crop, on: page)
+                                    persist([cropped], replacing: mark)
+                                }
+                                catch { operationError = error.localizedDescription }
+                            }
+                        }
+                }
+            }
+            .padding(14)
+        }
+        .accessibilityIdentifier("ReaderPDFStampProperties")
+    }
+
+    private func rotateSelectedStamp(by degrees: Int) {
+        guard canAnnotate, !writingMarks, let mark = selectedStampMark, let page = annotationPage(for: mark),
+              let rotated = ReaderPDFAnnotations.rotatingStamp(mark, by: degrees, on: page) else { return }
+        persist([rotated], replacing: mark)
+    }
+    #endif
 
     private func annotationPanel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         Group {
@@ -1606,6 +1718,7 @@ struct ReaderPDFView: View {
 
     private func applySignature(_ preset: ReaderPDFSignaturePreset, to mark: inout ReaderPDFMark) -> Bool {
         mark.signatureAppearance = preset.appearance
+        if preset.appearance == nil { mark.signatureRotation = nil }
         mark.paths = preset.appearance == nil ? fittedSignature(preset, in: mark.bounds) : nil
         mark.penStyle = ReaderPDFPenStyle(width: preset.inkWidth, color: preset.color)
         return mark.hasValidGeometry
@@ -1716,6 +1829,7 @@ struct ReaderPDFView: View {
     }
 
     private func closeAnnotationProperties() {
+        croppingStamp = false
         closePlacementPanel()
         if textBoxDraft != nil { finishInlineTextEdit(save: true) }
         finishStickyNote()
@@ -2749,14 +2863,11 @@ struct ReaderPDFView: View {
         let cursor: ((CGPoint) -> NSCursor?)? = if (pane?.isVisible ?? isTabActive) && !showingPages {
             { point in annotationCursor(at: point) }
         } else { nil }
-        let deleteImage: (() -> Void)? = if canDeletePageImage {
-            { deleteSelectedPageImage() }
+        let editObject: ((ReaderPDFObjectKey) -> Bool)? = if canDeletePageImage || styledMarkID != nil || canPastePageImage {
+            { performPDFObjectKey($0) }
         } else { nil }
-        let imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)? = if pageContentTool == .image {
-            { imageContextMenu(at: $0) }
-        } else { nil }
-        let pasteImage: (() -> Bool)? = if canPastePageImage {
-            { pastePageImage() }
+        let objectMenu: ((CGPoint) -> ReaderPDFObjectMenu?)? = if isTabActive && !showingPages {
+            { imageContextMenu(at: $0) ?? annotationContextMenu(at: $0) }
         } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
@@ -2767,9 +2878,8 @@ struct ReaderPDFView: View {
                                      dragNote: dragNote,
                                      annotationCursor: cursor,
                                      inlineTextDragCursor: inlineTextDragCursor,
-                                     deleteImage: deleteImage,
-                                     imageMenu: imageMenu,
-                                     pasteImage: pasteImage,
+                                     editObject: editObject,
+                                     objectMenu: objectMenu,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      toggleControls: pane == nil ? toggleControls : nil,
@@ -4945,11 +5055,12 @@ struct ReaderPDFView: View {
                 .disabled(!canDeletePageImage)
             Button("Export…", systemImage: "square.and.arrow.up", action: exportPageImage)
             Button("Crop…", systemImage: "crop") {
-                pageImageCrop = nil
                 croppingPageImage = true
             }
             .sheet(isPresented: $croppingPageImage) {
-                if let source = pageImageSourcePreview { pageImageCropSheet(source) }
+                if let source = pageImageSourcePreview {
+                    ReaderPDFImageCropSheet(preview: source, onCrop: cropPageImage)
+                }
             }
         } else {
             Text("Click an image to select it, or drag on the page to insert one.")
@@ -4969,7 +5080,7 @@ struct ReaderPDFView: View {
     }
 
     private var canPastePageImage: Bool {
-        isTabActive && !showingPages && !pansPDF && !croppingPageImage && !importingPageImage
+        isTabActive && !showingPages && !pansPDF && !croppingPageImage && !croppingStamp && !importingPageImage
             && (pane?.isReading ?? true) && pageImageDrag == nil && !redacting
             && (tools == .edit ? canEditBodyText : canAnnotate && !revisionIsBusy && !writingMarks)
     }
@@ -4985,14 +5096,19 @@ struct ReaderPDFView: View {
         importingPageImage = true
     }
 
-    private func imageContextMenu(at point: CGPoint) -> ReaderPDFImageMenu? {
+    private func imageContextMenu(at point: CGPoint) -> ReaderPDFObjectMenu? {
         guard isTabActive, !showingPages, !pansPDF, !croppingPageImage, !importingPageImage,
               pageContentTool == .image, pageImageDrag == nil, !revisionIsBusy,
               let (selection, page, image) = selectedPageImage(), pdfView.page(for: point, nearest: false) === page,
               image.contains(pdfView.convert(point, to: page)) else { return nil }
         let editable = canEditBodyText
         let fingerprint = documentFingerprint
-        return ReaderPDFImageMenu(copyAllowed: canExtractText, editable: editable) { action in
+        return ReaderPDFObjectMenu(items: [
+            .init(.cut, enabled: canExtractText && editable),
+            .init(.copy, enabled: canExtractText),
+            .init(.replace, enabled: editable),
+            .init(.delete, enabled: editable)
+        ]) { action in
             guard pageContentTool == .image, documentFingerprint == fingerprint, pageImageSelection == selection else { return }
             switch action {
             case .cut:
@@ -5003,7 +5119,74 @@ struct ReaderPDFView: View {
                 replaceSelectedPageImage()
             case .delete:
                 deleteSelectedPageImage()
+            default:
+                break
             }
+        }
+    }
+
+    private func annotationContextMenu(at point: CGPoint) -> ReaderPDFObjectMenu? {
+        guard !pansPDF, !croppingStamp, pageContentTool == nil, textBoxDraft == nil,
+              let mark = annotation(at: point), let page = annotationPage(for: mark) else { return nil }
+        let editable = canAnnotate && !writingMarks && !revisionIsBusy
+        let canRotate = mark.kind.hasDrawingHandles || mark.kind == .textBox || mark.isInlineNote
+        var items: [ReaderPDFObjectMenu.Item] = [
+            .init(.delete, enabled: editable),
+            .init(.front, enabled: editable),
+            .init(.back, enabled: editable)
+        ]
+        if !mark.isHandwrittenSignature { items.insert(.init(.copy, enabled: canExtractText), at: 0) }
+        if ReaderPDFAnnotations.flippingArrow(mark) != nil { items.append(.init(.flipArrow, enabled: editable)) }
+        let fingerprint = documentFingerprint
+        return ReaderPDFObjectMenu(items: items, rotate: canRotate ? editable : nil) { action in
+            guard documentFingerprint == fingerprint, let current = marks.first(where: { $0.id == mark.id }) else { return }
+            if action == .copy {
+                _ = copyPDFAnnotation(current, on: page)
+                return
+            }
+            guard canAnnotate, !writingMarks, !revisionIsBusy else { return }
+            switch action {
+            case .delete: removeAnnotation(current)
+            case .front, .back: reorderPDFAnnotation(current, toFront: action == .front)
+            case .rotateLeft, .rotateRight, .rotateHalf:
+                let degrees = action == .rotateLeft ? 90 : action == .rotateRight ? -90 : 180
+                if let updated = ReaderPDFAnnotations.rotatingAnnotation(current, by: degrees, on: page) {
+                    persist([updated], replacing: current)
+                }
+            case .flipArrow:
+                if let updated = ReaderPDFAnnotations.flippingArrow(current) { persist([updated], replacing: current) }
+            default: break
+            }
+        }
+    }
+
+    private func reorderPDFAnnotation(_ mark: ReaderPDFMark, toFront: Bool) {
+        writingMarks = true
+        Task {
+            defer { writingMarks = false; flushAnnotationStyles() }
+            do {
+                try await library.reorderPDFMark(mark, toFront: toFront, in: book.generation)
+                await loadMarks()
+                announceMarks()
+            } catch {
+                await loadMarks()
+                operationError = error.localizedDescription
+            }
+        }
+    }
+
+    private func copyPDFAnnotation(_ mark: ReaderPDFMark, on page: PDFPage) -> Bool {
+        guard canExtractText, !mark.isHandwrittenSignature,
+              let pixels = ReaderPDFAnnotations.annotationPreview(for: previewingAnnotationStyle(mark), on: page,
+                  authored: authoredStamps[mark.id]) else { return false }
+        let bounds = renderedMarks[mark.id]?.bounds ?? mark.bounds
+        let size = page.rotation.isMultiple(of: 180) ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
+        do {
+            try writePDFImageToPasteboard(pixels, size: size)
+            return true
+        } catch {
+            operationError = error.localizedDescription
+            return false
         }
     }
 
@@ -5011,17 +5194,9 @@ struct ReaderPDFView: View {
         guard canExtractText, let (selection, page, image) = selectedPageImage() else { return false }
         do {
             let pixels = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 8192)
-            let data = try ReaderPDFPageContent.pngData(for: image.preview(using: pixels, pageRotation: page.rotation) ?? pixels)
-            let item = NSPasteboardItem()
             let size = page.rotation.isMultiple(of: 180) ? image.bounds.size
                 : CGSize(width: image.bounds.height, height: image.bounds.width)
-            let sizeData = try JSONEncoder().encode(size)
-            guard item.setData(data, forType: .png), item.setData(sizeData, forType: Self.pageImageSizeType) else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            guard pasteboard.writeObjects([item]) else { throw ReaderFailure.unsupportedPDFEdit }
+            try writePDFImageToPasteboard(image.preview(using: pixels, pageRotation: page.rotation) ?? pixels, size: size)
             return true
         } catch {
             operationError = error.localizedDescription
@@ -5030,6 +5205,45 @@ struct ReaderPDFView: View {
     }
 
     private static let pageImageSizeType = NSPasteboard.PasteboardType("com.synomancer.notebook.pdf-image-size")
+
+    private func writePDFImageToPasteboard(_ pixels: CGImage, size: CGSize) throws {
+        let item = NSPasteboardItem()
+        guard item.setData(try ReaderPDFPageContent.pngData(for: pixels), forType: .png),
+              item.setData(try JSONEncoder().encode(size), forType: Self.pageImageSizeType) else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects([item]) else { throw ReaderFailure.unsupportedPDFEdit }
+    }
+
+    private func performPDFObjectKey(_ key: ReaderPDFObjectKey) -> Bool {
+        if key == .paste { return pastePageImage() }
+        if pageContentTool == .image, pageImageSelection != nil {
+            switch key {
+            case .copy:
+                return copySelectedPageImage()
+            case .cut:
+                guard canDeletePageImage, copySelectedPageImage() else { return false }
+                deleteSelectedPageImage()
+            case .delete:
+                guard canDeletePageImage else { return false }
+                deleteSelectedPageImage()
+            case .paste:
+                return false
+            }
+            return true
+        }
+        guard isTabActive, !showingPages, !pansPDF, !croppingStamp,
+              let styledMarkID, let mark = marks.first(where: { $0.id == styledMarkID }),
+              let page = annotationPage(for: mark), pdfView.visiblePages.contains(where: { $0 === page })
+        else { return false }
+        if mark.isHandwrittenSignature && (key == .copy || key == .cut) { return true }
+        if key != .copy && (!canAnnotate || writingMarks || revisionIsBusy) { return false }
+        if key != .delete, !copyPDFAnnotation(mark, on: page) { return false }
+        if key == .cut || key == .delete { removeAnnotation(mark) }
+        return true
+    }
 
     private func pastePageImage() -> Bool {
         guard canPastePageImage, let document, pdfView.document === document,
@@ -5052,7 +5266,11 @@ struct ReaderPDFView: View {
                                                                 pageRotation: page.rotation)
                 closeAnnotationProperties()
                 endDrawing()
-                persist([stamp])
+                commitMarkEdits([.init(before: nil, after: stamp)]) {
+                    if isTabActive, let inserted = marks.first(where: { $0.id == stamp.id }) {
+                        editAnnotationProperties(inserted)
+                    }
+                }
             }
         } catch {
             operationError = error.localizedDescription
@@ -5089,54 +5307,8 @@ struct ReaderPDFView: View {
         } catch { operationError = error.localizedDescription }
     }
 
-    private func pageImageCropSheet(_ preview: CGImage) -> some View {
-        let scale = min(520 / CGFloat(preview.width), 320 / CGFloat(preview.height))
-        let width = CGFloat(preview.width) * scale
-        let height = CGFloat(preview.height) * scale
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("Crop Image").font(.headline)
-            Text("Drag over the part of the image you want to keep.").foregroundStyle(.secondary)
-            Image(decorative: preview, scale: 1)
-                .resizable()
-                .frame(width: width, height: height)
-                .overlay(alignment: .topLeading) {
-                    if let crop = pageImageCrop {
-                        let rect = CGRect(x: crop.minX * width, y: crop.minY * height,
-                                          width: crop.width * width, height: crop.height * height)
-                        Rectangle()
-                            .strokeBorder(.blue, lineWidth: 2)
-                            .background(.blue.opacity(0.12))
-                            .frame(width: rect.width, height: rect.height)
-                            .position(x: rect.midX, y: rect.midY)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .contentShape(.rect)
-                .pointerStyle(.rectSelection)
-                .gesture(DragGesture(minimumDistance: 2).onChanged { value in
-                    let rect = rectangle(from: value.startLocation, to: value.location)
-                        .intersection(CGRect(x: 0, y: 0, width: width, height: height))
-                    if !rect.isNull {
-                        pageImageCrop = CGRect(x: rect.minX / width, y: rect.minY / height,
-                                               width: rect.width / width, height: rect.height / height)
-                    }
-                })
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { croppingPageImage = false }
-                Button("Crop", action: cropPageImage)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(pageImageCrop.map { $0.width * width < 2 || $0.height * height < 2 } ?? true)
-            }
-        }
-        .padding(20)
-        .frame(minWidth: 340)
-    }
-
-    private func cropPageImage() {
-        guard canEditBodyText, let crop = pageImageCrop,
-              let (selection, page, image) = selectedPageImage() else { return }
-        croppingPageImage = false
+    private func cropPageImage(_ crop: CGRect) {
+        guard canEditBodyText, let (selection, page, image) = selectedPageImage() else { return }
         do {
             let source = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page)
             let width = CGFloat(source.width)
@@ -5789,10 +5961,6 @@ struct ReaderPDFView: View {
 
     private func editAnnotationProperties(_ mark: ReaderPDFMark, noteAnchor: CGPoint? = nil) {
         pansPDF = false
-        if mark.kind == .stamp || mark.kind == .signature {
-            openPlacementPanel(mark.isHandwrittenSignature ? .signature : .stamp, replacing: mark)
-            return
-        }
         closeAnnotationProperties()
         controls?.show()
         pdfView.clearSelection()
@@ -5804,6 +5972,7 @@ struct ReaderPDFView: View {
 
     private func displayAnnotationProperties(for mark: ReaderPDFMark, noteAnchor: CGPoint? = nil) {
         let mark = previewingAnnotationStyle(mark)
+        guard !mark.isHandwrittenSignature else { return }
         let color = ReaderPDFAnnotations.previewStyleColor(for: mark)
         switch mark.kind {
         case .note where mark.isStickyNote:
@@ -5823,6 +5992,8 @@ struct ReaderPDFView: View {
                 case .doubleArrow: .doubleArrow
                 }
             }
+        case .stamp:
+            break
         case .highlight, .underline, .squiggly, .strikeOut:
             markupTool = mark.kind
             markupColor = color
@@ -7288,6 +7459,7 @@ struct ReaderPDFView: View {
             annotationAppearanceSources.removeValue(forKey: id)
             attachRenderedAnnotation(replacement, for: mark, to: page)
         }
+        applyAnnotationStacking()
         pdfView.updateAnnotationSurface()
     }
 
@@ -7309,7 +7481,7 @@ struct ReaderPDFView: View {
         commitMarkEdits(changes.map { ReaderPDFMarkEdit(before: original, after: $0) })
     }
 
-    private func commitMarkEdits(_ edits: [ReaderPDFMarkEdit]) {
+    private func commitMarkEdits(_ edits: [ReaderPDFMarkEdit], onSaved: (() -> Void)? = nil) {
         guard canAnnotate, !edits.isEmpty else { return }
         if writingMarks {
             if edits.allSatisfy({ $0.before == nil }) { queuedMarkAdds.append(edits) }
@@ -7336,6 +7508,7 @@ struct ReaderPDFView: View {
                 try await library.applyPDFMarkEdits(edits, for: book.id, expectedGeneration: book.generation.number)
                 await loadMarks()
                 announceMarks()
+                onSaved?()
             } catch {
                 if case ReaderFailure.pdfMarkChanged = error {
                     await loadMarks()
@@ -7434,6 +7607,7 @@ struct ReaderPDFView: View {
                     attachRenderedAnnotation(appearance.annotation, for: mark, to: page)
                 }
             }
+            applyAnnotationStacking()
             pdfView.updateAnnotationSurface()
             if let styledMarkID, !marks.contains(where: { $0.id == styledMarkID }) {
                 if stickyNoteDraft?.id == styledMarkID { discardStickyNote() }
@@ -7457,6 +7631,23 @@ struct ReaderPDFView: View {
         #endif
         renderedMarks[mark.id] = annotation
     }
+
+    #if os(macOS)
+    private func applyAnnotationStacking() {
+        var pageAnnotations: [PDFPage: [(ReaderPDFMark, PDFAnnotation)]] = [:]
+        for mark in marks {
+            guard let annotation = renderedMarks[mark.id], let page = annotation.page,
+                  mark.id != hiddenInlineTextID else { continue }
+            pageAnnotations[page, default: []].append((mark, annotation))
+        }
+        var stacked: [PDFPage: Set<PDFAnnotation>] = [:]
+        for (page, annotations) in pageAnnotations where annotations.contains(where: { $0.0.stackOrder != nil }) {
+            ReaderPDFAnnotations.applyStacking(annotations, on: page)
+            stacked[page] = Set(annotations.map(\.1))
+        }
+        pdfView.setStackedAnnotationPages(stacked)
+    }
+    #endif
 
     private func authoredAnnotation(for mark: ReaderPDFMark, on page: PDFPage) -> PDFAnnotation? {
         ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true, authoredStamp: authoredStamps[mark.id])
@@ -8021,10 +8212,72 @@ private extension PDFView {
 }
 
 #if os(macOS)
+private struct ReaderPDFImageCropSheet: View {
+    let preview: CGImage
+    let onCrop: (CGRect) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var crop: CGRect?
+
+    var body: some View {
+        let scale = min(520 / CGFloat(preview.width), 320 / CGFloat(preview.height))
+        let width = CGFloat(preview.width) * scale
+        let height = CGFloat(preview.height) * scale
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Crop Image").font(.headline)
+            Text("Drag over the part of the image you want to keep.").foregroundStyle(.secondary)
+            Image(decorative: preview, scale: 1)
+                .resizable()
+                .frame(width: width, height: height)
+                .overlay(alignment: .topLeading) {
+                    if let crop {
+                        Rectangle()
+                            .strokeBorder(.blue, lineWidth: 2)
+                            .background(.blue.opacity(0.12))
+                            .frame(width: crop.width * width, height: crop.height * height)
+                            .position(x: crop.midX * width, y: crop.midY * height)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(.rect)
+                .pointerStyle(.rectSelection)
+                .gesture(DragGesture(minimumDistance: 2).onChanged { value in
+                    let start = value.startLocation
+                    let end = value.location
+                    let rect = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                                      width: abs(end.x - start.x), height: abs(end.y - start.y))
+                        .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+                    if !rect.isNull {
+                        crop = CGRect(x: rect.minX / width, y: rect.minY / height,
+                                      width: rect.width / width, height: rect.height / height)
+                    }
+                })
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Crop") {
+                    guard let crop else { return }
+                    onCrop(crop)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(crop.map { $0.width * width < 2 || $0.height * height < 2 } ?? true)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 340)
+    }
+}
+
+private enum ReaderPDFObjectKey {
+    case cut, copy, paste, delete
+}
+
 @MainActor
-private final class ReaderPDFImageMenu: NSObject {
-    enum Action: Int, CaseIterable {
+private final class ReaderPDFObjectMenu: NSObject {
+    enum Action: Int {
         case cut, copy, replace, delete
+        case front, back, flipArrow, rotateLeft, rotateRight, rotateHalf
 
         var title: String {
             switch self {
@@ -8032,36 +8285,67 @@ private final class ReaderPDFImageMenu: NSObject {
             case .copy: String(localized: "Copy")
             case .replace: String(localized: "Replace…")
             case .delete: String(localized: "Delete")
+            case .front: String(localized: "Bring to Front")
+            case .back: String(localized: "Send to Back")
+            case .flipArrow: String(localized: "Flip Arrow")
+            case .rotateLeft: String(localized: "90° Left")
+            case .rotateRight: String(localized: "90° Right")
+            case .rotateHalf: String(localized: "180°")
             }
         }
     }
 
-    private let copyAllowed: Bool
-    private let editable: Bool
+    struct Item {
+        let action: Action
+        let enabled: Bool
+
+        init(_ action: Action, enabled: Bool) {
+            self.action = action
+            self.enabled = enabled
+        }
+    }
+
+    private let items: [Item]
+    private let rotate: Bool?
     private let perform: (Action) -> Void
 
-    init(copyAllowed: Bool, editable: Bool, perform: @escaping (Action) -> Void) {
-        self.copyAllowed = copyAllowed
-        self.editable = editable
+    init(items: [Item], rotate: Bool? = nil, perform: @escaping (Action) -> Void) {
+        self.items = items
+        self.rotate = rotate
         self.perform = perform
     }
 
     func popUp(with event: NSEvent, in view: NSView) {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for action in Action.allCases {
-            let item = menu.addItem(withTitle: action.title, action: #selector(choose(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = action.rawValue
-            switch action {
-            case .cut: item.isEnabled = copyAllowed && editable
-            case .copy: item.isEnabled = copyAllowed
-            case .replace, .delete: item.isEnabled = editable
+        for item in items { add(item, to: menu) }
+        if let rotate {
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            for action in [Action.rotateLeft, .rotateRight, .rotateHalf] {
+                add(.init(action, enabled: rotate), to: submenu)
             }
+            let item = menu.addItem(withTitle: String(localized: "Rotate"), action: nil, keyEquivalent: "")
+            item.submenu = submenu
+            item.isEnabled = rotate
         }
         withExtendedLifetime(self) {
             NSMenu.popUpContextMenu(menu, with: event, for: view)
         }
+    }
+
+    private func add(_ entry: Item, to menu: NSMenu) {
+        let key: String = switch entry.action {
+        case .copy: "c"
+        case .cut: "x"
+        case .delete: String(KeyEquivalent.delete.character)
+        default: ""
+        }
+        let item = menu.addItem(withTitle: entry.action.title, action: #selector(choose(_:)), keyEquivalent: key)
+        item.target = self
+        item.tag = entry.action.rawValue
+        item.isEnabled = entry.enabled
+        item.keyEquivalentModifierMask = entry.action == .delete ? [] : .command
     }
 
     @objc private func choose(_ item: NSMenuItem) {
@@ -8091,9 +8375,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
     let annotationCursor: ((CGPoint) -> NSCursor?)?
     let inlineTextDragCursor: () -> NSCursor?
-    let deleteImage: (() -> Void)?
-    let imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)?
-    let pasteImage: (() -> Bool)?
+    let editObject: ((ReaderPDFObjectKey) -> Bool)?
+    let objectMenu: ((CGPoint) -> ReaderPDFObjectMenu?)?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -8140,9 +8423,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
         var annotationCursor: ((CGPoint) -> NSCursor?)?
         var inlineTextDragCursor: (() -> NSCursor?)?
-        var deleteImage: (() -> Void)?
-        var imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)?
-        var pasteImage: (() -> Bool)?
+        var editObject: ((ReaderPDFObjectKey) -> Bool)?
+        var objectMenu: ((CGPoint) -> ReaderPDFObjectMenu?)?
         private var appliedAnnotationCursor: NSCursor?
         private var annotationTrackingArea: NSTrackingArea?
         private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
@@ -8176,7 +8458,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             if applyMarkupOnSelection == nil { markupMouseDown = nil }
             if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords
                 && selectAnnotation == nil && dragNote == nil && annotationCursor == nil
-                && deleteImage == nil && imageMenu == nil && pasteImage == nil {
+                && editObject == nil && objectMenu == nil {
                 stop()
                 return
             }
@@ -8206,7 +8488,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                         return event
                     default: break
                     }
-                    if handleImageMenu(event) || handlePan(event) || handleNoteDrag(event) { return nil }
+                    if handleObjectMenu(event) || handlePan(event) || handleNoteDrag(event) { return nil }
                     if let pdf = self.view, event.window === pdf.window {
                         let point = pdf.convert(event.locationInWindow, from: nil)
                         if pdf.bounds.contains(point) {
@@ -8455,13 +8737,17 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                   !(responder is NSTextView) else { return false }
             let key = event.charactersIgnoringModifiers
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            if modifiers == .command, key?.lowercased() == "v", !event.isARepeat {
-                return pasteImage?() == true
+            if modifiers == .command, !event.isARepeat {
+                switch key?.lowercased() {
+                case "c": return editObject?(.copy) == true
+                case "x": return editObject?(.cut) == true
+                case "v": return editObject?(.paste) == true
+                default: return false
+                }
             }
             guard modifiers.isEmpty else { return false }
-            if let deleteImage,
-               [KeyEquivalent.delete, .deleteForward].contains(where: { String($0.character) == key }) {
-                if !event.isARepeat { deleteImage() }
+            if !event.isARepeat, key == String(KeyEquivalent.delete.character),
+               editObject?(.delete) == true {
                 return true
             }
             guard let turnWithArrow else { return false }
@@ -8475,13 +8761,13 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             return true
         }
 
-        private func handleImageMenu(_ event: NSEvent) -> Bool {
+        private func handleObjectMenu(_ event: NSEvent) -> Bool {
             let controlClick = event.type == .leftMouseDown && event.modifierFlags.contains(.control)
-            guard event.type == .rightMouseDown || controlClick, let imageMenu, let view, let window = view.window,
+            guard event.type == .rightMouseDown || controlClick, let objectMenu, let view, let window = view.window,
                   event.window === window, !view.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
                   window.contentLayoutRect.contains(event.locationInWindow) else { return false }
             let point = view.convert(event.locationInWindow, from: nil)
-            guard isPagePointer(at: point, in: view), let menu = imageMenu(point) else { return false }
+            guard isPagePointer(at: point, in: view), let menu = objectMenu(point) else { return false }
             pane?.activate()
             window.makeFirstResponder(view)
             pendingToggle?.cancel()
@@ -8619,9 +8905,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         context.coordinator.dragNote = dragNote
         context.coordinator.annotationCursor = annotationCursor
         context.coordinator.inlineTextDragCursor = inlineTextDragCursor
-        context.coordinator.deleteImage = deleteImage
-        context.coordinator.imageMenu = imageMenu
-        context.coordinator.pasteImage = pasteImage
+        context.coordinator.editObject = editObject
+        context.coordinator.objectMenu = objectMenu
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -8647,9 +8932,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         coordinator.dragNote = nil
         coordinator.annotationCursor = nil
         coordinator.inlineTextDragCursor = nil
-        coordinator.deleteImage = nil
-        coordinator.imageMenu = nil
-        coordinator.pasteImage = nil
+        coordinator.editObject = nil
+        coordinator.objectMenu = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false

@@ -48,10 +48,17 @@ private final class ReaderPDFStyledFreeText: PDFAnnotation {
 private final class ReaderPDFImageOrTypedSignature: PDFAnnotation {
     var appearance: ReaderPDFSignatureAppearance?
     var ink = CGColor(gray: 0.07, alpha: 1)
+    var rotation = 0
+    var tint: CGColor?
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        let inset = min(3, min(bounds.width, bounds.height) / 6)
-        appearance?.draw(in: bounds.insetBy(dx: inset, dy: inset), color: ink, context: context)
+        context.saveGState()
+        defer { context.restoreGState() }
+        let frame = ReaderPDFAnnotations.stampDrawingFrame(in: bounds, rotation: rotation, context: context)
+        let inset = min(3, min(frame.width, frame.height) / 6)
+        ReaderPDFAnnotations.drawSignature(in: frame.insetBy(dx: inset, dy: inset), tint: tint, context: context) {
+            appearance?.draw(in: frame.insetBy(dx: inset, dy: inset), color: ink, context: context)
+        }
     }
 }
 
@@ -91,20 +98,28 @@ private final class ReaderPDFRubberStamp: PDFAnnotation {
     var stamp: ReaderPDFStamp?
     var authored: ReaderPDFAnnotations.AuthoredStamp?
     var isSignature = false
+    var signatureTint: CGColor?
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        if let authored, !authored.annotation.bounds.isEmpty {
-            let original = authored.annotation
-            context.saveGState()
-            context.translateBy(x: bounds.minX, y: bounds.minY)
-            context.scaleBy(x: bounds.width / original.bounds.width, y: bounds.height / original.bounds.height)
-            context.translateBy(x: -original.bounds.minX, y: -original.bounds.minY)
-            original.draw(with: box, in: context)
-            context.restoreGState()
-            return
-        }
         guard let stamp else { return }
-        ReaderPDFAnnotations.drawStamp(stamp, in: bounds, context: context, showsFrame: !isSignature)
+        context.saveGState()
+        defer { context.restoreGState() }
+        let frame = ReaderPDFAnnotations.stampDrawingFrame(in: bounds, rotation: stamp.rotation ?? 0, context: context)
+        ReaderPDFAnnotations.drawSignature(in: frame, tint: signatureTint, context: context) {
+            if let authored, !authored.annotation.bounds.isEmpty {
+                let original = authored.annotation
+                context.saveGState()
+                context.translateBy(x: frame.minX, y: frame.minY)
+                context.scaleBy(x: frame.width / original.bounds.width, y: frame.height / original.bounds.height)
+                context.translateBy(x: -original.bounds.minX, y: -original.bounds.minY)
+                original.draw(with: box, in: context)
+                context.restoreGState()
+            } else {
+                var appearance = stamp
+                appearance.rotation = nil
+                ReaderPDFAnnotations.drawStamp(appearance, in: frame, context: context, showsFrame: !isSignature)
+            }
+        }
     }
 }
 
@@ -468,6 +483,18 @@ enum ReaderPDFAnnotations {
     static let originalVersion = 1
     private static let squigglySubtype = PDFAnnotationSubtype(rawValue: "/Squiggly")
 
+    fileprivate static func drawSignature(in bounds: CGRect, tint: CGColor?, context: CGContext, draw: () -> Void) {
+        guard let tint else { draw(); return }
+        context.saveGState()
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        draw()
+        context.setBlendMode(.sourceIn)
+        context.setFillColor(tint)
+        context.fill(bounds)
+        context.endTransparencyLayer()
+        context.restoreGState()
+    }
+
     static func squigglyQuadrilaterals(_ annotation: PDFAnnotation) -> [CGPoint] {
         if let wave = annotation as? ReaderPDFWavyUnderline { return wave.pageQuadrilaterals }
         return (annotation.quadrilateralPoints ?? []).map {
@@ -519,6 +546,32 @@ enum ReaderPDFAnnotations {
             }
         }
         return rendered.map { ReaderAppearance(annotation: $0, source: copy) }
+    }
+
+    static func stampPreview(for mark: ReaderPDFMark, on page: PDFPage, authored: AuthoredStamp?,
+                             maximumSide: CGFloat = 460) -> CGImage? {
+        annotationPreview(for: mark, on: page, authored: authored, maximumSide: maximumSide)
+    }
+
+    static func annotationPreview(for mark: ReaderPDFMark, on page: PDFPage, authored: AuthoredStamp?,
+                                  maximumSide: CGFloat = 1024) -> CGImage? {
+        guard let appearance = annotation(for: mark, on: page, authoredStamp: authored),
+              appearance.bounds.width > 0, appearance.bounds.height > 0 else { return nil }
+        let bounds = appearance.bounds
+        let rotation = page.rotation
+        let scale = maximumSide / max(bounds.width, bounds.height)
+        let sideways = !rotation.isMultiple(of: 180)
+        let width = Int(ceil((sideways ? bounds.height : bounds.width) * scale))
+        let height = Int(ceil((sideways ? bounds.width : bounds.height) * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                       bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.translateBy(x: CGFloat(width) / 2, y: CGFloat(height) / 2)
+        context.scaleBy(x: scale, y: scale)
+        context.rotate(by: -CGFloat(rotation) * .pi / 180)
+        context.translateBy(x: -bounds.midX, y: -bounds.midY)
+        appearance.draw(with: .cropBox, in: context)
+        return context.makeImage()
     }
     #endif
 
@@ -777,8 +830,14 @@ enum ReaderPDFAnnotations {
             }
             for (annotation, mark) in candidates {
                 if original != nil {
+                    let bounds = mark.bounds
+                    // PDFKit can round-trip decimal Rect edges with slightly different precision.
                     guard let existing = reference?[mark.id], existing.kind == mark.kind,
-                          existing.contents == mark.contents, existing.bounds == mark.bounds else { continue }
+                          existing.contents == mark.contents,
+                          abs(existing.bounds.minX - bounds.minX) <= 0.002,
+                          abs(existing.bounds.minY - bounds.minY) <= 0.002,
+                          abs(existing.bounds.maxX - bounds.maxX) <= 0.002,
+                          abs(existing.bounds.maxY - bounds.maxY) <= 0.002 else { continue }
                 }
                 if let popup = annotation.popup { page.removeAnnotation(popup) }
                 page.removeAnnotation(annotation)
@@ -905,6 +964,9 @@ enum ReaderPDFAnnotations {
             let signature = ReaderPDFImageOrTypedSignature(bounds: bounds, forType: subtype, withProperties: nil)
             signature.appearance = appearance
             signature.ink = mark.penStyle?.color?.cgColor ?? CGColor(gray: 0.07, alpha: 1)
+            signature.rotation = mark.signatureRotation ?? 0
+            if case .image = appearance { signature.tint = mark.signatureColor?.cgColor }
+            else if let color = mark.signatureColor { signature.ink = color.cgColor }
             signature.stampName = "Signature"
             annotation = signature
         } else if let stamp = mark.stamp {
@@ -912,6 +974,7 @@ enum ReaderPDFAnnotations {
             rubberStamp.stamp = stamp
             rubberStamp.stampName = mark.nativeStampName ?? stamp.standard?.rawValue ?? "Custom"
             rubberStamp.isSignature = mark.isHandwrittenSignature
+            rubberStamp.signatureTint = mark.signatureColor?.cgColor
             if mark.nativeStampName != nil, authoredStamp?.annotation.hasAppearanceStream == true {
                 rubberStamp.authored = authoredStamp
             }
@@ -924,7 +987,9 @@ enum ReaderPDFAnnotations {
             annotation = ReaderPDFStickyNote(bounds: bounds, forType: subtype, withProperties: nil)
         } else if mark.kind == .ink || mark.kind == .signature {
             let pen = ReaderPDFStyledPen(bounds: bounds, forType: subtype, withProperties: nil)
-            pen.style = mark.penStyle ?? ReaderPDFPenStyle()
+            var style = mark.penStyle ?? ReaderPDFPenStyle()
+            if let color = mark.signatureColor { style.color = color }
+            pen.style = style
             pen.strokes = mark.paths ?? []
             annotation = pen
         } else if mark.kind == .squiggly {
@@ -1025,6 +1090,7 @@ enum ReaderPDFAnnotations {
             let color = style.color.map(platformColor) ?? .systemRed
             annotation.color = color.withAlphaComponent(color.cgColor.alpha * style.opacity)
         }
+        if let color = mark.signatureColor { annotation.color = platformColor(color) }
         if let style = mark.noteStyle {
             if mark.nativeStyle?.noteIcon == nil { annotation.iconType = .comment }
             annotation.color = style.color.map(platformColor) ?? .yellow
@@ -1069,13 +1135,14 @@ enum ReaderPDFAnnotations {
     }
 
     static func drawStamp(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext, showsFrame: Bool = true) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        let bounds = stampDrawingFrame(in: bounds, rotation: stamp.rotation ?? 0, context: context)
         if let image = stamp.image?.image() {
             context.draw(image, in: bounds)
             return
         }
         guard bounds.width > 2, bounds.height > 2 else { return }
-        context.saveGState()
-        defer { context.restoreGState() }
         if showsFrame {
             switch stamp.standard {
             case .check, .cross, .blackCheck, .blackCross:
@@ -1103,6 +1170,110 @@ enum ReaderPDFAnnotations {
         }
         drawStampText(stamp.text, size: frame.height * 0.55, color: ink,
                       in: frame.insetBy(dx: frame.width * 0.06, dy: 0), context: context)
+    }
+
+    fileprivate static func stampDrawingFrame(in bounds: CGRect, rotation: Int, context: CGContext) -> CGRect {
+        guard rotation != 0 else { return bounds }
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        context.rotate(by: CGFloat(rotation) * .pi / 180)
+        let size = rotation.isMultiple(of: 180) ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
+        return CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+    }
+
+    static func rotatingStamp(_ mark: ReaderPDFMark, by degrees: Int, on page: PDFPage) -> ReaderPDFMark? {
+        guard mark.kind == .stamp else { return nil }
+        return rotatingAnnotation(mark, by: degrees, on: page)
+    }
+
+    static func rotatingAnnotation(_ mark: ReaderPDFMark, by degrees: Int, on page: PDFPage) -> ReaderPDFMark? {
+        guard [-90, 90, 180].contains(degrees),
+              mark.kind.hasDrawingHandles || mark.kind == .textBox || mark.isInlineNote else { return nil }
+        let paper = page.bounds(for: .cropBox)
+        let old = annotation(for: mark, on: page)?.bounds ?? mark.bounds
+        let sideways = !degrees.isMultiple(of: 180)
+        let width = sideways ? old.height : old.width
+        let height = sideways ? old.width : old.height
+        let scale = min(1, paper.width / width, paper.height / height)
+        let size = CGSize(width: width * scale, height: height * scale)
+        let x = max(paper.minX, min(paper.maxX - size.width, old.midX - size.width / 2))
+        let y = max(paper.minY, min(paper.maxY - size.height, old.midY - size.height / 2))
+        var updated = mark
+        updated.bounds = CGRect(origin: CGPoint(x: x, y: y), size: size)
+        if var stamp = mark.stamp {
+            stamp.rotation = ((stamp.rotation ?? 0) + degrees + 360) % 360
+            updated.stamp = stamp
+        } else if mark.signatureAppearance != nil {
+            updated.signatureRotation = ((mark.signatureRotation ?? 0) + degrees + 360) % 360
+        } else if mark.kind == .textBox || mark.isInlineNote {
+            var style = mark.textStyle ?? ReaderPDFTextStyle(fontName: mark.nativeStyle?.fontName,
+                size: min(144, max(4, mark.fontSize ?? mark.nativeStyle?.fontSize ?? 13)),
+                foreground: mark.nativeStyle?.fontColor, background: mark.nativeStyle?.color)
+            style.rotation = (style.rotation + degrees + 360) % 360
+            updated.bounds = textResizeAnchor(updated.bounds, sideways: !style.rotation.isMultiple(of: 180))
+            updated.textStyle = style
+        } else if let paths = mark.paths {
+            let transform = CGAffineTransform(rotationAngle: CGFloat(degrees) * .pi / 180)
+            let bounds = updated.bounds
+            updated.paths = paths.map { path in
+                path.map { point in
+                    let moved = CGPoint(x: point.x - old.midX, y: point.y - old.midY).applying(transform)
+                    return CGPoint(x: min(bounds.maxX, max(bounds.minX, bounds.midX + moved.x * scale)),
+                                   y: min(bounds.maxY, max(bounds.minY, bounds.midY + moved.y * scale)))
+                }
+            }
+        }
+        return updated.hasValidGeometry ? updated : nil
+    }
+
+    static func flippingArrow(_ mark: ReaderPDFMark) -> ReaderPDFMark? {
+        guard mark.kind == .arrow, let endpoints = mark.paths?.first, endpoints.count == 2,
+              ReaderPDFShapeDrawing.style(for: mark, stroke: nil).ends == .arrow else { return nil }
+        var updated = mark
+        updated.paths = [Array(endpoints.reversed())]
+        return updated
+    }
+
+    static func applyStacking(_ ordered: [(ReaderPDFMark, PDFAnnotation)], on page: PDFPage) {
+        let desired = ordered.sorted { ReaderPDFMark.stacksBefore($0.0, $1.0) }.map(\.1)
+        let managed = Set(desired)
+        guard page.annotations.filter({ managed.contains($0) }) != desired else { return }
+        for annotation in desired { page.removeAnnotation(annotation) }
+        for annotation in desired { page.addAnnotation(annotation) }
+    }
+
+    static func croppingImageStamp(_ mark: ReaderPDFMark, to crop: CGRect, on page: PDFPage) throws -> ReaderPDFMark {
+        guard mark.kind == .stamp, var stamp = mark.stamp, let source = stamp.image?.image() else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        let width = CGFloat(source.width)
+        let height = CGFloat(source.height)
+        let rotation = stamp.rotation ?? 0
+        let quarterTurns = ((rotation - page.rotation) / 90 % 4 + 4) % 4
+        let inverse: CGAffineTransform = switch quarterTurns {
+        case 1: .init(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+        case 2: .init(scaleX: -1, y: -1)
+        case 3: .init(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+        default: .identity
+        }
+        let centered = CGRect(x: crop.minX - 0.5, y: 0.5 - crop.maxY, width: crop.width, height: crop.height)
+        let sourceCrop = centered.applying(inverse)
+        let rect = CGRect(x: (sourceCrop.minX + 0.5) * width, y: (0.5 - sourceCrop.maxY) * height,
+                          width: sourceCrop.width * width, height: sourceCrop.height * height).integral
+            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !rect.isEmpty, let pixels = source.cropping(to: rect),
+              let appearance = ReaderPDFSignatureAppearance.importingImage(try ReaderPDFPageContent.pngData(for: pixels))
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        let size = rotation.isMultiple(of: 180) ? mark.bounds.size : CGSize(width: mark.bounds.height, height: mark.bounds.width)
+        let retained = CGRect(x: (rect.minX / width - 0.5) * size.width,
+                              y: (0.5 - rect.maxY / height) * size.height,
+                              width: rect.width / width * size.width, height: rect.height / height * size.height)
+        var updated = mark
+        updated.bounds = retained.applying(.init(rotationAngle: CGFloat(rotation) * .pi / 180))
+            .offsetBy(dx: mark.bounds.midX, dy: mark.bounds.midY)
+        stamp.image = appearance
+        updated.stamp = stamp
+        guard updated.hasValidGeometry else { throw ReaderFailure.unsupportedPDFEdit }
+        return updated
     }
 
     private static func drawStampSymbol(_ stamp: ReaderPDFStamp, in bounds: CGRect, context: CGContext) {

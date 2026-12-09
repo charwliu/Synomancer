@@ -2268,7 +2268,7 @@ actor ReaderLibrary {
     private func pdfMarks(for scope: ReaderBookGeneration, database: ReaderDatabase) throws -> [ReaderPDFMark] {
         return try database.read(.pdfMark, as: ReaderPDFMark.self).filter {
             $0.bookID == scope.bookID && ($0.libraryGeneration ?? 0) == scope.number
-        }
+        }.sorted(by: ReaderPDFMark.stacksBefore)
     }
 
     func pdfAnnotationPresentation(for scope: ReaderBookGeneration, embedded: [ReaderPDFEmbeddedAnnotation])
@@ -2343,6 +2343,27 @@ actor ReaderLibrary {
                     try database.remove(.pdfMark, id: mark.id)
                 }
             }
+        }
+    }
+
+    func reorderPDFMark(_ mark: ReaderPDFMark, toFront: Bool, in scope: ReaderBookGeneration) throws {
+        let database = try store()
+        try database.transaction {
+            guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  book.generation == scope, book.removedAt == nil else { throw ReaderFailure.missingBook }
+            guard mark.bookID == scope.bookID,
+                  let stored = try database.read(.pdfMark, id: mark.id, as: ReaderPDFMark.self),
+                  stored == mark else { throw ReaderFailure.pdfMarkChanged }
+            let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
+            let neighbors = try pdfMarks(for: scope, database: database).filter {
+                ($0.pageID ?? ReaderPDFAnchor.originalID(at: $0.pageIndex)) == pageID
+            }
+            guard let edge = toFront ? neighbors.last : neighbors.first, edge.id != mark.id else { return }
+            let (order, overflow) = (edge.stackOrder ?? 0).addingReportingOverflow(toFront ? 1 : -1)
+            guard !overflow else { throw ReaderFailure.unsupportedPDFEdit }
+            var reordered = stored
+            reordered.stackOrder = order
+            try database.save(reordered, kind: .pdfMark, id: reordered.id)
         }
     }
 

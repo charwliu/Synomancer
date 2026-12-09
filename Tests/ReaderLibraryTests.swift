@@ -4008,10 +4008,75 @@ struct ReaderLibraryTests {
         let storedStamp = try await library.pdfMarks(for: book.id).first { $0.id == stamp.id }!
         precondition(storedStamp.stamp?.image == stamp.stamp?.image)
         let stampPage = pastedDocument.page(at: 1)!
-        stampPage.addAnnotation(ReaderPDFAnnotations.annotation(for: storedStamp, on: stampPage)!)
+        let standard = ReaderPDFStamp.standardStamps[0]
+        let standardMark = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[1],
+                                         bounds: CGRect(x: 200, y: 30, width: 110, height: 24),
+                                         kind: .stamp, contents: standard.text, stamp: standard)
+        let turnedStandard = ReaderPDFAnnotations.rotatingStamp(standardMark, by: -90, on: stampPage)!
+        precondition(turnedStandard.stamp?.rotation == 270 && turnedStandard.bounds.size == CGSize(width: 24, height: 110))
+        let standardPreview = ReaderPDFAnnotations.stampPreview(for: turnedStandard, on: stampPage, authored: nil)!
+        precondition(standardPreview.height > standardPreview.width)
+        let turnedImage = ReaderPDFAnnotations.rotatingStamp(storedStamp, by: 90, on: stampPage)!
+        let cropped = try ReaderPDFAnnotations.croppingImageStamp(turnedImage,
+            to: CGRect(x: 0.5, y: 0, width: 0.5, height: 1), on: stampPage)
+        let croppedPixels = cropped.stamp?.image?.image()
+        precondition(croppedPixels?.width == 20 && croppedPixels?.height == 10)
+        precondition(abs(cropped.bounds.width - turnedImage.bounds.width / 2) < 0.001)
+        precondition(abs(cropped.bounds.maxX - turnedImage.bounds.maxX) < 0.001 && cropped.stamp?.rotation == 90)
+        try await library.applyPDFMarkEdits([.init(before: storedStamp, after: cropped)], for: book.id)
+        let reopenedStamp = try await library.pdfMarks(for: book.id).first { $0.id == stamp.id }!
+        precondition(reopenedStamp.stamp?.rotation == 90 && reopenedStamp.stamp?.image == cropped.stamp?.image)
+        stampPage.addAnnotation(ReaderPDFAnnotations.annotation(for: reopenedStamp, on: stampPage)!)
+        let lineBounds = CGRect(x: 120, y: 120, width: 80, height: 30)
+        let arrow = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[1], bounds: lineBounds, kind: .arrow,
+                                  contents: "", paths: [[CGPoint(x: 126, y: 126), CGPoint(x: 192, y: 142)]])
+        let flipped = ReaderPDFAnnotations.flippingArrow(arrow)!
+        precondition(flipped.bounds == arrow.bounds && flipped.paths == [Array(arrow.paths![0].reversed())])
+        var doubleArrow = arrow
+        var doubleStyle = ReaderPDFShapeStyle()
+        doubleStyle.ends = .doubleArrow
+        doubleArrow.shapeStyle = doubleStyle
+        precondition(ReaderPDFAnnotations.flippingArrow(doubleArrow) == nil)
+        let rotated = ReaderPDFAnnotations.rotatingAnnotation(flipped, by: 90, on: stampPage)!
+        precondition(rotated.bounds.size == CGSize(width: 30, height: 80) && rotated.hasValidGeometry)
+        let halfTurn = ReaderPDFAnnotations.rotatingAnnotation(standardMark, by: 180, on: stampPage)!
+        precondition(halfTurn.bounds == standardMark.bounds && halfTurn.stamp?.rotation == 180)
+        var orderedArrow = flipped
+        orderedArrow.stackOrder = -1
+        try await library.applyPDFMarkEdits([.init(before: nil, after: orderedArrow)], for: book.id)
+        let storedArrow = try await library.pdfMarks(for: book.id).first { $0.id == arrow.id }!
+        try await library.reorderPDFMark(storedArrow, toFront: true, in: book.generation)
+        let front = try await library.pdfMarks(for: book.id)
+        precondition(front.last?.id == arrow.id && front.last?.stackOrder == 1)
+        try await library.reorderPDFMark(front.last!, toFront: false, in: book.generation)
+        let back = try await library.pdfMarks(for: book.id)
+        precondition(back.first?.id == arrow.id && back.first?.stackOrder == -1)
+        let arrowAnnotation = ReaderPDFAnnotations.annotation(for: back.first!, on: stampPage)!
+        stampPage.addAnnotation(arrowAnnotation)
+        ReaderPDFAnnotations.applyStacking([(reopenedStamp, stampPage.annotations[0]), (back.first!, arrowAnnotation)], on: stampPage)
+        precondition(stampPage.annotations.first === arrowAnnotation)
         let withStamp = PDFDocument(data: try ReaderPDFExportData.representation(of: pastedDocument))!
         let stampAnnotations = withStamp.page(at: 1)!.annotations
         precondition(stampAnnotations.contains { $0.type == "Stamp" && $0.hasAppearanceStream })
+        precondition(stampAnnotations.first?.type == "Line")
+        let inkColor = ReaderPDFAnnotationStyle.Color(red: 0.2, green: 0.3, blue: 0.8, alpha: 1)
+        let signature = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[1],
+                                      bounds: CGRect(x: 200, y: 105, width: 110, height: 30), kind: .signature,
+                                      contents: "", signatureAppearance: .typed("Sample"), signatureColor: inkColor)
+        precondition(signature.hasValidGeometry)
+        let signatureAnnotation = ReaderPDFAnnotations.annotation(for: signature, on: stampPage)!
+        precondition(abs(signatureAnnotation.color.usingColorSpace(.deviceRGB)!.blueComponent - 0.8) < 0.06)
+        let signaturePreview = ReaderPDFAnnotations.annotationPreview(for: signature, on: stampPage, authored: nil)!
+        precondition(signaturePreview.width > signaturePreview.height)
+        let rotatedSignature = ReaderPDFAnnotations.rotatingAnnotation(signature, by: 90, on: stampPage)!
+        precondition(rotatedSignature.signatureColor == inkColor && rotatedSignature.signatureRotation == 90)
+        var importedSignature = standardMark
+        importedSignature.nativeOriginID = String(repeating: "a", count: 64)
+        importedSignature.nativeStampName = "Custom"
+        importedSignature.nativeStampSignature = true
+        importedSignature.signatureColor = inkColor
+        precondition(importedSignature.hasValidGeometry)
+        precondition(ReaderPDFAnnotations.annotationPreview(for: importedSignature, on: stampPage, authored: nil) != nil)
         precondition(ReaderPDFPageContent.placedImages(on: withStamp.page(at: 1)!).count == 1)
         print("Pasted image stamps persisted and exported as editable PDF Stamp annotations")
 
@@ -4373,7 +4438,16 @@ struct ReaderLibraryTests {
             }
         }
         let snapshot = directory.appending(path: "Drawings revision input.pdf")
-        try ReaderPDFExportData.representation(of: source).write(to: snapshot)
+        if sample == nil {
+            // Simulate the small Rect differences produced by PDFKit when rewriting imported ink.
+            let ink = source.page(at: 0)!.annotations.first { $0.type == "Ink" }!
+            let old = ink.bounds
+            ink.bounds = old.offsetBy(dx: 0.0005, dy: 0.0005)
+            defer { ink.bounds = old }
+            try ReaderPDFExportData.representation(of: source).write(to: snapshot)
+        } else {
+            try ReaderPDFExportData.representation(of: source).write(to: snapshot)
+        }
         let queued = try await library.queuePDFEdit(.saveForm, input: snapshot, inserted: nil,
             scope: legacy.generation, expectedParent: nil, pages: pages)
         let revision = try await library.commitPDFEdit(queued).revision
@@ -4381,10 +4455,12 @@ struct ReaderLibraryTests {
         precondition(Set(movedMarks.map(\.id)).isSubset(of: embedded))
         let revisionFile = try await library.file(for: revision)
         let published = PDFDocument(url: revisionFile)!
-        let stamps = published.page(at: 0)!.annotations.filter { $0.type == "Stamp" }
-        let inks = published.page(at: 0)!.annotations.filter { $0.type == "Ink" }
-        precondition(stamps.count == movedMarks.filter { $0.kind == .stamp }.count)
-        precondition(inks.count == movedMarks.filter { $0.kind == .ink }.count)
+        for index in 0..<published.pageCount {
+            let annotations = published.page(at: index)!.annotations
+            let expected = movedMarks.filter { $0.pageIndex == index }
+            precondition(annotations.filter { $0.type == "Stamp" }.count == expected.filter { $0.kind == .stamp }.count)
+            precondition(annotations.filter { $0.type == "Ink" }.count == expected.filter { $0.kind == .ink }.count)
+        }
         print("Existing PDF libraries adopted original stamps, signatures and InkList, then saved resized vector annotations")
     }
 

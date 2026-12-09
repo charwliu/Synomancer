@@ -339,6 +339,7 @@ final class ReaderPDFNavigationView: PDFView {
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
     // Keep the PDF annotations in their pages for editing, export, and print.
     private var surfaceAnnotations: [PDFPage: [PDFAnnotation]] = [:]
+    private var stackedAnnotationPages: [PDFPage: Set<PDFAnnotation>] = [:]
     private static let surfaceAnnotationTypes: Set<String> = [
         "Squiggly", "Square", "Circle", "Line", "Ink", "Stamp", "FreeText"
     ]
@@ -352,9 +353,15 @@ final class ReaderPDFNavigationView: PDFView {
         var pages: [ReaderPDFAnnotationSurface.Page] = []
         for page in visible {
             let previous = Set(surfaceAnnotations[page] ?? [])
+            let ordered = stackedAnnotationPages[page] ?? []
             let annotations = page.annotations.filter {
-                (Self.surfaceAnnotationTypes.contains($0.type ?? "") || ReaderPDFAnnotations.usesNoteIcon($0))
+                let managed = ordered.contains($0)
+                return (managed || Self.surfaceAnnotationTypes.contains($0.type ?? "") || ReaderPDFAnnotations.usesNoteIcon($0))
                     && ($0.shouldDisplay || previous.contains($0))
+            }
+            let displayed = Set(annotations)
+            for annotation in previous where !displayed.contains(annotation) && annotation.page === page {
+                annotation.shouldDisplay = true
             }
             for annotation in annotations where annotation.shouldDisplay { annotation.shouldDisplay = false }
             surfaceAnnotations[page] = annotations.isEmpty ? nil : annotations
@@ -400,11 +407,16 @@ final class ReaderPDFNavigationView: PDFView {
             for annotation in annotations { annotation.shouldDisplay = true }
         }
         surfaceAnnotations.removeAll()
+        stackedAnnotationPages.removeAll()
         annotationSurface.pages = []
         annotationSurface.removeFromSuperview()
     }
 
     var hasSurfaceAnnotations: Bool { !surfaceAnnotations.isEmpty }
+
+    func setStackedAnnotationPages(_ pages: [PDFPage: Set<PDFAnnotation>]) {
+        stackedAnnotationPages = pages
+    }
 
     func withVisiblePDFAnnotations<T>(_ operation: () throws -> T) rethrows -> T {
         let annotations = surfaceAnnotations.values.flatMap { $0 }.filter { $0.page != nil }
