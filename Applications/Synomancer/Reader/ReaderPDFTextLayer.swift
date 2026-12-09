@@ -64,6 +64,11 @@ struct ReaderPDFInsertedPages {
         outlineLinks[path] = OutlineLink(target: target, view: view)
     }
 
+    mutating func recordPageLink(on index: Int, ordinal: Int, bounds: CGRect, target: Int, at point: CGPoint) {
+        let view = " /XYZ \(Double(point.x)) \(Double(point.y)) null"
+        links[index, default: []].append(Link(index: ordinal, bounds: bounds, target: target, view: view))
+    }
+
     func name(on page: Int, at index: Int, bounds: CGRect) -> String? {
         guard let candidates = fields[page] else { return nil }
         let matching = candidates.filter { $0.bounds.matches(bounds) }
@@ -1268,6 +1273,40 @@ extension ReaderPDFBodyText {
             }
         }
         return result
+    }
+}
+
+extension ReaderPDFPageContent {
+    static func writeImage(_ edit: Image, on index: Int, into file: URL) throws {
+        let source = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard let document = PDFDocument(data: source), let page = document.page(at: index),
+              let pageRef = page.pageRef else { throw ReaderFailure.unsupportedPDFEdit }
+        let image = try edit.graphicsImage()
+        let region = try edit.region.clipped(to: page)
+        let sideways = !page.rotation.isMultiple(of: 180)
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let scale = min((sideways ? region.height : region.width) / width,
+                        (sideways ? region.width : region.height) / height)
+        let imageSize = CGSize(width: width * scale, height: height * scale)
+        let generated = NSMutableData()
+        var box = page.bounds(for: .cropBox)
+        guard let consumer = CGDataConsumer(data: generated as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &box, nil)
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        context.beginPDFPage(nil)
+        context.translateBy(x: region.midX, y: region.midY)
+        context.rotate(by: CGFloat(page.rotation) * .pi / 180)
+        context.draw(image, in: CGRect(x: -imageSize.width / 2, y: -imageSize.height / 2,
+                                       width: imageSize.width, height: imageSize.height))
+        context.endPDFPage()
+        context.closePDF()
+        var output = try IncrementalPDF(source: source)
+        try output.replaceBodyContent(ReaderPDFBodyText.pageContent(pageRef), generated: generated as Data, on: index)
+        let bytes = try output.finish()
+        guard let proof = PDFDocument(data: bytes), proof.pageCount == document.pageCount,
+              proof.page(at: index)?.string == page.string else { throw ReaderFailure.unsupportedPDFEdit }
+        try bytes.write(to: file, options: .atomic)
     }
 }
 

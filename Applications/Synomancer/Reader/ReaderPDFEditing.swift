@@ -12,6 +12,8 @@ enum ReaderPDFEditing {
         case insert(PDFDocument, after: String)
         case retain(Set<String>)
         case bodyText(ReaderPDFBodyText.Edit)
+        case image(ReaderPDFPageContent.Image)
+        case link(ReaderPDFPageContent.Link)
     }
 
     enum Direction: String, Codable, Sendable { case earlier, later }
@@ -63,6 +65,15 @@ enum ReaderPDFEditing {
         case insert(after: String)
         case retain(Set<String>)
         case bodyText(ReaderPDFBodyText.Edit)
+        case image(ReaderPDFPageContent.Image)
+        case link(ReaderPDFPageContent.Link)
+
+        var hasPreparedPageContent: Bool {
+            switch self {
+            case .bodyText, .image: true
+            default: false
+            }
+        }
 
         var needsInsertedDocument: Bool {
             if case .insert = self { return true }
@@ -81,6 +92,8 @@ enum ReaderPDFEditing {
         case .insert(let document, let page): (.insert(after: page), document)
         case .retain(let pages): (.retain(pages), nil)
         case .bodyText(let edit): (.bodyText(edit), nil)
+        case .image(let edit): (.image(edit), nil)
+        case .link(let edit): (.link(edit), nil)
         }
     }
 
@@ -101,7 +114,8 @@ enum ReaderPDFEditing {
             guard let inserted else { throw ReaderFailure.unsupportedPDFEdit }
             change = .insert(inserted, after: page)
         case .retain(let pages): change = .retain(pages)
-        case .bodyText:
+        case .link(let edit): change = .link(edit)
+        case .bodyText, .image:
             guard !isProtected(document), document.allowsDocumentChanges, document.pageCount == pageIDs.count
             else { throw ReaderFailure.unsupportedPDFEdit }
             return pageIDs
@@ -367,8 +381,10 @@ enum ReaderPDFEditing {
             updated = retained
         case .retain(let ids):
             return try apply(.delete(Set(pageIDs).subtracting(ids)), document: document, pageIDs: pageIDs)
-        case .bodyText:
+        case .bodyText, .image:
             throw ReaderFailure.unsupportedPDFEdit
+        case .link(let edit):
+            try ReaderPDFPageContent.addLink(edit, to: document, pageIDs: pageIDs)
         case .move(let ids, let direction):
             switch direction {
             case .earlier:

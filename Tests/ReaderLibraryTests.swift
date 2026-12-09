@@ -3829,6 +3829,64 @@ struct ReaderLibraryTests {
         let exported = PDFDocument(data: try ReaderPDFExportData.representation(of: final))!
         precondition(exported.findString(addition.text, withOptions: []).count == 1)
         print("PDF body text replaced and added searchable glyphs through two library revisions and export")
+
+        let bitmap = CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        bitmap.setFillColor(CGColor(red: 0, green: 0.5, blue: 1, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let imageData = NSMutableData()
+        let encoder = CGImageDestinationCreateWithData(imageData, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(encoder, bitmap.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(encoder))
+        let imageRegion = ReaderPDFPageContent.Region(pageID: pages[0], bounds: CGRect(x: 220, y: 150, width: 100, height: 55))
+        try ReaderPDFExportData.writeSnapshot(of: final, to: snapshot)
+        let imageEdit = try await library.queuePDFEdit(.image(.init(region: imageRegion, data: imageData as Data)),
+            input: snapshot, inserted: nil, scope: book.generation, expectedParent: updated.id, pages: pages)
+        let withImage = try await library.commitPDFEdit(imageEdit).revision
+        let imageFile = try await library.file(for: withImage)
+        let imageDocument = PDFDocument(url: imageFile)!
+        precondition(imageDocument.page(at: 0)?.annotations.isEmpty == true)
+        precondition(imageDocument.page(at: 0)?.string == final.page(at: 0)?.string)
+
+        let url = URL(string: "https://example.com/reader")!
+        let linkRegion = ReaderPDFPageContent.Region(pageID: pages[0], bounds: addedBounds)
+        let webLink = ReaderPDFPageContent.Link(regions: [linkRegion], destination: .web(url))
+        let internalLink = ReaderPDFPageContent.Link(regions: [imageRegion], destination: .page(pages[1]))
+        try ReaderPDFExportData.writeSnapshot(of: imageDocument, to: snapshot)
+        let linkEdit = try await library.queuePDFEdit(.link(webLink), input: snapshot, inserted: nil,
+            scope: book.generation, expectedParent: withImage.id, pages: pages)
+        let withLink = try await library.commitPDFEdit(linkEdit).revision
+        let linkFile = try await library.file(for: withLink)
+        let linkDocument = PDFDocument(url: linkFile)!
+        precondition((linkDocument.page(at: 0)?.annotations.first?.action as? PDFActionURL)?.url == url)
+        try ReaderPDFExportData.writeSnapshot(of: linkDocument, to: snapshot)
+        let landingEdit = try await library.queuePDFEdit(.link(internalLink), input: snapshot, inserted: nil,
+            scope: book.generation, expectedParent: withLink.id, pages: pages)
+        let withLanding = try await library.commitPDFEdit(landingEdit).revision
+        let landingFile = try await library.file(for: withLanding)
+        let linked = PDFDocument(url: landingFile)!
+        let destination = linked.page(at: 0)?.annotations.compactMap { ($0.action as? PDFActionGoTo)?.destination ?? $0.destination }.first
+        precondition(destination?.page === linked.page(at: 1))
+        print("Image and standard web and page links survived the library revision pipeline")
+
+        let bytes = try Data(contentsOf: landingFile)
+        for style in ReaderPDFPageContent.Redaction.allCases {
+            let output = try await ReaderPDFPageContent.redactedCopy(of: bytes, pages: pages, regions: [linkRegion], style: style)
+            let redacted = PDFDocument(data: output)!
+            precondition(redacted.pageCount == 2)
+            for index in 0..<redacted.pageCount {
+                let page = redacted.page(at: index)!
+                precondition(page.annotations.isEmpty && (page.string ?? "").isEmpty)
+            }
+            precondition(output.range(of: Data(addition.text.utf8)) == nil)
+            precondition(output.range(of: Data(url.absoluteString.utf8)) == nil)
+            if let directory = ProcessInfo.processInfo.environment["SYNOMANCER_PDF_EDIT_QA_OUTPUT"] {
+                let path = URL(fileURLWithPath: directory).appending(path: "\(style.rawValue).pdf")
+                try output.write(to: path)
+            }
+        }
+        print("Redacted exports rebuilt pages with no extractable text, link actions, or source objects")
     }
 
     @MainActor

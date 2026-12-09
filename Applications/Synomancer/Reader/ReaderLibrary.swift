@@ -1155,10 +1155,17 @@ actor ReaderLibrary {
                     let (digest, size) = try Self.hashBookFile(inputTarget)
                     identity = .init(fingerprint: digest, bytes: size)
                 }
-                if case .bodyText(let body) = command {
-                    guard document.allowsDocumentChanges, let index = pages.firstIndex(of: body.pageID)
-                    else { throw ReaderFailure.unsupportedPDFBodyText }
-                    try ReaderPDFBodyText.write(body, on: index, into: inputTarget)
+                if command.hasPreparedPageContent {
+                    guard document.allowsDocumentChanges else { throw ReaderFailure.unsupportedPDFEdit }
+                    switch command {
+                    case .bodyText(let body):
+                        guard let index = pages.firstIndex(of: body.pageID) else { throw ReaderFailure.unsupportedPDFBodyText }
+                        try ReaderPDFBodyText.write(body, on: index, into: inputTarget)
+                    case .image(let image):
+                        guard let index = pages.firstIndex(of: image.region.pageID) else { throw ReaderFailure.unsupportedPDFEdit }
+                        try ReaderPDFPageContent.writeImage(image, on: index, into: inputTarget)
+                    default: throw ReaderFailure.unsupportedPDFEdit
+                    }
                     try Self.syncPDFEditFile(inputTarget)
                     let (digest, size) = try Self.hashBookFile(inputTarget)
                     identity = .init(fingerprint: digest, bytes: size)
@@ -1307,15 +1314,31 @@ actor ReaderLibrary {
             guard let pdf = PDFDocument(url: url) else { throw ReaderFailure.unsupportedPDFEdit }
             return try ReaderPDFExportData.isolatingForms(in: pdf, from: document)
         }
-        let insertedPages: ReaderPDFInsertedPages? = if let inserted, case .insert(let anchor) = edit.command,
+        var insertedPages: ReaderPDFInsertedPages? = if let inserted, case .insert(let anchor) = edit.command,
                                                            let index = edit.pages.firstIndex(of: anchor) {
             ReaderPDFInsertedPages(document: inserted, startingAt: index + 1)
         } else { nil }
         let pages = try ReaderPDFEditing.replay(edit.command, document: document, pageIDs: edit.pages, inserted: inserted)
+        if case .link(let link) = edit.command, case .page(let id) = link.destination,
+           let target = pages.firstIndex(of: id) {
+            var repairs = ReaderPDFInsertedPages()
+            for (id, regions) in Dictionary(grouping: link.regions, by: \.pageID) {
+                guard let index = pages.firstIndex(of: id), let page = document.page(at: index),
+                      page.annotations.count >= regions.count else { throw ReaderFailure.unsupportedPDFEdit }
+                let start = page.annotations.count - regions.count
+                for ordinal in start..<page.annotations.count {
+                    let annotation = page.annotations[ordinal]
+                    guard let destination = annotation.destination else { throw ReaderFailure.unsupportedPDFEdit }
+                    repairs.recordPageLink(on: index, ordinal: ordinal, bounds: annotation.bounds,
+                                           target: target, at: destination.point)
+                }
+            }
+            insertedPages = repairs
+        }
         let pageIDs = Set(pages)
         let manifest = (edit.embeddedAnnotations ?? []).filter { pageIDs.contains($0.pageID) }
         // Copied PDFKit widgets can resolve their field names through the inserted document until serialization.
-        if case .bodyText = edit.command {
+        if edit.command.hasPreparedPageContent {
             try FileManager.default.copyItem(at: input, to: output)
         } else {
             try withExtendedLifetime(inserted) {

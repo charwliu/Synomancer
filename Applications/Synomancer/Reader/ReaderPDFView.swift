@@ -433,6 +433,17 @@ struct ReaderPDFView: View {
     @State private var styledMarkID: String?
     @State private var drawingPreview: ReaderPDFMark?
     @State private var editsBodyText = false
+    @State private var pageContentTool: PageContentTool?
+    @State private var pageContentRegions: [ReaderPDFPageContent.Region] = []
+    @State private var pageContentDrag: CGRect?
+    @State private var importingPageImage = false
+    @State private var pageLinkIsWeb = false
+    @State private var pageLinkURL = ""
+    @State private var pageLinkNumber = ""
+    @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
+    @State private var redactionQuery = ""
+    @State private var searchingRedaction = false
+    @State private var redacting = false
     @State private var bodyTextDraft: BodyTextDraft?
     @State private var bodyText = ""
     @State private var bodyTextStyle = ReaderPDFTextStyle()
@@ -527,11 +538,20 @@ struct ReaderPDFView: View {
     private enum ToolMode: String, CaseIterable, Identifiable {
         case read, annotate, edit, fillAndSign, export
         var id: Self { self }
+        var icon: String {
+            switch self {
+            case .read: "book"
+            case .annotate: "a.square"
+            case .edit: "text.cursor"
+            case .fillAndSign: "signature"
+            case .export: "square.and.arrow.up"
+            }
+        }
         var title: String {
             switch self {
             case .read: String(localized: "Read")
             case .annotate: String(localized: "Annotate")
-            case .edit: String(localized: "Edit PDF")
+            case .edit: String(localized: "Edit")
             case .fillAndSign: String(localized: "Fill & Sign")
             case .export: String(localized: "Export")
             }
@@ -541,6 +561,26 @@ struct ReaderPDFView: View {
     private enum PlacementPanel { case stamp, signature }
 
     #if os(macOS)
+    private enum PageContentTool: String, CaseIterable {
+        case image, link, redact
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .image: "Image"
+            case .link: "Link"
+            case .redact: "Redact"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .image: "photo"
+            case .link: "link"
+            case .redact: "rectangle.and.pencil.and.ellipsis"
+            }
+        }
+    }
+
     private struct BodyTextDraft {
         let pageID: String
         let original: ReaderPDFBodyText.Line?
@@ -572,7 +612,12 @@ struct ReaderPDFView: View {
         canManagePages && !revisionIsBusy && !writingMarks && canStartPDFExport
     }
 
-    private var canStartPDFExport: Bool { !exporting && !exportingSplit && preparingPageExport == nil }
+    private var canStartPDFExport: Bool {
+        #if os(macOS)
+        guard !redacting else { return false }
+        #endif
+        return !exporting && !exportingSplit && preparingPageExport == nil
+    }
 
     private var canAnnotate: Bool {
         !locked && protection == nil && document?.allowsCommenting == true
@@ -694,6 +739,7 @@ struct ReaderPDFView: View {
         .onChange(of: isTabActive) { _, active in
             if !active {
                 panZoom.close()
+                closePageContentTool()
                 finishBodyText(save: true)
                 if textBoxDraft != nil { finishInlineTextEdit(save: true) }
                 if stickyNoteDraft != nil { finishStickyNote() }
@@ -703,8 +749,12 @@ struct ReaderPDFView: View {
             }
         }
         .onChange(of: showingPages) { _, visible in
-            if visible { panZoom.close() }
+            if visible {
+                panZoom.close()
+                closePageContentTool()
+            }
         }
+        .onChange(of: documentFingerprint) { closePageContentTool() }
         #endif
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             guard isTabActive else { return }
@@ -786,7 +836,7 @@ struct ReaderPDFView: View {
             .fileExporter(isPresented: Binding(
                 get: { inPages == isPagesPresented && exporting },
                 set: { if inPages == isPagesPresented { exporting = $0 } }
-            ), document: exportDocument, contentTypes: [.pdf], defaultFilename: book.title) { result in
+            ), document: exportDocument, contentTypes: [.pdf], defaultFilename: exportDocument?.filename ?? book.title) { result in
                 exportDocument = nil
                 if case .failure(let error) = result { operationError = error.localizedDescription }
             } onCancellation: {
@@ -796,6 +846,12 @@ struct ReaderPDFView: View {
                 get: { inPages == isPagesPresented && importingPDF },
                 set: { if inPages == isPagesPresented { importingPDF = $0 } }
             ), allowedContentTypes: [.pdf], onCompletion: insertImportedPDF)
+            #if os(macOS)
+            .fileImporter(isPresented: Binding(
+                get: { !inPages && importingPageImage },
+                set: { if !inPages { importingPageImage = $0 } }
+            ), allowedContentTypes: [.image], onCompletion: insertPageImage)
+            #endif
     }
 
     private func importPDF(after page: String?) {
@@ -1013,9 +1069,12 @@ struct ReaderPDFView: View {
             markupTool = nil
             endDrawing()
             #else
-            if mode != .edit, editsBodyText {
-                finishBodyText(save: true)
-                editsBodyText = false
+            if mode != .edit {
+                closePageContentTool()
+                if editsBodyText {
+                    finishBodyText(save: true)
+                    editsBodyText = false
+                }
             }
             #endif
         }
@@ -1158,6 +1217,8 @@ struct ReaderPDFView: View {
                             .padding(14)
                         }
                     }
+                } else if let pageContentTool {
+                    annotationPanel { pageContentProperties(pageContentTool) }
                 } else if canAnnotate {
                     annotationToolPanel
                 }
@@ -2122,7 +2183,7 @@ struct ReaderPDFView: View {
 
     private func annotationCursor(at point: CGPoint) -> NSCursor? {
         guard (pane?.isVisible ?? isTabActive), !showingPages, !editsBodyText, !choosingOCRRegion,
-              textBoxDraft == nil, !placingNote, !erasingInk else { return nil }
+              textBoxDraft == nil, !placingNote, !erasingInk, pageContentTool == nil else { return nil }
         if isTabActive, placementPanel == .stamp, replacingPlacement == nil { return ReaderPDFStampToolIcon.placementCursor }
         guard placementPanel == nil || replacingPlacement != nil,
               let frame = selectedAnnotationFrame, !frame.isEmpty,
@@ -2173,7 +2234,7 @@ struct ReaderPDFView: View {
 
     private var handlesAnnotationDrag: Bool {
         (pane?.isVisible ?? isTabActive) && !showingPages && !pansPDF && !editsBodyText && !placingNote && !erasingInk
-            && textBoxDraft == nil && !choosingOCRRegion && markupTool == nil
+            && textBoxDraft == nil && !choosingOCRRegion && markupTool == nil && pageContentTool == nil
             && (drawTool == nil || drawTool == .freehand || drawTool?.kind.isShape == true)
     }
 
@@ -2589,9 +2650,9 @@ struct ReaderPDFView: View {
     private var platformPDFView: ReaderPDFPlatformView {
         #if os(macOS)
         let selectsReaderWords = isTabActive && !showingPages && canExtractText && drawTool == nil
-            && !pansPDF && !choosingOCRRegion && !editsBodyText
+            && !pansPDF && !choosingOCRRegion && !editsBodyText && pageContentTool == nil
         let handlesPageClick = !placingNote && stickyNoteDraft == nil && !erasingInk && textBoxDraft == nil
-            && !pansPDF && !editsBodyText
+            && !pansPDF && !editsBodyText && pageContentTool == nil
         #else
         let selectsReaderWords = isTabActive && !showingPages && canExtractText && drawTool == nil && !choosingOCRRegion
         let handlesPageClick = true
@@ -3161,11 +3222,15 @@ struct ReaderPDFView: View {
                 annotationToolbarActions
             case .edit:
                 #if os(macOS)
-                Button("Text", systemImage: "textformat", action: toggleBodyTextEditing)
-                    .accessibilityAddTraits(editsBodyText ? .isSelected : [])
-                    .disabled(!canEditBodyText)
-                #endif
+                pageContentButton("Text", icon: "text.cursor", selected: editsBodyText, action: toggleBodyTextEditing)
+                ForEach(PageContentTool.allCases, id: \.self) { tool in
+                    pageContentButton(tool.title, icon: tool.icon, selected: pageContentTool == tool) {
+                        selectPageContentTool(tool)
+                    }
+                }
+                #else
                 editingActions(includesPageChanges: true)
+                #endif
             case .fillAndSign:
                 textToolButton
                 signActions
@@ -3467,6 +3532,9 @@ struct ReaderPDFView: View {
         if document != nil && !locked {
             HStack(spacing: 8) {
                 if compact {
+                    #if os(macOS)
+                    toolModeButtons
+                    #else
                     Menu("Editing Tools", systemImage: "slider.horizontal.3") {
                         ForEach(ToolMode.allCases.filter { $0 != .read }) { mode in
                             Button {
@@ -3480,11 +3548,12 @@ struct ReaderPDFView: View {
                             }
                         }
                     }
+                    #endif
                 } else {
                     toolModeButtons
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, compact ? 4 : 10)
             .frame(height: 40)
             .background(.quaternary, in: .rect(cornerRadius: 11))
         }
@@ -3496,6 +3565,11 @@ struct ReaderPDFView: View {
             HStack(spacing: 12) {
                 aiToolbarButton(round: true)
                 readingMenu(round: true)
+                #if os(macOS)
+                Menu("Page Editing", systemImage: "ellipsis.circle") {
+                    editingActions(includesPageChanges: true)
+                }
+                #endif
                 #if os(iOS)
                 if let bookmarkToolbar {
                     bookmarkToolbar.bookmarkButton(round: true, dark: true)
@@ -3537,7 +3611,8 @@ struct ReaderPDFView: View {
                 Button {
                     toggleToolMode(mode)
                 } label: {
-                    Text(mode.title)
+                    Label(mode.title, systemImage: mode.icon)
+                        .labelStyle(.titleAndIcon)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                         .padding(.horizontal, 10)
@@ -3569,6 +3644,7 @@ struct ReaderPDFView: View {
             editsBodyText = false
         }
         closeAnnotationProperties()
+        closePageContentTool()
         #else
         placingNote = false
         markupTool = nil
@@ -3591,6 +3667,7 @@ struct ReaderPDFView: View {
             editsBodyText = false
         }
         closeAnnotationProperties()
+        closePageContentTool()
         endDrawing()
         choosingOCRRegion = false
         regionStart = nil
@@ -4320,7 +4397,9 @@ struct ReaderPDFView: View {
     @ViewBuilder
     private var editingOverlay: some View {
         #if os(macOS)
-        if editsBodyText, let frame = bodyTextViewport, isTabActive, !showingPages {
+        if pageContentTool != nil, isTabActive, !showingPages {
+            pageContentSelectionOverlay
+        } else if editsBodyText, let frame = bodyTextViewport, isTabActive, !showingPages {
             bodyTextEditor(in: frame)
         } else {
             annotationEditingOverlay
@@ -4440,6 +4519,256 @@ struct ReaderPDFView: View {
     }
 
     #if os(macOS)
+    private func pageContentButton(_ title: LocalizedStringKey, icon: String, selected: Bool,
+                                   action: @escaping () -> Void) -> some View {
+        ReaderPDFAnnotationToolButton(title: title, selected: selected, action: action) { _ in
+            Label(title, systemImage: icon)
+                .labelStyle(.titleAndIcon)
+                .padding(.horizontal, 9)
+        }
+        .disabled(!canEditBodyText)
+    }
+
+    private func closePageContentTool() {
+        pageContentTool = nil
+        pageContentRegions = []
+        pageContentDrag = nil
+        importingPageImage = false
+        searchingRedaction = false
+        redactionQuery = ""
+        pageLinkURL = ""
+        pageLinkNumber = ""
+    }
+
+    private func selectPageContentTool(_ tool: PageContentTool) {
+        let wasSelected = pageContentTool == tool
+        let selection = pdfView.currentSelection
+        closePageContentTool()
+        if editsBodyText {
+            finishBodyText(save: true)
+            editsBodyText = false
+        }
+        guard !wasSelected, canEditBodyText else { return }
+        closeAnnotationProperties()
+        endDrawing()
+        pansPDF = false
+        choosingOCRRegion = false
+        regionStart = nil
+        regionEnd = nil
+        controls?.show()
+        tools = .edit
+        pageContentTool = tool
+        pageLinkIsWeb = false
+        pageLinkNumber = String(pageIndex + 1)
+        if tool != .image, let selection { pageContentRegions = contentRegions(for: selection) }
+        pdfView.clearSelection()
+        pdfView.clearOCRSelection()
+    }
+
+    private func contentRegions(for selection: PDFSelection) -> [ReaderPDFPageContent.Region] {
+        guard let document else { return [] }
+        return selection.selectionsByLine().flatMap { line in
+            line.pages.compactMap { page in
+                let index = document.index(for: page)
+                let bounds = line.bounds(for: page).intersection(page.bounds(for: .cropBox))
+                guard pageIDs.indices.contains(index), !bounds.isEmpty else { return nil }
+                return .init(pageID: pageIDs[index], bounds: bounds)
+            }
+        }
+    }
+
+    private var pageContentSelectionOverlay: some View {
+        let preview = pageContentRegions.compactMap { region -> CGRect? in
+            guard let index = pageIDs.firstIndex(of: region.pageID), let page = document?.page(at: index),
+                  pdfView.visiblePages.contains(where: { $0 === page }) else { return nil }
+            return annotationFrame(region.bounds, on: page)
+        }
+        return Color.clear
+            .contentShape(.rect)
+            .pointerStyle(.rectSelection)
+            .gesture(DragGesture(minimumDistance: 4)
+                .onChanged { drag in
+                    pageContentDrag = rectangle(from: drag.startLocation, to: drag.location)
+                }
+                .onEnded { drag in
+                    pageContentDrag = nil
+                    selectPageContentRegion(from: drag.startLocation, to: drag.location)
+                })
+            .overlay {
+                Canvas { context, _ in
+                    let color: Color = pageContentTool == .redact ? .red : .accentColor
+                    for rect in preview {
+                        context.fill(Path(rect), with: .color(color.opacity(0.16)))
+                        context.stroke(Path(rect), with: .color(color), lineWidth: 1)
+                    }
+                    if let pageContentDrag {
+                        context.stroke(Path(pageContentDrag), with: .color(color),
+                                       style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .onExitCommand(perform: closePageContentTool)
+            .accessibilityLabel("Select a PDF page region")
+    }
+
+    private func selectPageContentRegion(from start: CGPoint, to end: CGPoint) {
+        guard let tool = pageContentTool, canEditBodyText,
+              let target = pdfView.ocrRegion(from: viewPoint(start), to: viewPoint(end)),
+              pageIDs.indices.contains(target.pageIndex), target.bounds.width >= 1, target.bounds.height >= 1 else { return }
+        let region = ReaderPDFPageContent.Region(pageID: pageIDs[target.pageIndex], bounds: target.bounds)
+        if tool == .redact {
+            guard pageContentRegions.count < 10_000 else { return }
+            pageContentRegions.append(region)
+        } else {
+            pageContentRegions = [region]
+            if tool == .image { importingPageImage = true }
+        }
+    }
+
+    private func pageContentProperties(_ tool: PageContentTool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                placementHeader(tool.title, dismiss: closePageContentTool)
+                switch tool {
+                case .image:
+                    Text("Drag to select where the image should go.")
+                        .foregroundStyle(.secondary)
+                    if !pageContentRegions.isEmpty {
+                        Button("Choose Image…", systemImage: "photo") { importingPageImage = true }
+                    }
+                case .link:
+                    pageLinkProperties
+                case .redact:
+                    redactionProperties
+                }
+            }
+            .padding(14)
+        }
+        .accessibilityIdentifier("ReaderPDFPageContentProperties")
+    }
+
+    private var linkDestination: ReaderPDFPageContent.Link.Destination? {
+        if pageLinkIsWeb {
+            let text = pageLinkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: text), ReaderExternalLink.isWebURL(url) else { return nil }
+            return .web(url)
+        }
+        guard let number = Int(pageLinkNumber), number > 0, number <= pageIDs.count else { return nil }
+        return .page(pageIDs[number - 1])
+    }
+
+    private var pageLinkProperties: some View {
+        Group {
+            if pageContentRegions.isEmpty {
+                Text("Drag over an area or select text before opening Link.")
+                    .foregroundStyle(.secondary)
+            }
+            Picker("Destination", selection: $pageLinkIsWeb) {
+                Text("Link to Page").tag(false)
+                Text("Link to Web").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if pageLinkIsWeb {
+                TextField("Web Address", text: $pageLinkURL, prompt: Text("https://"))
+            } else {
+                TextField("Landing Page", text: $pageLinkNumber)
+                if let number = Int(pageLinkNumber), number > 0, let page = document?.page(at: number - 1) {
+                    Image(nsImage: page.thumbnail(of: CGSize(width: 120, height: 160), for: .cropBox))
+                        .accessibilityHidden(true)
+                    Button("Go to Page") { go(to: number - 1) }
+                }
+            }
+            Button("Insert Link", systemImage: "link") {
+                guard let linkDestination else { return }
+                let edit = ReaderPDFPageContent.Link(regions: pageContentRegions, destination: linkDestination)
+                performEdit(.link(edit))
+            }
+            .disabled(linkDestination == nil || pageContentRegions.isEmpty || !canEditBodyText)
+        }
+    }
+
+    private var redactionProperties: some View {
+        Group {
+            Picker("Appearance", selection: $redactionStyle) {
+                ForEach(ReaderPDFPageContent.Redaction.allCases) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text("Drag over content to mark it for removal. The exported copy contains flattened pages.")
+                .foregroundStyle(.secondary)
+            Button("Find and Redact…", systemImage: "magnifyingglass") { searchingRedaction.toggle() }
+            if searchingRedaction {
+                TextField("Find Text", text: $redactionQuery)
+                    .onSubmit(findRedactionRegions)
+                Button("Mark Matches", action: findRedactionRegions)
+                    .disabled(redactionQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if !pageContentRegions.isEmpty {
+                Text("\(pageContentRegions.count) marked")
+                    .foregroundStyle(.secondary)
+                Button("Clear Marks") { pageContentRegions = [] }
+                Button("Export Redacted Copy…", systemImage: "square.and.arrow.up", action: exportRedactedCopy)
+                    .disabled(!canEditBodyText || !canStartPDFExport)
+            }
+            if redacting { ProgressView("Preparing Redacted Copy…") }
+        }
+    }
+
+    private func findRedactionRegions() {
+        let query = redactionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let document, !query.isEmpty else { return }
+        let matches = document.findString(query, withOptions: .caseInsensitive)
+        let regions = matches.flatMap { contentRegions(for: $0) }
+        guard !regions.isEmpty, pageContentRegions.count + regions.count <= 10_000 else {
+            operationError = regions.isEmpty ? String(localized: "No matching text was found.")
+                : String(localized: "Too many regions were selected for one export.")
+            return
+        }
+        pageContentRegions.append(contentsOf: regions.filter { !pageContentRegions.contains($0) })
+        if let match = regions.first, let index = pageIDs.firstIndex(of: match.pageID) { go(to: index) }
+    }
+
+    private func insertPageImage(_ result: Result<URL, any Error>) {
+        guard canEditBodyText, pageContentTool == .image, let region = pageContentRegions.first else { return }
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0, size <= ReaderPDFPageContent.Image.maximumBytes else {
+                throw ReaderFailure.storage(String(localized: "Choose an image smaller than 24 MB."))
+            }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            performEdit(.image(.init(region: region, data: data)))
+        } catch {
+            operationError = error.localizedDescription
+        }
+    }
+
+    private func exportRedactedCopy() {
+        guard canEditBodyText, canStartPDFExport, let document, !pageContentRegions.isEmpty else { return }
+        let pages = pageIDs
+        let regions = pageContentRegions
+        let style = redactionStyle
+        redacting = true
+        Task {
+            defer { redacting = false }
+            do {
+                guard await loadMarks(), self.document === document, !revisionIsBusy,
+                      let source = committedPDFData(document) else { throw ReaderFailure.unsupportedPDFEdit }
+                let bytes = try await ReaderPDFPageContent.redactedCopy(of: source, pages: pages, regions: regions, style: style)
+                guard self.document === document, isTabActive else { return }
+                exportDocument = ReaderPDFExport(data: bytes, filename: String(localized: "\(book.title) - Redacted.pdf"))
+                exporting = true
+            } catch {
+                operationError = error.localizedDescription
+            }
+        }
+    }
+
     private func toggleBodyTextEditing() {
         if editsBodyText {
             finishBodyText(save: true)
@@ -4447,6 +4776,7 @@ struct ReaderPDFView: View {
             return
         }
         guard canEditBodyText else { return }
+        closePageContentTool()
         closeAnnotationProperties()
         controls?.show()
         pansPDF = false
