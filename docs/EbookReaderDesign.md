@@ -685,6 +685,20 @@ EPUB 的 SVG 封面由原生绘图层直接生成书库尺寸的 JPEG，保留�
 
 插入的 PDF 与当前文档有同名表单字段时，为插入表单分配独立的字段名称。保存后，两个表单的文本值、复选框和单选组仍可分别编辑。页面上的控件与导出文件的 AcroForm 字段树使用同一组引用。 [PDF 交互式表单规范](https://pdf-issues.pdfa.org/32000-2-2020/clause12.html)
 
+#### PDF 脚本与批处理
+
+在书库单本 PDF 或多选 PDF 的操作菜单中选择「Run PDF Script…」。可编辑脚本、打开 UTF-8 的 `.js` 文件或保存脚本供下次使用。脚本对每份选中的 PDF 独立运行，读取书库中最近保存的版本。预览列出字段值和页面角度的变化，导出写入用户选择的文件夹，已有同名文件时采用带序号的文件名。
+
+脚本可读 `pdf.title`、`pdf.pageCount` 和 `pdf.fieldNames`，用 `pdf.getField(name)?.value` 获取当前文本值，用 `pdf.setField(name, value)` 修改可填写的文本字段。普通 PDF 支持 `pdf.rotatePage(page, degrees)`，页号从 1 开始，角度为 90° 的倍数。以下脚本为所选 PDF 中包含 `Name` 字段的文件填写示例值。
+
+```javascript
+if (pdf.fieldNames.includes("Name")) {
+    pdf.setField("Name", "Sample");
+}
+```
+
+PDF 自带的字段公式由 JavaScriptCore 中的内置解释器计算。支持 `this.getField("name").value`、`valueAsString`、`event.value`、局部变量、基本算术、常用 `Math` 函数和 `AFSimple_Calculate` 的 `SUM`、`AVG`、`PRD`、`MIN`、`MAX`。提交字段后按 `/CO` 顺序更新，后续公式读取前面已更新的值。保存修订和导出副本后复查 `/CO` 和字段动作，重开时可继续计算。超出语法范围的文档脚本继续按受保护表单处理。 [Acrobat 表单脚本](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/jsdevguide/JS_Dev_AcrobatForms.html)
+
 导出以已提交的页面与表单版本、批注记录和删除标记生成可编辑副本，每个有效批注写入一次。 快照先于批注记录到达时，PDF 副本、打印及 Markdown 笔记采用书库中最新已提交的批注，等待中的快照批注只供阅读视口暂时显示。已移除页面的批注在库内保留，页面恢复后按页 ID 重新定位。
 
 #### PDF 批注的待实现功能

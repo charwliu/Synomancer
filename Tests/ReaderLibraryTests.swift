@@ -88,6 +88,7 @@ struct ReaderLibraryTests {
             try await checkPDFFormProtection(root: root.appending(path: "Protection"))
             try await checkPDFCalculatedForm(root: root.appending(path: "Calculation"),
                                              sample: CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
+            try await checkPDFScriptBatch(root: root.appending(path: "Batch"))
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-vertical-paging" {
@@ -233,6 +234,7 @@ struct ReaderLibraryTests {
         try checkPDFActionPolicy(source: first)
         try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
         try await checkPDFCalculatedForm(root: temporary.appending(path: "PDF Calculated Form"))
+        try await checkPDFScriptBatch(root: temporary.appending(path: "PDF Script Batch"))
         try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
         try await checkPDFLibraryMerge(root: temporary.appending(path: "Merged PDFs"))
         checkCloudRetryDelay()
@@ -33678,6 +33680,80 @@ struct ReaderLibraryTests {
             checkFormTree(try Data(contentsOf: saved), expectedWidgets: sample == nil ? 3 : 9)
         }
         print("Calculated PDF form kept its rules and values through two saves and reopens")
+    }
+
+    @MainActor
+    private static func checkPDFScriptBatch(root: URL) async throws {
+        let calculations = [
+            ("Total", #"AFSimple_Calculate\('SUM', ['A', 'B']\);"#),
+            ("Average", #"AFSimple_Calculate\('AVG', ['A', 'B']\);"#),
+            ("Product", #"AFSimple_Calculate\('PRD', ['A', 'B']\);"#),
+            ("Minimum", #"AFSimple_Calculate\('MIN', ['A', 'B']\);"#),
+            ("Maximum", #"AFSimple_Calculate\('MAX', ['A', 'B']\);"#),
+            ("Tax", #"var total = this.getField\('Total'\).value; event.value = \(total * 0.05\).toFixed\(2\);"#),
+        ]
+        let titles = ["A", "B"] + calculations.map(\.0)
+        let fields = titles.indices.map { "\($0 + 4) 0 R" }.joined(separator: " ")
+        let order = calculations.indices.map { "\($0 + 6) 0 R" }.joined(separator: " ")
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [\(fields)] /CO [\(order)] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 12 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 280 320] /Annots [\(fields)] >>"
+        ] + titles.enumerated().map { index, title in
+            let y = 280 - 30 * index
+            let dictionary = index < 2 ? "" : "/Ff 1 /AA << /C << /S /JavaScript /JS (\(calculations[index - 2].1)) >> >>"
+            return "<< /Subtype /Widget /FT /Tx /T (\(title)) /V () /Rect [20 \(y) 120 \(y + 20)] /P 3 0 R \(dictionary) >>"
+        } + ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+        let bytes = makeClassicPDF(objects)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let runner = ReaderPDFScriptRunner()
+        let script = """
+        globalThis.runs = (globalThis.runs ?? 0) + 1;
+        if (runs !== 1 || pdf.pageCount !== 1 || !pdf.fieldNames.includes("A")) throw new Error("Wrong document");
+        pdf.setField("A", Number(pdf.getField("A").value) + 12);
+        pdf.setField("B", 8);
+        """
+        for documentIndex in 1...2 {
+            let url = root.appending(path: "Batch-\(documentIndex).pdf")
+            try bytes.write(to: url)
+            let plan = try await runner.preview(source: url, title: "Batch", script: script)
+            precondition(plan.changes.map(\.name) == ["A", "B"])
+            precondition(plan.displayedChanges.first(where: { $0.name == "Tax" })?.after == "1.00")
+            let output = try await runner.export(plan)
+            let original = try Data(contentsOf: url)
+            precondition(original == bytes)
+            let reopened = PDFDocument(data: output)!
+            let rule = ReaderPDFEditing.formCalculation(in: reopened)!
+            precondition(rule.steps.map(\.field) == calculations.map(\.0))
+            let widgets = rule.widgets(in: reopened)
+            let expected = ["Total": "20", "Average": "10", "Product": "96", "Minimum": "8", "Maximum": "12", "Tax": "1.00"]
+            for (title, value) in expected { precondition(widgets[title]?.widgetStringValue == value) }
+            widgets["A"]?.widgetStringValue = "32"
+            var previous: [String: String] = [:]
+            _ = rule.update(widgets, previous: &previous)
+            precondition(widgets["Total"]?.widgetStringValue == "40" && widgets["Tax"]?.widgetStringValue == "2.00")
+            let saved = try ReaderPDFExportData.representation(of: reopened)
+            let secondReopen = PDFDocument(data: saved)!
+            precondition(ReaderPDFEditing.formCalculation(in: secondReopen) == rule)
+            precondition(rule.widgets(in: secondReopen)["Tax"]?.widgetStringValue == "2.00")
+            do {
+                _ = try await runner.preview(source: url, title: "Batch", script: #"pdf.setField("Tax", "0");"#)
+                preconditionFailure("Script could change a calculated output")
+            } catch ReaderPDFScriptRunner.Failure.javascript {}
+            checkFormTree(output, expectedWidgets: 8)
+        }
+        let plain = root.appending(path: "Plain.pdf")
+        try makePDF(plain, pages: 2)
+        let original = try Data(contentsOf: plain)
+        let rotation = try await runner.preview(source: plain, title: "Plain", script: """
+        for (let page = 1; page <= pdf.pageCount; page++) pdf.rotatePage(page, 90);
+        """)
+        precondition(rotation.rotations.map(\.page) == [1, 2])
+        let rotated = PDFDocument(data: try await runner.export(rotation))!
+        precondition(rotated.page(at: 0)?.rotation == 90 && rotated.page(at: 1)?.rotation == 90)
+        let unchanged = try Data(contentsOf: plain)
+        precondition(unchanged == original)
+        print("PDF script copies preserved five calculation functions, /CO dependencies, and batch page rotations")
     }
 
     private static func checkFormTree(_ data: Data, expectedWidgets: Int) {

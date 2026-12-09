@@ -352,6 +352,7 @@ final class ReaderPDFNavigationView: PDFView {
     private var formCalculation: ReaderPDFEditing.FormCalculation?
     private var calculationFields: [String: PDFAnnotation] = [:]
     private var validCalculationInputs: [String: String] = [:]
+    private var lastCalculationValues: [String: String]?
     private var calculationUpdateScheduled = false
 
     func configureFormCalculation(_ calculation: ReaderPDFEditing.FormCalculation?) {
@@ -359,12 +360,16 @@ final class ReaderPDFNavigationView: PDFView {
         formCalculation = fields.isEmpty ? nil : calculation
         calculationFields = fields
         validCalculationInputs = [:]
+        lastCalculationValues = nil
         updateFormCalculation()
     }
 
     func updateFormCalculation() {
         guard let formCalculation else { return }
+        let current = calculationFields.mapValues { $0.widgetStringValue ?? "" }
+        guard current != lastCalculationValues else { return }
         let pages = formCalculation.update(calculationFields, previous: &validCalculationInputs)
+        lastCalculationValues = calculationFields.mapValues { $0.widgetStringValue ?? "" }
         for page in pages {
             annotationsChanged(on: page)
             guard let host = documentView else { continue }

@@ -205,6 +205,7 @@ struct ReaderLibraryView: View {
     @State private var showingSettings = false
     @State private var selectingBooks = false
     @State private var selectedBooks: Set<String> = []
+    @State private var pdfScriptRequest: ReaderPDFScriptRequest?
     @State private var query = ""
     @AppStorage("readerLibraryGrid") private var thumbnails = true
     @AppStorage("readerLibrarySort") private var librarySort = Sort.recent
@@ -353,6 +354,7 @@ struct ReaderLibraryView: View {
             }
             .onDisappear { pdfMergeTask?.cancel() }
             #endif
+            .sheet(item: $pdfScriptRequest) { ReaderPDFScriptView(request: $0) }
             .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
             .focusedSceneValue(\.readerBookCommands, bookCommands)
             .focusedSceneValue(\.readerImportBooks, importBooksCommand)
@@ -1050,8 +1052,11 @@ struct ReaderLibraryView: View {
                     askToDelete(visibleBooks.filter { ids.contains($0.id) })
                 }
             } else {
-                #if os(macOS)
                 let pdfs = visibleBooks.filter { ids.contains($0.id) && $0.format == .pdf }
+                if !pdfs.isEmpty, pdfs.count == ids.count {
+                    Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: pdfs) }
+                }
+                #if os(macOS)
                 if ids.count == 2, pdfs.count == 2 {
                     Button("Read Side by Side", systemImage: "rectangle.split.2x1") {
                         readingTabs.compare(pdfs[0], with: pdfs[1])
@@ -1084,6 +1089,11 @@ struct ReaderLibraryView: View {
                 }
             }
         }.disabled(selectedBooks.isEmpty)
+    }
+
+    private func runPDFScript(on books: [ReaderBook]) {
+        guard let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else { return }
+        pdfScriptRequest = ReaderPDFScriptRequest(books: books, library: library, account: account)
     }
 
     #if os(macOS)
@@ -1331,6 +1341,9 @@ struct ReaderLibraryView: View {
             Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
             Button("Open", systemImage: "book") { open(book) }
+            if book.format == .pdf {
+                Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: [book]) }
+            }
             if cloud.enabled {
                 if !snapshot.localBooks.contains(book.id), !snapshot.linkedOriginals.contains(book.id),
                    let library = snapshotLibrary, let account = snapshotRevision {

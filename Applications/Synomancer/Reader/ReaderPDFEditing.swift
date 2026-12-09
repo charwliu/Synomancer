@@ -269,7 +269,7 @@ enum ReaderPDFEditing {
             return .dynamicForm
         }
         var calculations: CGPDFArrayRef?
-        let calculation = formCalculation(form)
+        let calculation = parsedFormCalculation(form)
         if CGPDFDictionaryGetArray(form, "CO", &calculations), let calculations,
            CGPDFArrayGetCount(calculations) > 0, calculation == nil { return .scriptedForm }
         if let names = dictionary(catalog, "Names"), dictionary(names, "JavaScript") != nil { return .scriptedForm }
@@ -277,15 +277,12 @@ enum ReaderPDFEditing {
         var actions = additionalActions(in: catalog)
         if let opening = dictionary(catalog, "OpenAction") { actions.append(opening) }
         var fields = dictionaries(in: form, under: "Fields")
-        let roots = Set(fields)
         var visited = Set<CGPDFDictionaryRef>()
         while let field = fields.popLast() {
             guard visited.insert(field).inserted else { continue }
             if name(field, "FT") == "Sig" { return .signature }
             if let action = dictionary(field, "A") { actions.append(action) }
-            let title = string(field, "T")
-            let supportedActions = calculation?.scripts[title ?? ""] ?? [:]
-            actions.append(contentsOf: additionalActions(in: field, ignoring: roots.contains(field) ? supportedActions : [:]))
+            actions.append(contentsOf: additionalActions(in: field, ignoring: calculation?.allowedActions[field] ?? [:]))
             fields.append(contentsOf: dictionaries(in: field, under: "Kids"))
         }
 
@@ -346,15 +343,30 @@ enum ReaderPDFEditing {
     private static func matchesScript(_ action: CGPDFDictionaryRef, _ script: String?) -> Bool {
         guard let script, name(action, "S") == "JavaScript",
               !CGPDFDictionaryGetObject(action, "Next", nil) else { return false }
-        return string(action, "JS")?.trimmingCharacters(in: .whitespacesAndNewlines) == script
+        return scriptSource(action) == script
     }
 
-    struct FormCalculation: Equatable {
+    private static func scriptSource(_ action: CGPDFDictionaryRef) -> String? {
+        if let text = string(action, "JS") { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var stream: CGPDFStreamRef?
+        guard CGPDFDictionaryGetStream(action, "JS", &stream), let stream else { return nil }
+        var format = CGPDFDataFormat.raw
+        guard let data = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw, data.count <= 4096 else { return nil }
+        let text = data.starts(with: [0xFE, 0xFF]) || data.starts(with: [0xFF, 0xFE])
+            ? String(data: data, encoding: .utf16) : String(data: data, encoding: .utf8)
+        return text?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    struct FormCalculation: Equatable, Sendable {
         static let numericScript = #"AFNumber_Keystroke(2, 0, 0, 0, "", true);"#
 
-        let output: String
-        let inputs: [String]
-        let scripts: [String: [String: String]]
+        struct Step: Equatable, Sendable {
+            let field: String
+            let formula: ReaderPDFFormula
+        }
+
+        let steps: [Step]
+        let numericInputs: Set<String>
 
         func decimal(_ value: String) -> Decimal? {
             if value.isEmpty { return 0 }
@@ -364,7 +376,10 @@ enum ReaderPDFEditing {
         }
 
         func widgets(in document: PDFDocument) -> [String: PDFAnnotation] {
-            let names = Set(inputs + [output])
+            let names = steps.reduce(into: numericInputs) { names, step in
+                names.insert(step.field)
+                names.formUnion(step.formula.dependencies)
+            }
             var fields: [String: PDFAnnotation] = [:]
             for index in 0..<document.pageCount {
                 for field in document.page(at: index)?.annotations ?? [] where field.widgetFieldType == .text {
@@ -373,32 +388,34 @@ enum ReaderPDFEditing {
                     }
                 }
             }
-            return fields
+            return fields.count == names.count ? fields : [:]
         }
 
         func update(_ fields: [String: PDFAnnotation], previous: inout [String: String]) -> Set<PDFPage> {
+            guard !fields.isEmpty, let evaluator = ReaderPDFFormula.evaluator() else { return [] }
             var changed = Set<PDFPage>()
-            var sum: Decimal = 0
-            for input in inputs {
-                guard let field = fields[input] else { return [] }
-                let current = field.widgetStringValue ?? ""
-                if let value = decimal(current) {
+            var values = fields.mapValues { $0.widgetStringValue ?? "" }
+            for input in numericInputs {
+                guard let field = fields[input], let current = values[input] else { continue }
+                if decimal(current) != nil {
                     previous[input] = current
-                    sum += value
                 } else {
                     let restored = previous[input] ?? ""
                     field.widgetStringValue = restored
-                    sum += decimal(restored) ?? 0
+                    values[input] = restored
                     if let page = field.page { changed.insert(page) }
                 }
             }
-            let unpadded = NSDecimalNumber(decimal: sum).stringValue
-            let separator = unpadded.firstIndex(of: ".")
-            let fractionCount = separator.map { unpadded.distance(from: unpadded.index(after: $0), to: unpadded.endIndex) } ?? 0
-            let total = unpadded + (separator == nil ? "." : "") + String(repeating: "0", count: max(0, 2 - fractionCount))
-            if let field = fields[output], field.widgetStringValue != total {
-                field.widgetStringValue = total
-                if let page = field.page { changed.insert(page) }
+            for step in steps {
+                guard let field = fields[step.field], let current = values[step.field] else { continue }
+                // An undefined result must not become a numeric input for a dependent calculation.
+                let value = step.formula.value(fields: values, current: current, evaluator: evaluator)
+                let next = value ?? ""
+                values[step.field] = value
+                if field.widgetStringValue != next {
+                    field.widgetStringValue = next
+                    if let page = field.page { changed.insert(page) }
+                }
             }
             return changed
         }
@@ -406,41 +423,55 @@ enum ReaderPDFEditing {
 
     static func formCalculation(in document: PDFDocument) -> FormCalculation? {
         guard let catalog = document.documentRef?.catalog, let form = dictionary(catalog, "AcroForm") else { return nil }
-        return formCalculation(form)
+        return parsedFormCalculation(form)?.calculation
     }
 
-    private static func formCalculation(_ form: CGPDFDictionaryRef) -> FormCalculation? {
+    private static func parsedFormCalculation(_ form: CGPDFDictionaryRef)
+        -> (calculation: FormCalculation, allowedActions: [CGPDFDictionaryRef: [String: String]])? {
         var order: CGPDFArrayRef?
-        let pattern = #/AFSimple_Calculate\("SUM", new Array\(("[A-Za-z_][A-Za-z0-9_]*"(?:, "[A-Za-z_][A-Za-z0-9_]*")*)\)\); event\.value = Number\(event\.value\)\.toFixed\(2\);/#
-        guard CGPDFDictionaryGetArray(form, "CO", &order), let order, CGPDFArrayGetCount(order) == 1,
-              let calculation = dictionaries(in: form, under: "CO").first, let output = string(calculation, "T"),
-              let additional = dictionary(calculation, "AA"), let action = dictionary(additional, "C"),
-              let script = string(action, "JS")?.trimmingCharacters(in: .whitespacesAndNewlines),
-              script.utf8.count <= 2048, matchesScript(action, script),
-              let match = script.wholeMatch(of: pattern) else { return nil }
-        let inputs = match.1.split(separator: ", ").map { String($0.dropFirst().dropLast()) }
-        guard !inputs.contains(output), Set(inputs).count == inputs.count else { return nil }
+        guard CGPDFDictionaryGetArray(form, "CO", &order), let order, (1...64).contains(CGPDFArrayGetCount(order)),
+              let evaluator = ReaderPDFFormula.evaluator() else { return nil }
+        let ordered = dictionaries(in: form, under: "CO")
+        guard ordered.count == CGPDFArrayGetCount(order), Set(ordered).count == ordered.count else { return nil }
 
-        let roots = dictionaries(in: form, under: "Fields")
-        let relevant = Set(inputs + [output])
         var fields: [String: CGPDFDictionaryRef] = [:]
-        for field in roots {
-            guard let title = string(field, "T"), relevant.contains(title) else { continue }
-            guard fields[title] == nil, name(field, "FT") == "Tx", name(field, "Subtype") == "Widget",
-                  !CGPDFDictionaryGetObject(field, "Kids", nil), !CGPDFDictionaryGetObject(field, "Parent", nil) else { return nil }
-            var flags: CGPDFInteger = 0
-            _ = CGPDFDictionaryGetInteger(field, "Ff", &flags)
-            guard (flags & 1 != 0) == (title == output) else { return nil }
-            fields[title] = field
+        var names: [CGPDFDictionaryRef: String] = [:]
+        var visited = Set<CGPDFDictionaryRef>()
+        func visit(_ field: CGPDFDictionaryRef, prefix: String, inheritedType: String?, depth: Int) -> Bool {
+            guard depth < 32, visited.insert(field).inserted else { return false }
+            let children = dictionaries(in: field, under: "Kids")
+            guard let title = string(field, "T"), !title.isEmpty else { return children.isEmpty }
+            let fullName = prefix.isEmpty ? title : prefix + "." + title
+            let type = name(field, "FT") ?? inheritedType
+            if type == "Tx", name(field, "Subtype") == "Widget" || (!children.isEmpty && children.allSatisfy({
+                string($0, "T") == nil && name($0, "Subtype") == "Widget"
+            })) {
+                guard fields.updateValue(field, forKey: fullName) == nil else { return false }
+                names[field] = fullName
+            }
+            return children.allSatisfy { visit($0, prefix: fullName, inheritedType: type, depth: depth + 1) }
         }
-        guard fields.count == relevant.count, fields[output] == calculation else { return nil }
-        var scripts = [output: ["C": script]]
-        for input in inputs {
-            guard let field = fields[input], let actions = dictionary(field, "AA"), let key = dictionary(actions, "K"),
-                  matchesScript(key, FormCalculation.numericScript) else { return nil }
-            scripts[input] = ["K": FormCalculation.numericScript]
+        guard dictionaries(in: form, under: "Fields").allSatisfy({ visit($0, prefix: "", inheritedType: nil, depth: 0) })
+        else { return nil }
+
+        var allowedActions: [CGPDFDictionaryRef: [String: String]] = [:]
+        var steps: [FormCalculation.Step] = []
+        for field in ordered {
+            guard let name = names[field], let additional = dictionary(field, "AA"), let action = dictionary(additional, "C"),
+                  let source = scriptSource(action),
+                  matchesScript(action, source), let formula = ReaderPDFFormula(source, evaluator: evaluator),
+                  formula.dependencies.allSatisfy({ fields[$0] != nil }) else { return nil }
+            steps.append(.init(field: name, formula: formula))
+            allowedActions[field] = ["C": source]
         }
-        return FormCalculation(output: output, inputs: inputs, scripts: scripts)
+        var numericInputs = Set<String>()
+        for (name, field) in fields {
+            guard let actions = dictionary(field, "AA"), let key = dictionary(actions, "K"),
+                  matchesScript(key, FormCalculation.numericScript) else { continue }
+            numericInputs.insert(name)
+            allowedActions[field, default: [:]]["K"] = FormCalculation.numericScript
+        }
+        return (FormCalculation(steps: steps, numericInputs: numericInputs), allowedActions)
     }
 
     static func configureFormWidgets(in document: PDFDocument, readOnly: Bool) -> Bool {
