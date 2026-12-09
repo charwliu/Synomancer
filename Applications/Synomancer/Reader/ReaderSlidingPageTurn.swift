@@ -5,6 +5,8 @@ import SwiftUI
 struct ReaderSlidingPageTurn: NSViewRepresentable {
     let scene: ReaderPageTurnScene?
     let animate: Bool
+    var vertical = false
+    var acceptsScrollAt: ((NSPoint) -> Bool)? = nil
     let canTurn: (Bool) -> Bool
     let directTurn: (Bool) -> Void
     var configureCommands: (((Bool) -> Bool)?) -> Void = { _ in }
@@ -15,7 +17,8 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
     func makeNSView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateNSView(_ surface: Surface, context: Context) {
-        surface.configure(scene, animate: animate, tracksPagePaint: tracksPagePaint, paintedPresentation: paintedPresentation,
+        surface.configure(scene, animate: animate, vertical: vertical, acceptsScrollAt: acceptsScrollAt,
+                          tracksPagePaint: tracksPagePaint, paintedPresentation: paintedPresentation,
                           canTurn: canTurn, directTurn: directTurn, destination: destination)
         configureCommands(scene == nil || !animate ? nil : { [weak surface] right in surface?.turn(right: right) ?? false })
     }
@@ -23,11 +26,12 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
     static func dismantleNSView(_ surface: Surface, coordinator: ()) { surface.stop() }
 
     final class Surface: NSView {
-        private enum Axis { case undecided, vertical, horizontal }
+        private enum Axis { case undecided, pageTurn, other }
 
         private struct Translation {
             var axis = Axis.undecided
-            var total = CGSize.zero
+            var along: CGFloat = 0
+            var across: CGFloat = 0
         }
 
         private struct Settlement {
@@ -42,6 +46,8 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         private var canTurn: ((Bool) -> Bool)?
         private var directTurn: ((Bool) -> Void)?
         private var animateTurns = false
+        private var vertical = false
+        private var acceptsScrollAt: ((NSPoint) -> Bool)?
         private var destination: ((Bool) async -> ReaderPageTurnDestination?)?
         private var monitor: Any?
         private var tracking = Translation()
@@ -61,6 +67,8 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
 
         override var isFlipped: Bool { true }
 
+        private var extent: CGFloat { vertical ? bounds.height : bounds.width }
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
@@ -68,10 +76,12 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             if window == nil { stop() }
         }
 
-        func configure(_ next: ReaderPageTurnScene?, animate: Bool, tracksPagePaint: Bool, paintedPresentation: UUID?,
+        func configure(_ next: ReaderPageTurnScene?, animate: Bool, vertical: Bool,
+                       acceptsScrollAt: ((NSPoint) -> Bool)?, tracksPagePaint: Bool, paintedPresentation: UUID?,
                        canTurn: @escaping (Bool) -> Bool,
                        directTurn: @escaping (Bool) -> Void, destination: @escaping (Bool) async -> ReaderPageTurnDestination?) {
-            if scene?.viewport != next?.viewport || animateTurns != animate || self.tracksPagePaint != tracksPagePaint {
+            if scene?.viewport != next?.viewport || animateTurns != animate || self.vertical != vertical
+                || self.tracksPagePaint != tracksPagePaint {
                 reset()
             } else if let committedOrigin, tracksPagePaint {
                 if let next, next.identity != committedOrigin, paintedPresentation == next.identity { reset() }
@@ -80,6 +90,8 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             }
             scene = next
             animateTurns = animate
+            self.vertical = vertical
+            self.acceptsScrollAt = acceptsScrollAt
             self.tracksPagePaint = tracksPagePaint
             self.canTurn = canTurn
             self.directTurn = directTurn
@@ -138,14 +150,22 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         }
 
         private func receive(_ event: NSEvent) -> NSEvent? {
-            guard let window, scene != nil || lockedGesture, !isHiddenOrHasHiddenAncestor, event.hasPreciseScrollingDeltas,
+            guard let window, scene != nil || lockedGesture, !isHiddenOrHasHiddenAncestor,
+                  vertical || event.hasPreciseScrollingDeltas,
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
             let location: NSPoint
             if event.window === window { location = event.locationInWindow }
             else if event.windowNumber == 0, window.isKeyWindow { location = window.convertPoint(fromScreen: event.locationInWindow) }
             else { return event }
-            let inside = bounds.contains(convert(location, from: nil))
-            if !event.momentumPhase.isEmpty { return lockedGesture || tracking.axis == .horizontal ? nil : event }
+            let inside = bounds.contains(convert(location, from: nil)) && (acceptsScrollAt?(location) ?? true)
+            if !event.momentumPhase.isEmpty { return lockedGesture || tracking.axis == .pageTurn ? nil : event }
+            if vertical && !event.hasPreciseScrollingDeltas {
+                let delta = event.scrollingDeltaY
+                let forward = delta < 0
+                guard inside, abs(delta) > abs(event.scrollingDeltaX), canTurn?(forward) == true else { return event }
+                if !animateTurns || !turn(right: forward) { directTurn?(forward) }
+                return nil
+            }
             guard !event.phase.isEmpty else { return event }
             if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
                 if right != nil { return inside ? nil : event }
@@ -157,28 +177,32 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             guard lockedGesture || right != nil || inside else { return event }
             if lockedGesture { return nil }
             if event.phase.contains(.cancelled) {
-                let captured = tracking.axis == .horizontal
+                let captured = tracking.axis == .pageTurn
                 if animateTurns { settle(commit: false) }
                 else { reset() }
                 return captured ? nil : event
             }
-            if tracking.axis == .vertical { return event }
+            if tracking.axis == .other { return event }
             guard settlement == nil, !waitingForDestination else { return nil }
-            let delta = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? 1 : -1)
-            tracking.total.width += delta
-            tracking.total.height += event.scrollingDeltaY
+            let horizontal = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? 1 : -1)
+            tracking.along += vertical ? event.scrollingDeltaY : horizontal
+            tracking.across += vertical ? horizontal : event.scrollingDeltaY
             if tracking.axis == .undecided {
-                let horizontal = abs(tracking.total.width)
-                let vertical = abs(tracking.total.height)
-                if vertical >= 8, vertical > 1.3 * horizontal { tracking.axis = .vertical }
-                guard horizontal >= 8, horizontal > 1.3 * vertical, begin(right: tracking.total.width < 0) else { return event }
-                tracking.axis = .horizontal
+                let along = abs(tracking.along)
+                let across = abs(tracking.across)
+                if across >= 8, across > 1.3 * along { tracking.axis = .other }
+                guard along >= 8, along > 1.3 * across else { return event }
+                guard begin(right: tracking.along < 0) else {
+                    if vertical { tracking.axis = .other }
+                    return event
+                }
+                tracking.axis = .pageTurn
             }
             guard let right else { return nil }
             let direction: CGFloat = right ? -1 : 1
-            travel = min(bounds.width, max(0, direction * tracking.total.width))
+            travel = min(extent, max(0, direction * tracking.along))
             needsDisplay = true
-            switch thresholds.action(distance: travel, width: bounds.width, movingRight: !right,
+            switch thresholds.action(distance: travel, width: extent, movingRight: !right,
                                      released: event.phase.contains(.ended)) {
             case .follow:
                 break
@@ -204,7 +228,7 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             waitingForDestination = false
             let commit = commit && revealing != nil
             settlement = Settlement(start: ProcessInfo.processInfo.systemUptime,
-                                    from: travel, to: commit ? bounds.width : 0, commit: commit)
+                                    from: travel, to: commit ? extent : 0, commit: commit)
             let timer = Timer(timeInterval: 1 / 60, target: self, selector: #selector(animate), userInfo: nil, repeats: true)
             self.timer = timer
             RunLoop.main.add(timer, forMode: .common)
@@ -240,34 +264,36 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            guard let right, let origin, let scene, bounds.width > 0 else { return }
+            guard let right, let origin, let scene, extent > 0 else { return }
             let width = bounds.width
             let height = bounds.height
-            let fraction = travel / width
+            let fraction = travel / extent
             // While the target is prepared, keep the source fixed. After committing,
             // keep the target still until the native drawing has replaced the preview.
-            if committedOrigin != nil || revealing == nil || travel == 0 || travel >= width {
-                let still = committedOrigin != nil || travel >= width ? revealing ?? origin : origin
+            if committedOrigin != nil || revealing == nil || travel == 0 || travel >= extent {
+                let still = committedOrigin != nil || travel >= extent ? revealing ?? origin : origin
                 still.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 return
             }
             let foreground = right ? origin : revealing
             let background = right ? revealing : origin
-            let positions = ReaderPageTurnMotion.slidePageOrigins(width: width, travel: travel, right: right)
-            let seam = positions.foreground + width
+            let positions = ReaderPageTurnMotion.slidePageOrigins(width: extent, travel: travel, right: right)
+            let seam = positions.foreground + extent
 
             NSGraphicsContext.saveGraphicsState()
             defer { NSGraphicsContext.restoreGraphicsState() }
             NSBezierPath(rect: bounds).addClip()
             NSColor(cgColor: scene.paperColor)?.setFill()
             NSBezierPath(rect: bounds).fill()
-            background?.draw(in: NSRect(x: positions.background, y: 0, width: width, height: height),
+            background?.draw(in: bounds.offsetBy(dx: vertical ? 0 : positions.background, dy: vertical ? positions.background : 0),
                              from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             NSColor.black.withAlphaComponent(0.16 * min(1, fraction * 8, (1 - fraction) * 8)).setFill()
             NSBezierPath(rect: bounds).fill()
+            let shadow = vertical ? CGRect(x: 0, y: seam, width: width, height: 20)
+                : CGRect(x: seam, y: 0, width: 20, height: height)
             NSGradient(starting: .black.withAlphaComponent(0.19), ending: .clear)?
-                .draw(in: NSRect(x: seam, y: 0, width: 20, height: height), angle: 0)
-            foreground?.draw(in: NSRect(x: positions.foreground, y: 0, width: width, height: height),
+                .draw(in: shadow, angle: vertical ? 90 : 0)
+            foreground?.draw(in: bounds.offsetBy(dx: vertical ? 0 : positions.foreground, dy: vertical ? positions.foreground : 0),
                              from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
 

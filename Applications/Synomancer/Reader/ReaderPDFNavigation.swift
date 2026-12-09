@@ -608,6 +608,9 @@ final class ReaderPDFNavigationView: PDFView {
     private var positionUpdateScheduled = false
     private weak var positionScrollView: ReaderPDFNativeScrollView?
     private var nativeVerticalIndicator = false
+    #if os(macOS)
+    private var nativeHorizontalIndicator = false
+    #endif
     #if os(iOS)
     private var positionScrollObservations: [NSKeyValueObservation] = []
     #endif
@@ -2064,6 +2067,7 @@ final class ReaderPDFNavigationView: PDFView {
             if let previous = positionScrollView {
                 NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: previous.contentView)
                 previous.hasVerticalScroller = nativeVerticalIndicator
+                previous.hasHorizontalScroller = nativeHorizontalIndicator
             }
             #else
             positionScrollObservations.removeAll()
@@ -2073,7 +2077,9 @@ final class ReaderPDFNavigationView: PDFView {
             if let next {
                 #if os(macOS)
                 nativeVerticalIndicator = next.hasVerticalScroller
+                nativeHorizontalIndicator = next.hasHorizontalScroller
                 next.hasVerticalScroller = false
+                next.hasHorizontalScroller = false
                 next.contentView.postsBoundsChangedNotifications = true
                 NotificationCenter.default.addObserver(self, selector: #selector(positionBoundsChanged),
                                                        name: NSView.boundsDidChangeNotification, object: next.contentView)
@@ -2298,6 +2304,14 @@ final class ReaderPDFNavigationView: PDFView {
         let target = clip.bounds.offsetBy(dx: -delta.width, dy: clip.isFlipped ? -delta.height : delta.height)
         clip.scroll(to: clip.constrainBoundsRect(target).origin)
         scrollView.reflectScrolledClipView(clip)
+    }
+
+    func canScrollWithinPage(verticallyForward forward: Bool) -> Bool {
+        guard let scrollView else { return false }
+        if let page = readingCurrentPage, rowSize(for: page).height <= readingViewport.height + 1 { return false }
+        let axis = positionScrollAxis(in: scrollView)
+        let edge = forward ? axis.end : axis.start
+        return axis.hasTravel && abs(positionScrollOffset(in: scrollView) - edge) > 1
     }
 
     override func viewDidMoveToWindow() {

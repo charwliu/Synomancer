@@ -36,6 +36,7 @@ extension PDFView {
         }
         if page != nil { layoutIfNeeded() }
         #else
+        displayDirection = .vertical
         displayMode = mode
         #endif
         if let page { go(to: page) }

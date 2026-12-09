@@ -82,6 +82,10 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--pdf-vertical-paging" {
+            try await checkPDFVerticalPaging()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-annotation-sidebar" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -2805,6 +2809,50 @@ struct ReaderLibraryTests {
         precondition(view.ocrRegion(from: above, to: below)?.pageIndex == 1)
         precondition(view.ocrRegion(from: start, to: start) == nil && view.readingCurrentPage === first)
         print("PDF OCR region followed either drag direction on a rotated, cropped facing page and clipped a cross-page drag")
+    }
+
+    @MainActor
+    private static func checkPDFVerticalPaging() async throws {
+        let document = PDFDocument()
+        let paper = CGRect(x: 0, y: 0, width: 400, height: 600)
+        for index in 0..<3 {
+            let page = PDFPage()
+            page.setBounds(paper, for: .mediaBox)
+            page.setBounds(paper, for: .cropBox)
+            document.insert(page, at: index)
+        }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        view.document = document
+        view.displayDirection = .horizontal
+        view.configureReadingLayout(.singlePage)
+        precondition(view.displayMode == .singlePage && view.displayDirection == .vertical)
+        view.observePositionScroll(true)
+        defer { view.observePositionScroll(false) }
+        view.fit(.page)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(view.documentView?.enclosingScrollView?.hasHorizontalScroller == false)
+        precondition(!view.canScrollWithinPage(verticallyForward: true), "A fitted page can turn immediately")
+        view.go(toReaderPage: document.page(at: 1)!)
+        precondition(view.readingCurrentPage === document.page(at: 1))
+        view.autoScales = false
+        view.beginManualZoom()
+        view.scaleFactor = 2
+        view.layoutSubtreeIfNeeded()
+        view.panReadingViewport(by: CGSize(width: 0, height: 2_000))
+        precondition(view.canScrollWithinPage(verticallyForward: true), "Keep vertical scrolling within a zoomed page")
+        view.panReadingViewport(by: CGSize(width: 0, height: -2_000))
+        precondition(view.readingCurrentPage === document.page(at: 1), "Panning must stay on the current page")
+        precondition(!view.canScrollWithinPage(verticallyForward: true), "The bottom edge allows a forward turn")
+        view.configureReadingLayout(.twoUp)
+        precondition(view.displayMode == .twoUp && view.displayDirection == .vertical)
+        print("PDF vertical paging retained discrete pages and within-page panning without a horizontal scroller.")
     }
 
     @MainActor

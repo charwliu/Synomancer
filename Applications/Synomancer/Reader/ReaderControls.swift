@@ -413,21 +413,28 @@ private struct ReaderPageEdgePointerTracking: NSViewRepresentable {
 struct ReaderPageArrowKeys: ViewModifier {
     let enabled: Bool
     var spaceTurnsRight: Bool? = nil
+    var vertical = false
     let turn: (Bool) -> Void
     @FocusState private var focused: Bool
+
+    private var keys: Set<KeyEquivalent> {
+        var keys: Set<KeyEquivalent> = vertical ? [.upArrow, .downArrow, .pageUp, .pageDown] : [.leftArrow, .rightArrow]
+        if spaceTurnsRight != nil { keys.insert(.space) }
+        return keys
+    }
 
     func body(content: Content) -> some View {
         content
             .focusable(enabled)
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(keys: spaceTurnsRight == nil ? [.leftArrow, .rightArrow] : [.leftArrow, .rightArrow, .space],
-                        phases: [.down, .repeat]) { press in
+            .onKeyPress(keys: keys, phases: [.down, .repeat]) { press in
                 guard enabled, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
                     return .ignored
                 }
                 if press.phase == .down {
-                    turn(press.key == .space ? spaceTurnsRight == true : press.key == .rightArrow)
+                    let forward = vertical ? press.key == .downArrow || press.key == .pageDown : press.key == .rightArrow
+                    turn(press.key == .space ? spaceTurnsRight == true : forward)
                 }
                 return .handled
             }

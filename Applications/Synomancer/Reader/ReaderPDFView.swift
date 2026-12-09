@@ -467,11 +467,11 @@ struct ReaderPDFView: View {
     @State private var document: PDFDocument?
     @State private var chapterTitles: ReaderPDFChapterTitles?
     @State private var pageIndex = 0
+    #if os(iOS)
     @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
+    #endif
     #if os(macOS)
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
-    @State private var positionBadgeSize = CGSize.zero
-    @State private var pageArrowsVisible = false
     @State private var bookmarkCorners: [Int: CGRect] = [:]
     @State private var slideIdentity = UUID()
     @State private var readySlideIdentity: UUID?
@@ -1258,8 +1258,10 @@ struct ReaderPDFView: View {
             pdfView.updateOCRCitation()
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView)) { _ in
+            #if os(iOS)
             let metrics = pdfView.positionScrollMetrics
             if positionScrollMetrics != metrics { positionScrollMetrics = metrics }
+            #endif
             captureReadingScroll()
             #if os(macOS)
             refreshBookmarkCorners()
@@ -1401,7 +1403,8 @@ struct ReaderPDFView: View {
     private var pdfSurface: some View {
         let surface = platformPDFView
             #if os(macOS)
-            .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true, turn: turnWithArrow))
+            .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true,
+                                          vertical: true, turn: turnWithArrow))
             .overlay { trackpadPageSlide }
             .overlay {
                 if let preview = revisionPreview {
@@ -2417,7 +2420,9 @@ struct ReaderPDFView: View {
     }
 
     private var pdfDocumentContent: some View {
+        #if os(iOS)
         let immersive = isImmersivePDF
+        #endif
         return Group {
             if locked {
                 ContentUnavailableView {
@@ -2434,49 +2439,49 @@ struct ReaderPDFView: View {
             } else if document == nil {
                 ContentUnavailableView("Could Not Read PDF", systemImage: "doc")
             } else {
-                pdfSurface
-                    .overlay {
-                        if showsPageTurnControls {
-                            #if os(macOS)
-                            let arrowVisibility: Binding<Bool>? = $pageArrowsVisible
-                            #else
-                            let arrowVisibility: Binding<Bool>? = nil
-                            #endif
-                            ReaderPageEdgeControls(canGoToPrevious: canTurnPage(false),
-                                                   canGoToNext: canTurnPage(true),
-                                                   trailingInset: showsPageEdgeControls ? positionRailInset : 0,
-                                                   reportedVisibility: arrowVisibility) { right in
-                                #if os(macOS)
-                                pane?.activate()
-                                turnWithArrow(right)
-                                #else
-                                turnAdjacentPage(right, viewport: pdfView.pageTurnViewport)
-                                #endif
-                            }
-                            #if os(iOS)
-                            .allowsHitTesting(!pdfView.usesStablePageTurns)
-                            #endif
-                        }
-                    }
-                    .overlay(alignment: .trailing) {
-                        if showsPageEdgeControls, !usesCompactPositionFooter, !immersive, let document {
+                Group {
+                    #if os(macOS)
+                    HStack(spacing: 0) {
+                        pdfSurface
+                        if verticalPositionRailWidth > 0, let document {
                             positionRail(for: document)
+                                .frame(maxHeight: .infinity)
+                                .background(.background)
                         }
                     }
-                    .overlay(alignment: .bottom) {
-                        if (usesCompactPositionFooter || immersive),
-                           let document, document.pageCount > 0 {
-                            compactPositionFooter(for: document, hidesWhenIdle: immersive)
+                    #else
+                    pdfSurface
+                        .overlay {
+                            if showsPageTurnControls {
+                                ReaderPageEdgeControls(canGoToPrevious: canTurnPage(false),
+                                                       canGoToNext: canTurnPage(true),
+                                                       trailingInset: showsPageEdgeControls ? positionRailInset : 0) { right in
+                                    turnAdjacentPage(right, viewport: pdfView.pageTurnViewport)
+                                }
+                                .allowsHitTesting(!pdfView.usesStablePageTurns)
+                            }
                         }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if showsPageEdgeControls, !usesCompactPositionFooter, !immersive,
-                           let document, document.pageCount > 0 {
-                            positionBadge(for: document)
+                        .overlay(alignment: .trailing) {
+                            if showsPageEdgeControls, !usesCompactPositionFooter, !immersive, let document {
+                                positionRail(for: document)
+                            }
                         }
-                    }
-                    .onAppear { pdfView.observePositionScroll(true) }
-                    .onDisappear { pdfView.observePositionScroll(false) }
+                        .overlay(alignment: .bottom) {
+                            if (usesCompactPositionFooter || immersive),
+                               let document, document.pageCount > 0 {
+                                compactPositionFooter(for: document, hidesWhenIdle: immersive)
+                            }
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if showsPageEdgeControls, !usesCompactPositionFooter, !immersive,
+                               let document, document.pageCount > 0 {
+                                positionBadge(for: document)
+                            }
+                        }
+                    #endif
+                }
+                .onAppear { pdfView.observePositionScroll(true) }
+                .onDisappear { pdfView.observePositionScroll(false) }
             }
         }
     }
@@ -2821,17 +2826,30 @@ struct ReaderPDFView: View {
 
     #endif
 
+    #if os(macOS)
+    private var verticalPositionRailWidth: CGFloat {
+        guard showsPageEdgeControls, !locked, let document, hasPositionRail(pageStops(for: document)) else { return 0 }
+        return ReaderPDFPositionRail.width
+    }
+    #endif
+
+    #if os(iOS)
     private var positionRailInset: CGFloat {
         guard !usesCompactPositionFooter, !isImmersivePDF, !locked,
               let document, hasPositionRail(pageStops(for: document)) else { return 0 }
         return ReaderPDFPositionRail.width
     }
 
-    private func hasPositionRail(_ stops: ReaderPDFPageStops) -> Bool {
-        mode.readerIsContinuous ? positionScrollMetrics != nil : stops.count > 1
-    }
-
     private var positionRailVisible: Bool { !isImmersivePDF }
+    #endif
+
+    private func hasPositionRail(_ stops: ReaderPDFPageStops) -> Bool {
+        #if os(macOS)
+        stops.count > 1
+        #else
+        mode.readerIsContinuous ? positionScrollMetrics != nil : stops.count > 1
+        #endif
+    }
 
     private func pageStops(for document: PDFDocument) -> ReaderPDFPageStops {
         #if os(macOS)
@@ -2846,7 +2864,13 @@ struct ReaderPDFView: View {
     @ViewBuilder
     private func positionRail(for document: PDFDocument) -> some View {
         let stops = pageStops(for: document)
+        #if os(macOS)
+        let scroll: ReaderPDFScrollMetrics? = nil
+        let visible = true
+        #else
         let scroll = mode.readerIsContinuous ? positionScrollMetrics : nil
+        let visible = positionRailVisible
+        #endif
         if hasPositionRail(stops) {
             ReaderPDFPositionRail(fraction: scroll?.fraction ?? stops.fraction(for: pageIndex),
                                   visibleFraction: scroll?.visibleFraction,
@@ -2857,16 +2881,21 @@ struct ReaderPDFView: View {
                                   },
                                   seek: { seekPositionRail($0, stops: stops) },
                                   step: { stepPositionRail($0, stops: stops) },
-                                  visible: positionRailVisible)
+                                  visible: visible)
                 .padding(.top, ReaderPDFPositionRail.topInset)
                 .padding(.bottom, ReaderPDFPositionRail.bottomInset)
+                #if os(macOS)
+                .background { ReaderPDFModeToolbarRegion().accessibilityHidden(true) }
+                #endif
                 .id(PositionRailIdentity(fingerprint: documentFingerprint, mode: mode))
         }
     }
 
+    #if os(iOS)
     private func compactPositionFooter(for document: PDFDocument, hidesWhenIdle: Bool) -> some View {
         let stops = pageStops(for: document)
         let showsOptions = usesCompactPositionFooter && isTabActive
+        let trailingControlWidth: CGFloat = showsOptions ? 48 : 0
         return VStack(spacing: 0) {
             if hasPositionRail(stops), let pages = stops.pages(containing: pageIndex) {
                 let fraction = mode.readerIsContinuous ? positionScrollMetrics?.fraction : nil
@@ -2879,7 +2908,7 @@ struct ReaderPDFView: View {
                                        seek: { seekPositionRail($0, stops: stops) },
                                        step: { stepPositionRail($0, stops: stops) },
                                        rightToLeft: false, visible: canUsePageArrows, floating: true,
-                                       hidesWhenIdle: hidesWhenIdle, trailingControlWidth: showsOptions ? 48 : 0,
+                                       hidesWhenIdle: hidesWhenIdle, trailingControlWidth: trailingControlWidth,
                                        inBottomStatusArea: true,
                                        pageJump: .init(count: document.pageCount, labels: { pdfPageLabels(in: document) },
                                                        go: { jumpToVisiblePage($0, in: document) }))
@@ -2908,17 +2937,8 @@ struct ReaderPDFView: View {
     private func pdfFooterOptions(for document: PDFDocument) -> some View {
         Menu {
             searchToolbarButton
-            #if os(macOS)
-            pdfSidebarButton
-            #else
             ReaderSidebarToggle(section: $localSidebarSection)
-            #endif
             displayOptionsMenu
-            #if os(macOS)
-            comparisonMenu
-            Button("Translate Selection", systemImage: "translate") { translateSelection() }
-                .disabled(!canExtractText || !selectedText)
-            #endif
             moreToolsActions(document, includesAI: true)
         } label: {
             ReaderRoundButtonLabel(symbol: "ellipsis")
@@ -2927,11 +2947,13 @@ struct ReaderPDFView: View {
         .accessibilityLabel("Reading Options")
         .accessibilityIdentifier("ReaderPDFReadingOptions")
     }
+    #endif
 
     private func pdfPageLabels(in document: PDFDocument) -> [String?] {
         (0..<document.pageCount).map { document.page(at: $0)?.label }
     }
 
+    #if os(iOS)
     private func pdfProgressPosition(_ pages: ClosedRange<Int>, in document: PDFDocument,
                                      fraction: Double? = nil) -> ReaderEbookPosition {
         var position = ReaderEbookPosition(fraction: fraction ?? pageStops(for: document).fraction(for: pages.lowerBound),
@@ -2943,32 +2965,6 @@ struct ReaderPDFView: View {
             position.authoredPage = labels.map(\.label).joined(separator: ", ")
         }
         return position
-    }
-
-    private struct PositionRailIdentity: Hashable {
-        let fingerprint: String
-        let mode: PDFDisplayMode
-    }
-
-    private func seekPositionRail(_ fraction: Double, stops: ReaderPDFPageStops) {
-        if mode.readerIsContinuous {
-            activatePositionPane()
-            readerDidNavigate()
-            pdfView.clearOCRSelection()
-            pdfView.clearPassageHighlights()
-            pdfView.scrollToPositionFraction(fraction)
-            captureReadingScroll()
-        } else if let target = stops.pages(at: fraction), !target.contains(pageIndex) {
-            activatePositionPane()
-            go(to: target.lowerBound, viewport: mode == .twoUp ? pdfView.pageTurnViewport : nil)
-        }
-    }
-
-    private func stepPositionRail(_ forward: Bool, stops: ReaderPDFPageStops) {
-        guard let page = stops.nextPage(from: pageIndex, forward: forward) else { return }
-        activatePositionPane()
-        if pdfView.usesStablePageTurns { turnWithArrow(forward) }
-        else { go(to: page) }
     }
 
     private func positionBadge(for document: PDFDocument, compactFooter: Bool = false) -> some View {
@@ -2996,10 +2992,34 @@ struct ReaderPDFView: View {
         .accessibilityLabel("Go to page")
         .accessibilityValue(description)
         .accessibilityIdentifier("ReaderPDFPagePosition")
-        #if os(macOS)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { positionBadgeSize = $0 }
-        #endif
         .padding(compactFooter ? 0 : 8)
+    }
+    #endif
+
+    private struct PositionRailIdentity: Hashable {
+        let fingerprint: String
+        let mode: PDFDisplayMode
+    }
+
+    private func seekPositionRail(_ fraction: Double, stops: ReaderPDFPageStops) {
+        if mode.readerIsContinuous {
+            activatePositionPane()
+            readerDidNavigate()
+            pdfView.clearOCRSelection()
+            pdfView.clearPassageHighlights()
+            pdfView.scrollToPositionFraction(fraction)
+            captureReadingScroll()
+        } else if let target = stops.pages(at: fraction), !target.contains(pageIndex) {
+            activatePositionPane()
+            go(to: target.lowerBound, viewport: mode == .twoUp ? pdfView.pageTurnViewport : nil)
+        }
+    }
+
+    private func stepPositionRail(_ forward: Bool, stops: ReaderPDFPageStops) {
+        guard let page = stops.nextPage(from: pageIndex, forward: forward) else { return }
+        activatePositionPane()
+        if pdfView.usesStablePageTurns { turnWithArrow(forward) }
+        else { go(to: page) }
     }
 
     private func positionDescription(_ range: ClosedRange<Int>?, in document: PDFDocument) -> Text {
@@ -3036,20 +3056,18 @@ struct ReaderPDFView: View {
         #if os(macOS)
         let visible = pane?.isVisible ?? isTabActive
         #else
-        #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad && controls?.hidden == true { return false }
-        #endif
         let visible = isTabActive
         #endif
         return visible && drawTool == nil && !choosingOCRRegion && !placingNote && placementPanel == nil
     }
 
+    #if os(iOS)
     private var showsPageTurnControls: Bool {
-        #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad { return canUsePageArrows }
-        #endif
         return showsPageEdgeControls
     }
+    #endif
 
     #if os(macOS)
     private var canFocusPageArrows: Bool { canUsePageArrows && pane?.isReading != false }
@@ -3057,7 +3075,7 @@ struct ReaderPDFView: View {
 
     private func turnWithArrow(_ right: Bool) {
         #if os(macOS)
-        if canUsePageArrows, canTurnWithTrackpad(), pdfView.animatePageTurn?(right != pdfView.displaysRTL) == true { return }
+        if canUsePageArrows, pdfView.animatePageTurn?(right) == true { return }
         #endif
         turnAdjacentPage(right, viewport: nil)
     }
@@ -3084,10 +3102,12 @@ struct ReaderPDFView: View {
     }
     #endif
 
+    #if os(iOS)
     private func canTurnPage(_ right: Bool) -> Bool {
         if mode == .singlePageContinuous || pdfView.usesStablePageTurns { return adjacentPDFPage(right) != nil }
         return right ? pdfView.canGoToNextPage : pdfView.canGoToPreviousPage
     }
+    #endif
 
     private func adjacentPDFPage(_ right: Bool) -> PDFPage? {
         guard let document, let page = pdfView.readingCurrentPage else { return nil }
@@ -3102,20 +3122,29 @@ struct ReaderPDFView: View {
         GeometryReader { geometry in
             let viewport = geometry.size
             let scene = trackpadScene(viewport: viewport)
-            ReaderSlidingPageTurn(scene: scene, animate: animateTrackpadTurns && !reduceMotion,
-                                  canTurn: { trackpadTarget(onRight: $0) != nil },
-                                  directTurn: { right in
-                if let page = trackpadTarget(onRight: right) { turnWithTrackpad(to: page) }
-            }, configureCommands: { pdfView.animatePageTurn = $0 }, tracksPagePaint: true,
-                                  paintedPresentation: readySlideIdentity) { right in
+            ReaderSlidingPageTurn(scene: scene, animate: animateTrackpadTurns && !reduceMotion, vertical: true,
+                                  acceptsScrollAt: { point in
+                                      pdfView.visibleRect.contains(pdfView.convert(point, from: nil))
+                                          && (pdfView.window?.contentView.map {
+                                              !ReaderPDFModeToolbarRegion.Region.contains(point, in: $0)
+                                          } ?? false)
+                                  },
+                                  canTurn: { forward in
+                                      !pdfView.canScrollWithinPage(verticallyForward: forward)
+                                          && trackpadTarget(forward: forward) != nil
+                                  },
+                                  directTurn: { forward in
+                                      if let page = trackpadTarget(forward: forward) { turnWithTrackpad(to: page) }
+                                  }, configureCommands: { pdfView.animatePageTurn = $0 }, tracksPagePaint: true,
+                                  paintedPresentation: readySlideIdentity) { forward in
                 guard let source = pdfView.readingCurrentPage,
-                      let target = trackpadTarget(onRight: right),
+                      let target = trackpadTarget(forward: forward),
                       let document = pdfView.document,
                       let pages = pageStops(for: document).pages(containing: document.index(for: target)),
                       let next = pdfView.slideScene(identity: UUID(), viewport: viewport, pages: pages, visible: false)
                 else { return nil }
                 return ReaderPageTurnDestination(scene: next) {
-                    guard pdfView.readingCurrentPage === source, trackpadTarget(onRight: right) === target else { return false }
+                    guard pdfView.readingCurrentPage === source, trackpadTarget(forward: forward) === target else { return false }
                     turnWithTrackpad(to: target, keepsPreview: true)
                     return true
                 }
@@ -3132,17 +3161,16 @@ struct ReaderPDFView: View {
         return pdfView.slideScene(identity: slideIdentity, viewport: viewport, pages: pages, visible: true)
     }
 
-    private func trackpadTarget(onRight: Bool) -> PDFPage? {
+    private func trackpadTarget(forward: Bool) -> PDFPage? {
         guard canUsePageArrows, canTurnWithTrackpad(), let document = pdfView.document,
               let page = pdfView.readingCurrentPage,
               let target = pageStops(for: document).nextPage(from: document.index(for: page),
-                                                             forward: onRight != pdfView.displaysRTL) else { return nil }
+                                                             forward: forward) else { return nil }
         return document.page(at: target)
     }
 
     private func canTurnWithTrackpad() -> Bool {
-        guard !pansPDF, (mode == .singlePage || mode == .twoUp), let page = pdfView.readingCurrentPage else { return false }
-        return pdfView.rowSize(for: page).width <= pdfView.bounds.width + 1
+        !pansPDF && (mode == .singlePage || mode == .twoUp)
     }
 
     private func turnWithTrackpad(to page: PDFPage, keepsPreview: Bool = false) {
@@ -3265,11 +3293,7 @@ struct ReaderPDFView: View {
                                      objectMenu: objectMenu,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
-                                     pane: showingPages ? nil : pane, showsPageEdgeControls: showsPageEdgeControls,
-                                     pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
-                                     positionRailInset: positionRailInset,
-                                     showsPositionRail: positionRailVisible,
-                                     showsBottomControls: usesCompactPositionFooter,
+                                     pane: showingPages ? nil : pane,
                                      turnWithArrow: keyboardTurn, pansPDF: (pane?.isVisible ?? isTabActive) && !showingPages && pansPDF,
                                      bookmarkCorners: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
                                          ? Array(bookmarkCorners.values) : [],
@@ -3918,12 +3942,6 @@ struct ReaderPDFView: View {
                     .pickerStyle(.segmented)
                     if mode.readerShowsSpread {
                         Toggle("Show first page alone", isOn: $showsFirstPageAlone)
-                    } else {
-                        Picker("Scroll", selection: $mode) {
-                            Text("Horizontal").tag(PDFDisplayMode.singlePage)
-                            Text("Vertical").tag(PDFDisplayMode.singlePageContinuous)
-                        }
-                        .pickerStyle(.segmented)
                     }
                 }
                 if let splitOptions {
@@ -4378,6 +4396,9 @@ struct ReaderPDFView: View {
 
     private var pageLayoutActions: some View {
         Picker("Layout", selection: $mode) {
+            #if os(macOS)
+            Text("Single Page").tag(PDFDisplayMode.singlePage)
+            #else
             if usesCompactPositionFooter {
                 Text("Horizontal Scroll").tag(PDFDisplayMode.singlePage)
                 Text("Vertical Scroll").tag(PDFDisplayMode.singlePageContinuous)
@@ -4385,6 +4406,7 @@ struct ReaderPDFView: View {
                 Text("Single Page").tag(PDFDisplayMode.singlePage)
                 Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
             }
+            #endif
             Text("Two Pages").tag(PDFDisplayMode.twoUp)
         }
     }
@@ -10226,12 +10248,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
     let pane: ReaderPDFPaneContext?
-    let showsPageEdgeControls: Bool
-    let pageArrowsVisible: Bool
-    let positionBadgeSize: CGSize
-    let positionRailInset: CGFloat
-    let showsPositionRail: Bool
-    let showsBottomControls: Bool
     let turnWithArrow: ((Bool) -> Void)?
     let pansPDF: Bool
     let bookmarkCorners: [CGRect]
@@ -10243,12 +10259,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var pane: ReaderPDFPaneContext?
         var didNavigate: (() -> Void)?
         var turnWithArrow: ((Bool) -> Void)?
-        private var showsPageEdgeControls = false
-        private var pageArrowsVisible = false
-        private var positionBadgeSize = CGSize.zero
-        private var positionRailInset: CGFloat = 0
-        private var showsPositionRail = false
-        private var showsBottomControls = false
         private var pansPDF = false
         private var bookmarkCorners: [CGRect] = []
         private var panPoint: CGPoint?
@@ -10270,21 +10280,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
 
         func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
-                    showsPageEdgeControls: Bool,
-                    pageArrowsVisible: Bool, positionBadgeSize: CGSize,
-                    positionRailInset: CGFloat, showsPositionRail: Bool,
-                    showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?,
+                    turnWithArrow: ((Bool) -> Void)?,
                     pansPDF: Bool, bookmarkCorners: [CGRect]) {
             self.view = view
             self.pane = pane
             self.didNavigate = didNavigate
             self.turnWithArrow = turnWithArrow
-            self.showsPageEdgeControls = showsPageEdgeControls
-            self.pageArrowsVisible = pageArrowsVisible
-            self.positionBadgeSize = positionBadgeSize
-            self.positionRailInset = positionRailInset
-            self.showsPositionRail = showsPositionRail
-            self.showsBottomControls = showsBottomControls
             self.pansPDF = pansPDF
             self.bookmarkCorners = bookmarkCorners
             if !pansPDF { endPan() }
@@ -10361,7 +10362,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                         receive(event)
                         if handleWord(event) || handleOCRDrag(event) { return nil }
                     } else {
-                        if handleOCRDrag(event) { return nil }
+                        if handleOCRDrag(event) || handleHorizontalPageScroll(event) { return nil }
                         receive(event)
                     }
                     return event
@@ -10533,7 +10534,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         }
 
         private func isPagePointer(at point: CGPoint, in view: ReaderPDFNavigationView) -> Bool {
-            view.visibleRect.contains(point) && !isPageArrow(at: point, in: view) && !isOverlaidControl(at: point, in: view)
+            view.visibleRect.contains(point) && !isOverlaidControl(at: point, in: view)
         }
 
         private func handleOCRDrag(_ event: NSEvent) -> Bool {
@@ -10598,12 +10599,28 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             }
             guard let turnWithArrow else { return false }
             let space = key == String(KeyEquivalent.space.character) && !(responder is NSControl)
-            let forward = space || key == String(KeyEquivalent.rightArrow.character)
-            guard forward || key == String(KeyEquivalent.leftArrow.character) else { return false }
+            if key == String(KeyEquivalent.leftArrow.character) || key == String(KeyEquivalent.rightArrow.character) {
+                return true
+            }
+            let forward = space || key == String(KeyEquivalent.downArrow.character) || key == String(KeyEquivalent.pageDown.character)
+            let backward = key == String(KeyEquivalent.upArrow.character) || key == String(KeyEquivalent.pageUp.character)
+            guard forward || backward else { return false }
             if !event.isARepeat {
                 pane?.activate()
                 turnWithArrow(forward)
             }
+            return true
+        }
+
+        private func handleHorizontalPageScroll(_ event: NSEvent) -> Bool {
+            guard event.type == .scrollWheel, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY),
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let view, let window = view.window, event.window === window,
+                  acceptsPagePointer(at: view.convert(event.locationInWindow, from: nil), in: view) else { return false }
+            if event.momentumPhase.isEmpty { pane?.activate() }
+            didNavigate?()
+            // PDFKit otherwise interprets lateral swipes as page changes at the horizontal edge.
+            view.panReadingViewport(by: CGSize(width: -event.scrollingDeltaX, height: 0))
             return true
         }
 
@@ -10637,25 +10654,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             }
         }
 
-        private func isPageArrow(at point: CGPoint, in view: PDFView) -> Bool {
-            showsPageEdgeControls && pageArrowsVisible
-                && ReaderPageEdgeControls.contains(point, in: view.bounds, trailingInset: positionRailInset)
-        }
-
         private func isOverlaidControl(at point: CGPoint, in view: PDFView) -> Bool {
             if let content = view.window?.contentView,
                ReaderPDFModeToolbarRegion.Region.contains(view.convert(point, to: nil), in: content) { return true }
-            let right = view.bounds.maxX - point.x
             let bottom = view.isFlipped ? view.bounds.maxY - point.y : point.y - view.bounds.minY
             let top = view.bounds.height - bottom
-            if bookmarkCorners.contains(where: { $0.contains(CGPoint(x: point.x, y: top)) }) { return true }
-            if showsBottomControls, bottom < max(ReaderEbookProgressBar.bottomStatusHeight, ReaderRoundButtonLabel.diameter) {
-                return true
-            }
-            guard showsPageEdgeControls, view.document?.isLocked == false else { return false }
-            let badge = (8...(8 + positionBadgeSize.width)).contains(right) && (8...(8 + positionBadgeSize.height)).contains(bottom)
-            return badge || (showsPositionRail && positionRailInset > 0 && right <= positionRailInset
-                && top >= ReaderPDFPositionRail.topInset && bottom >= ReaderPDFPositionRail.bottomInset)
+            return bookmarkCorners.contains { $0.contains(CGPoint(x: point.x, y: top)) }
         }
 
         private func receive(_ event: NSEvent) {
@@ -10726,10 +10730,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
-                                   showsPageEdgeControls: showsPageEdgeControls,
-                                   pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
-                                   positionRailInset: positionRailInset, showsPositionRail: showsPositionRail,
-                                   showsBottomControls: showsBottomControls,
                                    turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkCorners: bookmarkCorners)
     }
 
