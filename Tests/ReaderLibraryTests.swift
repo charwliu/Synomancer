@@ -3982,6 +3982,7 @@ struct ReaderLibraryTests {
         let linked = PDFDocument(url: landingFile)!
         let destination = linked.page(at: 0)?.annotations.compactMap { ($0.action as? PDFActionGoTo)?.destination ?? $0.destination }.first
         precondition(destination?.page === linked.page(at: 1))
+        try checkPDFLinkGeometry(pages: pages, file: landingFile, url: url, output: root.appending(path: "Moved Link.pdf"))
         print("Image and standard web and page links survived the library revision pipeline")
 
         // Place another image on the same page to make sure deletion only removes the selected image.
@@ -4133,6 +4134,26 @@ struct ReaderLibraryTests {
             }
         }
         print("Redacted exports rebuilt pages with no extractable text, link actions, or source objects")
+    }
+
+    private static func checkPDFLinkGeometry(pages: [String], file: URL, url: URL, output: URL) throws {
+        let document = PDFDocument(url: file)!
+        let page = document.page(at: 0)!
+        let link = page.annotations.first { $0.type == "Link" && ($0.action as? PDFActionURL)?.url == url }!
+        let target = ReaderPDFPageContent.ExistingLink(pageID: pages[0], bounds: link.bounds, occurrence: 0)
+        let changedBounds = CGRect(x: 40, y: 105, width: 112, height: 30)
+        let region = ReaderPDFPageContent.Region(pageID: pages[0], bounds: changedBounds)
+        let edit = ReaderPDFPageContent.Link(regions: [region], destination: .page(pages[0]),
+                                             replacing: target, preservesDestination: true)
+        let navigation = ReaderPDFInsertedPages(document: document, startingAt: 0)
+        try ReaderPDFPageContent.addLink(edit, to: document, pageIDs: pages)
+        try ReaderPDFExportData.writeSnapshot(of: document, to: output, insertedPages: navigation)
+        let reopened = PDFDocument(url: output)!
+        let moved = reopened.page(at: 0)!.annotations.filter { ($0.action as? PDFActionURL)?.url == url }
+        precondition(moved.count == 1 && moved[0].bounds == changedBounds)
+        precondition(reopened.page(at: 0)!.annotations.contains {
+            (($0.action as? PDFActionGoTo)?.destination ?? $0.destination)?.page === reopened.page(at: 1)
+        })
     }
 
     @MainActor

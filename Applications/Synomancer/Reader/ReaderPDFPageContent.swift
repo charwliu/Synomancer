@@ -163,6 +163,14 @@ enum ReaderPDFPageContent {
 
         let regions: [Region]
         let destination: Destination
+        var replacing: ExistingLink? = nil
+        var preservesDestination: Bool? = nil
+    }
+
+    struct ExistingLink: Codable, Equatable, Sendable {
+        let pageID: String
+        let bounds: CGRect
+        let occurrence: Int
     }
 
     enum Redaction: String, CaseIterable, Identifiable, Sendable {
@@ -174,6 +182,25 @@ enum ReaderPDFPageContent {
     static func addLink(_ edit: Link, to document: PDFDocument, pageIDs: [String]) throws {
         guard document.allowsDocumentChanges, !edit.regions.isEmpty, edit.regions.count <= 512 else {
             throw ReaderFailure.unsupportedPDFEdit
+        }
+        let previous: (PDFPage, PDFAnnotation)?
+        if let target = edit.replacing {
+            guard edit.regions.count == 1, edit.regions.first?.pageID == target.pageID,
+                  let index = pageIDs.firstIndex(of: target.pageID), let page = document.page(at: index) else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == target.bounds }
+            guard matches.indices.contains(target.occurrence) else { throw ReaderFailure.unsupportedPDFEdit }
+            previous = (page, matches[target.occurrence])
+        } else {
+            previous = nil
+        }
+        if edit.preservesDestination == true {
+            guard let (page, annotation) = previous, let region = edit.regions.first else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            annotation.bounds = try region.clipped(to: page)
+            return
         }
         let action: PDFActionURL?
         let destination: PDFDestination?
@@ -209,6 +236,7 @@ enum ReaderPDFPageContent {
             if let destination { annotation.destination = destination }
             return (page, annotation)
         }
+        if let (page, annotation) = previous { page.removeAnnotation(annotation) }
         for (page, annotation) in links { page.addAnnotation(annotation) }
     }
 

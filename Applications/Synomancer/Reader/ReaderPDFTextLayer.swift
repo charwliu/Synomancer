@@ -69,6 +69,24 @@ struct ReaderPDFInsertedPages {
         links[index, default: []].append(Link(index: ordinal, bounds: bounds, target: target, view: view))
     }
 
+    mutating func movePageLink(on page: Int, from originalBounds: CGRect, occurrence: Int, to bounds: CGRect) {
+        guard let candidates = links[page] else { return }
+        let matches = candidates.indices.filter { candidates[$0].bounds == originalBounds }
+        guard matches.indices.contains(occurrence) else { return }
+        let index = matches[occurrence]
+        let link = candidates[index]
+        links[page]?[index] = Link(index: link.index, bounds: bounds, target: link.target, view: link.view)
+    }
+
+    mutating func removePageLink(on page: Int, ordinal: Int) {
+        guard let entries = links[page] else { return }
+        links[page] = entries.compactMap { link in
+            guard link.index != ordinal else { return nil }
+            return Link(index: link.index > ordinal ? link.index - 1 : link.index,
+                        bounds: link.bounds, target: link.target, view: link.view)
+        }
+    }
+
     func name(on page: Int, at index: Int, bounds: CGRect) -> String? {
         guard let candidates = fields[page] else { return nil }
         let matching = candidates.filter { $0.bounds.matches(bounds) }

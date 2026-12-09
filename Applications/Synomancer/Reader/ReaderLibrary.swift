@@ -1318,10 +1318,25 @@ actor ReaderLibrary {
                                                            let index = edit.pages.firstIndex(of: anchor) {
             ReaderPDFInsertedPages(document: inserted, startingAt: index + 1)
         } else { nil }
+        if case .link(let link) = edit.command, link.replacing != nil {
+            insertedPages = ReaderPDFInsertedPages(document: document, startingAt: 0)
+            if link.preservesDestination != true, let target = link.replacing,
+               let index = edit.pages.firstIndex(of: target.pageID), let page = document.page(at: index) {
+                let matches = page.annotations.enumerated().filter { $0.element.type == "Link" && $0.element.bounds == target.bounds }
+                if matches.indices.contains(target.occurrence) {
+                    insertedPages?.removePageLink(on: index, ordinal: matches[target.occurrence].offset)
+                }
+            }
+        }
         let pages = try ReaderPDFEditing.replay(edit.command, document: document, pageIDs: edit.pages, inserted: inserted)
-        if case .link(let link) = edit.command, case .page(let id) = link.destination,
+        if case .link(let link) = edit.command, link.preservesDestination == true,
+           let original = link.replacing, let region = link.regions.first,
+           let index = pages.firstIndex(of: original.pageID), let page = document.page(at: index) {
+            let bounds = try region.clipped(to: page)
+            insertedPages?.movePageLink(on: index, from: original.bounds, occurrence: original.occurrence, to: bounds)
+        } else if case .link(let link) = edit.command, case .page(let id) = link.destination,
            let target = pages.firstIndex(of: id) {
-            var repairs = ReaderPDFInsertedPages()
+            var repairs = insertedPages ?? ReaderPDFInsertedPages()
             for (id, regions) in Dictionary(grouping: link.regions, by: \.pageID) {
                 guard let index = pages.firstIndex(of: id), let page = document.page(at: index),
                       page.annotations.count >= regions.count else { throw ReaderFailure.unsupportedPDFEdit }
