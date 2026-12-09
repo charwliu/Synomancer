@@ -6187,12 +6187,12 @@ struct ReaderPDFView: View {
               image.contains(pdfView.convert(point, to: page)) else { return nil }
         let editable = canEditBodyText
         let fingerprint = documentFingerprint
-        return ReaderPDFObjectMenu(items: [
+        return ReaderPDFObjectMenu(groups: [[
             .init(.cut, enabled: canExtractText && editable),
             .init(.copy, enabled: canExtractText),
             .init(.replace, enabled: editable),
             .init(.delete, enabled: editable)
-        ]) { action in
+        ]]) { action in
             guard hasPageImageTool, documentFingerprint == fingerprint, pageImageSelection == selection else { return }
             switch action {
             case .cut:
@@ -6214,18 +6214,22 @@ struct ReaderPDFView: View {
               let mark = annotation(at: point), let page = annotationPage(for: mark) else { return nil }
         let editable = canChangeAnnotationStatus
         let canRotate = mark.kind == .stamp || mark.kind == .signature || mark.kind == .textBox || mark.isInlineNote
-        var items: [ReaderPDFObjectMenu.Item] = [
-            .init(annotationIsCompleted(mark) ? .markIncomplete : .markCompleted, enabled: editable),
-            .init(.delete, enabled: editable),
+        var editing: [ReaderPDFObjectMenu.Item] = [.init(.delete, enabled: editable)]
+        if !mark.isHandwrittenSignature { editing.insert(.init(.copy, enabled: canExtractText), at: 0) }
+        let status: [ReaderPDFObjectMenu.Item] = [
+            .init(annotationIsCompleted(mark) ? .markIncomplete : .markCompleted, enabled: editable)
+        ]
+        let stacking: [ReaderPDFObjectMenu.Item] = [
             .init(.front, enabled: editable),
             .init(.back, enabled: editable)
         ]
-        if !mark.isHandwrittenSignature { items.insert(.init(.copy, enabled: canExtractText), at: 0) }
-        if ReaderPDFAnnotations.flippingArrow(mark) != nil { items.append(.init(.flipArrow, enabled: editable)) }
+        let transforms: [ReaderPDFObjectMenu.Item] = ReaderPDFAnnotations.flippingArrow(mark) == nil
+            ? [] : [.init(.flipArrow, enabled: editable)]
         let fingerprint = documentFingerprint
         let colors: ((ReaderPDFAnnotations.MarkupColor) -> Void)? = editable && mark.kind.isTextMarkup
             ? { changeMarkupColor($0, id: mark.id, fingerprint: fingerprint) } : nil
-        return ReaderPDFObjectMenu(items: items, rotate: canRotate ? editable : nil, colors: colors) { action in
+        return ReaderPDFObjectMenu(groups: [editing, status, stacking], transforms: transforms,
+                                   rotate: canRotate ? editable : nil, colors: colors) { action in
             guard documentFingerprint == fingerprint, let current = marks.first(where: { $0.id == mark.id }) else { return }
             if action == .copy {
                 _ = copyPDFAnnotation(current, on: page)
@@ -8352,6 +8356,7 @@ struct ReaderPDFView: View {
             }
             .disabled(writingMarks)
         }
+        Divider()
         Button("Remove Annotation", role: .destructive) {
             removeAnnotation(mark)
         }.disabled(writingMarks || !canAnnotate)
@@ -11141,14 +11146,17 @@ private final class ReaderPDFObjectMenu: NSObject {
         }
     }
 
-    private let items: [Item]
+    private let groups: [[Item]]
+    private let transforms: [Item]
     private let rotate: Bool?
     private let colors: ((ReaderPDFAnnotations.MarkupColor) -> Void)?
     private let perform: (Action) -> Void
 
-    init(items: [Item], rotate: Bool? = nil, colors: ((ReaderPDFAnnotations.MarkupColor) -> Void)? = nil,
+    init(groups: [[Item]], transforms: [Item] = [], rotate: Bool? = nil,
+         colors: ((ReaderPDFAnnotations.MarkupColor) -> Void)? = nil,
          perform: @escaping (Action) -> Void) {
-        self.items = items
+        self.groups = groups
+        self.transforms = transforms
         self.rotate = rotate
         self.colors = colors
         self.perform = perform
@@ -11157,7 +11165,14 @@ private final class ReaderPDFObjectMenu: NSObject {
     func popUp(with event: NSEvent, in view: NSView) {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for item in items { add(item, to: menu) }
+        for group in groups where !group.isEmpty {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            for item in group { add(item, to: menu) }
+        }
+        if !transforms.isEmpty || colors != nil || rotate != nil {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            for item in transforms { add(item, to: menu) }
+        }
         if colors != nil {
             let submenu = NSMenu()
             for color in ReaderPDFAnnotations.MarkupColor.allCases {
