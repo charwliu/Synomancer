@@ -26,6 +26,7 @@ enum ReaderPDFPageContent {
         var name: String? = nil
         var quarterTurns: Int? = nil
         var preserveAspectRatio: Bool? = nil
+        var removesTarget: Bool? = nil
 
         func graphicsImage() throws -> CGImage {
             guard let data, !data.isEmpty, data.count <= Self.maximumBytes,

@@ -592,7 +592,7 @@ struct ReaderPDFView: View {
         }
     }
 
-    private struct PageImageSelection {
+    private struct PageImageSelection: Equatable {
         let pageID: String
         let imageID: ReaderPDFPageContent.ImageID
     }
@@ -2749,6 +2749,12 @@ struct ReaderPDFView: View {
         let cursor: ((CGPoint) -> NSCursor?)? = if (pane?.isVisible ?? isTabActive) && !showingPages {
             { point in annotationCursor(at: point) }
         } else { nil }
+        let deleteImage: (() -> Void)? = if canDeletePageImage {
+            { deleteSelectedPageImage() }
+        } else { nil }
+        let imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)? = if pageContentTool == .image {
+            { imageContextMenu(at: $0) }
+        } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
@@ -2758,6 +2764,8 @@ struct ReaderPDFView: View {
                                      dragNote: dragNote,
                                      annotationCursor: cursor,
                                      inlineTextDragCursor: inlineTextDragCursor,
+                                     deleteImage: deleteImage,
+                                     imageMenu: imageMenu,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      toggleControls: pane == nil ? toggleControls : nil,
@@ -4803,6 +4811,8 @@ struct ReaderPDFView: View {
     private func updatePageImageDrag(_ value: DragGesture.Value) {
         guard canEditBodyText else { return }
         if pageImageDrag == nil, pageContentDrag == nil {
+            pane?.activate()
+            pdfView.window?.makeFirstResponder(pdfView)
             let start = value.startLocation
             if let frame = pageImageFrame, let handle = pageImageHandle(at: start, in: frame) {
                 pageImageDrag = handle
@@ -4923,7 +4933,8 @@ struct ReaderPDFView: View {
                 Button("Rotate Left", systemImage: "rotate.left") { rotatePageImage(1) }
                 Button("Rotate Right", systemImage: "rotate.right") { rotatePageImage(-1) }
             }
-            Button("Replace…", systemImage: "photo.on.rectangle") { importingPageImage = true }
+            Button("Replace…", systemImage: "photo.on.rectangle", action: replaceSelectedPageImage)
+                .disabled(!canDeletePageImage)
             Button("Export…", systemImage: "square.and.arrow.up", action: exportPageImage)
             Button("Crop…", systemImage: "crop") {
                 pageImageCrop = nil
@@ -4938,6 +4949,66 @@ struct ReaderPDFView: View {
             if !pageContentRegions.isEmpty {
                 Button("Choose Image…", systemImage: "photo") { importingPageImage = true }
             }
+        }
+        if pageImageSelection != nil {
+            Button("Delete Image", systemImage: "trash", role: .destructive, action: deleteSelectedPageImage)
+                .disabled(!canDeletePageImage)
+        }
+    }
+
+    private var canDeletePageImage: Bool {
+        isTabActive && !showingPages && !pansPDF && !croppingPageImage && !importingPageImage
+            && (pane?.isReading ?? true) && pageContentTool == .image && canEditBodyText
+            && pageImageSelection != nil && pageImageDrag == nil
+    }
+
+    private func deleteSelectedPageImage() {
+        guard canDeletePageImage, let (selection, _, image) = selectedPageImage() else { return }
+        let region = ReaderPDFPageContent.Region(pageID: selection.pageID, bounds: image.bounds)
+        performEdit(.image(.init(region: region, data: nil, target: selection.imageID, removesTarget: true)))
+    }
+
+    private func replaceSelectedPageImage() {
+        guard canDeletePageImage else { return }
+        importingPageImage = true
+    }
+
+    private func imageContextMenu(at point: CGPoint) -> ReaderPDFImageMenu? {
+        guard isTabActive, !showingPages, !pansPDF, !croppingPageImage, !importingPageImage,
+              pageContentTool == .image, pageImageDrag == nil, !revisionIsBusy,
+              let (selection, page, image) = selectedPageImage(), pdfView.page(for: point, nearest: false) === page,
+              image.contains(pdfView.convert(point, to: page)) else { return nil }
+        let editable = canEditBodyText
+        let fingerprint = documentFingerprint
+        return ReaderPDFImageMenu(copyAllowed: canExtractText, editable: editable) { action in
+            guard pageContentTool == .image, documentFingerprint == fingerprint, pageImageSelection == selection else { return }
+            switch action {
+            case .cut:
+                if canDeletePageImage && copySelectedPageImage() { deleteSelectedPageImage() }
+            case .copy:
+                _ = copySelectedPageImage()
+            case .replace:
+                replaceSelectedPageImage()
+            case .delete:
+                deleteSelectedPageImage()
+            }
+        }
+    }
+
+    private func copySelectedPageImage() -> Bool {
+        guard canExtractText, let (selection, page, image) = selectedPageImage() else { return false }
+        do {
+            let pixels = try ReaderPDFPageContent.imagePixels(for: selection.imageID, on: page, maximumSide: 8192)
+            let data = try ReaderPDFPageContent.pngData(for: image.preview(using: pixels, pageRotation: page.rotation) ?? pixels)
+            let item = NSPasteboardItem()
+            guard item.setData(data, forType: .png) else { throw ReaderFailure.unsupportedPDFEdit }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.writeObjects([item]) else { throw ReaderFailure.unsupportedPDFEdit }
+            return true
+        } catch {
+            operationError = error.localizedDescription
+            return false
         }
     }
 
@@ -7671,8 +7742,12 @@ struct ReaderPDFView: View {
             undoRevisions.append(edit.parentID)
             redoRevisions.removeAll()
             #if os(macOS)
-            if pageContentTool == .image, case .image(let image) = edit.command, let name = image.name {
-                pageImageSelection = .init(pageID: image.region.pageID, imageID: .init(name: name, occurrence: 0))
+            if pageContentTool == .image, case .image(let image) = edit.command {
+                if image.removesTarget == true {
+                    setPageImageSelection(nil)
+                } else if let name = image.name {
+                    pageImageSelection = .init(pageID: image.region.pageID, imageID: .init(name: name, occurrence: 0))
+                }
             }
             #endif
             let keepsViewport: Bool
@@ -7898,6 +7973,54 @@ private extension PDFView {
 }
 
 #if os(macOS)
+@MainActor
+private final class ReaderPDFImageMenu: NSObject {
+    enum Action: Int, CaseIterable {
+        case cut, copy, replace, delete
+
+        var title: String {
+            switch self {
+            case .cut: String(localized: "Cut")
+            case .copy: String(localized: "Copy")
+            case .replace: String(localized: "Replace…")
+            case .delete: String(localized: "Delete")
+            }
+        }
+    }
+
+    private let copyAllowed: Bool
+    private let editable: Bool
+    private let perform: (Action) -> Void
+
+    init(copyAllowed: Bool, editable: Bool, perform: @escaping (Action) -> Void) {
+        self.copyAllowed = copyAllowed
+        self.editable = editable
+        self.perform = perform
+    }
+
+    func popUp(with event: NSEvent, in view: NSView) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for action in Action.allCases {
+            let item = menu.addItem(withTitle: action.title, action: #selector(choose(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = action.rawValue
+            switch action {
+            case .cut: item.isEnabled = copyAllowed && editable
+            case .copy: item.isEnabled = copyAllowed
+            case .replace, .delete: item.isEnabled = editable
+            }
+        }
+        withExtendedLifetime(self) {
+            NSMenu.popUpContextMenu(menu, with: event, for: view)
+        }
+    }
+
+    @objc private func choose(_ item: NSMenuItem) {
+        if let action = Action(rawValue: item.tag) { perform(action) }
+    }
+}
+
 private struct ReaderPDFNoteDrag {
     let click: () -> Void
     let preview: (CGPoint?) -> Void
@@ -7920,6 +8043,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
     let annotationCursor: ((CGPoint) -> NSCursor?)?
     let inlineTextDragCursor: () -> NSCursor?
+    let deleteImage: (() -> Void)?
+    let imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)?
     let ocrSelectionPage: (Int) -> ReaderPDFOCRSelection.Page?
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
@@ -7966,6 +8091,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
         var annotationCursor: ((CGPoint) -> NSCursor?)?
         var inlineTextDragCursor: (() -> NSCursor?)?
+        var deleteImage: (() -> Void)?
+        var imageMenu: ((CGPoint) -> ReaderPDFImageMenu?)?
         private var appliedAnnotationCursor: NSCursor?
         private var annotationTrackingArea: NSTrackingArea?
         private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
@@ -7998,7 +8125,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             }
             if applyMarkupOnSelection == nil { markupMouseDown = nil }
             if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords
-                && selectAnnotation == nil && dragNote == nil && annotationCursor == nil {
+                && selectAnnotation == nil && dragNote == nil && annotationCursor == nil && deleteImage == nil && imageMenu == nil {
                 stop()
                 return
             }
@@ -8028,7 +8155,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                         return event
                     default: break
                     }
-                    if handlePan(event) || handleNoteDrag(event) { return nil }
+                    if handleImageMenu(event) || handlePan(event) || handleNoteDrag(event) { return nil }
                     if let pdf = self.view, event.window === pdf.window {
                         let point = pdf.convert(event.locationInWindow, from: nil)
                         if pdf.bounds.contains(point) {
@@ -8271,12 +8398,18 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         }
 
         private func handlePageKey(_ event: NSEvent) -> Bool {
-            guard event.type == .keyDown, let turnWithArrow, let view, let window = view.window, event.window === window,
+            guard event.type == .keyDown, let view, let window = view.window, event.window === window,
                   !view.isHiddenOrHasHiddenAncestor,
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
                   let responder = window.firstResponder as? NSView, responder.isDescendant(of: view),
                   !(responder is NSTextView) else { return false }
             let key = event.charactersIgnoringModifiers
+            if let deleteImage,
+               [KeyEquivalent.delete, .deleteForward].contains(where: { String($0.character) == key }) {
+                if !event.isARepeat { deleteImage() }
+                return true
+            }
+            guard let turnWithArrow else { return false }
             let space = key == String(KeyEquivalent.space.character) && !(responder is NSControl)
             let forward = space || key == String(KeyEquivalent.rightArrow.character)
             guard forward || key == String(KeyEquivalent.leftArrow.character) else { return false }
@@ -8284,6 +8417,20 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 pane?.activate()
                 turnWithArrow(forward)
             }
+            return true
+        }
+
+        private func handleImageMenu(_ event: NSEvent) -> Bool {
+            let controlClick = event.type == .leftMouseDown && event.modifierFlags.contains(.control)
+            guard event.type == .rightMouseDown || controlClick, let imageMenu, let view, let window = view.window,
+                  event.window === window, !view.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+                  window.contentLayoutRect.contains(event.locationInWindow) else { return false }
+            let point = view.convert(event.locationInWindow, from: nil)
+            guard isPagePointer(at: point, in: view), let menu = imageMenu(point) else { return false }
+            pane?.activate()
+            window.makeFirstResponder(view)
+            pendingToggle?.cancel()
+            menu.popUp(with: event, in: view)
             return true
         }
 
@@ -8417,6 +8564,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         context.coordinator.dragNote = dragNote
         context.coordinator.annotationCursor = annotationCursor
         context.coordinator.inlineTextDragCursor = inlineTextDragCursor
+        context.coordinator.deleteImage = deleteImage
+        context.coordinator.imageMenu = imageMenu
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
@@ -8442,6 +8591,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         coordinator.dragNote = nil
         coordinator.annotationCursor = nil
         coordinator.inlineTextDragCursor = nil
+        coordinator.deleteImage = nil
+        coordinator.imageMenu = nil
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false

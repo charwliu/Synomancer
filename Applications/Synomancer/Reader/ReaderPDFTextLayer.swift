@@ -1308,7 +1308,8 @@ extension ReaderPDFPageContent {
         return nil
     }
 
-    private static func imageDraws(in content: Data, resources: CGPDFDictionaryRef) throws -> [ImageDraw] {
+    private static func imageDraws(in content: Data, resources: CGPDFDictionaryRef,
+                                   includingDegenerate: Bool = false) throws -> [ImageDraw] {
         var imageNames = Set<String>()
         CGPDFDictionaryApplyBlock(resources, { name, object, _ in
             var stream: CGPDFStreamRef?
@@ -1352,9 +1353,10 @@ extension ReaderPDFPageContent {
                     occurrences[name] = occurrence + 1
                     let image = PlacedImage(id: .init(name: name, occurrence: occurrence), transform: transform)
                     let determinant = transform.a * transform.d - transform.b * transform.c
-                    if determinant.isFinite, abs(determinant) > 0.000001,
-                       [image.bounds.minX, image.bounds.minY, image.bounds.width, image.bounds.height]
-                        .allSatisfy({ $0.isFinite && abs($0) <= 1e7 }) {
+                    let usable = determinant.isFinite && abs(determinant) > 0.000001
+                        && [image.bounds.minX, image.bounds.minY, image.bounds.width, image.bounds.height]
+                            .allSatisfy { $0.isFinite && abs($0) <= 1e7 }
+                    if includingDegenerate || usable {
                         draws.append(.init(image: image, range: nameToken.range.lowerBound..<token.value.range.upperBound))
                     }
                 }
@@ -1377,19 +1379,25 @@ extension ReaderPDFPageContent {
 
     static func documentWithoutImage(_ id: ImageID, at index: Int, in source: Data) throws -> PDFDocument {
         guard let original = PDFDocument(data: source), let page = original.page(at: index)?.pageRef,
-              let resources = imageResources(on: page) else { throw ReaderFailure.unsupportedPDFEdit }
-        var content = try ReaderPDFBodyText.pageContent(page)
-        guard let draw = try imageDraws(in: content, resources: resources).first(where: { $0.image.id == id }) else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        content.replaceSubrange(draw.range, with: [UInt8(32)])
-        var output = try IncrementalPDF(source: source)
-        try output.replaceBodyContent(content, generated: nil, on: index)
-        let bytes = try output.finish()
-        guard let document = PDFDocument(data: bytes), document.pageCount == original.pageCount else {
+              let document = PDFDocument(data: try removingImage(id, on: index, page: page, source: source)),
+              document.pageCount == original.pageCount else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         return document
+    }
+
+    private static func removingImage(_ id: ImageID, on index: Int, page: CGPDFPage, source: Data) throws -> Data {
+        guard let resources = imageResources(on: page) else { throw ReaderFailure.unsupportedPDFEdit }
+        var content = try ReaderPDFBodyText.pageContent(page)
+        let draws = try imageDraws(in: content, resources: resources, includingDegenerate: true)
+        guard let draw = draws.first(where: { $0.image.id == id }) else { throw ReaderFailure.unsupportedPDFEdit }
+        content.replaceSubrange(draw.range, with: [UInt8(32)])
+        var output = try IncrementalPDF(source: source)
+        // Imported PDF forms and patterns can share page resources. Only prune an app-created name.
+        let appImage = id.name.hasPrefix("SynomancerImage") || id.name.hasPrefix("SynomancerText")
+        let unused = appImage && !draws.contains { $0.image.id.name == id.name && $0.image.id != id }
+        try output.replaceBodyContent(content, generated: nil, on: index, removingImageName: unused ? id.name : nil)
+        return try output.finish()
     }
 
     static func imagePixels(for id: ImageID, on page: PDFPage, maximumSide: Int = 4096) throws -> CGImage {
@@ -1442,6 +1450,20 @@ extension ReaderPDFPageContent {
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
         guard let document = PDFDocument(data: source), let page = document.page(at: index),
               let pageRef = page.pageRef else { throw ReaderFailure.unsupportedPDFEdit }
+        let bytes: Data
+        if edit.removesTarget == true {
+            guard let target = edit.target else { throw ReaderFailure.unsupportedPDFEdit }
+            bytes = try removingImage(target, on: index, page: pageRef, source: source)
+        } else {
+            bytes = try writingImage(edit, on: index, page: page, pageRef: pageRef, source: source)
+        }
+        guard let proof = PDFDocument(data: bytes), proof.pageCount == document.pageCount,
+              proof.page(at: index)?.string == page.string else { throw ReaderFailure.unsupportedPDFEdit }
+        try bytes.write(to: file, options: .atomic)
+    }
+
+    private static func writingImage(_ edit: Image, on index: Int, page: PDFPage, pageRef: CGPDFPage,
+                                     source: Data) throws -> Data {
         let content = try ReaderPDFBodyText.pageContent(pageRef)
         let region = try edit.region.clipped(to: page)
         var output = try IncrementalPDF(source: source)
@@ -1453,10 +1475,7 @@ extension ReaderPDFPageContent {
             try output.replaceBodyContent(content, generated: imagePDF(image, in: region, page: page),
                                           on: index, imageName: edit.name ?? ImageID.makeName())
         }
-        let bytes = try output.finish()
-        guard let proof = PDFDocument(data: bytes), proof.pageCount == document.pageCount,
-              proof.page(at: index)?.string == page.string else { throw ReaderFailure.unsupportedPDFEdit }
-        try bytes.write(to: file, options: .atomic)
+        return try output.finish()
     }
 
     private static func updateImage(_ edit: Image, target: ImageID, region: CGRect, content: Data, page: CGPDFPage,
@@ -1671,7 +1690,8 @@ private struct IncrementalPDF {
         appended[page.reference] = serialize(entries)
     }
 
-    mutating func replaceBodyContent(_ content: Data, generated: Data?, on index: Int, imageName: String? = nil) throws {
+    mutating func replaceBodyContent(_ content: Data, generated: Data?, on index: Int, imageName: String? = nil,
+                                     removingImageName: String? = nil) throws {
         let pages = try pages()
         guard pages.indices.contains(index) else { throw ReaderFailure.unsupportedPDFBodyText }
         let page = pages[index]
@@ -1685,6 +1705,16 @@ private struct IncrementalPDF {
             updated.append(content)
             updated.append(Data("\nQ\n".utf8))
             updated.append(added)
+        } else if let removingImageName, let original = page.resources {
+            let old = try dictionary(original)
+            if let xObject = old["XObject"] {
+                var xObjects = try dictionary(xObject).mapValues(raw)
+                // Leave an empty page-local XObject dictionary when the final reference is removed.
+                xObjects.removeValue(forKey: removingImageName)
+                var resources = old.mapValues(raw)
+                resources["XObject"] = serialize(xObjects)
+                entries["Resources"] = serialize(resources)
+            }
         }
         writePageContent(updated, entries: entries, on: page)
     }

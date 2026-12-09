@@ -3948,7 +3948,35 @@ struct ReaderLibraryTests {
         precondition(destination?.page === linked.page(at: 1))
         print("Image and standard web and page links survived the library revision pipeline")
 
-        let bytes = try Data(contentsOf: landingFile)
+        // Place another image on the same page to make sure deletion only removes the selected image.
+        let otherName = ReaderPDFPageContent.ImageID.makeName()
+        let otherImage = ReaderPDFPageContent.Region(pageID: pages[0], bounds: CGRect(x: 15, y: 25, width: 75, height: 35))
+        try ReaderPDFExportData.writeSnapshot(of: linked, to: snapshot)
+        let addOther = try await library.queuePDFEdit(.image(.init(region: otherImage, data: cropData, name: otherName)),
+            input: snapshot, inserted: nil, scope: book.generation, expectedParent: withLanding.id, pages: pages)
+        let twoImages = try await library.commitPDFEdit(addOther).revision
+        let twoImagesFile = try await library.file(for: twoImages)
+        let twoImagesDocument = PDFDocument(url: twoImagesFile)!
+        let twoImagesPage = twoImagesDocument.page(at: 0)!
+        precondition(Set(ReaderPDFPageContent.placedImages(on: twoImagesPage).map(\.id.name)) == Set([otherName, newImageName]))
+        try ReaderPDFExportData.writeSnapshot(of: twoImagesDocument, to: snapshot)
+        let remove = ReaderPDFPageContent.Image(region: moved, data: nil, target: replacement.id, removesTarget: true)
+        let removeImage = try await library.queuePDFEdit(.image(remove), input: snapshot, inserted: nil,
+            scope: book.generation, expectedParent: twoImages.id, pages: pages)
+        let deletion = try await library.commitPDFEdit(removeImage)
+        precondition(deletion.selected && deletion.revision.parentID == twoImages.id)
+        let deletionFile = try await library.file(for: deletion.revision)
+        let deletionDocument = PDFDocument(url: deletionFile)!
+        let deletionPage = deletionDocument.page(at: 0)!
+        precondition(ReaderPDFPageContent.placedImages(on: deletionPage).map(\.id.name) == [otherName])
+        precondition(deletionPage.string == twoImagesPage.string && deletionPage.annotations.count == twoImagesPage.annotations.count)
+        precondition(deletionDocument.page(at: 1)?.string == twoImagesDocument.page(at: 1)?.string)
+        try await library.choosePDFRevision(twoImages.id, for: book.id, expected: deletion.revision.id)
+        let restored = try await library.preparePDFReadingRevision(twoImages.id, for: book.generation) { _ in }
+        precondition(restored?.revision?.id == twoImages.id)
+        print("PDF image deletion removed the selected image, preserved the other image and links, and retained the undo revision")
+
+        let bytes = try Data(contentsOf: deletionFile)
         for style in ReaderPDFPageContent.Redaction.allCases {
             let output = try await ReaderPDFPageContent.redactedCopy(of: bytes, pages: pages, regions: [linkRegion], style: style)
             let redacted = PDFDocument(data: output)!
