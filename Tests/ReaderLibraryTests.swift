@@ -4812,6 +4812,44 @@ struct ReaderLibraryTests {
         precondition(wide.callout?.attachment.x == wide.bounds.minX)
         let minimum = try expect(ReaderPDFAnnotations.resizingCallout(wide, by: -1_000, fromMinimum: false, in: crop))
         precondition(minimum.bounds.width == 24 && minimum.bounds.minX == wide.bounds.minX)
+        var edited = narrow
+        edited.contents = "中文"
+        ReaderPDFAnnotations.fitCalloutText(&edited, in: crop)
+        precondition(edited.bounds.height < narrow.bounds.height && edited.bounds.maxY == narrow.bounds.maxY)
+        precondition(edited.callout?.attachment.x == edited.bounds.minX && edited.callout?.tip == narrow.callout?.tip)
+        let oneLineHeight = edited.bounds.height
+        edited.contents = "中文\nCallout"
+        ReaderPDFAnnotations.fitCalloutText(&edited, in: crop)
+        precondition(edited.bounds.height > oneLineHeight)
+        let twoLineHeight = edited.bounds.height
+        edited.textStyle?.size = 28
+        ReaderPDFAnnotations.fitCalloutText(&edited, in: crop)
+        precondition(edited.bounds.height > twoLineHeight)
+        // With extra room above and below, the glyphs stay centered at the same page position.
+        var centered = wide
+        centered.contents = "Callout 中文"
+        centered.textStyle?.foreground = .init(red: 0, green: 0, blue: 1, alpha: 1)
+        ReaderPDFAnnotations.fitCalloutText(&centered, in: crop)
+        var taller = centered
+        taller.bounds = taller.bounds.insetBy(dx: 0, dy: -16)
+        func textRows(_ mark: ReaderPDFMark) throws -> [Int] {
+            let layer = try expect(CGContext(data: nil, width: 500, height: 500, bitsPerComponent: 8, bytesPerRow: 2_000,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let annotation = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page))
+            annotation.draw(with: .cropBox, in: layer)
+            let rgba = try expect(layer.data).assumingMemoryBound(to: UInt8.self)
+            return (0..<layer.height).filter { y in
+                (0..<layer.width).contains { x in
+                    let offset = y * layer.bytesPerRow + x * 4
+                    return rgba[offset + 2] > 128 && rgba[offset] < 64
+                }
+            }
+        }
+        let centeredRows = try textRows(centered)
+        precondition(!centeredRows.isEmpty)
+        let tallerRows = try textRows(taller)
+        precondition(centeredRows == tallerRows)
         text = wide
 
         let points = [CGPoint(x: 50, y: 70), CGPoint(x: 110, y: 145), CGPoint(x: 180, y: 75)]

@@ -2306,6 +2306,7 @@ struct ReaderPDFView: View {
         let callout = Binding(get: { selectedCallout ?? geometry }, set: { updated in
             if textBoxDraft != nil {
                 textBoxDraft?.callout = updated
+                refreshSelectedAnnotationFrame()
                 if styledMarkID == nil {
                     calloutDefaults.width = updated.width
                     calloutDefaults.borderLine = updated.borderLine
@@ -2964,8 +2965,16 @@ struct ReaderPDFView: View {
         refreshBodyTextFrame()
         var frame: CGRect?
         var markupFrames: [CGRect] = []
-        if let draft = textBoxDraft, let page = annotationPage(for: draft) {
-            let bounds = draft.callout == nil ? (noteToEdit.flatMap { renderedMarks[$0.id]?.bounds } ?? draft.bounds) : draft.bounds
+        if var draft = textBoxDraft, let page = annotationPage(for: draft) {
+            let bounds: CGRect
+            if draft.callout != nil {
+                draft.contents = String(noteText.prefix(4_000))
+                draft.textStyle = textStyle
+                ReaderPDFAnnotations.fitCalloutText(&draft, in: page.bounds(for: .cropBox))
+                bounds = draft.bounds
+            } else {
+                bounds = noteToEdit.flatMap { renderedMarks[$0.id]?.bounds } ?? draft.bounds
+            }
             frame = annotationFrame(bounds, on: page)
         } else if let styledMarkID, let annotation = renderedMarks[styledMarkID], let page = annotation.page {
             let mark = drawingPreview ?? marks.first { $0.id == styledMarkID }.map(previewingAnnotationStyle)
@@ -7706,23 +7715,26 @@ struct ReaderPDFView: View {
 
     private var inlineEditorFrame: CGRect? {
         selectedAnnotationFrame.map { frame in
-            CGRect(origin: frame.origin, size: CGSize(width: max(56, frame.width), height: max(26, frame.height)))
+            if textBoxDraft?.callout != nil { return frame }
+            return CGRect(origin: frame.origin, size: CGSize(width: max(56, frame.width), height: max(26, frame.height)))
         }
     }
 
     private func inlineTextEditor(frame: CGRect) -> some View {
-        let width = max(56, frame.width)
-        let height = max(26, frame.height)
-        let size = max(6, textStyle.size * pdfView.scaleFactor)
+        let callout = textBoxDraft?.callout
+        let width = callout == nil ? max(56, frame.width) : frame.width
+        let height = callout == nil ? max(26, frame.height) : frame.height
+        let scaledSize = textStyle.size * pdfView.scaleFactor
+        let size = callout == nil ? max(6, scaledSize) : scaledSize
         let font = textStyle.fontName.map { Font.custom($0, size: size) } ?? .system(size: size)
-        let padding = max(2, 4 * pdfView.scaleFactor)
+        let padding = callout.map { $0.textHorizontalInset * pdfView.scaleFactor } ?? max(2, 4 * pdfView.scaleFactor)
         return TextField("Annotation Text", text: $noteText, axis: .vertical)
             .textFieldStyle(.plain)
             .font(font)
             .foregroundStyle(textStyle.foreground?.swiftUI ?? .black)
             .padding(.horizontal, padding)
             .frame(width: width, alignment: .leading)
-            .frame(minHeight: height, alignment: .leading)
+            .frame(minHeight: height, maxHeight: callout == nil ? nil : height, alignment: .leading)
             .background { Color.white.overlay(textStyle.background?.swiftUI ?? .clear) }
             .overlay { Rectangle().strokeBorder(Color.accentColor) }
             .position(x: frame.minX + width / 2, y: frame.minY + height / 2)
@@ -7730,6 +7742,7 @@ struct ReaderPDFView: View {
             .onSubmit { finishInlineTextEdit(save: true) }
             .onExitCommand(perform: exitAnnotationMode)
             .background(inlineTextSaveShortcut)
+            .onChange(of: noteText) { if callout != nil { refreshSelectedAnnotationFrame() } }
             .task { textEditorFocused = true }
     }
 
@@ -7871,7 +7884,7 @@ struct ReaderPDFView: View {
         guard save, canAnnotate else { return }
         guard !contents.isEmpty || original != nil else { return }
         var updated = draft
-        if !contents.isEmpty { updated.contents = contents }
+        if !contents.isEmpty || updated.callout != nil { updated.contents = contents }
         updated.textStyle = textStyle
         if updated.callout != nil, let page = annotationPage(for: updated) {
             ReaderPDFAnnotations.fitCalloutText(&updated, in: page.bounds(for: .cropBox))
@@ -10279,7 +10292,7 @@ struct ReaderPDFView: View {
     private func saveNote() {
         let text = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         defer { noteToEdit = nil; textBoxDraft = nil; positionedNote = nil }
-        guard !text.isEmpty, canAnnotate else { return }
+        guard canAnnotate, !text.isEmpty || noteToEdit?.callout != nil else { return }
         let contents = String(text.prefix(4_000))
         let existing = noteToEdit ?? textBoxDraft
         let fontSize: CGFloat?
@@ -10379,7 +10392,9 @@ struct ReaderPDFView: View {
         guard style.isValid, style != textStyle else { return }
         textStyle = style
         if styledMarkID == nil && (drawTool == .callout || textBoxDraft?.callout != nil) { calloutTextDefaults = style }
-        if textBoxDraft == nil {
+        if textBoxDraft?.callout != nil {
+            refreshSelectedAnnotationFrame()
+        } else if textBoxDraft == nil {
             if let callout = selectedCallout, styledMarkID != nil { queueAnnotationStyle(.callout(callout, style)) }
             else { queueAnnotationStyle(.text(style)) }
         }

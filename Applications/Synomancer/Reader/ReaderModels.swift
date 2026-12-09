@@ -894,6 +894,7 @@ struct ReaderPDFCallout: Codable, Equatable, Sendable {
     var borderLine: ReaderPDFShapeStyle.Line?
 
     var points: [CGPoint] { [tip, knee, attachment] }
+    var textHorizontalInset: CGFloat { width / 2 + 2 }
 
     func attached(to bounds: CGRect) -> Self {
         var geometry = self

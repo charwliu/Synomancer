@@ -65,6 +65,44 @@ private final class ReaderPDFImageOrTypedSignature: PDFAnnotation {
     }
 }
 
+private struct ReaderPDFCalloutTextLayout {
+    let lines: [(line: CTLine, baselineFromTop: CGFloat)]
+    let height: CGFloat
+
+    init(_ string: String, font: AnnotationFont, color: CGColor, width: CGFloat) {
+        let ctFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
+        let text = NSAttributedString(string: string, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
+        ])
+        let typesetter = CTTypesetterCreateWithAttributedString(text)
+        let fontAscent = CTFontGetAscent(ctFont)
+        let fontDescent = CTFontGetDescent(ctFont)
+        let fontLeading = max(0, CTFontGetLeading(ctFont))
+        var lines: [(CTLine, CGFloat)] = []
+        var height: CGFloat = 0
+        var start = 0
+        var leading: CGFloat = 0
+        while start < text.length {
+            let length = CTTypesetterSuggestLineBreak(typesetter, start, Double(max(1, width)))
+            let count = length > 0 ? length : (string as NSString).rangeOfComposedCharacterSequence(at: start).length
+            let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
+            var ascent: CGFloat = 0, descent: CGFloat = 0, lineLeading: CGFloat = 0
+            CTLineGetTypographicBounds(line, &ascent, &descent, &lineLeading)
+            let baseline = height + leading + max(ascent, fontAscent)
+            lines.append((line, baseline))
+            height = baseline + max(descent, fontDescent)
+            leading = max(lineLeading, fontLeading)
+            start += count
+        }
+        if lines.isEmpty || string.last?.isNewline == true {
+            height += leading + fontAscent + fontDescent
+        }
+        self.lines = lines
+        self.height = height
+    }
+}
+
 private final class ReaderPDFCalloutAnnotation: PDFAnnotation {
     var callout: ReaderPDFCallout?
     var textBounds = CGRect.zero
@@ -97,29 +135,17 @@ private final class ReaderPDFCalloutAnnotation: PDFAnnotation {
             context.stroke(textBounds)
         }
 
-        let font = font ?? .systemFont(ofSize: 12)
-        let ctFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
-        let text = NSAttributedString(string: contents ?? "", attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): ink
-        ])
-        let frame = textBounds.insetBy(dx: callout.width / 2 + 2, dy: callout.width / 2)
-        guard !frame.isEmpty, text.length > 0 else { return }
-        let typesetter = CTTypesetterCreateWithAttributedString(text)
-        let lineHeight = ceil(CTFontGetAscent(ctFont) + CTFontGetDescent(ctFont) + max(0, CTFontGetLeading(ctFont)))
-        var baseline = frame.maxY - CTFontGetAscent(ctFont)
-        context.clip(to: textBounds)
+        guard let contents, !contents.isEmpty else { return }
+        let frame = textBounds.insetBy(dx: callout.textHorizontalInset, dy: callout.width / 2)
+        guard !frame.isEmpty else { return }
+        let layout = ReaderPDFCalloutTextLayout(contents, font: font ?? .systemFont(ofSize: 12),
+                                                color: ink, width: frame.width)
+        let top = min(frame.maxY, frame.midY + layout.height / 2)
+        context.clip(to: frame)
         context.textMatrix = .identity
-        var start = 0
-        while start < text.length && baseline + CTFontGetAscent(ctFont) > frame.minY {
-            let length = CTTypesetterSuggestLineBreak(typesetter, start, Double(frame.width))
-            guard length > 0 else { break }
-            let range = CFRange(location: start, length: length)
-            let line = CTTypesetterCreateLine(typesetter, range)
-            context.textPosition = CGPoint(x: frame.minX, y: baseline)
+        for (line, baseline) in layout.lines {
+            context.textPosition = CGPoint(x: frame.minX, y: top - baseline)
             CTLineDraw(line, context)
-            start += length
-            baseline -= lineHeight
         }
     }
 }
@@ -918,22 +944,24 @@ enum ReaderPDFAnnotations {
         var updated = mark
         updated.bounds = bounds
         updated.callout = callout.attached(to: bounds)
-        fitCalloutText(&updated, in: page, allowsShrinking: true)
+        fitCalloutText(&updated, in: page)
         return updated.hasValidGeometry ? updated : nil
     }
 
-    static func fitCalloutText(_ mark: inout ReaderPDFMark, in page: CGRect, allowsShrinking: Bool = false) {
-        guard var callout = mark.callout?.attached(to: mark.bounds) else { return }
-        mark.callout = callout
-        guard let style = mark.textStyle else { return }
-        let padding = callout.width + 4
-        let size = styledTextSize(mark.contents, style: style, width: mark.bounds.width - padding + 10)
-        let minimumHeight = allowsShrinking ? 16 : mark.bounds.height
-        let height = min(mark.bounds.maxY - page.minY, max(minimumHeight, ceil(size.height) + padding + 4))
-        guard height > 0, height != mark.bounds.height else { return }
-        let newBounds = CGRect(x: mark.bounds.minX, y: mark.bounds.maxY - height, width: mark.bounds.width, height: height)
+    static func fitCalloutText(_ mark: inout ReaderPDFMark, in page: CGRect) {
+        guard var callout = mark.callout?.attached(to: mark.bounds), !mark.bounds.isEmpty, !page.isEmpty else { return }
+        let style = mark.textStyle ?? ReaderPDFTextStyle()
+        let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
+        let ink = style.foreground?.cgColor ?? CGColor(gray: 0, alpha: 1)
+        let layout = ReaderPDFCalloutTextLayout(mark.contents, font: font, color: ink,
+                                                width: mark.bounds.width - 2 * callout.textHorizontalInset)
+        let height = min(page.height, max(16, ceil(layout.height) + callout.width + 6))
+        let top = min(page.maxY, max(mark.bounds.maxY, page.minY + height))
+        let newBounds = CGRect(x: mark.bounds.minX, y: top - height, width: mark.bounds.width, height: height)
         let position = (callout.attachment.y - mark.bounds.minY) / mark.bounds.height
-        callout.attachment.y = newBounds.minY + position * height
+        if newBounds != mark.bounds {
+            callout.attachment.y = newBounds.minY + position * height
+        }
         mark.bounds = newBounds
         mark.callout = callout
     }
