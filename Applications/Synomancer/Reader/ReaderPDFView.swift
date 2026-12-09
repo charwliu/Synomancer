@@ -64,6 +64,13 @@ private enum ReaderPDFAnnotationRow: Identifiable {
         case .paragraph(let page, let contents, _): "paragraph:\(page):\(contents.offset)"
         }
     }
+
+    var markIDs: Set<String> {
+        switch self {
+        case .individual(let mark): [mark.id]
+        case .paragraph(_, _, let marks): Set(marks.map(\.id))
+        }
+    }
 }
 
 private struct ReaderPDFGroupedMarkupIcon: View {
@@ -624,6 +631,12 @@ struct ReaderPDFView: View {
     @State private var queuedNoteEdits: [[ReaderPDFMarkEdit]] = []
     #endif
     @State private var markFilter: ReaderPDFMark.Kind?
+    @State private var annotationQuery = ""
+    @State private var annotationColorFilter: Int?
+    @State private var annotationExcerpts: [String: String] = [:]
+    @State private var isSelectingAnnotations = false
+    @State private var selectedAnnotationIDs: Set<String> = []
+    @State private var annotationDeletion: AnnotationDeletion?
     @State private var selectedText = false
     @State private var selectedTranslationText = ""
     @State private var showingTranslation = false
@@ -2475,10 +2488,6 @@ struct ReaderPDFView: View {
         if selectedMarkupFrames != markupFrames { selectedMarkupFrames = markupFrames }
     }
 
-    private func annotationPage(for mark: ReaderPDFMark) -> PDFPage? {
-        ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex).flatMap { document?.page(at: $0) }
-    }
-
     private func annotationFrame(_ bounds: CGRect, on page: PDFPage) -> CGRect {
         let viewport = pdfView.convert(bounds, from: page).standardized
         let origin = pdfView.isFlipped ? viewport.origin : CGPoint(x: viewport.minX, y: viewport.maxY)
@@ -3452,8 +3461,6 @@ struct ReaderPDFView: View {
                     .disabled(!bookmarkToolbar.canBookmark || bookmarkToolbar.isBookmarked))
             case .annotations:
                 return AnyView(Menu("Annotation Options", systemImage: "ellipsis") {
-                    annotationTypeOptions
-                    Divider()
                     Button("Export Notes as Markdown", action: exportNotes).disabled(marks.isEmpty)
                 }
                 .labelStyle(.iconOnly)
@@ -7051,15 +7058,20 @@ struct ReaderPDFView: View {
     }
 
     private func removeAnnotation(_ mark: ReaderPDFMark) {
-        guard canAnnotate, !writingMarks, !revisionIsBusy else { return }
-        if replacingPlacement?.id == mark.id { closePlacementPanel() }
+        removeAnnotations([mark])
+    }
+
+    private func removeAnnotations(_ targets: [ReaderPDFMark], onSaved: (() -> Void)? = nil) {
+        guard canAnnotate, !writingMarks, !revisionIsBusy, !targets.isEmpty else { return }
+        let ids = Set(targets.map(\.id))
+        if let replacement = replacingPlacement, ids.contains(replacement.id) { closePlacementPanel() }
         #if os(macOS)
-        pendingAnnotationStyles.removeValue(forKey: mark.id)
-        if stickyNoteDraft?.id == mark.id { discardStickyNote() }
-        if styledMarkID == mark.id { closeAnnotationProperties() }
+        for id in ids { pendingAnnotationStyles.removeValue(forKey: id) }
+        if let stickyNoteDraft, ids.contains(stickyNoteDraft.id) { discardStickyNote() }
+        if let styledMarkID, ids.contains(styledMarkID) { closeAnnotationProperties() }
         pdfView.window?.makeFirstResponder(pdfView)
         #endif
-        commitMarkEdits([ReaderPDFMarkEdit(before: mark, after: nil)])
+        commitMarkEdits(targets.map { ReaderPDFMarkEdit(before: $0, after: nil) }, onSaved: onSaved)
     }
 
     #if os(macOS)
@@ -7126,30 +7138,166 @@ struct ReaderPDFView: View {
     #endif
 
     private func marksPanel(didNavigate: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            #if os(iOS)
-            annotationTypeOptions.padding([.top, .horizontal], 10)
-            #endif
+        let rows = annotationRows
+        return VStack(alignment: .leading, spacing: 0) {
+            annotationFilters.padding(10)
             if !pendingSnapshotAnnotations.isEmpty {
                 Label("Some annotations are waiting to sync", systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding([.top, .horizontal], 10)
             }
-            List(annotationRows) { row in
-                Group {
-                    switch row {
-                    case .individual(let mark):
-                        annotationListRow(mark) { navigateToAnnotation(mark, didNavigate: didNavigate) }
-                            .contextMenu { annotationMenuItems(mark, didNavigate: didNavigate) }
-                    case .paragraph(_, let contents, let marks):
-                        annotationParagraphRow(contents, marks: marks, didNavigate: didNavigate)
+            if rows.isEmpty {
+                ContentUnavailableView(annotationFiltersAreActive ? "No Matching Annotations" : "No Annotations",
+                                       systemImage: "text.bubble")
+            } else {
+                List(rows) { row in
+                    if isSelectingAnnotations {
+                        annotationSelectionRow(row)
+                    } else {
+                        annotationRow(row, didNavigate: didNavigate)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
         }
         .task(id: annotationParagraphInput) { await refreshAnnotationParagraphs() }
+        .confirmationDialog("Remove Annotations?", isPresented: Binding(
+            get: { annotationDeletion != nil }, set: { if !$0 { annotationDeletion = nil } }
+        ), titleVisibility: .visible, presenting: annotationDeletion) { deletion in
+            Button("Remove \(deletion.marks.count) Annotations", role: .destructive) {
+                removeAnnotations(deletion.marks) {
+                    selectedAnnotationIDs.removeAll()
+                    isSelectingAnnotations = false
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { deletion in
+            if deletion.isEntireDocument {
+                Text("Remove all \(deletion.marks.count) annotations in this PDF, including those hidden by filters?")
+            } else {
+                Text("Remove the \(deletion.marks.count) selected annotations?")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func annotationRow(_ row: ReaderPDFAnnotationRow, didNavigate: @escaping () -> Void) -> some View {
+        switch row {
+        case .individual(let mark):
+            annotationListRow(mark) { navigateToAnnotation(mark, didNavigate: didNavigate) }
+                .contextMenu { annotationMenuItems(mark, didNavigate: didNavigate) }
+        case .paragraph(_, let contents, let marks):
+            annotationParagraphRow(contents, marks: marks, didNavigate: didNavigate)
+        }
+    }
+
+    private func annotationSelectionRow(_ row: ReaderPDFAnnotationRow) -> some View {
+        let ids = row.markIDs
+        let isSelected = ids.isSubset(of: selectedAnnotationIDs)
+        let icon = isSelected ? "checkmark.circle.fill"
+            : (ids.isDisjoint(with: selectedAnnotationIDs) ? "circle" : "minus.circle.fill")
+        return Button {
+            if isSelected { selectedAnnotationIDs.subtract(ids) }
+            else { selectedAnnotationIDs.formUnion(ids) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    switch row {
+                    case .individual(let mark):
+                        Text(annotationKindName(mark)).font(.caption.bold())
+                        annotationListPreview(mark)
+                        annotationListMetadata([mark])
+                    case .paragraph(_, let contents, let marks):
+                        Text("\(marks.count) Text Markups").font(.caption.bold())
+                        Text(verbatim: contents.spans.map(\.text).joined()).lineLimit(4)
+                        annotationListMetadata(marks)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+    }
+
+    private struct AnnotationDeletion {
+        let marks: [ReaderPDFMark]
+        let isEntireDocument: Bool
+    }
+
+    private var annotationFiltersAreActive: Bool {
+        markFilter != nil || annotationColorFilter != nil || !annotationSearchTerm.isEmpty
+    }
+
+    private var annotationSearchTerm: String { annotationQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var annotationFilters: some View {
+        let canDelete = canAnnotate && !writingMarks && !revisionIsBusy
+        let colors = Set(marks.compactMap(ReaderPDFAnnotations.filterColor)).sorted()
+        return VStack(alignment: .leading, spacing: 8) {
+            TextField("Search Annotations", text: $annotationQuery)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("ReaderPDFAnnotationSearch")
+            HStack(spacing: 8) {
+                Menu("Filter Annotations", systemImage: "line.3.horizontal.decrease") {
+                    annotationTypeOptions
+                    Picker("Annotation Color", selection: $annotationColorFilter) {
+                        Text("All Colors").tag(nil as Int?)
+                        ForEach(colors, id: \.self) { rgb in
+                            let name = String(format: "#%06X", rgb)
+                            let color = Color(.sRGB, red: Double(rgb >> 16) / 255,
+                                              green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+                            Label {
+                                Text(verbatim: name)
+                            } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(color)
+                            }
+                            .tag(Optional(rgb))
+                        }
+                    }
+                    Button("Clear Filters") {
+                        markFilter = nil
+                        annotationColorFilter = nil
+                        annotationQuery = ""
+                    }
+                    .disabled(!annotationFiltersAreActive)
+                }
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .accessibilityIdentifier("ReaderPDFAnnotationFilters")
+                if isSelectingAnnotations {
+                    Text("\(selectedAnnotationIDs.count) selected").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("Remove Selected Annotations", systemImage: "trash") {
+                        annotationDeletion = .init(marks: marks.filter { selectedAnnotationIDs.contains($0.id) },
+                                                   isEntireDocument: false)
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(!canDelete || selectedAnnotationIDs.isEmpty)
+                    Button("Done") {
+                        isSelectingAnnotations = false
+                        selectedAnnotationIDs.removeAll()
+                    }
+                } else {
+                    Spacer(minLength: 0)
+                    Menu("Manage Annotations", systemImage: "ellipsis.circle") {
+                        Button("Select Annotations", systemImage: "checkmark.circle") { isSelectingAnnotations = true }
+                        Button("Remove All Annotations", systemImage: "trash", role: .destructive) {
+                            annotationDeletion = .init(marks: marks, isEntireDocument: true)
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .menuIndicator(.hidden)
+                    .disabled(!canDelete || marks.isEmpty)
+                    .accessibilityIdentifier("ReaderPDFManageAnnotations")
+                }
+            }
+        }
     }
 
     private struct AnnotationParagraphInput: Equatable {
@@ -7172,29 +7320,45 @@ struct ReaderPDFView: View {
     }
 
     private func refreshAnnotationParagraphs() async {
-        guard canExtractText, let document else { annotationParagraphs = [:]; return }
+        guard canExtractText, let document else {
+            annotationParagraphs = [:]
+            annotationExcerpts = [:]
+            return
+        }
         let byPage = Dictionary(grouping: marks.filter(\.kind.isTextMarkup)) { mark in
             ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex)
         }
         var paragraphs: [Int: [ReaderPDFAnnotations.MarkupParagraph]] = [:]
+        var excerpts: [String: String] = [:]
         for (index, marks) in byPage {
             await Task.yield()
             guard !Task.isCancelled, self.document === document else { return }
             guard let index, let page = document.page(at: index) else { continue }
             paragraphs[index] = ReaderPDFAnnotations.markupParagraphs(for: marks, on: page)
+            for mark in marks where mark.nativeOriginID != nil {
+                excerpts[mark.id] = ReaderPDFAnnotations.markedText(for: mark, on: page)
+            }
         }
         annotationParagraphs = paragraphs
+        annotationExcerpts = excerpts
     }
 
     private var annotationRows: [ReaderPDFAnnotationRow] {
-        let visible = marks.filter { markFilter == nil || $0.kind == markFilter }
+        let query = annotationSearchTerm
+        let visible = marks.filter { mark in
+            guard markFilter == nil || mark.kind == markFilter else { return false }
+            if let annotationColorFilter, ReaderPDFAnnotations.filterColor(for: mark) != annotationColorFilter { return false }
+            guard !query.isEmpty else { return true }
+            return ReaderPDFAnnotations.matchesSearch(query, mark: mark, allowsCopying: canExtractText,
+                excerpt: mark.nativeOriginID == nil ? mark.contents : annotationExcerpts[mark.id])
+        }
         let indices = Dictionary(uniqueKeysWithValues: pageIDs.enumerated().map { ($1, $0) })
         let byPage = Dictionary(grouping: visible) { indices[$0.pageID ?? ReaderPDFAnchor.originalID(at: $0.pageIndex)] ?? Int.max }
         return byPage.keys.sorted().flatMap { index -> [ReaderPDFAnnotationRow] in
             let onPage = byPage[index] ?? []
             let byID = Dictionary(uniqueKeysWithValues: onPage.map { ($0.id, $0) })
             var represented = Set<String>()
-            let paragraphs = (canExtractText ? annotationParagraphs[index] ?? [] : []).compactMap { paragraph -> ReaderPDFAnnotationRow? in
+            let paragraphs = (canExtractText && query.isEmpty ? annotationParagraphs[index] ?? [] : []).compactMap { paragraph -> ReaderPDFAnnotationRow? in
                 let members = paragraph.markIDs.compactMap { byID[$0] }
                 guard !members.isEmpty, pageIDs.indices.contains(index) else { return nil }
                 represented.formUnion(members.map(\.id))
@@ -7478,7 +7642,9 @@ struct ReaderPDFView: View {
                     .textRenderer(ReaderPDFMarkupPreview(kind: mark.kind,
                                                          color: Color(cgColor: ReaderPDFAnnotations.previewColor(for: mark))))
             }
-            if excerpt != mark.contents, !mark.contents.isEmpty { Text(mark.contents).lineLimit(3) }
+            if mark.nativeOriginID != nil, excerpt != mark.contents, !mark.contents.isEmpty {
+                Text(mark.contents).lineLimit(3)
+            }
         } else if mark.kind.hasDrawingHandles, let page = annotationPage(for: mark) {
             ReaderPDFAnnotationThumbnail(mark: mark, page: page, authored: authoredStamps[mark.id])
         } else if !mark.contents.isEmpty {
@@ -7489,6 +7655,10 @@ struct ReaderPDFView: View {
     private func annotationListExcerpt(_ mark: ReaderPDFMark) -> String? {
         guard canExtractText, let page = annotationPage(for: mark) else { return nil }
         return ReaderPDFAnnotations.markedText(for: mark, on: page)
+    }
+
+    private func annotationPage(for mark: ReaderPDFMark) -> PDFPage? {
+        ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex).flatMap { document?.page(at: $0) }
     }
 
     private var annotationTypeOptions: some View {
@@ -8889,7 +9059,11 @@ struct ReaderPDFView: View {
                 #endif
             }
             marks = incomingMarks
+            selectedAnnotationIDs.formIntersection(incoming.keys)
             if let markFilter, !marks.contains(where: { $0.kind == markFilter }) { self.markFilter = nil }
+            if let annotationColorFilter, !marks.contains(where: { ReaderPDFAnnotations.filterColor(for: $0) == annotationColorFilter }) {
+                self.annotationColorFilter = nil
+            }
             #if os(macOS)
             var styledByPage: [Int: [(ReaderPDFMark, PDFAnnotation)]] = [:]
             #endif

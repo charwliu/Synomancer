@@ -1675,6 +1675,25 @@ enum ReaderPDFAnnotations {
         components(resolvedPreviewColor(for: mark))
     }
 
+    static func filterColor(for mark: ReaderPDFMark) -> Int? {
+        guard let color = mark.stamp?.color ?? mark.signatureColor ?? mark.noteStyle?.color
+                ?? mark.shapeStyle?.stroke ?? mark.penStyle?.color ?? mark.textStyle?.foreground
+                ?? previewStyleColor(for: mark) else { return nil }
+        guard color.isValid else { return nil }
+        let red = Int((color.red * 255).rounded())
+        let green = Int((color.green * 255).rounded())
+        let blue = Int((color.blue * 255).rounded())
+        return red << 16 | green << 8 | blue
+    }
+
+    static func matchesSearch(_ query: String, mark: ReaderPDFMark, allowsCopying: Bool,
+                              excerpt: @autoclosure () -> String?) -> Bool {
+        if mark.kind.hasEditableText || (mark.kind.isTextMarkup && mark.nativeOriginID != nil) {
+            if mark.contents.localizedStandardContains(query) { return true }
+        }
+        return allowsCopying && mark.kind.isTextMarkup && excerpt()?.localizedStandardContains(query) == true
+    }
+
     private static func resolvedPreviewColor(for mark: ReaderPDFMark) -> AnnotationColor {
         if let color = mark.markupColor {
             return platformColor(color)

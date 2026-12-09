@@ -82,6 +82,12 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--pdf-annotation-sidebar" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFAnnotationSidebar(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -4352,6 +4358,50 @@ struct ReaderLibraryTests {
         history.complete(undoing: false, reverse: redo)
         let afterRedo = try await library.pdfMarks(for: book.id)
         precondition(afterRedo.isEmpty && history.next(undoing: false) == nil)
+    }
+
+    private static func checkPDFAnnotationSidebar(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appending(path: "Annotation Sidebar.pdf")
+        try makePDF(input, pages: 2)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: input)
+        let bounds = CGRect(x: 20, y: 70, width: 60, height: 12)
+        let note = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0", bounds: bounds,
+                                kind: .note, contents: "Café 的批注")
+        let highlight = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0", bounds: bounds,
+                                     kind: .highlight, contents: "café source",
+                                     markupColor: .init(red: 1, green: 0, blue: 0, alpha: 0.35))
+        let underline = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: "original-1", bounds: bounds,
+                                     kind: .underline, contents: "second page",
+                                     markupColor: .init(red: 1, green: 0, blue: 0, alpha: 1))
+        precondition(ReaderPDFAnnotations.filterColor(for: underline) == 0xff0000)
+        precondition(ReaderPDFAnnotations.filterColor(for: underline) == ReaderPDFAnnotations.filterColor(for: highlight))
+        precondition(ReaderPDFAnnotations.matchesSearch("CAFE", mark: note, allowsCopying: false, excerpt: nil))
+        precondition(ReaderPDFAnnotations.matchesSearch("café", mark: highlight, allowsCopying: true, excerpt: highlight.contents))
+        precondition(!ReaderPDFAnnotations.matchesSearch("café", mark: highlight, allowsCopying: false, excerpt: highlight.contents))
+        let additions = [note, highlight, underline].map { ReaderPDFMarkEdit(before: nil, after: $0) }
+        try await library.applyPDFMarkEdits(additions, for: book.id)
+        let deletions = [highlight, underline].map { ReaderPDFMarkEdit(before: $0, after: nil) }
+        try await library.applyPDFMarkEdits(deletions, for: book.id)
+        let remaining = try await library.pdfMarks(for: book.id)
+        precondition(remaining.map(\.id) == [note.id])
+        let idSet = Set([highlight.id, underline.id])
+        let changes = try await library.pendingCloudChanges()
+        precondition(Set(changes.filter { $0.kind == .pdfMark && $0.payload == nil }.map(\.id)) == idSet)
+        try await library.applyPDFMarkEdits(deletions.reversed().map(\.inverse), for: book.id)
+        let restored = try await library.pdfMarks(for: book.id)
+        precondition(Set(restored.map(\.id)) == idSet.union([note.id]))
+        var changed = underline
+        changed.contents = "Changed elsewhere"
+        try await library.applyPDFMarkEdits([.init(before: underline, after: changed)], for: book.id)
+        do {
+            try await library.applyPDFMarkEdits(deletions, for: book.id)
+            preconditionFailure("A stale batch deleted annotations")
+        } catch ReaderFailure.pdfMarkChanged {}
+        let afterConflict = try await library.pdfMarks(for: book.id)
+        precondition(afterConflict.contains(where: { $0.id == highlight.id }))
+        print("PDF annotation search respects copying permissions and batch deletion is atomic and reversible")
     }
 
     private static func checkPDFDeleteShortcut() {
