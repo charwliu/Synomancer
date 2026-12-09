@@ -12,6 +12,7 @@ struct ReaderBookView: View {
     var canWritePosition: (() -> Bool)? = nil
     var onViewportLocation: ((ReaderLocation) -> Void)? = nil
     var editionSwitch: UUID? = nil
+    var direct: ReaderDirectBook? = nil
     @Environment(\.readerTabIsActive) private var isActive
     @Environment(\.readerTabBar) private var tabBar
     @Environment(\.readerControls) private var controls
@@ -40,6 +41,8 @@ struct ReaderBookView: View {
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
     @State private var readingLease: ReaderReadingLease?
+
+    private var positionKey: String { direct?.id ?? bookID }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -302,9 +305,11 @@ struct ReaderBookView: View {
             if request == loadID { switchingEdition = false }
         }
         do {
-            await positionWriter.flush(bookID: bookID)
+            await positionWriter.flush(bookID: positionKey)
             guard isCurrentLoad() else { return }
-            let resolvedLibrary = try await ReaderLibrary.shared.currentLibrary()
+            let resolvedLibrary: ReaderLibrary
+            if let direct { resolvedLibrary = direct.library }
+            else { resolvedLibrary = try await ReaderLibrary.shared.currentLibrary() }
             guard isCurrentLoad() else { return }
             library = resolvedLibrary
             loadedRevision = expected
@@ -313,12 +318,13 @@ struct ReaderBookView: View {
                 guard isCurrentLoad() else { return }
             }
             let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
+                if resolvedLibrary.opensExternalFile { return try await resolvedLibrary.originalForReading(target) }
                 if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
                 return try await cloud.file(for: target, library: resolvedLibrary, account: expected)
             } validatePublication: { file, format in
                 try await ReaderEPUBSession.validateNative(file: file, format: format)
-            } beforeOpening: { [positionWriter, bookID] in
-                if keepOpen { await positionWriter.flush(bookID: bookID) }
+            } beforeOpening: { [positionWriter, positionKey] in
+                if keepOpen { await positionWriter.flush(bookID: positionKey) }
             }
             guard isCurrentLoad() else { return }
             if book?.generation != prepared.book.generation || edition?.id != prepared.edition?.id || file != prepared.file {
@@ -395,7 +401,7 @@ struct ReaderBookView: View {
         let status = ReaderStatusObservation(manualRevision: book.manualStatusRevision)
         let session = loadID
         let readingEditionID = book.format == .azw3 ? edition?.id ?? book.id : nil
-        positionWriter.schedule(bookID: bookID, location: location, basis: submittedBasis,
+        positionWriter.schedule(bookID: positionKey, location: location, basis: submittedBasis,
                                 statusObservation: status, reachedEnd: end) {
             guard expected == cloud.libraryRevision else { return }
             let basis = session == loadID && branch == positionBranch ? positionBasis : submittedBasis
@@ -467,6 +473,7 @@ struct ReaderBookView: View {
     }
 
     private func notify() {
+        guard direct == nil else { return }
         NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         cloud.requestSync()
     }

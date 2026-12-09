@@ -134,7 +134,7 @@ private struct ReaderWorkspaceScene: View {
 
     private func openBookInLibrary(_ url: URL) {
         if showingChat || !queuedBooks.isEmpty {
-            guard ReaderLibraryPresentation.canImport(url) else { return }
+            guard ReaderLibraryPresentation.canOpen(url) else { return }
             if !queuedBooks.contains(where: { $0.url == url }) {
                 queuedBooks.append(ReaderImportSource(url))
             }

@@ -1293,7 +1293,7 @@ struct ReaderPDFView: View {
                         upgraded = try await library.adoptOriginalPDFDrawingAnnotations(for: book.generation, source: file)
                         if upgraded != nil {
                             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                            ReaderCloudController.shared.requestSync()
+                            if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
                         }
                     } catch is CancellationError {
                         return
@@ -3884,7 +3884,7 @@ struct ReaderPDFView: View {
         #else
         let documentSections: [ReaderSidebarSection] = bookmarkPanel == nil
             ? [.contents, .annotations] : [.contents, .bookmarks, .annotations]
-        return documentSections + [.ai]
+        return library.opensExternalFile ? documentSections : documentSections + [.ai]
         #endif
     }
 
@@ -4690,20 +4690,23 @@ struct ReaderPDFView: View {
         }
     }
 
+    @ViewBuilder
     private func aiToolbarButton(round: Bool = false) -> some View {
-        Button {
-            #if os(macOS)
-            if !usesFullReader {
-                showsAI.toggle()
-                return
-            }
-            #endif
-            sidebarSection = sidebarSection == .ai ? nil : .ai
-        } label: {
-            if round {
-                ReaderRoundButtonLabel(symbol: "sparkles", dark: true).accessibilityLabel("AI")
-            } else {
-                Label("AI", systemImage: "sparkles")
+        if !library.opensExternalFile {
+            Button {
+                #if os(macOS)
+                if !usesFullReader {
+                    showsAI.toggle()
+                    return
+                }
+                #endif
+                sidebarSection = sidebarSection == .ai ? nil : .ai
+            } label: {
+                if round {
+                    ReaderRoundButtonLabel(symbol: "sparkles", dark: true).accessibilityLabel("AI")
+                } else {
+                    Label("AI", systemImage: "sparkles")
+                }
             }
         }
     }
@@ -10418,7 +10421,7 @@ struct ReaderPDFView: View {
 
     private func announceMarks() {
         NotificationCenter.default.post(name: .readerPDFMarksChanged, object: book.id)
-        ReaderCloudController.shared.requestSync()
+        if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
     }
 
     @discardableResult
@@ -10809,7 +10812,8 @@ struct ReaderPDFView: View {
         let library = library
         do {
             guard let source = try await library.preparePDFReadingRevision(id, for: book.generation, obtain: { revision in
-                _ = try await cloud.file(for: revision, library: library, account: account)
+                if library.opensExternalFile { _ = try await library.file(for: revision) }
+                else { _ = try await cloud.file(for: revision, library: library, account: account) }
             }), revisionLoad == request, cloud.libraryRevision == account else { return }
             try Task.checkCancellation()
             guard let document = PDFDocument(url: source.file), !document.isLocked else {
@@ -11001,7 +11005,8 @@ struct ReaderPDFView: View {
                     guard let item = try await library.pdfRevision(id, for: book.id) else {
                         throw ReaderFailure.missingBook
                     }
-                    _ = try await ReaderCloudController.shared.file(for: item, library: library)
+                    if library.opensExternalFile { _ = try await library.file(for: item) }
+                    else { _ = try await ReaderCloudController.shared.file(for: item, library: library) }
                 }
                 try await library.choosePDFRevision(id, for: book.id, expected: previous,
                                                     expectedGeneration: book.generation.number)
@@ -11019,7 +11024,7 @@ struct ReaderPDFView: View {
     private func announceRevision() {
         NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
-        ReaderCloudController.shared.requestSync()
+        if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
     }
 
     private func splitAtCurrentPage() {

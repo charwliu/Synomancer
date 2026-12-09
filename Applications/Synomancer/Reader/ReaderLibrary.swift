@@ -54,6 +54,13 @@ final class ReaderImportSource: Sendable {
     }
 }
 
+struct ReaderDirectBook: Sendable {
+    let id: String
+    let book: ReaderBook
+    let source: ReaderImportSource
+    let library: ReaderLibrary
+}
+
 // Registration happens once and Foundation permits cancellation from any thread.
 private final class ReaderImportRead: @unchecked Sendable {
     static let queue: OperationQueue = {
@@ -81,6 +88,8 @@ actor ReaderLibrary {
     private static let partitionKey = "readerActiveCloudPartition"
     private static let adoptionKey = "readerOfflineLibraryAdopted"
     private let customRoot: URL?
+    private nonisolated let directSource: ReaderImportSource?
+    private let directFingerprint: String?
     private var partition: String?
     private var partitionRevision = UUID()
     private var database: ReaderDatabase?
@@ -88,10 +97,52 @@ actor ReaderLibrary {
 
     init(root: URL? = nil) {
         customRoot = root
+        directSource = nil
+        directFingerprint = nil
         if root == nil, let saved = UserDefaults.standard.string(forKey: Self.partitionKey),
            ReaderCloudMerge.isFingerprint(saved) {
             partition = saved
         }
+    }
+
+    private init(root: URL, directSource: ReaderImportSource, fingerprint: String) {
+        customRoot = root
+        self.directSource = directSource
+        directFingerprint = fingerprint
+    }
+
+    nonisolated var opensExternalFile: Bool { directSource != nil }
+
+    static func openDirect(_ source: ReaderImportSource, storage: URL? = nil) async throws -> ReaderDirectBook {
+        do {
+            let (file, fingerprint, size) = try await source.coordinatedRead { file, checkCancellation in
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw ReaderFailure.invalidFormat
+                }
+                let (fingerprint, size) = try Self.hashBookFile(file, checkCancellation: checkCancellation)
+                return (file, fingerprint, size)
+            }
+            let base = try storage ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true).appending(path: "Synomancer/Direct Reading", directoryHint: .isDirectory)
+            let path = source.url.standardizedFileURL.resolvingSymlinksInPath().path
+            let fileKey = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+            let library = ReaderLibrary(root: base.appending(path: fileKey, directoryHint: .isDirectory),
+                                        directSource: source, fingerprint: fingerprint)
+            let book = try await library.catalogDirectBook(at: file, fingerprint: fingerprint, size: size)
+            return ReaderDirectBook(id: "file:\(fileKey)", book: book, source: source, library: library)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ReaderFailure.importFailure(from: error)
+        }
+    }
+
+    private func catalogDirectBook(at file: URL, fingerprint: String, size: Int64) async throws -> ReaderBook {
+        if let book = try store().read(.book, id: fingerprint, as: ReaderBook.self), book.bytes == size {
+            return book
+        }
+        return try await catalogBook(at: file, filename: file.lastPathComponent, fingerprint: fingerprint,
+                                     size: size, partition: partitionRevision)
     }
 
     func activateCloudPartition(_ key: String) throws -> ReaderLibrary {
@@ -134,7 +185,9 @@ actor ReaderLibrary {
 
     func acquireReadingLease(for scope: ReaderBookGeneration) throws -> ReaderReadingLease {
         let libraryRoot = try root().standardizedFileURL
-        let access = try store().bookFolderPath(for: scope) == nil ? nil : try? linkedBookFolder()?.access
+        let access: ReaderImportSource? = if let directSource { directSource }
+            else if try store().bookFolderPath(for: scope) != nil { try? linkedBookFolder()?.access }
+            else { nil as ReaderImportSource? }
         let lease = ReaderReadingLease(root: libraryRoot, scope: scope, library: ReaderLibrary(root: libraryRoot),
                                        folderAccess: access)
         guard try canDownload(scope) else { throw ReaderFailure.missingBook }
@@ -785,7 +838,7 @@ actor ReaderLibrary {
                 try database.save(book, kind: .book, id: book.id)
                 if let linked {
                     try database.saveBookFolderPath(linked.relativePath, for: book.generation)
-                } else if !FileManager.default.fileExists(atPath: destination.path) {
+                } else if directSource == nil, !FileManager.default.fileExists(atPath: destination.path) {
                     try FileManager.default.moveItem(at: file, to: destination)
                     publishedFile = true
                 }
@@ -854,6 +907,13 @@ actor ReaderLibrary {
     }
 
     func file(for book: ReaderBook) throws -> URL {
+        if let directSource {
+            guard book.id == directFingerprint else { throw ReaderFailure.missingBook }
+            let url = directSource.url
+            let (fingerprint, size) = try Self.hashBookFile(url)
+            guard fingerprint == book.id, size == book.bytes else { throw ReaderFailure.externalBookChanged }
+            return url
+        }
         if let url = try managedOriginal(for: book) { return url }
         guard let linked = try linkedOriginal(for: book) else { throw ReaderFailure.missingBook }
         let url = linked.source.url
@@ -868,6 +928,14 @@ actor ReaderLibrary {
     }
 
     func originalForReading(_ book: ReaderBook) async throws -> URL {
+        if let directSource {
+            guard book.id == directFingerprint else { throw ReaderFailure.missingBook }
+            return try await directSource.coordinatedRead { url, checkCancellation in
+                let (fingerprint, size) = try Self.hashBookFile(url, checkCancellation: checkCancellation)
+                guard fingerprint == book.id, size == book.bytes else { throw ReaderFailure.externalBookChanged }
+                return url
+            }
+        }
         if let url = try managedOriginal(for: book) { return url }
         guard let linked = try linkedOriginal(for: book) else { throw ReaderFailure.missingBook }
         let partition = partitionRevision

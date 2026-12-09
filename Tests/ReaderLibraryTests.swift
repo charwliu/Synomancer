@@ -82,6 +82,12 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--direct-open" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkDirectOpen(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-calculated-form" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -208,6 +214,7 @@ struct ReaderLibraryTests {
         defer { try? FileManager.default.removeItem(at: temporary) }
 
         try await checkLinkedBookFolder(in: temporary.appending(path: "Linked Books"))
+        try await checkDirectOpen(in: temporary.appending(path: "Direct Open"))
         let home = temporary.appending(path: "Library")
         let first = temporary.appending(path: "First.pdf")
         let second = temporary.appending(path: "Second.pdf")
@@ -35358,6 +35365,64 @@ struct ReaderLibraryTests {
         precondition(checkpoint == Data([1]))
         precondition(collections.first?.name == "Second")
         precondition(pending.isEmpty)
+    }
+
+    private static func checkDirectOpen(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let original = root.appending(path: "In Place.pdf")
+        try makePDF(original, pages: 2)
+        let bytes = try Data(contentsOf: original)
+        let epub = try makeEPUB(in: root, name: "In Place")
+        let azw3 = try makeFixedKindle(in: root, hybrid: false)
+        let mobi = try makeLegacyFixedMOBI(in: root, name: "In Place Legacy", markup: """
+            <html><body><p>First page</p><mbp:pagebreak/><p>Second page</p></body></html>
+            """)
+        let storage = root.appending(path: "Direct")
+        for (file, format) in [(epub, ReaderFormat.epub), (azw3, .azw3), (mobi, .mobi)] {
+            let direct = try await ReaderLibrary.openDirect(ReaderImportSource(file), storage: storage)
+            let prepared = try await direct.library.prepareReading(direct.book.id) { book, _ in
+                try await direct.library.originalForReading(book)
+            } validatePublication: { file, format in
+                try await ReaderEPUBSession.validateNative(file: file, format: format)
+            }
+            precondition(prepared.book.format == format && prepared.file.standardizedFileURL == file.standardizedFileURL)
+        }
+        let direct = try await ReaderLibrary.openDirect(ReaderImportSource(original), storage: storage)
+        let file = try await direct.library.originalForReading(direct.book)
+        precondition(file.standardizedFileURL == original.standardizedFileURL)
+        let local = try await direct.library.snapshot()
+        precondition(local.localOriginals.isEmpty)
+        let main = ReaderLibrary(root: root.appending(path: "Library"))
+        let empty = try await main.snapshot()
+        precondition(empty.books.isEmpty)
+        _ = try await direct.library.savePosition(.init(pageIndex: 1), for: direct.book.id, reachedEnd: false)
+        let reopened = try await ReaderLibrary.openDirect(ReaderImportSource(original), storage: storage)
+        precondition(reopened.id == direct.id && reopened.book.location?.pageIndex == 1)
+        let imported = try await main.importBook(from: original)
+        var tabs = ReaderTabs()
+        tabs.open(imported)
+        tabs.open(direct)
+        tabs.open(reopened)
+        tabs.reconcile(with: [imported])
+        precondition(tabs.books.count == 2 && tabs.selection == .book(direct.id) && imported.id == direct.book.id)
+        precondition(imported.location == nil)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let pending = try await direct.library.queuePDFEdit(.rotate([pages[0]], 90), input: original, inserted: nil,
+                                                           scope: direct.book.generation, expectedParent: nil, pages: pages)
+        let result = try await direct.library.commitPDFEdit(pending)
+        let revisionURL = try await direct.library.file(for: result.revision)
+        precondition(result.selected && PDFDocument(url: revisionURL)?.page(at: 0)?.rotation == 90)
+        let unchanged = try Data(contentsOf: original)
+        precondition(unchanged == bytes)
+        try makePDF(original, pages: 3)
+        do {
+            _ = try await direct.library.originalForReading(direct.book)
+            preconditionFailure("An existing session accepted a changed original")
+        } catch ReaderFailure.externalBookChanged {}
+        let changed = try await ReaderLibrary.openDirect(ReaderImportSource(original), storage: storage)
+        tabs.open(changed)
+        precondition(tabs.books.count == 2 && tabs.bookToResume?.direct?.book.id == changed.book.id)
+        print("Direct opening uses original files in all four formats, keeps local positions out of the library, and reuses its tab")
     }
 
     private static func checkLinkedBookFolder(in root: URL) async throws {

@@ -1139,6 +1139,7 @@ enum ReaderFailure: LocalizedError {
     case importSourceUnavailable
     case publicationResourceLimit
     case missingBook
+    case externalBookChanged
     case invalidCloudData
     case unavailableCloudAccount
     case cloudFileNotReady
@@ -1211,6 +1212,8 @@ enum ReaderFailure: LocalizedError {
             String(localized: "This book contains more or larger resources than the reader can open.")
         case .missingBook:
             String(localized: "The book file is unavailable on this device.")
+        case .externalBookChanged:
+            String(localized: "The original book file has changed. Close this tab and open the file again.")
         case .invalidCloudData:
             String(localized: "A record or file received from iCloud could not be verified.")
         case .unavailableCloudAccount:

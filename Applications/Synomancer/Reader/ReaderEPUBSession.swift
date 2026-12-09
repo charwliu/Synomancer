@@ -150,6 +150,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private let library: ReaderLibrary
     private let readingLease: ReaderReadingLease?
     let readOnly: Bool
+    var opensExternalFile: Bool { library.opensExternalFile }
     private var package: (any ReaderReflowPublication)?
     @ObservationIgnored private var chapterLoader: ReaderEPUBChapterLoader?
     private var book: ReaderBook?
@@ -464,7 +465,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             guard let preview = await ReaderEPUBImport.coverPreview(in: publication), !Task.isCancelled,
                   (try? await library.saveMissingEPUBCover(preview, for: scope)) == true else { return }
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-            ReaderCloudController.shared.requestSync()
+            if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
         }
     }
 
@@ -3084,7 +3085,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let id = sessionID
         try await library.deleteTextMarks(ids.intersection(marks.map(\.id)))
         if id == sessionID { await reloadMarks() }
-        ReaderCloudController.shared.requestSync()
+        if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
     }
 
     func relocateTextMark(_ mark: ReaderTextMark) {
@@ -3099,7 +3100,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             do {
                 try await perform()
                 if id == sessionID { await reloadMarks() }
-                ReaderCloudController.shared.requestSync()
+                if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
             } catch {
                 if id == sessionID { markError = error.localizedDescription }
             }

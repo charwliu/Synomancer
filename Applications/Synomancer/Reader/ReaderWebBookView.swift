@@ -105,8 +105,8 @@ struct ReaderReflowBookView: View {
     }
 
     private var readerAndSidebar: some View {
-        let sections: [ReaderSidebarSection] = bookmarkPanel == nil ? [.contents, .annotations, .ai]
-            : [.contents, .bookmarks, .annotations, .ai]
+        let sections: [ReaderSidebarSection] = (bookmarkPanel == nil ? [.contents, .annotations]
+            : [.contents, .bookmarks, .annotations]) + (session.opensExternalFile ? [] : [.ai])
         let layout = ReaderSidebarLayout(section: $sidebarSection, sections: sections,
                                          publicationTitle: book.title, publicationTheme: appearance.theme,
                                          publicationPosition: publicationNavigatorPosition,
@@ -429,16 +429,18 @@ struct ReaderReflowBookView: View {
         #if os(macOS)
         if editsDesktopBookmarks { desktopReadingOptions }
         #endif
-        Button {
-            sidebarSection = sidebarSection == .ai ? nil : .ai
-        } label: {
-            if usesFullReader {
-                ReaderRoundButtonLabel(symbol: "sparkles").accessibilityLabel("AI")
-            } else {
-                Label("AI", systemImage: "sparkles")
+        if !session.opensExternalFile {
+            Button {
+                sidebarSection = sidebarSection == .ai ? nil : .ai
+            } label: {
+                if usesFullReader {
+                    ReaderRoundButtonLabel(symbol: "sparkles").accessibilityLabel("AI")
+                } else {
+                    Label("AI", systemImage: "sparkles")
+                }
             }
+            .disabled(!session.ready)
         }
-        .disabled(!session.ready)
         if !usesFullReader {
             Button("Search in Book", systemImage: "magnifyingglass", action: toggleSearch)
                 .disabled(!session.ready)

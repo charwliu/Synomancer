@@ -125,12 +125,12 @@ final class ReaderLibraryPresentation {
     private var requests: [ReaderImportSource] = []
     private(set) var generation = 0
 
-    static func canImport(_ url: URL) -> Bool {
+    static func canOpen(_ url: URL) -> Bool {
         url.isFileURL && ReaderFormat(rawValue: url.pathExtension.lowercased()) != nil
     }
 
     func enqueue(_ url: URL) -> Bool {
-        guard Self.canImport(url) else { return false }
+        guard Self.canOpen(url) else { return false }
         enqueue(ReaderImportSource(url))
         return true
     }
@@ -149,14 +149,9 @@ final class ReaderLibraryPresentation {
 }
 
 struct ReaderLibraryView: View {
-    private struct ImportRequest {
-        let source: ReaderImportSource
-        let opensTab: Bool
-    }
-
     private struct ImportFailure {
         var messages: [String]
-        var retry: [ImportRequest]
+        var retry: [ReaderImportSource]
     }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -213,8 +208,12 @@ struct ReaderLibraryView: View {
     @AppStorage("readerLibraryFormatFilter") private var formatFilter = ""
     @AppStorage("readerLibraryDownloadedFilter") private var downloadedOnly = false
     @State private var importing = false
-    @State private var pendingImports: [ImportRequest] = []
+    #if os(iOS)
+    @State private var openingFiles = false
+    #endif
+    @State private var pendingImports: [ReaderImportSource] = []
     @State private var importTask: Task<Void, Never>?
+    @State private var directOpenTask: Task<Void, Never>?
     @State private var importFailure: ImportFailure?
     @State private var error: String?
     @State private var editingCollection = false
@@ -358,17 +357,33 @@ struct ReaderLibraryView: View {
             .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
             .focusedSceneValue(\.readerBookCommands, bookCommands)
             .focusedSceneValue(\.readerImportBooks, importBooksCommand)
+            #if os(iOS)
+            .focusedSceneValue(\.readerOpenBooks, ReaderOpenBooksActions(choose: openBooksCommand, reopen: openRecentBook))
+            #endif
             .fileImporter(isPresented: $importing, allowedContentTypes: ReaderFormat.allCases.map(\.contentType),
                           allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let urls):
-                    enqueueImports(urls.map { ImportRequest(source: ReaderImportSource($0), opensTab: false) })
+                    #if os(iOS)
+                    if openingFiles {
+                        for url in urls { presentation.enqueue(ReaderImportSource(url)) }
+                        return
+                    }
+                    #endif
+                    enqueueImports(urls.map(ReaderImportSource.init))
                 case .failure(let failure):
                     error = failure.localizedDescription
                 }
             }
-            .task(id: presentation.generation) { await receiveExternalImports() }
-            .onChange(of: snapshotRevision) { _, _ in enqueueExternalImports() }
+            .task(id: cloud.libraryRevision) {
+                guard snapshotRevision != cloud.libraryRevision else { return }
+                do { try await loadSnapshot() }
+                catch is CancellationError { return }
+                catch { self.error = error.localizedDescription }
+            }
+            .onChange(of: presentation.generation, initial: true) { startOpeningFiles() }
+            .onChange(of: snapshotRevision) { startOpeningFiles() }
+            .onDisappear { directOpenTask?.cancel() }
             .alert("Could Not Import Books", isPresented: Binding(
                 get: { importFailure != nil }, set: { if !$0 { importFailure = nil } }
             ), presenting: importFailure) { failure in
@@ -382,8 +397,30 @@ struct ReaderLibraryView: View {
     }
 
     private var importBooksCommand: ReaderCommandActions.Action {
-        { importing = true }
+        {
+            #if os(iOS)
+            openingFiles = false
+            #endif
+            importing = true
+        }
     }
+
+    #if os(iOS)
+    private var openBooksCommand: ReaderCommandActions.Action {
+        {
+            openingFiles = true
+            importing = true
+        }
+    }
+
+    private func openRecentBook(_ entry: ReaderRecentBooks.Entry) {
+        do {
+            guard presentation.enqueue(try entry.resolve()) else { throw ReaderFailure.invalidFormat }
+        } catch {
+            self.error = "\(entry.name) — \(error.localizedDescription)"
+        }
+    }
+    #endif
 
     private var usesWideReadingLayout: Bool { !usesSeparateReadingPage && workspaceWidth >= 860 }
     private var readingNavigationVisible: Bool {
@@ -671,6 +708,20 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private func readingPane(_ book: ReaderTabs.Book) -> some View {
+        if let direct = book.direct {
+            ReaderBookView(bookID: direct.book.id, positionWriter: positionWriter, direct: direct)
+                .id(direct.book.id)
+                .environment(\.readerPDFRevisionWrites, nil)
+                .environment(\.readerBookAI, nil)
+                .environment(\.saveReaderNoteExcerpt, nil)
+                .environment(\.readerAINoteCitationRequest, nil)
+        } else {
+            libraryReadingPane(book)
+        }
+    }
+
+    @ViewBuilder
+    private func libraryReadingPane(_ book: ReaderTabs.Book) -> some View {
         #if os(macOS)
         if book.format == .pdf {
             ReaderPDFSplitView(tab: book, books: snapshot.books, positionWriter: positionWriter, setComparison: { secondary in
@@ -927,7 +978,7 @@ struct ReaderLibraryView: View {
     private func importDroppedFiles(_ urls: [URL]) -> Bool {
         let files = urls.filter(\.isFileURL)
         guard !files.isEmpty else { return false }
-        enqueueImports(files.map { ImportRequest(source: ReaderImportSource($0), opensTab: false) })
+        enqueueImports(files.map(ReaderImportSource.init))
         return true
     }
 
@@ -979,7 +1030,10 @@ struct ReaderLibraryView: View {
                 Button("Cancel PDF Merge", systemImage: "xmark.circle") { pdfMergeTask?.cancel() }
             }
             #endif
-            Button("Import Books", systemImage: "plus") { importing = true }
+            #if os(iOS)
+            Button("Open Book", systemImage: "folder", action: openBooksCommand)
+            #endif
+            Button("Import Books", systemImage: "plus", action: importBooksCommand)
             if filter != .bookFolder {
                 if selectingBooks { selectedBookActions }
                 Button(selectingBooks ? "Done Selecting" : "Select Books",
@@ -1134,7 +1188,7 @@ struct ReaderLibraryView: View {
                 if !formatFilter.isEmpty || downloadedOnly {
                     Button("Clear Filters") { formatFilter = ""; downloadedOnly = false }
                 } else if query.isEmpty && filter == .all {
-                    Button("Import Books") { importing = true }
+                    Button("Import Books", action: importBooksCommand)
                 }
             }
         } else if thumbnails {
@@ -1676,21 +1730,31 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func enqueueExternalImports() {
-        guard snapshotRevision == cloud.libraryRevision else { return }
-        enqueueImports(presentation.takeRequests().map { ImportRequest(source: $0, opensTab: true) })
-    }
-
-    private func receiveExternalImports() async {
-        if snapshotRevision != cloud.libraryRevision {
-            do { try await loadSnapshot() }
-            catch is CancellationError { return }
-            catch { self.error = error.localizedDescription }
+    private func startOpeningFiles() {
+        guard snapshotRevision == cloud.libraryRevision, directOpenTask == nil else { return }
+        let requests = presentation.takeRequests()
+        guard !requests.isEmpty else { return }
+        directOpenTask = Task {
+            defer {
+                directOpenTask = nil
+                if !Task.isCancelled { startOpeningFiles() }
+            }
+            var failures: [String] = []
+            for source in requests {
+                do {
+                    let direct = try await ReaderLibrary.openDirect(source)
+                    try Task.checkCancellation()
+                    readingTabs.open(direct)
+                    controls.show()
+                    ReaderRecentBooks.shared.record(direct)
+                } catch is CancellationError { return }
+                catch { failures.append("\(source.url.lastPathComponent) — \(error.localizedDescription)") }
+            }
+            if !failures.isEmpty { error = failures.joined(separator: "\n") }
         }
-        if !Task.isCancelled { enqueueExternalImports() }
     }
 
-    private func enqueueImports(_ requests: [ImportRequest]) {
+    private func enqueueImports(_ requests: [ReaderImportSource]) {
         guard !requests.isEmpty else { return }
         pendingImports.append(contentsOf: requests)
         guard importTask == nil else { return }
@@ -1706,19 +1770,13 @@ struct ReaderLibraryView: View {
         var imported = false
         while !Task.isCancelled && !pendingImports.isEmpty {
             let request = pendingImports.removeFirst()
-            let revision = cloud.libraryRevision
             do {
-                let book = try await ReaderLibrary.shared.importBook(from: request.source)
+                _ = try await ReaderLibrary.shared.importBook(from: request)
                 imported = true
-                guard revision == cloud.libraryRevision else { continue }
-                if request.opensTab {
-                    try await loadSnapshot()
-                    if revision == cloud.libraryRevision && !Task.isCancelled { open(book) }
-                }
             } catch is CancellationError {
                 break
             } catch {
-                failure.messages.append("\(request.source.url.lastPathComponent) — \(error.localizedDescription)")
+                failure.messages.append("\(request.url.lastPathComponent) — \(error.localizedDescription)")
                 if case ReaderFailure.importSourceUnavailable = error { failure.retry.append(request) }
                 if case ReaderFailure.cloudAccountChanged = error { failure.retry.append(request) }
             }

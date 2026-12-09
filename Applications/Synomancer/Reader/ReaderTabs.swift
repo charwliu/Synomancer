@@ -25,6 +25,7 @@ struct ReaderTabs {
         let format: ReaderFormat
         var comparison: Comparison = .none
         var replacementPDFID: String?
+        var direct: ReaderDirectBook?
         var primaryPDFID: String { replacementPDFID ?? id }
 
         var comparisonID: String? {
@@ -51,8 +52,20 @@ struct ReaderTabs {
 
     mutating func open(_ book: ReaderBook) {
         guard book.removedAt == nil else { return }
+        open(Book(id: book.id, title: book.title, format: book.format))
+    }
+
+    mutating func open(_ direct: ReaderDirectBook) {
+        let tab = Book(id: direct.id, title: direct.book.title, format: direct.book.format, direct: direct)
+        if let index = books.firstIndex(where: { $0.id == direct.id }), books[index].direct?.book.id != direct.book.id {
+            books[index] = tab
+        }
+        open(tab)
+    }
+
+    private mutating func open(_ book: Book) {
         if !books.contains(where: { $0.id == book.id }) {
-            books.append(Book(id: book.id, title: book.title, format: book.format))
+            books.append(book)
             if case .newTab = selection, let index = order.firstIndex(of: selection) {
                 order[index] = .book(book.id)
             } else {
@@ -137,6 +150,7 @@ struct ReaderTabs {
         let availableByID = Dictionary(available.lazy.filter { $0.removedAt == nil }.map { ($0.id, $0) },
                                        uniquingKeysWith: { first, _ in first })
         books = books.compactMap { tab in
+            if tab.direct != nil { return tab }
             guard let book = availableByID[tab.id] else { return nil }
             var comparison = tab.comparison
             if book.format != .pdf || (tab.comparisonID.map { availableByID[$0]?.format != .pdf } ?? false) {
@@ -146,10 +160,11 @@ struct ReaderTabs {
             return Book(id: book.id, title: replacement?.title ?? book.title, format: book.format,
                         comparison: comparison, replacementPDFID: replacement?.id)
         }
+        let openIDs = Set(books.map(\.id))
         order.removeAll { tab in
-            if case .book(let id) = tab { return availableByID[id] == nil }
+            if case .book(let id) = tab { return !openIDs.contains(id) }
             return false
         }
-        if case .book(let id) = selection, availableByID[id] == nil { selection = .library }
+        if case .book(let id) = selection, !openIDs.contains(id) { selection = .library }
     }
 }
