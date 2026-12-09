@@ -366,6 +366,8 @@ private struct ReaderPDFColorChoices: View {
     let defaultColor: Color
     let presets: [Color]
     var allowsClear = false
+    var customColor: Binding<ReaderPDFAnnotationStyle.Color?>?
+    var swatchColor: ((ReaderPDFAnnotationStyle.Color?) -> Color)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -380,21 +382,31 @@ private struct ReaderPDFColorChoices: View {
                 ForEach(presets.indices, id: \.self) { index in
                     let color = presets[index]
                     let value = ReaderPDFAnnotationStyle.Color(color)
+                    let isDefault = swatchColor != nil && selection == nil
+                        && value == ReaderPDFAnnotationStyle.Color(defaultColor)
+                    let selected = value == selection || isDefault
                     Button { selection = value } label: {
-                        Circle().fill(color)
+                        Circle().fill(swatchColor?(value) ?? color)
                             .frame(width: 15, height: 15)
                             .padding(3)
                             .overlay {
-                                Circle().strokeBorder(selection == value ? Color.accentColor : .clear)
+                                Circle().strokeBorder(selected ? Color.accentColor : .clear)
                             }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(color.description)
-                    .accessibilityAddTraits(selection == value ? .isSelected : [])
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
                 ColorPicker(title, selection: Binding(
-                    get: { selection?.swiftUI ?? defaultColor },
-                    set: { selection = ReaderPDFAnnotationStyle.Color($0) }
+                    get: {
+                        if let customColor { return customColor.wrappedValue?.swiftUI ?? defaultColor }
+                        return selection?.swiftUI ?? defaultColor
+                    },
+                    set: {
+                        let color = ReaderPDFAnnotationStyle.Color($0)
+                        customColor?.wrappedValue = color
+                        selection = color
+                    }
                 ))
                 .labelsHidden()
                 .help("Custom Color")
@@ -607,6 +619,7 @@ struct ReaderPDFView: View {
     @State private var underlineStyle = ReaderPDFMark.Kind.squiggly
     @State private var markupColor: ReaderPDFAnnotationStyle.Color?
     @State private var markupColors: [ReaderPDFMark.Kind: ReaderPDFAnnotationStyle.Color] = [:]
+    @State private var customMarkupColors: [ReaderPDFMark.Kind: ReaderPDFAnnotationStyle.Color] = [:]
     #endif
     @State private var markupTool: ReaderPDFMark.Kind?
     @State private var placingNote = false
@@ -1985,13 +1998,28 @@ struct ReaderPDFView: View {
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                 }
                 if let markupTool {
-                    let fallback = markupTool == .highlight ? Color.yellow.opacity(0.55) : .orange
+                    let fallback = markupTool == .highlight ? Color.yellow : .orange
+                    let sample = Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: markupColor))
                     Text("Sample").font(.title2)
-                        .textRenderer(ReaderPDFMarkupPreview(kind: markupTool, color: markupColor?.swiftUI ?? fallback))
+                        .foregroundStyle(markupTool == .highlight ? Color.black : Color.primary)
+                        .textRenderer(ReaderPDFMarkupPreview(kind: markupTool, color: sample))
                         .frame(maxWidth: .infinity, minHeight: 85)
-                        .background(.quaternary, in: .rect(cornerRadius: 8))
+                        .background {
+                            if markupTool == .highlight {
+                                RoundedRectangle(cornerRadius: 8).fill(.white)
+                            } else {
+                                RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+                            }
+                        }
+                    let colorKey = markupColorKey(markupTool)
                     ReaderPDFColorChoices(title: "Color", selection: markupColorBinding, defaultColor: fallback,
-                                          presets: [.yellow, .red, .orange, .green, .purple])
+                                          presets: [.yellow, .red, .orange, .green, .purple],
+                                          customColor: Binding(
+                                              get: { customMarkupColors[colorKey] },
+                                              set: { customMarkupColors[colorKey] = $0 }),
+                                          swatchColor: { color in
+                                              Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: color))
+                                          })
                     if markupTool == .underline || markupTool == .squiggly {
                         Text("Style").foregroundStyle(.secondary)
                         HStack(spacing: 10) {
@@ -4591,8 +4619,8 @@ struct ReaderPDFView: View {
     #if os(macOS)
     private func markupToolbarButton(_ kind: ReaderPDFMark.Kind, title: LocalizedStringKey) -> some View {
         let selected = markupTool.map { markupColorKey($0) == markupColorKey(kind) } ?? false
-        let color = (selected ? markupColor : markupColors[markupColorKey(kind)])?.swiftUI
-            ?? (kind == .highlight ? .yellow.opacity(0.55) : .orange)
+        let color = Color(cgColor: ReaderPDFAnnotations.markupToolColor(
+            for: kind, selection: selected ? markupColor : markupColors[markupColorKey(kind)]))
         return ReaderPDFAnnotationToolButton(title: title, selected: selected, action: {
             selectMarkupTool(kind)
         }) { showsStyle in

@@ -3777,6 +3777,7 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkPDFBodyText(in root: URL) async throws {
         checkPDFDeleteShortcut()
+        checkPDFHighlightVisibility()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let input = root.appending(path: "Page Text.pdf")
         var box = CGRect(x: 0, y: 0, width: 400, height: 260)
@@ -4421,6 +4422,40 @@ struct ReaderLibraryTests {
         let afterConflict = try await library.pdfMarks(for: book.id)
         precondition(afterConflict.contains(where: { $0.id == highlight.id }))
         print("PDF annotation search respects copying permissions and batch deletion is atomic and reversible")
+    }
+
+    private static func checkPDFHighlightVisibility() {
+        let bounds = CGRect(x: 10, y: 10, width: 44, height: 20)
+        let mark = ReaderPDFMark(bookID: "qa", pageIndex: 0, pageID: nil, bounds: bounds, kind: .highlight,
+                                 contents: "Text")
+        var opaque = mark
+        opaque.markupColor = .init(red: 1, green: 0, blue: 0, alpha: 1)
+        var faint = opaque
+        faint.markupColor = .init(red: 1, green: 0, blue: 0, alpha: 0.1)
+        let page = PDFPage()
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        for (sample, expectedAlpha) in [(mark, CGFloat(0.32)), (opaque, 0.32), (faint, 0.1)] {
+            let annotation = ReaderPDFAnnotations.annotation(for: sample, on: page, forReading: true)!
+            precondition(abs(annotation.color.cgColor.alpha - expectedAlpha) < 0.001)
+            precondition(abs(ReaderPDFAnnotations.previewColor(for: sample).alpha - expectedAlpha) < 0.001)
+            precondition(abs(ReaderPDFAnnotations.markupToolColor(for: .highlight, selection: sample.markupColor).alpha
+                - expectedAlpha) < 0.001)
+            let pixels = CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 256, space: space,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            pixels.setFillColor(gray: 1, alpha: 1)
+            pixels.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+            pixels.setFillColor(gray: 0, alpha: 1)
+            pixels.fill(CGRect(x: 20, y: 0, width: 10, height: 48))
+            annotation.draw(with: .cropBox, in: pixels)
+            let data = pixels.data!.assumingMemoryBound(to: UInt8.self)
+            let glyph = 28 * 256 + 25 * 4
+            let paper = 28 * 256 + 40 * 4
+            precondition(data[glyph] < 100 && data[paper] > 235 && data[paper + 2] < 250)
+        }
+        var underline = opaque
+        underline.kind = .underline
+        precondition(ReaderPDFAnnotations.annotation(for: underline)?.color.cgColor.alpha == 1)
+        print("PDF highlight overlays preserve dark text with both default and opaque custom colors")
     }
 
     private static func checkPDFDeleteShortcut() {

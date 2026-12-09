@@ -1152,7 +1152,7 @@ enum ReaderPDFAnnotations {
         annotation.modificationDate = mark.displayDate
         _ = annotation.setValue(mark.id, forAnnotationKey: .name)
         let strokeColor = mark.isStickyNote && mark.color == nil ? .yellow : defaultColor(for: mark)
-        annotation.color = mark.kind == .highlight ? strokeColor.withAlphaComponent(0.55) : strokeColor
+        annotation.color = strokeColor
 
         annotation.contents = mark.contents.isEmpty ? nil : mark.contents
         switch mark.kind {
@@ -1199,6 +1199,7 @@ enum ReaderPDFAnnotations {
             apply(style, to: annotation, mark: mark, strokeColor: strokeColor)
         }
         if mark.markupColor != nil { annotation.color = strokeColor }
+        if mark.kind == .highlight { annotation.color = readableHighlightColor(annotation.color) }
         if let textStyle, subtype == .freeText {
             annotation.font = textStyle.fontName.flatMap { AnnotationFont(name: $0, size: textStyle.size) }
                 ?? .systemFont(ofSize: textStyle.size)
@@ -1675,6 +1676,18 @@ enum ReaderPDFAnnotations {
         components(resolvedPreviewColor(for: mark))
     }
 
+    static func markupToolColor(for kind: ReaderPDFMark.Kind, selection: ReaderPDFAnnotationStyle.Color?) -> CGColor {
+        let color = selection.map(platformColor) ?? (kind == .highlight ? .yellow : .systemOrange)
+        return (kind == .highlight ? readableHighlightColor(color) : color).cgColor
+    }
+
+    private static let highlightOpacity: CGFloat = 0.32
+
+    private static func readableHighlightColor(_ color: AnnotationColor) -> AnnotationColor {
+        // A separately composited annotation cannot multiply against the PDF text underneath it.
+        color.withAlphaComponent(min(color.cgColor.alpha, highlightOpacity))
+    }
+
     static func filterColor(for mark: ReaderPDFMark) -> Int? {
         guard let color = mark.stamp?.color ?? mark.signatureColor ?? mark.noteStyle?.color
                 ?? mark.shapeStyle?.stroke ?? mark.penStyle?.color ?? mark.textStyle?.foreground
@@ -1695,14 +1708,9 @@ enum ReaderPDFAnnotations {
     }
 
     private static func resolvedPreviewColor(for mark: ReaderPDFMark) -> AnnotationColor {
-        if let color = mark.markupColor {
-            return platformColor(color)
-        }
-        if mark.color == nil, let color = mark.nativeStyle?.color {
-            return platformColor(color)
-        }
-        let color = defaultColor(for: mark)
-        return mark.kind == .highlight ? color.withAlphaComponent(0.55) : color
+        let nativeColor = mark.color == nil ? mark.nativeStyle?.color : nil
+        let color = (mark.markupColor ?? nativeColor).map(platformColor) ?? defaultColor(for: mark)
+        return mark.kind == .highlight ? readableHighlightColor(color) : color
     }
 
     private static func defaultColor(for mark: ReaderPDFMark) -> AnnotationColor {
