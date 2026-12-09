@@ -2045,7 +2045,11 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     #if os(macOS)
-    @objc private func positionBoundsChanged() { schedulePositionUpdate() }
+    @objc private func positionBoundsChanged() {
+        // Keep the vector annotation surface aligned with the PDFKit scroll in the same display pass.
+        updateAnnotationSurface()
+        schedulePositionUpdate()
+    }
     #else
     private nonisolated func positionScrollChangedFromUIKit() {
         if Thread.isMainThread { MainActor.assumeIsolated { schedulePositionUpdate() } }
@@ -2069,9 +2073,6 @@ final class ReaderPDFNavigationView: PDFView {
             guard observesPositionScroll else { return }
             #if os(iOS)
             guard !isDraggingPageTurn else { return }
-            #endif
-            #if os(macOS)
-            updateAnnotationSurface()
             #endif
             NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
         }
