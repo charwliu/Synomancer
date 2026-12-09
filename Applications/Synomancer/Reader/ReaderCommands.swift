@@ -10,11 +10,15 @@ struct ReaderCommandActions: Equatable, Sendable {
     var goToPage: Action?
     var highlight: Action?
     var saveForm: Action?
+    var supportsPDFHistory = false
+    var undoPDFEdit: Action?
+    var redoPDFEdit: Action?
     var exportTitle: LocalizedStringResource
     var export: Action?
 
     private var availability: [Bool] {
-        [find != nil, back != nil, forward != nil, goToPage != nil, highlight != nil, saveForm != nil, export != nil]
+        [find != nil, back != nil, forward != nil, goToPage != nil, highlight != nil, saveForm != nil, export != nil,
+         supportsPDFHistory, undoPDFEdit != nil, redoPDFEdit != nil]
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -42,6 +46,12 @@ struct ReaderCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .newItem) {
             command("Import Books", importBooks, key: "o")
+        }
+        CommandGroup(after: .undoRedo) {
+            if let book, book.supportsPDFHistory {
+                Button("Undo PDF Edit") { book.undoPDFEdit?() }.disabled(book.undoPDFEdit == nil)
+                Button("Redo PDF Edit") { book.redoPDFEdit?() }.disabled(book.redoPDFEdit == nil)
+            }
         }
         CommandMenu("Reader") {
             command("Search in Book", book?.find, key: "f")

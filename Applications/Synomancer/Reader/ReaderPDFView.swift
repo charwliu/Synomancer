@@ -851,6 +851,9 @@ struct ReaderPDFView: View {
         if jumpHistory.canGoForward { actions.forward = { goThroughHistory(back: false) } }
         if canAnnotate && selectedText && !writingMarks { actions.highlight = { addMark(.highlight) } }
         if canSaveForm { actions.saveForm = { performEdit(nil) } }
+        actions.supportsPDFHistory = canManagePages || canAnnotate
+        if canSelectHistory(undo: true) { actions.undoPDFEdit = { selectHistory(undo: true) } }
+        if canSelectHistory(undo: false) { actions.redoPDFEdit = { selectHistory(undo: false) } }
         if exportOriginalOnly { actions.export = exportOriginal }
         else { actions.export = { prepareExport() } }
         return actions
@@ -3781,6 +3784,10 @@ struct ReaderPDFView: View {
                         selectPageContentTool(tool)
                     }
                 }
+                Menu("Edit History", systemImage: "clock.arrow.circlepath") {
+                    pdfEditHistoryActions
+                }
+                .disabled(!canSelectHistory(undo: true) && !canSelectHistory(undo: false))
                 #else
                 editingActions(includesPageChanges: true)
                 #endif
@@ -4633,12 +4640,7 @@ struct ReaderPDFView: View {
         }
         if canManagePages && includesPageChanges { insertAndSplitActions }
         if canManagePages || canAnnotate {
-            Button("Undo PDF Edit", systemImage: "arrow.uturn.backward") { selectHistory(undo: true) }
-                .keyboardShortcut("z", modifiers: .command)
-                .disabled(!canSelectHistory(undo: true))
-            Button("Redo PDF Edit", systemImage: "arrow.uturn.forward") { selectHistory(undo: false) }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!canSelectHistory(undo: false))
+            pdfEditHistoryActions
         }
         if !revisions.isEmpty {
             Menu("Revisions", systemImage: "clock.arrow.circlepath") {
@@ -4654,6 +4656,20 @@ struct ReaderPDFView: View {
             }
             .disabled(revisionIsBusy)
         }
+    }
+
+    @ViewBuilder
+    private var pdfEditHistoryActions: some View {
+        Button("Undo PDF Edit", systemImage: "arrow.uturn.backward") { selectHistory(undo: true) }
+            #if os(iOS)
+            .keyboardShortcut("z", modifiers: .command)
+            #endif
+            .disabled(!canSelectHistory(undo: true))
+        Button("Redo PDF Edit", systemImage: "arrow.uturn.forward") { selectHistory(undo: false) }
+            #if os(iOS)
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+            #endif
+            .disabled(!canSelectHistory(undo: false))
     }
 
     @ViewBuilder
