@@ -346,6 +346,8 @@ struct ReaderPDFView: View {
     @State private var slideIdentity = UUID()
     @State private var readySlideIdentity: UUID?
     @State private var finishSlideHandoff: Task<Void, Never>?
+    @State private var imageRevisionPreview: (id: UUID, image: CGImage)?
+    @State private var finishImageRevisionPreview: Task<Void, Never>?
     @AppStorage("reader.pdf.animateTrackpadTurns") private var animateTrackpadTurns = true
     @AppStorage("reader.pdf.showsFirstPageAlone") private var showsFirstPageAlone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -442,6 +444,7 @@ struct ReaderPDFView: View {
     @State private var pageImagePreview: CGImage?
     @State private var pageImageSourcePreview: CGImage?
     @State private var pageImageDrag: PageImageDrag?
+    @State private var pageImageDragPreview: PageImageDragPreview?
     @State private var pageImageCache: [Int: [ReaderPDFPageContent.PlacedImage]] = [:]
     @State private var croppingPageImage = false
     @State private var pageImageCrop: CGRect?
@@ -599,6 +602,13 @@ struct ReaderPDFView: View {
         let horizontal: Int
         let vertical: Int
         var isMoving: Bool { horizontal == 0 && vertical == 0 }
+    }
+
+    private struct PageImageDragPreview {
+        let source: PDFDocument
+        let pageIndex: Int
+        let background: CGImage
+        let region: CGRect
     }
 
     private struct BodyTextDraft {
@@ -778,8 +788,7 @@ struct ReaderPDFView: View {
             if pageContentTool == .image {
                 pageContentRegions = []
                 pageImageCache = [:]
-                pageImageDrag = nil
-                pageContentDrag = nil
+                clearPageImageDrag()
                 refreshPageImageSelection(reloadPreview: true)
             } else {
                 closePageContentTool()
@@ -1130,6 +1139,8 @@ struct ReaderPDFView: View {
         }
         .onDisappear {
             #if os(macOS)
+            clearImageRevisionPreview()
+            clearPageImageDrag()
             panZoom.close()
             if textBoxDraft != nil { finishInlineTextEdit(save: true) }
             if stickyNoteDraft != nil { finishStickyNote() }
@@ -1201,6 +1212,14 @@ struct ReaderPDFView: View {
             #if os(macOS)
             .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true, turn: turnWithArrow))
             .overlay { trackpadPageSlide }
+            .overlay {
+                if let preview = imageRevisionPreview {
+                    Image(decorative: preview.image, scale: 1)
+                        .resizable()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay { stickyNoteDragOutline }
             .overlay { annotationSelectionOutline }
             .overlay { pageBookmarkMarkers }
@@ -4572,7 +4591,7 @@ struct ReaderPDFView: View {
         pageContentRegions = []
         pageContentDrag = nil
         importingPageImage = false
-        pageImageDrag = nil
+        clearPageImageDrag()
         pageImageCache = [:]
         croppingPageImage = false
         setPageImageSelection(nil)
@@ -4655,7 +4674,8 @@ struct ReaderPDFView: View {
     }
 
     private var pageImageSelectionOverlay: some View {
-        let frame = pageImageDrag == nil ? pageImageFrame : pageContentDrag ?? pageImageFrame
+        let moving = pageImageDrag != nil || pageImageDragPreview != nil
+        let frame = moving ? pageContentDrag ?? pageImageFrame : pageImageFrame
         return Color.clear
             .contentShape(.rect)
             .pointerStyle(.rectSelection)
@@ -4676,14 +4696,26 @@ struct ReaderPDFView: View {
                 }
             }
             .gesture(DragGesture(minimumDistance: 0).onChanged(updatePageImageDrag).onEnded(endPageImageDrag))
+            .overlay(alignment: .topLeading) {
+                if let drag = pageImageDragPreview, let preview = pageImagePreview, let frame = pageContentDrag {
+                    ZStack(alignment: .topLeading) {
+                        Image(decorative: drag.background, scale: 1)
+                            .resizable()
+                            .frame(width: drag.region.width, height: drag.region.height)
+                            .position(x: drag.region.midX, y: drag.region.midY)
+                        Image(decorative: preview, scale: 1)
+                            .resizable()
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                    }
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
             .overlay {
                 Canvas { context, _ in
                     if let frame {
-                        if let preview = pageImagePreview, pageImageDrag != nil, pageContentDrag != nil {
-                            var moving = context
-                            moving.opacity = 0.75
-                            moving.draw(Image(decorative: preview, scale: 1), in: frame)
-                        }
                         context.stroke(Path(Self.drawingOutlineFrame(frame)), with: .color(.accentColor),
                                        style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
                         for (_, point) in Self.edgeHandles(in: frame) {
@@ -4720,6 +4752,7 @@ struct ReaderPDFView: View {
     }
 
     private func setPageImageSelection(_ selection: PageImageSelection?) {
+        clearPageImageDrag()
         pageImageSelection = selection
         refreshPageImageSelection(reloadPreview: true)
     }
@@ -4783,9 +4816,12 @@ struct ReaderPDFView: View {
             }
         }
         guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
-        guard let drag = pageImageDrag, let (_, page, _) = selectedPageImage() else {
+        guard let drag = pageImageDrag, let (selection, page, image) = selectedPageImage() else {
             pageContentDrag = rectangle(from: value.startLocation, to: value.location)
             return
+        }
+        if pageContentDrag == nil, pageImagePreview != nil {
+            pageImageDragPreview = preparePageImageDrag(selection, page: page, image: image)
         }
         updatePageImageCursor(for: drag)
         let paper = annotationFrame(page.bounds(for: .cropBox), on: page)
@@ -4803,6 +4839,27 @@ struct ReaderPDFView: View {
             let y1 = drag.vertical > 0 ? min(paper.maxY, max(frame.minY + 8, frame.maxY + dy)) : frame.maxY
             pageContentDrag = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
         }
+    }
+
+    private func preparePageImageDrag(_ selection: PageImageSelection, page: PDFPage,
+                                      image: ReaderPDFPageContent.PlacedImage) -> PageImageDragPreview? {
+        guard let document, let index = pageIDs.firstIndex(of: selection.pageID) else { return nil }
+        let original = document.documentURL.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+        let source = original.flatMap { try? ReaderPDFPageContent.documentWithoutImage(selection.imageID, at: index, in: $0) }
+            ?? document.dataRepresentation().flatMap {
+                try? ReaderPDFPageContent.documentWithoutImage(selection.imageID, at: index, in: $0)
+            }
+        guard let source, let body = source.page(at: index),
+              let (background, region) = pdfView.imageDragBackground(on: page, body: body,
+                  region: image.bounds.insetBy(dx: -0.5, dy: -0.5).intersection(page.bounds(for: pdfView.displayBox)))
+        else { return nil }
+        return .init(source: source, pageIndex: index, background: background, region: region)
+    }
+
+    private func clearPageImageDrag() {
+        pageImageDrag = nil
+        pageImageDragPreview = nil
+        pageContentDrag = nil
     }
 
     private func pageImageHandle(at point: CGPoint, in frame: CGRect) -> PageImageDrag? {
@@ -4823,16 +4880,18 @@ struct ReaderPDFView: View {
         let drag = pageImageDrag
         let frame = pageContentDrag
         pageImageDrag = nil
-        pageContentDrag = nil
         if drag?.isMoving == true { NSCursor.openHand.set() }
-        guard let frame, canEditBodyText else { return }
+        guard let frame, canEditBodyText else { clearPageImageDrag(); return }
         if let drag, let (selection, page, _) = selectedPageImage(), drag.frame != frame {
             let corners = [frame.origin, CGPoint(x: frame.maxX, y: frame.maxY)].map { pdfView.convert(viewPoint($0), to: page) }
             let bounds = rectangle(from: corners[0], to: corners[1])
             performEdit(.image(.init(region: .init(pageID: selection.pageID, bounds: bounds), data: nil,
-                                     target: selection.imageID)))
+                                     target: selection.imageID)), onFinish: clearPageImageDrag)
         } else if drag == nil {
+            clearPageImageDrag()
             selectPageContentRegion(from: value.startLocation, to: value.location)
+        } else {
+            clearPageImageDrag()
         }
     }
 
@@ -5902,7 +5961,19 @@ struct ReaderPDFView: View {
 
     private func showDocument(_ document: PDFDocument, source: URL, revision: ReaderPDFRevision?,
                               preferred: ReaderLocation?, recognitionPassword: String? = nil,
-                              selectedBook: ReaderBook? = nil) {
+                              selectedBook: ReaderBook? = nil, keepingImageViewport: Bool = false) {
+        let viewport = keepingImageViewport ? currentViewport(includingPagedScroll: true) : nil
+        #if os(macOS)
+        var previewID: UUID?
+        clearImageRevisionPreview()
+        if viewport != nil, let preview = captureImageRevisionPreview() {
+            let id = UUID()
+            imageRevisionPreview = (id, preview)
+            previewID = id
+            // Also release the preview if the restore is interrupted, such as by switching tabs.
+            releaseImageRevisionPreview(id, after: .seconds(1))
+        }
+        #endif
         let sourceBook = selectedBook ?? book
         endDrawing()
         #if os(macOS)
@@ -6011,7 +6082,8 @@ struct ReaderPDFView: View {
         }
         #endif
         updateZoomPercentage()
-        let index = preferred.flatMap {
+        let viewportIndex = viewport.flatMap { pageIDs.firstIndex(of: $0.pageID) }
+        let index = viewportIndex ?? preferred.flatMap {
             ReaderPDFAnchor.index(in: pageIDs, id: $0.pdfPageID, legacyIndex: $0.pageIndex)
         }
         let target = index ?? ReaderPDFAnchor.nearbyIndex(in: pageIDs, location: preferred)
@@ -6020,18 +6092,61 @@ struct ReaderPDFView: View {
         guard let page = document.page(at: target) else { return }
         let point = index == nil ? nil : preferred?.pdfPagePoint
         let region = point.flatMap { pdfView.readingRegion(for: $0, on: page) }
-        pdfView.restoreReadingPage(page, region: region) { result in
-            guard result == .visible, pdfView.document === document else { return }
+        let readingTarget: ReaderPDFNavigationView.ReadingTarget
+        if var viewport, viewportIndex != nil {
+            viewport.scroll = viewport.scroll?.rebased(to: documentFingerprint)
+            readingTarget = .history(viewport, page: page, fingerprint: documentFingerprint)
+        } else {
+            readingTarget = .page(page, region: region)
+        }
+        pdfView.restoreReadingTarget(readingTarget) { result in
+            guard pdfView.document === document else { return }
+            #if os(macOS)
+            if let previewID {
+                // PDFKit can report the page visible before its new tiles have been painted.
+                releaseImageRevisionPreview(previewID, after: result == .visible ? .milliseconds(140) : .zero)
+            }
+            #endif
+            guard result == .visible else { return }
             storeCurrentPage()
             #if os(macOS)
             pane?.focus.scheduleSync(from: pane?.focus.side ?? .primary)
             #endif
+            let restoredPoint = viewportIndex == nil ? (region == nil ? nil : point) : pdfView.readingPagePoint(on: page)
             if let index, revision?.id == sourceBook.pdfRevisionID,
-               let displayed = pageLocation(at: index, in: document, point: region == nil ? nil : point) {
+               let displayed = pageLocation(at: index, in: document, point: restoredPoint) {
                 onPositionRestored?(displayed)
             }
         }
     }
+
+    #if os(macOS)
+    private func captureImageRevisionPreview() -> CGImage? {
+        guard let drag = pageImageDragPreview, let target = pageContentDrag, let pixels = pageImagePreview,
+              let page = pdfView.document?.page(at: drag.pageIndex), let body = drag.source.page(at: drag.pageIndex) else {
+            return pdfView.revisionViewportImage()
+        }
+        return pdfView.revisionViewportImage(hiding: (page, body), moving: (pixels, target))
+    }
+
+    private func releaseImageRevisionPreview(_ id: UUID, after delay: Duration) {
+        guard imageRevisionPreview?.id == id else { return }
+        finishImageRevisionPreview?.cancel()
+        finishImageRevisionPreview = Task { @MainActor in
+            do { try await Task.sleep(for: delay) }
+            catch { return }
+            guard imageRevisionPreview?.id == id else { return }
+            imageRevisionPreview = nil
+            finishImageRevisionPreview = nil
+        }
+    }
+
+    private func clearImageRevisionPreview() {
+        finishImageRevisionPreview?.cancel()
+        finishImageRevisionPreview = nil
+        imageRevisionPreview = nil
+    }
+    #endif
 
     private func changePageLayout(to layout: PDFDisplayMode) {
         restoring = true
@@ -6092,15 +6207,18 @@ struct ReaderPDFView: View {
         jumpToConfirmedTarget(target, in: document)
     }
 
-    private func currentViewport() -> ReaderPDFJumpHistory.Viewport? {
+    private func currentViewport(includingPagedScroll: Bool = false) -> ReaderPDFJumpHistory.Viewport? {
         let destination = pdfView.currentDestination
-        guard let page = pdfView.readingCurrentPage, let document else { return nil }
+        let page = includingPagedScroll ? pdfView.readingFocusPage : pdfView.readingCurrentPage
+        guard let page, let document, pdfView.document === document else { return nil }
         let index = document.index(for: page)
         guard pageIDs.indices.contains(index) else { return nil }
         let point = destination?.page === page ? destination?.point : nil
         let knownPoint = point.flatMap { $0.x.isFinite && $0.y.isFinite ? $0 : nil }
-        return .init(pageID: pageIDs[index], point: knownPoint, scroll: pdfView.scrollPosition(fingerprint: documentFingerprint),
-                     scale: pdfView.scaleFactor)
+        let scroll = includingPagedScroll ? pdfView.readingScrollPosition(fingerprint: documentFingerprint)
+            : pdfView.scrollPosition(fingerprint: documentFingerprint)
+        let scale: CGFloat? = includingPagedScroll && (pdfView.fitMode != nil || pdfView.autoScales) ? nil : pdfView.scaleFactor
+        return .init(pageID: pageIDs[index], point: knownPoint, scroll: scroll, scale: scale)
     }
 
     private func goThroughHistory(back: Bool) {
@@ -7425,7 +7543,8 @@ struct ReaderPDFView: View {
             || (book.nativePDFInkGeometryAdopted == true && !displayedOriginalInkAdoption)
     }
 
-    private func reloadRevision(_ id: String?, keeping location: ReaderLocation? = nil) async {
+    private func reloadRevision(_ id: String?, keeping location: ReaderLocation? = nil,
+                                keepingImageViewport: Bool = false) async {
         let request = UUID()
         revisionLoad = request
         defer { if revisionLoad == request { revisionLoad = nil } }
@@ -7447,7 +7566,7 @@ struct ReaderPDFView: View {
             }
             let preferred = preferredPageLocation ?? location ?? displayedLocation()
             showDocument(document, source: source.file, revision: source.revision, preferred: preferred,
-                         selectedBook: source.book)
+                         selectedBook: source.book, keepingImageViewport: keepingImageViewport)
             await loadMarks()
             await loadRecognition()
         } catch is CancellationError {
@@ -7479,11 +7598,11 @@ struct ReaderPDFView: View {
                                                formSource: document.documentURL)
     }
 
-    private func performEdit(_ change: ReaderPDFEditing.Change?) {
+    private func performEdit(_ change: ReaderPDFEditing.Change?, onFinish: (() -> Void)? = nil) {
         guard !revisionIsBusy, let document, pageIDs.count == document.pageCount,
-              change != nil ? canManagePages : canSaveForm else { return }
+              change != nil ? canManagePages : canSaveForm else { onFinish?(); return }
         let writes = revisionWrites
-        guard writes?.begin(book.id) != false else { return }
+        guard writes?.begin(book.id) != false else { onFinish?(); return }
         finishFormEditing()
         let expected = revision?.id
         let pageIDs = self.pageIDs
@@ -7491,7 +7610,11 @@ struct ReaderPDFView: View {
         let (command, inserted) = ReaderPDFEditing.command(for: change)
         savingRevision = true
         Task {
-            defer { savingRevision = false; writes?.end(book.id) }
+            defer {
+                savingRevision = false
+                writes?.end(book.id)
+                onFinish?()
+            }
             let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
             defer { try? FileManager.default.removeItem(at: directory) }
             do {
@@ -7552,7 +7675,10 @@ struct ReaderPDFView: View {
                 pageImageSelection = .init(pageID: image.region.pageID, imageID: .init(name: name, occurrence: 0))
             }
             #endif
-            await reloadRevision(saved.revision.id, keeping: location)
+            let keepsViewport: Bool
+            if case .image = edit.command { keepsViewport = true }
+            else { keepsViewport = false }
+            await reloadRevision(saved.revision.id, keeping: location, keepingImageViewport: keepsViewport)
         } else {
             let latest = try await library.snapshot()
             if let current = latest.books.first(where: { $0.generation == book.generation && $0.removedAt == nil }) {

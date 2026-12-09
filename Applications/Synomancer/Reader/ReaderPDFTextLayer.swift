@@ -1375,6 +1375,23 @@ extension ReaderPDFPageContent {
         return (try? imageDraws(in: content, resources: resources).map(\.image)) ?? []
     }
 
+    static func documentWithoutImage(_ id: ImageID, at index: Int, in source: Data) throws -> PDFDocument {
+        guard let original = PDFDocument(data: source), let page = original.page(at: index)?.pageRef,
+              let resources = imageResources(on: page) else { throw ReaderFailure.unsupportedPDFEdit }
+        var content = try ReaderPDFBodyText.pageContent(page)
+        guard let draw = try imageDraws(in: content, resources: resources).first(where: { $0.image.id == id }) else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        content.replaceSubrange(draw.range, with: [UInt8(32)])
+        var output = try IncrementalPDF(source: source)
+        try output.replaceBodyContent(content, generated: nil, on: index)
+        let bytes = try output.finish()
+        guard let document = PDFDocument(data: bytes), document.pageCount == original.pageCount else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        return document
+    }
+
     static func imagePixels(for id: ImageID, on page: PDFPage, maximumSide: Int = 4096) throws -> CGImage {
         guard let raw = page.pageRef, let resources = imageResources(on: raw) else {
             throw ReaderFailure.unsupportedPDFEdit

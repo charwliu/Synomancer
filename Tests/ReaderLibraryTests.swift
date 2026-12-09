@@ -3876,6 +3876,13 @@ struct ReaderLibraryTests {
         let originalPNG = try ReaderPDFPageContent.pngData(for: pixels)
         let movedPNG = try ReaderPDFPageContent.pngData(for: movedPixels)
         precondition(originalPNG == movedPNG)
+        let hidden = try ReaderPDFPageContent.documentWithoutImage(insertedImage.id, at: 0,
+            in: Data(contentsOf: imageFile, options: .mappedIfSafe))
+        let hiddenPage = hidden.page(at: 0)!
+        precondition(ReaderPDFPageContent.placedImages(on: hiddenPage).isEmpty && hiddenPage.string == imagePage.string)
+        precondition(ReaderPDFPageContent.placedImages(on: imagePage).count == 1)
+        try await checkPDFImageRevisionViewport(before: imageDocument, after: movedDocument,
+                                                hidden: hidden, imageBounds: insertedImage.bounds)
 
         let crop = pixels.cropping(to: CGRect(x: 0, y: 0, width: 20, height: 20))!
         let cropData = try ReaderPDFPageContent.pngData(for: crop)
@@ -3958,6 +3965,62 @@ struct ReaderLibraryTests {
             }
         }
         print("Redacted exports rebuilt pages with no extractable text, link actions, or source objects")
+    }
+
+    @MainActor
+    private static func checkPDFImageRevisionViewport(before: PDFDocument, after: PDFDocument,
+                                                      hidden: PDFDocument, imageBounds: CGRect) async throws {
+        let frame = CGRect(x: 0, y: 0, width: 330, height: 240)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.layoutIfNeeded()
+
+        for mode in [PDFDisplayMode.singlePage, .singlePageContinuous] {
+            func display(_ document: PDFDocument) {
+                view.prepareNavigation {
+                    view.configureReadingLayout(mode)
+                    view.document = document
+                    view.autoScales = false
+                    view.scaleFactor = 2
+                }
+                view.layoutSubtreeIfNeeded()
+            }
+            display(before)
+            let pageIndex = mode == .singlePage ? 1 : 0
+            let original = before.page(at: pageIndex)!
+            view.go(toReaderPage: original)
+            view.layoutSubtreeIfNeeded()
+            view.panReadingViewport(by: CGSize(width: -75, height: -110))
+            guard let scroll = view.readingScrollPosition(fingerprint: "before"),
+                  let cover = view.revisionViewportImage() else {
+                preconditionFailure("Could not capture the visible PDF viewport")
+            }
+            precondition(view.isReadingPageVisible(original))
+            precondition(cover.width >= Int(frame.width) && cover.height >= Int(frame.height))
+            if pageIndex == 0 {
+                let body = hidden.page(at: pageIndex)!
+                let editPreview = view.revisionViewportImage(hiding: (original, body))
+                precondition(editPreview != nil)
+                let dragBackground = view.imageDragBackground(on: original, body: body,
+                    region: original.bounds(for: view.displayBox))
+                precondition(dragBackground != nil && imageBounds.intersects(body.bounds(for: view.displayBox)))
+            }
+            let targetScroll = scroll.rebased(to: "after")
+            let viewport = ReaderPDFJumpHistory.Viewport(pageID: "page", point: nil,
+                                                         scroll: targetScroll, scale: view.scaleFactor)
+            display(after)
+            let moved = after.page(at: pageIndex)!
+            var result: ReaderPDFNavigationView.ReadingRestoreResult?
+            view.restoreReadingTarget(.history(viewport, page: moved, fingerprint: "after")) { result = $0 }
+            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(result == .visible && view.isReadingPageVisible(moved))
+            precondition(view.readingScrollPosition(fingerprint: "after")?.isNear(targetScroll) == true)
+            precondition(abs(view.scaleFactor - 2) < 0.001)
+        }
+        print("PDF image revision retained its viewport preview, zoom and scroll in paged and continuous modes")
     }
 
     @MainActor

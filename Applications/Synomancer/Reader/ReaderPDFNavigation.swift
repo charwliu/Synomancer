@@ -100,6 +100,10 @@ struct ReaderPDFJumpHistory {
             let layout: PDFDisplayMode
             let fingerprint: String
 
+            func rebased(to fingerprint: String) -> Self {
+                .init(offset: offset, size: size, scale: scale, layout: layout, fingerprint: fingerprint)
+            }
+
             func hasSameGeometry(as other: Self) -> Bool {
                 fingerprint == other.fingerprint && layout == other.layout
                     && abs(size.width - other.size.width) < 0.001 && abs(size.height - other.size.height) < 0.001
@@ -1615,7 +1619,13 @@ final class ReaderPDFNavigationView: PDFView {
                 prepareNavigation { applyNavigationScale(scale) }
                 layoutReadingViewport()
             }
-            if let scroll = viewport.scroll, restoreScroll(scroll, fingerprint: fingerprint) { return }
+            if let scroll = viewport.scroll {
+                if !readingDisplayMode.readerIsContinuous, !isReadingPageVisible(page) {
+                    go(toReaderPage: page)
+                    layoutReadingViewport()
+                }
+                if restoreScroll(scroll, fingerprint: fingerprint) { return }
+            }
             if let point = viewport.point.flatMap({ readingPoint($0, on: page) }) {
                 prepareNavigation { go(to: PDFDestination(page: page, at: point)) }
             } else {
@@ -1644,7 +1654,7 @@ final class ReaderPDFNavigationView: PDFView {
             }
             return viewport.insetBy(dx: -1, dy: -1).contains(region)
         case .history(let viewport, _, let fingerprint):
-            if let saved = viewport.scroll, let current = scrollPosition(fingerprint: fingerprint),
+            if let saved = viewport.scroll, let current = readingScrollPosition(fingerprint: fingerprint),
                current.hasSameGeometry(as: saved) {
                 return current.isNear(saved) && isReadingPageVisible(page)
             }
@@ -2150,7 +2160,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func restoreScroll(_ position: ReaderPDFJumpHistory.Viewport.ScrollPosition, fingerprint: String) -> Bool {
-        guard let current = scrollPosition(fingerprint: fingerprint), let scrollView,
+        guard let current = readingScrollPosition(fingerprint: fingerprint), let scrollView,
               current.hasSameGeometry(as: position) else { return false }
         #if os(macOS)
         scrollView.contentView.scroll(to: position.offset)
