@@ -251,12 +251,29 @@ struct LocalChatStoreTests {
         let reopened = LanguageModelStore(swiftDataService: data, preferences: preferences)
         try await reopened.loadModels()
         precondition(reopened.selectedModel?.name == second.name && reopened.selectedModel?.openAIServiceID == b.id)
+        let automatic = AutomaticResponseSpeech(preferences: preferences, speak: { _ in preconditionFailure("Failed request was spoken") }, stop: {})
+        let chat = ConversationStore(swiftDataService: data, preferences: preferences, automaticSpeech: automatic)
+        let question = "What is selected?"
+        chat.sendPrompt(userPrompt: question, model: second,
+                        requestPrompt: question + "\n\nSelected text:\nreader excerpt fixture",
+                        requestInstructions: "reader source instruction fixture",
+                        expectedGenerationEndpoint: URL(string: "https://other.fixture.invalid/v1/responses")!)
+        let previewStart = Date()
+        while chat.conversationState == .loading && Date().timeIntervalSince(previewStart) < 5 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if case .error(let error) = chat.conversationState { precondition(error.contains("endpoint changed")) }
+        else { preconditionFailure("Mismatched reader request endpoint was accepted") }
+        let readerConversation = chat.selectedConversation!
+        let readerMessages = try data.fetchMessages(readerConversation.id)
+        precondition(readerConversation.name == question && readerMessages.map(\.role) == ["user", "assistant"])
+        precondition(readerMessages[0].content == question && readerMessages[1].content.isEmpty)
+        print("PASS: Chat history saves the reader's question without the attached source text or request instructions")
+
         b.enabled = false
         try OpenAIServices.save([a, b], in: preferences)
         try await models.loadModels()
         precondition(!models.models.contains { $0.name == second.name })
-        let automatic = AutomaticResponseSpeech(preferences: preferences, speak: { _ in preconditionFailure("Failed request was spoken") }, stop: {})
-        let chat = ConversationStore(swiftDataService: data, preferences: preferences, automaticSpeech: automatic)
         try await chat.selectConversation(history)
         chat.sendPrompt(userPrompt: "Disabled service", model: second)
         let started = Date()

@@ -82,6 +82,10 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--reader-chat-context" {
+            checkReaderChatContext()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--direct-open" {
             checkReaderWindowKinds()
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -9765,6 +9769,7 @@ struct ReaderLibraryTests {
         checkMarkdownFormatting()
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
+        checkReaderChatContext()
         checkAIAnswerCitations()
         try checkAINoteProvenance()
         try await checkAIBookSummary()
@@ -10757,6 +10762,29 @@ struct ReaderLibraryTests {
         precondition(ReaderAIPDFAccess(isEncrypted: true, isLocked: false, allowsCopying: true) == .localOnly)
         precondition(ReaderAIPDFAccess(isEncrypted: false, isLocked: false, allowsCopying: true) == .unrestricted)
         print("Reader AI questions froze disclosed passages and history, and classified PDF access before sending")
+    }
+
+    private static func checkReaderChatContext() {
+        let book = ReaderAISource(title: "第一册", author: "Test Author", format: "PDF")
+        let page = ReaderAICurrentText(label: "Page 8", isPartial: true, passage: .init(text: "本页正文：列车停靠。"))
+        let context = ReaderChatContext(source: book, currentText: page, selection: "  列车停靠。\n")!
+        let prompt = context.prompt(for: "这句话是什么意思？")
+        precondition(prompt.hasPrefix("Question:\n这句话是什么意思？"))
+        precondition(prompt.contains("Book: 第一册\nAuthor: Test Author\nFormat: PDF"))
+        precondition(prompt.contains("Current text · Page 8 (partial):\n本页正文：列车停靠。"))
+        precondition(prompt.hasSuffix("Selected text:\n列车停靠。"))
+
+        let epub = ReaderAISource(title: "第二册", format: "EPUB")
+        let section = ReaderAICurrentText(label: "第一章", isPartial: false, passage: .init(text: "本节正文"))
+        let noSelection = ReaderChatContext(source: epub, currentText: section, selection: "\n ")!
+        precondition(noSelection.prompt(for: "Q").hasSuffix("Current text · 第一章:\n本节正文"))
+        precondition(!noSelection.prompt(for: "Q").contains("列车停靠。"))
+
+        let longSelection = String(repeating: "👩‍💻", count: ReaderAICurrentText.maximumCharacters)
+        let selectionOnly = ReaderChatContext(source: epub, currentText: nil, selection: longSelection + "超出范围")!
+        precondition(selectionOnly.selection == longSelection && selectionOnly.currentText == nil)
+        precondition(ReaderChatContext(source: epub, currentText: nil, selection: "\t") == nil)
+        print("Reader Chat prepares current text and selection together, without carrying text from another book")
     }
 
     private static func checkAIAnswerSource() throws {

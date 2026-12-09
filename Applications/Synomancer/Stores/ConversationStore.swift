@@ -129,7 +129,9 @@ final class ConversationStore {
     }
 
     @MainActor
-    func sendPrompt(userPrompt: String, model: LanguageModelSD, image: Image? = nil, systemPrompt: String = "", trimmingMessageId: String? = nil) {
+    func sendPrompt(userPrompt: String, model: LanguageModelSD, image: Image? = nil, systemPrompt: String = "",
+                    trimmingMessageId: String? = nil, requestPrompt: String? = nil,
+                    requestInstructions: String? = nil, expectedGenerationEndpoint: URL? = nil) {
         guard !userPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         stopGenerate()
         let conversation = selectedConversation ?? ConversationSD(name: userPrompt)
@@ -148,8 +150,18 @@ final class ConversationStore {
         let user = MessageSD(content: userPrompt, role: "user", image: image?.render()?.compressImageData())
         user.conversation = conversation
         if !conversation.messages.contains(where: { $0.id == user.id }) { conversation.messages.append(user) }
-        let history = conversation.messages.sorted { $0.createdAt < $1.createdAt }
-            .map { LocalChatMessage(role: $0.role, content: $0.content, image: $0.image) }
+        var history = conversation.messages.sorted { $0.createdAt < $1.createdAt }.map { message in
+            LocalChatMessage(role: message.role, content: message.id == user.id ? requestPrompt ?? message.content : message.content,
+                             image: message.image)
+        }
+        if let requestInstructions {
+            if history.first?.role == "system" {
+                history[0] = LocalChatMessage(role: "system", content: history[0].content + "\n\n" + requestInstructions)
+            } else {
+                history.insert(LocalChatMessage(role: "system", content: requestInstructions), at: 0)
+            }
+        }
+        let requestHistory = history
         let assistant = MessageSD(content: "", role: "assistant")
         assistant.conversation = conversation
         let request = UUID()
@@ -173,7 +185,9 @@ final class ConversationStore {
                 messages = try swiftDataService.fetchMessages(conversation.id)
                 selectedConversation = conversation
                 conversations = try swiftDataService.fetchConversations()
-                let result = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: history, preferences: preferences, openAIServiceID: openAIServiceID, onProgress: { [self] label, fraction in
+                let result = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: requestHistory,
+                    preferences: preferences, openAIServiceID: openAIServiceID,
+                    expectedGenerationEndpoint: expectedGenerationEndpoint, onProgress: { [self] label, fraction in
                     Task { @MainActor in
                         guard self.requestID == request, self.receivedTokens == 0 else { return }
                         self.loadingProgress = (label, fraction)

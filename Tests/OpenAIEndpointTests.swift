@@ -199,6 +199,7 @@ enum OpenAIEndpointTests {
             precondition(fixture.requests.last!.headers["authorization"] == "Bearer " + key)
             let result = try await ChatGenerationService.generate(modelID: rawModel, provider: .openai,
                 messages: history, preferences: preferences, openAIServiceID: service.id,
+                expectedGenerationEndpoint: config.generationEndpoint,
                 readOpenAIKey: { keys[$0] ?? "" }) { _, _ in }
             precondition(result.text == "loopback 回复" && result.completionTokens == 3)
             let request = fixture.requests.last!
@@ -207,6 +208,19 @@ enum OpenAIEndpointTests {
             let body = try JSONSerialization.jsonObject(with: request.body) as! [String: Any]
             precondition(body["model"] as? String == rawModel)
         }
+        let beforeEndpointMismatch = [server.requests.count, destination.requests.count]
+        do {
+            let otherEndpoint = try OpenAIConfiguration.load(serviceID: b.id, in: preferences, readKey: { keys[$0] ?? "" })
+                .generationEndpoint
+            _ = try await ChatGenerationService.generate(modelID: rawModel, provider: .openai,
+                messages: history, preferences: preferences, openAIServiceID: a.id,
+                expectedGenerationEndpoint: otherEndpoint,
+                readOpenAIKey: { _ in preconditionFailure("Changed destination must be rejected before key lookup") }) { _, _ in }
+            preconditionFailure("Changed destination received a request")
+        } catch {
+            precondition(error.localizedDescription.contains("endpoint changed"))
+        }
+        precondition([server.requests.count, destination.requests.count] == beforeEndpointMismatch)
         print("PASS: production router sends identical raw model IDs to two loopback services with their own keys and API modes")
         let destinationCount = destination.requests.count
         server.redirectURL = destination.baseURL

@@ -3954,7 +3954,7 @@ struct ReaderPDFView: View {
 
     private var aiPanel: some View {
         #if os(macOS)
-        ApplicationEntry(chatDetailOnly: true)
+        ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
         #else
         var panel = ReaderBookAIPanel(book: book, revisionID: revision?.id,
                           pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
@@ -3978,6 +3978,21 @@ struct ReaderPDFView: View {
         }
         #endif
     }
+
+    #if os(macOS)
+    private func readChatContext() throws -> ReaderChatContext {
+        guard isTabActive, let document, !locked else { throw ReaderChatContextError.noReadableText }
+        guard canExtractText else { throw ReaderChatContextError.restrictedPDF }
+        guard !document.isEncrypted else { throw ReaderChatContextError.encryptedPDF }
+        let selection = pdfView.selectedOCRText?.text ?? pdfView.selectedReaderWord
+            ?? pdfView.currentSelection.map(ReaderPDFTranslation.text(for:))
+        let source = ReaderAISource(title: book.title, author: book.author, format: "PDF")
+        guard let context = ReaderChatContext(source: source, currentText: aiCurrentText(), selection: selection) else {
+            throw ReaderChatContextError.noReadableText
+        }
+        return context
+    }
+    #endif
 
     private func aiCurrentText() -> ReaderAICurrentText? {
         guard isTabActive, canExtractText, let document, let page = pdfView.readingCurrentPage else { return nil }
@@ -4696,7 +4711,7 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private func aiToolbarButton(round: Bool = false) -> some View {
-        if !library.opensExternalFile {
+        if canOpenAI {
             Button {
                 #if os(macOS)
                 if !usesFullReader {
@@ -4713,6 +4728,14 @@ struct ReaderPDFView: View {
                 }
             }
         }
+    }
+
+    private var canOpenAI: Bool {
+        #if os(macOS)
+        true
+        #else
+        !library.opensExternalFile
+        #endif
     }
 
     private func moreToolsMenu(_ document: PDFDocument) -> some View {

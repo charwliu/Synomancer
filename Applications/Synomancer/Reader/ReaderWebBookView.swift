@@ -87,7 +87,7 @@ struct ReaderReflowBookView: View {
 
     private var aiPanel: some View {
         #if os(macOS)
-        ApplicationEntry(chatDetailOnly: true)
+        ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
         #else
         var panel = ReaderBookAIPanel(book: book, revisionID: edition?.id, readSelection: {
             guard isTabActive else { return nil }
@@ -108,9 +108,29 @@ struct ReaderReflowBookView: View {
         #endif
     }
 
+    #if os(macOS)
+    private func readChatContext() throws -> ReaderChatContext {
+        guard isTabActive else { throw ReaderChatContextError.noReadableText }
+        let source = ReaderAISource(title: book.title, author: book.author, format: book.format.rawValue.uppercased())
+        guard let context = ReaderChatContext(source: source, currentText: session.aiCurrentText(),
+                                              selection: session.aiSelectedText()) else {
+            throw ReaderChatContextError.noReadableText
+        }
+        return context
+    }
+    #endif
+
+    private var canOpenAI: Bool {
+        #if os(macOS)
+        true
+        #else
+        !session.opensExternalFile
+        #endif
+    }
+
     private var readerAndSidebar: some View {
         let sections: [ReaderSidebarSection] = (bookmarkPanel == nil ? [.contents, .annotations]
-            : [.contents, .bookmarks, .annotations]) + (session.opensExternalFile ? [] : [.ai])
+            : [.contents, .bookmarks, .annotations]) + (canOpenAI ? [.ai] : [])
         let layout = ReaderSidebarLayout(section: $sidebarSection, sections: sections,
                                          publicationTitle: book.title, publicationTheme: appearance.theme,
                                          publicationPosition: publicationNavigatorPosition,
@@ -434,7 +454,7 @@ struct ReaderReflowBookView: View {
         #if os(macOS)
         if editsDesktopBookmarks { desktopReadingOptions }
         #endif
-        if !session.opensExternalFile {
+        if canOpenAI {
             Button {
                 sidebarSection = sidebarSection == .ai ? nil : .ai
             } label: {

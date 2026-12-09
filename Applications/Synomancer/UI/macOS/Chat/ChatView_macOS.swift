@@ -17,7 +17,7 @@ struct ChatView: View {
     var modelsList: [LanguageModelSD]
     var onMenuTap: () -> ()
     var onNewConversationTap: () -> ()
-    var onSendMessageTap: @MainActor (_ prompt: String, _ model: LanguageModelSD, _ image: Image?, _ trimmingMessageId: String?) -> ()
+    var onSendMessageTap: @MainActor (_ prompt: String, _ model: LanguageModelSD, _ image: Image?, _ trimmingMessageId: String?) -> Bool
     var onConversationTap: (_ conversation: ConversationSD) -> ()
     var conversationState: ConversationState
     var onStopGenerateTap: @MainActor () -> ()
@@ -31,6 +31,8 @@ struct ChatView: View {
     var copyChat: (_ json: Bool) -> ()
     var detailOnly = false
     var onRenameConversation: @MainActor (ConversationSD, String) throws -> Void = { _, _ in }
+    var confirmedSend: UUID?
+    var attachesBookContext = false
     
     @State private var message = ""
     @State private var editMessage: MessageSD?
@@ -322,7 +324,7 @@ struct ChatView: View {
             } else {
                 EmptyConversaitonView(sendPrompt: {selectedMessage in
                     if let selectedModel = selectedModel {
-                        onSendMessageTap(selectedMessage, selectedModel, nil, nil)
+                        _ = onSendMessageTap(selectedMessage, selectedModel, nil, nil)
                     }
                 })
             }
@@ -337,7 +339,9 @@ struct ChatView: View {
                 onStopGenerateTap: onStopGenerateTap,
                 selectedModel: selectedModel,
                 onSendMessageTap: onSendMessageTap,
-                editMessage: $editMessage
+                editMessage: $editMessage,
+                confirmedSend: confirmedSend,
+                attachesBookContext: attachesBookContext
             )
             .padding()
             .frame(maxWidth: 800)
@@ -353,7 +357,7 @@ struct ChatView: View {
         modelsList: LanguageModelSD.sample,
         onMenuTap: {},
         onNewConversationTap: { },
-        onSendMessageTap: {_,_,_,_    in},
+        onSendMessageTap: { _, _, _, _ in true },
         onConversationTap: {_ in},
         conversationState: .completed,
         onStopGenerateTap: {},

@@ -17,6 +17,7 @@ import SwiftData
 
 struct ApplicationEntry: View {
     var chatDetailOnly = false
+    var readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)? = nil
     @AppStorage("colorScheme") private var colorScheme: AppColorScheme = .system
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false
     @State private var languageModelStore = LanguageModelStore.shared
@@ -30,7 +31,7 @@ struct ApplicationEntry: View {
                 Voice(languageModelStore: languageModelStore, conversationStore: conversationStore, appStore: appStore)
             } else {
                 Chat(languageModelStore: languageModelStore, conversationStore: conversationStore,
-                     appStore: appStore, detailOnly: chatDetailOnly)
+                     appStore: appStore, detailOnly: chatDetailOnly, readBookContext: readBookContext)
             }
         }
         .task {

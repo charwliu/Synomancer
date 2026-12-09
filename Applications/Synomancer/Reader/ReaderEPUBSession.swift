@@ -3108,6 +3108,16 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func selectionText(_ selector: String) async -> String? {
+        text(forSelection: selector)
+    }
+
+    func aiSelectedText() -> String? {
+        guard hasCompletedSelection, let selectedLocation, selectedLocation.publicationRevision == revision,
+              let selector = selectedLocation.selector else { return nil }
+        return text(forSelection: selector)
+    }
+
+    private func text(forSelection selector: String) -> String? {
         if selector == selectedLocation?.selector, let selectedSpine { return selectedSpine.text }
         guard let chapter, let range = chapter.logicalRange(for: selector), !range.isEmpty else { return nil }
         return (chapter.text.string as NSString).substring(with: NSRange(range))
@@ -3116,8 +3126,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func aiSelectionPassage() async -> ReaderAITextPassage? {
         let id = sessionID
         guard hasCompletedSelection, let location = selectedLocation, location.publicationRevision == revision,
-              let selector = location.selector, let section = section(for: location),
-              let text = await selectionText(selector) else { return nil }
+              let section = section(for: location), let text = aiSelectedText() else { return nil }
         let offset = selectedSpine?.start.offset ?? selection?.lowerBound ?? 0
         let sourceChapter = try? await chapter(for: section)
         guard !Task.isCancelled, sessionID == id, selectedLocation == location, hasCompletedSelection else { return nil }

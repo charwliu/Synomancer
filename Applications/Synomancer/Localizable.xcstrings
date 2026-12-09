@@ -630,6 +630,22 @@
     "Ask a question" : {
 
     },
+    "Ask about this page or section" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "询问当前页或章节"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "詢問目前頁面或章節"
+          }
+        }
+      }
+    },
     "Ask AI" : {
 
     },
@@ -1866,6 +1882,22 @@
     "Could Not Search Notes" : {
 
     },
+    "Could Not Send Question" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法发送问题"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法傳送問題"
+          }
+        }
+      }
+    },
     "Could Not Switch Reading Edition" : {
 
     },
@@ -2561,6 +2593,22 @@
     },
     "Enable this service" : {
 
+    },
+    "Encrypted PDFs cannot share text in saved Chat conversations." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加密 PDF 的正文无法用于会保存记录的 Chat 对话。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加密 PDF 的正文無法用於會儲存記錄的 Chat 對話。"
+          }
+        }
+      }
     },
     "Endpoint" : {
       "extractionState" : "stale",
@@ -5436,6 +5484,22 @@
     },
     "Previous Page" : {
 
+    },
+    "Previous questions and answers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此前的问题和回答"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先前的問題和回答"
+          }
+        }
+      }
     },
     "Previous questions and answers (%lld)" : {
 

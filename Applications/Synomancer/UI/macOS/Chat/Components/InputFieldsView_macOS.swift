@@ -16,8 +16,10 @@ struct InputFieldsView: View {
     var conversationState: ConversationState
     var onStopGenerateTap: @MainActor () -> Void
     var selectedModel: LanguageModelSD?
-    var onSendMessageTap: @MainActor (_ prompt: String, _ model: LanguageModelSD, _ image: Image?, _ trimmingMessageId: String?) -> ()
+    var onSendMessageTap: @MainActor (_ prompt: String, _ model: LanguageModelSD, _ image: Image?, _ trimmingMessageId: String?) -> Bool
     @Binding var editMessage: MessageSD?
+    var confirmedSend: UUID? = nil
+    var attachesBookContext = false
     @State var isRecording = false
     
     @State private var selectedImage: Image?
@@ -26,14 +28,11 @@ struct InputFieldsView: View {
     @FocusState private var isFocusedInput: Bool
     
     @MainActor private func sendMessage() {
-        guard let selectedModel = selectedModel else { return }
-        
-        onSendMessageTap(
-            message,
-            selectedModel,
-            selectedImage,
-            editMessage?.id.uuidString
-        )
+        guard let selectedModel, onSendMessageTap(message, selectedModel, selectedImage, editMessage?.id.uuidString) else { return }
+        clearDraft()
+    }
+
+    private func clearDraft() {
         withAnimation {
             isRecording = false
             isFocusedInput = false
@@ -72,7 +71,8 @@ struct InputFieldsView: View {
             }
             
             ZStack(alignment: .trailing) {
-                TextField("Message", text: $message.animation(.easeOut(duration: 0.3)), axis: .vertical)
+                TextField(attachesBookContext ? "Ask about this page or section" : "Message",
+                          text: $message.animation(.easeOut(duration: 0.3)), axis: .vertical)
                     .focused($isFocusedInput)
                     .font(.system(size: 14))
                     .frame(maxWidth:.infinity, minHeight: 40)
@@ -161,6 +161,7 @@ struct InputFieldsView: View {
             return true
         })
         .contentShape(Rectangle())
+        .onChange(of: confirmedSend) { _, _ in clearDraft() }
         .onTapGesture {
             // allow focusing text area on greater tap area
             isFocusedInput = true
@@ -174,7 +175,7 @@ struct InputFieldsView: View {
         message: $message,
         conversationState: .completed,
         onStopGenerateTap: {},
-        onSendMessageTap: {_, _, _, _  in},
+        onSendMessageTap: { _, _, _, _ in true },
         editMessage: .constant(nil)
     )
 }
