@@ -1,17 +1,17 @@
 import SwiftUI
 
 enum ReaderPDFDrawingTool: String, Identifiable {
-    case pencil, freehand, rectangle, ellipse, line, arrow, doubleArrow, textBox, signature
+    case pencil, freehand, rectangle, ellipse, line, arrow, doubleArrow, textBox, signature, callout, cloud, freeformCloud, polyline, polygon
 
     var id: Self { self }
 
     var kind: ReaderPDFMark.Kind {
         switch self {
         case .pencil, .freehand: .ink
-        case .rectangle: .rectangle
+        case .rectangle, .cloud, .freeformCloud, .polyline, .polygon: .rectangle
         case .ellipse: .ellipse
         case .line, .arrow, .doubleArrow: .arrow
-        case .textBox: .textBox
+        case .textBox, .callout: .textBox
         case .signature: .signature
         }
     }
@@ -40,9 +40,18 @@ enum ReaderPDFDrawingTool: String, Identifiable {
         case .arrow: "Arrow Tool"
         case .doubleArrow: "Double Arrow Tool"
         case .textBox: "Text Box"
+        case .callout: "Callout"
+        case .cloud, .freeformCloud: "Cloud"
+        case .polyline: "Polyline"
+        case .polygon: "Polygon"
         case .signature: "Handwritten Signature"
         }
     }
+
+    var isCloud: Bool { self == .cloud || self == .freeformCloud }
+    var closesVertices: Bool { self == .polygon || self == .freeformCloud }
+
+    var placesVertices: Bool { self == .polyline || self == .polygon || self == .freeformCloud }
 }
 
 struct ReaderPDFDrawingView: View {
@@ -79,9 +88,10 @@ struct ReaderPDFDrawingView: View {
                 }
                 let path: Path = switch tool {
                 case .pencil, .freehand: Self.path(for: [samples])
-                case .rectangle, .textBox, .signature: Path(bounds)
+                case .rectangle, .textBox, .callout, .cloud, .signature: Path(bounds)
                 case .ellipse: Path(ellipseIn: bounds)
                 case .line, .arrow, .doubleArrow: Self.path(for: [[start, end]])
+                case .polyline, .polygon, .freeformCloud: Path(ReaderPDFAnnotations.vertexPath(samples, closed: tool.closesVertices))
                 }
                 context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
             }.allowsHitTesting(false)

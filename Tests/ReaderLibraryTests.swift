@@ -94,6 +94,7 @@ struct ReaderLibraryTests {
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-annotation-extras" {
             try checkPDFAnnotationExtras()
+            try checkPDFAnnotationGeometry()
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-outline" {
@@ -4769,6 +4770,98 @@ struct ReaderLibraryTests {
         let plain = String(decoding: ReaderMarkdownNotes(title: "A & B", entries: entries, format: .plainText).data, as: UTF8.self)
         precondition(plain == "A & B\n\nPage 2\nA < B\nA & B\n中文\n\nPage 7\nLast note\n")
         print("PDF custom stamp placement freezes time, markup recoloring preserves metadata, and summaries export escaped HTML and plain text")
+    }
+
+    private static func expect<T>(_ value: T?) throws -> T {
+        guard let value else { throw ReaderFailure.unsupportedPDFEdit }
+        return value
+    }
+
+    private static func checkPDFAnnotationGeometry() throws {
+        let scope = ReaderBookGeneration(bookID: String(repeating: "a", count: 64), number: 0)
+        let document = PDFDocument()
+        let page = PDFPage()
+        let crop = CGRect(x: 0, y: 0, width: 500, height: 500)
+        page.setBounds(crop, for: .mediaBox)
+        document.insert(page, at: 0)
+        let black = ReaderPDFAnnotationStyle.Color(red: 0, green: 0, blue: 0, alpha: 1)
+        let callout = ReaderPDFCallout(tip: CGPoint(x: 40, y: 320), knee: CGPoint(x: 100, y: 350),
+                                       attachment: CGPoint(x: 140, y: 350), width: 3, ending: .closedArrow,
+                                       borderColor: black, borderLine: .dashDot)
+        var text = ReaderPDFMark(bookID: scope.bookID, pageIndex: 0, bounds: CGRect(x: 140, y: 346, width: 120, height: 15),
+                                 kind: .textBox, contents: "Callout 中文", textStyle: .init(fontName: "Helvetica", size: 12),
+                                 callout: callout)
+        let moved = try expect(ReaderPDFAnnotations.movingDrawing(text, from: .zero, to: CGPoint(x: 20, y: 10), in: crop))
+        precondition(moved.callout?.tip == CGPoint(x: 60, y: 330) && moved.bounds.minX == 160)
+        var detached = moved
+        detached.callout?.attachment = CGPoint(x: 300, y: 400)
+        let attached = try expect(ReaderPDFAnnotations.resizingCallout(detached, by: -10, fromMinimum: true, in: crop))
+        precondition(attached.callout?.attachment == CGPoint(x: attached.bounds.minX, y: attached.bounds.maxY))
+        text = try expect(ReaderPDFAnnotations.movingDrawingEndpoint(moved, at: 1, by: CGSize(width: 3, height: 5), in: crop))
+        precondition(text.callout?.tip == moved.callout?.tip && text.callout?.knee == CGPoint(x: 123, y: 365))
+        precondition(ReaderPDFAnnotations.movingDrawingEndpoint(text, at: 2, by: CGSize(width: 3, height: 5), in: crop) == nil)
+        text.contents = "Callout 中文 · Resize this text to wrap it onto multiple lines."
+        let narrow = try expect(ReaderPDFAnnotations.resizingCallout(text, by: 82, fromMinimum: true, in: crop))
+        precondition(narrow.bounds.width == 38 && narrow.bounds.maxX == text.bounds.maxX)
+        precondition(narrow.bounds.height > text.bounds.height && narrow.bounds.maxY == text.bounds.maxY)
+        precondition(narrow.callout?.attachment.x == narrow.bounds.minX)
+        precondition(narrow.callout?.tip == text.callout?.tip && narrow.callout?.knee == text.callout?.knee)
+        let wide = try expect(ReaderPDFAnnotations.resizingCallout(narrow, by: 1_000, fromMinimum: false, in: crop))
+        precondition(wide.bounds.minX == narrow.bounds.minX && wide.bounds.maxX == crop.maxX)
+        precondition(wide.bounds.height < narrow.bounds.height)
+        precondition(wide.callout?.attachment.x == wide.bounds.minX)
+        let minimum = try expect(ReaderPDFAnnotations.resizingCallout(wide, by: -1_000, fromMinimum: false, in: crop))
+        precondition(minimum.bounds.width == 24 && minimum.bounds.minX == wide.bounds.minX)
+        text = wide
+
+        let points = [CGPoint(x: 50, y: 70), CGPoint(x: 110, y: 145), CGPoint(x: 180, y: 75)]
+        let box = ReaderPDFAnnotations.vertexBounds(points, width: 3)
+        let polyline = ReaderPDFMark(bookID: scope.bookID, pageIndex: 0, bounds: box, kind: .rectangle, contents: "",
+                                     vertexShape: .init(points: points, closed: false),
+                                     shapeStyle: .init(line: .dotted, opacity: 0.5, stroke: black))
+        let cloud = ReaderPDFMark(bookID: scope.bookID, pageIndex: 0, bounds: box, kind: .rectangle, contents: "",
+                                  vertexShape: .init(points: points, closed: true, isFreeformCloud: true),
+                                  shapeStyle: .init(line: .scalloped, pattern: .weave, opacity: 0.8, cloud: .init(), patternRotation: 45))
+        let rectangle = ReaderPDFMark(bookID: scope.bookID, pageIndex: 0, bounds: CGRect(x: 270, y: 260, width: 100, height: 83),
+                                      kind: .rectangle, contents: "",
+                                      shapeStyle: .init(line: .scalloped, pattern: .diagonal, opacity: 0.7, cloud: .init()))
+        let authored = try [text, polyline, cloud, rectangle].map {
+            try expect(ReaderPDFAnnotations.annotation(for: $0, on: page))
+        }
+        let appearances = ReaderPDFAnnotations.readerAppearances(for: authored, on: page)
+        precondition(appearances.allSatisfy { $0.source != nil })
+        for appearance in appearances { page.addAnnotation(appearance.annotation) }
+        let data = try ReaderPDFExportData.representation(of: document)
+        let reopened = try expect(PDFDocument(data: data))
+        let reopenedPage = try expect(reopened.page(at: 0))
+        let marks = ReaderPDFAnnotations.originals(on: reopenedPage, index: 0, scope: scope).map(\.mark)
+        precondition(marks.count == 4 && reopenedPage.annotations.allSatisfy(\.hasAppearanceStream))
+        let reopenedCallout = try expect(marks.first { $0.callout != nil })
+        precondition(abs(reopenedCallout.bounds.width - text.bounds.width) < 0.002)
+        let reopenedGeometry = try expect(reopenedCallout.callout)
+        let textGeometry = try expect(text.callout)
+        precondition(reopenedGeometry.tip == textGeometry.tip && reopenedGeometry.knee == textGeometry.knee)
+        precondition(reopenedGeometry.attachment.x == reopenedCallout.bounds.minX)
+        precondition(abs(reopenedGeometry.attachment.y - textGeometry.attachment.y) < 0.002)
+        precondition(reopenedGeometry.borderColor == textGeometry.borderColor && reopenedGeometry.borderLine == textGeometry.borderLine)
+        precondition(marks.contains { $0.vertexShape == polyline.vertexShape && $0.shapeStyle?.opacity == 0.5 })
+        precondition(marks.contains { $0.vertexShape == cloud.vertexShape && $0.shapeStyle?.pattern == .weave && $0.shapeStyle?.patternRotation == 45 })
+        precondition(marks.contains { $0.vertexShape == nil && $0.shapeStyle?.cloud != nil && $0.shapeStyle?.pattern == .diagonal })
+
+        let cgPage = try expect(reopenedPage.pageRef?.dictionary)
+        var annotations: CGPDFArrayRef?
+        precondition(CGPDFDictionaryGetArray(cgPage, "Annots", &annotations))
+        let array = try expect(annotations)
+        var dictionary: CGPDFDictionaryRef?
+        precondition(CGPDFArrayGetDictionary(array, 0, &dictionary))
+        var appearance: CGPDFDictionaryRef?
+        precondition(CGPDFDictionaryGetDictionary(dictionary!, "AP", &appearance))
+        var normal: CGPDFStreamRef?
+        precondition(CGPDFDictionaryGetStream(appearance!, "N", &normal))
+        var format = CGPDFDataFormat.raw
+        let bytes = try expect(CGPDFStreamCopyData(try expect(normal), &format) as Data?)
+        precondition(String(decoding: bytes, as: UTF8.self).contains("BT"))
+        print("Callout text exports as vector glyphs, with editable leader, polyline and cloud geometry after reopen")
     }
 
     private static func checkPDFOutlinePersistence(in root: URL) async throws {

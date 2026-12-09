@@ -801,7 +801,8 @@ actor ReaderLibrary {
         let database = try store()
         guard var book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
               book.generation == scope, book.removedAt == nil, book.format == .pdf,
-              book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true,
+              book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true
+                || book.nativePDFShapeGeometryAdopted != true,
               let document = PDFDocument(url: source) else { return nil }
         return try database.transaction {
             try adoptOriginalPDFAnnotations(from: document, in: &book, database: database)
@@ -813,28 +814,43 @@ actor ReaderLibrary {
 
     private func adoptOriginalPDFAnnotations(from document: PDFDocument, in book: inout ReaderBook,
                                              database: ReaderDatabase) throws {
-        guard book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true,
+        let adoptGeometry = book.nativePDFShapeGeometryAdopted != true
+        let adoptDrawings = book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true
+        guard adoptDrawings || adoptGeometry,
               document.allowsCommenting,
               document.pageCount <= ReaderPDFRevision.maximumPages, !ReaderPDFEditing.isProtected(document) else { return }
         let inkOnly = book.nativePDFDrawingAnnotationsAdopted == true
         for index in 0..<document.pageCount {
             try Task.checkCancellation()
             guard let page = document.page(at: index) else { throw ReaderFailure.invalidFormat }
-            if inkOnly, !page.annotations.contains(where: { $0.type == "Ink" }) { continue }
-            if book.nativePDFAnnotationVersion != nil,
-               !page.annotations.contains(where: { $0.type == "Stamp" || $0.type == "Ink" }) {
-                continue
-            }
-            for (_, mark) in ReaderPDFAnnotations.originals(on: page, index: index, scope: book.generation)
-                where mark.kind == .ink || !inkOnly && (book.nativePDFAnnotationVersion == nil || mark.kind == .stamp) {
+            for (annotation, mark) in ReaderPDFAnnotations.originals(on: page, index: index, scope: book.generation) {
+                let hasGeometry = mark.callout != nil || mark.vertexShape != nil || mark.shapeStyle?.cloud != nil
+                let adopt = adoptDrawings && (mark.kind == .ink || !inkOnly && (book.nativePDFAnnotationVersion == nil || mark.kind == .stamp))
+                guard adopt || adoptGeometry && hasGeometry else { continue }
                 if try !database.hasRecordHistory(.pdfMark, id: mark.id) {
                     try database.save(mark, kind: .pdfMark, id: mark.id)
+                } else if adoptGeometry, hasGeometry,
+                          var saved = try database.read(.pdfMark, id: mark.id, as: ReaderPDFMark.self),
+                          saved.bounds.size == annotation.bounds.size {
+                    let previous = saved
+                    if saved.callout == nil, let callout = mark.callout {
+                        let dx = saved.bounds.minX - annotation.bounds.minX
+                        let dy = saved.bounds.minY - annotation.bounds.minY
+                        saved.callout = callout
+                        saved.bounds = mark.bounds
+                        if let moved = ReaderPDFAnnotations.transformingDrawing(saved, to: mark.bounds.offsetBy(dx: dx, dy: dy)) { saved = moved }
+                        saved.textStyle = saved.textStyle ?? mark.textStyle
+                    }
+                    if saved.shapeStyle == nil { saved.shapeStyle = mark.shapeStyle }
+                    if saved.vertexShape == nil { saved.vertexShape = mark.vertexShape }
+                    if saved != previous && saved.hasValidGeometry { try database.save(saved, kind: .pdfMark, id: saved.id) }
                 }
             }
         }
         book.nativePDFAnnotationVersion = ReaderPDFAnnotations.originalVersion
         book.nativePDFDrawingAnnotationsAdopted = true
         book.nativePDFInkGeometryAdopted = true
+        book.nativePDFShapeGeometryAdopted = true
     }
 
     func file(for book: ReaderBook) throws -> URL {
@@ -1137,7 +1153,8 @@ actor ReaderLibrary {
                 if let original, book.nativePDFDrawingAnnotationsAdopted == true {
                     ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: scope,
                                                          original: original, drawingsOnly: true,
-                                                         recoversInkOutsideBounds: book.nativePDFInkGeometryAdopted == true)
+                                                         recoversInkOutsideBounds: book.nativePDFInkGeometryAdopted == true,
+                                                         includesShapeGeometry: book.nativePDFShapeGeometryAdopted == true)
                 }
                 let manifest = try embedPDFAnnotations(in: document, pages: pages, scope: scope,
                                                        fallback: fallback, database: database, original: original)
@@ -1702,11 +1719,13 @@ actor ReaderLibrary {
                     if revision == nil {
                         ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation,
                                                              includesDrawingAnnotations: includesDrawingAnnotations,
-                                                             recoversInkOutsideBounds: current.nativePDFInkGeometryAdopted == true)
+                                                             recoversInkOutsideBounds: current.nativePDFInkGeometryAdopted == true,
+                                                             includesShapeGeometry: current.nativePDFShapeGeometryAdopted == true)
                     } else if let original {
                         ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation,
                                                              original: original, includesDrawingAnnotations: includesDrawingAnnotations,
-                                                             recoversInkOutsideBounds: current.nativePDFInkGeometryAdopted == true)
+                                                             recoversInkOutsideBounds: current.nativePDFInkGeometryAdopted == true,
+                                                             includesShapeGeometry: current.nativePDFShapeGeometryAdopted == true)
                     }
                 }
                 var marks: [ReaderPDFMark] = []

@@ -413,7 +413,8 @@ enum ReaderPDFExportData {
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
-            && !hasSquigglyAnnotations(in: document) && !hasNamedStamps(in: document) {
+            && !hasSquigglyAnnotations(in: document) && !hasNamedStamps(in: document)
+            && !hasGeometryAnnotations(in: document) {
             guard performPDFKitWrite({ document.write(to: url) }) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
             let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: navigation)
@@ -528,7 +529,42 @@ enum ReaderPDFExportData {
 
     static func restoringAnnotationProperties(in bytes: Data, from source: PDFDocument) throws -> Data {
         let bytes = try restoringMarkupGeometry(in: bytes, from: source)
-        return try restoringStampNames(in: bytes, from: source)
+        let named = try restoringStampNames(in: bytes, from: source)
+        guard hasGeometryAnnotations(in: source) else { return named }
+        guard let written = PDFDocument(data: named), written.pageCount == source.pageCount else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var changes: [Int: [Int: [String: String]]] = [:]
+        for index in 0..<source.pageCount {
+            let saved = written.page(at: index)?.annotations ?? []
+            for annotation in source.page(at: index)?.annotations ?? [] {
+                guard let fields = ReaderPDFAnnotations.geometryProperties(for: annotation) else { continue }
+                let id = annotation.value(forAnnotationKey: .name) as? String
+                let expectedType = annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let matches = saved.indices.filter {
+                    saved[$0].bounds.matches(annotation.bounds) && saved[$0].contents == annotation.contents && changes[index]?[$0] == nil
+                }
+                let typed = matches.filter { saved[$0].type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == expectedType }
+                let match = id.flatMap { id in matches.first { saved[$0].value(forAnnotationKey: .name) as? String == id } }
+                    ?? (typed.count == 1 ? typed.first : nil) ?? (matches.count == 1 ? matches.first : nil)
+                guard let match else { throw ReaderFailure.unsupportedPDFEdit }
+                var properties = fields
+                // PDFKit can omit the annotation name even when the appearance survives serialization.
+                if let id, id.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) || $0 == 45 }) {
+                    properties["NM"] = "(\(id))"
+                }
+                changes[index, default: [:]][match] = properties
+            }
+        }
+        var output = try IncrementalPDF(source: named)
+        try output.restoreAnnotationGeometry(changes)
+        return try output.finish()
+    }
+
+    private static func hasGeometryAnnotations(in document: PDFDocument) -> Bool {
+        (0..<document.pageCount).contains { index in
+            document.page(at: index)?.annotations.contains { ReaderPDFAnnotations.geometryProperties(for: $0) != nil } == true
+        }
     }
 
     private static func restoringMarkupGeometry(in bytes: Data, from source: PDFDocument) throws -> Data {
@@ -2536,6 +2572,20 @@ private struct IncrementalPDF {
     mutating func restoreStampNames(_ changes: [Int: [Int: String]]) throws {
         try rewriteAnnotations(changes, subtype: "Stamp") { _, fields, name in
             fields["Name"] = Data(("/" + name).utf8)
+        }
+    }
+
+    mutating func restoreAnnotationGeometry(_ changes: [Int: [Int: [String: String]]]) throws {
+        try rewriteAnnotations(changes) { _, fields, geometry in
+            for (key, value) in geometry { fields[key] = Data(value.utf8) }
+        }
+        if let root = trailer["Root"] {
+            let catalog = try dictionary(root)
+            let header = Double(String(decoding: source.prefix(8).dropFirst(5), as: UTF8.self)) ?? 0
+            let catalogVersion: Double = if let version = catalog["Version"], case .name(let name) = version.kind {
+                Double(name) ?? 0
+            } else { 0 }
+            if max(header, catalogVersion) < 1.6 { try setCatalogValue(Data("/1.6".utf8), for: "Version") }
         }
     }
 

@@ -358,6 +358,7 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     var nativePDFAnnotationVersion: Int?
     var nativePDFDrawingAnnotationsAdopted: Bool?
     var nativePDFInkGeometryAdopted: Bool?
+    var nativePDFShapeGeometryAdopted: Bool?
 
     mutating func markStatus(_ status: ReaderStatus, after previous: ReaderManualStatusRevision? = nil) throws {
         let latest = max(manualStatusRevision?.sequence ?? 0, previous?.sequence ?? 0)
@@ -529,6 +530,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var nativeStyle: ReaderPDFAnnotationStyle?
     var quadrilateralPoints: [CGPoint]?
     var textStyle: ReaderPDFTextStyle?
+    var callout: ReaderPDFCallout?
+    var vertexShape: ReaderPDFVertexShape?
     var markupColor: ReaderPDFAnnotationStyle.Color?
     var shapeStyle: ReaderPDFShapeStyle?
     var penStyle: ReaderPDFPenStyle?
@@ -554,6 +557,14 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
         return lhs.id < rhs.id
     }
     var hasEditableText: Bool { kind.hasEditableText || (nativeStyle != nil && kind != .stamp && kind != .signature) }
+    var hasDrawingHandles: Bool { kind.hasDrawingHandles || callout != nil }
+    var displayKindName: String {
+        if callout != nil { return String(localized: "Callout") }
+        if vertexShape?.isFreeformCloud == true { return String(localized: "Cloud") }
+        if let vertexShape { return vertexShape.closed ? String(localized: "Polygon") : String(localized: "Polyline") }
+        if shapeStyle?.cloud != nil, shapeStyle?.line == .scalloped { return String(localized: "Cloud") }
+        return kind.name
+    }
     var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
     var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
     var isStickyNote: Bool { kind == .note && !isInlineNote }
@@ -596,6 +607,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true,
               nativeStyle?.isValid ?? true, (author?.utf8.count ?? 0) <= 512, (reviewer?.utf8.count ?? 0) <= 512,
               textStyle.map({ (kind == .textBox || isInlineNote) && $0.isValid }) ?? true,
+              callout.map({ kind == .textBox && $0.isValid }) ?? true,
+              vertexShape.map({ kind == .rectangle && $0.isValid }) ?? true,
               markupColor.map({ kind.isTextMarkup && $0.isValid }) ?? true,
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,
               penStyle.map({ (kind == .ink || kind == .signature) && $0.isValid }) ?? true,
@@ -865,6 +878,67 @@ struct ReaderPDFPenStyle: Codable, Equatable, Sendable {
     }
 }
 
+struct ReaderPDFCallout: Codable, Equatable, Sendable {
+    enum Ending: String, CaseIterable, Identifiable, Codable, Sendable {
+        case none = "None", openArrow = "OpenArrow", closedArrow = "ClosedArrow"
+
+        var id: Self { self }
+    }
+
+    var tip: CGPoint
+    var knee: CGPoint
+    var attachment: CGPoint
+    var width: CGFloat = 1.5
+    var ending: Ending = .openArrow
+    var borderColor: ReaderPDFAnnotationStyle.Color?
+    var borderLine: ReaderPDFShapeStyle.Line?
+
+    var points: [CGPoint] { [tip, knee, attachment] }
+
+    func attached(to bounds: CGRect) -> Self {
+        var geometry = self
+        geometry.attachment.x = bounds.minX
+        geometry.attachment.y = min(bounds.maxY, max(bounds.minY, attachment.y))
+        return geometry
+    }
+
+    var isValid: Bool {
+        (0...24).contains(width) && (borderColor?.isValid ?? true) && borderLine != .scalloped && points.allSatisfy {
+            abs($0.x) <= 10_000_000 && abs($0.y) <= 10_000_000
+        }
+    }
+
+    mutating func movePoint(_ index: Int, to point: CGPoint) {
+        switch index {
+        case 0: tip = point
+        case 1: knee = point
+        case 2: attachment = point
+        default: break
+        }
+    }
+}
+
+struct ReaderPDFVertexShape: Codable, Equatable, Sendable {
+    var points: [CGPoint]
+    var closed: Bool
+    var isFreeformCloud: Bool?
+
+    var isValid: Bool {
+        (isFreeformCloud != true || closed) && ((closed ? 3 : 2)...ReaderPDFMark.maximumPathPoints).contains(points.count) && points.allSatisfy {
+            abs($0.x) <= 10_000_000 && abs($0.y) <= 10_000_000
+        }
+    }
+}
+
+struct ReaderPDFCloudBorder: Codable, Equatable, Sendable {
+    var intensity: CGFloat = 2
+    var insets: [CGFloat]?
+
+    var isValid: Bool {
+        (0...2).contains(intensity) && (insets.map { $0.count == 4 && $0.allSatisfy { (0...10_000_000).contains($0) } } ?? true)
+    }
+}
+
 struct ReaderPDFShapeStyle: Codable, Equatable, Sendable {
     enum Ends: String, Codable, CaseIterable { case none, arrow, doubleArrow }
     enum Line: String, Codable, CaseIterable {
@@ -880,7 +954,7 @@ struct ReaderPDFShapeStyle: Codable, Equatable, Sendable {
             }
         }
     }
-    enum Pattern: String, Codable, CaseIterable { case none, grid, dots, diagonal, crosshatch, stipple }
+    enum Pattern: String, Codable, CaseIterable { case none, grid, dots, diagonal, crosshatch, stipple, weave }
 
     var width: CGFloat = 3
     var line = Line.solid
@@ -889,10 +963,13 @@ struct ReaderPDFShapeStyle: Codable, Equatable, Sendable {
     var opacity: CGFloat = 1
     var stroke: ReaderPDFAnnotationStyle.Color? = .init(red: 1, green: 0, blue: 0, alpha: 1)
     var fill: ReaderPDFAnnotationStyle.Color?
+    var cloud: ReaderPDFCloudBorder?
+    var patternRotation: Int?
 
     var isValid: Bool {
         (0.5...24).contains(width) && (0...1).contains(opacity)
-            && (stroke?.isValid ?? true) && (fill?.isValid ?? true)
+            && (stroke?.isValid ?? true) && (fill?.isValid ?? true) && (cloud?.isValid ?? true)
+            && (patternRotation.map { [0, 45, 90, 135].contains($0) } ?? true)
     }
 }
 

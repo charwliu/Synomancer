@@ -52,7 +52,8 @@ enum ReaderCloudMerge {
             if let version = book.nativePDFAnnotationVersion, version < 1 || book.format != .pdf {
                 throw ReaderFailure.invalidCloudData
             }
-            if (book.nativePDFDrawingAnnotationsAdopted == true || book.nativePDFInkGeometryAdopted == true), book.format != .pdf {
+            if (book.nativePDFDrawingAnnotationsAdopted == true || book.nativePDFInkGeometryAdopted == true
+                || book.nativePDFShapeGeometryAdopted == true), book.format != .pdf {
                 throw ReaderFailure.invalidCloudData
             }
             if let revision = book.positionRevision, book.location == nil || !revision.isValid {
@@ -562,7 +563,8 @@ enum ReaderCloudMerge {
                 fields[annotationKey] = version
             }
             if fields["format"] as? String == "pdf" {
-                for key in ["nativePDFDrawingAnnotationsAdopted", "nativePDFInkGeometryAdopted"] where prior[key] as? Bool == true {
+                for key in ["nativePDFDrawingAnnotationsAdopted", "nativePDFInkGeometryAdopted",
+                            "nativePDFShapeGeometryAdopted"] where prior[key] as? Bool == true {
                     fields[key] = NSNumber(value: true)
                 }
             }
