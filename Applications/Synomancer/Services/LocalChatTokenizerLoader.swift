@@ -23,7 +23,7 @@ struct LocalChatTokenizerLoader: MLXLMCommon.TokenizerLoader {
         }
         var loader = Self()
         loader.preparedDirectory = model.directory.standardizedFileURL
-        let bridge = Bridge(upstream: tokenizer)
+        let bridge = Bridge(upstream: tokenizer, templateOverride: qwen4TemplateOverride(for: model))
         loader.preparedTokenizer = bridge
         if model.modelType == "muse_glimmer" {
             _ = try LocalMuseGlimmerOutput(tokenizer: bridge)
@@ -31,12 +31,24 @@ struct LocalChatTokenizerLoader: MLXLMCommon.TokenizerLoader {
         return loader
     }
 
+    private static func qwen4TemplateOverride(for model: LocalChatModel) -> String? {
+        guard ["qwen4_moe", "qwen4_moe_text", "qwen4_exp"].contains(model.modelType),
+              let template = try? String(contentsOf: model.directory.appendingPathComponent("chat_template.jinja"), encoding: .utf8),
+              template.contains("for call in message.get('tool_calls')") else { return nil }
+        // `call` is a keyword in Swift Jinja. Rename the loop variable from the
+        // shipped Qwen4 compatibility template and leave the on-disk file intact.
+        return template
+            .replacingOccurrences(of: "for call in message.get('tool_calls')", with: "for tool_call in message.get('tool_calls')")
+            .replacingOccurrences(of: "if call is mapping and call.get('id')", with: "if tool_call is mapping and tool_call.get('id')")
+            .replacingOccurrences(of: "[call.id | string]", with: "[tool_call.id | string]")
+    }
+
     func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
         if directory.standardizedFileURL == preparedDirectory, let preparedTokenizer {
             return preparedTokenizer
         }
         let tokenizer = try await Tokenizers.AutoTokenizer.from(modelFolder: directory)
-        return Bridge(upstream: tokenizer)
+        return Bridge(upstream: tokenizer, templateOverride: nil)
     }
 
     enum ChatTemplateError: LocalizedError {
@@ -54,6 +66,7 @@ struct LocalChatTokenizerLoader: MLXLMCommon.TokenizerLoader {
 
     private struct Bridge: MLXLMCommon.Tokenizer {
         let upstream: any Tokenizers.Tokenizer
+        let templateOverride: String?
         func encode(text: String, addSpecialTokens: Bool) -> [Int] {
             upstream.encode(text: text, addSpecialTokens: addSpecialTokens)
         }
@@ -67,8 +80,16 @@ struct LocalChatTokenizerLoader: MLXLMCommon.TokenizerLoader {
         var unknownToken: String? { upstream.unknownToken }
         func applyChatTemplate(messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
                                additionalContext: [String: any Sendable]?) throws -> [Int] {
-            do { return try upstream.applyChatTemplate(messages: messages, tools: tools, additionalContext: additionalContext) }
-            catch Tokenizers.TokenizerError.missingChatTemplate { throw MLXLMCommon.TokenizerError.missingChatTemplate }
+            do {
+                if let templateOverride {
+                    return try upstream.applyChatTemplate(messages: messages, chatTemplate: .literal(templateOverride),
+                        addGenerationPrompt: true, truncation: false, maxLength: nil, tools: tools,
+                        additionalContext: additionalContext)
+                }
+                return try upstream.applyChatTemplate(messages: messages, tools: tools, additionalContext: additionalContext)
+            } catch Tokenizers.TokenizerError.missingChatTemplate {
+                throw MLXLMCommon.TokenizerError.missingChatTemplate
+            }
         }
     }
 }

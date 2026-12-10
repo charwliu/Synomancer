@@ -116,6 +116,34 @@ struct MLXModelLibraryTests {
         try testSigmoidAttention()
         try testDenseFusionInstallation()
         try await testMTPCheckpoint(root: root)
+        try await testQwen4Template(root: root)
+    }
+
+    static func testQwen4Template(root: URL) async throws {
+        let directory = root.appendingPathComponent("qwen4-template")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let tokenizerConfig = #"{"tokenizer_class":"TokenizersBackend"}"#
+        let tokenizerData = #"{"model":{"type":"BPE","vocab":{"a":0,"b":1,"c":2},"merges":[]}}"#
+        let template = """
+            {%- for message in messages -%}
+                {%- for call in message.get('tool_calls') or [] -%}
+                    {%- if call is mapping and call.get('id') is not none -%}
+                        {{- [call.id | string] | join -}}
+                    {%- endif -%}
+                {%- endfor -%}
+            {%- endfor -%}
+            """
+        try tokenizerConfig.write(to: directory.appendingPathComponent("tokenizer_config.json"), atomically: true, encoding: .utf8)
+        try tokenizerData.write(to: directory.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
+        try template.write(to: directory.appendingPathComponent("chat_template.jinja"), atomically: true, encoding: .utf8)
+        let model = LocalChatModel(id: "test/qwen4", directory: directory, modelType: "qwen4_moe",
+            isVisionModel: true, supportsImages: true, weightBytes: 0)
+        let loader = try await LocalChatTokenizerLoader.validated(for: model)
+        let tokenizer = try await loader.load(from: directory)
+        let messages: [[String: any Sendable]] = [["role": "assistant", "tool_calls": [["id": "abc"]]]]
+        let tokens = try tokenizer.applyChatTemplate(messages: messages, tools: nil, additionalContext: nil)
+        precondition(tokens == [0, 1, 2])
+        print("PASS: Qwen4 template tool-call loop renders with Swift Jinja")
     }
 
     static func testDenseFusionInstallation() throws {

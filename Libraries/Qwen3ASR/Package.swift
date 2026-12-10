@@ -7,7 +7,7 @@ let package = Package(
     products: [.library(name: "Qwen3ASR", targets: ["Qwen3ASR"]),
                .library(name: "Qwen3TTS", targets: ["Qwen3TTS"])],
     dependencies: [
-        .package(url: "https://github.com/ml-explore/mlx-swift", .upToNextMinor(from: "0.32.3")),
+        .package(url: "https://github.com/ml-explore/mlx-swift", .upToNextMinor(from: "0.33.1")),
         .package(url: "https://github.com/huggingface/swift-transformers", .upToNextMinor(from: "1.3.4")),
     ],
     targets: [

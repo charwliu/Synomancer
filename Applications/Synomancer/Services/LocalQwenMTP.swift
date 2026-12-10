@@ -63,7 +63,7 @@ enum LocalQwenMTP {
 
     static func load(_ checkpoint: Checkpoint) throws -> Qwen35MTPDraftModel {
         let drafter = Qwen35MTPDraftModel(checkpoint.configuration, preconvertedNorms: false)
-        let weights = drafter.sanitize(weights: try loadArrays(url: checkpoint.file))
+        let weights = try drafter.sanitize(weights: loadArrays(url: checkpoint.file))
         quantize(model: drafter) { path, _ in
             // In particular, mtp.fc stays BF16; only packed modules have scales.
             weights["\(path).scales"] == nil ? nil : checkpoint.quantization.asTuple

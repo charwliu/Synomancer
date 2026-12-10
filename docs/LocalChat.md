@@ -83,7 +83,7 @@ patch/token 数量和缓存发现。它不代表真实 30B 模型推理通过。
 
 当前本机默认模型为 `mlx-community/Qwen2-VL-2B-Instruct-4bit`，使用其文本能力。
 也发现了 DeepSeek-R1-Distill-Qwen-32B 的 4bit/8bit 缓存。
-模型库已升级为官方 mlx-swift-lm 3.32.3，版本和适配说明见 [MLXModelLibrary.md](MLXModelLibrary.md)。
+模型库的固定版本和适配说明见 [MLXModelLibrary.md](MLXModelLibrary.md)。
 仅下载权重不会增加未实现的架构或模型扩展支持。
 超过本机大部分物理内存的权重在加载前拒绝，避免误选超大模型导致分配失败。
 
@@ -254,6 +254,35 @@ xcrun swiftc -O -module-cache-path /private/tmp/SynomancerMarkdownModuleCache \
   Tests/NativeMarkdownParserTests.swift -o /private/tmp/SynomancerMarkdownTests
 /private/tmp/SynomancerMarkdownTests
 ```
+
+## Qwen4-35B-A3B MLX 8-bit
+
+本地模型列表可识别 `qwen4_moe` 的 MLX 检查点。可使用
+[mlx-community/Qwen4-35B-A3B-8bit](https://huggingface.co/mlx-community/Qwen4-35B-A3B-8bit)，
+也可从已有的官方 BF16 权重离线转换。Swift 模型服务根据 `config.json` 加载
+逐层量化配置、模型分片和视觉预处理器，聊天时由 App 内的 MLX 执行。
+
+从官方 BF16 snapshot 转换时，先在一个临时输入目录链接模型分片和 JSON 配置，
+并将 `tokenizer-compat/` 下的文件放在临时输入目录顶层。这样转换器可以直接读取
+标准 tokenizer 和 Jinja 聊天模板。然后用 `mlx-vlm` 导出到新的目录。
+
+```sh
+source_model=/path/to/Qwen4-35B-A3B-BF16
+output_model=/path/to/Qwen4-35B-A3B-MLX-8bit
+input_model=$(mktemp -d)
+for asset in "$source_model"/*.safetensors "$source_model"/*.json; do
+  ln -s "$asset" "$input_model/"
+done
+ln -sfn "$source_model"/tokenizer-compat/* "$input_model/"
+
+uv run --no-project --python 3.13 --with mlx-vlm==0.8.4 \
+  python -m mlx_vlm.convert --hf-path "$input_model" --mlx-path "$output_model" \
+    --quantize --q-bits 8 --q-group-size 64 --q-mode affine
+```
+
+转换保留部分 BF16 张量，包括视觉权重。实测 12 个输出分片共约 59.9 GB。
+转换完成后，可在 **Choose HF_HOME Folder…** 选择输出目录并刷新模型，
+或将输出放入既有 HF 缓存的 `models--local--Qwen4-35B-A3B-MLX-8bit/snapshots/` 下。
 
 ## Native Qwen4 GGUF / IQ3_S
 

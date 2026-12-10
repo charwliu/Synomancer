@@ -1,12 +1,12 @@
 # MLX 模型库版本
 
-Synomancer 的 Xcode 构建使用官方 `ml-explore/mlx-swift-lm` **3.32.3**：
+Synomancer 的 Xcode 构建使用 `ml-explore/mlx-swift-lm` 的 Qwen4 支持分支快照。
 
 - URL：<https://github.com/ml-explore/mlx-swift-lm>
-- 固定 release：`3.32.3`
-- 上游 revision：`3b339ad6e3b3f44c8121ecff5131c7fd55e075e6`
+- Qwen4 实现：[mlx-swift-lm #870](https://github.com/ml-explore/mlx-swift-lm/pull/870)
+- 固定 revision：`e539702fb33150a6eebacf7963e056ce5c799cc7`
 - 使用产品：`MLXLLM`、`MLXVLM`、`MLXLMCommon`
-- 底层 `mlx-swift`：`0.32.3`
+- 底层 `mlx-swift`：`0.33.1`
 
 旧 `Libraries/MLXLLM`、`Libraries/MLXVLM`、`Libraries/MLXLMCommon` 是历史源码，
 已从 App 的 package references 中移除，不参与 App 编译。升级及模型架构修复应以

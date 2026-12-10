@@ -97,7 +97,7 @@ products = args.derived_data.resolve() / 'Build/Products' / args.configuration
 checkouts = (args.source_packages or (args.derived_data / 'SourcePackages')).resolve() / 'checkouts'
 maps = args.derived_data.resolve() / 'Build/Intermediates.noindex/GeneratedModuleMaps'
 objects = '''Qwen3TTS Qwen3ASR AudioCommon MLXCommon MLXFFT MLX MLXNN MLXFast
-Cmlx cLogSupport Numerics ComplexModule RealModule _NumericsShims Hub Tokenizers
+Cmlx Numerics ComplexModule RealModule _NumericsShims Hub Tokenizers
 Jinja OrderedCollections DequeModule InternalCollectionsUtilities yyjson
 HuggingFace Crypto Logging EventSource'''.split()
 executable = products / 'SynomancerASRSmoke'
@@ -109,8 +109,7 @@ command = ['swiftc', '-swift-version', '5', '-parse-as-library',
            '-I', str(checkouts / 'mlx-swift/Source/Cmlx/include'),
            '-I', str(checkouts / 'mlx-swift/Source/Cmlx/mlx-c'),
            '-I', str(checkouts / 'swift-numerics/Sources/_NumericsShims/include')]
-for module in ('cLogSupport', 'yyjson'):
-    command += ['-Xcc', '-fmodule-map-file=' + str(maps / (module + '.modulemap'))]
+command += ['-Xcc', '-fmodule-map-file=' + str(maps / 'yyjson.modulemap')]
 if args.image or args.image_parity or args.image_checks:
     command[command.index('-swift-version') + 1] = '6'
     objects += ['MLXLLM', 'MLXVLM', 'MLXLMCommon', 'MLXOptimizers']

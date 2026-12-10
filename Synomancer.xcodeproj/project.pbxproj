@@ -537,7 +537,7 @@
 			repositoryURL = "https://github.com/ml-explore/mlx-swift";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 0.32.3;
+				minimumVersion = 0.33.1;
 			};
 		};
 		01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */ = {
@@ -560,8 +560,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ml-explore/mlx-swift-lm";
 			requirement = {
-				kind = exactVersion;
-				version = 3.32.3;
+				kind = revision;
+				revision = e539702fb33150a6eebacf7963e056ce5c799cc7;
 			};
 		};
 		A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-transformers" */ = {

@@ -30,12 +30,12 @@ final class LocalQwenMoEModel: Module, MLXLMCommon.LanguageModel {
         weights.filter { !$0.key.split(separator: ".").contains("mtp") }
     }
 
-    func sanitize(weights: [String: MLXArray]) -> [String: MLXArray] {
-        Self.mainWeights(model.sanitize(weights: weights))
+    func sanitize(weights: [String: MLXArray]) throws -> [String: MLXArray] {
+        try Self.mainWeights(model.sanitize(weights: weights))
     }
 
-    func sanitize(weights: [String: MLXArray], metadata: [String: String]) -> [String: MLXArray] {
-        Self.mainWeights(model.sanitize(weights: weights, metadata: metadata))
+    func sanitize(weights: [String: MLXArray], metadata: [String: String]) throws -> [String: MLXArray] {
+        try Self.mainWeights(model.sanitize(weights: weights, metadata: metadata))
     }
 
     // Delegate the actual module tree, keeping the checkpoint's original paths
