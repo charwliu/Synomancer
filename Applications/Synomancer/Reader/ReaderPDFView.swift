@@ -2912,7 +2912,10 @@ struct ReaderPDFView: View {
                         if verticalPositionRailWidth > 0, let document {
                             positionRail(for: document)
                                 .frame(maxHeight: .infinity)
-                                .background(Color(nsColor: ReaderPDFNavigationView.readingBackgroundColor))
+                                .background {
+                                    Color(nsColor: ReaderPDFNavigationView.readingBackgroundColor)
+                                        .allowsHitTesting(false)
+                                }
                                 .padding(.trailing, pdfSidebarInsets.trailing)
                                 .padding(.top, pdfModeToolbarHeight)
                         }
@@ -3374,9 +3377,6 @@ struct ReaderPDFView: View {
                                   visible: visible)
                 .padding(.top, ReaderPDFPositionRail.topInset)
                 .padding(.bottom, ReaderPDFPositionRail.bottomInset)
-                #if os(macOS)
-                .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
-                #endif
                 .id(PositionRailIdentity(fingerprint: documentFingerprint, mode: mode))
         }
     }

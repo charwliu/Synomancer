@@ -692,6 +692,8 @@ struct ReaderPositionDragInput: NSViewRepresentable {
     let step: (Bool) -> Void
     var click: ((CGFloat) -> Void)? = nil
     var horizontalHitRange: ClosedRange<CGFloat>? = nil
+    var acceptsInput = true
+    var onHover: ((Bool) -> Void)? = nil
 
     func makeNSView(context: Context) -> Surface { Surface() }
 
@@ -704,14 +706,34 @@ struct ReaderPositionDragInput: NSViewRepresentable {
     }
 
     final class Surface: NSView {
-        var input: ReaderPositionDragInput?
+        var input: ReaderPositionDragInput? {
+            didSet {
+                if (oldValue?.onHover != nil) != (input?.onHover != nil) { updateTrackingAreas() }
+            }
+        }
         private var dragging = false
         private var pendingClick: CGPoint?
         private var cancellationMonitor: Any?
+        private var hoverTracking: NSTrackingArea?
 
-        override var acceptsFirstResponder: Bool { true }
+        override var acceptsFirstResponder: Bool { input?.acceptsInput == true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let hoverTracking { removeTrackingArea(hoverTracking) }
+            hoverTracking = nil
+            guard input?.onHover != nil else { return }
+            let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            hoverTracking = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { input?.onHover?(true) }
+        override func mouseExited(with event: NSEvent) { input?.onHover?(false) }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
+            guard input?.acceptsInput == true else { return nil }
             if let range = input?.horizontalHitRange, let superview,
                !range.contains(convert(point, from: superview).x) { return nil }
             return super.hitTest(point)

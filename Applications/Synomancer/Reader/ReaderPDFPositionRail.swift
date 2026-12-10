@@ -22,9 +22,19 @@ struct ReaderPDFPositionRail: View {
     @State private var draft: Double?
     @State private var cancelled = false
     @FocusState private var focused: Bool
+    #if os(macOS)
+    @State private var hovering = false
+    @State private var lastActivity: ContinuousClock.Instant?
+    #endif
 
     private var liveScrolling: Bool { visibleFraction != nil }
-    private var presented: Bool { visible || grab != nil }
+    private var presented: Bool {
+        #if os(macOS)
+        return visible && (hovering || lastActivity != nil || grab != nil)
+        #else
+        return visible || grab != nil
+        #endif
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -41,16 +51,26 @@ struct ReaderPDFPositionRail: View {
                     .offset(y: thumbTop)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
             #if os(macOS)
+            .opacity(presented ? 1 : 0)
+            .animation(.easeOut(duration: 0.2), value: presented)
+            .allowsHitTesting(false)
             .overlay {
                 ReaderPositionDragInput(vertical: true,
                                         begin: { begin($0, on: track) },
                                         update: { move($0, on: track) },
                                         finish: { finish($0, on: track) },
-                                        cancel: cancel, seek: seek, step: step)
+                                        cancel: cancel, seek: seek, step: step,
+                                        acceptsInput: presented, onHover: { inside in
+                                            hovering = inside
+                                            recordActivity()
+                                        })
+                    .background {
+                        if presented { ReaderPDFOverlayRegion().accessibilityHidden(true) }
+                    }
             }
             #else
+            .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .updating($tracking) { _, state, _ in state = true }
                 .onChanged { event in
@@ -107,16 +127,42 @@ struct ReaderPDFPositionRail: View {
             @unknown default: break
             }
         }
+        #if os(macOS)
+        .onChange(of: fraction, initial: true) { recordActivity() }
+        .onChange(of: visibleFraction) { recordActivity() }
+        .onChange(of: grab != nil) { _, dragging in
+            if !dragging { recordActivity() }
+        }
+        .task(id: lastActivity) {
+            guard let activity = lastActivity else { return }
+            do { try await ContinuousClock().sleep(until: activity.advanced(by: .seconds(2))) }
+            catch { return }
+            if lastActivity == activity { lastActivity = nil }
+        }
+        #else
         .opacity(presented ? 1 : 0)
         .allowsHitTesting(presented)
+        #endif
         .accessibilityHidden(!presented)
         .onChange(of: tracking) { _, active in
             if !active { reset() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { cancel() }
+            if phase != .active {
+                cancel()
+                #if os(macOS)
+                hovering = false
+                lastActivity = nil
+                #endif
+            }
         }
     }
+
+    #if os(macOS)
+    private func recordActivity() {
+        if visible, scenePhase == .active { lastActivity = .now }
+    }
+    #endif
 
     private func begin(_ y: CGFloat, on track: ReaderPDFPositionTrack) {
         cancelled = false

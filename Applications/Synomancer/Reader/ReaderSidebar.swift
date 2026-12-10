@@ -1,5 +1,7 @@
 import SwiftUI
-#if os(iOS)
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
 import UIKit
 #endif
 
@@ -172,7 +174,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @State private var localModeToolbarHeight: CGFloat = 0
     private var chatWidth = ReaderChatSidebarWidth()
     #endif
+    #if os(macOS)
+    @State private var adjustment: CGFloat = 0
+    #else
     @GestureState private var adjustment: CGFloat = 0
+    #endif
 
     private var width: CGFloat { size.width }
     private var baseWidth: CGFloat { clamped(preferredWidth ?? min(350, width * 0.32)) }
@@ -830,20 +836,30 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private func resizeHandle(leading: Bool) -> some View {
         let direction: CGFloat = leading ? 1 : -1
-        return (Rectangle().fill(.quaternary)
+        let line = Rectangle().fill(.quaternary)
             .frame(width: 1)
             .ignoresSafeArea(.container, edges: .vertical)
             .frame(width: 10)
-            .contentShape(.rect)
+        #if os(macOS)
+        let handle = line.overlay {
+            ReaderSidebarResizeInput(update: { adjustment = direction * $0 }, finish: { translation in
+                adjustment = 0
+                if let translation { preferredWidth = clamped(baseWidth + direction * translation) }
+            })
+        }
+        #else
+        let handle = line.contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .updating($adjustment) { value, offset, _ in offset = direction * value.translation.width }
                 .onEnded { value in preferredWidth = clamped(baseWidth + direction * value.translation.width) })
+        #endif
+        return handle
             .accessibilityLabel("Reader Sidebar Width")
             .accessibilityValue("\(Int(sidebarWidth))")
             .accessibilityAdjustableAction { direction in
                 if direction == .increment { preferredWidth = clamped(baseWidth + 24) }
                 if direction == .decrement { preferredWidth = clamped(baseWidth - 24) }
-            })
+            }
     }
 
     private func sidebar(_ current: ReaderSidebarSection, close: @escaping () -> Void,
@@ -960,9 +976,75 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 }
 
 #if os(macOS)
+private struct ReaderSidebarResizeInput: NSViewRepresentable {
+    let update: (CGFloat) -> Void
+    let finish: (CGFloat?) -> Void
+
+    func makeNSView(context: Context) -> Handle { Handle() }
+
+    func updateNSView(_ view: Handle, context: Context) { view.input = self }
+
+    static func dismantleNSView(_ view: Handle, coordinator: ()) { view.cancelDrag() }
+
+    final class Handle: NSView {
+        var input: ReaderSidebarResizeInput?
+        private var origin: CGFloat?
+        private var cursorTracking: NSTrackingArea?
+
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(visibleRect, cursor: .columnResize)
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let cursorTracking { removeTrackingArea(cursorTracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            cursorTracking = area
+        }
+
+        override func cursorUpdate(with event: NSEvent) { NSCursor.columnResize.set() }
+
+        override func mouseDown(with event: NSEvent) {
+            origin = event.locationInWindow.x
+            NSCursor.columnResize.set()
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let origin else { return }
+            NSCursor.columnResize.set()
+            input?.update(event.locationInWindow.x - origin)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let origin else { return }
+            self.origin = nil
+            input?.finish(event.locationInWindow.x - origin)
+            restoreCursorOutsideHandle()
+        }
+
+        func cancelDrag() {
+            guard origin != nil else { return }
+            origin = nil
+            let finish = input?.finish
+            Task { @MainActor in finish?(nil) }
+            restoreCursorOutsideHandle()
+        }
+
+        private func restoreCursorOutsideHandle() {
+            guard let window else { return }
+            window.invalidateCursorRects(for: self)
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if !visibleRect.contains(point), NSCursor.current === NSCursor.columnResize { NSCursor.arrow.set() }
+        }
+    }
+}
+
 struct ReaderChatSidebarWidth: DynamicProperty {
     @AppStorage("readerChatSidebarWidth") private var preferredWidth = 350.0
-    @GestureState private var adjustment: CGFloat = 0
+    @State private var adjustment: CGFloat = 0
 
     private func clamped(_ proposed: CGFloat, in availableWidth: CGFloat) -> CGFloat {
         let maximum = min(750, max(0, availableWidth * 0.65))
@@ -990,11 +1072,14 @@ struct ReaderChatSidebarWidth: DynamicProperty {
             .frame(width: 1)
             .frame(maxHeight: .infinity)
             .frame(width: 10, alignment: .leading)
-            .contentShape(.rect)
-            .pointerStyle(.columnResize)
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .updating($adjustment) { value, offset, _ in offset = -value.translation.width }
-                .onEnded { preferredWidth = clamped(baseWidth(in: availableWidth) - $0.translation.width, in: availableWidth) })
+            .overlay {
+                ReaderSidebarResizeInput(update: { adjustment = -$0 }, finish: { translation in
+                    adjustment = 0
+                    if let translation {
+                        preferredWidth = clamped(baseWidth(in: availableWidth) - translation, in: availableWidth)
+                    }
+                })
+            }
             .accessibilityLabel("Reader Sidebar Width")
             .accessibilityValue("\(Int(width(in: availableWidth)))")
             .accessibilityAdjustableAction { direction in
