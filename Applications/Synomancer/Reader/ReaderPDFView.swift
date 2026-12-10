@@ -2920,6 +2920,14 @@ struct ReaderPDFView: View {
                                 .padding(.top, pdfModeToolbarHeight)
                         }
                     }
+                    .overlay(alignment: .bottomTrailing) {
+                        if isTabActive, !showingPages, pane?.isVisible != false,
+                           let document, document.pageCount > 0 {
+                            macOSPositionBadge(for: document)
+                                .padding(.trailing, pdfSidebarInsets.trailing + verticalPositionRailWidth + 12)
+                                .padding(.bottom, 12)
+                        }
+                    }
                     #else
                     .overlay {
                         if showsPageTurnControls {
@@ -3484,6 +3492,28 @@ struct ReaderPDFView: View {
         .accessibilityValue(description)
         .accessibilityIdentifier("ReaderPDFPagePosition")
         .padding(compactFooter ? 0 : 8)
+    }
+    #endif
+
+    #if os(macOS)
+    private func macOSPositionBadge(for document: PDFDocument) -> some View {
+        let current = min(max(0, pageIndex), document.pageCount - 1)
+        let description = positionDescription(current...current, in: document)
+        return Button(action: openPageJump) {
+            Text("\(current + 1) of \(document.pageCount)")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .padding(.horizontal, 12)
+                .frame(minHeight: 30)
+                .background(.regularMaterial, in: .rect(cornerRadius: 5))
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.15)) }
+                .contentShape(.rect(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
+        .help("Go to Page")
+        .accessibilityLabel("Go to page")
+        .accessibilityValue(description)
+        .accessibilityIdentifier("ReaderPDFPagePosition")
     }
     #endif
 
