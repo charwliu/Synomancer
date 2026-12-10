@@ -1106,9 +1106,6 @@ struct ReaderPDFView: View {
         }
         #if os(macOS)
         .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarHeight: $pdfModeToolbarHeight)
-        .onChange(of: propertySelection) { _, selection in
-            if selection != nil { showsAI = false }
-        }
         #endif
         #if os(iOS)
         .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive
@@ -1661,24 +1658,6 @@ struct ReaderPDFView: View {
             || erasingInk || showsNoteProperties)
     }
 
-    private struct PropertySelection: Equatable {
-        let annotationID: String?
-        let image: PageImageSelection?
-        let link: ReaderPDFPageContent.ExistingLink?
-        let tool: PageContentTool?
-        let placement: PlacementPanel?
-        let markup: ReaderPDFMark.Kind?
-        let shape: ReaderPDFDrawingTool?
-        let modes: [Bool]
-    }
-
-    private var propertySelection: PropertySelection? {
-        guard showsPDFProperties else { return nil }
-        return PropertySelection(annotationID: styledMarkID, image: pageImageSelection, link: selectedPageLink,
-            tool: pageContentTool, placement: placementPanel, markup: markupTool, shape: shapeTool,
-            modes: [editsBodyText, showsTextProperties, showsPenProperties, erasingInk, showsNoteProperties])
-    }
-
     @ViewBuilder
     private var pdfProperties: some View {
         if editsBodyText {
@@ -1735,12 +1714,19 @@ struct ReaderPDFView: View {
         #if os(macOS)
         guard isTabActive, !showingPages, pane?.isReading != false else { return nil }
         if showsAI {
-            return AnyView(VStack(spacing: 0) {
-                placementHeader("AI") { showsAI = false }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                Divider()
-                aiPanel
+            return AnyView(VSplitView {
+                VStack(spacing: 0) {
+                    placementHeader("AI") { showsAI = false }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    Divider()
+                    aiPanel
+                }
+                .frame(maxWidth: .infinity, minHeight: 180, idealHeight: 360, maxHeight: .infinity)
+                if showsPDFProperties {
+                    pdfProperties
+                        .frame(maxWidth: .infinity, minHeight: 100, idealHeight: 260, maxHeight: .infinity)
+                }
             })
         }
         return showsPDFProperties ? AnyView(pdfProperties) : nil
