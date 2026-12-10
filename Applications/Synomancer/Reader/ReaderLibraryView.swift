@@ -128,7 +128,6 @@ final class ReaderLibraryPresentation {
     private var lastReadingWindow: String?
     var openBookCount: Int { readingWindows.values.reduce(0, +) }
     var requestsImportPicker = false
-    var requestsChat = false
 
     static func ebook(_ id: String) -> ReaderLibraryPresentation {
         if let window = shared.ebooks[id] { return window }
@@ -221,7 +220,9 @@ struct ReaderLibraryView: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
+    #if os(iOS)
     var onOpenChat: (() -> Void)? = nil
+    #endif
     var onClose: (() -> Void)? = nil
     var presentation = ReaderLibraryPresentation.shared
     #if os(macOS)
@@ -242,7 +243,6 @@ struct ReaderLibraryView: View {
     @State private var controls = ReaderControls()
     #if os(macOS)
     @State private var windowWidth: CGFloat = 0
-    @State private var showingChat = false
     @FocusState private var librarySearchFocused: Bool
     @State private var pdfMergeRequest: ReaderPDFMergeRequest?
     @State private var orderedPDFsToMerge: [ReaderBook] = []
@@ -440,18 +440,6 @@ struct ReaderLibraryView: View {
             } onCancellation: {
                 mergedPDF = nil
             }
-            .sheet(isPresented: $showingChat) {
-                VStack(spacing: 0) {
-                    HStack {
-                        Spacer()
-                        Button("Done") { showingChat = false }
-                    }
-                    .padding(12)
-                    Divider()
-                    ApplicationEntry()
-                }
-                .frame(minWidth: 680, minHeight: 530)
-            }
             .onDisappear { pdfMergeTask?.cancel() }
             #endif
             .sheet(item: $pdfScriptRequest) { ReaderPDFScriptView(request: $0) }
@@ -646,12 +634,6 @@ struct ReaderLibraryView: View {
             if !isReadingWindow, presentation.requestsImportPicker {
                 presentation.requestsImportPicker = false
                 importing = true
-            }
-        }
-        .onChange(of: presentation.requestsChat, initial: true) {
-            if !isReadingWindow, presentation.requestsChat {
-                presentation.requestsChat = false
-                showingChat = true
             }
         }
         #elseif os(iOS)
@@ -1087,8 +1069,19 @@ struct ReaderLibraryView: View {
             }
             .padding(12)
             Divider()
-            if let book, inspectorSection == .ai {
-                ReaderBookAIPanel(book: book, openBook: { open(book) }).id(book.generation)
+            if inspectorSection == .ai {
+                #if os(macOS)
+                ApplicationEntry(chatDetailOnly: true, bookDetails: book.map {
+                    ReaderAISource(title: $0.title, author: $0.author, format: $0.format.rawValue.uppercased())
+                })
+                .id(book?.generation)
+                #else
+                if let book {
+                    ReaderBookAIPanel(book: book, openBook: { open(book) }).id(book.generation)
+                } else {
+                    ContentUnavailableView("Select a Book", systemImage: "book.closed")
+                }
+                #endif
             } else if let book {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -1184,11 +1177,7 @@ struct ReaderLibraryView: View {
             }
         }
         #endif
-        #if os(macOS)
-        ToolbarItem {
-            Button("Chat", systemImage: "bubble.left.and.bubble.right") { showingChat = true }
-        }
-        #else
+        #if os(iOS)
         if let onOpenChat {
             ToolbarItem {
                 Button("Chat", systemImage: "bubble.left.and.bubble.right", action: onOpenChat)

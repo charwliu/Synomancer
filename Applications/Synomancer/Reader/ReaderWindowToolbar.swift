@@ -8,6 +8,14 @@ extension EnvironmentValues {
     @Entry var readerUsesNativeEbookTitlebar = false
 }
 
+struct ReaderEbookToolbarTheme: PreferenceKey {
+    static var defaultValue: ReaderWebAppearance.Theme? { nil }
+
+    static func reduce(value: inout ReaderWebAppearance.Theme?, nextValue: () -> ReaderWebAppearance.Theme?) {
+        if let theme = nextValue() { value = theme }
+    }
+}
+
 extension View {
     func readerTitlebarControls() -> some View {
         background { ReaderTitlebarControlRegion().accessibilityHidden(true) }
@@ -36,6 +44,12 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     var revealControls: (() -> Void)? = nil
     @ViewBuilder let tabs: () -> Tabs
     @State private var titlebarHeight: CGFloat = 0
+    @State private var ebookTheme: ReaderWebAppearance.Theme?
+
+    private var toolbarBackground: AnyShapeStyle {
+        if let ebookTheme { return AnyShapeStyle(Color(cgColor: ReaderEPUBTypography.background(ebookTheme))) }
+        return AnyShapeStyle(.background)
+    }
 
     func body(content: Content) -> some View {
         content
@@ -49,8 +63,10 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
                     .accessibilityHidden(true)
             }
             .toolbar(removing: showsWorkspaceTitle ? nil : .title)
-            .toolbarBackground(.background, for: .windowToolbar)
-            .toolbarBackgroundVisibility(immersive ? .hidden : .visible, for: .windowToolbar)
+            .onPreferenceChange(ReaderEbookToolbarTheme.self) { ebookTheme = $0 }
+            .toolbarBackground(toolbarBackground, for: .windowToolbar)
+            .toolbarColorScheme(ebookTheme.map { $0 == .dark ? .dark : .light }, for: .windowToolbar)
+            .toolbarBackgroundVisibility(immersive && ebookTheme == nil ? .hidden : .visible, for: .windowToolbar)
             .toolbar { readingToolbar }
     }
 

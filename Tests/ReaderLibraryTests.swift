@@ -10776,6 +10776,9 @@ struct ReaderLibraryTests {
         precondition(prompt.hasSuffix("Selected text:\n列车停靠。"))
 
         let epub = ReaderAISource(title: "第二册", format: "EPUB")
+        let bookDetails = ReaderChatContext(bookDetails: epub)
+        precondition(bookDetails.prompt(for: "Q") == "Question:\nQ\n\nSource details:\nBook: 第二册\nAuthor: \nFormat: EPUB")
+        precondition(bookDetails.currentText == nil && bookDetails.selection == nil)
         let section = ReaderAICurrentText(label: "第一章", isPartial: false, passage: .init(text: "本节正文"))
         let noSelection = ReaderChatContext(source: epub, currentText: section, selection: "\n ")!
         precondition(noSelection.prompt(for: "Q").hasSuffix("Current text · 第一章:\n本节正文"))

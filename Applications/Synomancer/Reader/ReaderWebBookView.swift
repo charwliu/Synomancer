@@ -44,6 +44,9 @@ struct ReaderReflowBookView: View {
     @State private var handledNoteCitation: UUID?
     @Environment(\.readerControls) private var controls
     @Environment(\.readerBookToolbar) private var bookToolbar
+    #if os(macOS)
+    @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
+    #endif
     init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: ReaderEPUBSession, edition: ReaderDerivedEPUB? = nil,
          sidebarSection: Binding<ReaderSidebarSection?>, previewMarks: [ReaderTextMark],
          initialPosition: ReaderLocation? = nil,
@@ -458,7 +461,7 @@ struct ReaderReflowBookView: View {
             Button {
                 sidebarSection = sidebarSection == .ai ? nil : .ai
             } label: {
-                if usesFullReader {
+                if usesFullReader && !usesFlatTitlebarTools {
                     ReaderRoundButtonLabel(symbol: "sparkles").accessibilityLabel("AI")
                 } else {
                     Label("AI", systemImage: "sparkles")
@@ -472,14 +475,14 @@ struct ReaderReflowBookView: View {
             selectionToolsMenu()
         }
         if editsDesktopBookmarks {
-            ReaderReflowSpeechMenu(session: session, round: true)
+            ReaderReflowSpeechMenu(session: session, round: !usesFlatTitlebarTools)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel("Read Aloud")
                 .accessibilityIdentifier("ReaderEPUBReadAloud")
         } else {
-            ReaderReflowSpeechMenu(session: session, round: usesFullReader)
+            ReaderReflowSpeechMenu(session: session, round: usesFullReader && !usesFlatTitlebarTools)
         }
         if !usesFullReader {
             Button("Appearance", systemImage: "textformat.size") { showingAppearance.toggle() }
@@ -488,6 +491,14 @@ struct ReaderReflowBookView: View {
             Menu("Jump History", systemImage: "arrow.turn.up.left") { historyActions }
                 .disabled(!session.canGoBack && !session.canGoForward)
         }
+    }
+
+    private var usesFlatTitlebarTools: Bool {
+        #if os(macOS)
+        usesNativeEbookTitlebar
+        #else
+        false
+        #endif
     }
 
     #if os(macOS)

@@ -1,6 +1,6 @@
 import Foundation
 
-struct ReaderAISource {
+struct ReaderAISource: Sendable {
     let title: String
     var author: String?
     var format: String?
@@ -17,6 +17,12 @@ struct ReaderChatContext {
     let source: ReaderAISource
     let currentText: ReaderAICurrentText?
     let selection: String?
+
+    init(bookDetails source: ReaderAISource) {
+        self.source = source
+        currentText = nil
+        selection = nil
+    }
 
     init?(source: ReaderAISource, currentText: ReaderAICurrentText?, selection: String?) {
         let selected = selection?.trimmingCharacters(in: .whitespacesAndNewlines)

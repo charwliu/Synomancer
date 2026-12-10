@@ -34,10 +34,6 @@ struct Menus: Commands {
        CommandGroup(after: .windowArrangement) {
            Button("Library") { openWindow(id: "reader-library") }
                .keyboardShortcut("l", modifiers: [.command, .shift])
-           Button("Chat") {
-               ReaderLibraryPresentation.shared.requestsChat = true
-               openWindow(id: "reader-library")
-           }
        }
   }
 }

@@ -336,28 +336,30 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             }
         }
         #if os(macOS)
+        .preference(key: ReaderEbookToolbarTheme.self,
+                    value: showsNativeEbookToolbar && isActive ? publicationTheme : nil)
         .toolbar {
             if showsNativeEbookToolbar, let publicationTitle, isActive {
+                ToolbarItem(placement: .navigation) {
+                    nativeEbookToolbarItem { publicationNavigation }
+                        .accessibilityIdentifier("ReaderEbookWindowNavigation")
+                }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) {
-                    HStack(spacing: 12) {
-                        publicationNavigation
+                    nativeEbookToolbarItem {
                         VStack(spacing: 1) {
                             Text(publicationTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
                             if let currentChapterTitle, !currentChapterTitle.isEmpty, currentChapterTitle != publicationTitle {
                                 Text(currentChapterTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
-                        .frame(maxWidth: .infinity)
-                        publicationTools
                     }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .menuIndicator(.hidden)
-                    .readerTitlebarControls()
-                    .opacity(controlsVisible ? 1 : 0)
-                    .disabled(!controlsVisible)
-                    .accessibilityHidden(!controlsVisible)
                     .accessibilityIdentifier("ReaderEbookWindowToolbar")
+                }
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .primaryAction) {
+                    nativeEbookToolbarItem { publicationTools }
+                        .accessibilityIdentifier("ReaderEbookWindowTools")
                 }
                 .sharedBackgroundVisibility(.hidden)
             } else if !usesFullReader, !placesDocumentToolbarAboveColumns, isActive {
@@ -385,6 +387,22 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         }
         #endif
     }
+
+    #if os(macOS)
+    private func nativeEbookToolbarItem<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .foregroundStyle(Color(cgColor: ReaderEPUBTypography.foreground(publicationTheme)))
+            .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
+            .readerTitlebarControls()
+            .opacity(controlsVisible ? 1 : 0)
+            .disabled(!controlsVisible)
+            .allowsHitTesting(controlsVisible)
+            .accessibilityHidden(!controlsVisible)
+    }
+    #endif
 
     private var readerAndPanels: some View {
         HStack(spacing: 0) {
@@ -926,12 +944,19 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
 #if os(macOS)
 struct ReaderPublicationToolbarGroup: ViewModifier {
+    @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
+
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .padding(3)
-            .background(.regularMaterial, in: .rect(cornerRadius: 11))
-            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.14), lineWidth: 0.5) }
-            .fixedSize()
+        if usesNativeEbookTitlebar {
+            content.fixedSize()
+        } else {
+            content
+                .padding(3)
+                .background(.regularMaterial, in: .rect(cornerRadius: 11))
+                .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.14), lineWidth: 0.5) }
+                .fixedSize()
+        }
     }
 }
 #endif

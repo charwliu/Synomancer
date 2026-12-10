@@ -35,15 +35,18 @@ struct Chat: View, Sendable {
     
     private let detailOnly: Bool
     private let readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)?
+    private let bookDetails: ReaderAISource?
 
     init(languageModelStore: LanguageModelStore, conversationStore: ConversationStore,
          appStore: AppStore, detailOnly: Bool = false,
-         readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)? = nil) {
+         readBookContext: (@MainActor @Sendable () throws -> ReaderChatContext)? = nil,
+         bookDetails: ReaderAISource? = nil) {
         _languageModelStore = State(initialValue: languageModelStore)
         _conversationStore = State(initialValue: conversationStore)
         _appStore = State(initialValue: appStore)
         self.detailOnly = detailOnly
         self.readBookContext = readBookContext
+        self.bookDetails = bookDetails
     }
     
     func toggleMenu() {
@@ -81,12 +84,11 @@ struct Chat: View, Sendable {
     @MainActor
     private func submitMessage(prompt: String, model: LanguageModelSD, image: Image?, trimmingMessageId: String?) -> Bool {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, pendingBookQuestion == nil else { return false }
-        guard let readBookContext else {
-            sendMessage(prompt: prompt, model: model, image: image, trimmingMessageId: trimmingMessageId)
-            return true
-        }
         do {
-            let context = try readBookContext()
+            guard let context = try readBookContext?() ?? bookDetails.map(ReaderChatContext.init(bookDetails:)) else {
+                sendMessage(prompt: prompt, model: model, image: image, trimmingMessageId: trimmingMessageId)
+                return true
+            }
             if model.provider == .mlx {
                 sendBookQuestion(prompt, context: context, model: model, image: image,
                                  trimmingMessageId: trimmingMessageId)
