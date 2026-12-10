@@ -33,6 +33,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     let immersive: Bool
     let showsWorkspaceTitle: Bool
     let showsTabs: Bool
+    var revealControls: (() -> Void)? = nil
     @ViewBuilder let tabs: () -> Tabs
     @State private var titlebarHeight: CGFloat = 0
 
@@ -43,7 +44,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
             .background {
                 ReaderWindowButtons(hidden: immersive, supportsTitlebarMouseActions: !immersive,
-                                    titlebarHeightChanged: { titlebarHeight = $0 })
+                                    titlebarHeightChanged: { titlebarHeight = $0 }, revealControls: revealControls)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
@@ -75,12 +76,14 @@ struct ReaderWindowButtons: NSViewRepresentable {
     let hidden: Bool
     var supportsTitlebarMouseActions = false
     var titlebarHeightChanged: ((CGFloat) -> Void)?
+    var revealControls: (() -> Void)?
 
     func makeNSView(context: Context) -> Attachment { Attachment() }
 
     func updateNSView(_ view: Attachment, context: Context) {
         view.setButtonsHidden(hidden)
         view.setTitlebarMouseActions(supportsTitlebarMouseActions)
+        view.setImmersionReveal(hidden ? revealControls : nil)
         view.titlebarHeightChanged = titlebarHeightChanged
         view.updateTitlebarHeight()
     }
@@ -88,6 +91,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
     static func dismantleNSView(_ view: Attachment, coordinator: ()) {
         view.titlebarHeightChanged = nil
         view.setTitlebarMouseActions(false)
+        view.setImmersionReveal(nil)
         view.setButtonsHidden(false)
     }
 
@@ -99,6 +103,8 @@ struct ReaderWindowButtons: NSViewRepresentable {
         private var originalVisibility: [NSWindow.ButtonType: Bool] = [:]
         private var enablesTitlebarMouseActions = false
         private var titlebarMouseMonitor: Any?
+        private var immersionMonitor: Any?
+        private var revealControls: (() -> Void)?
         private var frameBeforeFill: CGRect?
         private var titlebarDragOrigin: (mouse: CGPoint, window: CGPoint)?
 
@@ -107,6 +113,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
                 contentLayoutObservation = nil
                 titlebarHeight = nil
                 removeTitlebarMouseMonitor()
+                removeImmersionMonitor()
                 restoreButtons()
                 frameBeforeFill = nil
             }
@@ -117,6 +124,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
             super.viewDidMoveToWindow()
             setButtonsHidden(hidesButtons)
             setTitlebarMouseActions(enablesTitlebarMouseActions)
+            setImmersionReveal(revealControls)
             contentLayoutObservation = window?.observe(\.contentLayoutRect) { [weak self] _, _ in
                 Task { @MainActor in self?.updateTitlebarHeight() }
             }
@@ -153,6 +161,37 @@ struct ReaderWindowButtons: NSViewRepresentable {
                 window?.standardWindowButton(type)?.isHidden = hidden
             }
             originalVisibility.removeAll()
+        }
+
+        func setImmersionReveal(_ action: (() -> Void)?) {
+            revealControls = action
+            guard action != nil, window != nil else {
+                removeImmersionMonitor()
+                return
+            }
+            guard immersionMonitor == nil else { return }
+            immersionMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved]) { [weak self] event in
+                guard let self, let window, window.isKeyWindow, event.window === window else { return event }
+                if event.type == .keyDown, event.keyCode == 53,
+                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                    revealControls?()
+                    return nil
+                }
+                if event.type == .mouseMoved, let content = window.contentView {
+                    let top = content.convert(content.bounds, to: nil).maxY
+                    // Leave an activation strip even when the toolbar is hidden beyond the safe area.
+                    if event.locationInWindow.y >= min(window.contentLayoutRect.maxY, top - 12),
+                       event.locationInWindow.y < top {
+                        revealControls?()
+                    }
+                }
+                return event
+            }
+        }
+
+        private func removeImmersionMonitor() {
+            if let immersionMonitor { NSEvent.removeMonitor(immersionMonitor) }
+            immersionMonitor = nil
         }
 
         func setTitlebarMouseActions(_ enabled: Bool) {

@@ -14,7 +14,7 @@ enum ReaderWindowKind: Hashable {
 
     var id: String {
         switch self {
-        case .pdf: "reader-pdfs"
+        case .pdf: "reader-library"
         case .ebooks: "reader-ebooks"
         }
     }

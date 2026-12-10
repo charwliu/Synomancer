@@ -24,7 +24,7 @@ struct SynomancerApp: App {
     
     var body: some Scene {
 #if os(macOS)
-        Window("Library", id: "reader-library") {
+        Window("Library", id: ReaderWindowKind.pdf.id) {
             ReaderLibraryView()
                 .onAppear {
                     PanelShortcut.shared.activate { panelManager.togglePanel() }
@@ -47,18 +47,9 @@ struct SynomancerApp: App {
             ReaderCommands()
         }
 
-        Window("PDFs", id: ReaderWindowKind.pdf.id) {
-            ReaderLibraryView(presentation: ReaderLibraryPresentation.pdf, windowKind: .pdf)
-                .onOpenURL(perform: openBookInReader)
-        }
-        .defaultSize(width: 1100, height: 790)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-        .windowToolbarStyle(.unified)
-
         WindowGroup("Ebook", id: ReaderWindowKind.ebooks.id, for: String.self) { $id in
             if let id {
-                ReaderLibraryView(presentation: ReaderLibraryPresentation.ebook(id), windowKind: .ebooks, ebookWindowID: id)
+                ReaderLibraryView(presentation: ReaderLibraryPresentation.ebook(id), ebookWindowID: id)
                     .onOpenURL(perform: openBookInReader)
             }
         }

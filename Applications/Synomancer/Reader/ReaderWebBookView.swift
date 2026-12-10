@@ -672,11 +672,7 @@ struct ReaderReflowBookView: View {
         .onChange(of: isTabActive, initial: true) { _, active in
             session.acceptsPageArrows = active && !showingPublicationPanel
             if active, let controls {
-                let revealsControlsOnHover = editsDesktopBookmarks
-                session.toggleReadingControls = { [weak controls] in
-                    guard let controls, !revealsControlsOnHover || !controls.hidden else { return }
-                    controls.toggle()
-                }
+                session.toggleReadingControls = { [weak controls] in controls?.toggle() }
             } else {
                 session.toggleReadingControls = nil
             }

@@ -1913,6 +1913,7 @@ struct ReaderLibraryTests {
         precondition(ReaderWindowKind(url: URL(fileURLWithPath: "/tmp/Notes.txt")) == nil)
         precondition(ReaderWindowKind(url: URL(string: "https://example.com/Document.pdf")!) == nil)
         precondition(ReaderWindowKind.pdf.id != ReaderWindowKind.ebooks.id)
+        precondition(ReaderWindowKind.pdf.id == "reader-library")
         let ebook = URL(fileURLWithPath: "/tmp/Book.epub")
         precondition(ReaderWindowKind.ebookFileID(ebook)
             == ReaderWindowKind.ebookFileID(URL(fileURLWithPath: "/tmp/./Book.epub")))

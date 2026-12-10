@@ -123,7 +123,6 @@ private extension View {
 final class ReaderLibraryPresentation {
     static let shared = ReaderLibraryPresentation()
     #if os(macOS)
-    static let pdf = ReaderLibraryPresentation()
     private var ebooks: [String: ReaderLibraryPresentation] = [:]
     private var readingWindows: [String: Int] = [:]
     private var lastReadingWindow: String?
@@ -142,7 +141,7 @@ final class ReaderLibraryPresentation {
     static func open(_ url: URL, using openWindow: OpenWindowAction) -> Bool {
         guard let kind = ReaderWindowKind(url: url) else { return false }
         let ebookID = kind == .ebooks ? ReaderWindowKind.ebookFileID(url) : nil
-        let destination = ebookID.map(ebook) ?? pdf
+        let destination = ebookID.map(ebook) ?? shared
         destination.enqueue(ReaderImportSource(url))
         reveal(ebookID ?? kind.id, using: openWindow)
         return true
@@ -154,12 +153,9 @@ final class ReaderLibraryPresentation {
         else { openWindow(id: ReaderWindowKind.ebooks.id, value: window) }
     }
 
-    static func resume(using openWindow: OpenWindowAction) {
-        if let window = shared.lastReadingWindow, shared.readingWindows[window] != nil {
-            reveal(window, using: openWindow)
-        } else if let window = shared.readingWindows.keys.sorted().first {
-            reveal(window, using: openWindow)
-        }
+    static var windowToResume: String? {
+        if let window = shared.lastReadingWindow, shared.readingWindows[window] != nil { return window }
+        return shared.readingWindows.keys.sorted().first
     }
 
     static func updateOpenBooks(_ count: Int, in window: String) {
@@ -229,7 +225,6 @@ struct ReaderLibraryView: View {
     var onClose: (() -> Void)? = nil
     var presentation = ReaderLibraryPresentation.shared
     #if os(macOS)
-    var windowKind: ReaderWindowKind? = nil
     var ebookWindowID: String? = nil
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
@@ -398,14 +393,19 @@ struct ReaderLibraryView: View {
 
     private var isReadingWindow: Bool {
         #if os(macOS)
-        windowKind != nil
+        ebookWindowID != nil
         #else
         false
         #endif
     }
 
     #if os(macOS)
-    private var readingWindowID: String? { ebookWindowID ?? windowKind?.id }
+    private var readingWindowID: String { ebookWindowID ?? ReaderWindowKind.pdf.id }
+
+    private var ebookWindowTitle: String? {
+        guard ebookWindowID != nil, case .book(let id) = selection else { return nil }
+        return readingTabs.books.first { $0.id == id }?.title
+    }
     #endif
 
     private var isImmersive: Bool {
@@ -605,7 +605,7 @@ struct ReaderLibraryView: View {
     }
 
     private var readerSurface: some View {
-        workspace
+        titledWorkspace
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { workspaceWidth = $0 }
         .environment(\.readerBookAI, bookAI)
         .environment(\.readerAIAnswerNoteWriter, ReaderAIAnswerNoteWriter(account: cloud.libraryRevision, drafts: noteDrafts,
@@ -621,10 +621,11 @@ struct ReaderLibraryView: View {
         .environment(\.readerUsesNativeEbookTitlebar, ebookWindowID != nil)
         .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
                                             showsWorkspaceTitle: ebookWindowID == nil && showsWorkspaceTitle,
-                                            showsTabs: snapshotRevision == cloud.libraryRevision) {
+                                            showsTabs: ebookWindowID == nil && snapshotRevision == cloud.libraryRevision,
+                                            revealControls: ebookWindowID == nil ? nil : { controls.show() }) {
             HStack(spacing: 6) {
                 windowLibraryTab
-                if ebookWindowID == nil { windowTabs }
+                windowTabs
             }
         })
         .onExitCommand { controls.show() }
@@ -632,16 +633,14 @@ struct ReaderLibraryView: View {
             if readingPDF { controls.show() }
         }
         .onChange(of: readingTabs.books.count, initial: true) { previous, current in
-            guard let readingWindowID else { return }
             ReaderLibraryPresentation.updateOpenBooks(current, in: readingWindowID)
-            if previous > 0, current == 0, directOpenTask == nil {
-                if let ebookWindowID { dismissWindow(id: ReaderWindowKind.ebooks.id, value: ebookWindowID) }
-                else { dismissWindow(id: readingWindowID) }
+            if let ebookWindowID, previous > 0, current == 0, directOpenTask == nil {
+                dismissWindow(id: ReaderWindowKind.ebooks.id, value: ebookWindowID)
             }
         }
         .onDisappear {
             if let ebookWindowID { ReaderLibraryPresentation.closeEbook(ebookWindowID, presentation: presentation) }
-            else if let readingWindowID { ReaderLibraryPresentation.updateOpenBooks(0, in: readingWindowID) }
+            else { ReaderLibraryPresentation.updateOpenBooks(0, in: readingWindowID) }
         }
         .onChange(of: presentation.requestsImportPicker, initial: true) {
             if !isReadingWindow, presentation.requestsImportPicker {
@@ -674,6 +673,19 @@ struct ReaderLibraryView: View {
             noteDrafts.stopReading()
             Task { await positionWriter.flush() }
         }
+    }
+
+    @ViewBuilder
+    private var titledWorkspace: some View {
+        #if os(macOS)
+        if ebookWindowID != nil {
+            workspace.navigationTitle(ebookWindowTitle ?? String(localized: "Ebook"))
+        } else {
+            workspace
+        }
+        #else
+        workspace
+        #endif
     }
 
     private func resetLibraryAccount() {
@@ -827,16 +839,12 @@ struct ReaderLibraryView: View {
                positionWriter.captureVisibleReadingPositions()
                readingTabs.setComparison(nil, in: id)
            },
-           openNewTab: isReadingWindow ? nil : { readingTabs.openNewTab() })
+           openNewTab: { readingTabs.openNewTab() })
         .frame(width: tabWidth)
     }
 
     private var windowLibraryTab: some View {
         Button {
-            if isReadingWindow {
-                openWindow(id: "reader-library")
-                return
-            }
             readingTabs.select(.library)
             showShelf(.all)
         } label: {
@@ -970,7 +978,12 @@ struct ReaderLibraryView: View {
         #endif
         return Button {
             #if os(macOS)
-            ReaderLibraryPresentation.resume(using: openWindow)
+            guard let window = ReaderLibraryPresentation.windowToResume else { return }
+            if window == ReaderWindowKind.pdf.id {
+                if let book = openBookTabs.bookToResume { readingTabs.select(.book(book.id)) }
+            } else {
+                ReaderLibraryPresentation.reveal(window, using: openWindow)
+            }
             #else
             guard let book = openBookTabs.bookToResume else { return }
             readingTabs.select(.book(book.id))
@@ -1736,7 +1749,7 @@ struct ReaderLibraryView: View {
     private func route(_ request: ReaderLibraryPresentation.ReadingRequest, for book: ReaderBook) {
         let kind = ReaderWindowKind(format: book.format)
         if kind == .pdf {
-            ReaderLibraryPresentation.pdf.enqueue(request)
+            ReaderLibraryPresentation.shared.enqueue(request)
             ReaderLibraryPresentation.reveal(kind.id, using: openWindow)
         } else {
             let id = cloud.libraryRevision.uuidString + ":" + book.generation.key
