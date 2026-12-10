@@ -145,56 +145,60 @@ struct ChatView: View {
     private var conversationTools: some View {
         ToolbarView(modelsList: modelsList, selectedModel: selectedModel, onSelectModel: onSelectModel,
                     onNewConversationTap: onNewConversationTap, copyChat: copyChat,
-                    showsNewConversation: !detailOnly, showsModelSelector: !detailOnly)
+                    showsNewConversation: !detailOnly, showsModelSelector: !detailOnly, compact: detailOnly)
     }
 
     private var embeddedToolbar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                if let conversation = selectedConversation {
-                    Button {
-                        beginRenaming(conversation)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(conversation.name)
-                                .font(.headline)
-                                .lineLimit(1)
-                            Image(systemName: "square.and.pencil")
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        HStack(spacing: 4) {
+            if let conversation = selectedConversation {
+                Button {
+                    beginRenaming(conversation)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(conversation.name)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Image(systemName: "square.and.pencil")
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
                     }
-                    .help("Rename Conversation")
-                    .accessibilityIdentifier("ReaderChatRenameConversation")
-                } else {
-                    Text("New Conversation").font(.headline).lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                 }
-                Spacer(minLength: 0)
-                HStack(spacing: 12) {
-                    Button("New Conversation", systemImage: "plus.bubble") {
-                        message = ""
-                        editMessage = nil
-                        onNewConversationTap()
-                    }
-                    .help("New Conversation")
-                    .accessibilityIdentifier("ReaderChatNewConversation")
-                    Button("Conversation History", systemImage: "clock.arrow.circlepath") { showingHistory = true }
-                        .help("Conversation History")
-                        .accessibilityIdentifier("ReaderChatHistory")
+                .help(conversation.name)
+                .accessibilityIdentifier("ReaderChatRenameConversation")
+            } else {
+                Text("New Conversation").font(.headline).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) { conversationTools }
+                    .fixedSize()
+                ScrollView(.horizontal) {
+                    HStack(spacing: 5) { conversationTools }
                 }
-                .labelStyle(.iconOnly)
-                .fixedSize()
+                .scrollIndicators(.hidden)
             }
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) { conversationTools }
-            }
-            .scrollIndicators(.hidden)
             .labelStyle(.iconOnly)
+            .layoutPriority(1)
+            HStack(spacing: 5) {
+                Button("New Conversation", systemImage: "plus.bubble") {
+                    message = ""
+                    editMessage = nil
+                    onNewConversationTap()
+                }
+                .help("New Conversation")
+                .accessibilityIdentifier("ReaderChatNewConversation")
+                Button("Conversation History", systemImage: "clock.arrow.circlepath") { showingHistory = true }
+                    .help("Conversation History")
+                    .accessibilityIdentifier("ReaderChatHistory")
+            }
+            .labelStyle(.iconOnly)
+            .fixedSize()
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
     }
 

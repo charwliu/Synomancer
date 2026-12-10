@@ -3,6 +3,7 @@ import SwiftUI
 struct ReadingAloudToolbarView: View {
     var isGenerating = false
     var generationStatus = "Generating Local Speech…"
+    var compact = false
     var onStopTap: () -> Void
 
     private var status: String {
@@ -11,12 +12,14 @@ struct ReadingAloudToolbarView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Label(status, systemImage: "speaker.wave.2")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: 220)
-                .help(status)
+            if !compact {
+                Label(status, systemImage: "speaker.wave.2")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 220)
+                    .help(status)
+            }
             Button(action: onStopTap) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 13, weight: .semibold))
@@ -27,6 +30,7 @@ struct ReadingAloudToolbarView: View {
             .buttonStyle(GrowingButton())
             .help("Stop Reading Aloud")
             .accessibilityLabel("Stop Reading Aloud")
+            .accessibilityValue(status)
         }
     }
 }

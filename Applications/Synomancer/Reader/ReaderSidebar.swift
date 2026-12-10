@@ -255,7 +255,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             }
             .overlay(alignment: .trailing) {
                 HStack(spacing: 0) {
-                    if let properties { chatWidth.column(in: width) { properties } }
+                    if let properties {
+                        chatWidth.column(in: width) { properties }
+                            .background(Color(nsColor: .windowBackgroundColor), ignoresSafeAreaEdges: [])
+                            .clipped()
+                    }
                     if let trailingSection { panelColumn(trailingSection, leading: false) }
                 }
                 .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }

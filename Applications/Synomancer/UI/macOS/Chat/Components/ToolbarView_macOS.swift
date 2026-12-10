@@ -20,6 +20,7 @@ struct ToolbarView: View {
     var copyChat: (_ json: Bool) -> ()
     var showsNewConversation = true
     var showsModelSelector = true
+    var compact = false
     
     var body: some View {
         if showsModelSelector {
@@ -40,6 +41,7 @@ struct ToolbarView: View {
             ReadingAloudToolbarView(
                 isGenerating: speechSynthesizer.isGenerating,
                 generationStatus: speechSynthesizer.generationStatus,
+                compact: compact,
                 onStopTap: { Task { await speechSynthesizer.stopSpeaking() } }
             )
         }

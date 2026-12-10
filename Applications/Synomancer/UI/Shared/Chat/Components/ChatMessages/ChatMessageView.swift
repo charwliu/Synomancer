@@ -29,23 +29,20 @@ struct ChatMessageView: View {
     
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Group {
-                    if message.role == "user" {
-                        Spacer()
+            HStack(alignment: .top, spacing: 8) {
+                if message.role == "user" {
+                    Spacer(minLength: 24)
+                } else {
+                    if showLoader {
+                        ProgressView().controlSize(.small)
+                            .frame(width: 24, height: 24)
                     } else {
-                        if showLoader {
-                            ProgressView().controlSize(.small)
-                                .frame(width: 24, height: 24)
-                        } else {
-                            Image("logo-nobg")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 24, height: 24)
-                        }
+                        Image("logo-nobg")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 24, height: 24)
                     }
                 }
-                .offset(CGSize(width: 0, height: 6))
                 
                 VStack(alignment: .leading) {
                     Group {
@@ -72,10 +69,6 @@ struct ChatMessageView: View {
                     v.padding()
                         .background(RoundedRectangle(cornerRadius: 25).fill(.regularMaterial))
                 })
-                
-                if message.role != "user" {
-                    Spacer()
-                }
             }
             if message.role == "assistant",
                let speed = message.done ? message.tokensPerSecond : message.liveTokensPerSecond,

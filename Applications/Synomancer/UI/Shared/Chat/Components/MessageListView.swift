@@ -37,70 +37,69 @@ struct MessageListView: View {
         }
     }
     
+    private func messageRow(_ message: MessageSD) -> some View {
+        ChatMessageView(
+            message: message,
+            showLoader: conversationState == .loading && messages.last?.id == message.id,
+            userInitials: userInitials,
+            editMessage: $editMessage
+        )
+        // Streaming Markdown can grow while the scroll view is laying out its rows.
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+        .padding(10)
+        .clipped()
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button {
+                Clipboard.shared.setString(message.displayContent)
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+            }
+
+#if os(iOS) || os(visionOS)
+            Button { messageSelected = message } label: {
+                Label("Select Text", systemImage: "selection.pin.in.out")
+            }
+
+            Button { onReadAloud(message.displayContent) } label: {
+                Label("Read Aloud", systemImage: "speaker.wave.3.fill")
+            }
+            .disabled(message.displayContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+#endif
+
+            if message.role == "user" {
+                Button { withAnimation { editMessage = message } } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+            }
+
+            if editMessage?.id == message.id {
+                Button { withAnimation { editMessage = nil } } label: {
+                    Label("Unselect", systemImage: "pencil")
+                }
+            }
+        }
+        .runningBorder(animated: message.id == editMessage?.id)
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             ScrollViewReader { scrollViewProxy in
                 ScrollView {
-                    ForEach(messages) { message in
-                        let contextMenu = ContextMenu(menuItems: {
-                            Button(action: {Clipboard.shared.setString(message.displayContent)}) {
-                                Label("Copy", systemImage: "doc.on.doc")
-                            }
-                            
-#if os(iOS) || os(visionOS)
-                            Button(action: { messageSelected = message }) {
-                                Label("Select Text", systemImage: "selection.pin.in.out")
-                            }
-                            
-                            Button(action: {
-                                onReadAloud(message.displayContent)
-                            }) {
-                                Label("Read Aloud", systemImage: "speaker.wave.3.fill")
-                            }
-                            .disabled(message.displayContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-#endif
-                            
-                            if message.role == "user" {
-                                Button(action: {
-                                    withAnimation { editMessage = message }
-                                }) {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                            }
-                            
-                            if editMessage?.id == message.id {
-                                Button(action: {
-                                    withAnimation { editMessage = nil }
-                                }) {
-                                    Label("Unselect", systemImage: "pencil")
-                                }
-                            }
-                        })
-                        
-                        ChatMessageView(
-                            message: message,
-                            showLoader: conversationState == .loading && messages.last == message,
-                            userInitials: userInitials,
-                            editMessage: $editMessage
-                        )
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 10)
-                        .contentShape(Rectangle())
-                        .contextMenu(contextMenu)
-                        .runningBorder(animated: message.id == editMessage?.id)
-                        .id(message)
+                    VStack(spacing: 0) {
+                        ForEach(messages) { message in
+                            messageRow(message)
+                                .id(message.id)
+                        }
                     }
                 }
-                .onAppear {
-                    scrollViewProxy.scrollTo(messages.last, anchor: .bottom)
-                }
-                .onChange(of: messages) { oldMessages, newMessages in
-                    scrollViewProxy.scrollTo(messages.last, anchor: .bottom)
+                .clipped()
+                .onChange(of: messages.last?.id, initial: true) { _, id in
+                    if let id { scrollViewProxy.scrollTo(id, anchor: .bottom) }
                 }
                 .onChange(of: messages.last?.content) {
-                    scrollViewProxy.scrollTo(messages.last, anchor: .bottom)
+                    if let id = messages.last?.id { scrollViewProxy.scrollTo(id, anchor: .bottom) }
                 }
 #if os(iOS) || os(visionOS)
                 .sheet(item: $messageSelected) { message in
