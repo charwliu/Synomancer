@@ -9,7 +9,12 @@
 #if os(macOS) || os(visionOS)
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var closeReaderChat: (@MainActor () -> Void)? = nil
+}
+
 struct ChatView: View {
+    @Environment(\.closeReaderChat) private var closeReaderChat
     @State private var columnVisibility = NavigationSplitViewVisibility.doubleColumn
     var selectedConversation: ConversationSD?
     var conversations: [ConversationSD]
@@ -55,8 +60,12 @@ struct ChatView: View {
                     } else {
                         VStack(spacing: 0) {
                             embeddedToolbar
+                                .fixedSize(horizontal: false, vertical: true)
+                                .layoutPriority(1)
                             Divider()
                             conversationDetail
+                                .frame(minHeight: 0)
+                                .clipped()
                         }
                     }
                 }
@@ -193,6 +202,7 @@ struct ChatView: View {
                 Button("Conversation History", systemImage: "clock.arrow.circlepath") { showingHistory = true }
                     .help("Conversation History")
                     .accessibilityIdentifier("ReaderChatHistory")
+                closePanelButton
             }
             .labelStyle(.iconOnly)
             .fixedSize()
@@ -200,6 +210,17 @@ struct ChatView: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
+    }
+
+    @ViewBuilder
+    private var closePanelButton: some View {
+        if let closeReaderChat {
+            Button("Close AI Chat", systemImage: "xmark", action: closeReaderChat)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Close AI Chat")
+                .accessibilityIdentifier("ReaderChatClosePanel")
+        }
     }
 
     private func beginRenaming(_ conversation: ConversationSD) {
@@ -244,6 +265,7 @@ struct ChatView: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                 }
+                .overlay(alignment: .trailing) { closePanelButton }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search titles or conversation content", text: $historyQuery)

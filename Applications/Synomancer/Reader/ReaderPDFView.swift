@@ -648,6 +648,7 @@ struct ReaderPDFView: View {
     }
     #if os(macOS)
     @State private var showsAI = false
+    @State private var pdfPropertiesHeight: CGFloat = 0
     @State private var lastNavigationSection: ReaderSidebarSection = .contents
     @State private var showingZoomOptions = false
     @State private var customZoom = ""
@@ -1662,12 +1663,9 @@ struct ReaderPDFView: View {
     private var pdfProperties: some View {
         if editsBodyText {
             annotationPanel {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        placementHeader("Text") { toggleBodyTextEditing() }
-                        ReaderPDFTextProperties(style: $bodyTextStyle, bodyAlignment: $bodyTextAlignment)
-                    }
-                    .padding(14)
+                propertyScroll {
+                    placementHeader("Text") { toggleBodyTextEditing() }
+                    ReaderPDFTextProperties(style: $bodyTextStyle, bodyAlignment: $bodyTextAlignment)
                 }
             }
         } else if let tool = pageContentTool ?? directlySelectedPageTool {
@@ -1714,18 +1712,23 @@ struct ReaderPDFView: View {
         #if os(macOS)
         guard isTabActive, !showingPages, pane?.isReading != false else { return nil }
         if showsAI {
-            return AnyView(VSplitView {
+            return AnyView(GeometryReader { sidebar in
+                let available = sidebar.size.height
+                let divider: CGFloat = 1
+                let chatHeader = min(48, available / 2)
+                let contentHeight = max(0, available - divider)
+                let properties = min(max(pdfPropertiesHeight, 1), max(0, contentHeight - chatHeader))
                 VStack(spacing: 0) {
-                    placementHeader("AI") { showsAI = false }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                    Divider()
                     aiPanel
-                }
-                .frame(maxWidth: .infinity, minHeight: 180, idealHeight: 360, maxHeight: .infinity)
-                if showsPDFProperties {
-                    pdfProperties
-                        .frame(maxWidth: .infinity, minHeight: 100, idealHeight: 260, maxHeight: .infinity)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: showsPDFProperties ? contentHeight - properties : available, alignment: .top)
+                        .clipped()
+                    if showsPDFProperties {
+                        Divider().frame(height: divider)
+                        pdfProperties
+                            .frame(maxWidth: .infinity)
+                            .frame(height: properties, alignment: .top)
+                    }
                 }
             })
         }
@@ -1806,24 +1809,21 @@ struct ReaderPDFView: View {
                 updated.signatureColor = color
                 if updated != selected { persist([updated], replacing: selected) }
             })
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                placementHeader("Signature", dismiss: closeAnnotationProperties)
-                if let preview {
-                    Image(decorative: preview, scale: 1)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 108)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, minHeight: 100)
-                        .background(.quaternary, in: .rect(cornerRadius: 8))
-                        .accessibilityLabel("Signature Preview")
-                }
-                ReaderPDFColorChoices(title: "Color", selection: color, defaultColor: .black,
-                                      presets: [.purple, .blue, .black])
-                    .disabled(writingMarks || revisionIsBusy || !canAnnotate)
+        return propertyScroll(spacing: 12) {
+            placementHeader("Signature", dismiss: closeAnnotationProperties)
+            if let preview {
+                Image(decorative: preview, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 108)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .accessibilityLabel("Signature Preview")
             }
-            .padding(14)
+            ReaderPDFColorChoices(title: "Color", selection: color, defaultColor: .black,
+                                  presets: [.purple, .blue, .black])
+                .disabled(writingMarks || revisionIsBusy || !canAnnotate)
         }
         .accessibilityIdentifier("ReaderPDFSignatureProperties")
     }
@@ -1833,40 +1833,37 @@ struct ReaderPDFView: View {
         let preview = page.flatMap {
             ReaderPDFAnnotations.stampPreview(for: mark, on: $0, authored: authoredStamps[mark.id])
         }
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                placementHeader("Stamp", dismiss: closeAnnotationProperties)
-                if let preview {
-                    Image(decorative: preview, scale: 1)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 108)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, minHeight: 100)
-                        .background(.quaternary, in: .rect(cornerRadius: 8))
-                        .accessibilityLabel("Stamp Preview")
-                }
-                HStack {
-                    Button("Rotate Left", systemImage: "rotate.left") { rotateSelectedStamp(by: 90) }
-                    Button("Rotate Right", systemImage: "rotate.right") { rotateSelectedStamp(by: -90) }
-                }
-                .disabled(writingMarks || !canAnnotate || page == nil)
-                if mark.stamp?.image != nil, let preview, let page {
-                    Button("Crop…", systemImage: "crop") { croppingStamp = true }
-                        .disabled(writingMarks || !canAnnotate)
-                        .sheet(isPresented: $croppingStamp) {
-                            ReaderPDFImageCropSheet(preview: preview) { crop in
-                                guard selectedStampMark == mark, canAnnotate, !writingMarks else { return }
-                                do {
-                                    let cropped = try ReaderPDFAnnotations.croppingImageStamp(mark, to: crop, on: page)
-                                    persist([cropped], replacing: mark)
-                                }
-                                catch { operationError = error.localizedDescription }
-                            }
-                        }
-                }
+        return propertyScroll(spacing: 12) {
+            placementHeader("Stamp", dismiss: closeAnnotationProperties)
+            if let preview {
+                Image(decorative: preview, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 108)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .accessibilityLabel("Stamp Preview")
             }
-            .padding(14)
+            HStack {
+                Button("Rotate Left", systemImage: "rotate.left") { rotateSelectedStamp(by: 90) }
+                Button("Rotate Right", systemImage: "rotate.right") { rotateSelectedStamp(by: -90) }
+            }
+            .disabled(writingMarks || !canAnnotate || page == nil)
+            if mark.stamp?.image != nil, let preview, let page {
+                Button("Crop…", systemImage: "crop") { croppingStamp = true }
+                    .disabled(writingMarks || !canAnnotate)
+                    .sheet(isPresented: $croppingStamp) {
+                        ReaderPDFImageCropSheet(preview: preview) { crop in
+                            guard selectedStampMark == mark, canAnnotate, !writingMarks else { return }
+                            do {
+                                let cropped = try ReaderPDFAnnotations.croppingImageStamp(mark, to: crop, on: page)
+                                persist([cropped], replacing: mark)
+                            }
+                            catch { operationError = error.localizedDescription }
+                        }
+                    }
+            }
         }
         .accessibilityIdentifier("ReaderPDFStampProperties")
     }
@@ -1889,6 +1886,19 @@ struct ReaderPDFView: View {
                 .frame(width: 255)
                 .background(.background)
             #endif
+        }
+    }
+
+    private func propertyScroll<Content: View>(spacing: CGFloat = 14, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: spacing, content: content)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                #if os(macOS)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height.rounded(.up) }) { height in
+                    pdfPropertiesHeight = height
+                }
+                #endif
         }
     }
 
@@ -1940,15 +1950,13 @@ struct ReaderPDFView: View {
     }
 
     private func placementProperties(_ panel: PlacementPanel) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                placementHeader(panel == .stamp ? "Stamps" : "Signatures", dismiss: closePlacementPanel)
-                if panel == .stamp {
-                    stampChoices
-                } else {
-                    signatureChoices
-                }
-            }.padding(14)
+        propertyScroll {
+            placementHeader(panel == .stamp ? "Stamps" : "Signatures", dismiss: closePlacementPanel)
+            if panel == .stamp {
+                stampChoices
+            } else {
+                signatureChoices
+            }
         }
         .accessibilityIdentifier(panel == .stamp ? "ReaderPDFStamps" : "ReaderPDFSignatures")
     }
@@ -2218,73 +2226,70 @@ struct ReaderPDFView: View {
 
     #if os(macOS)
     private var pdfAnnotationProperties: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    if let markupTool {
-                        Text("\(markupTool.name) Tool").font(.headline)
-                    } else if let shapeTool {
-                        Text(shapeTool.isCloud ? LocalizedStringKey("Cloud Tool") : shapeTool.name).font(.headline)
-                    } else if showsPenProperties {
-                        Text("Pen Tool").font(.headline)
-                    } else if erasingInk {
-                        Text("Eraser Tool").font(.headline)
-                    } else if showsNoteProperties {
-                        Text("Note Tool").font(.headline)
-                    } else {
-                        Text(selectedCallout != nil ? "Callout Tool" : "Text Tool").font(.headline)
-                    }
-                    Spacer()
-                    Button("Close Properties", systemImage: "xmark", action: closeAnnotationProperties)
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                }
+        propertyScroll {
+            HStack {
                 if let markupTool {
-                    let fallback = markupTool == .highlight ? Color.yellow : .orange
-                    let sample = Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: markupColor))
-                    Text("Sample").font(.title2)
-                        .foregroundStyle(markupTool == .highlight ? Color.black : Color.primary)
-                        .textRenderer(ReaderPDFMarkupPreview(kind: markupTool, color: sample))
-                        .frame(maxWidth: .infinity, minHeight: 85)
-                        .background {
-                            if markupTool == .highlight {
-                                RoundedRectangle(cornerRadius: 8).fill(.white)
-                            } else {
-                                RoundedRectangle(cornerRadius: 8).fill(.quaternary)
-                            }
-                        }
-                    let colorKey = markupColorKey(markupTool)
-                    ReaderPDFColorChoices(title: "Color", selection: markupColorBinding, defaultColor: fallback,
-                                          presets: [.yellow, .red, .orange, .green, .purple],
-                                          customColor: Binding(
-                                              get: { customMarkupColors[colorKey] },
-                                              set: { customMarkupColors[colorKey] = $0 }),
-                                          swatchColor: { color in
-                                              Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: color))
-                                          })
-                    if markupTool == .underline || markupTool == .squiggly {
-                        Text("Style").foregroundStyle(.secondary)
-                        HStack(spacing: 10) {
-                            underlineStyleButton(.underline, title: "Straight underline")
-                            underlineStyleButton(.squiggly, title: "Wavy underline")
-                        }
-                    }
+                    Text("\(markupTool.name) Tool").font(.headline)
                 } else if let shapeTool {
-                    shapeProperties(shapeTool)
+                    Text(shapeTool.isCloud ? LocalizedStringKey("Cloud Tool") : shapeTool.name).font(.headline)
                 } else if showsPenProperties {
-                    penProperties
+                    Text("Pen Tool").font(.headline)
                 } else if erasingInk {
-                    eraserProperties
+                    Text("Eraser Tool").font(.headline)
                 } else if showsNoteProperties {
-                    noteProperties
+                    Text("Note Tool").font(.headline)
                 } else {
-                    if let callout = selectedCallout {
-                        calloutProperties(callout)
-                    } else {
-                        ReaderPDFTextProperties(style: Binding(get: { textStyle }, set: changeTextStyle))
+                    Text(selectedCallout != nil ? "Callout Tool" : "Text Tool").font(.headline)
+                }
+                Spacer()
+                Button("Close Properties", systemImage: "xmark", action: closeAnnotationProperties)
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+            }
+            if let markupTool {
+                let fallback = markupTool == .highlight ? Color.yellow : .orange
+                let sample = Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: markupColor))
+                Text("Sample").font(.title2)
+                    .foregroundStyle(markupTool == .highlight ? Color.black : Color.primary)
+                    .textRenderer(ReaderPDFMarkupPreview(kind: markupTool, color: sample))
+                    .frame(maxWidth: .infinity, minHeight: 85)
+                    .background {
+                        if markupTool == .highlight {
+                            RoundedRectangle(cornerRadius: 8).fill(.white)
+                        } else {
+                            RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+                        }
                     }
+                let colorKey = markupColorKey(markupTool)
+                ReaderPDFColorChoices(title: "Color", selection: markupColorBinding, defaultColor: fallback,
+                                      presets: [.yellow, .red, .orange, .green, .purple],
+                                      customColor: Binding(
+                                          get: { customMarkupColors[colorKey] },
+                                          set: { customMarkupColors[colorKey] = $0 }),
+                                      swatchColor: { color in
+                                          Color(cgColor: ReaderPDFAnnotations.markupToolColor(for: markupTool, selection: color))
+                                      })
+                if markupTool == .underline || markupTool == .squiggly {
+                    Text("Style").foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        underlineStyleButton(.underline, title: "Straight underline")
+                        underlineStyleButton(.squiggly, title: "Wavy underline")
+                    }
+                }
+            } else if let shapeTool {
+                shapeProperties(shapeTool)
+            } else if showsPenProperties {
+                penProperties
+            } else if erasingInk {
+                eraserProperties
+            } else if showsNoteProperties {
+                noteProperties
+            } else {
+                if let callout = selectedCallout {
+                    calloutProperties(callout)
+                } else {
+                    ReaderPDFTextProperties(style: Binding(get: { textStyle }, set: changeTextStyle))
                 }
             }
-            .padding(14)
         }
         .accessibilityIdentifier("ReaderPDFAnnotationProperties")
     }
@@ -3992,6 +3997,7 @@ struct ReaderPDFView: View {
     private var aiPanel: some View {
         #if os(macOS)
         ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
+            .environment(\.closeReaderChat, { showsAI = false })
         #else
         var panel = ReaderBookAIPanel(book: book, revisionID: revision?.id,
                           pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
@@ -6728,19 +6734,16 @@ struct ReaderPDFView: View {
     }
 
     private func pageContentProperties(_ tool: PageContentTool) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                placementHeader(tool.title, dismiss: closePageContentTool)
-                switch tool {
-                case .image:
-                    pageImageProperties
-                case .link:
-                    pageLinkProperties
-                case .redact:
-                    redactionProperties
-                }
+        propertyScroll {
+            placementHeader(tool.title, dismiss: closePageContentTool)
+            switch tool {
+            case .image:
+                pageImageProperties
+            case .link:
+                pageLinkProperties
+            case .redact:
+                redactionProperties
             }
-            .padding(14)
         }
         .accessibilityIdentifier("ReaderPDFPageContentProperties")
     }
