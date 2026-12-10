@@ -40,6 +40,7 @@ actor LocalChatService {
     private var loadedModel: LocalChatModel?
     private var loadedDirectory: URL?
     private var loadedCache: SpeechCacheAccess.Configuration?
+    private var loadedContextLimit: Int?
     private var generating = false
     private var waitingImageTasks = 0
     private struct PromptCheckpoint {
@@ -148,8 +149,11 @@ actor LocalChatService {
         if gguf != nil { gguf = nil; MLX.Memory.clearCache() }
         if context == nil || loadedDirectory != model.directory || loadedCache != cache {
             let configData = try Data(contentsOf: model.directory.appendingPathComponent("config.json"))
+            var contextLimit: Int?
             if let config = try JSONSerialization.jsonObject(with: configData) as? [String: Any] {
                 try LocalQwenMTP.validateGating(config)
+                let text = config["text_config"] as? [String: Any]
+                contextLimit = text?["max_position_embeddings"] as? Int ?? config["max_position_embeddings"] as? Int
             }
             onProgress("加载分词器", nil)
             let tokenizerLoader = try await LocalChatTokenizerLoader.validated(for: model)
@@ -170,6 +174,7 @@ actor LocalChatService {
             loadedModel = model
             loadedDirectory = model.directory
             loadedCache = cache
+            loadedContextLimit = contextLimit
         }
         try Task.checkCancellation()
         onProgress("准备提示词", nil)
@@ -222,7 +227,14 @@ actor LocalChatService {
                     renderedPromptTail: context.tokenizer.decode(tokenIds: Array(tail), skipSpecialTokens: false), config: config)
             }
             let promptTokens = input.text.tokens.size
-            var parameters = GenerateParameters(maxTokens: maxTokens, temperature: temperature, topP: topP)
+            var outputLimit = maxTokens
+            if let loadedContextLimit, loadedContextLimit > 0 {
+                guard promptTokens < loadedContextLimit else {
+                    throw ChatError.contextFull(loadedContextLimit)
+                }
+                outputLimit = min(maxTokens, loadedContextLimit - promptTokens)
+            }
+            var parameters = GenerateParameters(maxTokens: outputLimit, temperature: temperature, topP: topP)
             parameters.prefill.stepSize = prefillStepSize
             if useMTP && temperature == 0, let drafter {
                 promptCheckpoint = nil
@@ -440,11 +452,12 @@ actor LocalChatService {
     }
 
     enum ChatError: LocalizedError {
-        case modelUnavailable(String), modelTooLarge(String), imagesUnsupported, invalidImage
+        case modelUnavailable(String), modelTooLarge(String), contextFull(Int), imagesUnsupported, invalidImage
         var errorDescription: String? {
             switch self {
             case .modelUnavailable(let id): "Local MLX model is unavailable: \(id). Select a complete supported model in HF_HOME."
             case .modelTooLarge(let id): "The weights for \(id) exceed the memory available for local inference. Select a smaller or quantized model."
+            case .contextFull(let limit): String(localized: "The conversation fills the model’s \(limit.formatted())-token context window. Shorten the input or start a new conversation.")
             case .imagesUnsupported: "Select a local vision model to send images."
             case .invalidImage: "The attached image could not be decoded."
             }

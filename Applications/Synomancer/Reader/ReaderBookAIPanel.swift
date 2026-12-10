@@ -290,7 +290,7 @@ final class ReaderBookAIConversation {
     func send(_ submission: Submission, to destination: Destination) -> Task<Void, Never>? {
         let submitted = submission.question
         return run(submission.context, to: destination, scope: submitted.currentScope, consumesDraft: true) { generate in
-            let text = try await generate(submitted.messages, 2_048)
+            let text = try await generate(submitted.messages, LocalChatOutputLimit.load())
             guard let answer = ReaderAIAnswer(completedMessage: text, question: submitted.question) else { return nil }
             let citations = ReaderAICitationReview(document: answer.document, passages: submitted.citationPassages)
             return Response(answer: answer, citations: citations, excerpt: submitted.currentScope == nil ? submitted.excerpt : nil)

@@ -1,5 +1,16 @@
 import Foundation
 
+enum LocalChatOutputLimit {
+    static let key = "localChatOutputLimit"
+    static let defaultValue = 8_192
+    static let choices = [2_048, 4_096, defaultValue, 16_384, 32_768]
+
+    static func load(in preferences: UserDefaults = .standard) -> Int {
+        let saved = preferences.integer(forKey: key)
+        return choices.contains(saved) ? saved : defaultValue
+    }
+}
+
 enum ChatGenerationService {
     @MainActor static func generate(modelID: String, provider: ModelProvider, messages: [LocalChatMessage],
                                    preferences: UserDefaults = .standard, openAIServiceID: String? = nil,

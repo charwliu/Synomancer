@@ -6,6 +6,8 @@ import MLXVLM
 
 /// Owned by LocalChatService's serial generation gate, alongside the Swift models.
 actor LocalQwen4GGUF {
+    private static let contextLimit = 32_768
+
     let directory: URL
     private var mtp: Qwen4GGUFMTP?
     private var model: Qwen4GGUFModel?
@@ -51,7 +53,8 @@ actor LocalQwen4GGUF {
                 from: Data(contentsOf: directory.appendingPathComponent("preprocessor_config.json")))
             let prepared = try await Qwen3VLProcessor(config, tokenizer: tokenizer).prepare(input: userInput)
             let tokens = prepared.text.tokens.asArray(Int.self)
-            guard !tokens.isEmpty, tokens.count + maxTokens <= 32768 else {
+            let outputLimit = min(maxTokens, Self.contextLimit - tokens.count)
+            guard !tokens.isEmpty, outputLimit > 0 else {
                 throw GGUFFile.Failure(message: "Native Qwen4 context limit is 32768 tokens")
             }
             try Task.checkCancellation()
@@ -120,11 +123,11 @@ actor LocalQwen4GGUF {
             var generated: [Int] = [], text = "", reason = "length"
             let eos = Set([tokenizer.eosTokenId, tokenizer.convertTokenToId("<|im_end|>"), tokenizer.convertTokenToId("<|endoftext|>")].compactMap { $0 })
             var pending = useDraft ? argMax(logits).item(Int.self) : 0
-            generation: while generated.count < maxTokens {
+            generation: while generated.count < outputLimit {
                 try Task.checkCancellation()
                 let emitted: [Int]
                 if useDraft {
-                    let result = try mtp!.verify(root: pending, target: model, maxCount: maxTokens - generated.count)
+                    let result = try mtp!.verify(root: pending, target: model, maxCount: outputLimit - generated.count)
                     emitted = result.tokens
                     if let next = result.next { pending = next }
                 } else {
@@ -138,7 +141,7 @@ actor LocalQwen4GGUF {
                         reason = "stop"
                         break generation
                     }
-                    if generated.count == maxTokens { break generation }
+                    if generated.count == outputLimit { break generation }
                 }
                 if !useDraft { logits = model.step(emitted[0]) }
             }

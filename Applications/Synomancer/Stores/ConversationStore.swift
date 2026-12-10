@@ -187,7 +187,8 @@ final class ConversationStore {
                 conversations = try swiftDataService.fetchConversations()
                 let result = try await ChatGenerationService.generate(modelID: modelID, provider: provider, messages: requestHistory,
                     preferences: preferences, openAIServiceID: openAIServiceID,
-                    expectedGenerationEndpoint: expectedGenerationEndpoint, onProgress: { [self] label, fraction in
+                    expectedGenerationEndpoint: expectedGenerationEndpoint, maxLocalTokens: LocalChatOutputLimit.load(in: preferences),
+                    onProgress: { [self] label, fraction in
                     Task { @MainActor in
                         guard self.requestID == request, self.receivedTokens == 0 else { return }
                         self.loadingProgress = (label, fraction)
