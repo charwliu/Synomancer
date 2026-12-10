@@ -12,6 +12,7 @@ struct EmptyConversaitonView: View, KeyboardReadable {
     @State var showPromptsAnimation = false
     @State var prompts: [SamplePrompts] = []
     var sendPrompt: (String) -> ()
+    var compact = false
 #if os(iOS)
     @State var isKeyboardVisible = false
 #endif
@@ -29,7 +30,7 @@ struct EmptyConversaitonView: View, KeyboardReadable {
             
             VStack(spacing: 25) {
                 Text("Synomancer")
-                    .font(Font.system(size: 46, weight: .thin))
+                    .font(Font.system(size: compact ? 34 : 46, weight: .thin))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(
                         LinearGradient(
@@ -46,7 +47,8 @@ struct EmptyConversaitonView: View, KeyboardReadable {
                     .foregroundStyle(Color(.systemGray))
                 #endif
                 
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 15) {
+                LazyVGrid(columns: compact ? [GridItem(.adaptive(minimum: 140), spacing: 10)] : columns,
+                          alignment: .leading, spacing: 10) {
                     ForEach(0..<prompts.prefix(4).count, id: \.self) { index in
                         Button(action: {
                             withAnimation {
@@ -56,6 +58,7 @@ struct EmptyConversaitonView: View, KeyboardReadable {
                             VStack(alignment: .leading) {
                                 Text(prompts[index].prompt)
                                     .font(.system(size: 15))
+                                    .lineLimit(compact ? 3 : nil)
                                 Spacer()
                                 
                                 HStack {

@@ -139,11 +139,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var spreadChapterTitle: String? = nil
     var currentChapterTitle: String? = nil
     var publicationReadingStatus: String? = nil
-    var independentAI: Binding<Bool>? = nil
     var usesFullReader = false
     var usesGroupedDocumentToolbar = false
     var documentToolOptions: AnyView? = nil
     var documentSidebarActions: ((ReaderSidebarSection) -> AnyView?)? = nil
+    var documentProperties: AnyView? = nil
     var publishesSplitToolbar = true
     var publicationPopoverActions: ((ReaderSidebarSection) -> AnyView?)? = nil
     @ViewBuilder let reader: () -> Reader
@@ -170,6 +170,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @State private var preferredWidth: CGFloat?
     #if os(macOS)
     @State private var localModeToolbarHeight: CGFloat = 0
+    private var chatWidth = ReaderChatSidebarWidth()
     #endif
     @GestureState private var adjustment: CGFloat = 0
 
@@ -236,12 +237,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         let localSection = showsLocalPanel && isVisible && width > 0 ? section : nil
         let leadingSection = usesLeadingDocumentPanel ? localSection : nil
         let trailingSection = usesLeadingDocumentPanel ? nil : localSection
-        let isAIVisible = !usesFullReader && independentAI?.wrappedValue == true && isVisible && width > 0
-        let aiWidth = isAIVisible ? min(350, width * 0.34) + 1 : 0
+        let properties = isVisible && width > 0 ? documentProperties : nil
         var insets = pdfSidebarInsets
         if leadingSection != nil { insets.leading = sidebarWidth + 10 }
         if trailingSection != nil { insets.trailing += sidebarWidth + 10 }
-        insets.trailing += aiWidth
+        if properties != nil { insets.trailing += chatWidth.width(in: width) }
 
         return readerColumn
             .environment(\.layoutDirection, layoutDirection)
@@ -255,11 +255,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             }
             .overlay(alignment: .trailing) {
                 HStack(spacing: 0) {
-                    if isAIVisible, let independentAI {
-                        Divider()
-                        panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
-                            .frame(width: aiWidth - 1)
-                    }
+                    if let properties { chatWidth.column(in: width) { properties } }
                     if let trailingSection { panelColumn(trailingSection, leading: false) }
                 }
                 .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
@@ -409,12 +405,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             readerColumn
                 .environment(\.layoutDirection, layoutDirection)
                 .accessibilityHidden((showsPublicationNavigator && !usesPublicationPopovers) || showsPublicationSearch)
-            if usesGroupedDocumentToolbar, !usesFullReader, let independentAI,
-               independentAI.wrappedValue, isVisible, width > 0 {
-                Divider()
-                panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
-                    .frame(width: min(350, width * 0.34))
-            }
             if showsLocalPanel, let section, isVisible, width > 0,
                !showsPublicationNavigator, !showsPublicationSearch {
                 panelColumn(section, leading: false)
@@ -771,6 +761,19 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     @ViewBuilder
     private func panelColumn(_ current: ReaderSidebarSection, leading: Bool) -> some View {
+        #if os(macOS)
+        if current == .ai {
+            chatColumn(close: { section = nil })
+        } else {
+            regularPanelColumn(current, leading: leading)
+        }
+        #else
+        regularPanelColumn(current, leading: leading)
+        #endif
+    }
+
+    @ViewBuilder
+    private func regularPanelColumn(_ current: ReaderSidebarSection, leading: Bool) -> some View {
         let column = HStack(spacing: 0) {
             if !leading { resizeHandle(leading: false) }
             panelView(current, close: { section = nil },
@@ -787,6 +790,16 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             column
         }
     }
+
+    #if os(macOS)
+    private func chatColumn(close: @escaping () -> Void) -> some View {
+        chatWidth.column(in: width) {
+            panelView(.ai, close: close, showsSections: false)
+        }
+        .backgroundStyle(Color(cgColor: ReaderEPUBTypography.background(publicationTheme)))
+        .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
+    }
+    #endif
 
     private func showsPanelSections(_ current: ReaderSidebarSection) -> Bool {
         #if os(macOS)
@@ -937,12 +950,59 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private func clamped(_ proposed: CGFloat) -> CGFloat {
-        let maximum = min(470, max(0, (width - 10) * (independentAI?.wrappedValue == true ? 0.31 : 0.5)))
+        let maximum = min(470, max(0, (width - 10) * 0.5))
         return min(max(min(248, maximum), proposed), maximum)
     }
 }
 
 #if os(macOS)
+struct ReaderChatSidebarWidth: DynamicProperty {
+    @AppStorage("readerChatSidebarWidth") private var preferredWidth = 350.0
+    @GestureState private var adjustment: CGFloat = 0
+
+    private func clamped(_ proposed: CGFloat, in availableWidth: CGFloat) -> CGFloat {
+        let maximum = min(750, max(0, availableWidth * 0.65))
+        return min(max(min(245, maximum), proposed), maximum)
+    }
+
+    private func baseWidth(in availableWidth: CGFloat) -> CGFloat {
+        clamped(preferredWidth, in: availableWidth)
+    }
+
+    func width(in availableWidth: CGFloat) -> CGFloat {
+        clamped(baseWidth(in: availableWidth) + adjustment, in: availableWidth)
+    }
+
+    func column<Content: View>(in availableWidth: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(width: width(in: availableWidth))
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(.background)
+            .overlay(alignment: .leading) { handle(in: availableWidth) }
+    }
+
+    private func handle(in availableWidth: CGFloat) -> some View {
+        Rectangle().fill(.quaternary)
+            .frame(width: 1)
+            .frame(maxHeight: .infinity)
+            .frame(width: 10, alignment: .leading)
+            .contentShape(.rect)
+            .pointerStyle(.columnResize)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($adjustment) { value, offset, _ in offset = -value.translation.width }
+                .onEnded { preferredWidth = clamped(baseWidth(in: availableWidth) - $0.translation.width, in: availableWidth) })
+            .accessibilityLabel("Reader Sidebar Width")
+            .accessibilityValue("\(Int(width(in: availableWidth)))")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: preferredWidth = clamped(baseWidth(in: availableWidth) + 24, in: availableWidth)
+                case .decrement: preferredWidth = clamped(baseWidth(in: availableWidth) - 24, in: availableWidth)
+                @unknown default: break
+                }
+            }
+    }
+}
+
 struct ReaderPublicationToolbarGroup: ViewModifier {
     @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
 

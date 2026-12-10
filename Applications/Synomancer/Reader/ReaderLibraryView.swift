@@ -243,6 +243,7 @@ struct ReaderLibraryView: View {
     @State private var controls = ReaderControls()
     #if os(macOS)
     @State private var windowWidth: CGFloat = 0
+    private var chatWidth = ReaderChatSidebarWidth()
     @FocusState private var librarySearchFocused: Bool
     @State private var pdfMergeRequest: ReaderPDFMergeRequest?
     @State private var orderedPDFsToMerge: [ReaderBook] = []
@@ -1024,6 +1025,18 @@ struct ReaderLibraryView: View {
     }
 
     private var libraryDetail: some View {
+        #if os(macOS)
+        HStack(spacing: 0) {
+            catalogShelf.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showsLibraryInspector {
+                chatWidth.column(in: max(0, windowWidth - 220)) {
+                    bookInspector(visibleBooks.first { $0.id == inspectedBookID })
+                }
+            }
+        }
+        .navigationTitle(shelfTitle)
+        .toolbar { libraryToolbar }
+        #else
         catalogShelf
             .navigationTitle(shelfTitle)
             #if os(iOS)
@@ -1034,6 +1047,7 @@ struct ReaderLibraryView: View {
                 bookInspector(visibleBooks.first { $0.id == inspectedBookID })
                     .inspectorColumnWidth(min: 245, ideal: 310, max: 450)
             }
+        #endif
     }
 
     @ViewBuilder

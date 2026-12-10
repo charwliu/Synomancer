@@ -19,15 +19,14 @@ struct ToolbarView: View {
     var onNewConversationTap: () -> ()
     var copyChat: (_ json: Bool) -> ()
     var showsNewConversation = true
+    var showsModelSelector = true
     
     var body: some View {
-        ModelSelectorView(
-            modelsList: modelsList,
-            selectedModel: selectedModel,
-            onSelectModel: onSelectModel,
-            showChevron: false
-        )
-        .frame(height: 20)
+        if showsModelSelector {
+            ModelSelectorView(modelsList: modelsList, selectedModel: selectedModel,
+                              onSelectModel: onSelectModel, showChevron: false)
+                .frame(height: 20)
+        }
         
         MoreOptionsMenuView(copyChat: copyChat)
         Button { showingImages = true } label: {

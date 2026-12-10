@@ -144,7 +144,8 @@ struct ChatView: View {
 
     private var conversationTools: some View {
         ToolbarView(modelsList: modelsList, selectedModel: selectedModel, onSelectModel: onSelectModel,
-                    onNewConversationTap: onNewConversationTap, copyChat: copyChat, showsNewConversation: !detailOnly)
+                    onNewConversationTap: onNewConversationTap, copyChat: copyChat,
+                    showsNewConversation: !detailOnly, showsModelSelector: !detailOnly)
     }
 
     private var embeddedToolbar: some View {
@@ -326,7 +327,7 @@ struct ChatView: View {
                     if let selectedModel = selectedModel {
                         _ = onSendMessageTap(selectedMessage, selectedModel, nil, nil)
                     }
-                })
+                }, compact: detailOnly)
             }
 
             if !reachable {
@@ -341,7 +342,9 @@ struct ChatView: View {
                 onSendMessageTap: onSendMessageTap,
                 editMessage: $editMessage,
                 confirmedSend: confirmedSend,
-                attachesBookContext: attachesBookContext
+                attachesBookContext: attachesBookContext,
+                modelsList: detailOnly ? modelsList : nil,
+                onSelectModel: onSelectModel
             )
             .padding()
             .frame(maxWidth: 800)

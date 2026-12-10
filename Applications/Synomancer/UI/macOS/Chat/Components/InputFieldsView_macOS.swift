@@ -20,6 +20,8 @@ struct InputFieldsView: View {
     @Binding var editMessage: MessageSD?
     var confirmedSend: UUID? = nil
     var attachesBookContext = false
+    var modelsList: [LanguageModelSD]? = nil
+    var onSelectModel: @MainActor (LanguageModelSD?) -> Void = { _ in }
     @State var isRecording = false
     
     @State private var selectedImage: Image?
@@ -60,89 +62,33 @@ struct InputFieldsView: View {
 #endif
     
     var body: some View {
-        HStack(spacing: 20) {
+        VStack(alignment: .leading, spacing: 10) {
             if let image = selectedImage {
-                RemovableImage(
-                    image: image,
-                    onClick: {selectedImage = nil},
-                    height: 70
-                )
-                .padding(5)
+                RemovableImage(image: image, onClick: { selectedImage = nil }, height: 70)
             }
-            
-            ZStack(alignment: .trailing) {
-                TextField(attachesBookContext ? "Ask about this page or section" : "Message",
-                          text: $message.animation(.easeOut(duration: 0.3)), axis: .vertical)
-                    .focused($isFocusedInput)
-                    .font(.system(size: 14))
-                    .frame(maxWidth:.infinity, minHeight: 40)
-                    .clipped()
-                    .textFieldStyle(.plain)
+            TextField(attachesBookContext ? "Ask about this page or section" : "Message",
+                      text: $message, axis: .vertical)
+                .focused($isFocusedInput)
+                .font(.system(size: 14))
+                .lineLimit(2...7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textFieldStyle(.plain)
 #if os(macOS)
-                    .onSubmit {
-                        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
-                            message += "\n"
-                        } else {
-                            sendMessage()
-                        }
+                .onSubmit {
+                    if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                        message += "\n"
+                    } else {
+                        sendMessage()
                     }
-#endif
-                /// TextField bypasses drop area
-                    .allowsHitTesting(!fileDropActive)
-#if os(macOS)
-                    .addCustomHotkeys(hotkeys)
-#endif
-                    .padding(.trailing, 80)
-                
-                
-                HStack {
-                    RecordingView(isRecording: $isRecording.animation()) { transcription in
-                        withAnimation(.easeIn(duration: 0.3)) {
-                            self.message = transcription
-                        }
-                    }
-                    
-                    SimpleFloatingButton(systemImage: "photo.fill", onClick: { fileSelectingActive.toggle() })
-                        .showIf(selectedModel?.supportsImages ?? false)
-                        .fileImporter(isPresented: $fileSelectingActive,
-                                      allowedContentTypes: [.png, .jpeg, .tiff],
-                                      onCompletion: { result in
-                            switch result {
-                            case .success(let url):
-                                guard url.startAccessingSecurityScopedResource() else { return }
-                                if let imageData = try? Data(contentsOf: url) {
-                                    selectedImage = Image(data: imageData)
-                                }
-                                url.stopAccessingSecurityScopedResource()
-                            case .failure(let error):
-                                print(error)
-                            }
-                        })
-                    
-                    
-                    Group {
-                        switch conversationState {
-                        case .loading:
-                            SimpleFloatingButton(systemImage: "square.fill", onClick: onStopGenerateTap)
-                        default:
-                            SimpleFloatingButton(systemImage: "paperplane.fill", onClick: { Task { sendMessage() } })
-                                .showIf(!message.isEmpty)
-                        }
-                    }
-                    
                 }
-            }
-            
+                .addCustomHotkeys(hotkeys)
+#endif
+                .allowsHitTesting(!fileDropActive)
+            composerActions
         }
-        .transition(.slide)
-        .padding(.horizontal)
-        .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .strokeBorder(
-                    Color.gray2Custom,
-                    style: StrokeStyle(lineWidth: 1)
-                )
-        )
+        .padding(12)
+        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12)) }
         .overlay {
             if fileDropActive {
                 DragAndDrop(cornerRadius: 10)
@@ -163,8 +109,40 @@ struct InputFieldsView: View {
         .contentShape(Rectangle())
         .onChange(of: confirmedSend) { _, _ in clearDraft() }
         .onTapGesture {
-            // allow focusing text area on greater tap area
             isFocusedInput = true
+        }
+    }
+
+    private var composerActions: some View {
+        HStack(spacing: 8) {
+            Button("Add Image", systemImage: "plus") { fileSelectingActive = true }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Add Image")
+                .disabled(selectedModel?.supportsImages != true)
+                .fileImporter(isPresented: $fileSelectingActive, allowedContentTypes: [.png, .jpeg, .tiff]) { result in
+                    guard let url = try? result.get(), url.startAccessingSecurityScopedResource() else { return }
+                    defer { url.stopAccessingSecurityScopedResource() }
+                    if let data = try? Data(contentsOf: url) { selectedImage = Image(data: data) }
+                }
+            Spacer(minLength: 4)
+            if let modelsList {
+                ModelSelectorView(modelsList: modelsList, selectedModel: selectedModel,
+                                  onSelectModel: onSelectModel, showChevron: false, compact: true)
+                    .menuStyle(.borderlessButton)
+                    .accessibilityIdentifier("ReaderChatComposerModel")
+            }
+            RecordingView(isRecording: $isRecording.animation()) { transcription in
+                withAnimation(.easeIn(duration: 0.3)) { message = transcription }
+            }
+            if conversationState == .loading {
+                SimpleFloatingButton(systemImage: "square.fill", onClick: onStopGenerateTap)
+                    .accessibilityLabel("Stop Generating")
+            } else {
+                SimpleFloatingButton(systemImage: "arrow.up", onClick: sendMessage)
+                    .accessibilityLabel("Send Message")
+                    .disabled(selectedModel == nil || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
     }
 }

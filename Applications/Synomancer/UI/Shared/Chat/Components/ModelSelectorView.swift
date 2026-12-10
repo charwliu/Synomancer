@@ -11,6 +11,7 @@ struct ModelSelectorView: View {
     var selectedModel: LanguageModelSD?
     var onSelectModel: @MainActor (_ model: LanguageModelSD?) -> ()
     var showChevron = true
+    var compact = false
     
     var body: some View {
         Menu {
@@ -31,8 +32,12 @@ struct ModelSelectorView: View {
                     HStack(alignment: .bottom, spacing: 5) {
                         
                         #if os(macOS) || os(visionOS)
-                        Text(selectedModel.displayName)
-                            .font(.body)
+                        Text(compact && selectedModel.provider == .mlx
+                             ? (selectedModel.displayName.split(separator: "/").last.map(String.init) ?? selectedModel.displayName)
+                             : selectedModel.displayName)
+                            .font(compact ? .callout : .body)
+                            .lineLimit(compact ? 1 : nil)
+                            .help(selectedModel.displayName)
                         #elseif os(iOS)
                         Text(selectedModel.prettyName )
                             .font(.body)
@@ -43,6 +48,8 @@ struct ModelSelectorView: View {
                             .foregroundColor(Color.gray3Custom)
                         #endif
                     }
+                } else if compact {
+                    Text("Choose a Model").font(.callout).lineLimit(1)
                 }
                 
                 Image(systemName: "chevron.down")

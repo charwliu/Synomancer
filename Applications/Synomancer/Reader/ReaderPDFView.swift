@@ -626,7 +626,6 @@ struct ReaderPDFView: View {
     @State private var isSearching = false
     @State private var textIndex = ReaderSearchSession()
     @State private var localSidebarSection: ReaderSidebarSection?
-    @State private var showsAI = false
     @State private var zoomScale: CGFloat?
     private var zoomPercentage: Int? { zoomScale.map { Int(($0 * 100).rounded()) } }
 
@@ -648,6 +647,7 @@ struct ReaderPDFView: View {
         }
     }
     #if os(macOS)
+    @State private var showsAI = false
     @State private var lastNavigationSection: ReaderSidebarSection = .contents
     @State private var showingZoomOptions = false
     @State private var customZoom = ""
@@ -1091,9 +1091,10 @@ struct ReaderPDFView: View {
 
     private var readerWithPresentations: some View {
         ReaderSidebarLayout(section: Binding(get: { sidebarSection }, set: { sidebarSection = $0 }),
-                            sections: sidebarSections, independentAI: $showsAI,
+                            sections: sidebarSections,
                             usesFullReader: usesFullReader, usesGroupedDocumentToolbar: true,
                             documentToolOptions: documentToolOptions, documentSidebarActions: documentSidebarActions,
+                            documentProperties: rightSidebarContent,
                             publishesSplitToolbar: !showingPages) {
             documentView
                 .translationPresentation(isPresented: $showingTranslation, text: selectedTranslationText,
@@ -1105,6 +1106,9 @@ struct ReaderPDFView: View {
         }
         #if os(macOS)
         .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarHeight: $pdfModeToolbarHeight)
+        .onChange(of: propertySelection) { _, selection in
+            if selection != nil { showsAI = false }
+        }
         #endif
         #if os(iOS)
         .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive
@@ -1638,14 +1642,6 @@ struct ReaderPDFView: View {
     private var documentView: some View {
         #if os(macOS)
         pdfDocumentContent
-            .overlay(alignment: .trailing) {
-                if showsPDFProperties {
-                    HStack(spacing: 0) { pdfProperties }
-                        .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
-                        .padding(.trailing, pdfSidebarInsets.trailing)
-                        .padding(.top, pdfModeToolbarHeight)
-                }
-            }
         #else
         HStack(spacing: 0) {
             pdfDocumentContent
@@ -1657,14 +1653,30 @@ struct ReaderPDFView: View {
     }
 
     #if os(macOS)
-    private static let pdfPropertiesWidth: CGFloat = 255
-
     private var showsPDFProperties: Bool {
         guard isTabActive, !showingPages else { return false }
         if editsBodyText || pageContentTool != nil || directlySelectedPageTool != nil { return true }
         return canAnnotate && (placementPanel != nil || selectedSignatureMark != nil || selectedStampMark != nil
             || showsTextProperties || markupTool != nil || shapeTool != nil || showsPenProperties
             || erasingInk || showsNoteProperties)
+    }
+
+    private struct PropertySelection: Equatable {
+        let annotationID: String?
+        let image: PageImageSelection?
+        let link: ReaderPDFPageContent.ExistingLink?
+        let tool: PageContentTool?
+        let placement: PlacementPanel?
+        let markup: ReaderPDFMark.Kind?
+        let shape: ReaderPDFDrawingTool?
+        let modes: [Bool]
+    }
+
+    private var propertySelection: PropertySelection? {
+        guard showsPDFProperties else { return nil }
+        return PropertySelection(annotationID: styledMarkID, image: pageImageSelection, link: selectedPageLink,
+            tool: pageContentTool, placement: placementPanel, markup: markupTool, shape: shapeTool,
+            modes: [editsBodyText, showsTextProperties, showsPenProperties, erasingInk, showsNoteProperties])
     }
 
     @ViewBuilder
@@ -1686,26 +1698,20 @@ struct ReaderPDFView: View {
         }
     }
 
-    private var effectivePDFSidebarInsets: ReaderPDFSidebarInsets {
-        var insets = pdfSidebarInsets
-        if showsPDFProperties { insets.trailing += Self.pdfPropertiesWidth + 1 }
-        return insets
-    }
-
     private var verticalPositionRailWidth: CGFloat {
         guard showsPageEdgeControls, !locked, let document, hasPositionRail(pageStops(for: document)) else { return 0 }
         return ReaderPDFPositionRail.width
     }
 
     private var pdfReadingInsets: ReaderPDFSidebarInsets {
-        var insets = effectivePDFSidebarInsets
+        var insets = pdfSidebarInsets
         insets.trailing += verticalPositionRailWidth
         return insets
     }
 
     private func refreshSidebarPageBounds(centering: Bool = false) {
         let width = pdfView.bounds.width
-        let insets = effectivePDFSidebarInsets
+        let insets = pdfSidebarInsets
         pdfView.updateReadingSidebar(pdfReadingInsets, offset: sidebarPlacement.offset)
         guard width > 0, let page = pdfView.sidebarPageBounds else { return }
         var placement = sidebarPlacement
@@ -1724,6 +1730,24 @@ struct ReaderPDFView: View {
         }
     }
     #endif
+
+    private var rightSidebarContent: AnyView? {
+        #if os(macOS)
+        guard isTabActive, !showingPages, pane?.isReading != false else { return nil }
+        if showsAI {
+            return AnyView(VStack(spacing: 0) {
+                placementHeader("AI") { showsAI = false }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                Divider()
+                aiPanel
+            })
+        }
+        return showsPDFProperties ? AnyView(pdfProperties) : nil
+        #else
+        return nil
+        #endif
+    }
 
     @ViewBuilder
     private var annotationToolPanel: some View {
@@ -1871,11 +1895,8 @@ struct ReaderPDFView: View {
     private func annotationPanel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         Group {
             #if os(macOS)
-            Divider().frame(width: 1)
             content()
-                .frame(width: Self.pdfPropertiesWidth)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .background(.background)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             #else
             Divider()
             content()
@@ -2892,7 +2913,7 @@ struct ReaderPDFView: View {
                             positionRail(for: document)
                                 .frame(maxHeight: .infinity)
                                 .background(Color(nsColor: ReaderPDFNavigationView.readingBackgroundColor))
-                                .padding(.trailing, effectivePDFSidebarInsets.trailing)
+                                .padding(.trailing, pdfSidebarInsets.trailing)
                                 .padding(.top, pdfModeToolbarHeight)
                         }
                     }
@@ -4714,12 +4735,10 @@ struct ReaderPDFView: View {
         if canOpenAI {
             Button {
                 #if os(macOS)
-                if !usesFullReader {
-                    showsAI.toggle()
-                    return
-                }
-                #endif
+                showsAI.toggle()
+                #else
                 sidebarSection = sidebarSection == .ai ? nil : .ai
+                #endif
             } label: {
                 if round {
                     ReaderRoundButtonLabel(symbol: "sparkles", dark: true).accessibilityLabel("AI")
