@@ -103,6 +103,7 @@ fastlane/test_output
 *.mp3
 *.m4a
 *.caf
+/output/
 outputs/
 recordings/
 acceptance-logs/
