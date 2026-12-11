@@ -4,11 +4,13 @@
 
 # Synomancer · 思诺曼
 
-以 SwiftUI 和 Swift + MLX 构建的 Apple Silicon 本地 AI 客户端。
-聊天、图片生成与编辑、语音识别和朗读在设备上运行；也可选用 OpenAI 和 Google Gemini 文本模型。
+在 Apple Silicon 上运行的阅读、笔记与本地 AI 应用，使用 SwiftUI、Swift 和 MLX 构建。
+聊天、图片生成与编辑、语音识别和朗读均可在设备上运行，也可选用 OpenAI 和 Google Gemini 文本模型。
 
 ## 功能
 
+- 管理和阅读 PDF、EPUB、MOBI 及无 DRM 的重排型 AZW3，支持续读、书签和批注，并可对扫描版 PDF 运行本地 OCR。
+- 用 Markdown 整理书籍摘录和个人笔记，支持笔记双向链接。可以对书籍或笔记提问，并从回答中的引用跳回原文。
 - 本地多轮聊天、流式回答、思考区、图片理解及 macOS 快捷补全。
 - Muse Glimmer MXFP8、受支持的 Qwen/Gemma 模型，以及原生 Qwen GGUF 推理。
   模型兼容性以[聊天文档](docs/LocalChat.md)和[模型库说明](docs/MLXModelLibrary.md)为准。
@@ -122,6 +124,8 @@ xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-Release \
 
 | 内容 | 文档 |
 | --- | --- |
+| 产品设计与阅读器 | [Product Design.md](docs/Product%20Design.md) |
+| 产品需求与迭代范围 | [Product Requirements.md](docs/Product%20Requirements.md) |
 | 本地聊天与 Muse Native | [LocalChat.md](docs/LocalChat.md) |
 | MLX 模型库和量化适配 | [MLXModelLibrary.md](docs/MLXModelLibrary.md) |
 | 图像生成与编辑 | [LocalImages.md](docs/LocalImages.md) |
