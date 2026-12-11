@@ -410,7 +410,7 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
     #if os(macOS)
-    var updatePanCursor: ((CGPoint) -> Bool)?
+    var updateViewportCursor: ((CGPoint) -> Bool)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
     // Keep the PDF annotations in their pages for editing, export, and print.
     private var surfaceAnnotations: [PDFPage: [PDFAnnotation]] = [:]
@@ -2626,6 +2626,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        window?.acceptsMouseMovedEvents = true
         lastLayout = nil
         sidebarResize = nil
         updateAnnotationSurface()
@@ -2634,7 +2635,17 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func cursorUpdate(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if updatePanCursor?(point) != true { super.cursorUpdate(with: event) }
+        if updateViewportCursor?(point) != true { super.cursorUpdate(with: event) }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if isInMarkupMode, updateViewportCursor?(convert(event.locationInWindow, from: nil)) == true { return }
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if isInMarkupMode, updateViewportCursor?(convert(event.locationInWindow, from: nil)) == true { return }
+        super.mouseMoved(with: event)
     }
 
     override func layout() {

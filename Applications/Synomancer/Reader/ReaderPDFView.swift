@@ -869,6 +869,14 @@ struct ReaderPDFView: View {
     private enum ToolMode: String, CaseIterable, Identifiable {
         case read, annotate, edit, fillAndSign, export
         var id: Self { self }
+        #if os(macOS)
+        var suppressesDetectedDataHover: Bool {
+            switch self {
+            case .annotate, .edit, .fillAndSign: true
+            case .read, .export: false
+            }
+        }
+        #endif
         var icon: String {
             switch self {
             case .read: "book"
@@ -3623,7 +3631,7 @@ struct ReaderPDFView: View {
     private var platformPDFView: ReaderPDFPlatformView {
         #if os(macOS)
         let selectsReaderWords = isTabActive && !showingPages && canExtractText && drawTool == nil
-            && !pansPDF && !choosingOCRRegion && !editsBodyText && (pageContentTool == nil || selectingRedactionText)
+            && !pansPDF && !erasingInk && !choosingOCRRegion && !editsBodyText && (pageContentTool == nil || selectingRedactionText)
         let handlesPageClick = !placingNote && stickyNoteDraft == nil && !erasingInk && textBoxDraft == nil
             && !pansPDF && !editsBodyText && pageContentTool == nil
         #else
@@ -3717,6 +3725,9 @@ struct ReaderPDFView: View {
                                      selectAnnotation: selectAnnotation,
                                      dragNote: dragNote,
                                      annotationCursor: cursor,
+                                     eraserCursor: erasingInk && isTabActive && !showingPages
+                                         ? ReaderPDFToolCursor.eraser(diameter: eraserSize) : nil,
+                                     suppressDetectedDataHover: tools.suppressesDetectedDataHover && isTabActive && !showingPages,
                                      exitTool: exitTool,
                                      hoverBodyText: hoverBodyText,
                                      inlineTextDragCursor: inlineTextDragCursor,
@@ -4947,7 +4958,11 @@ struct ReaderPDFView: View {
                     let wasSelected = erasingInk
                     closeAnnotationProperties()
                     endDrawing()
-                    if !wasSelected { pansPDF = false }
+                    if !wasSelected {
+                        pansPDF = false
+                        pdfView.clearSelection()
+                        pdfView.clearOCRSelection()
+                    }
                     erasingInk = !wasSelected
                 }) { showsStyle in
                     ReaderPDFEraserToolIcon(color: showsStyle ? penStyle.color?.swiftUI : nil)
@@ -8121,10 +8136,7 @@ struct ReaderPDFView: View {
     }
 
     private var inkEraserOverlay: some View {
-        #if os(macOS)
-        let cursor = ReaderPDFToolCursor.eraser(diameter: eraserSize)
-        #endif
-        return Color.clear.contentShape(.rect)
+        Color.clear.contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     if eraserPoints.count == 1_024 {
@@ -8148,7 +8160,6 @@ struct ReaderPDFView: View {
             #endif
             .accessibilityLabel("Erase Pen Marks")
             #if os(macOS)
-            .pointerStyle(.image(Image(nsImage: cursor.image), hotSpot: .center))
             .onExitCommand(perform: closeAnnotationProperties)
             #endif
     }
@@ -11611,6 +11622,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let selectAnnotation: ((CGPoint, Int) -> Bool)?
     let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
     let annotationCursor: ((CGPoint) -> NSCursor?)?
+    let eraserCursor: NSCursor?
+    let suppressDetectedDataHover: Bool
     let exitTool: (() -> Void)?
     let hoverBodyText: ((CGPoint?) -> Void)?
     let inlineTextDragCursor: () -> NSCursor?
@@ -11642,6 +11655,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var selectAnnotation: ((CGPoint, Int) -> Bool)?
         var dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
         var annotationCursor: ((CGPoint) -> NSCursor?)?
+        var eraserCursor: NSCursor?
+        var suppressDetectedDataHover = false
         var exitTool: (() -> Void)?
         var hoverBodyText: ((CGPoint?) -> Void)?
         var inlineTextDragCursor: (() -> NSCursor?)?
@@ -11662,14 +11677,15 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             self.bookmarkCorners = bookmarkCorners
             if !pansPDF { endPan() }
             if pansPDF { endNoteDrag() }
-            view.updatePanCursor = { [weak self, weak view] point in
+            view.updateViewportCursor = { [weak self, weak view] point in
                 guard let self, let view else { return false }
-                return refreshPanCursor(at: point, in: view)
+                return refreshViewportCursor(at: point, in: view)
             }
             if applyMarkupOnSelection == nil { markupMouseDown = nil }
+            if !view.selectsReaderWords { ocrMouseDown = nil }
             if pane?.isVisible != true && turnWithArrow == nil && !view.selectsReaderWords
-                && selectAnnotation == nil && dragNote == nil && annotationCursor == nil
-                && exitTool == nil && editObject == nil && objectMenu == nil {
+                && selectAnnotation == nil && dragNote == nil && annotationCursor == nil && eraserCursor == nil
+                && !suppressDetectedDataHover && exitTool == nil && editObject == nil && objectMenu == nil {
                 stop()
                 return
             }
@@ -11685,6 +11701,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                                                                       .scrollWheel, .keyDown, .magnify, .mouseMoved,
                                                                       .mouseEntered, .mouseExited, .cursorUpdate]) { [weak self] event in
                     guard let self else { return event }
+                    if handleAnnotationHover(event) { return nil }
                     if event.window === self.view?.window {
                         // PDFKit and SwiftUI can set their own cursors while dispatching these events.
                         switch event.type {
@@ -11705,7 +11722,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                         default: break
                         }
                     }
-                    if event.type == .leftMouseDown, !pansPDF, clicksEditableFormField(event) {
+                    if event.type == .leftMouseDown, !pansPDF, eraserCursor == nil, clicksEditableFormField(event) {
                         // Let PDFKit end the previous field and focus the clicked one in the same event.
                         ocrMouseDown = nil
                         markupMouseDown = nil
@@ -11758,13 +11775,30 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             refreshAnnotationCursor(updatesHover: false)
         }
 
-        private func refreshAnnotationCursor(updatesHover: Bool = true) {
+        private func handleAnnotationHover(_ event: NSEvent) -> Bool {
+            guard eraserCursor != nil || suppressDetectedDataHover,
+                  let view, let window = view.window, event.window === window, window.isKeyWindow,
+                  !view.isHiddenOrHasHiddenAncestor else { return false }
+            switch event.type {
+            case .mouseEntered, .mouseMoved, .cursorUpdate:
+                let point = view.convert(event.locationInWindow, from: nil)
+                if eraserCursor != nil { return refreshViewportCursor(at: point, in: view) }
+                guard view.bounds.contains(point), acceptsPagePointer(at: point, in: view) else { return false }
+                // Resolve the annotation cursor before PDFKit can present a detected time or date.
+                refreshAnnotationCursor(at: event.locationInWindow)
+                return true
+            default:
+                return false
+            }
+        }
+
+        private func refreshAnnotationCursor(at location: CGPoint? = nil, updatesHover: Bool = true) {
             guard let view, let window = view.window, window.isKeyWindow, !view.isHiddenOrHasHiddenAncestor else {
                 if updatesHover { hoverBodyText?(nil) }
                 restoreAnnotationCursor()
                 return
             }
-            let pointInWindow = window.mouseLocationOutsideOfEventStream
+            let pointInWindow = location ?? window.mouseLocationOutsideOfEventStream
             let point = view.convert(pointInWindow, from: nil)
             let dragCursor = inlineTextDragCursor?()
             // This refresh follows PDFKit's event dispatch, including its own cursor updates.
@@ -11774,9 +11808,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 appliedAnnotationCursor = nil
                 return
             }
+            if refreshViewportCursor(at: point, in: view) { return }
             let onPage = acceptsPagePointer(at: point, in: view)
             if updatesHover { hoverBodyText?(onPage ? point : nil) }
-            if refreshPanCursor(at: point, in: view) { return }
             if let drag = noteDrag, let cursor = drag.interaction.resizeCursor ?? (drag.moved ? .closedHand : nil) {
                 applyAnnotationCursor(cursor)
                 return
@@ -11785,21 +11819,31 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 applyAnnotationCursor(cursor)
                 return
             }
-            guard onPage, let cursor = annotationCursor?(point) else {
+            guard onPage else {
                 restoreAnnotationCursor()
                 return
             }
-            applyAnnotationCursor(cursor)
+            if let cursor = annotationCursor?(point) {
+                applyAnnotationCursor(cursor)
+            } else if suppressDetectedDataHover {
+                let overText = view.selectsReaderWords && view.page(for: point, nearest: false).map { page in
+                    page.characterIndex(at: view.convert(point, to: page)) != NSNotFound
+                } == true
+                applyAnnotationCursor(overText ? .iBeam : .arrow)
+            } else {
+                restoreAnnotationCursor()
+            }
         }
 
-        private func refreshPanCursor(at point: CGPoint, in view: ReaderPDFNavigationView) -> Bool {
+        private func refreshViewportCursor(at point: CGPoint, in view: ReaderPDFNavigationView) -> Bool {
             guard view.window?.isKeyWindow == true, !view.isHiddenOrHasHiddenAncestor else { return false }
             if panPoint != nil {
                 applyAnnotationCursor(.closedHand)
                 return true
             }
-            guard pansPDF, isPagePointer(at: point, in: view) else { return false }
-            applyAnnotationCursor(.openHand)
+            guard let cursor = eraserCursor ?? (pansPDF ? .openHand : nil),
+                  view.bounds.contains(point), isPagePointer(at: point, in: view) else { return false }
+            applyAnnotationCursor(cursor)
             return true
         }
 
@@ -12048,7 +12092,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             endPan()
             endNoteDrag()
             restoreAnnotationCursor()
-            view?.updatePanCursor = nil
+            view?.updateViewportCursor = nil
             positionMouseDown = false
             markupMouseDown = nil
             if let monitor {
@@ -12133,6 +12177,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         context.coordinator.selectAnnotation = selectAnnotation
         context.coordinator.dragNote = dragNote
         context.coordinator.annotationCursor = annotationCursor
+        context.coordinator.eraserCursor = eraserCursor
+        context.coordinator.suppressDetectedDataHover = suppressDetectedDataHover
         context.coordinator.exitTool = exitTool
         context.coordinator.hoverBodyText = hoverBodyText
         context.coordinator.inlineTextDragCursor = inlineTextDragCursor
@@ -12141,6 +12187,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.ocrSelectionPage = ocrSelectionPage
         view.loadOCRSelectionPages = loadOCRSelectionPages
         view.selectsReaderWords = selectsReaderWords
+        let erasing = eraserCursor != nil
+        if view.isInMarkupMode != erasing { view.isInMarkupMode = erasing }
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkCorners: bookmarkCorners)
     }
@@ -12158,6 +12206,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         coordinator.selectAnnotation = nil
         coordinator.dragNote = nil
         coordinator.annotationCursor = nil
+        coordinator.eraserCursor = nil
+        coordinator.suppressDetectedDataHover = false
         coordinator.exitTool = nil
         coordinator.hoverBodyText = nil
         coordinator.inlineTextDragCursor = nil
@@ -12166,6 +12216,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.ocrSelectionPage = nil
         view.loadOCRSelectionPages = nil
         view.selectsReaderWords = false
+        view.isInMarkupMode = false
         coordinator.stop()
     }
 }
