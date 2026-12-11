@@ -2504,7 +2504,7 @@ struct ReaderPDFView: View {
                 .accessibilityLabel("Eraser Preview")
             Text("Size").foregroundStyle(.secondary)
             HStack {
-                Slider(value: $eraserSize, in: 2...40, step: 1).accessibilityLabel("Eraser Size")
+                Slider(value: $eraserSize, in: 1...40, step: 1).accessibilityLabel("Eraser Size")
                 Text("\(Int(eraserSize)) px").monospacedDigit()
             }
         }
@@ -3205,7 +3205,7 @@ struct ReaderPDFView: View {
         case nil: break
         }
         if offersBodyTextSelection, bodyTextHoverFrame != nil { return ReaderPDFToolCursor.editText.cursor }
-        if erasingInk { return ReaderPDFToolCursor.eraser.cursor }
+        if erasingInk { return ReaderPDFToolCursor.eraser(diameter: eraserSize) }
         if placingNote { return ReaderPDFToolCursor.note.cursor }
         if placementPanel != nil, replacingPlacement == nil {
             if isPlacingStamps { return ReaderPDFToolCursor.stamp.cursor }
@@ -8134,6 +8134,7 @@ struct ReaderPDFView: View {
                     if eraserPoints.last != value.location { eraserPoints.append(value.location) }
                     eraseInk()
                 })
+            #if os(iOS)
             .overlay(alignment: .topLeading) {
                 if let point = eraserPoints.last {
                     Rectangle().strokeBorder(.secondary)
@@ -8142,6 +8143,7 @@ struct ReaderPDFView: View {
                         .allowsHitTesting(false)
                 }
             }
+            #endif
             .accessibilityLabel("Erase Pen Marks")
             #if os(macOS)
             .onExitCommand(perform: closeAnnotationProperties)

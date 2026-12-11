@@ -238,7 +238,7 @@ import AppKit
 
 @MainActor
 enum ReaderPDFToolCursor: String, CaseIterable {
-    case highlight, underline, squiggly, strikeOut, pen, eraser, text, note
+    case highlight, underline, squiggly, strikeOut, pen, text, note
     case rectangle, ellipse, line, arrow, doubleArrow, stamp, signature
     case editText, image, link, redact, linkDestination
 
@@ -249,7 +249,6 @@ enum ReaderPDFToolCursor: String, CaseIterable {
         case .squiggly: "waveform.path"
         case .strikeOut: "strikethrough"
         case .pen: "pencil.tip"
-        case .eraser: "eraser"
         case .text: "textformat"
         case .note: "note.text"
         case .rectangle: "rectangle"
@@ -272,8 +271,33 @@ enum ReaderPDFToolCursor: String, CaseIterable {
     }
 
     private static let cursors = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.makeCursor()) })
+    private static var eraserCursors: [CGFloat: NSCursor] = [:]
 
     var cursor: NSCursor { Self.cursors[self] ?? .crosshair }
+
+    static func eraser(diameter: CGFloat) -> NSCursor {
+        if diameter <= 1 { return .crosshair }
+        if let cursor = eraserCursors[diameter] { return cursor }
+        let padding: CGFloat = 2
+        let imageSide = diameter + 2 * padding
+        let outline = CGRect(x: padding, y: padding, width: diameter, height: diameter)
+        let image = NSImage(size: CGSize(width: imageSide, height: imageSide), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            // Keep the border outside the brush footprint so the smallest square stays hollow.
+            context.setFillColor(NSColor.white.cgColor)
+            context.addRect(outline.insetBy(dx: -padding, dy: -padding))
+            context.addRect(outline)
+            context.drawPath(using: .eoFill)
+            context.setFillColor(NSColor.black.cgColor)
+            context.addRect(outline.insetBy(dx: -1, dy: -1))
+            context.addRect(outline)
+            context.drawPath(using: .eoFill)
+            return true
+        }
+        let cursor = NSCursor(image: image, hotSpot: CGPoint(x: imageSide / 2, y: imageSide / 2))
+        eraserCursors[diameter] = cursor
+        return cursor
+    }
 
     private func makeCursor() -> NSCursor {
         if self == .stamp { return ReaderPDFStampToolIcon.placementCursor }
