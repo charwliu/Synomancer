@@ -182,6 +182,13 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private var width: CGFloat { size.width }
     private var baseWidth: CGFloat { clamped(preferredWidth ?? min(350, width * 0.32)) }
     private var sidebarWidth: CGFloat { clamped(baseWidth + adjustment) }
+    private var resizeHandleWidth: CGFloat {
+        #if os(macOS)
+        ReaderSidebarResizeInput.hitWidth
+        #else
+        10
+        #endif
+    }
 
     private var isVisible: Bool {
         #if os(macOS)
@@ -242,8 +249,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         let trailingSection = usesLeadingDocumentPanel ? nil : localSection
         let properties = isVisible && width > 0 ? documentProperties : nil
         var insets = pdfSidebarInsets
-        if leadingSection != nil { insets.leading = sidebarWidth + 10 }
-        if trailingSection != nil { insets.trailing += sidebarWidth + 10 }
+        if leadingSection != nil { insets.leading = sidebarWidth + resizeHandleWidth }
+        if trailingSection != nil { insets.trailing += sidebarWidth + resizeHandleWidth }
         if properties != nil { insets.trailing += chatWidth.width(in: width) }
 
         return readerColumn
@@ -835,7 +842,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         let line = Rectangle().fill(.quaternary)
             .frame(width: 1)
             .ignoresSafeArea(.container, edges: .vertical)
-            .frame(width: 10)
+            .frame(width: resizeHandleWidth)
+            .contentShape(.rect)
         #if os(macOS)
         let handle = line.overlay {
             ReaderSidebarResizeInput(
@@ -846,7 +854,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 })
         }
         #else
-        let handle = line.contentShape(.rect)
+        let handle = line
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .updating($adjustment) { value, offset, _ in offset = direction * value.translation.width }
                 .onEnded { value in preferredWidth = clamped(baseWidth + direction * value.translation.width) })
@@ -968,14 +976,17 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private func clamped(_ proposed: CGFloat) -> CGFloat {
-        let maximum = min(470, max(0, (width - 10) * 0.5))
+        let maximum = min(470, max(0, (width - resizeHandleWidth) * 0.5))
         return min(max(min(248, maximum), proposed), maximum)
     }
 }
 
 #if os(macOS)
 private struct ReaderSidebarResizeInput: NSViewRepresentable {
+    static let hitWidth: CGFloat = 20
+
     let directions: NSHorizontalDirection.Set
+    var lineAtLeadingEdge = false
     let update: (CGFloat) -> Void
     let finish: (CGFloat?) -> Void
 
@@ -997,6 +1008,7 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
         private var origin: CGFloat?
         private var cursorTracking: NSTrackingArea?
         private var resizeCursor = NSCursor.columnResize
+        private var highlightsLine = false
 
         func updateInput(_ input: ReaderSidebarResizeInput) {
             let changed = self.input?.directions != input.directions
@@ -1014,29 +1026,38 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            if let cursorTracking { removeTrackingArea(cursorTracking) }
+            // AppKit keeps an inVisibleRect area aligned with the grip as the sidebar moves.
+            guard cursorTracking == nil else { return }
             let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate, .mouseEnteredAndExited],
                                       owner: self, userInfo: nil)
             addTrackingArea(area)
             cursorTracking = area
         }
 
-        override func cursorUpdate(with event: NSEvent) { resizeCursor.set() }
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            guard highlightsLine else { return }
+            let x = input?.lineAtLeadingEdge == true ? bounds.minX : bounds.midX - 1
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath.fill(NSRect(x: x, y: bounds.minY, width: 2, height: bounds.height))
+        }
 
-        override func mouseEntered(with event: NSEvent) { resizeCursor.set() }
+        override func cursorUpdate(with event: NSEvent) { showResizeIndicator() }
+
+        override func mouseEntered(with event: NSEvent) { showResizeIndicator() }
 
         override func mouseExited(with event: NSEvent) {
-            if origin == nil { releaseCursor() }
+            if origin == nil, !visibleRect.contains(convert(event.locationInWindow, from: nil)) { releaseCursor() }
         }
 
         override func mouseDown(with event: NSEvent) {
             origin = event.locationInWindow.x
-            resizeCursor.set()
+            showResizeIndicator()
         }
 
         override func mouseDragged(with event: NSEvent) {
             guard let origin else { return }
-            resizeCursor.set()
+            showResizeIndicator()
             input?.update(event.locationInWindow.x - origin)
         }
 
@@ -1060,13 +1081,24 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
             guard let window, window.isKeyWindow else { return }
             window.invalidateCursorRects(for: self)
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            if origin != nil || visibleRect.contains(point) { resizeCursor.set() }
-            else if NSCursor.current === previous { NSCursor.arrow.set() }
-            else { releaseCursor() }
+            if origin != nil || visibleRect.contains(point) { showResizeIndicator() }
+            else { releaseCursor(previous: previous) }
         }
 
-        private func releaseCursor() {
-            if NSCursor.current === resizeCursor { NSCursor.arrow.set() }
+        private func showResizeIndicator() {
+            resizeCursor.set()
+            setLineHighlighted(true)
+        }
+
+        private func releaseCursor(previous: NSCursor? = nil) {
+            setLineHighlighted(false)
+            if NSCursor.current === resizeCursor || NSCursor.current === previous { NSCursor.arrow.set() }
+        }
+
+        private func setLineHighlighted(_ highlighted: Bool) {
+            guard highlightsLine != highlighted else { return }
+            highlightsLine = highlighted
+            needsDisplay = true
         }
     }
 }
@@ -1103,14 +1135,16 @@ struct ReaderChatSidebarWidth: DynamicProperty {
         return Rectangle().fill(.quaternary)
             .frame(width: 1)
             .frame(maxHeight: .infinity)
-            .frame(width: 10, alignment: .leading)
+            .frame(width: ReaderSidebarResizeInput.hitWidth, alignment: .leading)
+            .contentShape(.rect)
             .overlay {
-                ReaderSidebarResizeInput(directions: directions, update: { adjustment = -$0 }, finish: { translation in
-                    adjustment = 0
-                    if let translation {
-                        preferredWidth = clamped(baseWidth(in: availableWidth) - translation, in: availableWidth)
-                    }
-                })
+                ReaderSidebarResizeInput(directions: directions, lineAtLeadingEdge: true,
+                    update: { adjustment = -$0 }, finish: { translation in
+                        adjustment = 0
+                        if let translation {
+                            preferredWidth = clamped(baseWidth(in: availableWidth) - translation, in: availableWidth)
+                        }
+                    })
             }
             .accessibilityLabel("Reader Sidebar Width")
             .accessibilityValue("\(Int(width(in: availableWidth)))")
