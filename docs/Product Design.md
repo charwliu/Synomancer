@@ -2,6 +2,8 @@
 
 2026-12-04 · 设计稿
 
+[产品需求文档](Product%20Requirements.md)
+
 在 Synomancer 中增加书库（Library）和阅读器。首发同时覆盖 Apple Silicon 上的 macOS 27 与 iPadOS 27。两端均可管理和阅读 PDF、EPUB 2/3、无 DRM 的重排型 AZW3（KF8）及 MOBI。书库参照 Apple Books，提供继续阅读、格式分类、自建收藏和离线下载。在两端使用同一个 Apple 账户并启用 iCloud 后，书库条目、收藏、手动排列和阅读状态双向同步。在一端导入的书可从另一端下载并续读，书签、笔记和 PDF 批注也随书同步。已下载的书支持离线阅读，改动在恢复联网后同步。EPUB、MOBI 和 AZW3 由两端共享的 Swift 解析层直读原件。文字由 Core Text 排版，固定版式中的 SVG 由原生 SVG 层解析并通过 Core Graphics 绘制。 [PDF Expert 功能指南](https://pdfexpert.com/getting-started) · [Apple Books 跨设备续读](https://support.apple.com/en-ie/guide/books/ibks86dab303/mac)
 
 ## 1. 功能范围
