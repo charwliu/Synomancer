@@ -190,6 +190,16 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         #endif
     }
 
+    private var resizeHandleOverlap: CGFloat {
+        #if os(macOS)
+        resizeHandleWidth / 2
+        #else
+        0
+        #endif
+    }
+
+    private var resizeHandleOutset: CGFloat { resizeHandleWidth - resizeHandleOverlap }
+
     private var isVisible: Bool {
         #if os(macOS)
         pane?.isVisible ?? isActive
@@ -249,8 +259,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         let trailingSection = usesLeadingDocumentPanel ? nil : localSection
         let properties = isVisible && width > 0 ? documentProperties : nil
         var insets = pdfSidebarInsets
-        if leadingSection != nil { insets.leading = sidebarWidth + resizeHandleWidth }
-        if trailingSection != nil { insets.trailing += sidebarWidth + resizeHandleWidth }
+        if leadingSection != nil { insets.leading = sidebarWidth + resizeHandleOutset }
+        if trailingSection != nil { insets.trailing += sidebarWidth + resizeHandleOutset }
         if properties != nil { insets.trailing += chatWidth.width(in: width) }
 
         return readerColumn
@@ -787,7 +797,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     @ViewBuilder
     private func regularPanelColumn(_ current: ReaderSidebarSection, leading: Bool) -> some View {
-        let column = HStack(spacing: 0) {
+        // Center the grip on the panel edge so the divider and both hit-test halves share one boundary.
+        let column = HStack(spacing: -resizeHandleOverlap) {
             if !leading { resizeHandle(leading: false) }
             panelView(current, close: { section = nil },
                       showsSections: showsPanelSections(current))
@@ -860,6 +871,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 .onEnded { value in preferredWidth = clamped(baseWidth + direction * value.translation.width) })
         #endif
         return handle
+            .zIndex(1)
             .accessibilityLabel("Reader Sidebar Width")
             .accessibilityValue("\(Int(sidebarWidth))")
             .accessibilityAdjustableAction { direction in
@@ -976,7 +988,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private func clamped(_ proposed: CGFloat) -> CGFloat {
-        let maximum = min(470, max(0, (width - resizeHandleWidth) * 0.5))
+        let maximum = min(470, max(0, (width - resizeHandleOutset) * 0.5))
         return min(max(min(248, maximum), proposed), maximum)
     }
 }
@@ -1076,9 +1088,10 @@ struct ReaderSidebarResizeInput: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
             guard highlightsLine else { return }
-            let x = input?.lineAtLeadingEdge == true ? bounds.minX : bounds.midX - 1
-            NSColor.white.setFill()
-            NSBezierPath.fill(NSRect(x: x, y: bounds.minY, width: 2, height: bounds.height))
+            let lineWidth: CGFloat = 1
+            let x = input?.lineAtLeadingEdge == true ? bounds.minX : bounds.midX - lineWidth / 2
+            NSColor.white.withAlphaComponent(0.24).setFill()
+            NSBezierPath.fill(NSRect(x: x, y: bounds.minY, width: lineWidth, height: bounds.height))
         }
 
         override func cursorUpdate(with event: NSEvent) { updateHover(at: event.locationInWindow) }
