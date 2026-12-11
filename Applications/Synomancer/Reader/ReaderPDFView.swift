@@ -3205,7 +3205,6 @@ struct ReaderPDFView: View {
         case nil: break
         }
         if offersBodyTextSelection, bodyTextHoverFrame != nil { return ReaderPDFToolCursor.editText.cursor }
-        if erasingInk { return ReaderPDFToolCursor.eraser(diameter: eraserSize) }
         if placingNote { return ReaderPDFToolCursor.note.cursor }
         if placementPanel != nil, replacingPlacement == nil {
             if isPlacingStamps { return ReaderPDFToolCursor.stamp.cursor }
@@ -8122,7 +8121,10 @@ struct ReaderPDFView: View {
     }
 
     private var inkEraserOverlay: some View {
-        Color.clear.contentShape(.rect)
+        #if os(macOS)
+        let cursor = ReaderPDFToolCursor.eraser(diameter: eraserSize)
+        #endif
+        return Color.clear.contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     if eraserPoints.count == 1_024 {
@@ -8146,6 +8148,7 @@ struct ReaderPDFView: View {
             #endif
             .accessibilityLabel("Erase Pen Marks")
             #if os(macOS)
+            .pointerStyle(.image(Image(nsImage: cursor.image), hotSpot: .center))
             .onExitCommand(perform: closeAnnotationProperties)
             #endif
     }
@@ -11761,19 +11764,28 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 restoreAnnotationCursor()
                 return
             }
-            let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            if updatesHover { hoverBodyText?(acceptsPagePointer(at: point, in: view) ? point : nil) }
+            let pointInWindow = window.mouseLocationOutsideOfEventStream
+            let point = view.convert(pointInWindow, from: nil)
+            let dragCursor = inlineTextDragCursor?()
+            // This refresh follows PDFKit's event dispatch, including its own cursor updates.
+            if panPoint == nil, noteDrag == nil, dragCursor == nil,
+               ReaderSidebarResizeInput.Handle.claimCursor(at: pointInWindow, in: window) {
+                if updatesHover { hoverBodyText?(nil) }
+                appliedAnnotationCursor = nil
+                return
+            }
+            let onPage = acceptsPagePointer(at: point, in: view)
+            if updatesHover { hoverBodyText?(onPage ? point : nil) }
             if refreshPanCursor(at: point, in: view) { return }
             if let drag = noteDrag, let cursor = drag.interaction.resizeCursor ?? (drag.moved ? .closedHand : nil) {
                 applyAnnotationCursor(cursor)
                 return
             }
-            if let cursor = inlineTextDragCursor?() {
+            if let cursor = dragCursor {
                 applyAnnotationCursor(cursor)
                 return
             }
-            guard acceptsPagePointer(at: point, in: view),
-                  let cursor = annotationCursor?(point) else {
+            guard onPage, let cursor = annotationCursor?(point) else {
                 restoreAnnotationCursor()
                 return
             }

@@ -982,7 +982,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 }
 
 #if os(macOS)
-private struct ReaderSidebarResizeInput: NSViewRepresentable {
+struct ReaderSidebarResizeInput: NSViewRepresentable {
     static let hitWidth: CGFloat = 20
 
     let directions: NSHorizontalDirection.Set
@@ -997,18 +997,33 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
         return canGrow == growsToRight ? .right : .left
     }
 
-    func makeNSView(context: Context) -> Handle { Handle() }
+    func makeNSView(context: Context) -> Handle {
+        let handle = Handle()
+        handle.clipsToBounds = true
+        return handle
+    }
 
     func updateNSView(_ view: Handle, context: Context) { view.updateInput(self) }
 
     static func dismantleNSView(_ view: Handle, coordinator: ()) { view.detach() }
 
     final class Handle: NSView {
+        private static let attachedHandles = NSHashTable<Handle>.weakObjects()
         private var input: ReaderSidebarResizeInput?
         private var origin: CGFloat?
         private var cursorTracking: NSTrackingArea?
         private var resizeCursor = NSCursor.columnResize
         private var highlightsLine = false
+        private var hitRect: CGRect { bounds.intersection(visibleRect) }
+
+        static func claimCursor(at pointInWindow: CGPoint, in window: NSWindow) -> Bool {
+            guard window.isKeyWindow, let handle = attachedHandles.allObjects.first(where: {
+                $0.window === window && !$0.isHiddenOrHasHiddenAncestor
+                    && $0.hitRect.contains($0.convert(pointInWindow, from: nil))
+            }) else { return false }
+            handle.showResizeIndicator()
+            return true
+        }
 
         func updateInput(_ input: ReaderSidebarResizeInput) {
             let changed = self.input?.directions != input.directions
@@ -1021,14 +1036,38 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
 
         override func resetCursorRects() {
             super.resetCursorRects()
-            addCursorRect(visibleRect, cursor: resizeCursor)
+            if !hitRect.isEmpty { addCursorRect(hitRect, cursor: resizeCursor) }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if window !== newWindow { detach() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            Self.attachedHandles.add(self)
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowFocusChanged(_:)), name: name, object: window)
+            }
+            refreshCursor()
+        }
+
+        @objc private func windowFocusChanged(_ notification: Notification) {
+            if notification.name == NSWindow.didBecomeKeyNotification { refreshCursor() }
+            else {
+                cancelDrag()
+                releaseCursor()
+            }
         }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             // AppKit keeps an inVisibleRect area aligned with the grip as the sidebar moves.
             guard cursorTracking == nil else { return }
-            let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate, .mouseEnteredAndExited],
+            let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate,
+                                                            .mouseEnteredAndExited, .mouseMoved],
                                       owner: self, userInfo: nil)
             addTrackingArea(area)
             cursorTracking = area
@@ -1038,16 +1077,18 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
             super.draw(dirtyRect)
             guard highlightsLine else { return }
             let x = input?.lineAtLeadingEdge == true ? bounds.minX : bounds.midX - 1
-            NSColor.controlAccentColor.setFill()
+            NSColor.white.setFill()
             NSBezierPath.fill(NSRect(x: x, y: bounds.minY, width: 2, height: bounds.height))
         }
 
-        override func cursorUpdate(with event: NSEvent) { showResizeIndicator() }
+        override func cursorUpdate(with event: NSEvent) { updateHover(at: event.locationInWindow) }
 
-        override func mouseEntered(with event: NSEvent) { showResizeIndicator() }
+        override func mouseEntered(with event: NSEvent) { updateHover(at: event.locationInWindow) }
+
+        override func mouseMoved(with event: NSEvent) { updateHover(at: event.locationInWindow) }
 
         override func mouseExited(with event: NSEvent) {
-            if origin == nil, !visibleRect.contains(convert(event.locationInWindow, from: nil)) { releaseCursor() }
+            if origin == nil, !hitRect.contains(convert(event.locationInWindow, from: nil)) { releaseCursor() }
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -1069,23 +1110,32 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
         }
 
         func detach() {
-            if origin != nil {
-                origin = nil
-                let finish = input?.finish
-                Task { @MainActor in finish?(nil) }
-            }
+            Self.attachedHandles.remove(self)
+            NotificationCenter.default.removeObserver(self)
+            cancelDrag()
             releaseCursor()
+        }
+
+        private func cancelDrag() {
+            guard origin != nil else { return }
+            origin = nil
+            let finish = input?.finish
+            Task { @MainActor in finish?(nil) }
         }
 
         private func refreshCursor(previous: NSCursor? = nil) {
             guard let window, window.isKeyWindow else { return }
             window.invalidateCursorRects(for: self)
-            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            if origin != nil || visibleRect.contains(point) { showResizeIndicator() }
+            updateHover(at: window.mouseLocationOutsideOfEventStream, previous: previous)
+        }
+
+        private func updateHover(at pointInWindow: CGPoint, previous: NSCursor? = nil) {
+            if origin != nil || hitRect.contains(convert(pointInWindow, from: nil)) { showResizeIndicator() }
             else { releaseCursor(previous: previous) }
         }
 
         private func showResizeIndicator() {
+            guard window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor else { return }
             resizeCursor.set()
             setLineHighlighted(true)
         }
