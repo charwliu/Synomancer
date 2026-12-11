@@ -3664,9 +3664,19 @@ struct ReaderPDFView: View {
         #endif
         #if os(macOS)
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
-        let applyMarkupOnSelection: (() -> Void)? = if selectsReaderWords, canAnnotate, let markupTool, styledMarkID == nil {
-            { if pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false { addMark(markupTool) } }
-        } else { nil }
+        let textMarkup: ReaderPDFPlatformView.TextMarkup?
+        if selectsReaderWords, pane?.isReading != false, canAnnotate, let markupTool, styledMarkID == nil {
+            let color = selectedMarkupColor(for: markupTool)
+            textMarkup = .init(makeMarks: { selection, recognized in
+                textMarks(markupTool, color: color, selection: selection, recognized: recognized)
+            }, save: { marks in
+                guard canAnnotate, !marks.isEmpty else { return }
+                pdfView.holdTextMarkupWhileSaving(marks)
+                persist(marks)
+            })
+        } else {
+            textMarkup = nil
+        }
         let selectAnnotation: ((CGPoint, Int) -> Bool)? = if offersBodyTextSelection {
             { location, clicks in
                 if pickingPageLinkDestination { return false }
@@ -3721,7 +3731,7 @@ struct ReaderPDFView: View {
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      annotateSelection: annotateSelection,
-                                     applyMarkupOnSelection: applyMarkupOnSelection,
+                                     textMarkup: textMarkup,
                                      selectAnnotation: selectAnnotation,
                                      dragNote: dragNote,
                                      annotationCursor: cursor,
@@ -10149,17 +10159,8 @@ struct ReaderPDFView: View {
     }
 
     private func markRecognizedWord(_ kind: ReaderPDFMark.Kind) {
-        guard canAnnotate, !writingMarks, let document, let active = pdfView.selectedOCRText else { return }
-        let marks = active.fragments.flatMap { fragment -> [ReaderPDFMark] in
-            let index = fragment.page
-            guard pageIDs.indices.contains(index), let page = document.page(at: index) else { return [] }
-            let crop = page.bounds(for: .cropBox)
-            return zip(fragment.regions, fragment.excerpts).map { rect, excerpt in
-                ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index],
-                              bounds: rect.intersection(crop), kind: kind, contents: String(excerpt.prefix(4_000)),
-                              markupColor: selectedMarkupColor(for: kind))
-            }.filter(\.hasValidGeometry)
-        }
+        guard canAnnotate, !writingMarks, let active = pdfView.selectedOCRText else { return }
+        let marks = textMarks(kind, color: selectedMarkupColor(for: kind), recognized: active)
         guard !marks.isEmpty else { return }
         pdfView.clearOCRSelection()
         persist(marks)
@@ -10170,7 +10171,7 @@ struct ReaderPDFView: View {
             markRecognizedWord(kind)
             return
         }
-        guard let document, canAnnotate else { return }
+        guard document != nil, canAnnotate else { return }
         endDrawing()
         if kind == .note {
             textBoxDraft = nil
@@ -10192,18 +10193,36 @@ struct ReaderPDFView: View {
             return
         }
         guard let selection = pdfView.currentSelection else { return }
-        let new = selection.selectionsByLine().flatMap { line in
+        persist(textMarks(kind, color: selectedMarkupColor(for: kind), selection: selection))
+        pdfView.clearSelection()
+    }
+
+    private func textMarks(_ kind: ReaderPDFMark.Kind, color: ReaderPDFAnnotationStyle.Color?,
+                           selection: PDFSelection? = nil, recognized: ReaderPDFOCRSelection? = nil) -> [ReaderPDFMark] {
+        guard let document else { return [] }
+        if let recognized {
+            return recognized.fragments.flatMap { fragment -> [ReaderPDFMark] in
+                let index = fragment.page
+                guard pageIDs.indices.contains(index), let page = document.page(at: index) else { return [] }
+                let crop = page.bounds(for: .cropBox)
+                return zip(fragment.regions, fragment.excerpts).map { rect, excerpt in
+                    ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index],
+                                  bounds: rect.intersection(crop), kind: kind, contents: String(excerpt.prefix(4_000)),
+                                  markupColor: color)
+                }.filter(\.hasValidGeometry)
+            }
+        }
+        guard let selection else { return [] }
+        return selection.selectionsByLine().flatMap { line in
             line.pages.compactMap { page -> ReaderPDFMark? in
                 let bounds = line.bounds(for: page)
                 let index = document.index(for: page)
                 guard pageIDs.indices.contains(index), !bounds.isNull, !bounds.isEmpty else { return nil }
                 return ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds, kind: kind,
                                      contents: String((line.string ?? "").prefix(4_000)),
-                                     markupColor: selectedMarkupColor(for: kind))
+                                     markupColor: color)
             }
         }
-        persist(new)
-        pdfView.clearSelection()
     }
 
     private func addNoteAtSelection() {
@@ -10452,6 +10471,9 @@ struct ReaderPDFView: View {
         writingMarks = true
         Task {
             defer {
+                #if os(macOS)
+                pdfView.removePendingTextMarkup(edits.compactMap { $0.before == nil ? $0.after?.id : nil })
+                #endif
                 writingMarks = false
                 #if os(macOS)
                 if !queuedNoteEdits.isEmpty {
@@ -10530,6 +10552,7 @@ struct ReaderPDFView: View {
             }
             guard marks != incomingMarks else {
                 #if os(macOS)
+                pdfView.removePendingTextMarkup(renderedMarks.keys)
                 pdfView.updateAnnotationSurface()
                 #endif
                 return true
@@ -10583,6 +10606,7 @@ struct ReaderPDFView: View {
                 }
             }
             applyAnnotationStacking()
+            pdfView.removePendingTextMarkup(renderedMarks.keys)
             pdfView.updateAnnotationSurface()
             if let styledMarkID, !marks.contains(where: { $0.id == styledMarkID }) {
                 if stickyNoteDraft?.id == styledMarkID { discardStickyNote() }
@@ -11609,6 +11633,11 @@ private struct ReaderPDFNoteDrag {
 }
 
 private struct ReaderPDFPlatformView: NSViewRepresentable {
+    struct TextMarkup {
+        let makeMarks: (PDFSelection?, ReaderPDFOCRSelection?) -> [ReaderPDFMark]
+        let save: ([ReaderPDFMark]) -> Void
+    }
+
     let view: ReaderPDFNavigationView
     let followLink: (PDFDestination) -> Void
     let openWebLink: (URL) -> Void
@@ -11618,7 +11647,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
     let annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
-    let applyMarkupOnSelection: (() -> Void)?
+    let textMarkup: TextMarkup?
     let selectAnnotation: ((CGPoint, Int) -> Bool)?
     let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
     let annotationCursor: ((CGPoint) -> NSCursor?)?
@@ -11650,8 +11679,18 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var positionMouseDown = false
         private var monitor: Any?
         private var ocrMouseDown: (point: CGPoint, anchor: ReaderPDFOCRSelection.Endpoint)?
-        private var markupMouseDown: CGPoint?
-        var applyMarkupOnSelection: (() -> Void)?
+        private struct MarkupDrag {
+            let document: PDFDocument
+            let page: PDFPage
+            let origin: CGPoint
+            let anchor: CGPoint
+            var point: CGPoint
+            var moved = false
+            var marks: [ReaderPDFMark] = []
+        }
+        private var markupDrag: MarkupDrag?
+        private var markupEdgeScroll: Task<Void, Never>?
+        var textMarkup: TextMarkup?
         var selectAnnotation: ((CGPoint, Int) -> Bool)?
         var dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
         var annotationCursor: ((CGPoint) -> NSCursor?)?
@@ -11681,7 +11720,16 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 guard let self, let view else { return false }
                 return refreshViewportCursor(at: point, in: view)
             }
-            if applyMarkupOnSelection == nil { markupMouseDown = nil }
+            if textMarkup == nil {
+                endMarkupDrag()
+                if view.previewOCRMarkup != nil { view.clearOCRSelection() }
+                view.previewOCRMarkup = nil
+            } else {
+                view.previewOCRMarkup = { [weak self, weak view] selection in
+                    guard let self, let view, let textMarkup else { return }
+                    view.previewTextMarkup(textMarkup.makeMarks(nil, selection))
+                }
+            }
             if !view.selectsReaderWords { ocrMouseDown = nil }
             if pane?.isVisible != true && turnWithArrow == nil && !view.selectsReaderWords
                 && selectAnnotation == nil && dragNote == nil && annotationCursor == nil && eraserCursor == nil
@@ -11725,40 +11773,21 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     if event.type == .leftMouseDown, !pansPDF, eraserCursor == nil, clicksEditableFormField(event) {
                         // Let PDFKit end the previous field and focus the clicked one in the same event.
                         ocrMouseDown = nil
-                        markupMouseDown = nil
+                        endMarkupDrag()
                         positionMouseDown = false
                         pane?.activate()
                         return event
                     }
                     if handleToolEscape(event) || handleObjectMenu(event) || handlePan(event)
-                        || handleNoteDrag(event) || handleMagnification(event) {
+                        || handleMarkupDrag(event) || handleNoteDrag(event) || handleMagnification(event) {
                         return nil
                     }
                     if let pdf = self.view, event.window === pdf.window {
-                        let point = pdf.convert(event.locationInWindow, from: nil)
-                        if pdf.bounds.contains(point) {
-                            if event.type == .leftMouseDown, applyMarkupOnSelection == nil, (1...2).contains(event.clickCount),
-                               let selectAnnotation,
-                               let location = textClickPoint(event, view: pdf), selectAnnotation(location, event.clickCount) {
-                                ocrMouseDown = nil
-                                pane?.activate()
-                                return nil
-                            }
-                            if applyMarkupOnSelection != nil {
-                                if event.type == .leftMouseDown {
-                                    markupMouseDown = event.clickCount == 1 ? textClickPoint(event, view: pdf) : nil
-                                } else if event.type == .leftMouseUp {
-                                    let start = markupMouseDown
-                                    markupMouseDown = nil
-                                    if let start, hypot(point.x - start.x, point.y - start.y) < 4,
-                                       let location = textClickPoint(event, view: pdf), selectAnnotation?(location, 1) == true {
-                                        ocrMouseDown = nil
-                                        pane?.activate()
-                                        return nil
-                                    }
-                                    Task { @MainActor [weak self] in self?.applyMarkupOnSelection?() }
-                                }
-                            }
+                        if event.type == .leftMouseDown, textMarkup == nil, (1...2).contains(event.clickCount),
+                           let location = textClickPoint(event, view: pdf), selectAnnotation?(location, event.clickCount) == true {
+                            ocrMouseDown = nil
+                            pane?.activate()
+                            return nil
                         }
                     }
                     if handlePageKey(event) { return nil }
@@ -11865,7 +11894,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             // Escape first dismisses any active input-method composition.
             if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
             if !event.isARepeat {
-                markupMouseDown = nil
+                endMarkupDrag()
+                if textMarkup != nil {
+                    ocrMouseDown = nil
+                    view.clearOCRSelection()
+                    view.previewTextMarkup([])
+                }
                 endNoteDrag()
                 endPan()
                 exitTool()
@@ -11927,7 +11961,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 guard window.contentLayoutRect.contains(event.locationInWindow),
                       textClickPoint(event, view: view) != nil else { return false }
                 ocrMouseDown = nil
-                markupMouseDown = nil
+                endMarkupDrag()
                 panPoint = event.locationInWindow
                 endFieldEditing(in: window, focusing: view)
                 applyAnnotationCursor(.closedHand)
@@ -11964,7 +11998,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         }
 
         private func handleWord(_ event: NSEvent) -> Bool {
-            guard event.type == .leftMouseDown, event.clickCount == 2, let view,
+            guard textMarkup == nil, event.type == .leftMouseDown, event.clickCount == 2, let view,
                   let point = textClickPoint(event, view: view) else { return false }
             ocrMouseDown = nil
             return view.selectReaderWord(at: point)
@@ -12000,13 +12034,106 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             view.visibleRect.contains(point) && !isOverlaidControl(at: point, in: view)
         }
 
+        private func handleMarkupDrag(_ event: NSEvent) -> Bool {
+            guard let textMarkup, let view, let window = view.window, event.window === window,
+                  window.isKeyWindow, !view.isHiddenOrHasHiddenAncestor else { return false }
+            switch event.type {
+            case .leftMouseDown:
+                endMarkupDrag()
+                guard let origin = textClickPoint(event, view: view), let document = view.document,
+                      let page = view.page(for: origin, nearest: false) else { return false }
+                let anchor = view.convert(origin, to: page)
+                if let annotation = page.annotation(at: anchor), annotation.type == "Link" || annotation.type == "Widget" {
+                    return false
+                }
+                if view.ocrDragOrigin(at: origin) != nil { return false }
+                guard page.numberOfCharacters > 0 else { return false }
+                ocrMouseDown = nil
+                view.clearSelection()
+                view.clearOCRSelection()
+                view.clearPassageHighlights()
+                window.makeFirstResponder(view)
+                pane?.activate()
+                if event.clickCount == 2, let word = page.selectionForWord(at: anchor) {
+                    textMarkup.save(textMarkup.makeMarks(word, nil))
+                } else if event.clickCount == 1 {
+                    markupDrag = .init(document: document, page: page, origin: origin, anchor: anchor, point: origin)
+                }
+            case .leftMouseDragged:
+                guard let drag = markupDrag else { return false }
+                let point = view.convert(event.locationInWindow, from: nil)
+                if drag.moved || hypot(point.x - drag.origin.x, point.y - drag.origin.y) >= 4 {
+                    updateMarkupDrag(to: point)
+                    if !drag.moved { didNavigate?() }
+                    if markupEdgeScroll == nil { scrollMarkupDragAtEdge() }
+                }
+            case .leftMouseUp:
+                guard let drag = markupDrag else { return false }
+                let point = view.convert(event.locationInWindow, from: nil)
+                if drag.moved || hypot(point.x - drag.origin.x, point.y - drag.origin.y) >= 4 {
+                    if point != drag.point || !drag.moved { updateMarkupDrag(to: point) }
+                    if let marks = markupDrag?.marks, !marks.isEmpty { textMarkup.save(marks) }
+                } else if let location = textClickPoint(event, view: view) {
+                    _ = selectAnnotation?(location, 1)
+                }
+                endMarkupDrag()
+            default:
+                return false
+            }
+            return true
+        }
+
+        private func updateMarkupDrag(to point: CGPoint) {
+            guard var drag = markupDrag, let view, let textMarkup, view.document === drag.document else {
+                endMarkupDrag()
+                return
+            }
+            let bounds = view.bounds
+            let endpoint = CGPoint(x: min(max(point.x, bounds.minX + 1), bounds.maxX - 1),
+                                   y: min(max(point.y, bounds.minY + 1), bounds.maxY - 1))
+            let selection = view.page(for: endpoint, nearest: true).flatMap { page in
+                drag.document.selection(from: drag.page, at: drag.anchor, to: page, at: view.convert(endpoint, to: page))
+            }
+            drag.point = point
+            drag.moved = true
+            drag.marks = textMarkup.makeMarks(selection, nil)
+            markupDrag = drag
+            view.previewTextMarkup(drag.marks)
+        }
+
+        private func scrollMarkupDragAtEdge() {
+            markupEdgeScroll = Task { [weak self] in
+                var lastTurn = ContinuousClock.now
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    guard let self, let drag = markupDrag, let view else { return }
+                    guard view.window?.isKeyWindow == true, view.document === drag.document else {
+                        endMarkupDrag()
+                        return
+                    }
+                    if view.scrollTextSelectionAtEdge(drag.point, lastTurn: &lastTurn) {
+                        updateMarkupDrag(to: drag.point)
+                    }
+                }
+            }
+        }
+
+        private func endMarkupDrag() {
+            guard markupDrag != nil else { return }
+            markupDrag = nil
+            markupEdgeScroll?.cancel()
+            markupEdgeScroll = nil
+            view?.previewTextMarkup([])
+        }
+
         private func handleOCRDrag(_ event: NSEvent) -> Bool {
             guard let view, let window = view.window, event.window === window, !view.isHiddenOrHasHiddenAncestor else { return false }
             let point = view.convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseDown:
                 ocrMouseDown = nil
-                guard event.clickCount == 1, pane?.isReading != false, let point = textClickPoint(event, view: view),
+                guard (event.clickCount == 1 || (textMarkup != nil && event.clickCount == 2)),
+                      pane?.isReading != false, let point = textClickPoint(event, view: view),
                       let anchor = view.ocrDragOrigin(at: point) else { return false }
                 ocrMouseDown = (point, anchor)
             case .leftMouseDragged:
@@ -12023,8 +12150,19 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 ocrMouseDown = nil
                 if view.isSelectingOCR {
                     view.moveOCRDrag(to: point)
-                    view.endOCRDrag()
+                    if let textMarkup {
+                        view.endOCRDrag { [weak view] selection in
+                            textMarkup.save(textMarkup.makeMarks(nil, selection))
+                            view?.clearOCRSelection()
+                            view?.previewTextMarkup([])
+                        }
+                    } else {
+                        view.endOCRDrag()
+                    }
                 } else {
+                    if textMarkup != nil, let location = textClickPoint(event, view: view) {
+                        _ = selectAnnotation?(location, 1)
+                    }
                     receive(event)
                 }
             case .keyDown:
@@ -12094,7 +12232,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             restoreAnnotationCursor()
             view?.updateViewportCursor = nil
             positionMouseDown = false
-            markupMouseDown = nil
+            endMarkupDrag()
             if let monitor {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
@@ -12173,7 +12311,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.canFindRecognizedWord = canFindRecognizedWord
         view.findRecognizedWord = findRecognizedWord
         view.annotateSelection = annotateSelection
-        context.coordinator.applyMarkupOnSelection = applyMarkupOnSelection
+        context.coordinator.textMarkup = textMarkup
         context.coordinator.selectAnnotation = selectAnnotation
         context.coordinator.dragNote = dragNote
         context.coordinator.annotationCursor = annotationCursor
@@ -12202,7 +12340,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.canFindRecognizedWord = nil
         view.findRecognizedWord = nil
         view.annotateSelection = nil
-        coordinator.applyMarkupOnSelection = nil
+        coordinator.textMarkup = nil
+        view.previewOCRMarkup = nil
         coordinator.selectAnnotation = nil
         coordinator.dragNote = nil
         coordinator.annotationCursor = nil

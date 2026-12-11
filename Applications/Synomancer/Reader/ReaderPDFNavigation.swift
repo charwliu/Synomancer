@@ -412,6 +412,9 @@ final class ReaderPDFNavigationView: PDFView {
     #if os(macOS)
     var updateViewportCursor: ((CGPoint) -> Bool)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
+    private var markupPreview: [PDFPage: [PDFAnnotation]] = [:]
+    private var pendingMarkup: [String: (page: PDFPage, annotation: PDFAnnotation)] = [:]
+    var previewOCRMarkup: ((ReaderPDFOCRSelection?) -> Void)?
     // Keep the PDF annotations in their pages for editing, export, and print.
     private var surfaceAnnotations: [PDFPage: [PDFAnnotation]] = [:]
     private var stackedAnnotationPages: [PDFPage: Set<PDFAnnotation>] = [:]
@@ -427,6 +430,7 @@ final class ReaderPDFNavigationView: PDFView {
         let viewport = host.visibleRect
         guard !viewport.isEmpty else { return }
         let visible = visiblePages.filter { $0.document === document }
+        let pendingByPage = Dictionary(grouping: pendingMarkup.values, by: \.page)
         var pages: [ReaderPDFAnnotationSurface.Page] = []
         for page in visible {
             let previous = Set(surfaceAnnotations[page] ?? [])
@@ -442,13 +446,14 @@ final class ReaderPDFNavigationView: PDFView {
             }
             for annotation in annotations where annotation.shouldDisplay { annotation.shouldDisplay = false }
             surfaceAnnotations[page] = annotations.isEmpty ? nil : annotations
-            guard !annotations.isEmpty else { continue }
+            let displayedAnnotations = annotations + (pendingByPage[page] ?? []).map(\.annotation) + (markupPreview[page] ?? [])
+            guard !displayedAnnotations.isEmpty else { continue }
             let box = page.bounds(for: displayBox)
             let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
             let frame = host.convert(convert(box, from: page), from: self).standardized
             guard size.width > 0, size.height > 0, !frame.isEmpty else { continue }
             pages.append(.init(frame: frame, scale: CGSize(width: frame.width / size.width, height: frame.height / size.height),
-                               annotations: annotations))
+                               annotations: displayedAnnotations))
         }
         if pages.isEmpty {
             annotationSurface.pages = []
@@ -490,9 +495,37 @@ final class ReaderPDFNavigationView: PDFView {
         annotationSurface.drawingPreview = replacement.map { (original, $0) }
     }
 
+    func previewTextMarkup(_ marks: [ReaderPDFMark]) {
+        guard !marks.isEmpty || !markupPreview.isEmpty else { return }
+        markupPreview = Dictionary(grouping: marks.compactMap(makeMarkupPreview), by: \.page)
+            .mapValues { $0.map(\.annotation) }
+        updateAnnotationSurface(redraw: false)
+    }
+
+    func holdTextMarkupWhileSaving(_ marks: [ReaderPDFMark]) {
+        for mark in marks { pendingMarkup[mark.id] = makeMarkupPreview(mark) }
+        markupPreview.removeAll()
+        updateAnnotationSurface(redraw: false)
+    }
+
+    func removePendingTextMarkup(_ ids: some Sequence<String>) {
+        var changed = false
+        for id in ids where pendingMarkup.removeValue(forKey: id) != nil { changed = true }
+        if changed { updateAnnotationSurface(redraw: false) }
+    }
+
+    private func makeMarkupPreview(_ mark: ReaderPDFMark) -> (page: PDFPage, annotation: PDFAnnotation)? {
+        guard let document, (0..<document.pageCount).contains(mark.pageIndex), let page = document.page(at: mark.pageIndex),
+              let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true) else { return nil }
+        annotation.page = page
+        return (page, annotation)
+    }
+
     func resetAnnotationSurface() {
         previewAnnotationMove(nil)
         annotationSurface.drawingPreview = nil
+        markupPreview.removeAll()
+        pendingMarkup.removeAll()
         for annotations in surfaceAnnotations.values {
             for annotation in annotations { annotation.shouldDisplay = true }
         }
@@ -715,6 +748,7 @@ final class ReaderPDFNavigationView: PDFView {
         var location: CGPoint
         var endpoint: ReaderPDFOCRSelection.Endpoint?
         var isTracking = true
+        var onFinished: ((ReaderPDFOCRSelection?) -> Void)?
     }
 
     private var ocrSelection: (document: PDFDocument, value: ReaderPDFOCRSelection)?
@@ -905,6 +939,9 @@ final class ReaderPDFNavigationView: PDFView {
         let changed = ocrSelection != nil || ocrDrag != nil
         ocrSelection = nil
         ocrDrag = nil
+        #if os(macOS)
+        if changed { previewOCRMarkup?(nil) }
+        #endif
         #if os(iOS)
         if changed { recognizedWordMenu.dismissMenu() }
         #endif
@@ -952,9 +989,10 @@ final class ReaderPDFNavigationView: PDFView {
         updateOCRDrag()
     }
 
-    func endOCRDrag() {
+    func endOCRDrag(onFinished: ((ReaderPDFOCRSelection?) -> Void)? = nil) {
         guard var drag = ocrDrag else { return }
         drag.isTracking = false
+        drag.onFinished = onFinished
         ocrDrag = drag
         ocrEdgeScroll?.cancel()
         ocrEdgeScroll = nil
@@ -1026,11 +1064,18 @@ final class ReaderPDFNavigationView: PDFView {
         ocrDrag = nil
         ocrEdgeScroll?.cancel()
         ocrEdgeScroll = nil
+        if let onFinished = drag.onFinished {
+            onFinished(selectedOCRText)
+            return
+        }
         ocrSelectionChanged()
         if selectedOCRText != nil { presentOCREditMenu(at: drag.point) }
     }
 
     private func ocrSelectionChanged() {
+        #if os(macOS)
+        if ocrDrag != nil { previewOCRMarkup?(selectedOCRText) }
+        #endif
         updateOCRCitation()
         NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: self)
     }
@@ -1076,32 +1121,39 @@ final class ReaderPDFNavigationView: PDFView {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 guard let self, let drag = ocrDrag, drag.isTracking, drag.document === document else { return }
-                let orientation = displayDirection
-                let horizontal = orientation == .horizontal
-                #if os(macOS)
-                let inverted = !isFlipped
-                #else
-                let inverted = false
-                #endif
-                let value = horizontal ? drag.point.x - bounds.minX
-                    : (inverted ? bounds.maxY - drag.point.y : drag.point.y - bounds.minY)
-                let limit = horizontal ? bounds.width : bounds.height
-                let edge = min(28, limit * 0.12)
-                let direction: CGFloat = value < edge ? -1 : (value > limit - edge ? 1 : 0)
-                guard direction != 0 else { continue }
-                if displayMode == .singlePageContinuous || displayMode == .twoUpContinuous {
-                    scrollOCRSelection(by: direction * 18, horizontally: horizontal)
-                } else if lastTurn.duration(to: .now) >= .milliseconds(510) {
-                    lastTurn = .now
-                    if direction < 0 { goToPreviousPage(nil) }
-                    else { goToNextPage(nil) }
+                if scrollTextSelectionAtEdge(drag.point, lastTurn: &lastTurn) {
+                    moveOCRDrag(to: drag.point)
                 }
-                moveOCRDrag(to: drag.point)
             }
         }
     }
 
-    private func scrollOCRSelection(by amount: CGFloat, horizontally: Bool) {
+    func scrollTextSelectionAtEdge(_ point: CGPoint, lastTurn: inout ContinuousClock.Instant) -> Bool {
+        let horizontal = displayDirection == .horizontal
+        #if os(macOS)
+        let inverted = !isFlipped
+        #else
+        let inverted = false
+        #endif
+        let value = horizontal ? point.x - bounds.minX
+            : (inverted ? bounds.maxY - point.y : point.y - bounds.minY)
+        let limit = horizontal ? bounds.width : bounds.height
+        let edge = min(28, limit * 0.12)
+        let direction: CGFloat = value < edge ? -1 : (value > limit - edge ? 1 : 0)
+        guard direction != 0 else { return false }
+        if displayMode == .singlePageContinuous || displayMode == .twoUpContinuous {
+            scrollTextSelection(by: direction * 18, horizontally: horizontal)
+        } else if lastTurn.duration(to: .now) >= .milliseconds(510) {
+            lastTurn = .now
+            if direction < 0 { goToPreviousPage(nil) }
+            else { goToNextPage(nil) }
+        } else {
+            return false
+        }
+        return true
+    }
+
+    private func scrollTextSelection(by amount: CGFloat, horizontally: Bool) {
         guard let scrollView else { return }
         #if os(macOS)
         let clip = scrollView.contentView
@@ -1167,6 +1219,10 @@ final class ReaderPDFNavigationView: PDFView {
     @objc func updateOCRCitation() {
         #if os(macOS)
         updateAnnotationSurface()
+        if ocrDrag != nil, previewOCRMarkup != nil {
+            ocrHighlightView.removeFromSuperview()
+            return
+        }
         #endif
         let active = selectedOCRText ?? ocrDrag?.preview
         guard let host = documentView else {
