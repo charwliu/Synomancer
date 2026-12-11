@@ -605,7 +605,6 @@ struct ReaderPDFView: View {
     @State private var pageIndex = 0
     @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
     #if os(macOS)
-    @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     @State private var pdfSidebarInsets = ReaderPDFSidebarInsets()
     @State private var pdfModeToolbarHeight: CGFloat = 0
     @State private var sidebarPlacement = ReaderPDFSidebarPlacement()
@@ -1050,16 +1049,12 @@ struct ReaderPDFView: View {
                 .accessibilityHidden(showingPages)
                 .opacity(showingPages ? 0 : 1)
             if showingPages {
-                pageOrganizer
-                    .padding(.top, usesSharedToolbar ? 0 : windowTitlebarHeight + ReaderPresentation.toolbarHeight)
-                    .preference(key: ReaderPDFSplitToolbar.self, value: usesSharedToolbar && isTabActive
-                                ? [(pane?.side ?? .primary): AnyView(splitPageOrganizerToolbar)] : [:])
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            if showingPages, !usesSharedToolbar {
-                splitPageOrganizerToolbar
-                    .padding(.top, windowTitlebarHeight)
+                VStack(spacing: 0) {
+                    if !usesSharedToolbar { splitPageOrganizerToolbar }
+                    pageOrganizer
+                }
+                .preference(key: ReaderPDFSplitToolbar.self, value: usesSharedToolbar && isTabActive
+                            ? [(pane?.side ?? .primary): AnyView(splitPageOrganizerToolbar)] : [:])
             }
         }
         .preference(key: ReaderPDFLayoutSidebar.self, value: isTabActive && splitOptions?.showsSidebar.wrappedValue == true

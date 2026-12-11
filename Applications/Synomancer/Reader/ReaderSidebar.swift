@@ -163,7 +163,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.readerPDFSidebarInsets) private var pdfSidebarInsets
     @Environment(\.readerPDFModeToolbarHeight) private var sharedModeToolbarHeight
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
-    @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
     private var pdfSidebarInsetsChanged: ((ReaderPDFSidebarInsets) -> Void)?
     private var pdfModeToolbarHeight: Binding<CGFloat>?
@@ -226,8 +225,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     #if os(macOS)
-    private var documentToolbarTopInset: CGFloat { windowTitlebarHeight }
-
     func reportingPDFSidebarInsets(to report: @escaping (ReaderPDFSidebarInsets) -> Void,
                                    toolbarHeight: Binding<CGFloat>) -> Self {
         var layout = self
@@ -287,7 +284,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             #if os(macOS)
             if placesDocumentToolbarAboveColumns && isActive && !usesSharedPDFToolbar {
                 documentToolbar(statusBarInset: 0)
-                    .padding(.top, documentToolbarTopInset)
             }
             #endif
             #if os(macOS)
@@ -842,10 +838,12 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             .frame(width: 10)
         #if os(macOS)
         let handle = line.overlay {
-            ReaderSidebarResizeInput(update: { adjustment = direction * $0 }, finish: { translation in
-                adjustment = 0
-                if let translation { preferredWidth = clamped(baseWidth + direction * translation) }
-            })
+            ReaderSidebarResizeInput(
+                directions: ReaderSidebarResizeInput.directions(at: sidebarWidth, growsToRight: leading, clamp: clamped),
+                update: { adjustment = direction * $0 }, finish: { translation in
+                    adjustment = 0
+                    if let translation { preferredWidth = clamped(baseWidth + direction * translation) }
+                })
         }
         #else
         let handle = line.contentShape(.rect)
@@ -977,44 +975,68 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
 #if os(macOS)
 private struct ReaderSidebarResizeInput: NSViewRepresentable {
+    let directions: NSHorizontalDirection.Set
     let update: (CGFloat) -> Void
     let finish: (CGFloat?) -> Void
 
+    static func directions(at width: CGFloat, growsToRight: Bool, clamp: (CGFloat) -> CGFloat) -> NSHorizontalDirection.Set {
+        let canGrow = clamp(width + 1) > width
+        let canShrink = clamp(width - 1) < width
+        guard canGrow != canShrink else { return .all }
+        return canGrow == growsToRight ? .right : .left
+    }
+
     func makeNSView(context: Context) -> Handle { Handle() }
 
-    func updateNSView(_ view: Handle, context: Context) { view.input = self }
+    func updateNSView(_ view: Handle, context: Context) { view.updateInput(self) }
 
-    static func dismantleNSView(_ view: Handle, coordinator: ()) { view.cancelDrag() }
+    static func dismantleNSView(_ view: Handle, coordinator: ()) { view.detach() }
 
     final class Handle: NSView {
-        var input: ReaderSidebarResizeInput?
+        private var input: ReaderSidebarResizeInput?
         private var origin: CGFloat?
         private var cursorTracking: NSTrackingArea?
+        private var resizeCursor = NSCursor.columnResize
+
+        func updateInput(_ input: ReaderSidebarResizeInput) {
+            let changed = self.input?.directions != input.directions
+            self.input = input
+            guard changed else { return }
+            let previousCursor = resizeCursor
+            resizeCursor = .columnResize(directions: input.directions)
+            refreshCursor(previous: previousCursor)
+        }
 
         override func resetCursorRects() {
             super.resetCursorRects()
-            addCursorRect(visibleRect, cursor: .columnResize)
+            addCursorRect(visibleRect, cursor: resizeCursor)
         }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             if let cursorTracking { removeTrackingArea(cursorTracking) }
-            let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate],
+            let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate, .mouseEnteredAndExited],
                                       owner: self, userInfo: nil)
             addTrackingArea(area)
             cursorTracking = area
         }
 
-        override func cursorUpdate(with event: NSEvent) { NSCursor.columnResize.set() }
+        override func cursorUpdate(with event: NSEvent) { resizeCursor.set() }
+
+        override func mouseEntered(with event: NSEvent) { resizeCursor.set() }
+
+        override func mouseExited(with event: NSEvent) {
+            if origin == nil { releaseCursor() }
+        }
 
         override func mouseDown(with event: NSEvent) {
             origin = event.locationInWindow.x
-            NSCursor.columnResize.set()
+            resizeCursor.set()
         }
 
         override func mouseDragged(with event: NSEvent) {
             guard let origin else { return }
-            NSCursor.columnResize.set()
+            resizeCursor.set()
             input?.update(event.locationInWindow.x - origin)
         }
 
@@ -1022,22 +1044,29 @@ private struct ReaderSidebarResizeInput: NSViewRepresentable {
             guard let origin else { return }
             self.origin = nil
             input?.finish(event.locationInWindow.x - origin)
-            restoreCursorOutsideHandle()
+            refreshCursor()
         }
 
-        func cancelDrag() {
-            guard origin != nil else { return }
-            origin = nil
-            let finish = input?.finish
-            Task { @MainActor in finish?(nil) }
-            restoreCursorOutsideHandle()
+        func detach() {
+            if origin != nil {
+                origin = nil
+                let finish = input?.finish
+                Task { @MainActor in finish?(nil) }
+            }
+            releaseCursor()
         }
 
-        private func restoreCursorOutsideHandle() {
-            guard let window else { return }
+        private func refreshCursor(previous: NSCursor? = nil) {
+            guard let window, window.isKeyWindow else { return }
             window.invalidateCursorRects(for: self)
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            if !visibleRect.contains(point), NSCursor.current === NSCursor.columnResize { NSCursor.arrow.set() }
+            if origin != nil || visibleRect.contains(point) { resizeCursor.set() }
+            else if NSCursor.current === previous { NSCursor.arrow.set() }
+            else { releaseCursor() }
+        }
+
+        private func releaseCursor() {
+            if NSCursor.current === resizeCursor { NSCursor.arrow.set() }
         }
     }
 }
@@ -1059,7 +1088,7 @@ struct ReaderChatSidebarWidth: DynamicProperty {
         clamped(baseWidth(in: availableWidth) + adjustment, in: availableWidth)
     }
 
-    func column<Content: View>(in availableWidth: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+    @MainActor func column<Content: View>(in availableWidth: CGFloat, @ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(width: width(in: availableWidth))
             .frame(maxHeight: .infinity, alignment: .top)
@@ -1067,13 +1096,16 @@ struct ReaderChatSidebarWidth: DynamicProperty {
             .overlay(alignment: .leading) { handle(in: availableWidth) }
     }
 
-    private func handle(in availableWidth: CGFloat) -> some View {
-        Rectangle().fill(.quaternary)
+    @MainActor private func handle(in availableWidth: CGFloat) -> some View {
+        let directions = ReaderSidebarResizeInput.directions(at: width(in: availableWidth), growsToRight: false) {
+            clamped($0, in: availableWidth)
+        }
+        return Rectangle().fill(.quaternary)
             .frame(width: 1)
             .frame(maxHeight: .infinity)
             .frame(width: 10, alignment: .leading)
             .overlay {
-                ReaderSidebarResizeInput(update: { adjustment = -$0 }, finish: { translation in
+                ReaderSidebarResizeInput(directions: directions, update: { adjustment = -$0 }, finish: { translation in
                     adjustment = 0
                     if let translation {
                         preferredWidth = clamped(baseWidth(in: availableWidth) - translation, in: availableWidth)
