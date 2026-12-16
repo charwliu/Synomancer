@@ -4126,16 +4126,41 @@ extension ReaderLibrary {
     }
 
     private func knowledgeDocument(_ id: String, generation: Int) throws -> (ReaderSearchDocument, String) {
+        let source = try readableDocument(id, generation: generation)
+        return (source.document, source.book.title)
+    }
+
+    func translationSource(_ id: String, generation: Int, scope: UUID) throws
+        -> (document: ReaderSearchDocument, book: ReaderBook, url: URL, pages: [String]?, lease: ReaderReadingLease) {
+        _ = try knowledgeDatabase(scope)
+        let lease = try acquireReadingLease(for: .init(bookID: id, number: generation))
+        let source = try readableDocument(id, generation: generation)
+        return (source.document, source.book, source.url, source.pages, lease)
+    }
+
+    func checkTranslationSource(_ original: ReaderBook, scope: UUID) throws {
+        let db = try knowledgeDatabase(scope)
+        guard let book = try db.read(.book, id: original.id, as: ReaderBook.self),
+              book.removedAt == nil, !book.requiresPassword, book.pdfEncrypted != true,
+              book.generation == original.generation, try !db.isClosed(book.generation),
+              book.pdfRevisionID == original.pdfRevisionID, book.epubRevisionID == original.epubRevisionID
+        else { throw ReaderFailure.missingBook }
+    }
+
+    private func readableDocument(_ id: String, generation: Int) throws
+        -> (document: ReaderSearchDocument, book: ReaderBook, url: URL, pages: [String]?) {
         let db = try store()
         let missing = ReaderKnowledgeError("书籍不可用、已变化或不允许复制。")
         guard let book = try db.read(.book, id: id, as: ReaderBook.self), book.removedAt == nil,
               book.generation.number == generation, try !db.isClosed(book.generation),
               !book.requiresPassword, book.pdfEncrypted != true else { throw missing }
+        var pages: [String]?
         let url: URL
         var format = book.format
         var fingerprint = book.id
         if let revision = book.pdfRevisionID {
             guard let pdf = try pdfRevision(revision, for: id) else { throw missing }
+            pages = pdf.pages
             url = try file(for: pdf)
             fingerprint = pdf.file.fingerprint
         } else if let revision = book.epubRevisionID {
@@ -4154,7 +4179,7 @@ extension ReaderLibrary {
             doc.textVersion = ReaderEPUBChapter.searchTextVersion
             doc.languagePreferences = ReaderEPUBChapterBuilder.preferredSVGLanguages
         }
-        return (doc, book.title)
+        return (doc, book, url, pages)
     }
 
     func searchKnowledge(scope: UUID, base: ReaderKnowledgeBase, query: String) throws -> ReaderKnowledgeResults {

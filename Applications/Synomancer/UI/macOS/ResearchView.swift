@@ -25,6 +25,7 @@ struct ResearchView: View {
     @State private var answer = ""
     @State private var work: Task<Void, Never>?
     @State private var cancelRequested = false
+    @State private var translations = false
     @State private var archive: ResearchArchive?
     @State private var deleting: ResearchRun?
     @State private var feedback: String?
@@ -34,6 +35,7 @@ struct ResearchView: View {
             HStack {
                 Label("研究任务", systemImage: "doc.text.magnifyingglass").font(.headline)
                 Spacer()
+                Button("译书任务", systemImage: "character.book.closed") { translations = true }.disabled(work != nil)
                 Button("刷新", systemImage: "arrow.clockwise") { launch { try await reload() } }.disabled(work != nil)
                 Button("关闭") { dismiss() }.disabled(work != nil)
             }.padding()
@@ -61,6 +63,7 @@ struct ResearchView: View {
             }
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
+        .sheet(isPresented: $translations) { BookTranslationView(initial: nil) }
         .sheet(item: $archive) { snapshot in
             VStack {
                 ResearchArchiveDetail(archive: snapshot)

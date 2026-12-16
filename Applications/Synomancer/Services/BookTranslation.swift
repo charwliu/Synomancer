@@ -1,0 +1,271 @@
+import Foundation
+import CryptoKit
+
+struct TranslationFailure: LocalizedError {
+    var errorDescription: String?
+    init(_ reason: String) { errorDescription = reason }
+}
+
+struct BookTranslation: Codable, Identifiable, Sendable {
+    enum Phase: String, Codable { case paused = "已暂停", running = "翻译中", cancelled = "已取消", draft = "未校对稿" }
+    struct Configuration: Codable, Equatable, Sendable {
+        let book: String
+        let generation: Int
+        let revision: String
+        let model: String
+        let glossary: String
+        var target = "zh-Hans"
+        var template = "local-draft-v1"
+    }
+
+    struct Block: Codable, Sendable, Identifiable {
+        let id: Int
+        let unit: Int
+        let source: String
+        var translation: String?
+        var issue: String?
+
+        var digest: String { SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined() }
+
+        static func split(_ units: [[String]]) throws -> [Self] {
+            var result = [Self]()
+            for (unit, paragraphs) in units.enumerated() {
+                try Task.checkCancellation()
+                let before = result.count
+                for paragraph in paragraphs {
+                    var rest = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+                    while !rest.isEmpty {
+                        var chunk = rest.prefix(700)
+                        if chunk.count < rest.count, let end = chunk.lastIndex(where: { ".!?。！？； ".contains($0) }),
+                           chunk.distance(from: chunk.startIndex, to: end) > 350 { chunk = chunk[...end] }
+                        rest = rest.dropFirst(chunk.count)
+                        if !chunk.allSatisfy(\.isWhitespace) {
+                            result.append(Self(id: result.count, unit: unit, source: String(chunk)))
+                        }
+                    }
+                }
+                if before == result.count {
+                    result.append(Self(id: result.count, unit: unit, source: "", issue: "未能提取正文，请检查原页或章节。"))
+                }
+            }
+            guard result.contains(where: { !$0.source.isEmpty }) else { throw TranslationFailure("全书没有可翻译的文本。") }
+            return result
+        }
+
+        // JSONDecoder accepts duplicate keys. Count fields outside quoted strings as well.
+        static func fieldCount(_ raw: String) -> Int {
+            var quoted = false, escaped = false, count = 0
+            for byte in raw.utf8 {
+                if escaped { escaped = false }
+                else if quoted && byte == 92 { escaped = true }
+                else if byte == 34 { quoted.toggle() }
+                else if !quoted && byte == 58 { count += 1 }
+            }
+            return count
+        }
+
+        func accepting(_ raw: String, truncated: Bool) throws -> Self {
+            struct Output: Decodable { let id: Int; let translation: String }
+            guard !truncated, Self.fieldCount(raw) == 2, let output = try? JSONDecoder().decode(Output.self, from: Data(raw.utf8)),
+                  output.id == id, !output.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  output.translation.utf8.count <= 16000 else {
+                throw TranslationFailure("第 \(id + 1) 段输出截断、空白或编号不符，请重试。")
+            }
+            var block = self
+            block.translation = output.translation
+            func numbers(_ text: String) -> [String] {
+                text.matches(of: /[0-9]+(?:[.,][0-9]+)*/).map { String($0.output) }.sorted()
+            }
+            if numbers(source) != numbers(output.translation) { block.issue = "数字变化，需对照原文。" }
+            return block
+        }
+    }
+
+    let id: UUID
+    let config: Configuration
+    let title: String
+    let total: Int
+    var completed = 0
+    var issues = 0
+    var revision = 0
+    var phase = Phase.paused
+    var owner: UUID?
+    var execution: UUID?
+    var reason: String?
+}
+
+actor BookTranslationStore {
+    typealias Job = BookTranslation
+    typealias Value = AgentRunDatabase.Value
+    private let db: AgentRunDatabase
+    private static let process = UUID()
+    private let process: UUID
+    private let stale = TranslationFailure("译书任务已变化，请刷新。")
+
+    init(url: URL, process: UUID? = nil) throws {
+        self.process = process ?? Self.process
+        db = try AgentRunDatabase(url: url)
+        try db.write("CREATE TABLE IF NOT EXISTS translations(id TEXT PRIMARY KEY, config TEXT UNIQUE NOT NULL, job BLOB NOT NULL)", [])
+        try db.write("CREATE TABLE IF NOT EXISTS translation_blocks(job TEXT, n INTEGER, block BLOB NOT NULL, PRIMARY KEY(job,n))", [])
+        try db.write("CREATE TABLE IF NOT EXISTS translation_starts(action TEXT PRIMARY KEY, job TEXT, subscriber TEXT)", [])
+        try db.write("CREATE TABLE IF NOT EXISTS translation_detached(subscriber TEXT PRIMARY KEY)", [])
+        try db.write("CREATE TABLE IF NOT EXISTS translation_events(job TEXT, seq INTEGER, snapshot BLOB, PRIMARY KEY(job,seq))", [])
+    }
+
+    private func key(_ id: UUID) -> Value { .text(id.uuidString) }
+
+    private func load(_ id: UUID) throws -> Job {
+        guard let job = try db.read("SELECT job FROM translations WHERE id=?", [key(id)], map: {
+            try JSONDecoder().decode(Job.self, from: $0.blob(0) ?? Data())
+        }).first, job.id == id else { throw stale }
+        return job
+    }
+
+    private func record(_ job: Job) throws {
+        let data = try JSONEncoder().encode(job)
+        try db.write("UPDATE translations SET job=? WHERE id=?", [.blob(data), key(job.id)])
+        try db.write("INSERT INTO translation_events VALUES(?,?,?)", [key(job.id), .integer(Int64(job.revision)), .blob(data)])
+    }
+
+    func start(config: Job.Configuration, title: String, blocks: [Job.Block], action: UUID, subscriber: UUID? = nil) throws -> Job {
+        guard config.target == "zh-Hans", config.template == "local-draft-v1" else { throw stale }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let configKey = Value.text(try encoder.encode(config).base64EncodedString())
+        var result: Job?
+        try db.transaction {
+            if let subscriber, try detached(subscriber) { throw stale }
+            if let previous = try db.read("SELECT job,subscriber FROM translation_starts WHERE action=?", [key(action)], map: {
+                ($0.text(0), $0.text(1))
+            }).first {
+                guard let id = UUID(uuidString: previous.0 ?? ""), previous.1 == subscriber?.uuidString else { throw stale }
+                let job = try load(id)
+                guard job.config == config else { throw stale }
+                result = job
+                return
+            }
+            let job: Job
+            if let id = try db.read("SELECT id FROM translations WHERE config=?", [configKey], map: { $0.text(0) ?? "" }).first {
+                guard let uuid = UUID(uuidString: id) else { throw stale }
+                job = try load(uuid)
+            } else {
+                guard !blocks.isEmpty, blocks.enumerated().allSatisfy({ $0.offset == $0.element.id && $0.element.translation == nil }),
+                      !config.model.isEmpty, config.glossary.utf8.count <= 4096 else { throw stale }
+                job = Job(id: UUID(), config: config, title: title, total: blocks.count)
+                try db.write("INSERT INTO translations VALUES(?,?,?)", [key(job.id), configKey, .blob(try encoder.encode(job))])
+                try record(job)
+                for block in blocks {
+                    try db.write("INSERT INTO translation_blocks VALUES(?,?,?)",
+                                 [key(job.id), .integer(Int64(block.id)), .blob(try encoder.encode(block))])
+                }
+            }
+            try db.write("INSERT INTO translation_starts VALUES(?,?,?)", [key(action), key(job.id), .text(subscriber?.uuidString)])
+            result = job
+        }
+        guard let result else { throw stale }
+        return result
+    }
+
+    private func detached(_ subscriber: UUID) throws -> Bool {
+        try !db.read("SELECT 1 FROM translation_detached WHERE subscriber=?", [key(subscriber)]) { _ in true }.isEmpty
+    }
+
+    func detach(_ subscriber: UUID) throws {
+        try db.write("INSERT OR IGNORE INTO translation_detached VALUES(?)", [key(subscriber)])
+    }
+
+    func events(_ id: UUID, subscriber: UUID, after: Int) throws -> [Job] {
+        guard try !detached(subscriber),
+              try !db.read("SELECT 1 FROM translation_starts WHERE job=? AND subscriber=?", [key(id), key(subscriber)], map: { _ in true }).isEmpty
+        else { return [] }
+        return try db.read("SELECT snapshot FROM translation_events WHERE job=? AND seq>? ORDER BY seq",
+                           [key(id), .integer(Int64(after))]) { try JSONDecoder().decode(Job.self, from: $0.blob(0) ?? Data()) }
+    }
+
+    func history() throws -> [Job] {
+        var jobs = try db.read("SELECT job FROM translations ORDER BY rowid DESC", []) {
+            try JSONDecoder().decode(Job.self, from: $0.blob(0) ?? Data())
+        }
+        for i in jobs.indices where jobs[i].phase == .running && jobs[i].owner != process {
+            do { jobs[i] = try stop(jobs[i], reason: "上次执行中断，请继续。") }
+            catch is TranslationFailure {
+                // A second window may already have recovered or resumed this job.
+                jobs[i] = try load(jobs[i].id)
+            }
+        }
+        return jobs
+    }
+
+    private func change(_ snapshot: Job, stopping: Bool = false, _ operation: (inout Job) throws -> Void) throws -> Job {
+        var job = snapshot
+        try db.transaction {
+            job = try load(snapshot.id)
+            // A progress update may race a stop button. Never stop a newer execution.
+            guard job.execution == snapshot.execution,
+                  job.revision == snapshot.revision || (stopping && snapshot.execution != nil) else { throw stale }
+            try operation(&job)
+            job.revision += 1
+            try record(job)
+        }
+        return job
+    }
+
+    func begin(_ snapshot: Job) throws -> Job {
+        try change(snapshot) { job in
+            guard job.phase == .paused || job.phase == .cancelled else { throw stale }
+            job.phase = .running
+            job.execution = UUID()
+            job.owner = process
+            job.reason = nil
+        }
+    }
+
+    func stop(_ snapshot: Job, cancel: Bool = false, reason: String? = nil) throws -> Job {
+        try change(snapshot, stopping: true) { job in
+            guard job.phase == .running || (cancel && job.phase == .paused) else { throw stale }
+            job.phase = cancel ? .cancelled : .paused
+            job.execution = nil
+            job.owner = nil
+            job.reason = reason
+        }
+    }
+
+    private func block(_ job: Job, index: Int) throws -> Job.Block {
+        guard let block = try db.read("SELECT block FROM translation_blocks WHERE job=? AND n=?",
+                                     [key(job.id), .integer(Int64(index))], map: {
+            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
+        }).first, block.id == index else { throw stale }
+        return block
+    }
+
+    func next(_ snapshot: Job) throws -> Job.Block {
+        let job = try load(snapshot.id)
+        guard job.phase == .running, job.owner == process, job.revision == snapshot.revision,
+              job.execution == snapshot.execution else { throw stale }
+        return try block(job, index: job.completed)
+    }
+
+    func commit(_ snapshot: Job, blockID: Int, output: String, truncated: Bool) throws -> Job {
+        try change(snapshot) { job in
+            guard job.phase == .running, job.owner == process, blockID == job.completed else { throw stale }
+            let source = try block(job, index: blockID)
+            let result = source.source.isEmpty ? source : try source.accepting(output, truncated: truncated)
+            try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
+                         [.blob(try JSONEncoder().encode(result)), key(job.id), .integer(Int64(blockID))])
+            job.completed += 1
+            if result.issue != nil { job.issues += 1 }
+            if job.completed == job.total { job.phase = .draft; job.owner = nil; job.execution = nil }
+        }
+    }
+
+    func draft(_ snapshot: Job) throws -> [Job.Block] {
+        let job = try load(snapshot.id)
+        guard job.phase == .draft, job.revision == snapshot.revision else { throw stale }
+        let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? ORDER BY n", [key(job.id)]) {
+            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
+        }
+        guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id &&
+            ($0.element.translation != nil || $0.element.issue != nil) }) else { throw stale }
+        return rows
+    }
+}

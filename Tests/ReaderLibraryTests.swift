@@ -135,6 +135,10 @@ struct ReaderLibraryTests {
             try await checkPDFEditingGaps(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--translation-source" {
+            try await checkTranslationSource()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--knowledge" {
             try await checkKnowledge()
             return
@@ -35602,6 +35606,43 @@ struct ReaderLibraryTests {
 }
 
 extension ReaderLibraryTests {
+    private static func checkTranslationSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let url = try makeEPUB(in: root, name: "Translation",
+            chapterMarkup: "<html><body><p>First line.</p><p>Second line.</p></body></html>",
+            additionalChapters: ["<html><body><p>Third line.</p></body></html>"])
+        let ebook = try await library.importBook(from: url)
+        let source = try await TranslationSource.open(ebook.id, generation: ebook.generation.number, scope: scope, library: library)
+        let blocks = try await source.blocks()
+        let text = blocks.map(\.source).joined(separator: " ")
+        precondition(text.contains("First line.") && text.contains("Second line.") && text.contains("Third line."))
+        precondition(blocks.first?.unit == 0 && blocks.last!.unit > 0)
+        try await library.setRemoved(true, for: ebook.id)
+        do { try await source.validate(); fatalError("Removed edition accepted") } catch ReaderFailure.missingBook {}
+        let file = root.appending(path: "trial.pdf")
+        var box = CGRect(x: 0, y: 0, width: 420, height: 600)
+        let context = CGContext(file as CFURL, mediaBox: &box, nil)!
+        context.beginPDFPage(nil)
+        context.textPosition = CGPoint(x: 32, y: 480)
+        let line = NSAttributedString(string: "Trial 42", attributes: [.font: NSFont.systemFont(ofSize: 18)])
+        CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        context.endPDFPage()
+        context.closePDF()
+        let pdf = try await library.importBook(from: file)
+        let pdfSource = try await TranslationSource.open(pdf.id, generation: pdf.generation.number, scope: scope, library: library)
+        let pdfBlocks = try await pdfSource.blocks()
+        precondition(pdfBlocks.first?.source.contains("Trial 42") == true)
+        do {
+            _ = try await TranslationSource.open(pdf.id, generation: pdf.generation.number, scope: UUID(), library: library)
+            fatalError("Account drift accepted")
+        } catch ReaderFailure.cloudAccountChanged {}
+        print("PASS EPUB chapters, native PDF reading order, revoked source and account isolation")
+    }
+
     private static func checkKnowledge() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -1,0 +1,97 @@
+import Foundation
+
+@main
+struct BookTranslationTests {
+    @MainActor static func rejects(_ action: () async throws -> Void) async throws {
+        do { try await action(); fatalError("Accepted stale operation") } catch is TranslationFailure {}
+    }
+
+    static func main() async throws {
+        let args = CommandLine.arguments
+        let root = URL(fileURLWithPath: args[1])
+        let db = root.appending(path: "test.sqlite")
+        let one = try BookTranslationStore(url: db)
+        let two = try BookTranslationStore(url: db)
+        let config = BookTranslation.Configuration(book: "fixture", generation: 1, revision: "rev1",
+                                                    model: args.count > 3 ? args[3] : "fixture", glossary: "trial = 试验")
+        let source = try BookTranslation.Block.split([["The trial lasted 12 days.", "The result was 5%."], [], ["Summary"]])
+        precondition(source.count == 4 && source[2].issue != nil)
+        let long = String(repeating: "汉字abc", count: 450)
+        let segments = try BookTranslation.Block.split([[long]])
+        precondition(segments.map(\.source).joined() == long && segments.allSatisfy { $0.source.count <= 700 })
+        if args.count == 3, args[2] == "--interrupt" || args[2] == "--recover" {
+            let action = UUID(uuidString: "D09A6AB7-C572-43FA-8D74-DB116102F567")!
+            if args[2] == "--interrupt" {
+                let job = try await one.start(config: config, title: "进度", blocks: source, action: action)
+                let running = try await one.begin(job)
+                _ = try await one.commit(running, blockID: 0, output: #"{"id":0,"translation":"试验持续 12 天。"}"#, truncated: false)
+            } else {
+                let restored = try await one.history()
+                let replayed = try await one.start(config: config, title: "进度", blocks: source, action: action)
+                precondition(restored.count == 1 && restored[0].id == replayed.id && replayed.phase == .paused)
+                let resumed = try await one.begin(replayed)
+                let block = try await one.next(resumed)
+                precondition(block.id == 1 && resumed.completed == 1)
+                print("PASS cross-process recovery resumes at first pending block with stable action mapping")
+            }
+            return
+        }
+        let action = UUID(), subscription = UUID()
+        let stopped = UUID()
+        try await one.detach(stopped)
+        try await rejects { _ = try await two.start(config: config, title: "书", blocks: source, action: UUID(), subscriber: stopped) }
+        async let library = one.start(config: config, title: "试验 & 观察", blocks: source, action: UUID())
+        async let agent = two.start(config: config, title: "试验 & 观察", blocks: source, action: action, subscriber: subscription)
+        let (a, b) = try await (library, agent)
+        let replay = try await one.start(config: config, title: "书", blocks: source, action: action, subscriber: subscription)
+        precondition(a.id == b.id && b.id == replay.id)
+        let started = try await one.begin(a)
+        try await rejects { _ = try await two.begin(b) }
+        let events = try await two.events(a.id, subscriber: subscription, after: -1)
+        precondition(events.map(\.revision) == [0,1])
+        try await two.detach(subscription)
+        let detached = try await one.events(a.id, subscriber: subscription, after: 0)
+        precondition(detached.isEmpty)
+        print("PASS concurrent launch, action replay, single execution, event replay and detach isolation")
+        if args.count > 3 {
+            var job = started
+            while job.phase == .running {
+                let block = try await one.next(job)
+                let answer = try await BookTranslationModel.translate(block, config: config,
+                    cache: .init(path: args[2], bookmark: nil))
+                FileHandle.standardError.write(Data((String(describing: answer) + "\n").utf8))
+                job = try await one.commit(job, blockID: block.id, output: answer.text, truncated: answer.truncated)
+            }
+            let rows = try await one.draft(job)
+            precondition(rows.count == 4 && rows[0].translation?.contains("12") == true && rows[1].translation?.contains("5") == true)
+            print("PASS real KernStride local draft", job.completed, job.issues)
+            return
+        }
+        let first = #"{"id":0,"translation":"试验持续 12 天。"}"#
+        for reply in ["", #"{"id":0,"id":5,"translation":"错段"}"#, #"{"id":0,"translation":"甲","translation":"乙"}"#, #"{"id":0,"translation":" "}"#, #"{"id":1,"translation":"迟到"}"#, first] {
+            try await rejects { _ = try await one.commit(started, blockID: 0, output: reply, truncated: reply == first) }
+        }
+        let partial = try await one.commit(started, blockID: 0, output: first, truncated: false)
+        let cancelled = try await two.stop(started, cancel: true)
+        let resumed = try await one.begin(cancelled)
+        try await rejects { _ = try await two.stop(started, cancel: true) }
+        try await rejects { _ = try await two.commit(partial, blockID: 1, output: #"{"id":1,"translation":"旧"}"#, truncated: false) }
+        precondition(resumed.execution != started.execution && resumed.completed == 1)
+        let restarted = try BookTranslationStore(url: db, process: UUID())
+        let history = try await restarted.history()
+        precondition(history.count == 1 && history[0].phase == .paused && history[0].completed == 1)
+        let next = try await restarted.begin(history[0])
+        let second = try await restarted.commit(next, blockID: 1, output: #"{"id":1,"translation":"结果为 6%。"}"#, truncated: false)
+        let third = try await restarted.commit(second, blockID: 2, output: "", truncated: false)
+        let draft = try await restarted.commit(third, blockID: 3, output: #"{"id":3,"translation":"摘要 \\input{bad} % # & ~ ^ _ $"}"#, truncated: false)
+        let blocks = try await restarted.draft(draft)
+        precondition(draft.phase == .draft && draft.issues == 2 && blocks.first?.translation == "试验持续 12 天。")
+        print("PASS truncated, empty and wrong ID rejection, restart, late reply, numeric drift, missing page")
+        let folder = try BookTranslationExport.publish(draft, blocks: blocks, parent: root)
+        let other = try BookTranslationExport.publish(draft, blocks: blocks, parent: root)
+        let last = try String(contentsOf: folder.appending(path: "unit-3.tex"), encoding: .utf8)
+        precondition(folder != other && !last.contains(#"\input{bad}"#) && last.contains(#"\textbackslash{}"#))
+        print("PASS TeX escaping and distinct publication directories")
+        if args.count == 3 { _ = try BookTranslationExport.publish(draft, blocks: blocks, parent: URL(fileURLWithPath: args[2])) }
+    }
+}
