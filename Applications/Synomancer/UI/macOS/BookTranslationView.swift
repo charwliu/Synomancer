@@ -171,6 +171,10 @@ struct BookTranslationView: View {
                         }
                     }
                     Button("另存未校对 LaTeX 工程") { export(job) }
+                    BookCloudButton(filename: "Translation-\(job.id).zip") {
+                        let draft = try await validatedDraft(job)
+                        return try await draft.source.cloudPackage(job, blocks: draft.rows)
+                    }
                 } else if job.phase == .running {
                     Button("暂停") { perform { try await BookTranslationWorker.shared.stop(job, cancel: false, store: try await checked()) } }
                 } else {

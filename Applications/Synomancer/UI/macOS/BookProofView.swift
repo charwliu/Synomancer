@@ -198,6 +198,13 @@ struct BookProofView: View {
                 }
             }
             Spacer()
+            BookCloudButton(filename: "Revision-\(job.id).zip") {
+                try await validate()
+                try await refresh()
+                let edition = try BookProof.edition(blocks, rows: rows)
+                let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
+                return try await source.cloudPackage(job, blocks: edition.blocks, edition: edition.label, digest: edition.digest)
+            }
             Button("另存修订稿") { perform { try await export() } }
         }.disabled(store == nil)
     }

@@ -6,7 +6,7 @@ struct BookTeXTests {
         do { _ = try action(); fatalError("unexpected success", line: line) } catch {}
     }
 
-    static func main() throws {
+    static func main() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -45,21 +45,41 @@ struct BookTeXTests {
         precondition(duplicate != url && saved == original)
         try fm.removeItem(at: duplicate.deletingLastPathComponent())
 
+        let package = try BookTeXPublication.prepare(result, job: job)
+        let confirmation = try BookTeXPublication.prepare(result, job: job)
+        precondition(package == confirmation)
+        let archive = try await BookCloudArchive.prepare(name: "PDF.zip", package: confirmation)
+        let exported = try await BookCloudArchive.save(archive.archive, name: archive.name, in: root)
+        let zip = try ReaderEPUBArchive(file: exported)
+        for (key, bytes) in package.files {
+            let read = try zip.data(for: key)
+            precondition(bytes == read)
+        }
+        try fm.removeItem(at: exported)
+        print("PASS deterministic rebuild and archive round trip of real PDF, compiler log and receipt")
+        func rejectReplacement(_ approval: BookPublication.Approval, authorized: Bool = true) async {
+            do {
+                _ = try await package.replace(in: root, approval: approval) {
+                    guard authorized else { throw CancellationError() }
+                }
+                fatalError("Unexpected replacement")
+            } catch {}
+        }
         let provider = BookVersionFixture()
         let target = root.appending(path: "PDF-fixture")
         let kind = BookPublication.Kind.pdf(sourceSHA256: job.input.digest)
-        let preview = try BookPublication.Preview.load(target, kind: kind, provider: provider)!
+        let preview = try await BookPublication.Preview.load(target, kind: kind, provider: provider)!
         let stale = preview.confirmReplacement()
         provider.editElsewhere()
-        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: stale) { true } }
-        let wrongSource = try BookPublication.Preview.load(target, kind: .pdf(sourceSHA256: "changed"), provider: provider)!
-        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: wrongSource.confirmReplacement()) { true } }
-        let approval = try BookPublication.Preview.load(target, kind: kind, provider: provider)!.confirmReplacement()
-        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: approval) { false } }
+        await rejectReplacement(stale)
+        let wrongSource = try await BookPublication.Preview.load(target, kind: .pdf(sourceSHA256: "changed"), provider: provider)!
+        await rejectReplacement(wrongSource.confirmReplacement())
+        let approval = try await BookPublication.Preview.load(target, kind: kind, provider: provider)!.confirmReplacement()
+        await rejectReplacement(approval, authorized: false)
         precondition(provider.saved == nil)
-        let replaced = try BookTeXPublication.publish(result, job: job, directory: root, replacing: approval) { true }
-        precondition(replaced == target.appending(path: "main.pdf") && provider.saved?.files["main.pdf"] == original)
-        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: approval) { true } }
+        let replaced = try await package.replace(in: root, approval: approval)
+        precondition(replaced == target && provider.saved?.files["main.pdf"] == original)
+        await rejectReplacement(approval)
         print("PASS simulated PDF version conflict, source binding, revocation, confirmed replacement and replay rejection")
 
         var visits = 0

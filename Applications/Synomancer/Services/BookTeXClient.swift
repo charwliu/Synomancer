@@ -74,24 +74,29 @@ enum BookTeXPublication {
     }
 
     static func publish(_ result: BookTeX.Response, job: BookTeX.Request, directory: URL,
-                        replacing approval: BookPublication.Approval? = nil, authorized: () throws -> Bool) throws -> URL {
+                        authorized: () throws -> Bool) throws -> URL {
         func checkAccess() throws {
             try Task.checkCancellation()
             guard try authorized(), try BookTeX.Input.load(directory).digest == job.input.digest else {
                 throw TeXFailure("源文件或编译授权已变化，请重新选择工程。")
             }
         }
-        let pdf = try validate(result, job: job)
-        // Staging can already be visible to a file provider.
+        let package = try prepare(result, job: job)
         try checkAccess()
+        let folder = try package.publish(in: directory, id: job.id, check: checkAccess)
+        return folder.appending(path: "main.pdf")
+    }
+
+    static func prepare(_ result: BookTeX.Response, job: BookTeX.Request) throws -> BookPublication {
+        let pdf = try validate(result, job: job)
         let receipt = ["job": job.id.uuidString, "sourceSHA256": job.input.digest,
                        "pdfSHA256": BookTeX.digest(pdf), "engineSHA256": job.compiler.engineHash,
                        "driverSHA256": job.compiler.driverHash]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         let files = ["main.pdf": pdf, "compiler.log": Data(result.log.utf8),
-                     "receipt.json": try JSONEncoder().encode(receipt)]
-        let package = BookPublication(kind: .pdf(sourceSHA256: job.input.digest), files: files)
-        let folder = try package.publish(in: directory, id: job.id, replacing: approval, check: checkAccess)
-        return folder.appending(path: "main.pdf")
+                     "receipt.json": try encoder.encode(receipt)]
+        return BookPublication(kind: .pdf(sourceSHA256: job.input.digest), files: files)
     }
 }
 #endif

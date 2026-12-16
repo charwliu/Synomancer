@@ -355,4 +355,19 @@ Tests/run-research-archive-tests.sh
 - 新增提供方接口。预览需返回版本标识和摘要，确认绑定提供方、目标和工程任务或编译源 SHA-256。提供方须在一次操作中比较版本并提交整个包。版本变化返回冲突，不能将本机时间戳检查与普通覆盖组合当成条件提交。
 - Mac 和 iPad 模拟器均用两个并发写入者争用同名工程，核验各自内容。真实 XeLaTeX 编译、签名 XPC、同名 PDF 另存、暂存章节改写、PDF 链接替换、撤权和保留旧 PDF 已验证。条件替换成功、其他设备抢先修改、输入摘要变化与重放由内存模拟提供方验证。未进行真实网盘或双真机验收。
 
-下一批继续 §13.4，选择能对整个工程目录做版本条件提交的实际提供方，接通目标预览、覆盖确认及冲突后另存。对只提供目录 URL 的来源维持独占另存。原生 iPad 推理仍待实现。
+## 第十八批交付 · 四家网盘目录和 iCloud 版本提交
+
+### 操作
+
+1. 在 Mac 或 iPad 译稿旁点「网盘…」。Mac 校对页可发布当前修订稿，编译成功后可发布本次 A4 PDF、编译日志和回执。工程包包含汇总文件、分章、插图、术语、核对清单和说明。ZIP 不加密，发布前请核对权限和文件清单。
+2. 「网盘目录」适用于 iCloud Drive、OneDrive、Google Drive 和百度网盘。先预览归档，再选客户端向系统提供的可写目录或同步文件夹。通过系统文件协调和独占改名保存，重名自动换名。客户端未提供可写目录时可先另存本机，再由客户端导入。目录选择器也允许本机路径，不根据路径名称猜测云端服务或账户。应用不接管三方登录，保存成功仅表示本地写入完成。
+3. 「iCloud 私有归档」使用当前账户在 Synomancer 内的 CloudKit 私有空间。按文件名查询，核对现有类型、来源、修改时间、字节数及 SHA-256 后，可取回原版、换名或确认覆盖。取回时需要在对应类型的发布入口输入归档名。私有归档与 iCloud Drive 的文件相互独立。
+4. 确认时重新生成工程或复核编译源、授权及 PDF，逐文件比较预览数据。远端版本变化时拒绝覆盖，可换名重新预览。结果未知时先查询，不自动重发。普通目录没有服务端版本令牌，继续只另存。
+
+### 存储与验收
+
+- 以稳定顺序写入不压缩的 ZIP，限制 128 MiB。超限时使用原有工程目录导出。文件名使用 1–120 个 ASCII 字母、数字、短横线或下划线，加小写 .zip。iCloud 私有归档按账户和小写文件名寻址，工程与 PDF 需用不同文件名。
+- CloudKit 私有库默认记录区新增 `BookPublicationV1`。字段 `filename`、`category`、`origin`、`sha256` 为 String，`size` 为 Int64，`archive` 为 Asset。一个记录包含整包及元数据。以记录变更标记执行 [ifServerRecordUnchanged](https://developer.apple.com/documentation/cloudkit/ckmodifyrecordsoperation/recordsavepolicy/ifserverrecordunchanged)。发布前需部署生产 schema。无自动上传或后台覆盖。
+- `Tests/run-book-cloud-tests.sh` 在 Mac 和 iPad 模拟器验证 ZIP 逐项回读、并发同名另存、取消和链接保护。Mac 使用模拟提供方检验条件写入和冲突，`Tests/run-book-tex-tests.sh` 验证真实 XeLaTeX 产物、日志、回执逐字节一致。真实 CloudKit 账户和四家网盘客户端的双机同步仍待验收。
+
+下一批优先检查原生 iPad 推理所需的 KernStride 运行库、模型支持和设备内存边界。保留现有 Mac 接力路径。

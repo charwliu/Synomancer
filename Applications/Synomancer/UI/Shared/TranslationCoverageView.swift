@@ -2,6 +2,14 @@
 import SwiftUI
 
 extension TranslationSource {
+    @concurrent func cloudPackage(_ job: BookTranslation, blocks: [BookTranslation.Block],
+                                  edition: String = "未校对稿", digest: String? = nil) async throws -> BookPublication {
+        guard document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
+        let contents = try await catalog()
+        try await validate()
+        return try BookTranslationExport.prepare(job, blocks: blocks, edition: edition, digest: digest, catalog: contents)
+    }
+
     @concurrent func export(_ job: BookTranslation, blocks: [BookTranslation.Block], parent: URL,
                             edition: String = "未校对稿", digest: String? = nil) async throws -> URL {
         guard document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }

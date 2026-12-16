@@ -43,6 +43,7 @@ struct BookTeXView: View {
     @State private var status = ""
     @State private var log = ""
     @State private var output: URL?
+    @State private var compiled: (BookTeX.Response, BookTeX.Request, Data)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -67,6 +68,13 @@ struct BookTeXView: View {
                 }
             }
             Text(verbatim: status).textSelection(.enabled)
+            if let (result, job, saved) = compiled, let directory, output != nil {
+                BookCloudButton(filename: "PDF-\(job.input.digest.prefix(16)).zip") {
+                    guard registration == saved, try await Self.snapshot(directory).digest == job.input.digest
+                    else { throw BookCloudArchive.Failure.changed }
+                    return try await Self.package(result, job)
+                }
+            }
             if let output {
                 Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([output]) }
             }
@@ -89,6 +97,7 @@ struct BookTeXView: View {
         preview = nil
         directory = url
         output = nil
+        compiled = nil
         log = ""
         status = "正在读取工程…"
         operation = Task {
@@ -110,6 +119,7 @@ struct BookTeXView: View {
         let saved = registration
         log = ""
         output = nil
+        compiled = nil
         status = "正在核验输入…"
         operation = Task {
             defer { operation = nil }
@@ -137,11 +147,16 @@ struct BookTeXView: View {
                 try Task.checkCancellation()
                 status = "正在校验 A4 和源文件…"
                 output = try await Self.publish(result, job, url, saved)
+                compiled = (result, job, saved)
                 status = "已生成 \(output?.deletingLastPathComponent().lastPathComponent ?? "")/main.pdf"
             } catch {
                 status = Task.isCancelled ? "已取消，保留原工程和 PDF。" : "TeX 可用，PDF 待编译。\(error.localizedDescription)"
             }
         }
+    }
+
+    @concurrent private static func package(_ result: BookTeX.Response, _ job: BookTeX.Request) async throws -> BookPublication {
+        try BookTeXPublication.prepare(result, job: job)
     }
 
     @concurrent private static func publish(_ result: BookTeX.Response, _ job: BookTeX.Request,

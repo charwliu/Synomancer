@@ -4,12 +4,12 @@ import Darwin
 /// A provider must compare the version and commit the complete package in one operation.
 /// A directory URL, local modification date or coordinated write alone cannot promise this.
 protocol BookVersionProvider: Sendable {
-    func preview(_ target: URL, kind: BookPublication.Kind) throws -> BookPublication.Version?
+    func preview(_ target: URL, kind: BookPublication.Kind) async throws -> BookPublication.Version?
     func replace(_ target: URL, ifCurrent version: BookPublication.Version,
-                 package: BookPublication) throws -> Bool
+                 package: BookPublication) async throws -> Bool
 }
 
-struct BookPublication: Sendable {
+struct BookPublication: Sendable, Equatable {
     enum Kind: Equatable, Sendable {
         case project(UUID)
         case pdf(sourceSHA256: String)
@@ -37,8 +37,8 @@ struct BookPublication: Sendable {
         let version: Version
         fileprivate let provider: any BookVersionProvider
 
-        static func load(_ target: URL, kind: Kind, provider: (any BookVersionProvider)?) throws -> Self? {
-            guard let provider, let version = try provider.preview(target, kind: kind),
+        static func load(_ target: URL, kind: Kind, provider: (any BookVersionProvider)?) async throws -> Self? {
+            guard let provider, let version = try await provider.preview(target, kind: kind),
                   !version.token.isEmpty, !version.summary.isEmpty else { return nil }
             return Self(target: target, kind: kind, version: version, provider: provider)
         }
@@ -85,37 +85,44 @@ struct BookPublication: Sendable {
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
-    func publish(in parent: URL, id: UUID, replacing approval: Approval? = nil,
-                 check: () throws -> Void = {}) throws -> URL {
-        let name: String
+    func validate() throws {
         switch kind {
-        case .project(let job):
+        case .project:
             guard files["main.tex"]?.isEmpty == false, files["unit-1.tex"] != nil,
                   ["README.txt", "review.txt", "coverage.txt", "glossary.txt"].allSatisfy({ files[$0] != nil })
             else { throw Failure.incomplete }
-            name = "Translation-\(job)-\(id)"
         case .pdf:
             guard files["main.pdf"]?.isEmpty == false, files["receipt.json"] != nil, files["compiler.log"] != nil
             else { throw Failure.incomplete }
-            name = "PDF-\(id)"
         }
         guard files.keys.allSatisfy({ $0.wholeMatch(of: /(?:assets\/)?[a-zA-Z0-9_-]+\.[a-z]+/) != nil })
         else { throw Failure.incomplete }
         try Task.checkCancellation()
-        if let preview = approval?.preview {
-            let destination = preview.target
-            let leaf = destination.lastPathComponent
-            guard preview.kind == kind, !leaf.isEmpty, leaf != ".", leaf != "..",
-                  !leaf.contains("/"), destination.query == nil, destination.fragment == nil,
-                  destination.absoluteURL == parent.appendingPathComponent(leaf, isDirectory: destination.hasDirectoryPath).absoluteURL
-            else { throw Failure.conflict }
-            try check()
-            try Task.checkCancellation()
-            guard try preview.provider.replace(preview.target, ifCurrent: preview.version, package: self)
-            else { throw Failure.conflict }
-            return preview.target
-        }
+    }
 
+    func replace(in parent: URL, approval: Approval, check: @Sendable () throws -> Void = {}) async throws -> URL {
+        try validate()
+        let preview = approval.preview
+        let destination = preview.target
+        let leaf = destination.lastPathComponent
+        guard preview.kind == kind, !leaf.isEmpty, leaf != ".", leaf != "..",
+              !leaf.contains("/"), destination.query == nil, destination.fragment == nil,
+              destination.absoluteURL == parent.appendingPathComponent(leaf, isDirectory: destination.hasDirectoryPath).absoluteURL
+        else { throw Failure.conflict }
+        try check()
+        try Task.checkCancellation()
+        guard try await preview.provider.replace(preview.target, ifCurrent: preview.version, package: self)
+        else { throw Failure.conflict }
+        return preview.target
+    }
+
+    func publish(in parent: URL, id: UUID, check: () throws -> Void = {}) throws -> URL {
+        try validate()
+        let name: String
+        switch kind {
+        case .project(let job): name = "Translation-\(job)-\(id)"
+        case .pdf: name = "PDF-\(id)"
+        }
         let fm = FileManager.default
         let stage = parent.appending(path: ".publish-" + UUID().uuidString)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

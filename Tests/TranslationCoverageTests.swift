@@ -7,7 +7,7 @@ struct TranslationCoverageTests {
         catch is TranslationFailure {}
     }
 
-    static func main() throws {
+    static func main() async throws {
         typealias Block = BookTranslation.Block
         let config = BookTranslation.Configuration(book: "synthetic", generation: 1, revision: "fixture",
             model: "local", glossary: "Trial = 试验\nAI=人工智能\nAI=人工智能\n书=书籍\nword=词\nWord=字\n自由备注")
@@ -63,30 +63,31 @@ struct TranslationCoverageTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = try BookTranslationExport.publish(job, blocks: blocks, parent: root,
                                                        edition: "校对稿", catalog: tally)
+        let prepared = try BookTranslationExport.prepare(job, blocks: blocks)
         let kind = BookPublication.Kind.project(job.id)
         let provider = BookVersionFixture()
         let target = root.appending(path: "Translation-fixture")
-        let unsupported = try BookPublication.Preview.load(target, kind: kind, provider: nil)
+        let unsupported = try await BookPublication.Preview.load(target, kind: kind, provider: nil)
         precondition(unsupported == nil)
-        let preview = try BookPublication.Preview.load(target, kind: kind, provider: provider)!
+        let preview = try await BookPublication.Preview.load(target, kind: kind, provider: provider)!
         provider.editElsewhere()
         do {
-            _ = try BookTranslationExport.publish(job, blocks: blocks, parent: root, replacing: preview.confirmReplacement())
+            _ = try await prepared.replace(in: root, approval: preview.confirmReplacement())
             fatalError("Remote edit lost")
         } catch BookPublication.Failure.conflict {}
-        let approval = try BookPublication.Preview.load(target, kind: kind, provider: provider)!.confirmReplacement()
+        let approval = try await BookPublication.Preview.load(target, kind: kind, provider: provider)!.confirmReplacement()
         do {
-            _ = try BookTranslationExport.publish(job, blocks: blocks, parent: folder, replacing: approval)
+            _ = try await prepared.replace(in: folder, approval: approval)
             fatalError("Target redirected")
         } catch BookPublication.Failure.conflict {}
         let foreignTarget = URL(string: "https://fixture.invalid" + target.path)!
-        let foreignApproval = try BookPublication.Preview.load(foreignTarget, kind: kind, provider: provider)!.confirmReplacement()
+        let foreignApproval = try await BookPublication.Preview.load(foreignTarget, kind: kind, provider: provider)!.confirmReplacement()
         do {
-            _ = try BookTranslationExport.publish(job, blocks: blocks, parent: root, replacing: foreignApproval)
+            _ = try await prepared.replace(in: root, approval: foreignApproval)
             fatalError("Accepted same path on another provider")
         } catch BookPublication.Failure.conflict {}
         precondition(provider.saved == nil)
-        let replacement = try BookTranslationExport.publish(job, blocks: blocks, parent: root, replacing: approval)
+        let replacement = try await prepared.replace(in: root, approval: approval)
         precondition(replacement == target && provider.saved?.files["unit-2.tex"] != nil)
         let package = provider.saved!
         do {

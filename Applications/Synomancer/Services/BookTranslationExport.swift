@@ -103,8 +103,13 @@ enum BookTranslationExport {
 
     static func publish(_ job: BookTranslation, blocks: [BookTranslation.Block], parent: URL,
                         edition requested: String = "未校对稿", digest: String? = nil,
-                        catalog: BookTranslation.Catalog? = nil,
-                        replacing approval: BookPublication.Approval? = nil) throws -> URL {
+                        catalog: BookTranslation.Catalog? = nil) throws -> URL {
+        try prepare(job, blocks: blocks, edition: requested, digest: digest, catalog: catalog)
+            .publish(in: parent, id: UUID())
+    }
+
+    static func prepare(_ job: BookTranslation, blocks: [BookTranslation.Block], edition requested: String = "未校对稿",
+                        digest: String? = nil, catalog: BookTranslation.Catalog? = nil) throws -> BookPublication {
         let coverage = try BookTranslationCoverage(job: job, blocks: blocks, catalog: catalog)
         let edition = requested == "校对稿" && coverage.needsReview ? "修订稿 · 待核对" : requested
         guard job.phase == .draft, blocks.count == job.total, blocks.enumerated().allSatisfy({
@@ -207,7 +212,6 @@ enum BookTranslationExport {
         if let digest { try write("revision.txt", "SHA-256 · 修订稿段落清单\n" + digest + "\n") }
         try write("README.txt", "\(edition) · 任务 \(job.id) · 修订 \(job.revision)\n以 XeLaTeX 编译 main.tex 两次，禁用 shell escape。需要 ctexbook 和 Fandol。\(tables ? "表格还需要 tabularray。" : "")\n")
         try Task.checkCancellation()
-        return try BookPublication(kind: .project(job.id), files: files)
-            .publish(in: parent, id: UUID(), replacing: approval)
+        return BookPublication(kind: .project(job.id), files: files)
     }
 }

@@ -128,6 +128,11 @@ struct PadTranslationView: View {
                     }
                 }
                 Button("另存未校对 LaTeX 工程…") { selection = job; folderPicker = true }
+                BookCloudButton(filename: "Translation-\(job.id).zip") {
+                    let input = try await source(job)
+                    let blocks = try await checked().draft(job)
+                    return try await input.cloudPackage(job, blocks: blocks)
+                }
             } else if job.phase == .cancelled {
                 Button("恢复接收并保留进度") {
                     perform {
