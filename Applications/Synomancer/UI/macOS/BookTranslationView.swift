@@ -17,6 +17,7 @@ struct BookTranslationView: View {
     @State private var subscription: UUID?
     @State private var tracking: UUID?
     @State private var progress: BookTranslation?
+    @State private var proof: BookTranslation?
     @State private var reading: BookTranslation?
     @State private var rows = [BookTranslation.Block]()
     @State private var issuesOnly = false
@@ -39,7 +40,7 @@ struct BookTranslationView: View {
                 if busy { ProgressView().controlSize(.small) }
                 Button("关闭") { dismiss() }
             }
-            Text("本机 KernStride · 简体中文 · 不发送原文到远程服务。关闭窗口后已启动的翻译继续运行。")
+            Text("KernStride 在本机初译，关闭窗口后继续运行。可选 OpenAI 校对，每段外发前单独确认。")
                 .foregroundStyle(.secondary)
             if let message { Text(verbatim: message).foregroundStyle(.orange).textSelection(.enabled) }
             GroupBox("新建译书") {
@@ -71,6 +72,9 @@ struct BookTranslationView: View {
             }.disabled(busy)
         }
         .padding(20).frame(width: 660, height: 570)
+        .sheet(item: $proof, onDismiss: { rows = [] }) { job in
+            if let scope { BookProofView(job: job, blocks: rows, scope: scope) }
+        }
         .sheet(item: $reading, onDismiss: { rows = [] }) { job in
             VStack(alignment: .leading) {
                 Text(verbatim: job.title).font(.headline)
@@ -115,6 +119,7 @@ struct BookTranslationView: View {
             scope = nil
             preview = nil
             reading = nil
+            proof = nil
             rows = []
             jobs = []
             dismiss()
@@ -136,6 +141,12 @@ struct BookTranslationView: View {
                             rows = draft
                             issuesOnly = false
                             reading = job
+                        }
+                    }
+                    Button("校对与修订") {
+                        perform {
+                            rows = try await validatedDraft(job)
+                            proof = job
                         }
                     }
                     Button("导出未校对 LaTeX 工程") { export(job) }

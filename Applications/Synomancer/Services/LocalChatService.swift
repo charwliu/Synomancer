@@ -54,6 +54,7 @@ struct LocalChatResult: Sendable {
     var promptSeconds: Double = 0
     var generationSeconds: Double = 0
     var cachedPromptTokens: Int = 0
+    var providerRequestID: String? = nil
 }
 
 actor LocalChatService {

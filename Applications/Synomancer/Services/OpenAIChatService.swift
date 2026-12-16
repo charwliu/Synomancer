@@ -94,6 +94,7 @@ actor OpenAIChatService {
         }
         var parser = ChatSSEDecoder()
         var text = "", updates = 0, promptTokens = 0, completionTokens = 0, finishReason = "stop"
+        var providerID = http.value(forHTTPHeaderField: "x-request-id")
         var completed = false
         let started = Date()
         for try await byte in bytes {
@@ -106,6 +107,10 @@ actor OpenAIChatService {
             }
             if let error = value["error"] as? [String: Any] {
                 throw OpenAIError.message(redacted(error["message"] as? String ?? "API stream failed.", configuration: configuration))
+            }
+            if providerID == nil {
+                let nested = value["response"] as? [String: Any]
+                providerID = (configuration.useResponses ? nested : value)?["id"] as? String
             }
             if configuration.useResponses {
                 let type = value["type"] as? String ?? ""
@@ -152,7 +157,7 @@ actor OpenAIChatService {
         try Task.checkCancellation()
         guard completed else { throw OpenAIError.message("The API stream ended before completion. Please retry.") }
         return LocalChatResult(text: text, tokensPerSecond: Double(completionTokens) / max(Date().timeIntervalSince(started), 0.001),
-            promptTokens: promptTokens, completionTokens: completionTokens, finishReason: finishReason)
+            promptTokens: promptTokens, completionTokens: completionTokens, finishReason: finishReason, providerRequestID: providerID)
     }
 
     func models(configuration: OpenAIConfiguration) async throws -> [String] {
