@@ -37,7 +37,7 @@ struct PadTranslationView: View {
                 Section("建立本机任务") {
                     Text(verbatim: book.title).font(.headline)
                     Text("iPad 提取原文，Mac 上的 KernStride 执行翻译。两端需有相同底本。通过「文件」手动交换请求和译稿，不会自动上传。")
-                    TextField("术语表（可选）", text: $glossary, axis: .vertical).lineLimit(1...5)
+                    TextField("术语表（每行原词=译词）", text: $glossary, axis: .vertical).lineLimit(1...5)
                     Button("提取原文并预览") { perform { try await prepare() } }
                         .disabled(store == nil || glossary.utf8.count > 4096)
                     if glossary.utf8.count > 4096 { Text("术语表最多 4096 字节。").foregroundStyle(.orange) }
@@ -86,21 +86,7 @@ struct PadTranslationView: View {
         }
         .sheet(item: $preview) { item in confirmation(item) }
         .sheet(item: $reading, onDismiss: { rows = [] }) { job in
-            NavigationStack {
-                List(rows) { row in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("第 \(row.unit + 1) 页或节 · 第 \(row.id + 1) 段").font(.caption)
-                        if let scope { TranslationPassageButtons(job: job, blocks: rows, block: row, scope: scope) }
-                        if let issue = row.issue { Text(verbatim: issue).foregroundStyle(.orange) }
-                        if let bytes = row.structure?.png, let image = UIImage(data: bytes) {
-                            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 220)
-                                .accessibilityLabel(Text(verbatim: row.originalText))
-                        }
-                        Text(verbatim: row.originalText).foregroundStyle(.secondary)
-                        Text(verbatim: row.draftText)
-                    }.textSelection(.enabled)
-                }.navigationTitle("未校对稿").toolbar { Button("关闭") { reading = nil } }
-            }
+            if let scope { TranslationCoverageView(job: job, blocks: rows, scope: scope) }
         }
         .fileImporter(isPresented: $folderPicker, allowedContentTypes: [.folder]) { result in
             guard let job = selection else { return }
@@ -130,9 +116,9 @@ struct PadTranslationView: View {
             Text(verbatim: job.config.glossary.isEmpty ? "无术语表" : job.config.glossary).lineLimit(2)
             if let origin = job.origin { Text(verbatim: origin.model) }
             ProgressView(value: Double(job.completed), total: Double(max(job.total, 1)))
-            Text("\(job.phase == .paused ? "等待 Mac 译稿" : job.phase.rawValue) · \(job.completed)/\(job.total) 段 · 待核对 \(job.issues) 项")
+            Text("\(job.phase == .paused ? "等待 Mac 译稿" : job.phase.rawValue) · \(job.completed)/\(job.total) 段 · 逐段提示 \(job.issues) 项")
             if job.phase == .draft {
-                Button("对照原文与译稿") {
+                Button("对照与全书核对") {
                     perform {
                         let input = try await source(job)
                         let draft = try await checked().draft(job)
@@ -248,17 +234,13 @@ struct PadTranslationView: View {
         if job.phase == .draft {
             let blocks = try await checked().draft(job)
             try await input.validate()
-            url = try await Self.publish(job, blocks, folder)
+            url = try await input.export(job, blocks: blocks, parent: folder)
         } else {
             let packet = try await checked().transfer(job)
             try await input.validate()
             url = try await packet.write(to: folder)
         }
         message = "已导出 " + url.lastPathComponent
-    }
-
-    @concurrent private static func publish(_ job: BookTranslation, _ blocks: [BookTranslation.Block], _ folder: URL) async throws -> URL {
-        try BookTranslationExport.publish(job, blocks: blocks, parent: folder)
     }
 }
 #endif

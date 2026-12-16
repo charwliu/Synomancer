@@ -146,6 +146,12 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         }
     }
 
+    struct Catalog: Sendable {
+        let units: Int
+        var entries = 0
+        var unresolved = [String]()
+    }
+
     let id: UUID
     let config: Configuration
     let title: String
@@ -158,6 +164,8 @@ struct BookTranslation: Codable, Identifiable, Sendable {
     var execution: UUID?
     var reason: String?
     var origin: TranslationTransfer.Origin?
+    // Older tasks have no independent extraction checksum.
+    var sourceHash: String?
 }
 
 actor BookTranslationStore {
@@ -240,7 +248,8 @@ actor BookTranslationStore {
             } else {
                 guard !blocks.isEmpty, blocks.enumerated().allSatisfy({ $0.offset == $0.element.id && $0.element.translation == nil }),
                       !config.model.isEmpty, config.glossary.utf8.count <= 4096 else { throw stale }
-                job = Job(id: UUID(), config: config, title: title, total: blocks.count)
+                job = Job(id: UUID(), config: config, title: title, total: blocks.count,
+                          sourceHash: try TranslationTransfer.hash(blocks))
                 try db.write("INSERT INTO translations VALUES(?,?,?)", [key(job.id), configKey, .blob(try encoder.encode(job))])
                 try record(job)
                 for block in blocks {

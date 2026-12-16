@@ -72,7 +72,10 @@ enum BookTranslationExport {
     }
 
     static func publish(_ job: BookTranslation, blocks: [BookTranslation.Block], parent: URL,
-                        edition: String = "未校对稿", digest: String? = nil) throws -> URL {
+                        edition requested: String = "未校对稿", digest: String? = nil,
+                        catalog: BookTranslation.Catalog? = nil) throws -> URL {
+        let coverage = try BookTranslationCoverage(job: job, blocks: blocks, catalog: catalog)
+        let edition = requested == "校对稿" && coverage.needsReview ? "修订稿 · 待核对" : requested
         guard job.phase == .draft, blocks.count == job.total, blocks.enumerated().allSatisfy({
             $0.offset == $0.element.id && $0.element.unit >= 0 && ($0.element.fixed || $0.element.translation != nil || $0.element.issue != nil)
         }) else { throw TranslationFailure("译书检查点不完整。") }
@@ -90,11 +93,6 @@ enum BookTranslationExport {
         var destinations = Set<Int>()
         for block in blocks {
             for ref in block.structure?.references ?? [] {
-                guard blocks.indices.contains(ref.target),
-                      !ref.footnote || (blocks[ref.target].structure?.kind == .note &&
-                                        block.structure?.kind == .paragraph) else {
-                    throw TranslationFailure("书内引用与段落清单不一致。")
-                }
                 destinations.insert(ref.target)
             }
         }
@@ -126,7 +124,7 @@ enum BookTranslationExport {
         \tableofcontents
         \clearpage
         """# + "\n"
-        var checklist = [edition + "。图表、公式、脚注和版式请对照底本核实。"]
+        let checklist = [edition + "。图表、公式、脚注和版式请对照底本核实。"] + coverage.checklist(blocks)
         for (unit, group) in Dictionary(grouping: blocks, by: \.unit).sorted(by: { $0.key < $1.key }) {
             let file = "unit-\(unit + 1).tex"
             main += "\\input{\(file)}\n"
@@ -134,7 +132,6 @@ enum BookTranslationExport {
             var continuing = false
             for (i, block) in group.enumerated() {
                 try Task.checkCancellation()
-                if let issue = block.issue { checklist.append("\(file) · 段 \(block.id + 1) · \(issue)") }
                 let offset = block.structure.map { " utf16=\($0.offset) kind=\($0.kind.rawValue)" } ?? ""
                 body += "% block \(block.id) sha256 \(block.digest)\(offset)\n"
                 let anchor = destinations.contains(block.id) ? "\\hypertarget{block\(block.id)}{}" : ""
@@ -164,6 +161,7 @@ enum BookTranslationExport {
         }
         try write("main.tex", main + "\\end{document}\n")
         try write("glossary.txt", job.config.glossary)
+        try write("coverage.txt", coverage.manifest(blocks))
         try write("review.txt", checklist.joined(separator: "\n"))
         if let digest { try write("revision.txt", "SHA-256 · 修订稿段落清单\n" + digest + "\n") }
         try write("README.txt", "\(edition) · 任务 \(job.id) · 修订 \(job.revision)\n以 XeLaTeX 编译 main.tex 两次，禁用 shell escape。需要 ctexbook 和 Fandol。\n")

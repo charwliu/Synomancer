@@ -31,6 +31,54 @@ struct TranslationSource: Sendable {
         guard values.contentModificationDate == modified, values.fileSize == size else { throw ReaderFailure.externalBookChanged }
     }
 
+    // Re-read the publication's reading order independently of the saved draft.
+    // Only chapters with named destinations need parsing. Never repeat PDF OCR.
+    @concurrent func catalog() async throws -> BookTranslation.Catalog {
+        try await validate()
+        if document.format == .pdf {
+            guard let pdf = PDFDocument(url: url), pdf.pageCount > 0 else { throw ReaderFailure.missingBook }
+            let result = BookTranslation.Catalog(units: pdf.pageCount)
+            try await validate()
+            return result
+        }
+        let package = try ReaderEPUBPackage.openReflow(file: url, format: document.format)
+        var result = BookTranslation.Catalog(units: package.spine.count)
+        var paths = [String: Set<Int>]()
+        for (i, item) in package.spine.enumerated() {
+            for ref in [item.resource.reference, package.contentResource(for: item)?.reference] {
+                if let ref { paths[ref.path, default: []].insert(i) }
+            }
+        }
+        var pending: [ReaderEPUBPackage.NavigationItem]
+        do { pending = try package.navigation().contents.reversed() }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            result.unresolved.append("无法读取原书目录，已按阅读顺序核对。")
+            pending = []
+        }
+        var current: ReaderEPUBChapter?
+        while let entry = pending.popLast() {
+            try Task.checkCancellation()
+            pending.append(contentsOf: entry.children.reversed())
+            if entry.target == nil && !entry.children.isEmpty { continue }
+            result.entries += 1
+            let title = String(entry.title.prefix(100))
+            guard let target = entry.target, let indices = paths[target.path],
+                  indices.count == 1, let unit = indices.first else {
+                result.unresolved.append("目录目标缺失或有歧义 · " + title)
+                continue
+            }
+            if target.fragment != nil || target.sourceByte != nil {
+                if current?.spineIndex != unit { current = try? package.chapter(at: unit) }
+                if current?.offset(for: target) == nil {
+                    result.unresolved.append("第 \(unit + 1) 节目录锚点无效 · " + title)
+                }
+            }
+        }
+        try await validate()
+        return result
+    }
+
     @concurrent func location(for block: BookTranslation.Block) async throws -> ReaderLocation {
         try await validate()
         let result: ReaderLocation

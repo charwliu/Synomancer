@@ -35625,7 +35625,12 @@ extension ReaderLibraryTests {
             <aside role="doc-footnote">Note</aside><img src="missing.png" alt="Missing"/>
             </body></html>
             """,
-            additionalChapters: [#"<html><body><p id="part">Third line.</p><ol><li id="fn" role="doc-endnote">Detail</li></ol></body></html>"#])
+            additionalChapters: [#"<html><body><p id="part">Third line.</p><ol><li id="fn" role="doc-endnote">Detail</li></ol></body></html>"#],
+            navigationLists: """
+            <nav epub:type="toc"><ol><li><a href="chapter.xhtml">One</a></li>
+            <li><a href="chapter-2.xhtml#part">Two</a></li>
+            <li><a href="chapter-2.xhtml#missing">Bad anchor</a></li></ol></nav>
+            """)
         let ebook = try await library.importBook(from: url)
         let source = try await TranslationSource.open(ebook.id, generation: ebook.generation.number, scope: scope, library: library)
         let blocks = try await source.blocks()
@@ -35642,6 +35647,10 @@ extension ReaderLibraryTests {
         precondition(layouts.filter { $0.cell != nil }.count == 4)
         precondition(layouts.contains { $0.kind == .tableCell && $0.warning != nil })
         precondition(text.contains("Before") && text.contains("after.") && !text.contains("(x)/(2)"))
+        let catalog = try await source.catalog()
+        precondition(catalog.units == 2)
+        precondition(catalog.entries == 3 && catalog.unresolved.count == 1 && catalog.unresolved[0].contains("Bad anchor"))
+        print("PASS reading order audit and invalid catalog fragment")
         let linked = blocks.first { $0.source.contains("📖") }!
         let refs = linked.structure?.references ?? []
         precondition(refs.count == 2 && !refs[0].footnote && refs[1].footnote)
@@ -35660,6 +35669,10 @@ extension ReaderLibraryTests {
         print("PASS cross-chapter links, notes, broken and external links, UTF-16 and stale anchors")
         if let path = ProcessInfo.processInfo.environment["TRANSLATION_FIXTURE_OUT"] {
             try JSONEncoder().encode(blocks).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+            let contents = try JSONSerialization.data(withJSONObject: [
+                "units": catalog.units, "entries": catalog.entries, "unresolved": catalog.unresolved
+            ])
+            try contents.write(to: URL(fileURLWithPath: path + ".catalog"), options: .withoutOverwriting)
         }
         print("PASS chapter anchors, headings, figures, missing image, caption, list, table, note and MathML")
         let longLine = String(repeating: "字", count: 700) + String(repeating: "\u{00a0}", count: 800) + "After gap"
@@ -35688,6 +35701,8 @@ extension ReaderLibraryTests {
         let pdfSource = try await TranslationSource.open(pdf.id, generation: pdf.generation.number, scope: scope, library: library)
         let pdfBlocks = try await pdfSource.blocks()
         precondition(pdfBlocks.first?.source.contains("Trial 42") == true)
+        let pdfCatalog = try await pdfSource.catalog()
+        precondition(pdfCatalog.units == 1)
         let page = try await pdfSource.location(for: pdfBlocks[0])
         precondition(page.pageIndex == 0)
         do {

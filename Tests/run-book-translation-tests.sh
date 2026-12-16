@@ -8,7 +8,7 @@ bundle="$dir/Translate.app/Contents"
 mkdir -p "$bundle"/{MacOS,Frameworks}
 bin="$bundle/MacOS/Translate"
 swiftc -swift-version 6 -module-cache-path .build/KSModules \
-    Applications/Synomancer/Services/{AgentReceiptRecovery,BookTranslation,BookTranslationExport,BookTranslationModel,KernStride,LocalChatService,LocalChatModelCache,SpeechCacheAccess,AssistantMessageContent}.swift \
+    Applications/Synomancer/Services/{AgentReceiptRecovery,BookTranslation,BookTranslationCoverage,BookTranslationExport,BookTranslationModel,KernStride,LocalChatService,LocalChatModelCache,SpeechCacheAccess,AssistantMessageContent}.swift \
     Tests/BookTranslationTests.swift -o "$bin"
 if [[ $# == 2 ]]; then
     cp "${KS_BUILD:-../kernstride/cmake-build-release}/libks_chat.dylib" "$bundle/Frameworks/"

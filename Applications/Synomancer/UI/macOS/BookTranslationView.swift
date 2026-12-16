@@ -29,7 +29,6 @@ struct BookTranslationView: View {
     @State private var proof: BookTranslation?
     @State private var reading: BookTranslation?
     @State private var rows = [BookTranslation.Block]()
-    @State private var issuesOnly = false
     @State private var confirm: BookTranslation?
     @State private var preview: TranslationPreview?
     @State private var compiling = false
@@ -72,7 +71,7 @@ struct BookTranslationView: View {
                             if models.isEmpty { Text("未发现 KernStride 模型").tag("") }
                             ForEach(models, id: \.self) { Text(verbatim: $0).tag($0) }
                         }
-                        TextField("术语表（可选，每行一条，最多 4096 字节）", text: $glossary, axis: .vertical).lineLimit(1...5)
+                        TextField("术语表（每行原词=译词，最多 4096 字节）", text: $glossary, axis: .vertical).lineLimit(1...5)
                         HStack {
                             Button("提取原文并预览") { prepare() }.disabled(glossary.utf8.count > 4096)
                             if chat == nil {
@@ -104,27 +103,7 @@ struct BookTranslationView: View {
             if let scope { BookProofView(job: job, blocks: rows, scope: scope) }
         }
         .sheet(item: $reading, onDismiss: { rows = [] }) { job in
-            VStack(alignment: .leading) {
-                Text(verbatim: job.title).font(.headline)
-                HStack {
-                    Toggle("仅看待核对项", isOn: $issuesOnly)
-                    Spacer()
-                    Button("关闭") { reading = nil }
-                }
-                List(issuesOnly ? rows.filter { $0.issue != nil } : rows) { block in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("原书第 \(block.unit + 1) 页或节 · 第 \(block.id + 1) 段").font(.caption)
-                        if let scope { TranslationPassageButtons(job: job, blocks: rows, block: block, scope: scope) }
-                        if let issue = block.issue { Text(verbatim: issue).foregroundStyle(.orange) }
-                        if let bytes = block.structure?.png, let image = NSImage(data: bytes) {
-                            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 220)
-                                .accessibilityLabel(Text(verbatim: block.originalText))
-                        }
-                        Text(verbatim: block.originalText).foregroundStyle(.secondary)
-                        Text(verbatim: block.draftText)
-                    }.textSelection(.enabled).padding(.vertical, 6)
-                }
-            }.padding().frame(width: 620, height: 530)
+            if let scope { TranslationCoverageView(job: job, blocks: rows, scope: scope) }
         }
         .sheet(item: $preview) { item in
             VStack(alignment: .leading, spacing: 12) {
@@ -171,24 +150,23 @@ struct BookTranslationView: View {
             Text(verbatim: job.title).bold()
             Text(verbatim: "\(job.id) · \(job.config.model)").font(.caption).textSelection(.enabled)
             ProgressView(value: Double(job.completed), total: Double(max(1, job.total)))
-            Text("\(job.phase.rawValue) · 已处理 \(job.completed)/\(job.total) 段 · 待核对 \(job.issues) 项")
+            Text("\(job.phase.rawValue) · 已处理 \(job.completed)/\(job.total) 段 · 逐段提示 \(job.issues) 项")
             if job.completed > 0 && job.phase != .cancelled {
                 Button("另存 iPad 接力文件（含译文和术语表）…") { sendToPad(job) }
             }
             if let reason = job.reason { Text(verbatim: reason).foregroundStyle(.orange) }
             HStack {
                 if job.phase == .draft {
-                    Button("对照原文与译稿") {
+                    Button("对照与全书核对") {
                         perform {
                             let draft = try await validatedDraft(job)
-                            rows = draft
-                            issuesOnly = false
+                            rows = draft.rows
                             reading = job
                         }
                     }
                     Button("校对与修订") {
                         perform {
-                            rows = try await validatedDraft(job)
+                            rows = try await validatedDraft(job).rows
                             proof = job
                         }
                     }
@@ -335,13 +313,13 @@ struct BookTranslationView: View {
         progress = nil
     }
 
-    private func validatedDraft(_ job: BookTranslation) async throws -> [BookTranslation.Block] {
+    private func validatedDraft(_ job: BookTranslation) async throws -> (rows: [BookTranslation.Block], source: TranslationSource) {
         guard let scope else { throw ReaderFailure.cloudAccountChanged }
         let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
         guard source.document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
         let blocks = try await checked().draft(job)
         try await source.validate()
-        return blocks
+        return (blocks, source)
     }
 
     private func export(_ job: BookTranslation) {
@@ -351,8 +329,8 @@ struct BookTranslationView: View {
             panel.canChooseFiles = false
             panel.canCreateDirectories = true
             guard await panel.begin() == .OK, let folder = panel.url else { return }
-            let blocks = try await validatedDraft(job)
-            let target = try BookTranslationExport.publish(job, blocks: blocks, parent: folder)
+            let draft = try await validatedDraft(job)
+            let target = try await draft.source.export(job, blocks: draft.rows, parent: folder)
             message = "已导出 " + target.lastPathComponent + " · PDF 待编译"
         }
     }

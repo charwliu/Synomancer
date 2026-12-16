@@ -19,6 +19,7 @@ struct BookProofView: View {
     @State private var message: String?
     @State private var busy = false
     @State private var sending = false
+    @State private var reviewing = false
 
     private var block: BookTranslation.Block { blocks[index] }
     private var row: BookProof.Row { rows[index] ?? .init(id: index) }
@@ -31,6 +32,10 @@ struct BookProofView: View {
                 Text(verbatim: job.title).lineLimit(1)
                 Spacer()
                 if busy || sending { ProgressView().controlSize(.small) }
+                Button("全书核对") { reviewing = true }
+                    .sheet(isPresented: $reviewing) {
+                        TranslationCoverageView(job: job, blocks: blocks, scope: scope, revisions: rows, edit: { index = $0 })
+                    }
                 Button("刷新") { perform { try await refresh() } }
                 Button("关闭") { dismiss() }
             }
@@ -262,9 +267,10 @@ struct BookProofView: View {
         try await validate()
         try await refresh()
         let edition = try BookProof.edition(blocks, rows: rows)
-        let folderURL = try BookTranslationExport.publish(job, blocks: edition.blocks, parent: folder,
-                                                           edition: edition.label, digest: edition.digest)
-        message = "已导出 " + folderURL.lastPathComponent + " · " + edition.label
+        let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
+        let folderURL = try await source.export(job, blocks: edition.blocks, parent: folder,
+                                               edition: edition.label, digest: edition.digest)
+        message = "已导出 " + folderURL.lastPathComponent + " · 核对结果见 review.txt"
     }
 }
 #endif

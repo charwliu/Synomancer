@@ -41,7 +41,18 @@ struct TranslationStructureTests {
         let received = try await pad.receive(packet, for: receiver)
         precondition(received.issues == 4)
         let draft = try await pad.draft(received)
-        let dir = try BookTranslationExport.publish(received, blocks: draft, parent: root)
+        struct CatalogFixture: Decodable {
+            let units: Int
+            let entries: Int
+            let unresolved: [String]
+        }
+        let contents = URL(fileURLWithPath: args[1] + ".catalog")
+        var catalog: BookTranslation.Catalog?
+        if FileManager.default.fileExists(atPath: contents.path) {
+            let source = try JSONDecoder().decode(CatalogFixture.self, from: Data(contentsOf: contents))
+            catalog = .init(units: source.units, entries: source.entries, unresolved: source.unresolved)
+        }
+        let dir = try BookTranslationExport.publish(received, blocks: draft, parent: root, catalog: catalog)
         let tex = try String(contentsOf: dir.appending(path: "unit-1.tex"), encoding: .utf8)
         precondition(tex.contains(#"\frac{x}{2}"#) && tex.contains(#"\includegraphics"#))
         precondition(tex.contains(#"\begin{longtable}"#))
@@ -60,7 +71,10 @@ struct TranslationStructureTests {
         print("PASS anchored references, footnote export and tampered target rejection")
         var hostile = draft
         hostile[index].structure?.formula = .atom(#"\input{unsafe} % # $ & ~ ^ _"#)
-        let escaped = try BookTranslationExport.publish(received, blocks: hostile, parent: root)
+        reject { try BookTranslationExport.publish(received, blocks: hostile, parent: root) }
+        var synthetic = received
+        synthetic.sourceHash = nil
+        let escaped = try BookTranslationExport.publish(synthetic, blocks: hostile, parent: root)
         let literal = try String(contentsOf: escaped.appending(path: "unit-1.tex"), encoding: .utf8)
         precondition(!literal.contains(#"\input{unsafe}"#) && literal.contains(#"\textbackslash{}"#))
         print("PASS structure, checkpoint, transfer, formula binding, missing images and escaping")
@@ -69,6 +83,13 @@ struct TranslationStructureTests {
         let encoded = String(decoding: packetData, as: UTF8.self)
         precondition(!encoded.contains("iVBOR") && !encoded.contains("Test image"))
         let review = try String(contentsOf: dir.appending(path: "review.txt"), encoding: .utf8)
+        let manifest = try String(contentsOf: dir.appending(path: "coverage.txt"), encoding: .utf8)
+        precondition(manifest.split(separator: "\n").count == draft.count + 1)
+        precondition(manifest.contains(refs.map { String($0.target + 1) }.joined(separator: ",")))
+        if catalog != nil {
+            precondition(review.contains("3 个目录目标") && review.contains("Bad anchor"))
+            print("PASS catalog to review report and manifest reference targets")
+        }
         precondition(review.contains("表格") && review.contains("插图缺失") && review.contains("注释"))
         precondition(rows[index].structure?.paragraph == rows[index - 1].structure?.paragraph)
         precondition(rows[index].structure?.paragraph == rows[index + 1].structure?.paragraph)
@@ -94,7 +115,7 @@ struct TranslationStructureTests {
             .matrix([Array(repeating: .atom("x"), count: 11)]),
             .matrix([[.atom("1"), .atom("2")],[.atom("3"), .atom("4")]])
         ])
-        let mathDir = try BookTranslationExport.publish(received, blocks: expressions, parent: root)
+        let mathDir = try BookTranslationExport.publish(synthetic, blocks: expressions, parent: root)
         let mathJob = BookTeX.Request(id: UUID(), compiler: compiler, input: try .load(mathDir))
         let mathResult = try TeXRunner().compile(mathJob)
         if mathResult.error != nil { FileHandle.standardError.write(Data(mathResult.log.suffix(1600).utf8)) }
