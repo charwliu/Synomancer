@@ -13,6 +13,7 @@ struct ReaderCloudSettingsView: View {
     @State private var removingCategory: ReaderBookFolder.Location?
     @State private var choosingFolder = false
     @State private var showMigration = false
+    @State private var showDirectHistory = false
     @State private var readOnlyShelf = false
     @State private var renewingShelf = false
     @State private var folderIssue: String?
@@ -56,6 +57,10 @@ struct ReaderCloudSettingsView: View {
                     } catch { folderIssue = error.localizedDescription }
                 }
             categorySettings
+            Button("归并直接打开记录…") { showDirectHistory = true }
+                .sheet(isPresented: $showDirectHistory) {
+                    ReaderDirectHistoryView(account: cloud.libraryRevision)
+                }
             Button("迁移旧书库…") { showMigration = true }
                 .sheet(isPresented: $showMigration) {
                     ReaderMigrationView(account: cloud.libraryRevision)
@@ -91,6 +96,7 @@ struct ReaderCloudSettingsView: View {
             location = nil
             categories = []
             showMigration = false
+            showDirectHistory = false
             renewingShelf = false
             readOnlyShelf = false
             categoryName = ""
@@ -185,6 +191,111 @@ struct ReaderCloudSettingsView: View {
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         location = path
         folderIssue = nil
+    }
+}
+
+private struct ReaderDirectHistoryView: View {
+    let account: UUID
+    private let library = ReaderLibrary.shared
+    private let cloud = ReaderCloudController.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var entries = [ReaderLibrary.DirectHistory]()
+    @State private var selected: ReaderLibrary.DirectHistory?
+    @State private var choosing = false
+    @State private var plan: ReaderLibrary.DirectMerge?
+    @State private var work: Task<Void, Never>?
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("归并直接打开记录").font(.title2.bold())
+            Text("选择原件核验内容。确认后将阅读记录、批注和修订加入当前书库，保留原文件与旧记录。")
+                .font(.callout).foregroundStyle(.secondary)
+            List(entries) { item in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: item.book.title).lineLimit(2)
+                        Text(verbatim: "\(item.book.format.rawValue.uppercased()) · \(item.book.id.prefix(12)) · 记录 \(item.directory.lastPathComponent.prefix(6))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("选择原件…") {
+                        selected = item
+                        plan = nil
+                        message = nil
+                        choosing = true
+                    }.buttonStyle(.bordered)
+                }
+            }
+            .disabled(work != nil)
+            .overlay {
+                if entries.isEmpty && work == nil && message == nil {
+                    Text("没有直接打开记录").foregroundStyle(.secondary)
+                }
+            }
+            if let plan {
+                let catalog = plan.preview.restoredCatalog
+                Text(verbatim: plan.source.url.lastPathComponent).font(.headline)
+                Text(plan.existingBook ? "保留书库原件和当前版本" : (plan.inPlace == nil ? "首次入库，复制原件" : "首次入库，原地使用"))
+                Text("历史修订 \(catalog.revisions.count + catalog.editions.count) 份，书签与批注 \(marks(catalog)) 条")
+                if !plan.existingBook {
+                    let original = plan.inPlace != nil ? plan.source.url : plan.destination?.destination
+                    Text("原件位置  \(original?.path ?? "本机书库")").font(.caption).textSelection(.enabled)
+                }
+                if !catalog.revisions.isEmpty || !catalog.editions.isEmpty {
+                    let directory = plan.destination?.url?.appending(path: ReaderBookFolder.revisionFolder)
+                    Text("新增修订位置  \(directory?.path ?? "本机书库")").font(.caption).textSelection(.enabled)
+                }
+                if plan.completed { Text("这批记录已归并。").foregroundStyle(.secondary) }
+            }
+            if let message { Text(verbatim: message).font(.callout) }
+            HStack {
+                if work != nil { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("关闭") { work?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                if let plan, !plan.completed {
+                    Button("确认归并") {
+                        run {
+                            try await library.mergeDirectHistory(plan)
+                            guard cloud.libraryRevision == account else { return }
+                            self.plan = nil
+                            message = "已归并到当前书库。"
+                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                            cloud.requestSync()
+                        }
+                    }.disabled(work != nil).buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding()
+        #if os(macOS)
+        .frame(minWidth: 510, idealWidth: 580, minHeight: 460, idealHeight: 560)
+        #endif
+        .task { run { entries = try await library.directHistories() } }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+            guard let selected else { return }
+            do {
+                let source = ReaderImportSource(try result.get())
+                run { plan = try await library.previewDirectMerge(selected, source: source) }
+            } catch { message = error.localizedDescription }
+        }
+        .onDisappear { work?.cancel() }
+        .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
+    }
+
+    private func marks(_ catalog: ReaderBackupCatalog) -> Int {
+        catalog.records.filter { [.bookmark, .pdfMark, .textMark].contains($0.kind) }.count
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard work == nil, account == cloud.libraryRevision else { return }
+        message = nil
+        work = Task {
+            defer { work = nil }
+            do { try await action() }
+            catch is CancellationError {}
+            catch { plan = nil; message = error.localizedDescription }
+        }
     }
 }
 

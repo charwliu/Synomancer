@@ -144,6 +144,11 @@ actor ReaderLibrary {
 
     nonisolated var opensExternalFile: Bool { directSource != nil }
 
+    private static func directStorage(_ storage: URL?) throws -> URL {
+        try storage ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true).appending(path: "Synomancer/Direct Reading", directoryHint: .isDirectory)
+    }
+
     static func openDirect(_ source: ReaderImportSource, storage: URL? = nil) async throws -> ReaderDirectBook {
         do {
             let (file, fingerprint, size) = try await source.coordinatedRead { file, checkCancellation in
@@ -153,8 +158,7 @@ actor ReaderLibrary {
                 let (fingerprint, size) = try Self.hashBookFile(file, checkCancellation: checkCancellation)
                 return (file, fingerprint, size)
             }
-            let base = try storage ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                appropriateFor: nil, create: true).appending(path: "Synomancer/Direct Reading", directoryHint: .isDirectory)
+            let base = try directStorage(storage)
             let path = source.url.standardizedFileURL.resolvingSymlinksInPath().path
             let fileKey = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
             let library = ReaderLibrary(root: base.appending(path: fileKey, directoryHint: .isDirectory),
@@ -481,12 +485,103 @@ actor ReaderLibrary {
         }
     }
 
-    func freezeBackup() throws -> ReaderBackupSnapshot {
+    struct DirectHistory: Identifiable, Sendable {
+        let directory: URL
+        let book: ReaderBook
+        let partition: UUID
+        var id: String { directory.lastPathComponent + book.generation.key }
+    }
+
+    struct DirectMerge: Sendable {
+        let preview: ReaderBackupPreview
+        let source: ReaderImportSource
+        let operation: String
+        let existingBook: Bool
+        let destination: ReaderBookFolder.Location?
+        let inPlace: String?
+        let completed: Bool
+    }
+
+    func directHistories(storage: URL? = nil) throws -> [DirectHistory] {
+        let base = try Self.directStorage(storage)
+        guard FileManager.default.fileExists(atPath: base.path) else { return [] }
+        var result = [DirectHistory]()
+        for directory in try FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil) {
+            try Task.checkCancellation()
+            let file = directory.appending(path: "Library.sqlite")
+            guard ReaderCloudMerge.isFingerprint(directory.lastPathComponent),
+                  try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
+                  FileManager.default.fileExists(atPath: file.path) else { continue }
+            try ReaderBookFolder.validateFile(file)
+            let db = try ReaderDatabase(url: file)
+            for book in try db.read(.book, as: ReaderBook.self) {
+                result.append(.init(directory: directory, book: book, partition: partitionRevision))
+            }
+        }
+        return result.sorted { ($0.book.title, $0.id) < ($1.book.title, $1.id) }
+    }
+
+    func previewDirectMerge(_ history: DirectHistory, source: ReaderImportSource) async throws -> DirectMerge {
+        guard history.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        let old = ReaderLibrary(root: history.directory)
+        let snapshot = try await old.freezeBackup(directScope: history.book.generation)
+        let identity = ReaderFileIdentity(history.book)
+        guard snapshot.catalog.books.count == 1, snapshot.catalog.books.first.map({ ReaderFileIdentity($0) }) == identity
+        else { throw ReaderBackupError.libraryChanged }
+        let target = snapshot.workspace.file(identity)
+        try await source.coordinatedRead { url, check in
+            if snapshot.localFiles.contains(identity.fingerprint) {
+                try Self.verifyBookFile(url, identity)
+            } else {
+                guard try Self.copyAndHash(source: url, destination: target, checkCancellation: check)
+                        == (identity.fingerprint, identity.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
+            }
+        }
+        guard history.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        for file in snapshot.catalog.files {
+            try Task.checkCancellation()
+            try Self.verifyBookFile(snapshot.workspace.file(file), file)
+        }
+        let preview = try previewRestore(.init(catalog: snapshot.catalog, workspace: snapshot.workspace))
+        let scope = preview.restoredCatalog.books[0].generation
+        let existing = preview.existing[.init(kind: .book, id: scope.bookID)] != nil
+        let location = existing ? nil : try containingLocation(source.url, in: preview.destinations)
+        let path = try location?.url.flatMap { try ReaderBookFolder.relativePath(of: source.url, in: $0) }
+        let destination = location ?? preview.destinations.first { $0.id.isEmpty }
+        guard preview.destinations.isEmpty || destination?.url != nil else { throw ReaderBookFolder.Failure.unavailable }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let records = snapshot.catalog.records.sorted { ($0.kind.rawValue, $0.id) < ($1.kind.rawValue, $1.id) }
+        let digest = SHA256.hash(data: try encoder.encode(records)).map { String(format: "%02x", $0) }.joined()
+        let operation = history.id + ":" + scope.key + ":" + digest
+        return DirectMerge(preview: preview, source: source, operation: operation, existingBook: existing,
+                           destination: destination, inPlace: path, completed: try store().mergedDirectHistory(operation))
+    }
+
+    func mergeDirectHistory(_ merge: DirectMerge) async throws {
+        guard merge.preview.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        if try store().mergedDirectHistory(merge.operation) { return }
+        let identity = ReaderFileIdentity(merge.preview.restoredCatalog.books[0])
+        try await merge.source.coordinatedRead { url, _ in try Self.verifyBookFile(url, identity) }
+        guard merge.preview.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        if try store().mergedDirectHistory(merge.operation) { return }
+        guard try importLocations() == merge.preview.destinations else { throw ReaderBackupError.libraryChanged }
+        try applyRestore(merge.preview, replaceConflicts: false, destination: merge.destination, direct: merge)
+    }
+
+    func freezeBackup(directScope: ReaderBookGeneration? = nil) throws -> ReaderBackupSnapshot {
         let workspace = try ReaderBackupWorkspace()
         let libraryRoot = try root()
         let database = try store()
         return try database.transaction {
-            let catalog = try ReaderBackupCatalog(records: database.backupCatalogRecords())
+            let catalog = try ReaderBackupCatalog(records: database.backupCatalogRecords().filter { record in
+                guard let directScope else { return true }
+                switch record.kind {
+                case .book, .pdfRevision, .epubRevision, .bookmark, .pdfMark, .textMark:
+                    return try record.scope() == directScope
+                default: return false
+                }
+            })
             var localFiles = Set<String>()
             for (identity, source) in try backupFiles(catalog, root: libraryRoot) {
                 try Task.checkCancellation()
@@ -637,12 +732,15 @@ actor ReaderLibrary {
         }
     }
 
-    private func publishRestore(_ preview: ReaderBackupPreview, to location: ReaderBookFolder.Location) throws -> [RestoredFile] {
+    private func publishRestore(_ preview: ReaderBackupPreview, to location: ReaderBookFolder.Location,
+                                direct: DirectMerge?) throws -> [RestoredFile] {
         guard let folder = try linkedBookFolder(location.id), folder.bookmark == location.bookmark,
               folder.access.url == location.url else { throw ReaderBookFolder.Failure.unavailable }
         let catalog = preview.restoredCatalog
         let root = folder.access.url
-        try ReaderBookFolder.withInbox(in: root, useInbox: location.id.isEmpty) { _ in }
+        if direct?.existingBook != true && direct?.inPlace == nil {
+            try ReaderBookFolder.withInbox(in: root, useInbox: location.id.isEmpty) { _ in }
+        }
         if !catalog.revisions.isEmpty || !catalog.editions.isEmpty {
             try ReaderBookFolder.withInbox(in: root, useInbox: false, revisions: true) { _ in }
         }
@@ -669,12 +767,27 @@ actor ReaderLibrary {
             result.append(.init(scope: scope, revision: revision, reference: .init(location.id, path), url: url, stamp: stamp, identity: identity))
         }
         for pdf in catalog.revisions {
+            if direct != nil && preview.existing[.init(kind: .pdfRevision, id: pdf.id)] != nil { continue }
             try publish(pdf.file, format: .pdf, scope: .init(bookID: pdf.bookID, number: pdf.libraryGeneration ?? 0), revision: pdf.id)
         }
         for epub in catalog.editions {
+            if direct != nil && preview.existing[.init(kind: .epubRevision, id: epub.id)] != nil { continue }
             try publish(epub.file, format: .epub, scope: epub.generation, revision: epub.id)
         }
         for book in catalog.books {
+            if direct?.existingBook == true { continue }
+            if let direct, let path = direct.inPlace {
+                let ref = ReaderBookFolder.Reference(location.id, path)
+                let url = try ReaderBookFolder.file(path, in: root)
+                guard owners[ref.key] == nil, url.standardizedFileURL == direct.source.url.standardizedFileURL
+                else { throw ReaderBackupError.libraryChanged }
+                let identity = ReaderFileIdentity(book)
+                let stamp = try VerifiedFile(url, identity)
+                try Self.verifyBookFile(url, identity)
+                result.append(.init(scope: book.generation, revision: nil, reference: ref, url: url,
+                                    stamp: stamp, identity: identity))
+                continue
+            }
             try publish(ReaderFileIdentity(book), format: book.format, scope: book.generation, title: book.title)
         }
         return result
@@ -682,6 +795,11 @@ actor ReaderLibrary {
 
     func restoreBackup(_ preview: ReaderBackupPreview, replaceConflicts: Bool,
                        destination: ReaderBookFolder.Location? = nil) throws {
+        try applyRestore(preview, replaceConflicts: replaceConflicts, destination: destination, direct: nil)
+    }
+
+    private func applyRestore(_ preview: ReaderBackupPreview, replaceConflicts: Bool,
+                              destination: ReaderBookFolder.Location?, direct: DirectMerge?) throws {
         guard try root() == preview.libraryRoot, preview.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         let database = try store()
         let contents = preview.contents
@@ -695,7 +813,7 @@ actor ReaderLibrary {
             try Task.checkCancellation()
             try Self.verifyBookFile(contents.workspace.file(identity), identity)
         }
-        let published = try destination.map { try publishRestore(preview, to: $0) } ?? []
+        let published = try destination.map { try publishRestore(preview, to: $0, direct: direct) } ?? []
         var installed: [URL] = []
         do {
             try database.transaction {
@@ -705,6 +823,10 @@ actor ReaderLibrary {
                     try Task.checkCancellation()
                     let current = preview.existing[record.key]
                     if ReaderCloudMerge.equivalent(current, record.payload) { continue }
+                    // A later snapshot of the same direct session must not resurrect a
+                    // bookmark or highlight already removed in the destination.
+                    if direct != nil, current == nil, record.kind == .bookmark || record.kind == .textMark,
+                       try database.hasRecordHistory(record.kind, id: record.id) { continue }
                     if record.kind == .pdfMark {
                         try database.restorePDFAnnotation(record, current: current, replacing: replaceConflicts)
                         continue
@@ -714,9 +836,13 @@ actor ReaderLibrary {
                         && !record.kind.isAIHistory)
                     var selected = replace ? record.payload : current
                     if record.kind == .book {
-                        selected = try ReaderCloudMerge.keepingBookDetails(
-                            in: selected, from: replace ? current : record.payload)
-                        if replace { selected = try ReaderCloudMerge.restoringReadingStatus(in: selected, over: current) }
+                        if direct != nil, let current {
+                            selected = try ReaderCloudMerge.mergingDirectReading(record.payload, into: current)
+                        } else {
+                            selected = try ReaderCloudMerge.keepingBookDetails(
+                                in: selected, from: replace ? current : record.payload)
+                            if replace { selected = try ReaderCloudMerge.restoringReadingStatus(in: selected, over: current) }
+                        }
                     } else if record.kind.isFileRevision {
                         selected = try ReaderCloudMerge.keepingRevisionCitationSources(in: selected, from: record.payload,
                                                                                        kind: record.kind)
@@ -740,7 +866,8 @@ actor ReaderLibrary {
                 }
                 if restored.records.contains(where: { $0.kind == .noteRevision }) { try database.reconcileNoteAppends() }
                 try database.reconcileRetiredNoteRevisions()
-                for (identity, target) in try backupFiles(restored, root: preview.libraryRoot, attachmentsOnly: destination != nil) {
+                for (identity, target) in try backupFiles(restored, root: preview.libraryRoot, attachmentsOnly: destination != nil,
+                                                          skipOriginals: direct?.existingBook == true) {
                     try Task.checkCancellation()
                     if manager.fileExists(atPath: target.path) {
                         let (fingerprint, size) = try Self.hashBookFile(target)
@@ -773,6 +900,7 @@ actor ReaderLibrary {
                         try database.restoreBookFolderPath(file.reference.key, for: file.scope)
                     }
                 }
+                if let direct { try database.recordDirectMerge(direct.operation) }
                 try Task.checkCancellation()
             }
         } catch {
@@ -797,13 +925,14 @@ actor ReaderLibrary {
         return generations
     }
 
-    private func backupFiles(_ catalog: ReaderBackupCatalog, root: URL, attachmentsOnly: Bool = false) throws -> [(ReaderFileIdentity, URL)] {
+    private func backupFiles(_ catalog: ReaderBackupCatalog, root: URL, attachmentsOnly: Bool = false,
+                             skipOriginals: Bool = false) throws -> [(ReaderFileIdentity, URL)] {
         let attachments = try catalog.attachments.map { ($0.file, try noteAttachmentURL(id: $0.id, filename: $0.filename)) }
         if attachmentsOnly { return attachments }
         let originals = root.appending(path: "Books", directoryHint: .isDirectory)
         let revisions = try revisionDirectory()
         let editions = try catalog.editions.map { ($0.file, try derivedFile($0.file)) }
-        return editions + catalog.books.map { (ReaderFileIdentity($0), Self.fileURL($0, in: originals)) }
+        return editions + (skipOriginals ? [] : catalog.books).map { (ReaderFileIdentity($0), Self.fileURL($0, in: originals)) }
             + catalog.revisions.map { ($0.file, revisions.appending(path: "\($0.file.fingerprint).pdf")) } + attachments
     }
 

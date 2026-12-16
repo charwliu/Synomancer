@@ -396,6 +396,14 @@ enum ReaderCloudMerge {
         return fields == original ? payload : try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
     }
 
+    static func mergingDirectReading(_ incoming: Data, into current: Data) throws -> Data {
+        let previous = try dictionary(current)
+        var fields = previous
+        try reconcileReadingState(in: &fields, incoming: dictionary(incoming), previous: previous)
+        try retainCitationSources(in: &fields, from: dictionary(incoming))
+        return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+    }
+
     private static func reconcileReadingState(in fields: inout [String: NSObject], incoming: [String: NSObject],
                                               previous: [String: NSObject]) throws {
         var left = incoming

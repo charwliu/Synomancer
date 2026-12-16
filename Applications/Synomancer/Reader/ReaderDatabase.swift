@@ -227,6 +227,9 @@ final class ReaderDatabase {
                 relative_path TEXT NOT NULL UNIQUE,
                 PRIMARY KEY (book_id, generation)
             );
+            CREATE TABLE IF NOT EXISTS reader_direct_merges (
+                operation TEXT PRIMARY KEY NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_position_clock (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 device_id TEXT NOT NULL,
@@ -236,6 +239,24 @@ final class ReaderDatabase {
     }
 
     deinit { sqlite3_close(connection) }
+
+    func mergedDirectHistory(_ operation: String) throws -> Bool {
+        try withStatement("SELECT 1 FROM reader_direct_merges WHERE operation = ?") {
+            try bind(operation, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
+    func recordDirectMerge(_ operation: String) throws {
+        try withStatement("INSERT INTO reader_direct_merges VALUES (?)") {
+            try bind(operation, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
 
     func githubBinding() throws -> ReaderGitHubBinding? {
         try withStatement("SELECT payload FROM reader_github_notes WHERE id = 1") {

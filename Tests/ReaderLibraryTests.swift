@@ -35634,6 +35634,111 @@ struct ReaderLibraryTests {
             preconditionFailure("An existing session accepted a changed original")
         } catch ReaderFailure.externalBookChanged {}
         let changed = try await ReaderLibrary.openDirect(ReaderImportSource(original), storage: storage)
+        let mark = ReaderBookmark(bookID: imported.id, location: .init(pageIndex: 1), title: "Direct bookmark")
+        try await direct.library.addBookmark(mark)
+        let directNote = ReaderPDFMark(bookID: imported.id, pageIndex: 0, pageID: pages[0],
+                                       bounds: CGRect(x: 12, y: 14, width: 20, height: 24),
+                                       kind: .note, contents: "Direct note")
+        let libraryNote = ReaderPDFMark(bookID: imported.id, pageIndex: 0, pageID: pages[0],
+                                        bounds: CGRect(x: 12, y: 14, width: 20, height: 24),
+                                        kind: .note, contents: "Library note")
+        try await direct.library.addPDFMarks([directNote])
+        try await main.addPDFMarks([libraryNote])
+        let own = ReaderBookmark(bookID: imported.id, location: .init(pageIndex: 0), title: "Existing")
+        try await main.addBookmark(own)
+        _ = try await main.savePosition(.init(pageIndex: 0), for: imported.id, reachedEnd: false)
+        let histories = try await main.directHistories(storage: storage)
+        let history = histories.first { $0.book.id == imported.id }!
+        do {
+            _ = try await main.previewDirectMerge(history, source: ReaderImportSource(original))
+            preconditionFailure("Accepted a replacement at the same path")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let shelf = root.appending(path: "Shelf")
+        try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+        let moved = shelf.appending(path: "Moved.pdf")
+        try bytes.write(to: moved)
+        let plan = try await main.previewDirectMerge(history, source: ReaderImportSource(moved))
+        precondition(plan.existingBook && !plan.completed && plan.preview.restoredCatalog.revisions.count == 1)
+        try await main.mergeDirectHistory(plan)
+        try await main.mergeDirectHistory(plan)
+        let merged = try await main.readingState(for: imported.id)!
+        precondition(merged.book.generation == imported.generation && merged.book.pdfRevisionID == nil)
+        precondition(Set(merged.bookmarks.map(\.id)) == [mark.id, own.id])
+        precondition(merged.book.location != nil && merged.book.alternateLocation != nil)
+        let notes = try await main.pdfMarks(for: imported.id)
+        precondition(Set(notes.map(\.id)) == [directNote.id, libraryNote.id])
+        let copied = try await main.file(for: result.revision)
+        precondition(PDFDocument(url: copied)?.page(at: 0)?.rotation == 90)
+        let fresh = ReaderLibrary(root: root.appending(path: "Fresh"))
+        try await fresh.linkBookFolder(shelf, writable: true)
+        let entries = try await fresh.directHistories(storage: storage)
+        let entry = entries.first { $0.book.id == imported.id }!
+        let first = try await fresh.previewDirectMerge(entry, source: ReaderImportSource(moved))
+        precondition(!first.existingBook && first.inPlace == "Moved.pdf")
+        try makePDF(moved, pages: 3)
+        do {
+            try await fresh.mergeDirectHistory(first)
+            preconditionFailure("A changed file was accepted after preview")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        try bytes.write(to: moved)
+        var db: OpaquePointer?
+        precondition(sqlite3_open(root.appending(path: "Fresh/Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER fail_merge BEFORE INSERT ON reader_direct_merges BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            try await fresh.mergeDirectHistory(first)
+            preconditionFailure("Injected merge failure did not abort")
+        } catch {}
+        let interrupted = try await fresh.snapshot()
+        precondition(interrupted.books.isEmpty && interrupted.linkedOriginals.isEmpty)
+        precondition(sqlite3_exec(db, "DROP TRIGGER fail_merge", nil, nil, nil) == SQLITE_OK)
+        try await fresh.mergeDirectHistory(first)
+        let restored = try await fresh.snapshot()
+        precondition(restored.books.count == 1 && restored.books.first?.pdfRevisionID == result.revision.id)
+        let restoredFile = try await fresh.file(for: restored.books[0])
+        precondition(restoredFile.standardizedFileURL == moved.standardizedFileURL)
+        let again = try await fresh.previewDirectMerge(entry, source: ReaderImportSource(moved))
+        precondition(again.completed)
+        try await main.deleteBookmark(mark.id)
+        let later = ReaderBookmark(bookID: imported.id, location: .init(pageIndex: 0), title: "Later")
+        try await direct.library.addBookmark(later)
+        let additional = try await main.previewDirectMerge(history, source: ReaderImportSource(moved))
+        try await main.mergeDirectHistory(additional)
+        let updated = try await main.readingState(for: imported.id)!
+        precondition(Set(updated.bookmarks.map(\.id)) == [own.id, later.id])
+        try await main.setRemoved(true, for: imported.id)
+        try await main.closeDeletedBook(imported.generation)
+        let replacement = try await main.importBook(from: moved)
+        let next = try await main.previewDirectMerge(history, source: ReaderImportSource(moved))
+        precondition(!next.completed && next.preview.restoredCatalog.revisions.first?.id != result.revision.id)
+        try await main.mergeDirectHistory(next)
+        let remapped = try await main.readingState(for: replacement.id)!
+        precondition(remapped.book.generation.number == 1 && remapped.bookmarks.count == 2)
+        let stillDirect = try await direct.library.readingState(for: imported.id)!
+        precondition(stillDirect.bookmarks.count == 2 && stillDirect.book.pdfRevisionID == result.revision.id)
+        let ebook = try await ReaderLibrary.openDirect(ReaderImportSource(epub), storage: storage)
+        let chapter = try ReaderEPUBPackage(file: epub).chapter(at: 0)
+        let range = chapter.text.paragraphs.first!
+        let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: ebook.book.id,
+                                              spineID: "chapter", sectionCount: 1)!
+        let highlight = ReaderTextMark(bookID: ebook.book.id, location: anchor, color: .yellow)
+        try await ebook.library.saveTextMark(highlight)
+        let epubHistory = entries.first { $0.book.id == ebook.book.id }!
+        let epubPlan = try await fresh.previewDirectMerge(epubHistory, source: ReaderImportSource(epub))
+        precondition(epubPlan.inPlace == nil && epubPlan.destination?.id == "")
+        try await fresh.mergeDirectHistory(epubPlan)
+        let highlights = try await fresh.textMarks(for: ebook.book.id)
+        let importedEPUB = try await fresh.file(for: ebook.book)
+        let fromDisk = try Data(contentsOf: importedEPUB)
+        let sourceBytes = try Data(contentsOf: epub)
+        precondition(fromDisk == sourceBytes && importedEPUB.deletingLastPathComponent().lastPathComponent == "Inbox")
+        precondition(highlights.map(\.id) == [highlight.id])
+        let importedChapter = try ReaderEPUBPackage(file: importedEPUB).chapter(at: 0)
+        precondition(ReaderEPUBAnchor.resolve(highlights[0].location, in: importedChapter, revision: ebook.book.id) == range)
+        print("PASS independent PDF notes on the same page and EPUB Inbox import with highlight")
+        print("PASS direct history rollback, stale original, deleted bookmark, generation remap and source retention")
+        print("PASS direct history fingerprint, version isolation, two positions, independent bookmarks, PDF revision, in-place import and retry")
         tabs.open(changed)
         precondition(tabs.books.count == 2 && tabs.bookToResume?.direct?.book.id == changed.book.id)
         print("Direct opening uses original files in all four formats, keeps local positions out of the library, and reuses its tab")
