@@ -29,7 +29,7 @@ struct BookTranslationTests {
             if block.id == 4 {
                 let snapshot = running
                 try await rejects {
-                    _ = try await store.commit(snapshot, blockID: 4, output: #"{"id":1,"translation":"错误编号"}"#, truncated: false)
+                    _ = try await store.commit(snapshot, blockID: 1, output: "错误编号", truncated: false)
                 }
             }
             let answer = try await BookTranslationModel.translate(block, config: config, cache: .init(path: cache, bookmark: nil))
@@ -40,7 +40,7 @@ struct BookTranslationTests {
         let folder = try BookTranslationExport.publish(running, blocks: draft, parent: root)
         let tex = try String(contentsOf: folder.appending(path: "unit-1.tex"), encoding: .utf8)
         precondition(tex.contains("rowhead=2") && tex.contains("r=2,c=1") && tex.contains("r=1,c=2"))
-        print("PASS real table cell IDs, rejected stale ID, spans and export", draft.map(\.draftText))
+        print("PASS real table cell translations, rejected stale program ID, spans and export", draft.map(\.draftText))
     }
 
     static func main() async throws {
@@ -51,7 +51,7 @@ struct BookTranslationTests {
         let two = try BookTranslationStore(url: db)
         let config = BookTranslation.Configuration(book: "fixture", generation: 1, revision: "rev1",
                                                     model: args.count > 3 ? args[3] : "fixture", glossary: "trial = 试验")
-        let source = try BookTranslation.Block.split([["The trial lasted 12 days.", "The result was 5%."], [], ["Summary"]])
+        let source = try BookTranslation.Block.split([["The trial lasted 12 days.", "The result was 5%."], [], ["CLICK HERE TO SIGN UP"]])
         precondition(source.count == 4 && source[2].issue != nil)
         let long = String(repeating: "汉字abc", count: 450)
         let segments = try BookTranslation.Block.split([[long]])
@@ -61,7 +61,7 @@ struct BookTranslationTests {
             if args[2] == "--interrupt" {
                 let job = try await one.start(config: config, title: "进度", blocks: source, action: action)
                 let running = try await one.begin(job)
-                _ = try await one.commit(running, blockID: 0, output: #"{"id":0,"translation":"试验持续 12 天。"}"#, truncated: false)
+                _ = try await one.commit(running, blockID: 0, output: "试验持续 12 天。", truncated: false)
             } else {
                 let restored = try await one.history()
                 let replayed = try await one.start(config: config, title: "进度", blocks: source, action: action)
@@ -101,6 +101,10 @@ struct BookTranslationTests {
             }
             let rows = try await one.draft(job)
             precondition(rows.count == 4 && rows[0].translation?.contains("12") == true && rows[1].translation?.contains("5") == true)
+            let fourth = rows[3]
+            precondition(fourth.id == 3 && fourth.translation?.contains("注册") == true &&
+                         !fourth.draftText.contains("\"translation\"") && !fourth.draftText.contains("```"))
+            print("PASS real plain translation of short signup label at program ID 3")
             let receiver = try BookTranslationStore(url: root.appending(path: "receiver.sqlite"))
             let request = BookTranslation.Configuration(book: config.book, generation: config.generation,
                 revision: config.revision, model: TranslationTransfer.receiver, glossary: config.glossary)
@@ -114,26 +118,35 @@ struct BookTranslationTests {
             try await checkCells(one, root: root, model: config.model, cache: args[2])
             return
         }
-        let first = #"{"id":0,"translation":"试验持续 12 天。"}"#
-        for reply in ["", #"{"id":0,"id":5,"translation":"错段"}"#, #"{"id":0,"translation":"甲","translation":"乙"}"#, #"{"id":0,"translation":" "}"#, #"{"id":1,"translation":"迟到"}"#, first] {
+        let first = "试验持续 12 天。"
+        for reply in ["", "  \n\t", String(repeating: "中", count: 5334), first] {
             try await rejects { _ = try await one.commit(started, blockID: 0, output: reply, truncated: reply == first) }
         }
+        try await rejects { _ = try await one.commit(started, blockID: 1, output: "错段", truncated: false) }
+        let short = source[3]
+        let otherID = BookTranslation.Block(id: 77, unit: short.unit, source: short.source)
+        let messages = try BookTranslationModel.messages(for: short, glossary: "")
+        let otherMessages = try BookTranslationModel.messages(for: otherID, glossary: "")
+        precondition(messages.map(\.content) == otherMessages.map(\.content))
+        let accepted = try short.accepting("点击此处注册", truncated: false)
+        precondition(accepted.id == 3 && accepted.translation == "点击此处注册" && accepted.source == short.source)
+        print("PASS identical prompts across program IDs and plain short-text translation")
         let partial = try await one.commit(started, blockID: 0, output: first, truncated: false)
         let cancelled = try await two.stop(started, cancel: true)
         let resumed = try await one.begin(cancelled)
         try await rejects { _ = try await two.stop(started, cancel: true) }
-        try await rejects { _ = try await two.commit(partial, blockID: 1, output: #"{"id":1,"translation":"旧"}"#, truncated: false) }
+        try await rejects { _ = try await two.commit(partial, blockID: 1, output: "旧", truncated: false) }
         precondition(resumed.execution != started.execution && resumed.completed == 1)
         let restarted = try BookTranslationStore(url: db, process: UUID())
         let history = try await restarted.history()
         precondition(history.count == 1 && history[0].phase == .paused && history[0].completed == 1)
         let next = try await restarted.begin(history[0])
-        let second = try await restarted.commit(next, blockID: 1, output: #"{"id":1,"translation":"结果为 6%。"}"#, truncated: false)
+        let second = try await restarted.commit(next, blockID: 1, output: "结果为 6%。", truncated: false)
         let third = try await restarted.commit(second, blockID: 2, output: "", truncated: false)
-        let draft = try await restarted.commit(third, blockID: 3, output: #"{"id":3,"translation":"摘要 \\input{bad} % # & ~ ^ _ $"}"#, truncated: false)
+        let draft = try await restarted.commit(third, blockID: 3, output: #"摘要 \input{bad} % # & ~ ^ _ $"#, truncated: false)
         let blocks = try await restarted.draft(draft)
         precondition(draft.phase == .draft && draft.issues == 2 && blocks.first?.translation == "试验持续 12 天。")
-        print("PASS truncated, empty and wrong ID rejection, restart, late reply, numeric drift, missing page")
+        print("PASS truncated, empty, oversized and wrong program ID rejection, restart, late reply, numeric drift, missing page")
         let folder = try BookTranslationExport.publish(draft, blocks: blocks, parent: root)
         let other = try BookTranslationExport.publish(draft, blocks: blocks, parent: root)
         let last = try String(contentsOf: folder.appending(path: "unit-3.tex"), encoding: .utf8)

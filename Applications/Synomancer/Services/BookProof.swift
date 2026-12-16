@@ -138,9 +138,21 @@ struct BookProof: Sendable {
         return (draft, complete ? "校对稿" : "修订稿 · 待核对", digest)
     }
 
+    // JSONDecoder accepts duplicate keys. Count fields outside quoted strings as well.
+    private static func fieldCount(_ raw: String) -> Int {
+        var quoted = false, escaped = false, count = 0
+        for byte in raw.utf8 {
+            if escaped { escaped = false }
+            else if quoted && byte == 92 { escaped = true }
+            else if byte == 34 { quoted.toggle() }
+            else if !quoted && byte == 58 { count += 1 }
+        }
+        return count
+    }
+
     static func parse(_ text: String, block: BookTranslation.Block) throws -> (String, String?) {
         struct Response: Decodable { let id: Int; let translation: String; let issue: String }
-        guard text.utf8.count <= 65536, BookTranslation.Block.fieldCount(text) == 3,
+        guard text.utf8.count <= 65536, fieldCount(text) == 3,
               let item = try? JSONDecoder().decode(Response.self, from: Data(text.utf8)),
               item.id == block.id, ResearchRun.valid(item.translation, 16000), item.issue.utf8.count <= 4096
         else { throw TranslationFailure("校对结果格式或段号无效。") }

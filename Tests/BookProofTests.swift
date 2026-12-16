@@ -111,7 +111,7 @@ struct BookProofTests {
             var job = try await local.start(config: config, title: "fixture", blocks: blocks, action: UUID())
             job = try await local.begin(job)
             for item in blocks {
-                let output = #"{"id":\#(item.id),"translation":"试验 12"}"#
+                let output = "试验 12"
                 job = try await local.commit(job, blockID: item.id, output: output, truncated: false)
             }
             let db = try BookProofStore(url: url, job: job)

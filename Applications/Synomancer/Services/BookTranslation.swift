@@ -144,31 +144,16 @@ struct BookTranslation: Codable, Identifiable, Sendable {
             return result
         }
 
-        // JSONDecoder accepts duplicate keys. Count fields outside quoted strings as well.
-        static func fieldCount(_ raw: String) -> Int {
-            var quoted = false, escaped = false, count = 0
-            for byte in raw.utf8 {
-                if escaped { escaped = false }
-                else if quoted && byte == 92 { escaped = true }
-                else if byte == 34 { quoted.toggle() }
-                else if !quoted && byte == 58 { count += 1 }
-            }
-            return count
-        }
-
-        func accepting(_ raw: String, truncated: Bool) throws -> Self {
-            struct Output: Decodable { let id: Int; let translation: String }
-            guard !truncated, Self.fieldCount(raw) == 2, let output = try? JSONDecoder().decode(Output.self, from: Data(raw.utf8)),
-                  output.id == id, !output.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  output.translation.utf8.count <= 16000 else {
-                throw TranslationFailure("第 \(id + 1) 段输出截断、空白或编号不符，请重试。")
-            }
+        func accepting(_ translation: String, truncated: Bool) throws -> Self {
+            guard !truncated else { throw TranslationFailure("第 \(id + 1) 段译文被截断，请重试。") }
+            guard translation.utf8.count <= 16000 else { throw TranslationFailure("第 \(id + 1) 段译文过长，请重试。") }
+            guard !translation.allSatisfy(\.isWhitespace) else { throw TranslationFailure("第 \(id + 1) 段译文为空，请重试。") }
             var block = self
-            block.translation = output.translation
+            block.translation = translation
             func numbers(_ text: String) -> [String] {
                 text.matches(of: /[0-9]+(?:[.,][0-9]+)*/).map { String($0.output) }.sorted()
             }
-            if numbers(source) != numbers(output.translation) { block.issue = [structure?.warning, "数字变化，需对照原文。"].compactMap { $0 }.joined(separator: " · ") }
+            if numbers(source) != numbers(translation) { block.issue = [structure?.warning, "数字变化，需对照原文。"].compactMap { $0 }.joined(separator: " · ") }
             return block
         }
     }
@@ -537,10 +522,8 @@ extension BookTranslationStore {
                 if row.source.isEmpty {
                     guard text == nil, row.fixed || row.issue != nil else { throw TranslationTransfer.mismatch }
                 } else {
-                    struct Reply: Encodable { let id: Int; let translation: String }
-                    guard let text, text.utf8.count <= 16000 else { throw TranslationTransfer.mismatch }
-                    let data = try JSONEncoder().encode(Reply(id: index, translation: text))
-                    row = try row.accepting(String(decoding: data, as: UTF8.self), truncated: false)
+                    guard let text else { throw TranslationTransfer.mismatch }
+                    row = try row.accepting(text, truncated: false)
                     try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
                                  [.blob(try JSONEncoder().encode(row)), key(job.id), .integer(Int64(index))])
                 }

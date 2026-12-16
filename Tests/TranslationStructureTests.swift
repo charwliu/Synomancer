@@ -21,7 +21,7 @@ struct TranslationStructureTests {
         var current = try await mac.begin(source)
         for row in rows {
             let text = row.structure?.kind == .caption ? "图 1 示例" : "试验 42"
-            let reply = row.fixed ? "" : #"{"id":\#(row.id),"translation":"\#(text)"}"#
+            let reply = row.fixed ? "" : text
             current = try await mac.commit(current, blockID: row.id, output: reply, truncated: false)
         }
         let packet = try await mac.transfer(current)
@@ -111,7 +111,7 @@ struct TranslationStructureTests {
                          "Rain":"雨", "Cloud":"多云", "Merged":"合并示例", "Left":"左侧", "Right":"右侧",
                          "Malformed":"异常表格", "Value":"数值"]
             let text = translations[block.source] ?? extra[block.source] ?? table[block.source] ?? block.source
-            let answer = block.fixed ? "" : #"{"id":\#(block.id),"translation":"\#(text)"}"#
+            let answer = block.fixed ? "" : text
             active = try await mac.commit(active, blockID: block.id, output: answer, truncated: false)
         }
         let packet = try await mac.transfer(active)

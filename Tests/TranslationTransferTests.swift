@@ -34,7 +34,7 @@ import Foundation
             let fromMac = try await mac.start(config: sender, title: "同书", blocks: input, action: UUID())
             precondition(fromMac.id != local.id)
             let active = try await mac.begin(fromMac)
-            let first = try await mac.commit(active, blockID: 0, output: #"{"id":0,"translation":"试验 12"}"#, truncated: false)
+            let first = try await mac.commit(active, blockID: 0, output: "试验 12", truncated: false)
             let partial = try await mac.transfer(first)
             let accepted = try await pad.receive(partial, for: local)
             precondition(accepted.completed == 1 && accepted.phase == .paused)
@@ -50,9 +50,9 @@ import Foundation
         let dedup = try await pad.start(config: receiver, title: "同书", blocks: input, action: UUID())
         precondition(restored.id == dedup.id)
         let resumed = try await mac.begin(mac.history().first!)
-        let second = try await mac.commit(resumed, blockID: 1, output: #"{"id":1,"translation":"第二段"}"#, truncated: false)
+        let second = try await mac.commit(resumed, blockID: 1, output: "第二段", truncated: false)
         let third = try await mac.commit(second, blockID: 2, output: "", truncated: false)
-        let draft = try await mac.commit(third, blockID: 3, output: #"{"id":3,"translation":"最后一段"}"#, truncated: false)
+        let draft = try await mac.commit(third, blockID: 3, output: "最后一段", truncated: false)
         let url = try await mac.transfer(draft).write(to: root)
         let packet = try await TranslationTransfer.read(url)
         func bad(_ translations: [String?], other: Bool = false) -> TranslationTransfer {
@@ -118,7 +118,7 @@ import Foundation
         let localMac = try await mac.start(config: firstConfig, title: "图文", blocks: fromMac, action: UUID())
         var current = try await mac.begin(localMac)
         for item in fromMac {
-            let reply = #"{"id":\#(item.id),"translation":"图文测试"}"#
+            let reply = "图文测试"
             current = try await mac.commit(current, blockID: item.id, output: reply, truncated: false)
         }
         let updated = try await mac.transfer(current)
@@ -167,8 +167,7 @@ import Foundation
         precondition(incoming.id != prepared.id && outgoing.id != localMac.id)
         var running = try await mac.begin(outgoing)
         for (i, text) in ["地区", "东部", "西部"].enumerated() {
-            let output = #"{"id":\#(i),"translation":"\#(text)"}"#
-            running = try await mac.commit(running, blockID: i, output: output, truncated: false)
+            running = try await mac.commit(running, blockID: i, output: text, truncated: false)
         }
         let transfer = try await mac.transfer(running)
         var changedGrid = grid

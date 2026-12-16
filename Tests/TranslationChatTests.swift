@@ -59,7 +59,7 @@ struct TranslationChatTests {
             precondition(another.id == job.id)
             let running = try await library.begin(job)
             try await rejects { _ = try await chat.begin(same) }
-            _ = try await library.commit(running, blockID: 0, output: #"{"id":0,"translation":"一"}"#, truncated: false)
+            _ = try await library.commit(running, blockID: 0, output: "一", truncated: false)
             print("PASS cancellation before registration, concurrent chat/library launch and two subscriptions")
             return
         }
@@ -86,7 +86,7 @@ struct TranslationChatTests {
         precondition(newest.count == 1 && newest[0].id == replace)
         let resumed = try await library.begin(restored)
         try await chat.detach(replace)
-        _ = try await library.commit(resumed, blockID: 1, output: #"{"id":1,"translation":"二"}"#, truncated: false)
+        _ = try await library.commit(resumed, blockID: 1, output: "二", truncated: false)
         let detached = try await chat.chatLinks(first)
         let complete = try await chat.chatLinks(second)
         let isolated = try BookTranslationStore(url: root.appending(path: "different-account.sqlite"))
