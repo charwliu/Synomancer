@@ -53,7 +53,8 @@ struct LocalChatAPIRequest: Decodable, Sendable {
               request.messages.allSatisfy({ ["system", "developer", "user", "assistant"].contains($0.role) }),
               request.messages.reduce(0, { $0 + $1.content.utf8.count }) <= 262144,
               (1...8192).contains(request.maxTokens), request.n == nil || request.n == 1,
-              (0...2).contains(request.temperature ?? 0.6), (0...1).contains(request.top_p ?? 1),
+              (0...2).contains(request.temperature ?? Float(LocalChatPreferences.defaultTemperature)),
+              (request.top_p ?? 1) > 0, (request.top_p ?? 1) <= 1,
               !(request.max_tokens != nil && request.max_completion_tokens != nil),
               (request.stop ?? []).count <= 4,
               (request.stop ?? []).allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }) else {
@@ -335,9 +336,9 @@ final class LocalChatAPIServer {
             guard request.method == "POST", request.path == "/v1/chat/completions" else { throw APIHTTPError(status: 404, message: "Supported endpoints: /v1/models and /v1/chat/completions.") }
             guard request.headers["content-type"]?.lowercased().hasPrefix("application/json") == true else { throw APIHTTPError(status: 415, message: "Content-Type must be application/json.") }
             let chat = try LocalChatAPIRequest.decode(request.body)
-            let useMTP = UserDefaults.standard.object(forKey: LocalQwenMTP.enabledKey) as? Bool ?? true
+            let useMTP = LocalChatPreferences.mtpEnabled(in: .standard)
             let models = try await LocalChatService.shared.models(cache: cache)
-            guard models.contains(where: { $0.id == chat.model }) else { throw APIHTTPError(status: 404, message: "Local MLX model not found. Use GET /v1/models.") }
+            guard models.contains(where: { $0.id == chat.model }) else { throw APIHTTPError(status: 404, message: "KernStride model not found. Use GET /v1/models.") }
             let id = "chatcmpl-" + UUID().uuidString
             let created = Int(Date().timeIntervalSince1970)
             let events = AsyncThrowingStream<LocalAPIEvent, Error>.makeStream()
@@ -345,7 +346,7 @@ final class LocalChatAPIServer {
                 do {
                     let result = try await LocalChatService.shared.generate(modelID: chat.model,
                         messages: chat.messages.map { .init(role: $0.role == "developer" ? "system" : $0.role, content: $0.content) },
-                        cache: cache, temperature: chat.temperature ?? 0.6, maxTokens: chat.maxTokens,
+                        cache: cache, temperature: chat.temperature ?? Float(LocalChatPreferences.defaultTemperature), maxTokens: chat.maxTokens,
                         topP: chat.top_p ?? 1, stop: chat.stop ?? [], useMTP: useMTP) { text, _ in
                             if chat.stream == true { events.continuation.yield(.update(text)) }
                         }

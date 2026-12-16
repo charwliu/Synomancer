@@ -12,8 +12,8 @@ struct LocalTTSSettings: View {
             Text("回答完成后自动朗读正式答案")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Speech Model", selection: $backend) {
-                Text("System Voice").tag("system")
-                Text("Local Qwen3-TTS 1.7B").tag("local")
+                Text("KernStride · System Voice").tag("system")
+                Text("KernStride · Qwen3-TTS 1.7B").tag("local")
             }
             if backend == "local" {
                 Picker("Language", selection: $language) {

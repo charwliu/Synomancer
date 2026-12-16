@@ -32,7 +32,7 @@ struct ModelSelectorView: View {
                     HStack(alignment: .bottom, spacing: 5) {
                         
                         #if os(macOS) || os(visionOS)
-                        Text(compact && selectedModel.provider == .mlx
+                        Text(compact && selectedModel.provider == .kernstride
                              ? (selectedModel.displayName.split(separator: "/").last.map(String.init) ?? selectedModel.displayName)
                              : selectedModel.displayName)
                             .font(compact ? .callout : .body)

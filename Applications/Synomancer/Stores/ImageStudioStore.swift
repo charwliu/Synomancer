@@ -9,9 +9,7 @@ final class ImageStudioStore: ObservableObject {
         didSet {
             guard oldValue != modelID else { return }
             steps = selectedFamily.defaultSteps
-            guidance = selectedFamily.defaultGuidance
             trueCFGScale = selectedFamily.defaultTrueCFGScale
-            if !selectedFamily.supportsControl { clearControl() }
             if !selectedFamily.supportsReference { reference = nil }
         }
     }
@@ -45,16 +43,7 @@ final class ImageStudioStore: ObservableObject {
     @Published var width = 768
     @Published var height = 768
     @Published var steps = 40
-    @Published var guidance = 3.5
     @Published var seed = "42"
-    @Published var controlSource: Data?
-    @Published var control: LocalControlMapResult?
-    @Published var controlKind: LocalControlMapKind = .supplied
-    @Published var controlScale = 1.0
-    @Published var controlEnd = 1.0
-    @Published private(set) var controlAvailable = false
-    @Published private(set) var depthAvailable = false
-    @Published private(set) var extracting = false
     @Published private(set) var generating = false
     @Published private(set) var stopping = false
     @Published private(set) var status = ""
@@ -62,8 +51,6 @@ final class ImageStudioStore: ObservableObject {
     @Published var error: String?
     private var task: Task<Void, Never>?
     private var revision = UUID()
-    private var extraction: Task<Void, Never>?
-    private var extractionRevision = UUID()
     private var promptRequest: UUID?
     typealias PromptGenerator = @Sendable (String, Data, SpeechCacheAccess.Configuration) async throws -> String
     private let promptGenerator: PromptGenerator
@@ -74,7 +61,7 @@ final class ImageStudioStore: ObservableObject {
         self.promptGenerator = promptGenerator
     }
 
-    var busy: Bool { generating || extracting || upscaling || preparingUpscale || describingReference }
+    var busy: Bool { generating || upscaling || preparingUpscale || describingReference }
 
     func describeReference() {
         guard !busy, let image = reference else { return }
@@ -144,8 +131,6 @@ final class ImageStudioStore: ObservableObject {
         do {
             models = try await LocalImageService.shared.models(cache: SpeechCacheAccess.configuration())
             if !models.contains(where: { $0.id == modelID }) { modelID = models.first?.id ?? "" }
-            let availability = try await LocalImageService.shared.controlAvailability(cache: SpeechCacheAccess.configuration())
-            controlAvailable = availability.union; depthAvailable = availability.depth
             error = models.isEmpty ? LocalImageError.unavailable.errorDescription : nil
         } catch { self.error = error.localizedDescription }
     }
@@ -155,7 +140,6 @@ final class ImageStudioStore: ObservableObject {
         guard let value = UInt64(seed) else { error = "随机种子必须是非负整数。"; return }
         let request = LocalImageRequest(modelID: modelID, prompt: prompt, reference: reference,
             width: width, height: height, steps: steps, seed: value,
-            control: control?.png, controlScale: Float(controlScale), controlEnd: Float(controlEnd), guidance: Float(guidance),
             negativePrompt: selectedFamily.supportsNegativePrompt ? negativePrompt : "", trueCFGScale: Float(trueCFGScale))
         let cache = SpeechCacheAccess.configuration()
         let generation = UUID()
@@ -183,10 +167,6 @@ final class ImageStudioStore: ObservableObject {
     }
 
     func stop() {
-        if extracting {
-            extraction?.cancel(); stopping = true; status = "正在停止提取…"
-            return
-        }
         guard generating || upscaling || preparingUpscale || describingReference else { return }
         stopping = true; status = "正在停止…"; task?.cancel()
     }
@@ -228,42 +208,5 @@ final class ImageStudioStore: ObservableObject {
             catch { self.error = error.localizedDescription; status = "超分失败" }
             upscaling = false; stopping = false; task = nil
         }
-    }
-
-    func setControlSource(_ data: Data) {
-        guard !generating && !describingReference else { return }
-        controlSource = data
-        refreshControl()
-    }
-
-    func refreshControl() {
-        guard !generating && !describingReference, let source = controlSource else { return }
-        extraction?.cancel()
-        let id = UUID(); extractionRevision = id
-        let kind = controlKind, w = width, h = height, cache = SpeechCacheAccess.configuration()
-        control = nil; extracting = true; stopping = false; error = nil
-        status = kind == .supplied ? "读取控制图…" : "正在\(kind.title)…"
-        extraction = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let map = try await LocalControlMapService.shared.extract(source, kind: kind, width: w, height: h, cache: cache)
-                try Task.checkCancellation()
-                guard extractionRevision == id else { return }
-                control = map
-                status = map.people.map { "已提取 \($0) 人的人体姿态" } ?? "控制图已就绪"
-            } catch is CancellationError {
-                if extractionRevision == id { status = "已停止提取" }
-            } catch {
-                if extractionRevision == id { self.error = error.localizedDescription; status = "控制图提取失败" }
-            }
-            if extractionRevision == id { extracting = false; stopping = false; extraction = nil }
-        }
-    }
-
-    func clearControl() {
-        guard !generating && !describingReference else { return }
-        extraction?.cancel(); extractionRevision = UUID(); extraction = nil
-        extracting = false; stopping = false; control = nil; controlSource = nil
-        status = ""; error = nil
     }
 }

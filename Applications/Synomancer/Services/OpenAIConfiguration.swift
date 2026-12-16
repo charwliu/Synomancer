@@ -161,33 +161,3 @@ enum OpenAIError: LocalizedError {
     case message(String)
     var errorDescription: String? { if case .message(let text) = self { text } else { nil } }
 }
-
-// Google owns this endpoint; the wire format is Chat Completions compatible.
-// Separate preferences and Keychain account prevent sending an old OpenAI key to Google.
-enum GeminiConfiguration {
-    static let baseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")!
-    static let keychainAccount = "gemini"
-
-    static func transport(apiKey: String, sendTemperature: Bool = false) throws -> OpenAIConfiguration {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { throw OpenAIError.message("Save a Gemini API key in Settings.") }
-        return OpenAIConfiguration(baseURL: baseURL, apiKey: key, useResponses: false,
-                                   sendTemperature: sendTemperature)
-    }
-
-    @MainActor static func load(in preferences: UserDefaults = .standard) throws -> OpenAIConfiguration {
-        guard preferences.bool(forKey: "geminiEnabled") else {
-            throw OpenAIError.message("Gemini is disabled in Settings.")
-        }
-        return try transport(apiKey: ChatSecrets.read(keychainAccount),
-                             sendTemperature: preferences.bool(forKey: "geminiSendTemperature"))
-    }
-
-    @MainActor static func modelIDs(in preferences: UserDefaults = .standard) -> [String] {
-        guard preferences.bool(forKey: "geminiEnabled") else { return [] }
-        return Array(Set((preferences.string(forKey: "geminiModels") ?? "")
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty })).sorted()
-    }
-}

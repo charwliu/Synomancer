@@ -1,7 +1,6 @@
-# 本地 MLX API 与 OpenAI / Gemini 模型
+# KernStride 本地 API 和 OpenAI
 
-默认聊天后端为本地 MLX。模型从聊天、ASR 和 TTS 共用的 HF_HOME 加载，
-不连接 Ollama。切换模型会复用现有会话历史。
+聊天、快捷补全和本地 API 共用进程内 KernStride 会话。仅 OpenAI 提供远程文本聊天。停用的提供方仍保留历史记录，不能发送新请求。
 
 ## App 调用 OpenAI 及兼容接口
 
@@ -44,7 +43,7 @@ API Key 仅保存在 Keychain，不写入 UserDefaults、聊天数据库、导�
 停用或删除服务后，其旧会话请求明确报错，不会自动发送给其他服务。
 全部服务都可删除；新增服务不会接管旧会话。
 
-OpenAI 兼容服务、本地模型与 Gemini 可同时使用。旧会话仍保留其提供方和服务身份。
+OpenAI 兼容服务和本地模型 可同时使用。旧会话仍保留其提供方和服务身份。
 
 主聊天和快捷补全均支持多轮文本、流式回答、最终用量和取消。
 Responses 请求使用 `store: false` 并携带本地消息历史；达到输出上限时保留部分回答、
@@ -55,54 +54,15 @@ Responses 请求使用 `store: false` 并携带本地消息历史；达到输出
 协议与认证依据：[OpenAI Docs API 概览](https://developers.openai.com/api/reference/overview)、
 [Responses 流式接口](https://developers.openai.com/api/docs/guides/streaming-responses)。
 
-## App 调用 Google Gemini
-
-设置 → **Gemini** 标签：
-
-1. 开启 **Enable Gemini models**。
-2. 从 [Google AI Studio](https://aistudio.google.com/apikey) 获取 API Key，填入密钥框。
-3. 在 **Model IDs** 每行填写一个文本生成模型 ID，或点击 **Choose API Models…**
-   获取账户模型列表后选择。模型可用性由 Google 账户决定，列表可能包含非聊天模型。
-4. 点击 **Apply Gemini Settings**，在聊天模型菜单选择 `Gemini · 模型ID`。
-
-请求固定发送到 Google 官方 Gemini 兼容端点
-`https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`，
-使用 Bearer 认证、Chat Completions SSE 和最终 token 用量。
-模型列表使用同一端点下的 `/models`。默认不发送 temperature，使用模型默认值。
-
-Gemini API Key 存入 Keychain 的独立 `gemini` 项，不写入聊天数据库或 UserDefaults。
-OpenAI 密钥、模型设置不会迁移或发送给 Google。旧 OpenAI 会话保留，
-启用并配置 OpenAI 后可选择对应模型继续；已停用的提供方请求会明确报错。
-Gemini 内部模型 ID 带 `gemini:` 前缀，请求中发送原始模型 ID。
-
-主聊天和 macOS 快捷补全均按所选模型路由。选择 Gemini 后会发送会话文本至 Google；
-失败不会自动回退，停止回答会取消网络请求。
-本次迁移保持原远程入口的文本范围，不启用图片、工具调用或音频。
-
-### Gemini 返回 HTTP 429
-
-429 可能是请求/输入 token 的短时限流，也可能是项目的每日配额或其他额度限制。
-单凭旧提示 `API HTTP 429: client error` 无法判断具体原因。
-App 现在解析错误对象、数组和 SSE 错误，显示服务端 message、`RESOURCE_EXHAUSTED` 等状态、
-配额指标/配额值以及 `Retry-After` 或 `google.rpc.RetryInfo` 中的等待时间；当前 API Key 会脱敏。
-模型列表读取失败也使用同一诊断信息。若响应没有可解析详情，仍会显示明确的限流/配额提示。
-这些提示不会自动触发重试。
-
-请在 [AI Studio 活跃限额](https://aistudio.google.com/rate-limit) 查看所选模型所属项目的限制。
-短时限流可按服务端提示等待后再试；每日额度耗尽或配额为零时，应检查该项目的配额与用量层级，
-不能仅凭短暂等待认定会恢复。限额按项目生效，同项目的不同 API Key 共用限制。
-依据：[Google 限额说明](https://aistudio.google.com/docs/rate-limits)、
-[Google 错误排查](https://aistudio.google.com/docs/troubleshooting)。
-
 ## 向其他程序提供本地模型 API
 
-设置 → **Local API** 标签 → **Local MLX API**：
+设置 → **Local API** 标签 → **KernStride API**：
 
 1. 选择端口，默认 `8080`。
 2. 点击 **Generate Access Token**，成功后显示 **New access token saved in Keychain.**。
    每次生成新的 64 位十六进制随机令牌；掩码长度相同，不能据此判断令牌没有变化。
    可用 **Show Token / Hide Token** 查看或隐藏，用 **Copy Access Token** 配置客户端。
-   这是本地服务的密钥，与 OpenAI / Gemini API Key 独立。
+   这是本地服务的密钥，与 OpenAI API Key 独立。
 3. 点击 **Start Local API**。必要时通过目录选择器授权 HF_HOME。
    运行或启动中不能替换令牌，需先 **Stop Local API**。已运行时仍可查看和复制。
 
@@ -121,18 +81,18 @@ App 现在解析错误对象、数组和 SSE 错误，显示服务端 message、
 
 支持：
 
-- `GET /v1/models`：仅列出本机完整、受支持的 MLX 模型。
+- `GET /v1/models`：仅列出本机完整、受支持的 KernStride 模型。
 - `POST /v1/chat/completions`：普通 JSON 回答和 `stream: true` SSE 回答。
 - 多轮字符串消息，角色 `system`、`developer`、`user`、`assistant`。
-- `temperature`、`top_p`、`max_tokens` 或 `max_completion_tokens`（1–8192）、
+- `temperature`（省略时为 0，遵循本地 MTP 开关）、`top_p`、`max_tokens` 或 `max_completion_tokens`（1–8192）、
   `stop` 字符串或至多四个字符串、`n: 1`、`stream_options.include_usage`。
 - 真实 token 用量、`finish_reason: stop/length`，流结束标记 `[DONE]`。
 
-仅暴露本地 MLX，不代理云端模型，也不产生 OpenAI / Gemini API 费用。
+仅暴露本地 KernStride，不代理云端模型，也不产生 OpenAI API 费用。
 本地服务使用 Chat Completions，未实现 `/v1/responses`、工具调用、媒体输入、
 结构化输出或 embedding。未支持的参数返回 HTTP 400，而不是被静默忽略。
 客户端须发送带 Content-Length 的 HTTP/1.x JSON 请求，单次正文至多 1 MiB。
-聊天、快捷补全及 API 共用串行 MLX 生成器，忙时请求排队；关闭客户端或服务会取消推理。
+聊天、快捷补全及 API 共用串行 KernStride 生成器，忙时请求排队；关闭客户端或服务会取消推理。
 
 列出模型：
 
@@ -153,8 +113,8 @@ client = OpenAI(
     api_key=os.environ["LOCAL_API_TOKEN"],
 )
 stream = client.chat.completions.create(
-    model="mlx-community/Qwen2-VL-2B-Instruct-4bit",
-    messages=[{"role": "user", "content": "解释一下 MLX。"}],
+    model="Synomancer/Qwen4-35B-A3B-oQ4e-mtp-bf16",
+    messages=[{"role": "user", "content": "解释一下 KernStride。"}],
     max_completion_tokens=512,
     stream=True,
     stream_options={"include_usage": True},
@@ -165,67 +125,3 @@ for chunk in stream:
     elif chunk.usage:
         print("\n", chunk.usage)
 ```
-
-## 验证
-
-构建 Release 后运行：
-
-```sh
-python3 Tests/run-asr-tests.py \
-  --derived-data .build/DerivedData --source-packages .build/SourcePackages \
-  --configuration Release --cache ~/.cache/huggingface/hub --chat-api
-
-python3 Tests/run-asr-tests.py \
-  --derived-data .build/DerivedData --source-packages .build/SourcePackages \
-  --configuration Release --cache ~/.cache/huggingface/hub --chat-store
-```
-
-`--chat-api` 使用真实缓存模型和真实 loopback TCP/HTTP 测试本地模型列表、认证、
-错误响应、普通/流式推理、stop、用量、客户端断开取消及监听器重启。
-OpenAI Responses/Chat Completions 客户端使用受控 HTTP 夹具验证请求格式、中文 SSE、
-多行事件、CRLF、401/429、生成失败、断流和取消；不访问真实账户或读取个人 API Key。
-Gemini 回归额外验证 Google 端点、独立配置和密钥账户、消息历史与最终用量。
-OpenAI 回归验证官方默认地址、Responses 默认值、Chat Completions 切换、独立密钥账户、
-输出上限用量，以及开关和模型列表与 Gemini 的隔离。Base URL 回归额外验证地址校验、
-端点切换与密钥隔离、Keychain 读取失败时不删除原密钥、无效草稿不落盘和错误密钥脱敏。
-真实 loopback HTTP 夹具覆盖自定义路径下的模型列表、两种流式协议、最终用量、
-有/无 Bearer 认证，并验证 301/302/303/307/308 重定向的目标收到零请求。
-多服务回归检查旧配置迁移、重载、同地址不同密钥、同名模型、服务改名和停用/删除后不回退；
-两台 loopback HTTP 服务使用不同密钥和 API 模式，验证生产路由发送原始模型 ID 到正确端点。
-这些远程协议检查使用 HTTP 夹具；真实账户调用需在 App 设置中配置各自的 API Key 后验证。
-仅运行协议测试可使用 `--remote-api-only`，需要 loopback 网络权限，无需本地权重或个人密钥。
-`--remote-store-only --cache <HF缓存>` 独立验证 OpenAI / Gemini 模型选择和旧会话保留，
-只扫描缓存，不加载权重推理；还验证服务名称显示、同名模型身份、主聊天/快捷补全路由与删除后的会话保留。
-
-`--chat-store` 使用内存 SwiftData 和独立设置验证旧会话保留、主聊天/快捷补全的真实 MLX 推理、
-停止后重启，以及混合模型列表、远程模型选择和远程调用禁用时不会回退至本地模型。
-还检查同名远程模型的提供方隔离、HF_HOME 不可用时仅使用远程模型，以及关闭提供方后不回退。
-这些测试共用一个测试可执行文件，请顺序运行。
-
-远程协议依据：[Google Gemini 兼容接口](https://ai.google.dev/gemini-api/docs/openai)。
-
-缓存中兼容的 Qwen OptiQ 模型在请求 `temperature: 0`、App 设置启用
-**Use Local Qwen MTP** 时自动使用本地 MTP sidecar。其他温度保持普通采样；
-缺失 sidecar 时使用主模型，最终 `usage` 使用真实生成 token 数。
-详细格式与限制见 [MLXModelLibrary.md](MLXModelLibrary.md)。
-
-## 人工验证设置与真实兼容服务
-
-以下步骤由使用者在 App 中操作；合成 HTTP 回归不等同于真实服务通过。
-
-1. 退出并重新打开新构建。设置应有 General、Models、OpenAI、Gemini、Speech、Local API 六页；
-   各页可独立滚动，Cancel / Save 固定在顶部。
-2. 在 OpenAI 页配置服务 A，再用 Add Service 配置服务 B。为两者设置不同名称、
-   各自的 Base URL 和 API Key，并添加同一个真实可用的文本模型 ID。
-   Base URL 填 API 根地址，不带 `/responses` 或 `/chat/completions`；仅支持 Chat Completions 的服务关闭 Use Responses API。
-3. 确认名称和地址可以全选替换、粘贴和逐字修改，API Key 显示为掩码。切到其他页再回来，
-   草稿应保留。保存并重新打开设置，服务及各自参数应恢复；错误原因应在窗口中显示。
-4. 在聊天模型菜单分别选择 `A · 同名模型`、`B · 同名模型`，各新建会话。
-   先要求“记住代码 PINE-472，并从 1 数到 40”，确认文字逐步出现；
-   再问“上轮的代码是什么？只回复代码”，应得到 PINE-472。
-5. 对需要认证的服务，若可恢复原密钥，可将 B 的密钥临时替换成无效测试串并应用：
-   应只有 B 认证失败，A 仍能推理；随后恢复 B 并确认成功。不要将 A 的真实密钥发送给 B。
-6. 改动 A 的 Base URL 时，旧地址密钥应立即清空，不应带到新目的地。
-   使用 Cancel 放弃此草稿，再打开应恢复原设置。不要将未知测试地址应用到真实会话。
-7. 停用 B 并应用，B 的旧会话应明确报错，A 继续正常；重新启用 B 后恢复。
-   反馈结果时只需说明服务代号、模型和失败步骤，不要提供密钥或含凭证的日志。

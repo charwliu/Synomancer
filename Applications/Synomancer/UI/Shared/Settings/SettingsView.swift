@@ -17,7 +17,6 @@ struct SettingsView: View {
     @Binding var defaultModel: String
     @Binding var appUserInitials: String
     @Binding var voiceIdentifier: String
-    @Binding var geminiKey: String
     var openAISettings: OpenAISettingsState
     var save: () -> ()
     var refreshModels: () -> ()
@@ -26,9 +25,8 @@ struct SettingsView: View {
     var voices: [AVSpeechSynthesisVoice]
     
     @AppStorage("speechBackend") private var speechBackend = "system"
-    @AppStorage(GGUFMemoryPolicy.expertBudgetKey) private var expertCacheGiB = GGUFMemoryPolicy.defaultExpertGiB
-    @AppStorage(LocalQwenMTP.enabledKey) private var mtpEnabled = true
-    @AppStorage(LocalQwenMTP.temperatureKey) private var localTemperature = 0.6
+    @AppStorage(LocalChatPreferences.enabledKey) private var mtpEnabled = LocalChatPreferences.defaultMTP
+    @AppStorage(LocalChatPreferences.temperatureKey) private var localTemperature = LocalChatPreferences.defaultTemperature
     @AppStorage(LocalChatOutputLimit.key) private var localChatOutputLimit = LocalChatOutputLimit.defaultValue
     @AppStorage("appleIntelligenceEffectEnabled") private var intelligenceEffectEnabled = true
     @State private var deleteConversationsDialog = false
@@ -37,7 +35,7 @@ struct SettingsView: View {
     @State private var selectedTab = SettingsTab.general
 
     private enum SettingsTab: Hashable {
-        case general, library, models, openAI, gemini, speech, localAPI
+        case general, library, models, openAI, speech, localAPI
     }
 
     var body: some View {
@@ -67,9 +65,6 @@ struct SettingsView: View {
                 Form { OpenAISettings(refreshModels: refreshModels, state: openAISettings) }
                     .formStyle(.grouped)
                     .tabItem { Label("OpenAI", systemImage: "network") }.tag(SettingsTab.openAI)
-                Form { GeminiSettings(refreshModels: refreshModels, apiKey: $geminiKey) }
-                    .formStyle(.grouped)
-                    .tabItem { Label("Gemini", systemImage: "sparkles") }.tag(SettingsTab.gemini)
                 speechSettings
                     .tabItem { Label("Speech", systemImage: "waveform") }.tag(SettingsTab.speech)
                 Form { LocalChatAPISettings() }
@@ -118,7 +113,7 @@ struct SettingsView: View {
                 Text("Models are loaded directly from HF_HOME on this device.")
                     .font(.caption).foregroundStyle(.secondary)
                 if localModels.isEmpty {
-                    Text("No chat model found. Choose HF_HOME or configure OpenAI or Gemini.")
+                    Text("No chat model found. Choose HF_HOME or configure OpenAI.")
                         .foregroundStyle(.secondary)
                 } else {
                     Picker("Default Model", selection: $defaultModel) {
@@ -137,20 +132,19 @@ struct SettingsView: View {
                 }
                 Text("Applies to the next local chat response, including tokens used for thinking. The model’s context window can reduce the available output.")
                     .font(.caption).foregroundStyle(.secondary)
-                Stepper("Flash-Next 专家缓存：\(min(expertCacheGiB, GGUFMemoryPolicy.maximumExpertGiB)) GiB",
-                        value: $expertCacheGiB, in: 0...GGUFMemoryPolicy.maximumExpertGiB)
-                Text("下次请求生效。0 表示不保留专家缓存；较大的缓存通常更快。此预算不包含基础权重、上下文、视觉模型和系统文件缓存。PLE 查找表始终按需读取。")
-                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Use Local Qwen MTP", isOn: $mtpEnabled)
                 HStack {
                     Text("Local Chat Temperature")
                     Slider(value: $localTemperature, in: 0...2, step: 0.1)
                     Text(localTemperature, format: .number.precision(.fractionLength(1))).monospacedDigit()
                 }
-                Button("Use Temperature 0 for MTP") { localTemperature = 0 }
-                Text("MTP uses a compatible Qwen model’s local draft weights at temperature 0. Other models and temperatures use ordinary generation. Completion shortcuts and API requests keep their own temperature.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("MTP can produce a different continuation from ordinary greedy generation. Turn it off when exact reproducibility matters.")
+                if !mtpEnabled || localTemperature != 0 {
+                    Button("恢复默认设置（温度 0，开启 MTP）") {
+                        localTemperature = LocalChatPreferences.defaultTemperature
+                        mtpEnabled = LocalChatPreferences.defaultMTP
+                    }
+                }
+                Text("MTP 需要温度为 0 且模型带有草稿权重。每条本地回答下方会显示实际状态和草稿接受数。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("System prompt") {
@@ -202,10 +196,9 @@ struct SettingsView: View {
         systemPrompt: .constant("You are an intelligent assistant solving complex problems. You are an intelligent assistant solving complex problems. You are an intelligent assistant solving complex problems."),
         vibrations: .constant(true),
         colorScheme: .constant(.light),
-        defaultModel: .constant("mlx-community/Qwen2-VL-2B-Instruct-4bit"),
+        defaultModel: .constant("Synomancer/Qwen4-35B-A3B-oQ4e-mtp-bf16"),
         appUserInitials: .constant("AM"),
         voiceIdentifier: .constant("sample"),
-        geminiKey: .constant(""),
         openAISettings: OpenAISettingsState(),
         save: {},
         refreshModels: {},

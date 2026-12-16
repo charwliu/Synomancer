@@ -9,7 +9,7 @@ enum ReaderAIAnswerTitleGenerator {
 
     static func generateLocally(markdown: String, modelID: String) async throws -> String? {
         try Task.checkCancellation()
-        let result = try await ChatGenerationService.generate(modelID: modelID, provider: .mlx, messages: messages(markdown),
+        let result = try await ChatGenerationService.generate(modelID: modelID, provider: .kernstride, messages: messages(markdown),
                                                               temperature: 0.2, maxLocalTokens: 512, onUpdate: { _, _ in })
         return title(from: result)
     }

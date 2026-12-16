@@ -1,0 +1,35 @@
+# KernStride 集成
+
+请先按 [构建步骤](../README.md#构建) 生成运行库和 macOS Release 包。模型文件保留在用户选择的 HF_HOME。应用支持 Hugging Face 根目录、hub 和本地快照。切换版本无需删除原有模型、会话或密钥。
+
+| 功能 | 模型与运行方式 |
+| --- | --- |
+| 聊天、快捷补全、本地文本 API | Qwen4-35B-A3B。推荐 `Synomancer/Qwen4-35B-A3B-oQ4e-mtp-bf16`。支持兼容的 8bit、官方 BF16 和 GGUF 文本模型。 |
+| 图片理解 | 使用含视觉塔和预处理配置的 Qwen4 快照。每次请求最多 8 张图片。 |
+| 生图、参考图编辑 | Qwen-Image 2.1。可选 `Synomancer/Qwen-Image-2.1-KS-Q4`。尺寸为 256–2048 的 32 倍数。保留 Apple VideoToolbox 超分。 |
+| 语音输入 | KernStride 使用 macOS 已安装的离线识别资源，语言按系统首选语言和地区选择。 |
+| 朗读 | macOS 已安装的音色，或聊天设置中的 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` BF16 快照，需包含 speech_tokenizer。按文本段合成后播放。 |
+| 远程文本 | [OpenAI Responses 和 Chat Completions](ChatAPI.md)，各服务保留独立地址和凭据。 |
+
+聊天用的 Safetensors 快照需要 `model.safetensors.index.json`，索引中的分片必须位于快照根目录。GGUF 文本模型需要 v3 格式和 `qwen4exp` 架构。扫描时在文件头的前 64 KiB 内查找架构信息，同一目录按文件名选择首个匹配的文件。完整权重由引擎在加载时校验。
+
+## 生命周期
+
+`LocalChatService` 独占 `libks_chat.dylib` 的 C++ 会话。通过 `ks_chat_run_v1` 传递结构化角色和正文。模板控制符与用户文本分别编码。上下文上限为 65,536 个词元。温度为零且有兼容的 BF16 草稿文件时可启用 MTP。采样、停止串、流式输出和取消共用同一回调。取消或异常会释放会话。前缀完全匹配时可复用文本状态。
+
+本地聊天默认温度为 0，默认开启 MTP。已有的温度和开关设置会保留，可在设置的 Models 页恢复默认值。主模型接受至少一个草稿词元后，回答下方显示“MTP · 已生效”。完成后显示接受数和提议数。已验证但未接受、未产生草稿、手动关闭、温度非零和缺少权重分别标明。旧消息和 OpenAI 回答不补写状态。
+
+生成图片前先释放聊天会话。图像和语音通过应用内的 Helpers/kernstride 和 ks_speech_worker 执行，不要求启动 HTTP 服务。任务临时文件位于独立目录，结束时清理。用户另行启用的 Local API 只提供回环文本对话。
+
+旧 mlx 提供方标识映射到本地入口，但仅列出 KernStride 支持的模型。旧 Gemini 和 Ollama 会话可读取，生成时提示重新选择。未配置本地模型时仍可使用已配置的 OpenAI 服务。历史模型库、旧测试和转换工具不参与 App 构建。
+
+## 验证
+
+从 Synomancer 仓库执行。前两项不需要真实权重，OpenAI 测试使用本机回环模拟响应。第三项可加一张测试图片路径。第四项需要在新的可写测试目录中放置 input.png，并安装中文系统音色及离线识别资源。
+
+```sh
+Tests/run-kernstride-tests.sh
+python3 Tests/run-swiftdata-tests.py
+Tests/run-kernstride-tests.sh "$HF_HOME" Synomancer/Qwen4-35B-A3B-oQ4e-mtp-bf16
+Tests/run-kernstride-media.sh "$HF_HOME" "$TEST_DIRECTORY"
+```

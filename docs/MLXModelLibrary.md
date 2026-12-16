@@ -1,3 +1,5 @@
+> **历史实现**　此页保留迁移前的设计、授权信息和测量记录。当前版本请看 [KernStride 集成说明](KernStride.md)。
+
 # MLX 模型库版本
 
 Synomancer 的 Xcode 构建使用 `ml-explore/mlx-swift-lm` 的 Qwen4 支持分支快照。

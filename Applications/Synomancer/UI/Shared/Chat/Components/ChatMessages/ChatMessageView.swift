@@ -18,6 +18,23 @@ struct ChatMessageView: View {
     @Binding var editMessage: MessageSD?
     @State private var mouseHover = false
     
+    @ViewBuilder
+    private func generationMetrics(_ speed: Double?) -> some View {
+        if let speed, speed.isFinite, speed > 0 {
+            HStack(spacing: 6) {
+                if !message.done { Text("≈") }
+                Text("\(speed, format: .number.precision(.fractionLength(1))) tokens/s")
+                if message.done, let count = message.completionTokens {
+                    Text("· \(count) tokens")
+                }
+            }
+            .help("生成中为估算值，完成后为引擎统计值，不含加载和预填充。")
+        }
+        if let status = message.mtpStatus {
+            Text(status).help("接受数 / 提议数。主模型接受至少一个草稿词元后显示已生效。")
+        }
+    }
+
     var roleName: String  {
         let userInitialsNotEmpty = userInitials != "" ? userInitials : "AM"
         return message.role == "user" ? userInitialsNotEmpty.uppercased() : "AI"
@@ -70,19 +87,16 @@ struct ChatMessageView: View {
                         .background(RoundedRectangle(cornerRadius: 25).fill(.regularMaterial))
                 })
             }
-            if message.role == "assistant",
-               let speed = message.done ? message.tokensPerSecond : message.liveTokensPerSecond,
-               speed.isFinite, speed > 0 {
-                HStack(spacing: 6) {
-                    if !message.done { Text("≈") }
-                    Text("\(speed, format: .number.precision(.fractionLength(1))) tokens/s")
-                    if message.done, let count = message.completionTokens {
-                        Text("· \(count) tokens")
+            if message.role == "assistant" {
+                let speed = message.done ? message.tokensPerSecond : message.liveTokensPerSecond
+                if speed != nil || message.mtpStatus != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { generationMetrics(speed) }
+                        VStack(alignment: .leading, spacing: 3) { generationMetrics(speed) }
                     }
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    .padding(.top, 6)
                 }
-                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                .padding(.top, 6)
-                .help("本地生成速度，不含加载和提示词处理；生成中为估算值，完成后为引擎统计值。")
             }
 #if os(macOS)
             HStack(spacing: 0) {

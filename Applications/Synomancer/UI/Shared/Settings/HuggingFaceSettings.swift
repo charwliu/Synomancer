@@ -15,11 +15,11 @@ struct HuggingFaceSettings: View {
                 .disabled(downloads.busy)
             Button("Choose HF_HOME Folder…") { selecting = true }.disabled(downloads.busy)
             Button("Use Default HF_HOME") { home = SpeechCacheAccess.defaultPath }.disabled(downloads.busy)
-            Text("聊天、图像、ASR 和 TTS 共用此缓存。选择一次文件夹以授予访问权限；支持 huggingface 或 hub 根目录。")
+            Text("聊天、图像和 Qwen3-TTS 共用此缓存。选择一次文件夹以授予访问权限；支持 huggingface 或 hub 根目录。")
                 .font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("下载 HF 模型") {
-                Button("Muse Glimmer 30B MXFP8 · Native") {
-                    downloads.repository = "mlx-community/Muse-Glimmer-30B-mxfp8"
+                Button("KernStride · Qwen4 35B oQ4e") {
+                    downloads.repository = "Synomancer/Qwen4-35B-A3B-oQ4e-mtp-bf16"
                     downloads.revision = "main"
                     downloads.allFiles = false
                 }.disabled(downloads.busy)
@@ -29,7 +29,7 @@ struct HuggingFaceSettings: View {
                 Text("Token 仅保留在本次 App 会话中。受限仓库还需在 Hugging Face 网页接受访问条款。")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("下载全部仓库文件", isOn: $downloads.allFiles).disabled(downloads.busy)
-                Text("默认下载模型文件；已知 FLUX 仓库只下载分组件，避免重复整包。完成的文件会复用，中断可继续下载。模型需与 App 支持的格式兼容。")
+                Text("默认下载模型文件；完成的文件会复用，中断可继续下载。模型需与 App 支持的格式兼容。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let plan = downloads.plan {
                     Text("\(plan.files.count) 个文件 · \(ByteCountFormatter.string(fromByteCount: plan.bytes, countStyle: .file))")

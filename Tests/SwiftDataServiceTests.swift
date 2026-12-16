@@ -12,14 +12,17 @@ struct SwiftDataServiceTests {
             let context = ModelContext(container)
             if CommandLine.arguments[1] == "--seed-providers" {
                 for (name, provider) in [("gemini:test", ModelProvider.gemini), ("openai:legacy", .openai),
-                                         ("mlx-community/test", .mlx), ("llama:latest", .ollama)] {
+                                         ("mlx-community/test", .kernstride), ("llama:latest", .ollama)] {
                     let model = LanguageModelSD(name: name, modelProvider: provider)
                     model.providerID = nil // Model rows from before the stable string field.
                     let conversation = ConversationSD(name: name)
                     conversation.model = model
                     context.insert(model); context.insert(conversation)
+                    let reply = MessageSD(content: "saved reply", role: "assistant", done: true)
+                    reply.conversation = conversation
+                    context.insert(reply)
                 }
-                context.insert(LanguageModelSD(name: "local-folder", modelProvider: .mlx))
+                context.insert(LanguageModelSD(name: "local-folder", modelProvider: .kernstride))
                 try context.save()
             } else {
                 let models = try context.fetch(FetchDescriptor<LanguageModelSD>())
@@ -27,13 +30,16 @@ struct SwiftDataServiceTests {
                 for model in models {
                     let expected: ModelProvider = model.name.hasPrefix("gemini:") ? .gemini
                         : model.name.hasPrefix("openai:") ? .openai
-                        : model.name == "llama:latest" ? .ollama : .mlx
+                        : model.name == "llama:latest" ? .ollama : .kernstride
                     precondition(model.provider == expected)
                     _ = model.displayName
                     model.provider = expected
                 }
                 let conversations = try context.fetch(FetchDescriptor<ConversationSD>())
                 precondition(conversations.count == 4)
+                let replies = try context.fetch(FetchDescriptor<MessageSD>())
+                precondition(replies.count == 4 && replies.allSatisfy { $0.content == "saved reply" })
+                precondition(replies.allSatisfy { $0.mtpStatus == nil })
                 try context.save()
                 print("PASS: providers and conversations survive a separate process without reading legacy enum")
             }
@@ -62,10 +68,14 @@ struct SwiftDataServiceTests {
         expect(try service.getConversation(conversation.id)?.model?.name == model.name, "relationships")
 
         later.content = "updated"
+        later.mtpStatus = "MTP · 已生效 · 接受 2/4"
         try service.updateMessage(later)
         let freshContext = ModelContext(container)
         let savedMessages = try freshContext.fetch(FetchDescriptor<MessageSD>())
         expect(savedMessages.contains { $0.content == "updated" }, "saved edits visible to a fresh context")
+
+        expect(savedMessages.first { $0.role == "assistant" }?.mtpStatus == "MTP · 已生效 · 接受 2/4", "saved MTP status")
+        expect(savedMessages.first { $0.role == "user" }?.mtpStatus == nil, "no invented MTP status")
 
         let first = CompletionInstructionSD(name: "first", keyboardCharacterStr: "f", instruction: "one", order: 0)
         let second = CompletionInstructionSD(name: "second", keyboardCharacterStr: "s", instruction: "two", order: 1)
@@ -98,7 +108,7 @@ struct SwiftDataServiceTests {
         let reopenedConversations = try reopened.fetchConversations()
         expect(reopenedConversations.map(\.name) == ["Renamed conversation"], "renamed title survives disk reopen")
         expect(reopenedConversations.first?.updatedAt == originalDate, "renaming preserves history order")
-        print("12 SwiftData persistence regressions passed")
+        print("14 SwiftData persistence regressions passed")
     }
 
     private static func expect(_ condition: Bool, _ description: String) {

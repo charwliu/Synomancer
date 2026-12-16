@@ -93,7 +93,7 @@ enum OpenAIEndpointTests {
         precondition(official == "openai")
         let custom = try normalize("https://api.fixture.invalid/proxy/v1")
         let account = OpenAIConfiguration.keychainAccount(for: custom)
-        precondition(account != official && account != GeminiConfiguration.keychainAccount)
+        precondition(account != official && account != "gemini")
         try check(account == OpenAIConfiguration.keychainAccount(for: try normalize(custom.absoluteString + "/")))
         for other in ["https://api.fixture.invalid/other/v1", "https://api.fixture.invalid:8443/proxy/v1", "https://other.fixture.invalid/proxy/v1"] {
             try check(account != OpenAIConfiguration.keychainAccount(for: try normalize(other)))

@@ -7,7 +7,7 @@ extension Notification.Name {
 
 @MainActor final class HFModelDownloadStore: ObservableObject {
     static let shared = HFModelDownloadStore()
-    @Published var repository = "black-forest-labs/FLUX.2-dev" { didSet { if oldValue != repository { plan = nil } } }
+    @Published var repository = "Synomancer/Qwen-Image-2.1-KS-Q4" { didSet { if oldValue != repository { plan = nil } } }
     @Published var revision = "main" { didSet { if oldValue != revision { plan = nil } } }
     @Published var token = "" { didSet { if oldValue != token { plan = nil } } }
     @Published var allFiles = false { didSet { if oldValue != allFiles { plan = nil } } }

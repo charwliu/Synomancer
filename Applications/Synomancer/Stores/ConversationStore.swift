@@ -122,6 +122,7 @@ final class ConversationStore {
         if let message = activeMessage {
             message.done = true
             message.liveTokensPerSecond = nil
+            message.mtpStatus = nil
             try? swiftDataService.updateMessage(message)
         }
         activeMessage = nil
@@ -189,17 +190,22 @@ final class ConversationStore {
                     preferences: preferences, openAIServiceID: openAIServiceID,
                     expectedGenerationEndpoint: expectedGenerationEndpoint, maxLocalTokens: LocalChatOutputLimit.load(in: preferences),
                     onProgress: { [self] label, fraction in
-                    Task { @MainActor in
-                        guard self.requestID == request, self.receivedTokens == 0 else { return }
-                        self.loadingProgress = (label, fraction)
-                    }
-                }) { [self] text, count in
+                        Task { @MainActor in
+                            guard self.requestID == request, self.receivedTokens == 0 else { return }
+                            self.loadingProgress = (label, fraction)
+                        }
+                    }, onMTP: { [self] status in
+                        Task { @MainActor in
+                            guard self.requestID == request else { return }
+                            self.activeMessage?.mtpStatus = status
+                        }
+                    }) { [self] text, count in
                     Task { @MainActor in
                         guard self.requestID == request, count > self.receivedTokens else { return }
                         self.loadingProgress = nil
                         self.receivedTokens = count
                         self.activeMessage?.content = text
-                        if provider == .mlx {
+                        if provider == .kernstride {
                             let now = ContinuousClock.now
                             if let first = self.firstTokenUpdate {
                                 let elapsed = first.duration(to: now).components
@@ -219,8 +225,11 @@ final class ConversationStore {
                 loadingProgress = nil
                 assistant.content = result.text
                 assistant.liveTokensPerSecond = nil
-                if provider == .mlx, result.tokensPerSecond.isFinite, result.tokensPerSecond > 0 {
-                    assistant.tokensPerSecond = result.tokensPerSecond
+                if provider == .kernstride {
+                    assistant.mtpStatus = result.mtpStatus
+                    if result.tokensPerSecond.isFinite, result.tokensPerSecond > 0 {
+                        assistant.tokensPerSecond = result.tokensPerSecond
+                    }
                     assistant.completionTokens = result.completionTokens
                 }
                 assistant.done = true
@@ -235,6 +244,7 @@ final class ConversationStore {
                 guard requestID == request else { return }
                 assistant.liveTokensPerSecond = nil
                 loadingProgress = nil
+                assistant.mtpStatus = nil
                 assistant.error = !(error is CancellationError)
                 assistant.done = true
                 try? swiftDataService.updateMessage(assistant)

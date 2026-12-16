@@ -46,7 +46,7 @@ struct HFModelDownloadService: Sendable {
             !part.isEmpty && part != "." && part != ".." && part.count <= 96
                 && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }
         }), let repo = HuggingFace.Repo.ID(rawValue: value) else {
-            throw HFDownloadError.invalid("仓库名需为 namespace/model，例如 black-forest-labs/FLUX.2-dev。")
+            throw HFDownloadError.invalid("仓库名需为 namespace/model，例如 Synomancer/Qwen-Image-2.1-KS-Q4。")
         }
         return repo
     }
@@ -59,11 +59,6 @@ struct HFModelDownloadService: Sendable {
     }
     static func wanted(_ path: String, repository: String, allFiles: Bool) -> Bool {
         if allFiles { return true }
-        let flux = ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.2-dev", "mlx-community/FLUX.2-klein-9B"]
-        if flux.contains(repository) {
-            return path == "model_index.json" || path.hasPrefix("README") || path.hasPrefix("LICENSE") ||
-                ["transformer/", "vae/", "text_encoder/", "text_encoder_2/", "tokenizer/", "tokenizer_2/", "scheduler/", "processor/"].contains(where: path.hasPrefix)
-        }
         return ["json", "safetensors", "model", "txt", "jinja", "tiktoken", "bin", "mlmodel", "gguf", "md"].contains((path as NSString).pathExtension.lowercased())
     }
     private func client(token: String, cache: HubCache? = nil) -> HubClient {

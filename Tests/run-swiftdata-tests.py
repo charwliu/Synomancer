@@ -34,9 +34,16 @@ with tempfile.TemporaryDirectory(prefix='synomancer-swiftdata-') as scratch:
     # new schema. In-memory containers cannot exercise this migration path.
     legacy_test = Path(scratch) / 'LegacyWriter.swift'
     test_source = (root / 'Tests/SwiftDataServiceTests.swift').read_text()
-    test_source = '\n'.join(line for line in test_source.splitlines() if 'model.providerID = nil' not in line)
-    legacy_test.write_text(test_source.replace('.provider', '.modelProvider').replace('"local-folder"', '"mlx-community/local-folder"'))
+    test_source = '\n'.join(line for line in test_source.splitlines() if 'model.providerID = nil' not in line and '.mtpStatus' not in line)
+    legacy_message = Path(scratch) / 'MessageSD.swift'
+    message_source = (root / 'Applications/Synomancer/SwiftData/Models/MessageSD.swift').read_text()
+    legacy_message.write_text(message_source.replace('    var mtpStatus: String? = nil\n', ''))
+    legacy_provider = Path(scratch) / 'LanguageModel.swift'
+    legacy_provider.write_text((root / 'Applications/Synomancer/Models/LanguageModel.swift').read_text().replace('case kernstride', 'case mlx'))
+    legacy_test.write_text(test_source.replace('.kernstride', '.mlx').replace('.provider', '.modelProvider').replace('"local-folder"', '"mlx-community/local-folder"'))
     legacy_sources = [root / 'Tests/Fixtures/LegacyLanguageModelSD.swift' if path.name == 'LanguageModelSD.swift'
+                      else legacy_message if path.name == 'MessageSD.swift'
+                      else legacy_provider if path.name == 'LanguageModel.swift'
                       else legacy_test if path.name == 'SwiftDataServiceTests.swift' else path for path in sources]
     legacy_executable = Path(scratch) / 'legacy-writer'
     subprocess.run([

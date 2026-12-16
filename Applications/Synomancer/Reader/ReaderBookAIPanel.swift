@@ -337,7 +337,7 @@ final class ReaderBookAIConversation {
                     let result: LocalChatResult
                     switch destination {
                     case .local(let modelID):
-                        result = try await ChatGenerationService.generate(modelID: modelID, provider: .mlx, messages: messages,
+                        result = try await ChatGenerationService.generate(modelID: modelID, provider: .kernstride, messages: messages,
                                                                           maxLocalTokens: limit, reuseLocalPromptCache: !self.isPrivate,
                                                                           onUpdate: { _, _ in })
                     case .external(let model):
@@ -637,7 +637,7 @@ private struct ReaderSourceAIChat: View {
 
     private var availableModels: [LanguageModelSD] {
         if remoteModelsOnly { return conversation.isPrivate ? [] : remoteModels }
-        return models.models.filter { $0.isAvailable && (!conversation.isPrivate || $0.provider == .mlx) }
+        return models.models.filter { $0.isAvailable && (!conversation.isPrivate || $0.provider == .kernstride) }
     }
 
     private var selectedModel: LanguageModelSD? {
@@ -646,11 +646,11 @@ private struct ReaderSourceAIChat: View {
 
     private var titleModel: ReaderAIAnswerSaveView.TitleModel? {
         if let model = selectedModel, model.isAvailable {
-            if model.provider == .mlx { return .local(model.requestModelID) }
+            if model.provider == .kernstride { return .local(model.requestModelID) }
             if let external = try? externalModel(for: model) { return .external(external) }
         }
         guard !remoteModelsOnly else { return nil }
-        return models.models.first { $0.provider == .mlx && $0.isAvailable }.map { .local($0.requestModelID) }
+        return models.models.first { $0.provider == .kernstride && $0.isAvailable }.map { .local($0.requestModelID) }
     }
 
     var body: some View {
@@ -747,8 +747,8 @@ private struct ReaderSourceAIChat: View {
                 if models.models.isEmpty { try await models.loadModels() }
                 guard !Task.isCancelled, !conversation.closed else { return }
                 if selectedModel == nil {
-                    let preferredLocal = models.selectedModel.flatMap { $0.provider == .mlx ? $0 : nil }
-                    conversation.modelName = preferredLocal?.name ?? models.models.first { $0.provider == .mlx && $0.isAvailable }?.name
+                    let preferredLocal = models.selectedModel.flatMap { $0.provider == .kernstride ? $0 : nil }
+                    conversation.modelName = preferredLocal?.name ?? models.models.first { $0.provider == .kernstride && $0.isAvailable }?.name
                 }
             } catch is CancellationError {
                 return
@@ -907,7 +907,7 @@ private struct ReaderSourceAIChat: View {
     }
 
     private func send(_ submission: ReaderBookAIConversation.Submission, with model: LanguageModelSD) {
-        if model.provider == .mlx {
+        if model.provider == .kernstride {
             conversation.send(submission, to: .local(modelID: model.requestModelID))
             return
         }
@@ -928,7 +928,7 @@ private struct ReaderSourceAIChat: View {
               summaryPreparation == nil, sourcePreparation == nil else { return }
         let destination: ReaderBookAIConversation.Destination
         do {
-            if model.provider == .mlx { destination = .local(modelID: model.requestModelID) }
+            if model.provider == .kernstride { destination = .local(modelID: model.requestModelID) }
             else if !conversation.isPrivate, let external = try externalModel(for: model) { destination = .external(external) }
             else { return }
         } catch {

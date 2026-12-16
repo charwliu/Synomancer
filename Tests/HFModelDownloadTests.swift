@@ -94,8 +94,8 @@ import CryptoKit
             catch HFDownloadError.invalid { }
         }
         precondition(!HFModelDownloadService.validPath("a/../bad") && !HFModelDownloadService.validPath("/bad"))
-        precondition(!HFModelDownloadService.wanted("flux2-dev.safetensors", repository: "black-forest-labs/FLUX.2-dev", allFiles: false))
-        precondition(HFModelDownloadService.wanted("transformer/model.safetensors", repository: "black-forest-labs/FLUX.2-dev", allFiles: false))
+        precondition(!HFModelDownloadService.wanted("training.py", repository: "Synomancer/Qwen-Image-2.1-KS-Q4", allFiles: false))
+        precondition(HFModelDownloadService.wanted("transformer/model.safetensors", repository: "Synomancer/Qwen-Image-2.1-KS-Q4", allFiles: false))
         // A server that ignores Range must restart rather than append duplicates.
         let payload = Data(repeating: 65, count: 4096)
         let oid = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
@@ -130,6 +130,6 @@ import CryptoKit
         catch { }
         let cancelledBytes = try cancelPath.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         precondition(cancelledBytes > 0)
-        print("PASS: live cancellation retains partial; path and FLUX filter checks")
+        print("PASS: live cancellation retains partial; path and model file filter checks")
     }
 }

@@ -21,19 +21,19 @@ final class LanguageModelSD: Identifiable {
     var provider: ModelProvider {
         get {
             switch providerID {
-            case "mlx": return .mlx
+            case "mlx", "kernstride": return .kernstride
             case "gemini": return .gemini
             case "openai": return .openai
             case "ollama": return .ollama
             default:
                 if name.hasPrefix("gemini:") { return .gemini }
                 if name.hasPrefix("openai:") || name.hasPrefix("openai-service:") { return .openai }
-                return name.contains("/") ? .mlx : .ollama
+                return name.contains("/") ? .kernstride : .ollama
             }
         }
         set {
             switch newValue {
-            case .mlx: providerID = "mlx"
+            case .kernstride: providerID = "kernstride"
             case .gemini: providerID = "gemini"
             case .openai: providerID = "openai"
             case .ollama: providerID = "ollama"
@@ -118,8 +118,8 @@ extension LanguageModelSD {
     
     static var sample: [LanguageModelSD] {
         [
-            .init(name: "mlx-community/Qwen2-VL-2B-Instruct-4bit", imageSupport: false, modelProvider: .mlx),
-            .init(name: "mlx-community/DeepSeek-R1-Distill-Qwen-32B-4bit", modelProvider: .mlx)
+            .init(name: "Synomancer/Qwen4-35B-A3B-oQ4e-mtp-bf16", imageSupport: false, modelProvider: .kernstride),
+            .init(name: "Qwen/Qwen4-35B-A3B", modelProvider: .kernstride)
         ]
     }
 }

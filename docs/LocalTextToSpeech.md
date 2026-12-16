@@ -1,3 +1,5 @@
+> **历史实现**　此页保留迁移前的设计、授权信息和测量记录。当前版本请看 [KernStride 集成说明](KernStride.md)。
+
 # 本地朗读
 
 设置 → Speech → Read Aloud → Speech Model 选择 **Local Qwen3-TTS 1.7B**。

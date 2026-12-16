@@ -1,3 +1,5 @@
+> **历史实现**　此页保留迁移前的设计、授权信息和测量记录。当前版本请看 [KernStride 集成说明](KernStride.md)。
+
 # 本地语音输入
 
 Synomancer 使用 Swift + MLX 运行 Qwen3-ASR 1.7B。

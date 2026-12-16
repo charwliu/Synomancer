@@ -1,81 +1,58 @@
+import AVFoundation
 import Foundation
-import AudioCommon
-@preconcurrency import Qwen3TTS
 
-/// The model is confined to this actor; generation never runs on the UI actor.
+struct AudioChunk: Sendable {
+    let samples: [Float]
+    let sampleRate: Int
+}
+
 actor LocalTTSService {
     static let shared = LocalTTSService()
-    private var model: Qwen3TTSModel?
-    private var cacheIdentity: SpeechCacheAccess.Configuration?
-    private var streaming = false
 
-    private func prepare(cache: SpeechCacheAccess.Configuration, progress: @escaping @Sendable (Double) -> Void) throws -> Qwen3TTSModel {
-        try Task.checkCancellation()
-        if model == nil || cacheIdentity != cache {
-            model = nil
-            let root = try cache.resolve()
-            let accessing = root.startAccessingSecurityScopedResource()
-            defer { if accessing { root.stopAccessingSecurityScopedResource() } }
-            let selection = LocalTTSCache.resolve(in: root)
-            guard let selection else {
-                throw TTSError.cacheMissing(cache.path)
-            }
-            model = try Qwen3TTSModel.fromLocal(modelDirectory: selection.model, tokenizerDirectory: selection.tokenizer,
-                                               wiredMemoryPolicy: .none, runtimeTalkerBits: 8, runtimePredictorBits: 8, progressHandler: { value, _ in progress(value) })
-            cacheIdentity = cache
+    private func snapshot(_ root: URL) -> URL? {
+        let repo = "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
+        var candidates = [root]
+        for hub in [root, root.appendingPathComponent("hub")] {
+            let directory = hub.appendingPathComponent(repo + "/snapshots")
+            candidates += (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         }
-        try Task.checkCancellation()
-        guard let model else { throw TTSError.cacheMissing(cache.path) }
-        progress(1)
-        return model
+        return candidates.first { url in
+            ["model.safetensors", "speech_tokenizer/model.safetensors", "config.json"].allSatisfy {
+                FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path)
+            }
+        }
     }
 
-    /// Keep a cancelled producer alive until its final GPU step exits, before
-    /// allowing the next request to reuse the model's compiled functions/caches.
     func stream(text: String, language: String, speaker: String, cache: SpeechCacheAccess.Configuration,
                 progress: @escaping @Sendable (Double) -> Void,
                 consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
-        while streaming {
-            try Task.checkCancellation()
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try Task.checkCancellation()
-        streaming = true
-        defer { streaming = false }
-        let model = try prepare(cache: cache, progress: progress)
+        let root = try cache.resolve()
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        guard let model = snapshot(root) else { throw TTSError.cacheMissing(root.path) }
+        let folder = try KernStride.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("speech.wav")
         let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
-        let consumer = Task {
-            let completion = SpeechStreamCompletion()
-            var iterator = model.synthesizeStream(
-                text: text, language: language, speaker: voice,
-                streaming: .init(firstChunkFrames: 6, chunkFrames: 12, decoderLeftContext: 16),
-                languageExplicit: true,
-                onCompletion: { Task { await completion.finish() } }).makeAsyncIterator()
-            var receivedAudio = false
-            do {
-                while let chunk = try await iterator.next() {
-                    try Task.checkCancellation()
-                    guard chunk.sampleRate == 24000, chunk.samples.allSatisfy(\.isFinite) else {
-                        throw TTSError.invalidAudio
-                    }
-                    if !chunk.samples.isEmpty { receivedAudio = true }
-                    try await consume(chunk)
-                }
-                guard receivedAudio else { throw TTSError.invalidAudio }
-            } catch {
-                // Cancel this child and advance its iterator to propagate cancellation
-                // to synthesizeStream, then wait for actual producer termination.
-                withUnsafeCurrentTask { $0?.cancel() }
-                _ = try? await iterator.next()
-                await completion.wait()
-                throw error
-            }
-            await completion.wait()
+        let locales = ["chinese":"zh-CN", "english":"en-US", "japanese":"ja-JP", "korean":"ko-KR",
+                       "french":"fr-FR", "german":"de-DE", "spanish":"es-ES", "italian":"it-IT",
+                       "russian":"ru-RU", "portuguese":"pt-PT"]
+        progress(0.1)
+        _ = try KernStride.media(["speech", "synthesize", "--model", model.path, "--voice", voice,
+            "--locale", locales[language] ?? language, "--text", text, "--output", file.path], in: folder)
+        let audio = try AVAudioFile(forReading: file)
+        guard audio.processingFormat.sampleRate == 24000, audio.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 8192) else {
+            throw TTSError.invalidAudio
         }
-        try await withTaskCancellationHandler {
-            try await consumer.value
-        } onCancel: {
-            consumer.cancel()
+        progress(1)
+        while audio.framePosition < audio.length {
+            try Task.checkCancellation()
+            try audio.read(into: buffer)
+            guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { throw TTSError.invalidAudio }
+            let samples = Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength)))
+            guard samples.allSatisfy(\.isFinite) else { throw TTSError.invalidAudio }
+            try await consume(AudioChunk(samples: samples, sampleRate: 24000))
         }
     }
 
@@ -87,21 +64,5 @@ actor LocalTTSService {
             case .invalidAudio: return "The local TTS model did not produce valid audio."
             }
         }
-    }
-}
-
-private actor SpeechStreamCompletion {
-    private var finished = false
-    private var waiter: CheckedContinuation<Void, Never>?
-
-    func finish() {
-        finished = true
-        waiter?.resume()
-        waiter = nil
-    }
-
-    func wait() async {
-        if finished { return }
-        await withCheckedContinuation { waiter = $0 }
     }
 }

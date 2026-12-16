@@ -12,8 +12,8 @@ struct LocalChatAPISettings: View {
     private var server = LocalChatAPIServer.shared
 
     var body: some View {
-        Section("Local MLX API") {
-            Text("Serve local MLX text models to OpenAI-compatible clients on this Mac.")
+        Section("KernStride API") {
+            Text("Serve KernStride text models to OpenAI-compatible clients on this Mac.")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("Port", text: $port).disabled(server.isRunning || server.isStarting || starting)
             VStack(alignment: .leading, spacing: 6) {

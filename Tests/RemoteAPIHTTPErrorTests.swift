@@ -2,7 +2,7 @@ import Foundation
 
 enum RemoteAPIHTTPErrorTests {
     static func run() throws {
-        let config = try GeminiConfiguration.transport(apiKey: "fixture-key")
+        let config = try OpenAIConfiguration.transport(apiKey: "fixture-key", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai")
         let now = Date(timeIntervalSince1970: 0)
         func message(_ body: String, status: Int = 429, headers: [String: String] = [:], configuration: OpenAIConfiguration? = nil) -> String {
             let response = HTTPURLResponse(url: config.baseURL, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!

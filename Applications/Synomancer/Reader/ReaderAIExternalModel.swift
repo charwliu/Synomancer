@@ -5,7 +5,6 @@ import Foundation
 struct ReaderAIExternalModel {
     private enum Service {
         case openAI(String)
-        case gemini
     }
 
     let displayName: String
@@ -26,13 +25,7 @@ struct ReaderAIExternalModel {
             useResponses = settings.useResponses
             serviceName = settings.name
             service = .openAI(id)
-        case .gemini:
-            guard preferences.bool(forKey: "geminiEnabled") else { return nil }
-            baseURL = GeminiConfiguration.baseURL
-            useResponses = false
-            serviceName = "Gemini"
-            service = .gemini
-        case .mlx, .ollama:
+        case .kernstride, .ollama, .gemini:
             return nil
         }
         endpoint = baseURL.appendingPathComponent(OpenAIConfiguration.generationPath(useResponses: useResponses))
@@ -49,8 +42,6 @@ struct ReaderAIExternalModel {
         case .openAI(let id):
             configuration = try OpenAIConfiguration.load(serviceID: id, in: preferences,
                                                           expectedGenerationEndpoint: endpoint, readKey: readOpenAIKey)
-        case .gemini:
-            configuration = try GeminiConfiguration.load(in: preferences)
         }
         guard configuration.generationEndpoint == endpoint else {
             throw OpenAIError.message(String(localized: "The model endpoint changed. Reopen the preview to use the new address."))

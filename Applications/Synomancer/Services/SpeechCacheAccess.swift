@@ -3,7 +3,7 @@ import Foundation
 import AppKit
 #endif
 
-/// Chat, images, ASR and TTS share one HF_HOME and directory grant.
+/// Chat, images and TTS share one HF_HOME and directory grant.
 /// Model downloads upgrade the grant to read/write through the native picker.
 enum SpeechCacheAccess {
     static let homeKey = "HF_HOME"
@@ -62,7 +62,7 @@ enum SpeechCacheAccess {
 #if os(macOS)
             let panel = NSOpenPanel()
             panel.title = "Authorize HF_HOME"
-            panel.message = "Allow Synomancer to read the shared chat/ASR/TTS model cache. Select the HF_HOME folder, including its snapshots and blobs."
+            panel.message = "Allow Synomancer to read the shared chat/image/TTS model cache. Select the HF_HOME folder, including its snapshots and blobs."
             panel.prompt = "Use HF_HOME"
             panel.canChooseDirectories = true
             panel.canChooseFiles = false

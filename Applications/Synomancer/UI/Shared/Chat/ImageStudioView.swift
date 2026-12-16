@@ -7,8 +7,6 @@ struct ImageStudioView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
     @State private var exporting = false
-    @State private var importingControl = false
-    @State private var exportingControl = false
 
     @MainActor init(store: ImageStudioStore? = nil) {
         _store = StateObject(wrappedValue: store ?? ImageStudioStore())
@@ -49,18 +47,13 @@ struct ImageStudioView: View {
                     if !store.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Stepper("负面 CFG 强度 \(store.trueCFGScale.formatted(.number.precision(.fractionLength(1))))",
                                 value: $store.trueCFGScale, in: 1.1...10, step: 0.1)
-                        Text(store.selectedFamily == .flux1Dev
-                             ? "FLUX.1 建议从 1.1 开始；较高强度可能导致模糊。每步增加一次去噪计算。"
-                             : "启用后每步增加一次去噪计算；强度过高可能影响画质。")
+                        Text("启用后每步增加一次去噪计算；强度过高可能影响画质。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.disabled(store.busy)
-            } else {
-                Text("当前 FLUX.2 模型不支持独立负面提示词，请在描述中写明期望的画面特征。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button("选择参考照片…") { importingControl = false; importing = true }
+                Button("选择参考照片…") { importing = true }
                     .disabled(!store.selectedFamily.supportsReference)
                 if store.reference != nil {
                     Button("移除参考照片") { store.reference = nil }
@@ -81,29 +74,13 @@ struct ImageStudioView: View {
                 TextField("随机种子", text: $store.seed).frame(width: 90)
             }.disabled(store.busy)
             if store.reference != nil { referencePromptOptions }
-            if store.selectedFamily == .flux1Dev || store.selectedFamily == .flux2Dev {
-                HStack {
-                    Stepper("Guidance \(store.guidance.formatted(.number.precision(.fractionLength(1))))", value: $store.guidance, in: 0...10, step: 0.5)
-                        .frame(width: 180)
-                    Text(store.selectedFamily == .flux2Dev
-                         ? "FLUX.2-dev · 文生图和参考图编辑 · 默认 28 步、Guidance 4"
-                         : "FLUX.1-dev 文生图 · 默认 28 步、Guidance 3.5")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.disabled(store.busy)
-            }
-            if store.selectedFamily == .flux2Klein9B {
-                Text("FLUX.2 Klein 9B · 文生图和参考图编辑 · 默认 4 步")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if store.selectedFamily.supportsControl { controlOptions }
             upscaleOptions
             HStack(alignment: .top, spacing: 16) {
                 if let reference = store.reference { preview(reference, title: "参考照片") }
-                if let map = store.control { preview(map.png, title: "控制图") }
                 if let image = store.displayedPNG {
                     preview(image, title: store.showUpscaled && store.upscaled != nil ? "超分结果" : "生成原图")
                 }
-                if store.reference == nil && store.control == nil && store.result == nil {
+                if store.reference == nil && store.result == nil {
                     ContentUnavailableView("本地图像", systemImage: "photo",
                         description: Text("输入描述生成照片，或选择照片并输入编辑指令。"))
                         .frame(maxWidth: .infinity, minHeight: 220)
@@ -127,7 +104,7 @@ struct ImageStudioView: View {
                 Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled)
             }
             HStack {
-                Text("\(store.selectedFamily.rawValue) · Swift + MLX · 本地 HF_HOME").font(.caption).foregroundStyle(.secondary)
+                Text("\(store.selectedFamily.rawValue) · KernStride · 本地 HF_HOME").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if store.busy {
                     Button(store.stopping ? "正在停止…" : "停止") { store.stop() }.disabled(store.stopping)
@@ -135,12 +112,11 @@ struct ImageStudioView: View {
                     if let image = store.displayedPNG {
                         Button("继续编辑这张图") { store.reference = image; store.prompt = "" }
                             .disabled(!store.selectedFamily.supportsReference)
-                        Button("保存 PNG…") { exportingControl = false; exporting = true }
+                        Button("保存 PNG…") { exporting = true }
                     }
-                    Button(store.control != nil ? "按控制图生成" : store.reference == nil ? "生成照片" : "编辑照片") { store.generate() }
+                    Button(store.reference == nil ? "生成照片" : "编辑照片") { store.generate() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(store.modelID.isEmpty || store.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || (store.control != nil && store.controlScale > 0 && !store.controlAvailable))
+                        .disabled(store.modelID.isEmpty || store.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -160,19 +136,15 @@ struct ImageStudioView: View {
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
                 let data = try Data(contentsOf: url)
                 guard Image(data: data) != nil else { throw LocalImageError.invalid("无法读取参考照片。") }
-                if importingControl { store.setControlSource(data) } else { store.reference = data }; store.error = nil
+                store.reference = data; store.error = nil
             } catch { store.error = error.localizedDescription }
         }
-        .fileExporter(isPresented: $exporting, document: GeneratedPNG(data: exportingControl ? store.control?.png ?? Data() : store.displayedPNG ?? Data()),
-            contentType: .png, defaultFilename: exportingControl ? "Synomancer-control" : store.showUpscaled && store.upscaled != nil ? "Synomancer-upscaled" : "Synomancer-image") { result in
+        .fileExporter(isPresented: $exporting, document: GeneratedPNG(data: store.displayedPNG ?? Data()),
+            contentType: .png, defaultFilename: store.showUpscaled && store.upscaled != nil ? "Synomancer-upscaled" : "Synomancer-image") { result in
                 if case .failure(let error) = result { store.error = error.localizedDescription }
             }
-        .onChange(of: store.controlKind) { _, _ in store.refreshControl() }
-        .onChange(of: store.width) { _, _ in store.refreshControl() }
-        .onChange(of: store.height) { _, _ in store.refreshControl() }
         .onDisappear {
             store.stop()
-            Task { await LocalImageService.shared.clearSessionCache() }
         }
     }
 
@@ -216,63 +188,23 @@ struct ImageStudioView: View {
                 Picker("输出尺寸", selection: $store.upscaleSize) {
                     ForEach(ImageUpscaleSize.allCases) { Text($0.title).tag($0) }
                 }.frame(maxWidth: 220)
-                Button("超分生成图") { store.upscale() }
-                    .disabled(store.result == nil || (store.upscaleBackend == .apple
-                        ? !store.upscaleAvailability.appleReady : !store.upscaleAvailability.realESRGANReady))
+                Button("超分生成图") { store.upscale() }.disabled(store.result == nil || !store.upscaleAvailability.appleReady)
                 if store.upscaled != nil { Toggle("显示超分结果", isOn: $store.showUpscaled) }
             }
             if store.upscaleBackend == .apple {
                 if !store.upscaleAvailability.appleSupported {
-                    Text("当前系统或设备不支持 Apple 图片超分，请选择 RealESRGAN。")
+                    Text("当前系统或设备不支持 Apple 图片超分。")
                 } else if !store.upscaleAvailability.appleReady {
                     HStack {
                         Text("首次使用需下载 Apple 系统模型；准备完成后在本地处理。")
                         Button("下载 Apple 超分模型") { store.prepareUpscaleModel() }
                     }
                 }
-            } else if !store.upscaleAvailability.realESRGANReady {
-                Text("HF_HOME 中尚未找到 RealESRGAN_x4plus 超分模型。")
             }
             Text("始终从生成原图超分，建议使用 1024 原图。4K 按原比例输出长边 3840 像素；保存 PNG 导出当前显示的版本。")
         }
         .font(.caption)
         .disabled(store.busy)
-    }
-
-    private var controlOptions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Picker("控制图处理", selection: $store.controlKind) {
-                    ForEach(LocalControlMapKind.allCases) { Text($0.title).tag($0) }
-                }.frame(maxWidth: 260)
-                Button("选择控制图或照片…") { importingControl = true; importing = true }
-                if let reference = store.reference {
-                    Button("使用参考照片") { store.setControlSource(reference) }
-                }
-                if store.controlSource != nil { Button("移除控制图") { store.clearControl() } }
-                if store.control != nil {
-                    Button("保存控制图…") { exportingControl = true; exporting = true }
-                }
-            }
-            if store.controlSource != nil {
-                HStack {
-                    Text("控制强度 \(store.controlScale.formatted(.number.precision(.fractionLength(2))))")
-                    Slider(value: $store.controlScale, in: 0...2, step: 0.05).frame(maxWidth: 180)
-                    Text("控制结束 \(store.controlEnd.formatted(.percent.precision(.fractionLength(0))))")
-                    Slider(value: $store.controlEnd, in: 0.05...1, step: 0.05).frame(maxWidth: 180)
-                }
-                Text("启用控制图后按结构生成照片；参考照片用于提取深度或姿态。提示词请描述完整目标画面。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if !store.controlAvailable {
-                Text("HF_HOME 中尚未找到 Qwen-Image-2.1-Fun-Controlnet-Union 权重。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if store.controlKind == .depth && !store.depthAvailable {
-                Text("深度提取需要 HF_HOME 中的 apple/coreml-depth-anything-v2-small 模型。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }.disabled(store.busy)
     }
 
     private func preview(_ data: Data, title: String) -> some View {

@@ -3,7 +3,7 @@ import Foundation
 // This fixture never contacts OpenAI or reads the user's API key.
 final class OpenAIFixtureProtocol: URLProtocol, @unchecked Sendable {
     static let lock = NSLock()
-    static var observed: [String: Data] = [:]
+    nonisolated(unsafe) static var observed: [String: Data] = [:]
     private let stateLock = NSLock()
     private var stopped = false
     override class func canInit(with request: URLRequest) -> Bool { ["api.fixture.invalid", "api.openai.com", "generativelanguage.googleapis.com"].contains(request.url?.host ?? "") }
@@ -40,9 +40,9 @@ final class OpenAIFixtureProtocol: URLProtocol, @unchecked Sendable {
         else if path.contains("limited") { payload = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}}\n\n" }
         else if path.contains("truncated") { payload = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n" }
         else if path.hasSuffix("responses") {
-            payload = ": heartbeat\r\n\r\nevent: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\r\ndata: \"delta\":\"你好\"}\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"，MLX\"}\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}}\r\n\r\n"
+            payload = ": heartbeat\r\n\r\nevent: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\r\ndata: \"delta\":\"你好\"}\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"，KernStride\"}\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}}\r\n\r\n"
         } else {
-            payload = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" MLX\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n"
+            payload = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" KernStride\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n"
         }
         // Split UTF-8 inside a scalar as a transport would; SSE must preserve it.
         let bytes = Data(payload.utf8), midpoint = bytes.count / 2
@@ -60,12 +60,37 @@ final class OpenAIFixtureProtocol: URLProtocol, @unchecked Sendable {
 @main @MainActor
 struct ChatAPITests {
     static func main() async throws {
-        setbuf(stdout, nil)
         try RemoteAPIHTTPErrorTests.run()
         try await LocalAPIAccessTokenTests.run()
         try OpenAIServiceTests.configurationTests()
         try OpenAIEndpointTests.configurationTests()
         try await OpenAIEndpointTests.loopbackTests()
+        for provider in [ModelProvider.ollama, .gemini] {
+            do {
+                _ = try await ChatGenerationService.generate(modelID: "legacy", provider: provider,
+                    messages: [], readOpenAIKey: { _ in fatalError("Unexpected OpenAI fallback") }) { _, _ in }
+                fatalError("Retired provider was accepted")
+            } catch OpenAIError.message(let message) {
+                precondition(message.contains("no longer supported"))
+            }
+        }
+        print("PASS OpenAI and legacy provider routing")
+        let suite = "MTPDefaults." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        precondition(LocalChatPreferences.temperature(in: preferences) == 0)
+        precondition(LocalChatPreferences.mtpEnabled(in: preferences))
+        preferences.set(0.6, forKey: LocalChatPreferences.temperatureKey)
+        preferences.set(false, forKey: LocalChatPreferences.enabledKey)
+        precondition(LocalChatPreferences.temperature(in: preferences) == 0.6)
+        precondition(!LocalChatPreferences.mtpEnabled(in: preferences))
+        precondition(LocalMTP.fallback(enabled: false, temperature: 0, hasWeights: true) == "已关闭")
+        precondition(LocalMTP.fallback(enabled: true, temperature: 0.6, hasWeights: true) == "温度非零")
+        precondition(LocalMTP.fallback(enabled: true, temperature: 0, hasWeights: false) == "缺少草稿权重")
+        precondition(LocalMTP.status(fallback: nil, proposed: 0, accepted: 0, final: true) == "MTP · 未产生草稿")
+        precondition(LocalMTP.status(fallback: nil, proposed: 4, accepted: 0, final: true) == "MTP · 未接受草稿 · 接受 0/4")
+        precondition(LocalMTP.status(fallback: nil, proposed: 4, accepted: 2, final: true) == "MTP · 已生效 · 接受 2/4")
+        print("PASS local defaults, saved overrides, MTP fallbacks and draft accounting")
         try parserTests()
         try await remoteClientTests()
         if CommandLine.arguments.contains("--remote-only") { return }
@@ -80,6 +105,7 @@ struct ChatAPITests {
         let decoded = try LocalChatAPIRequest.decode(valid)
         precondition(decoded.stop == ["END"] && decoded.maxTokens == 8)
         for body in ["{", "{}", "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":[]}",
+                     "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"top_p\":0}",
                      "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"max_tokens\":0}"] {
             do { _ = try LocalChatAPIRequest.decode(Data(body.utf8)); preconditionFailure("Expected 400") }
             catch let error as APIHTTPError { precondition(error.status == 400) }
@@ -110,10 +136,7 @@ struct ChatAPITests {
             .init(baseURL: URL(string: "https://api.fixture.invalid/\(prefix)v1")!, apiKey: "fixture-key", useResponses: responses, sendTemperature: false)
         }
         let messages: [LocalChatMessage] = [.init(role: "system", content: "test"), .init(role: "user", content: "hello")]
-        let gemini = try GeminiConfiguration.transport(apiKey: " fixture-key ")
-        precondition(gemini.baseURL.absoluteString == "https://generativelanguage.googleapis.com/v1beta/openai")
-        precondition(!gemini.useResponses && !gemini.sendTemperature && GeminiConfiguration.keychainAccount == "gemini")
-        let suite = "Synomancer.GeminiTest." + UUID().uuidString
+        let suite = "Synomancer.OpenAITest." + UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
         var keyReads = 0
@@ -128,10 +151,10 @@ struct ChatAPITests {
         let openAI = try OpenAIConfiguration.load(in: preferences, readKey: { _ in " fixture-key " })
         precondition(openAI.baseURL.absoluteString == "https://api.openai.com/v1")
         precondition(openAI.apiKey == "fixture-key" && openAI.useResponses && !openAI.sendTemperature)
-        precondition(OpenAIConfiguration.keychainAccount == "openai" && OpenAIConfiguration.keychainAccount != GeminiConfiguration.keychainAccount)
+        precondition(OpenAIConfiguration.keychainAccount == "openai" && OpenAIConfiguration.keychainAccount != "gemini")
         precondition(OpenAIConfiguration.modelIDs(in: preferences) == ["another-model", "fixture-model"])
         let openAIResult = try await client.generate(modelID: "fixture-model", messages: messages, configuration: openAI) { _, _ in }
-        precondition(openAIResult.text == "你好，MLX" && openAIResult.completionTokens == 5)
+        precondition(openAIResult.text == "你好，KernStride" && openAIResult.completionTokens == 5)
         let openAIBody = OpenAIFixtureProtocol.body("/v1/responses")
         precondition(openAIBody["store"] as? Bool == false && openAIBody["temperature"] == nil)
         precondition((openAIBody["input"] as? [[String: String]]) == messages.map { ["role": $0.role, "content": $0.content] })
@@ -141,36 +164,18 @@ struct ChatAPITests {
         preferences.set(true, forKey: "openAISendTemperature")
         let openAIChat = try OpenAIConfiguration.load(in: preferences, readKey: { _ in "fixture-key" })
         let openAIChatResult = try await client.generate(modelID: "fixture-model", messages: messages, configuration: openAIChat, temperature: 0.25) { _, _ in }
-        precondition(openAIChatResult.text == "hello MLX" && !openAIChat.useResponses)
+        precondition(openAIChatResult.text == "hello KernStride" && !openAIChat.useResponses)
         precondition((OpenAIFixtureProtocol.body("/v1/chat/completions")["temperature"] as? NSNumber)?.doubleValue == 0.25)
         preferences.set(false, forKey: "openAIEnabled")
         precondition(OpenAIConfiguration.modelIDs(in: preferences).isEmpty)
         print("PASS: official OpenAI endpoint, independent settings/key account, Responses default, Chat mode, history, model discovery and usage (HTTP fixture)")
-        precondition(GeminiConfiguration.modelIDs(in: preferences).isEmpty)
-        do { _ = try GeminiConfiguration.load(in: preferences); preconditionFailure("Legacy settings must not enable Gemini") }
-        catch { precondition(error.localizedDescription.contains("Gemini is disabled")) }
-        do { _ = try GeminiConfiguration.transport(apiKey: "  "); preconditionFailure("Empty key") }
-        catch { precondition(error.localizedDescription.contains("Gemini API key")) }
-        preferences.set(true, forKey: "geminiEnabled")
-        preferences.set(" gemini-fixture \ngemini-fixture\n", forKey: "geminiModels")
-        precondition(GeminiConfiguration.modelIDs(in: preferences) == ["gemini-fixture"])
-        let result = try await client.generate(modelID: "gemini-fixture", messages: messages, configuration: gemini) { _, _ in }
-        precondition(result.text == "hello MLX" && result.completionTokens == 5 && result.finishReason == "stop")
-        let googleBody = OpenAIFixtureProtocol.body("/v1beta/openai/chat/completions")
-        precondition(googleBody["model"] as? String == "gemini-fixture")
-        precondition(googleBody["input"] == nil && googleBody["store"] == nil && googleBody["temperature"] == nil)
-        precondition((googleBody["messages"] as? [[String: String]]) == messages.map { ["role": $0.role, "content": $0.content] })
-        precondition((googleBody["stream_options"] as? [String: Bool])?["include_usage"] == true)
-        let googleModels = try await client.models(configuration: gemini)
-        precondition(googleModels == ["another-model", "fixture-model"])
-        print("PASS: Gemini endpoint, Bearer auth, isolated settings/key account, history, streaming usage and model discovery (HTTP fixture)")
         let responses = try await client.generate(modelID: "fixture-model", messages: messages, configuration: config()) { _, _ in }
-        precondition(responses.text == "你好，MLX" && responses.promptTokens == 12 && responses.completionTokens == 5)
+        precondition(responses.text == "你好，KernStride" && responses.promptTokens == 12 && responses.completionTokens == 5)
         let sent = OpenAIFixtureProtocol.body("/v1/responses")
         precondition(sent["model"] as? String == "fixture-model" && sent["temperature"] == nil && sent["store"] as? Bool == false)
         precondition((sent["input"] as? [[String: String]])?.count == 2)
         let chat = try await client.generate(modelID: "fixture-model", messages: messages, configuration: config(responses: false)) { _, _ in }
-        precondition(chat.text == "hello MLX" && chat.promptTokens == 12 && chat.completionTokens == 5)
+        precondition(chat.text == "hello KernStride" && chat.promptTokens == 12 && chat.completionTokens == 5)
         precondition((OpenAIFixtureProtocol.body("/v1/chat/completions")["messages"] as? [[String: String]])?.count == 2)
         let models = try await client.models(configuration: config())
         precondition(models == ["another-model", "fixture-model"])
@@ -254,13 +259,13 @@ struct ChatAPITests {
         let usage = answer["usage"] as! [String: Int]
         precondition(message["content"]!.uppercased().contains("OK") && usage["prompt_tokens"]! > 0 && usage["completion_tokens"]! > 0)
         precondition(answer["object"] as? String == "chat.completion")
-        print("PASS: non-streaming API generates with actual cached MLX weights and reports token usage")
+        print("PASS: non-streaming API generates with actual cached KernStride weights and reports token usage")
 
         let client = OpenAIChatService(session: session)
         let clientConfig = OpenAIConfiguration(baseURL: base, apiKey: token, useResponses: false, sendTemperature: true)
         let streamed = try await client.generate(modelID: model, messages: [.init(role: "user", content: "Reply only with OK.")], configuration: clientConfig, temperature: 0) { _, _ in }
         precondition(streamed.text.uppercased().contains("OK") && streamed.promptTokens > 0 && streamed.completionTokens > 0)
-        print("PASS: OpenAI client consumes real MLX HTTP chunked SSE and final usage")
+        print("PASS: OpenAI client consumes real KernStride HTTP chunked SSE and final usage")
 
         body["messages"] = [["role": "user", "content": "Reply only with REDWOOD-472."]]
         body["stop"] = "WOOD"
@@ -305,6 +310,6 @@ struct ChatAPITests {
         precondition((afterRestart as! HTTPURLResponse).statusCode == 200)
         let afterStop = try await client.generate(modelID: model, messages: [.init(role: "user", content: "Reply only with OK.")], configuration: clientConfig, temperature: 0) { _, _ in }
         precondition(afterStop.text.uppercased().contains("OK"))
-        print("PASS: client disconnect/server stop cancel MLX generation; replacement request and listener restart succeed")
+        print("PASS: client disconnect/server stop cancel KernStride generation; replacement request and listener restart succeed")
     }
 }

@@ -2,15 +2,14 @@ import Foundation
 @preconcurrency import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
-import MLX
 #if os(macOS)
 @preconcurrency import VideoToolbox
 #endif
 
 enum ImageUpscaleBackend: String, CaseIterable, Identifiable, Sendable {
-    case apple, realESRGAN
+    case apple
     var id: String { rawValue }
-    var title: String { self == .apple ? "Apple VideoToolbox" : "RealESRGAN · MLX" }
+    var title: String { "Apple VideoToolbox" }
 }
 
 enum ImageUpscaleSize: String, CaseIterable, Identifiable, Sendable {
@@ -36,7 +35,6 @@ struct ImageUpscaleResult: Sendable {
 struct ImageUpscaleAvailability: Sendable {
     var appleSupported = false
     var appleReady = false
-    var realESRGANReady = false
 }
 
 private actor UpscaleModelDownload {
@@ -46,7 +44,7 @@ private actor UpscaleModelDownload {
     }
 }
 
-/// One request at a time; MLX arrays and VT sessions never leave this actor.
+/// One request at a time; VT sessions never leave this actor.
 actor LocalImageUpscaleService {
     static let shared = LocalImageUpscaleService()
     private var busy = false
@@ -55,11 +53,6 @@ actor LocalImageUpscaleService {
 
     func availability(cache: SpeechCacheAccess.Configuration) -> ImageUpscaleAvailability {
         var result = ImageUpscaleAvailability()
-        if let root = try? cache.resolve() {
-            let access = root.startAccessingSecurityScopedResource()
-            defer { if access { root.stopAccessingSecurityScopedResource() } }
-            result.realESRGANReady = RealESRGANUpscaler.modelURL(root: root) != nil
-        }
 #if os(macOS)
         if #available(macOS 26, *), let config = try? Self.appleConfiguration() {
             result.appleSupported = true
@@ -128,10 +121,6 @@ actor LocalImageUpscaleService {
         // enhancement, so transparency is resized rather than hallucinated.
         let rgb = source.composited(over: CIImage(color: .white).cropped(to: source.extent))
         var scale = 4
-        var realModel: RealESRGANUpscaler?
-        var root: URL?
-        var access = false
-        defer { if access { root?.stopAccessingSecurityScopedResource() } }
 #if os(macOS)
         var processor: VTFrameProcessor?
         var appleConfig: VTSuperResolutionScalerConfiguration?
@@ -139,13 +128,6 @@ actor LocalImageUpscaleService {
 #endif
         progress("准备超分模型…", 0)
         switch backend {
-        case .realESRGAN:
-            let folder = try cache.resolve(); root = folder
-            access = folder.startAccessingSecurityScopedResource()
-            guard let url = RealESRGANUpscaler.modelURL(root: folder) else {
-                throw LocalImageError.invalid("HF_HOME 缺少 \(RealESRGANUpscaler.relativePath)。请先转换本地 RealESRGAN_x4plus 权重，参见 docs/LocalImages.md。")
-            }
-            realModel = try RealESRGANUpscaler(url: url)
         case .apple:
 #if os(macOS)
             if #available(macOS 26, *) {
@@ -174,17 +156,6 @@ actor LocalImageUpscaleService {
                 let tileImage = rgb.clampedToExtent().cropped(to: rectangle)
                     .transformed(by: .init(translationX: -rectangle.minX, y: -rectangle.minY))
                 let enhanced: CIImage
-                if let realModel {
-                    var floats = [Float](repeating: 0, count: side * side * 4)
-                    context.render(tileImage, toBitmap: &floats, rowBytes: side * 16,
-                        bounds: CGRect(x: 0, y: 0, width: side, height: side), format: .RGBAf, colorSpace: colorSpace)
-                    let input = MLXArray(floats).reshaped(1, side, side, 4)[0..., 0..., 0..., 0..<3]
-                    let result = try realModel(input)
-                    let alpha = MLXArray.ones([1, side * 4, side * 4, 1])
-                    let bytes = MLX.round(clip(concatenated([result, alpha], axis: -1), min: 0, max: 1) * 255).asType(.uint8).asArray(UInt8.self)
-                    enhanced = CIImage(bitmapData: Data(bytes), bytesPerRow: side * 4 * 4,
-                        size: CGSize(width: side * 4, height: side * 4), format: .RGBA8, colorSpace: colorSpace)
-                } else {
 #if os(macOS)
                     if #available(macOS 26, *), let processor, let config = appleConfig {
                         enhanced = try await Self.appleTile(tileImage, context: context, colorSpace: colorSpace,
@@ -193,7 +164,6 @@ actor LocalImageUpscaleService {
 #else
                     throw LocalImageError.invalid("Apple 超分会话不可用。")
 #endif
-                }
                 try Task.checkCancellation()
                 let crop = CGRect(x: Self.border * scale, y: Self.border * scale,
                     width: coreWidth * scale, height: coreHeight * scale)
@@ -251,7 +221,7 @@ actor LocalImageUpscaleService {
               let config = VTSuperResolutionScalerConfiguration(frameWidth: side, frameHeight: side,
                 scaleFactor: factor, inputType: .image, usePrecomputedFlow: false,
                 qualityPrioritization: .normal, revision: VTSuperResolutionScalerConfiguration.defaultRevision) else {
-            throw LocalImageError.invalid("此设备不支持 Apple 原生图片超分。可选择 RealESRGAN。")
+            throw LocalImageError.invalid("此设备不支持 Apple 原生图片超分。")
         }
         return config
     }

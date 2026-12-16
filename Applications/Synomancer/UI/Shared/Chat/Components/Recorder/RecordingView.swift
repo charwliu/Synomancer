@@ -43,8 +43,8 @@ struct RecordingView: View {
         .buttonStyle(.plain)
         .disabled(isBusy)
         .help(speechRecognizer.phase == .preparing
-              ? "Preparing Qwen3-ASR 1.7B from HF_HOME"
-              : "Local voice input — Qwen3-ASR 1.7B")
+              ? "Preparing KernStride"
+              : "Local voice input — KernStride")
         .onChange(of: speechRecognizer.phase) { _, phase in
             if phase == .idle { isRecording = false }
         }

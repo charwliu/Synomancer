@@ -1,7 +1,6 @@
 import Foundation
 import AVFoundation
 import SwiftUI
-import AudioCommon
 
 @MainActor
 protocol SystemSpeechSynthesizing: AnyObject {
@@ -14,7 +13,89 @@ protocol SystemSpeechSynthesizing: AnyObject {
     @discardableResult func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool
 }
 
-extension AVSpeechSynthesizer: SystemSpeechSynthesizing {}
+/// KernStride renders the selected installed voice. Playback stays in the app
+/// so the reader retains pause, resume, interruption and chapter transitions.
+@MainActor
+final class KernStrideVoice: NSObject, SystemSpeechSynthesizing, AVAudioPlayerDelegate {
+    weak var delegate: AVSpeechSynthesizerDelegate?
+    private var rendering: Task<Void, Never>?
+    private var player: AVAudioPlayer?
+    private var current: AVSpeechUtterance?
+    private(set) var isPaused = false
+    var isSpeaking: Bool { current != nil }
+    var failed: ((String) -> Void)?
+
+    @concurrent private static func synthesize(_ text: String, locale: String, voice: String?) async throws -> Data {
+        let folder = try KernStride.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("voice.wav")
+        var args = ["speech", "synthesize", "--locale", locale, "--text", text, "--output", file.path]
+        if let voice { args += ["--voice", voice] }
+        _ = try KernStride.media(args, in: folder)
+        return try Data(contentsOf: file)
+    }
+
+    func speak(_ utterance: AVSpeechUtterance) {
+        stopSpeaking(at: .immediate)
+        current = utterance
+        rendering = Task { [weak self] in
+            do {
+                let data = try await Self.synthesize(utterance.speechString,
+                    locale: utterance.voice?.language ?? "zh-CN", voice: utterance.voice?.identifier)
+                try Task.checkCancellation()
+                guard let self, current === utterance else { return }
+                let audio = try AVAudioPlayer(data: data)
+                audio.volume = utterance.volume
+                audio.delegate = self
+                player = audio
+                guard audio.play() else { throw LocalTTSService.TTSError.invalidAudio }
+                notify(.started)
+            } catch {
+                guard let self, current === utterance else { return }
+                failed?(error.localizedDescription)
+                notify(.cancelled)
+            }
+        }
+    }
+
+    @discardableResult func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool {
+        rendering?.cancel()
+        rendering = nil
+        player?.stop()
+        player = nil
+        current = nil
+        isPaused = false
+        return true
+    }
+
+    func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool {
+        guard let player else { return false }
+        player.pause()
+        isPaused = true
+        notify(.paused)
+        return true
+    }
+
+    func continueSpeaking() -> Bool {
+        guard player?.play() == true else { return false }
+        isPaused = false
+        return true
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            guard let self, let audio = self.player, ObjectIdentifier(audio) == id else { return }
+            notify(flag ? .finished : .cancelled)
+        }
+    }
+
+    private func notify(_ kind: SpeechEventsDelegate.Kind) {
+        guard let current else { return }
+        if kind == .finished || kind == .cancelled { stopSpeaking(at: .immediate) }
+        (delegate as? SpeechEventsDelegate)?.onEvent?(ObjectIdentifier(current), kind)
+    }
+}
 
 @MainActor
 private final class SpeechEventsDelegate: NSObject, AVSpeechSynthesizerDelegate {
@@ -117,12 +198,13 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     init(preferences: UserDefaults, playbackVolume: Float = 1,
-         synthesizer: any SystemSpeechSynthesizing = AVSpeechSynthesizer()) {
+         synthesizer: any SystemSpeechSynthesizing = KernStrideVoice()) {
         self.preferences = preferences
         self.playbackVolume = playbackVolume
         self.synthesizer = synthesizer
         super.init()
         synthesizer.delegate = speechDelegate
+        (synthesizer as? KernStrideVoice)?.failed = { [weak self] in self?.errorMessage = $0 }
         speechDelegate.onEvent = { [weak self] identity, event in
             guard let self, self.utteranceID == identity else { return }
             switch event {

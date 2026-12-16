@@ -30,7 +30,7 @@ enum LocalAPIAccessTokenTests {
         }
         let custom = try LocalAPIAccessToken.persist(" fixture-custom-access-token ", save: { saved = $0 })
         precondition(custom == "fixture-custom-access-token" && saved == custom)
-        precondition(LocalAPIAccessToken.keychainAccount != OpenAIConfiguration.keychainAccount && LocalAPIAccessToken.keychainAccount != GeminiConfiguration.keychainAccount)
+        precondition(LocalAPIAccessToken.keychainAccount != OpenAIConfiguration.keychainAccount && LocalAPIAccessToken.keychainAccount != "gemini")
         print("PASS: secure random token generation/rotation, save-before-publish, RNG/Keychain failure preservation and custom token validation (in-memory persistence)")
 
         let server = LocalChatAPIServer()

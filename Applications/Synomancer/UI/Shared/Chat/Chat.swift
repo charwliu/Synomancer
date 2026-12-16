@@ -89,7 +89,7 @@ struct Chat: View, Sendable {
                 sendMessage(prompt: prompt, model: model, image: image, trimmingMessageId: trimmingMessageId)
                 return true
             }
-            if model.provider == .mlx {
+            if model.provider == .kernstride {
                 sendBookQuestion(prompt, context: context, model: model, image: image,
                                  trimmingMessageId: trimmingMessageId)
                 return true

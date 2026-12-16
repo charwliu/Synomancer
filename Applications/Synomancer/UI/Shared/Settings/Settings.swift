@@ -27,8 +27,6 @@ struct Settings: View {
 
     private let timer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
     @State private var cancellable: AnyCancellable?
-    @State private var geminiKey = ""
-    @State private var originalGeminiKey: String?
     @State private var openAISettings = OpenAISettingsState()
     @State private var saveError: String?
 
@@ -37,10 +35,6 @@ struct Settings: View {
         do {
             // A failed Keychain read must not turn an untouched empty field into deletion.
             try openAISettings.apply()
-            if geminiKey != (originalGeminiKey ?? "") {
-                try ChatSecrets.save(geminiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: GeminiConfiguration.keychainAccount)
-            }
-            if UserDefaults.standard.bool(forKey: "geminiEnabled") { _ = try GeminiConfiguration.load() }
         } catch {
             saveError = error.localizedDescription
             AppStore.shared.uiLog(message: error.localizedDescription, status: .error)
@@ -76,7 +70,6 @@ struct Settings: View {
             defaultModel: $defaultMLXModel,
             appUserInitials: $appUserInitials,
             voiceIdentifier: $voiceIdentifier,
-            geminiKey: $geminiKey,
             openAISettings: openAISettings,
             save: save,
             refreshModels: refreshModels,
@@ -92,12 +85,6 @@ struct Settings: View {
         #endif
         .task {
             openAISettings.load()
-            do {
-                let stored = try ChatSecrets.read(GeminiConfiguration.keychainAccount)
-                geminiKey = stored
-                originalGeminiKey = stored
-            }
-            catch { AppStore.shared.uiLog(message: error.localizedDescription, status: .error) }
         }
         #if os(visionOS)
         .frame(minWidth: 600, minHeight: 800)

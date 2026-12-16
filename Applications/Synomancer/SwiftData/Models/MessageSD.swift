@@ -20,6 +20,7 @@ final class MessageSD: Identifiable {
     // Optional fields allow existing histories to migrate without invented metrics.
     var tokensPerSecond: Double? = nil
     var completionTokens: Int? = nil
+    var mtpStatus: String? = nil
     @Transient var liveTokensPerSecond: Double? = nil
     var createdAt: Date = Date.now
     @Attribute(.externalStorage) var image: Data?

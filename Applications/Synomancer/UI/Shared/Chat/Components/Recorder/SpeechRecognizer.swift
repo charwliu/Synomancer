@@ -1,54 +1,32 @@
 import AVFoundation
 import Combine
 import Foundation
-@preconcurrency import Qwen3ASR
-import AudioCommon
 
-/// Keeps the MLX model and inference off the main actor, and serializes its use.
 private actor LocalSpeechModel {
     static let shared = LocalSpeechModel()
-    private var model: Qwen3ASRModel?
-    private var loading = false
-    private var cacheIdentity: SpeechCacheAccess.Configuration?
 
-    func prepare(configuration: SpeechCacheAccess.Configuration, progress: @escaping @Sendable (Double) -> Void) async throws {
-        if model != nil, cacheIdentity == configuration { return }
-        guard !loading else { throw SpeechRecognizer.RecordingError.modelBusy }
-        loading = true
-        defer { loading = false }
-        model = nil
-        let root = try configuration.resolve()
-        let accessing = root.startAccessingSecurityScopedResource()
-        defer { if accessing { root.stopAccessingSecurityScopedResource() } }
-        guard let local = LocalASRCache.resolve(in: root) else {
-            throw SpeechRecognizer.RecordingError.invalidCache
+    func transcribe(samples: [Float], sampleRate: Int) throws -> String {
+        let folder = try KernStride.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("recording.wav")
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData else { throw SpeechRecognizer.RecordingError.couldNotRecord }
+        buffer.frameLength = buffer.frameCapacity
+        channel[0].update(from: samples, count: samples.count)
+        let audio = try AVAudioFile(forWriting: file, settings: format.settings)
+        try audio.write(from: buffer)
+        audio.close()
+        let language = Locale(identifier: Locale.preferredLanguages.first ?? "zh-CN")
+        let code = language.language.languageCode?.identifier ?? "zh"
+        let region = language.region?.identifier ?? (code == "zh" ? "CN" : "US")
+        let data = try KernStride.media(["speech", "transcribe", "--input", file.path,
+            "--locale", code + "-" + region], in: folder)
+        for line in data.split(separator: 10).reversed() {
+            if let event = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+               event["type"] as? String == "speech.completed", let text = event["text"] as? String { return text }
         }
-        model = try await Qwen3ASRModel.fromPretrained(
-            modelId: local.modelId, cacheDir: local.directory, offlineMode: true,
-            progressHandler: { value, _ in progress(value) }
-        )
-        cacheIdentity = configuration
-        try Task.checkCancellation()
-    }
-
-    func transcribe(samples input: [Float], sampleRate: Int) throws -> String {
-        guard let model else { throw SpeechRecognizer.RecordingError.modelUnavailable }
-        let samples = sampleRate == 16000 ? input : AudioFileLoader.resample(input, from: sampleRate, to: 16000)
-        // Bound encoder memory and decode long recordings in 20-second windows.
-        let window = 20 * 16000
-        var parts: [String] = []
-        for offset in stride(from: 0, to: samples.count, by: window) {
-            try Task.checkCancellation()
-            let audio = Array(samples[offset..<min(offset + window, samples.count)])
-            guard audio.count >= 1600 else { continue }
-            // Avoid hallucinated text on a silent recording.
-            let energy = audio.reduce(Float(0)) { $0 + $1 * $1 } / Float(audio.count)
-            guard energy > 0.000001 else { continue }
-            let text = try model.transcribeCheckingCancellation(audio: audio)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { parts.append(text) }
-        }
-        return parts.joined(separator: " ")
+        throw SpeechRecognizer.RecordingError.modelUnavailable
     }
 }
 
@@ -91,11 +69,7 @@ final class SpeechRecognizer: ObservableObject {
                 throw RecordingError.microphoneDenied
             }
             try Task.checkCancellation()
-            let cache = try await SpeechCacheAccess.authorizedConfiguration()
-            try Task.checkCancellation()
-            try await LocalSpeechModel.shared.prepare(configuration: cache) { [weak self] value in
-                Task { @MainActor in self?.preparationProgress = value }
-            }
+            preparationProgress = 1
             try Task.checkCancellation()
 #if os(iOS) || os(visionOS)
             let session = AVAudioSession.sharedInstance()
