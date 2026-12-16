@@ -785,7 +785,10 @@ final class ReaderDatabase {
         try withStatement("""
             SELECT base.kind, base.id FROM reader_cloud_base base
             LEFT JOIN reader_cloud_values value ON value.kind = base.kind AND value.id = base.id
+            LEFT JOIN reader_records local ON local.kind = base.kind AND local.id = base.id
             WHERE base.kind IN ('book', 'pdfRevision', 'epubRevision') AND length(base.system_fields) > 0
+              AND (base.kind != 'pdfRevision' OR COALESCE(json_extract(CAST(local.payload AS TEXT), '$.folderBacked'),
+                  json_extract(CAST(value.payload AS TEXT), '$.folderBacked'), 0) = 0)
               AND (base.kind IN ('pdfRevision', 'epubRevision') OR (value.payload IS NOT NULL
                 AND COALESCE(json_extract(CAST(value.payload AS TEXT), '$.originalFileUploaded'), 1) != 0))
             """) { statement in
@@ -2130,7 +2133,8 @@ extension ReaderDatabase {
         try withStatement("""
             SELECT (SELECT COUNT(*) FROM reader_outbox),
                    (SELECT COUNT(*) FROM reader_outbox o
-                    JOIN reader_records r ON o.kind = r.kind AND o.id = r.id WHERE o.kind IN ('pdfRevision', 'epubRevision'))
+                    JOIN reader_records r ON o.kind = r.kind AND o.id = r.id WHERE o.kind IN ('pdfRevision', 'epubRevision')
+                      AND (o.kind != 'pdfRevision' OR COALESCE(json_extract(CAST(r.payload AS TEXT), '$.folderBacked'), 0) = 0))
                        + (SELECT COUNT(*) FROM reader_legacy_cloud_assets),
                    EXISTS(SELECT 1 FROM reader_outbox WHERE kind = 'bookClosure')
                        OR EXISTS(SELECT 1 FROM reader_cloud_asset_cleanup)

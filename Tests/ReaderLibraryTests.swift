@@ -4602,6 +4602,7 @@ struct ReaderLibraryTests {
         defer { window.close() }
         let view = ReaderPDFNavigationView(frame: frame)
         window.contentView = view
+        window.orderFrontRegardless()
         window.layoutIfNeeded()
 
         for mode in [PDFDisplayMode.singlePage, .singlePageContinuous] {
@@ -4619,6 +4620,11 @@ struct ReaderLibraryTests {
             let original = before.page(at: pageIndex)!
             view.go(toReaderPage: original)
             view.layoutSubtreeIfNeeded()
+            // PDFKit may update visiblePages on a later run loop turn after navigation.
+            for _ in 0..<100 where !view.isReadingPageVisible(original) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(view.isReadingPageVisible(original), "Target page was not visible before panning")
             if previewingEditedBody, pageIndex == 0 {
                 view.go(to: CGRect(x: 30, y: 180, width: 80, height: 32), on: original)
                 view.layoutSubtreeIfNeeded()
@@ -35517,6 +35523,83 @@ struct ReaderLibraryTests {
         print("Direct opening uses original files in all four formats, keeps local positions out of the library, and reuses its tab")
     }
 
+    private static func checkFolderPDFEdits(in root: URL) async throws {
+        let fm = FileManager.default
+        let sandbox = root.appending(path: "Local")
+        let shelf = root.appending(path: "Shelf")
+        let category = root.appending(path: "Category")
+        for url in [shelf, category] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+        let library = ReaderLibrary(root: sandbox)
+        try await library.linkBookFolder(shelf, writable: true)
+        try await library.addBookCategory("PDF", folder: category)
+        let input = category.appending(path: "Source.pdf")
+        try makePDF(input, pages: 2)
+        let bytes = try Data(contentsOf: input)
+        let book = try await library.importBook(from: input)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let edit = try await library.queuePDFEdit(.rotate([pages[0]], 90), input: input, inserted: nil,
+                                                   scope: book.generation, expectedParent: nil, pages: pages)
+        var db: OpaquePointer?
+        precondition(sqlite3_open(sandbox.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER fail_pdf_location BEFORE INSERT ON reader_located_revisions BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            _ = try await library.commitPDFEdit(edit)
+            preconditionFailure("Expected rollback while registering the revision")
+        } catch {}
+        let history = category.appending(path: ReaderBookFolder.revisionFolder)
+        let files = try fm.contentsOfDirectory(atPath: history.path)
+        let retained = try await library.readingState(for: book.id)!
+        precondition(files.count == 1 && retained.book.pdfRevisionID == nil)
+        precondition(sqlite3_exec(db, "DROP TRIGGER fail_pdf_location", nil, nil, nil) == SQLITE_OK)
+        let recovered = ReaderLibrary(root: sandbox)
+        let pending = try await recovered.pendingPDFEdits(for: book.id).first!
+        let result = try await recovered.commitPDFEdit(pending)
+        let progress = try await recovered.cloudProgress()
+        precondition(progress.pendingFiles == 0)
+        let marker = try JSONEncoder().encode(result.revision)
+        var legacy = result.revision
+        legacy.folderBacked = nil
+        let merged = try ReaderCloudMerge.keepingRevisionCitationSources(in: JSONEncoder().encode(legacy),
+                                                                       from: marker, kind: .pdfRevision)!
+        let decoded = try JSONDecoder().decode(ReaderPDFRevision.self, from: merged)
+        precondition(decoded.folderBacked == true)
+        let repeated = try await recovered.commitPDFEdit(edit)
+        let url = try await recovered.file(for: result.revision)
+        let after = try fm.contentsOfDirectory(atPath: history.path)
+        precondition(result.selected && result.revision.folderBacked == true && result.revision == repeated.revision)
+        precondition(files == after && url.deletingLastPathComponent().standardizedFileURL == history.standardizedFileURL)
+        precondition(PDFDocument(url: url)?.page(at: 0)?.rotation == 90)
+        let intact = try Data(contentsOf: input)
+        precondition(intact == bytes && !fm.fileExists(atPath: sandbox.appending(path: "PDF Revisions/" + url.lastPathComponent).path))
+        let frozen = try await recovered.freezeBackup()
+        let package = try await ReaderBackupArchive.create(from: frozen) { file, target in
+            if file.fingerprint == book.id {
+                let ok = try await recovered.copyLinkedOriginalForBackup(book, to: target)
+                precondition(ok)
+            } else {
+                let ok = try await recovered.copyLinkedRevisionForBackup(result.revision, to: target)
+                precondition(ok)
+            }
+        }
+        let archived = try ReaderBackupArchive.read(package.url)
+        let backedUp = try Data(contentsOf: archived.workspace.file(result.revision.file))
+        let revisionBytes = try Data(contentsOf: url)
+        precondition(backedUp == revisionBytes)
+        let next = try await recovered.queuePDFEdit(.rotate([pages[1]], 90), input: url, inserted: nil,
+                                                     scope: book.generation, expectedParent: result.revision.id, pages: pages)
+        let location = try await recovered.importLocations().first { $0.name == "PDF" }!
+        try await recovered.removeBookCategory(UUID(uuidString: location.id)!)
+        do {
+            _ = try await recovered.commitPDFEdit(next)
+            preconditionFailure("Disconnected category silently redirected to the sandbox")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        let uncommitted = try await recovered.pendingPDFEdits(for: book.id)
+        precondition(uncommitted.first?.id == next.id && fm.fileExists(atPath: url.path))
+        print("PASS category PDF revision, publication rollback, restart, idempotence, backup and revoked destination")
+    }
+
     private static func checkFileAvailability(in root: URL) async throws {
         let fm = FileManager.default
         let origin = ReaderLibrary(root: root.appending(path: "Mac"))
@@ -35554,10 +35637,13 @@ struct ReaderLibraryTests {
         try makePDF(edition, pages: 3)
         let pages = ReaderPDFAnchor.originalPages(count: 3)
         let revision = try await origin.savePDFRevision(from: edition, bookID: book.id, expectedParent: nil, pages: pages)
+        let published = try await origin.file(for: revision)
+        precondition(revision.folderBacked == true && published.deletingLastPathComponent().lastPathComponent == ReaderBookFolder.revisionFolder)
         let history = try await origin.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data([2])) }
         _ = try await peer.applyCloudCatalogPage(history, account: "peer", checkpoint: Data([2]))
         let partial = try await peer.fileAvailability(book.generation)
-        precondition(partial.original.state == .verified && partial.revision != nil && !partial.ready)
+        precondition(partial.original.state == .verified && partial.revision?.state == .missing &&
+                     partial.revision?.cloudAsset == false && !partial.ready)
         let preview = try await peer.openVerifiedOriginal(partial)
         let retained = try await peer.readingState(for: book.id)!
         precondition(preview.book.id == book.id && retained.book.pdfRevisionID == revision.id &&
@@ -35711,6 +35797,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try await checkFolderPDFEdits(in: root.appending(path: "FolderEdits"))
         try await checkFileAvailability(in: root.appending(path: "Peer"))
         try await checkLegacyMigration(in: root.appending(path: "Migration"))
         let manager = FileManager.default

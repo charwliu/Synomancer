@@ -181,7 +181,7 @@ final class ReaderCloudController {
         try await readingFile(.revision(revision.id), account: account ?? libraryRevision) {
             do { return try await library.file(for: revision) }
             catch ReaderFailure.missingBook {
-                guard try await library.isPDFRevisionOnCloud(revision.id) else { throw ReaderBookFolder.Failure.fileUnavailable }
+                guard revision.folderBacked != true, try await library.isPDFRevisionOnCloud(revision.id) else { throw ReaderBookFolder.Failure.fileUnavailable }
                 throw ReaderFailure.missingBook
             }
         } download: {
@@ -310,6 +310,9 @@ final class ReaderCloudController {
             guard let self else { throw CancellationError() }
             if let book = books[file.fingerprint], try await library.copyLinkedOriginalForBackup(book, to: destination) {
                 return
+            }
+            for pdf in snapshot.catalog.revisions where pdf.file == file {
+                if try await library.copyLinkedRevisionForBackup(pdf, to: destination) { return }
             }
             let attachments = snapshot.catalog.attachments.filter { $0.file == file }
             try await self.downloadBackupFile(file, scopes: snapshot.catalog.scopes(for: file), attachments: attachments,

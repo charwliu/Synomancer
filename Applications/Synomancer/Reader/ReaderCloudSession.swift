@@ -360,6 +360,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     func download(_ revision: ReaderPDFRevision) async throws -> URL {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         if let existing = try? await library.file(for: revision) { return existing }
+        guard revision.folderBacked != true else { throw ReaderBookFolder.Failure.fileUnavailable }
         let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
         let checkpoint = try await library.bookDownloadCheckpoint(for: scope)
         defer { withExtendedLifetime(checkpoint.lease) {} }
@@ -532,9 +533,11 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 if change.kind == .pdfRevision, let bytes = change.payload {
                     let revision = try JSONDecoder().decode(ReaderPDFRevision.self, from: bytes)
                     if let parent = revision.parentID, try await !library.isPDFRevisionOnCloud(parent) { continue }
-                    let source = try await library.file(for: revision)
-                    let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
-                    try await upload(revision.file, for: scope, from: source, using: engine)
+                    if revision.folderBacked != true {
+                        let source = try await library.file(for: revision)
+                        let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+                        try await upload(revision.file, for: scope, from: source, using: engine)
+                    }
                 }
                 if change.kind == .noteAttachment, let bytes = change.payload {
                     let attachment = try JSONDecoder().decode(ReaderNoteAttachment.self, from: bytes)

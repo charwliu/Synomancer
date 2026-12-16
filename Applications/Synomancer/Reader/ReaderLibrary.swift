@@ -1121,6 +1121,25 @@ actor ReaderLibrary {
         return true
     }
 
+    func copyLinkedRevisionForBackup(_ revision: ReaderPDFRevision, to destination: URL) async throws -> Bool {
+        let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+        guard let ref = try revisionReference(revision.id, scope: scope), let folder = try linkedBookFolder(ref.location) else {
+            if revision.folderBacked == true { throw ReaderBookFolder.Failure.fileUnavailable }
+            return false
+        }
+        let partition = partitionRevision
+        let url = try ReaderBookFolder.file(ref.path, in: folder.access.url)
+        let source = ReaderImportSource(url, folderAccess: folder.access)
+        try await source.coordinatedRead { file, check in
+            try ReaderBookFolder.validateFile(file)
+            guard try Self.copyAndHash(source: file, destination: destination, checkCancellation: check)
+                    == (revision.file.fingerprint, revision.file.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
+        }
+        guard partition == partitionRevision, try store().bookFolderBookmark(ref.location) == folder.bookmark,
+              try revisionReference(revision.id, scope: scope)?.key == ref.key else { throw ReaderBookFolder.Failure.unavailable }
+        return true
+    }
+
     private func managedOriginal(for book: ReaderBook) throws -> URL? {
         guard book.generation.isValid else { throw ReaderFailure.invalidCloudData }
         guard try !store().isClosed(book.generation) else { throw ReaderFailure.missingBook }
@@ -1306,6 +1325,53 @@ actor ReaderLibrary {
         return ReaderCitedNote(revision: revision, sourceBytes: range)
     }
 
+    private func pdfDestination(_ scope: ReaderBookGeneration) throws -> ReaderPendingPDFEdit.Destination {
+        let database = try store()
+        let key = try database.bookFolderPath(for: scope)
+        let location = try key.map { try ReaderBookFolder.Reference(key: $0).location }
+        guard let location else {
+            guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  book.generation == scope, try directSource != nil || book.originalFileUploaded != false ||
+                  managedOriginal(for: book) != nil else { throw ReaderBookFolder.Failure.unavailable }
+            return .init(location: nil, bookmarkDigest: nil)
+        }
+        guard try !location.isEmpty || database.inboxEnabled(),
+              let bookmark = try database.bookFolderBookmark(location) else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        return .init(location: location, bookmarkDigest: Data(SHA256.hash(data: bookmark)))
+    }
+
+    private func publishPDFFile(_ file: ReaderFileIdentity, from source: URL, operation: UUID,
+                                scope: ReaderBookGeneration, destination: ReaderPendingPDFEdit.Destination) throws
+        -> ReaderBookFolder.Reference? {
+        guard try pdfDestination(scope) == destination else { throw ReaderBookFolder.Failure.unavailable }
+        guard let location = destination.location else { return nil }
+        guard let folder = try linkedBookFolder(location),
+              Data(SHA256.hash(data: folder.bookmark)) == destination.bookmarkDigest else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        let path = try Self.publishInbox(source, in: folder.access.url, useInbox: false, revisions: true,
+                                         name: file.fingerprint + ".pdf", format: .pdf,
+                                         fingerprint: file.fingerprint, size: file.bytes, operation: operation) { _ in }
+        try Self.verifyBookFile(ReaderBookFolder.file(path, in: folder.access.url), file)
+        return .init(location, path)
+    }
+
+    private func registerPDFFile(_ revision: inout ReaderPDFRevision, scope: ReaderBookGeneration,
+                                 destination: ReaderPendingPDFEdit.Destination,
+                                 reference: ReaderBookFolder.Reference?, database: ReaderDatabase) throws {
+        try Task.checkCancellation()
+        guard try pdfDestination(scope) == destination, reference?.location == destination.location else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        if let reference {
+            revision.folderBacked = true
+            try database.locateRevision(revision.id, scope: scope, reference: reference)
+        }
+        try database.save(revision, kind: .pdfRevision, id: revision.id)
+    }
+
     func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
                          expectedGeneration: Int = 0)
         throws -> ReaderPDFRevision {
@@ -1317,6 +1383,12 @@ actor ReaderLibrary {
         let file = ReaderFileIdentity(fingerprint: fingerprint, bytes: size)
         let target = try revisionFile(for: file)
         let database = try store()
+        let scope = ReaderBookGeneration(bookID: bookID, number: expectedGeneration)
+        let operation = UUID()
+        let current = try offlineBook(scope, partition: partitionRevision)
+        guard current.format == .pdf, current.pdfRevisionID == expectedParent else { throw ReaderFailure.pdfRevisionChanged }
+        let destination = try pdfDestination(scope)
+        let ref = try publishPDFFile(file, from: stage, operation: operation, scope: scope, destination: destination)
         var published = false
         do {
             return try database.transaction {
@@ -1324,14 +1396,17 @@ actor ReaderLibrary {
                       book.format == .pdf, book.removedAt == nil, book.generation.number == expectedGeneration
                 else { throw ReaderFailure.missingBook }
                 guard book.pdfRevisionID == expectedParent else { throw ReaderFailure.pdfRevisionChanged }
-                if !FileManager.default.fileExists(atPath: target.path) {
-                    try FileManager.default.moveItem(at: stage, to: target)
-                    published = true
+                if ref == nil {
+                    if !FileManager.default.fileExists(atPath: target.path) {
+                        try FileManager.default.moveItem(at: stage, to: target)
+                        published = true
+                    }
+                    try Self.checkPDFEditFile(target, identity: file)
                 }
-                let revision = ReaderPDFRevision(id: UUID().uuidString, bookID: bookID, parentID: expectedParent,
+                var revision = ReaderPDFRevision(id: operation.uuidString, bookID: bookID, parentID: expectedParent,
                                                   file: file, pages: pages, createdAt: Date(),
                                                   libraryGeneration: book.libraryGeneration)
-                try database.save(revision, kind: .pdfRevision, id: revision.id)
+                try registerPDFFile(&revision, scope: scope, destination: destination, reference: ref, database: database)
                 book.pdfRevisionID = revision.id
                 try database.save(book, kind: .book, id: bookID)
                 return revision
@@ -1421,9 +1496,10 @@ actor ReaderLibrary {
                     else { throw ReaderFailure.unsupportedPDFEdit }
                     return ReaderFileIdentity(fingerprint: hash, bytes: bytes)
                 }
-                let edit = ReaderPendingPDFEdit(id: id, scope: scope, parentID: expectedParent, command: command,
+                var edit = ReaderPendingPDFEdit(id: id, scope: scope, parentID: expectedParent, command: command,
                                                 pages: pages, input: identity, inserted: insertedFile, createdAt: Date(),
                                                 embeddedAnnotations: manifest.isEmpty ? nil : manifest)
+                edit.destination = try pdfDestination(scope)
                 try database.queuePDFEdit(edit)
                 return edit
             }
@@ -1465,15 +1541,25 @@ actor ReaderLibrary {
     func commitPDFEdit(_ edit: ReaderPendingPDFEdit) throws -> ReaderPDFEditResult {
         let database = try store()
         let id = edit.id.uuidString
-        try database.transaction {
-            if try database.read(.pdfRevision, id: id, as: ReaderPDFRevision.self) != nil { return }
+        let prepared: ReaderPendingPDFEdit? = try database.transaction {
+            if try database.read(.pdfRevision, id: id, as: ReaderPDFRevision.self) != nil { return nil }
             _ = try bookForPDFEdit(edit, database: database)
             guard var pending = try database.pendingPDFEdits(for: edit.scope.bookID).first, pending.id == edit.id
             else { throw ReaderFailure.pdfRevisionChanged }
             if let parent = pending.parentID,
                try pdfRevision(parent, for: pending.scope.bookID) == nil { throw ReaderFailure.missingBook }
+            if pending.destination == nil { pending.destination = try pdfDestination(pending.scope) }
             pending.prepared = try preparePDFEdit(pending)
             try database.updatePDFEdit(pending)
+            return pending
+        }
+        // Coordinate provider writes outside the database lock. The durable queue
+        // retains the output and operation ID until the mapping transaction succeeds.
+        var reference: ReaderBookFolder.Reference?
+        if let prepared, let revision = prepared.prepared, let destination = prepared.destination {
+            let output = try pendingPDFEditDirectory(prepared.id).appending(path: ReaderPendingPDFEdit.outputName)
+            reference = try publishPDFFile(revision.file, from: output, operation: prepared.id,
+                                           scope: prepared.scope, destination: destination)
         }
         return try database.transaction {
             try Task.checkCancellation()
@@ -1484,16 +1570,19 @@ actor ReaderLibrary {
                 return .init(revision: saved, selected: book.pdfRevisionID == id)
             }
             guard let pending = try database.pendingPDFEdits(for: book.id).first, pending.id == edit.id,
-                  let revision = pending.prepared
+                  var revision = pending.prepared, revision == prepared?.prepared,
+                  let destination = pending.destination, destination == prepared?.destination
             else { throw ReaderFailure.pdfRevisionChanged }
-            let target = try revisionFile(for: revision.file)
-            if FileManager.default.fileExists(atPath: target.path) {
+            if reference == nil {
+                let target = try revisionFile(for: revision.file)
+                if !FileManager.default.fileExists(atPath: target.path) {
+                    let output = try pendingPDFEditDirectory(pending.id).appending(path: ReaderPendingPDFEdit.outputName)
+                    try Self.installPreparedRevision(from: output, to: target)
+                }
                 try Self.checkPDFEditFile(target, identity: revision.file)
-            } else {
-                let output = try pendingPDFEditDirectory(pending.id).appending(path: ReaderPendingPDFEdit.outputName)
-                try Self.installPreparedRevision(from: output, to: target)
             }
-            try database.save(revision, kind: .pdfRevision, id: id)
+            try registerPDFFile(&revision, scope: edit.scope, destination: destination,
+                                reference: reference, database: database)
             let select = book.pdfRevisionID == revision.parentID
             if select {
                 book.pdfRevisionID = id
@@ -2089,6 +2178,10 @@ actor ReaderLibrary {
                 for revision in revisions where revision.scope == book.generation {
                     let url = Self.localRevisionURL(revision, in: root)
                     guard !shared.contains(url), files.fileExists(atPath: url.path) else { continue }
+                    if revision.kind == .pdfRevision,
+                       try database.read(.pdfRevision, id: revision.id, as: ReaderPDFRevision.self)?.folderBacked == true {
+                        continue
+                    }
                     guard try database.cloudSystemFields(kind: revision.kind, id: revision.id)?.isEmpty == false
                     else { throw ReaderFailure.cloudFileNotReady }
                     targets.insert(url)
@@ -4103,7 +4196,7 @@ actor ReaderLibrary {
         let ref = try revisionReference(id, scope: scope)
         if book.pdfRevisionID != nil, let pdf = try pdfRevision(id, for: book.id) {
             return .init(revision: id, identity: pdf.file, format: .pdf, managed: try revisionFile(for: pdf.file),
-                         reference: ref, cloud: uploaded.revisions.contains(id))
+                         reference: ref, cloud: pdf.folderBacked != true && uploaded.revisions.contains(id))
         }
         if let edition = try derivedEPUB(id, for: scope) {
             return .init(revision: id, identity: edition.file, format: .epub, managed: try derivedFile(edition.file),

@@ -10,6 +10,8 @@ struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
     var libraryGeneration: Int?
     var embeddedAnnotations: [ReaderPDFEmbeddedAnnotation]?
     var restoredCitationSources: [ReaderRestoredBookSource]?
+    // Absent on legacy records backed by CloudKit file assets.
+    var folderBacked: Bool?
 
     static let maximumPages = 12_000
 }
@@ -70,6 +72,13 @@ struct ReaderPendingPDFEdit: Codable, Identifiable, Sendable {
     let createdAt: Date
     var embeddedAnnotations: [ReaderPDFEmbeddedAnnotation]?
     var prepared: ReaderPDFRevision?
+    // Local queue only. Never serialize folder authorization into a synced revision.
+    var destination: Destination?
+
+    struct Destination: Codable, Equatable, Sendable {
+        let location: String?
+        let bookmarkDigest: Data?
+    }
 
     static let directory = "Pending PDF Edits"
     static let inputName = "Input.pdf"
