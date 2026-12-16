@@ -37,7 +37,11 @@ struct TranslationSource: Sendable {
         try await validate()
         if document.format == .pdf {
             guard let pdf = PDFDocument(url: url), pdf.pageCount > 0 else { throw ReaderFailure.missingBook }
-            let result = BookTranslation.Catalog(units: pdf.pageCount)
+            var result = BookTranslation.Catalog(units: pdf.pageCount)
+            let pages = ReaderPDFEditing.outlineEntries(in: pdf).compactMap(\.page)
+            result.starts = Set(pages.filter { (0..<pdf.pageCount).contains($0) }).sorted().map {
+                .init(unit: $0, offset: 0)
+            }
             try await validate()
             return result
         }
@@ -68,13 +72,18 @@ struct TranslationSource: Sendable {
                 result.unresolved.append("目录目标缺失或有歧义 · " + title)
                 continue
             }
+            var offset = 0
             if target.fragment != nil || target.sourceByte != nil {
                 if current?.spineIndex != unit { current = try? package.chapter(at: unit) }
-                if current?.offset(for: target) == nil {
+                guard let anchor = current?.offset(for: target) else {
                     result.unresolved.append("第 \(unit + 1) 节目录锚点无效 · " + title)
+                    continue
                 }
+                offset = anchor
             }
+            result.starts.append(.init(unit: unit, offset: offset))
         }
+        result.starts.sort()
         try await validate()
         return result
     }

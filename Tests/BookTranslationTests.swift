@@ -43,6 +43,60 @@ struct BookTranslationTests {
         print("PASS real table cell translations, rejected stale program ID, spans and export", draft.map(\.draftText))
     }
 
+    static func checkChapters(root: URL) async throws {
+        let store = try BookTranslationStore(url: root.appending(path: "chapters.sqlite"))
+        let config = BookTranslation.Configuration(book: "chapters", generation: 1, revision: "rev", model: "fixture", glossary: "")
+        let rows: [BookTranslation.Block] = [
+            .init(id: 0, unit: 0, source: "First"),
+            .init(id: 1, unit: 1, source: "", structure: .init(kind: .figure, offset: 0)),
+            .init(id: 2, unit: 2, source: "Second", structure: .init(kind: .paragraph, offset: 5)),
+            .init(id: 3, unit: 2, source: "Last", structure: .init(kind: .heading, offset: 20))
+        ]
+        let catalog = BookTranslation.Catalog(units: 3, starts: [.init(unit: 0, offset: 0), .init(unit: 2, offset: 20)])
+        let job = try await store.start(config: config, title: "章节", blocks: rows, action: UUID())
+        let running = try await store.begin(job)
+        let chapter = try await store.nextChapter(running, catalog: catalog)
+        precondition(chapter.map(\.id) == [0, 1, 2])
+        let fallback = try await store.nextChapter(running, catalog: .init(units: 3))
+        precondition(fallback.count == 1)
+        let direct = try await BookTranslationModel.translateChapter(chapter, glossary: "") { messages in
+            precondition(messages.last!.content.contains("First") && messages.last!.content.contains("Second"))
+            return ("第一段\n\n第二段", false)
+        }
+        precondition(direct == ["第一段", "", "第二段"])
+        for truncated in [true, false] {
+            let retry = try await BookTranslationModel.translateChapter(chapter, glossary: "") { messages in
+                let input = messages.last!.content
+                if input.contains("First") && input.contains("Second") {
+                    return (truncated ? "残缺\n译文" : "合并", truncated)
+                }
+                return (input.contains("First") ? "第一段" : "第二段", false)
+            }
+            precondition(retry == direct)
+        }
+        try await rejects { _ = try await store.commitChapter(running, rows: chapter, outputs: ["第一段"]) }
+        try await rejects { _ = try await store.commitChapter(running, rows: chapter, outputs: direct + ["越界"]) }
+        try await rejects {
+            _ = try await store.commitChapter(running, rows: [chapter[0], chapter[2], chapter[1]], outputs: direct)
+        }
+        try await rejects { _ = try await store.commitChapter(running, rows: chapter, outputs: ["第一段", "", " "]) }
+        let empty = try await store.translatedRows(running, from: 0)
+        precondition(empty.isEmpty)
+        let saved = try await store.commitChapter(running, rows: chapter, outputs: direct)
+        precondition(saved.completed == 3 && saved.phase == .running)
+        let paused = try await store.stop(saved)
+        let preview = try await store.translatedRows(paused, from: 0)
+        precondition(preview.map(\.translation) == ["第一段", nil, "第二段"])
+        let resumed = try await store.begin(paused)
+        let rest = try await store.nextChapter(resumed, catalog: catalog)
+        try await rejects { _ = try await store.commitChapter(saved, rows: rest, outputs: ["过期"]) }
+        precondition(rest.map(\.id) == [3])
+        let done = try await store.commitChapter(resumed, rows: rest, outputs: ["末段"])
+        let delta = try await store.translatedRows(done, from: preview.count)
+        precondition(delta.map(\.translation) == ["末段"] && done.phase == .draft)
+        print("PASS cross-file chapters, anchor boundaries, split recovery, atomic save, live draft and resume")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let root = URL(fileURLWithPath: args[1])
@@ -76,6 +130,7 @@ struct BookTranslationTests {
             }
             return
         }
+        try await checkChapters(root: root)
         let action = UUID(), subscription = UUID()
         let stopped = UUID()
         try await one.detach(stopped)

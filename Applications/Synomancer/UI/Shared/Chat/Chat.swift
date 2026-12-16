@@ -8,6 +8,12 @@
 
 import SwiftUI
 
+#if os(macOS)
+extension EnvironmentValues {
+    @Entry var translationRequest: Binding<ReaderBook?>? = nil
+}
+#endif
+
 struct Chat: View, Sendable {
     #if os(macOS) || os(visionOS)
     private struct BookQuestion: Identifiable {
@@ -22,6 +28,8 @@ struct Chat: View, Sendable {
     }
 
     #if os(macOS)
+    @Environment(\.translationRequest) private var translationRequest
+    @State private var requestedBook: ReaderBook?
     @State private var translationIntent: TranslationIntent?
     @State private var translationTitle: String?
     #endif
@@ -255,13 +263,31 @@ struct Chat: View, Sendable {
                 attachesBookContext: readBookContext != nil
             )
             #if os(macOS)
-            .sheet(item: $translationIntent) { intent in
-                BookTranslationView(initial: nil, chat: .init(title: translationTitle, bind: {
-                    try conversationStore.translationConversation(expected: intent.conversation, newID: intent.id,
-                                                                  model: languageModelStore.selectedModel)
-                }, submitted: {
-                    confirmedBookSend = UUID()
-                }))
+            .onChange(of: translationRequest?.wrappedValue, initial: true) { _, book in
+                guard let book else { return }
+                requestedBook = book
+                translationTitle = book.title
+                translationIntent = TranslationIntent(title: book.title, currentBook: true,
+                                                      conversation: conversationStore.selectedConversation?.id)
+                translationRequest?.wrappedValue = nil
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let intent = translationIntent {
+                    ScrollView {
+                        BookTranslationView(initial: requestedBook, chat: .init(title: translationTitle, bind: {
+                            try conversationStore.translationConversation(expected: intent.conversation, newID: intent.id,
+                                                                          model: languageModelStore.selectedModel)
+                        }, submitted: {
+                            if requestedBook == nil { confirmedBookSend = UUID() }
+                        }), onClose: {
+                            translationIntent = nil
+                            requestedBook = nil
+                        })
+                        .id(intent.id)
+                    }
+                    .frame(maxHeight: 320)
+                    .background(.regularMaterial)
+                }
             }
             #endif
             .sheet(item: $pendingBookQuestion) { question in

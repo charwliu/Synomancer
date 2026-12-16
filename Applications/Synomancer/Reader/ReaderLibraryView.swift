@@ -751,9 +751,7 @@ struct ReaderLibraryView: View {
 
     private var librarySheets: some View {
         readerContent
-#if os(macOS)
-        .sheet(item: $translatingBook) { BookTranslationView(initial: $0) }
-#elseif os(iOS)
+#if os(iOS)
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
         .sheet(item: $checkingFiles) { book in
@@ -1141,6 +1139,7 @@ struct ReaderLibraryView: View {
                 ApplicationEntry(chatDetailOnly: true, bookDetails: book.map {
                     ReaderAISource(title: $0.title, author: $0.author, format: $0.format.rawValue.uppercased())
                 })
+                .environment(\.translationRequest, $translatingBook)
                 .id(book?.generation)
                 #else
                 if let book {
@@ -1651,7 +1650,10 @@ struct ReaderLibraryView: View {
             Button("Open", systemImage: "book") { open(book) }
             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
 #if os(macOS)
-            Button("译成中文书", systemImage: "character.book.closed") { translatingBook = book }
+            Button("译成中文书", systemImage: "character.book.closed") {
+                inspect(book, section: .ai)
+                translatingBook = book
+            }
 #elseif os(iOS)
             if UIDevice.current.userInterfaceIdiom == .pad {
                 Button("译成中文书", systemImage: "character.book.closed") { translatingBook = book }

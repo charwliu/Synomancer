@@ -11,6 +11,12 @@ struct BookTranslationView: View {
     let initial: ReaderBook?
     var chat: ChatLaunch?
     var focusedJob: UUID?
+    var onClose: (() -> Void)?
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     @State private var candidateNote = ""
     @Environment(\.dismiss) private var dismiss
     @State private var store: BookTranslationStore?
@@ -46,18 +52,22 @@ struct BookTranslationView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("整书翻译", systemImage: "character.book.closed").font(.title2.bold())
-                if chat == nil {
+                if chat == nil && onClose == nil {
                     Button("编译 TeX 工程…") { compiling = true }
                         .sheet(isPresented: $compiling) { BookTeXView() }
                 }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button("关闭") { dismiss() }
+                Button("关闭") { close() }.disabled(busy)
             }
-            Text("KernStride 在本机初译，关闭窗口后继续运行。可选 OpenAI 校对，每段外发前单独确认。")
-                .foregroundStyle(.secondary)
-            if let message { Text(verbatim: message).foregroundStyle(.orange).textSelection(.enabled) }
             if focusedJob == nil {
+                Text("KernStride 在本机按章翻译，长章自动分批。关闭面板后继续运行。可选 OpenAI 校对，每段外发前单独确认。")
+                    .foregroundStyle(.secondary)
+            }
+            if let message { Text(verbatim: message).foregroundStyle(.orange).textSelection(.enabled) }
+            if let preview, onClose != nil {
+                confirmation(preview)
+            } else if focusedJob == nil {
                 GroupBox(chat == nil ? "新建译书" : "从对话启动并跟踪译书") {
                     VStack(alignment: .leading) {
                         Picker("底本", selection: $selected) {
@@ -89,7 +99,9 @@ struct BookTranslationView: View {
                 Text("跟踪中 · 第 \(progress.revision) 条记录 · \(progress.phase.rawValue) · \(progress.completed)/\(progress.total)")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if chat == nil {
+            if focusedJob != nil, onClose != nil {
+                ForEach(jobs) { job in row(job) }
+            } else if chat == nil {
                 Text("本机任务").font(.headline)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -98,33 +110,15 @@ struct BookTranslationView: View {
                 }.disabled(busy)
             }
         }
-        .padding(20).frame(width: 660, height: chat == nil ? 570 : nil)
+        .padding(onClose == nil ? 20 : 10).frame(width: onClose == nil ? 660 : nil, height: onClose == nil && chat == nil ? 570 : nil)
         .sheet(item: $proof, onDismiss: { rows = [] }) { job in
             if let scope { BookProofView(job: job, blocks: rows, scope: scope) }
         }
         .sheet(item: $reading, onDismiss: { rows = [] }) { job in
             if let scope { TranslationCoverageView(job: job, blocks: rows, scope: scope) }
         }
-        .sheet(item: $preview) { item in
-            VStack(alignment: .leading, spacing: 12) {
-                Text(verbatim: item.source.book.title).font(.headline)
-                Text(verbatim: "\(item.source.book.author) · \(item.source.book.format.rawValue) · 第 \(item.config.generation) 代")
-                if chat != nil { Text("确认后在本对话跟踪进度。取消跟踪不会停止译书。") }
-                Text(verbatim: "修订 " + item.source.document.fingerprint).textSelection(.enabled)
-                if item.fromPad {
-                    Text("已核对 iPad 底本与段落。使用请求中附带的术语表，译稿需手动导回 iPad。")
-                    ScrollView { Text(verbatim: item.config.glossary.isEmpty ? "无术语表" : item.config.glossary) }
-                        .frame(maxHeight: 100)
-                }
-                Text(verbatim: item.config.model + " · 简体中文")
-                Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。将保存在当前账户的本机数据库。")
-                Text("仅生成未校对稿。完成后选择目录导出 A4 LaTeX 工程，PDF 待编译。相同配置将定位已有任务，暂停或取消的任务需手动恢复。")
-                HStack {
-                    Button("返回") { preview = nil }
-                    Spacer()
-                    Button("确认并启动") { preview = nil; start(item) }.buttonStyle(.borderedProminent)
-                }
-            }.padding(20).frame(width: 520)
+        .sheet(item: Binding(get: { onClose == nil ? preview : nil }, set: { preview = $0 })) { item in
+            confirmation(item).padding(20).frame(width: 520)
         }
         .confirmationDialog("取消译书并保留已完成的译段？", isPresented: Binding(get: { confirm != nil },
                             set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm) { job in
@@ -141,7 +135,29 @@ struct BookTranslationView: View {
             proof = nil
             rows = []
             jobs = []
-            dismiss()
+            close()
+        }
+    }
+
+    private func confirmation(_ item: TranslationPreview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: item.source.book.title).font(.headline)
+            Text(verbatim: "\(item.source.book.author) · \(item.source.book.format.rawValue) · 第 \(item.config.generation) 代")
+            if chat != nil { Text("确认后在本对话跟踪进度。取消跟踪不会停止译书。") }
+            Text(verbatim: "修订 " + item.source.document.fingerprint).textSelection(.enabled)
+            if item.fromPad {
+                Text("已核对 iPad 底本与段落。使用请求中附带的术语表，译稿需手动导回 iPad。")
+                ScrollView { Text(verbatim: item.config.glossary.isEmpty ? "无术语表" : item.config.glossary) }
+                    .frame(maxHeight: 100)
+            }
+            Text(verbatim: item.config.model + " · 简体中文")
+            Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。将保存在当前账户的本机数据库。")
+            Text("仅生成未校对稿。完成后选择目录导出 A4 LaTeX 工程，PDF 待编译。相同配置将定位已有任务，暂停或取消的任务需手动恢复。")
+            HStack {
+                Button("返回") { preview = nil }
+                Spacer()
+                Button("确认并启动") { preview = nil; start(item) }.buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -151,11 +167,16 @@ struct BookTranslationView: View {
             Text(verbatim: "\(job.id) · \(job.config.model)").font(.caption).textSelection(.enabled)
             ProgressView(value: Double(job.completed), total: Double(max(1, job.total)))
             Text("\(job.phase.rawValue) · 已处理 \(job.completed)/\(job.total) 段 · 逐段提示 \(job.issues) 项")
+            if let execution = job.execution { LiveTranslationStatus(execution: execution).id(execution) }
             if job.completed > 0 && job.phase != .cancelled {
                 Button("另存 iPad 接力文件（含译文和术语表）…") { sendToPad(job) }
             }
             if let reason = job.reason { Text(verbatim: reason).foregroundStyle(.orange) }
-            HStack {
+            if job.completed > 0, let store, let scope {
+                TranslationDraftReader(job: job, store: store, scope: scope)
+            }
+            let layout = onClose == nil ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment: .leading))
+            layout {
                 if job.phase == .draft {
                     Button("对照与全书核对") {
                         perform {
@@ -208,7 +229,10 @@ struct BookTranslationView: View {
             let snapshot = try await ReaderLibrary.shared.snapshot()
             books = snapshot.books.filter { $0.removedAt == nil && !$0.requiresPassword && $0.pdfEncrypted != true }
             if let chat {
-                if let query = chat.title {
+                if let initial {
+                    books = books.filter { $0.id == initial.id && $0.generation == initial.generation }
+                    selected = books.first?.id ?? ""
+                } else if let query = chat.title {
                     let matches = books.filter { TranslationIntent.matches($0.title, query: query) }
                     if matches.isEmpty {
                         candidateNote = "未找到《" + query + "》，请手动选择底本。"
@@ -221,8 +245,10 @@ struct BookTranslationView: View {
             } else {
                 selected = initial?.id ?? books.first?.id ?? ""
             }
-            models = (try? await LocalChatService.shared.models(cache: SpeechCacheAccess.configuration()).map(\.id)) ?? []
-            model = models.first ?? ""
+            if focusedJob == nil {
+                models = (try? await LocalChatService.shared.models(cache: SpeechCacheAccess.configuration()).map(\.id)) ?? []
+                model = models.first ?? ""
+            }
             if chat != nil { return }
             while !Task.isCancelled {
                 if let subscription, let tracking {
@@ -306,7 +332,7 @@ struct BookTranslationView: View {
                     guard try await db.history().contains(where: { $0.id == job.id && $0.revision > 0 }) else { throw error }
                 }
             }
-            if let chat { chat.submitted(); dismiss() }
+            if let chat { chat.submitted(); close() }
         }
     }
 
@@ -336,6 +362,80 @@ struct BookTranslationView: View {
             let draft = try await validatedDraft(job)
             let target = try await draft.source.export(job, blocks: draft.rows, parent: folder)
             message = "已导出 " + target.lastPathComponent + " · PDF 待编译"
+        }
+    }
+}
+
+struct LiveTranslationStatus: View {
+    let execution: UUID
+    @State private var status: String?
+
+    var body: some View {
+        Text(verbatim: status ?? "正在准备章节…")
+            .font(.caption).foregroundStyle(.secondary)
+            .task(id: execution) {
+                while !Task.isCancelled {
+                    status = await BookTranslationWorker.shared.status(execution)
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+    }
+}
+
+struct TranslationDraftReader: View {
+    let job: BookTranslation
+    let store: BookTranslationStore
+    let scope: UUID
+    @State private var expanded = false
+    @State private var rows = [BookTranslation.Block]()
+    @State private var error: String?
+    @State private var original = false
+
+    var body: some View {
+        DisclosureGroup("查看译稿", isExpanded: $expanded) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("对照原文", isOn: $original).toggleStyle(.checkbox)
+                    if let error { Text(verbatim: error).foregroundStyle(.orange) }
+                    ScrollViewReader { proxy in
+                        HStack {
+                            Button("开头") { proxy.scrollTo(rows.first?.id ?? 0, anchor: .top) }
+                            Button("最新译段") { proxy.scrollTo(rows.last?.id ?? 0, anchor: .bottom) }
+                            Spacer()
+                            Text("已保存 \(rows.count) 段").foregroundStyle(.secondary)
+                        }.font(.caption)
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                ForEach(rows) { row in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("第 \(row.id + 1) 段").font(.caption).foregroundStyle(.secondary)
+                                        if original && !row.fixed {
+                                            Text(verbatim: row.source).foregroundStyle(.secondary)
+                                        }
+                                        Text(verbatim: row.fixed ? row.originalText : row.draftText)
+                                        if let issue = row.issue { Text(verbatim: issue).font(.caption).foregroundStyle(.orange) }
+                                    }.id(row.id)
+                                }
+                            }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(height: 210)
+                    }
+                }
+                .task(id: job.completed) {
+                    do {
+                        let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
+                        guard source.document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
+                        let next = try await store.translatedRows(job, from: rows.count)
+                        try await source.validate()
+                        try Task.checkCancellation()
+                        rows.append(contentsOf: next)
+                        error = nil
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        rows = []
+                        self.error = error.localizedDescription
+                    }
+                }
+            }
         }
     }
 }

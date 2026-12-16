@@ -166,6 +166,27 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         let units: Int
         var entries = 0
         var unresolved = [String]()
+        struct Start: Comparable, Sendable {
+            let unit: Int
+            let offset: Int
+
+            static func < (lhs: Self, rhs: Self) -> Bool {
+                (lhs.unit, lhs.offset) < (rhs.unit, rhs.offset)
+            }
+        }
+        var starts = [Start]()
+
+        // Resolve against the saved source offsets so interrupted drafts keep their original IDs.
+        func chapter(of block: Block) -> Int {
+            guard !starts.isEmpty else { return block.unit }
+            let position = Start(unit: block.unit, offset: block.structure?.offset ?? 0)
+            var lower = 0, upper = starts.count
+            while lower < upper {
+                let mid = lower + (upper - lower) / 2
+                if position < starts[mid] { upper = mid } else { lower = mid + 1 }
+            }
+            return lower
+        }
     }
 
     let id: UUID
@@ -388,17 +409,64 @@ actor BookTranslationStore {
         return try block(job, index: job.completed)
     }
 
+    func nextChapter(_ snapshot: Job, catalog: Job.Catalog) throws -> [Job.Block] {
+        let first = try next(snapshot)
+        let chapter = catalog.chapter(of: first)
+        var rows = [first]
+        var bytes = first.source.utf8.count
+        // Bound work for exceptionally long chapters, indexes and books with incomplete TOCs.
+        while rows.count < 256, first.id + rows.count < snapshot.total {
+            try Task.checkCancellation()
+            let row = try block(snapshot, index: first.id + rows.count)
+            guard catalog.chapter(of: row) == chapter else { break }
+            bytes += row.source.utf8.count
+            if bytes > 40_000 { break }
+            rows.append(row)
+        }
+        return rows
+    }
+
     func commit(_ snapshot: Job, blockID: Int, output: String, truncated: Bool) throws -> Job {
+        try commitRange(snapshot, firstID: blockID, outputs: [output], singleTruncated: truncated)
+    }
+
+    func commitChapter(_ snapshot: Job, rows: [Job.Block], outputs: [String]) throws -> Job {
+        guard let first = rows.first, rows.count == outputs.count,
+              rows.enumerated().allSatisfy({ $0.element.id == snapshot.completed + $0.offset }) else { throw stale }
+        return try commitRange(snapshot, firstID: first.id, outputs: outputs, singleTruncated: nil)
+    }
+
+    private func commitRange(_ snapshot: Job, firstID: Int, outputs: [String], singleTruncated: Bool?) throws -> Job {
         try change(snapshot) { job in
-            guard job.phase == .running, job.owner == process, blockID == job.completed else { throw stale }
-            let source = try block(job, index: blockID)
-            let result = source.source.isEmpty ? source : try source.accepting(output, truncated: truncated)
-            try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
-                         [.blob(try JSONEncoder().encode(result)), key(job.id), .integer(Int64(blockID))])
-            job.completed += 1
-            if result.issue != nil { job.issues += 1 }
+            guard job.phase == .running, job.owner == process, firstID == job.completed,
+                  !outputs.isEmpty, outputs.count <= job.total - job.completed else { throw stale }
+            for output in outputs {
+                try Task.checkCancellation()
+                let source = try block(job, index: job.completed)
+                guard singleTruncated != nil || !source.source.isEmpty || output.isEmpty else { throw stale }
+                let result = source.source.isEmpty ? source : try source.accepting(output, truncated: singleTruncated ?? false)
+                try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
+                             [.blob(try JSONEncoder().encode(result)), key(job.id), .integer(Int64(source.id))])
+                job.completed += 1
+                if result.issue != nil { job.issues += 1 }
+            }
             if job.completed == job.total { job.phase = .draft; job.owner = nil; job.execution = nil }
         }
+    }
+
+    // Read only the committed prefix. A newer revision may have arrived since the UI's last poll.
+    func translatedRows(_ snapshot: Job, from start: Int) throws -> [Job.Block] {
+        let job = try load(snapshot.id)
+        guard job.config == snapshot.config, start >= 0, start <= snapshot.completed,
+              snapshot.completed <= job.completed else { throw stale }
+        let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? AND n>=? AND n<? ORDER BY n",
+                                [key(job.id), .integer(Int64(start)), .integer(Int64(snapshot.completed))]) {
+            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
+        }
+        guard rows.count == snapshot.completed - start, rows.enumerated().allSatisfy({
+            $0.element.id == start + $0.offset && ($0.element.source.isEmpty || $0.element.translation != nil)
+        }) else { throw stale }
+        return rows
     }
 
     func draft(_ snapshot: Job) throws -> [Job.Block] {

@@ -8,13 +8,18 @@ struct ChatTranslationLinks: View {
     @State private var links = [Link]()
     @State private var store: BookTranslationStore?
     @State private var detail: Link?
+    @State private var scope: UUID?
     @State private var detached = Set<UUID>()
     @State private var reload = UUID()
     @State private var error: String?
 
     var body: some View {
         VStack(spacing: 4) {
-            if !links.isEmpty {
+            if let detail {
+                ScrollView {
+                    BookTranslationView(initial: nil, focusedJob: detail.job.id, onClose: { self.detail = nil })
+                }.frame(maxHeight: 340)
+            } else if !links.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(links) { link in
@@ -24,28 +29,31 @@ struct ChatTranslationLinks: View {
                                     Label { Text(verbatim: job.title).lineLimit(1) }
                                         icon: { Image(systemName: "character.book.closed") }
                                     Spacer()
-                                    Button("详情") { detail = link }
+                                    Button("管理") { detail = link }
                                     Button("取消跟踪") { detach(link) }
                                         .help("仅解除本对话的订阅，译书和其他对话继续运行。")
                                 }
                                 Text("\(job.phase.rawValue) · \(job.completed)/\(job.total) 段 · 待核对 \(job.issues) 项")
-                                Text(verbatim: job.id.uuidString).font(.caption.monospaced())
-                                    .foregroundStyle(.secondary).textSelection(.enabled)
+                                ProgressView(value: Double(job.completed), total: Double(max(1, job.total)))
+                                if let execution = job.execution { LiveTranslationStatus(execution: execution).id(execution) }
+                                if let reason = job.reason { Text(verbatim: reason).foregroundStyle(.orange) }
+                                if job.completed > 0, let store, let scope {
+                                    TranslationDraftReader(job: job, store: store, scope: scope)
+                                }
                             }.padding(8).background(.quaternary, in: .rect(cornerRadius: 10))
                         }
                     }
-                }.frame(height: links.count == 1 ? 88 : 165)
+                }.frame(maxHeight: links.count == 1 ? 300 : 340)
+                .scrollBounceBehavior(.basedOnSize)
             }
             if let error { Text(verbatim: error).foregroundStyle(.orange) }
         }
         .frame(maxWidth: 780)
         .padding(.horizontal)
-        .sheet(item: $detail) { link in
-            BookTranslationView(initial: nil, focusedJob: link.job.id)
-        }
         .task(id: reload) { await monitor() }
         .onReceive(NotificationCenter.default.publisher(for: ReaderLibrary.partitionChanged).receive(on: RunLoop.main)) { _ in
             links = []
+            scope = nil
             store = nil
             detail = nil
             detached = []
@@ -70,6 +78,7 @@ struct ChatTranslationLinks: View {
             let location = try await ReaderLibrary.shared.researchLocation()
             let db = try BookTranslationStore(url: location.url)
             try Task.checkCancellation()
+            scope = location.scope
             store = db
             var sources = [UUID: TranslationSource]()
             while !Task.isCancelled {
