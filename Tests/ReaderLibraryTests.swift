@@ -35523,6 +35523,103 @@ struct ReaderLibraryTests {
         print("Direct opening uses original files in all four formats, keeps local positions out of the library, and reuses its tab")
     }
 
+    private static func checkChangedBookPreview(in root: URL) async throws {
+        let fm = FileManager.default
+        let shelf = root.appending(path: "Shelf")
+        let local = root.appending(path: "Local")
+        try fm.createDirectory(at: shelf, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: local)
+        try await library.linkBookFolder(shelf, writable: true)
+        let url = shelf.appending(path: "Edited.pdf")
+        try makePDF(url, pages: 2)
+        let oldBytes = try Data(contentsOf: url)
+        let old = try await library.importBook(from: url)
+        let bookmark = ReaderBookmark(bookID: old.id, location: .init(pageIndex: 1), title: "Old page")
+        try await library.addBookmark(bookmark)
+        _ = try await library.savePosition(.init(pageIndex: 1), for: old.id, reachedEnd: false)
+        let oldState = try await library.readingState(for: old.id)!
+        let history = ReaderAIConversationSource.book(old.generation, revision: nil)
+        let turn = ReaderAIRecordedTurn(id: UUID(), source: history, generation: 0, parentID: nil, createdAt: .now,
+                                        question: "Question about the original", answer: "Earlier answer")
+        _ = try await library.saveAIConversationTurn(turn)
+        try makePDF(url, pages: 3)
+        let report = try await library.fileAvailability(old.generation)
+        let preview = try await library.previewChangedBook(report, revision: false)
+        let untouched = try await library.snapshot()
+        precondition(preview.pages == 3 && preview.candidate.id != old.id && untouched.books.map(\.id) == [old.id])
+        try makePDF(url, pages: 4)
+        do {
+            _ = try await library.registerChangedBook(preview)
+            preconditionFailure("Accepted a stale preview")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let current = try await library.previewChangedBook(report, revision: false)
+        let bytes = try Data(contentsOf: url)
+        var db: OpaquePointer?
+        precondition(sqlite3_open(local.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER fail_changed BEFORE INSERT ON reader_book_folder_files BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            _ = try await library.registerChangedBook(current)
+            preconditionFailure("Registration bypassed rollback")
+        } catch {}
+        precondition(sqlite3_exec(db, "DROP TRIGGER fail_changed", nil, nil, nil) == SQLITE_OK)
+        let rolledBack = try await library.fileAvailability(old.generation)
+        let unchanged = try await library.snapshot()
+        precondition(rolledBack.original.bindingKey == report.original.bindingKey && unchanged.books.count == 1)
+        let saved = try await library.registerChangedBook(current)
+        let reopened = ReaderLibrary(root: local)
+        let newState = try await reopened.readingState(for: saved.id)!
+        let prior = try await reopened.readingState(for: old.id)!
+        let stored = try await reopened.file(for: saved)
+        let storedBytes = try Data(contentsOf: stored)
+        precondition(saved.id == current.candidate.id && stored.standardizedFileURL == url.standardizedFileURL && bytes == storedBytes)
+        precondition(prior.book.location == oldState.book.location && prior.bookmarks.contains { $0.id == bookmark.id })
+        precondition(newState.bookmarks.isEmpty && newState.book.location == nil)
+        let oldHistory = try await reopened.aiConversation(history)
+        let newHistory = try await reopened.aiConversation(.book(saved.generation, revision: nil))
+        precondition(oldHistory.turns.map(\.id) == [turn.id] && newHistory.turns.isEmpty)
+        let missing = try await reopened.fileAvailability(old.generation)
+        precondition(!missing.ready && missing.original.bindingKey == nil)
+        let recovered = shelf.appending(path: "Old.pdf")
+        try oldBytes.write(to: recovered)
+        let located = try await reopened.fileAvailability(old.generation, search: true)
+        precondition(located.ready && located.original.url?.lastPathComponent == "Old.pdf")
+        try bytes.write(to: recovered, options: .atomic)
+        let duplicate = try await reopened.fileAvailability(old.generation)
+        do {
+            _ = try await reopened.previewChangedBook(duplicate, revision: false)
+            preconditionFailure("Already registered file would steal another location")
+        } catch ReaderFailure.storage {}
+        let locked = root.appending(path: "Protected.pdf")
+        guard PDFDocument(data: oldBytes)!.write(to: locked, withOptions: [
+            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
+        ]) else { fatalError() }
+        try Data(contentsOf: locked).write(to: recovered, options: .atomic)
+        let protected = try await reopened.previewChangedBook(duplicate, revision: false)
+        precondition(protected.candidate.requiresPassword && protected.candidate.coverPreview == nil && protected.pages == nil)
+        try makePDF(recovered, pages: 5)
+        let revoked = try await reopened.previewChangedBook(duplicate, revision: false)
+        try await reopened.unlinkBookFolder()
+        do {
+            _ = try await reopened.registerChangedBook(revoked)
+            preconditionFailure("Stale authorization was reused")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        let final = try await reopened.snapshot()
+        precondition(final.books.count == 2)
+        try await reopened.linkBookFolder(shelf, writable: true)
+        let epub = try makeEPUB(in: shelf, name: "Original Edition")
+        let originalEPUB = try await reopened.importBook(from: epub)
+        let replacementEPUB = try makeEPUB(in: root, name: "Revised Edition", chapterMarkup: "<p>Revised content</p>")
+        try Data(contentsOf: replacementEPUB).write(to: epub, options: .atomic)
+        let ebookReport = try await reopened.fileAvailability(originalEPUB.generation)
+        let ebookPreview = try await reopened.previewChangedBook(ebookReport, revision: false)
+        let ebook = try await reopened.registerChangedBook(ebookPreview)
+        precondition(ebook.format == .epub && ebook.id == ebookPreview.candidate.id && ebook.id != originalEPUB.id)
+        print("PASS changed EPUB, locked PDF preview and isolated conversation history")
+        print("PASS replacement preview, stale content, atomic path handoff, independent bookmarks, original recovery, duplicate and revocation")
+    }
+
     private static func checkExternalChanges(in root: URL) async throws {
         let fm = FileManager.default
         let shelf = root.appending(path: "Shelf")
@@ -35674,6 +35771,19 @@ struct ReaderLibraryTests {
             _ = try await recovered.aiConversationGeneration(conversation)
             preconditionFailure("Replaced revision was available for a model request")
         } catch ReaderBookFolder.Failure.fileChanged {}
+        try makePDF(url, pages: 4)
+        let report = try await recovered.fileAvailability(active.generation)
+        let preview = try await recovered.previewChangedBook(report, revision: true)
+        // An orphaned sandbox copy must not divert a confirmed category import.
+        let orphan = sandbox.appending(path: "Books/\(preview.candidate.generation.originalFilenameStem).pdf")
+        try fm.copyItem(at: url, to: orphan)
+        let separate = try await recovered.registerChangedBook(preview)
+        let separateFile = try await recovered.file(for: separate)
+        let independent = try Data(contentsOf: separateFile)
+        let retainedSource = try Data(contentsOf: url)
+        let originalState = try await recovered.readingState(for: book.id)!
+        precondition(separateFile.deletingLastPathComponent().standardizedFileURL == category.standardizedFileURL)
+        precondition(independent == retainedSource && originalState.book.pdfRevisionID == active.pdfRevisionID)
         try revisionBytes.write(to: url, options: .atomic)
         let rechecked = try await recovered.monitoredFileState(active, relocate: false)
         precondition(rechecked == .verified)
@@ -35887,6 +35997,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try await checkChangedBookPreview(in: root.appending(path: "Replaced"))
         try await checkExternalChanges(in: root.appending(path: "External"))
         try await checkFolderPDFEdits(in: root.appending(path: "FolderEdits"))
         try await checkFileAvailability(in: root.appending(path: "Peer"))

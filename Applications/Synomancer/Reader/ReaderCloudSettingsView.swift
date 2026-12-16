@@ -348,6 +348,8 @@ struct ReaderFileAvailabilityView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var report: Report?
+    @State private var changedBook: ReaderLibrary.ChangedBookPreview?
+    @State private var registeredTitle: String?
     @State private var category = ""
     @State private var revision = false
     @State private var selecting = false
@@ -407,6 +409,9 @@ struct ReaderFileAvailabilityView: View {
                     .disabled(work != nil)
                 }
             }
+            if let registeredTitle {
+                Label("已登记新书《\(registeredTitle)》", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange).font(.callout) }
             HStack {
                 if work != nil { ProgressView().controlSize(.small); Text("待核验…") }
@@ -455,6 +460,16 @@ struct ReaderFileAvailabilityView: View {
                         selecting = true
                     }.disabled(report.locations.isEmpty)
                 }
+                if file.state == .changed, file.bindingKey != nil, file.url != nil {
+                    Button("预览变化文件…") {
+                        run {
+                            changedBook = nil
+                            let preview = try await ReaderLibrary.shared.previewChangedBook(report, revision: revision)
+                            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+                            changedBook = preview
+                        }
+                    }
+                }
                 if file.state == .download {
                     let copy = file.cloudAsset && file.url == nil && report.locations.contains { $0.id == category && $0.writable }
                     Button(copy ? "下载到所选目录并核验" : "下载并核验") {
@@ -479,10 +494,61 @@ struct ReaderFileAvailabilityView: View {
                     }
                 }
             }
+            if let changedBook, changedBook.revision == revision {
+                replacementPreview(changedBook)
+            }
         }
     }
 
+    private func replacementPreview(_ preview: ReaderLibrary.ChangedBookPreview) -> some View {
+        let book = preview.candidate
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                if let data = book.coverPreview {
+                    #if os(macOS)
+                    if let image = NSImage(data: data) {
+                        Image(nsImage: image).resizable().scaledToFit().frame(width: 64, height: 88)
+                    }
+                    #else
+                    if let image = UIImage(data: data) {
+                        Image(uiImage: image).resizable().scaledToFit().frame(width: 64, height: 88)
+                    }
+                    #endif
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: book.title).font(.headline)
+                    if !book.author.isEmpty { Text(verbatim: book.author) }
+                    HStack {
+                        Text(verbatim: book.format.rawValue.uppercased())
+                        Text(verbatim: ByteCountFormatter.string(fromByteCount: book.bytes, countStyle: .file))
+                        if let pages = preview.pages { Text("\(pages) 页") }
+                        if book.requiresPassword { Image(systemName: "lock.fill").accessibilityLabel("需要密码") }
+                    }
+                    Text(verbatim: "SHA-256  " + book.id).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+            Text(preview.revision ? "新书会复制到该分类目录或 Inbox，保留修订文件。" :
+                "新书将使用当前路径。原书保留在书库中，需重新定位原件。")
+            Text("原书的书签、批注、续读位置和历史引用不会转给新书。").foregroundStyle(.secondary)
+            HStack {
+                Button("取消") { changedBook = nil }
+                Button("登记为新书") {
+                    run {
+                        let saved = try await ReaderLibrary.shared.registerChangedBook(preview)
+                        guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+                        changedBook = nil
+                        registeredTitle = saved.title
+                        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                        try await refresh()
+                    }
+                }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
     private func refresh(search: Bool = false) async throws {
+        changedBook = nil
         let latest = try await ReaderLibrary.shared.fileAvailability(scope, search: search)
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
@@ -492,6 +558,7 @@ struct ReaderFileAvailabilityView: View {
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard work == nil, account == cloud.libraryRevision else { return }
+        registeredTitle = nil
         issue = nil
         work = Task {
             defer { work = nil }

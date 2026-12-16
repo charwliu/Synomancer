@@ -549,8 +549,9 @@ final class ReaderDatabase {
         }
     }
 
-    func saveBookFolderPath(_ path: String, for scope: ReaderBookGeneration) throws {
-        try withStatement("INSERT OR REPLACE INTO reader_book_folder_files (book_id, generation, relative_path) VALUES (?, ?, ?)") {
+    func saveBookFolderPath(_ path: String, for scope: ReaderBookGeneration, insertOnly: Bool = false) throws {
+        let insert = insertOnly ? "INSERT" : "INSERT OR REPLACE"
+        try withStatement("\(insert) INTO reader_book_folder_files (book_id, generation, relative_path) VALUES (?, ?, ?)") {
             try bind(scope.bookID, at: 1, $0)
             guard sqlite3_bind_int64($0, 2, Int64(scope.number)) == SQLITE_OK else { throw failure }
             try bind(path, at: 3, $0)
