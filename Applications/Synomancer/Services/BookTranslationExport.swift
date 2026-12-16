@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum BookTranslationExport {
@@ -101,7 +102,7 @@ enum BookTranslationExport {
             var result = ""
             for ref in block.structure?.references ?? [] {
                 let target = blocks[ref.target]
-                let label = ref.footnote ? "原注" : "见第 \(target.unit + 1) 节"
+                let label = ref.footnote ? "原注" : (target.structure?.kind == .figure ? "原图" : "见第 \(target.unit + 1) 节")
                 let jump = "\\hyperlink{block\(ref.target)}{" + label + "}"
                 if ref.footnote && printedNotes.insert(ref.target).inserted {
                     result += "\\footnote{" + jump + " " + escape(target.draftText) + "}"
@@ -132,7 +133,12 @@ enum BookTranslationExport {
             var continuing = false
             for (i, block) in group.enumerated() {
                 try Task.checkCancellation()
-                let offset = block.structure.map { " utf16=\($0.offset) kind=\($0.kind.rawValue)" } ?? ""
+                let offset = block.structure.map { layout in
+                    if let rect = layout.pdfRegion {
+                        return " pdf=\(rect.minX),\(rect.minY),\(rect.width),\(rect.height) kind=\(layout.kind.rawValue)"
+                    }
+                    return " utf16=\(layout.offset) kind=\(layout.kind.rawValue)"
+                } ?? ""
                 body += "% block \(block.id) sha256 \(block.digest)\(offset)\n"
                 let anchor = destinations.contains(block.id) ? "\\hypertarget{block\(block.id)}{}" : ""
                 if let cell = block.structure?.cell, (1...4).contains(cell.columns) {

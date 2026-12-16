@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 @main struct TranslationTransferTests {
@@ -110,5 +111,18 @@ import Foundation
         precondition(finished[0].structure?.references?.first?.target == 2)
         precondition(finished[2].structure?.png == Data("receiver".utf8))
         print("PASS structured template separation, original asset binding and device-local encoding")
+
+        firstConfig.template = "pdf-layout-v1"
+        secondConfig.template = "pdf-layout-v1"
+        fromMac[2].structure?.pdfRegion = CGRect(x: 20, y: 30, width: 200, height: 100)
+        fromPad[2].structure?.pdfRegion = CGRect(x: 20, y: 30.00000001, width: 200, height: 100)
+        let pdfLocal = try await mac.start(config: firstConfig, title: "PDF", blocks: fromMac, action: UUID())
+        let pdfPad = try await pad.start(config: secondConfig, title: "PDF", blocks: fromPad, action: UUID())
+        precondition(pdfPad.id != prepared.id && pdfLocal.id != localMac.id)
+        let pdfRequest = try await pad.transfer(pdfPad)
+        try pdfRequest.verify(firstConfig, rows: fromMac)
+        fromMac[2].structure?.pdfRegion?.origin.x += 20
+        try await rejects { try pdfRequest.verify(firstConfig, rows: fromMac) }
+        print("PASS PDF template isolation, floating-point tolerance and wrong placement rejection")
     }
 }

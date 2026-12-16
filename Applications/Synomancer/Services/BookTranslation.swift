@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import CryptoKit
 
@@ -52,6 +53,8 @@ struct BookTranslation: Codable, Identifiable, Sendable {
             let footnote: Bool
         }
         var references: [Reference]?
+        // Unrotated PDF user space, clipped to the visible crop box.
+        var pdfRegion: CGRect?
         var cell: Cell?
         var paragraph: Int?
         var inline = false
@@ -84,6 +87,12 @@ struct BookTranslation: Codable, Identifiable, Sendable {
             if var structure {
                 // PNG encoders can differ across systems. Bind to the original resource.
                 structure.png = nil
+                // Ignore sub-pixel floating point noise between PDFKit versions.
+                if let region = structure.pdfRegion {
+                    func snap(_ n: CGFloat) -> CGFloat { (n * 16).rounded() / 16 }
+                    structure.pdfRegion = CGRect(x: snap(region.minX), y: snap(region.minY),
+                                                 width: snap(region.width), height: snap(region.height))
+                }
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys]
                 data.append(0)
@@ -219,7 +228,7 @@ actor BookTranslationStore {
                subscriber: UUID? = nil, conversation: UUID? = nil) throws -> Job {
         // Persistent chat actions use their own unique ID as the subscription token.
         guard conversation == nil || subscriber == action else { throw stale }
-        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3"].contains(config.template) else { throw stale }
+        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3", "pdf-layout-v1"].contains(config.template) else { throw stale }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let configKey = Value.text(try encoder.encode(config).base64EncodedString())

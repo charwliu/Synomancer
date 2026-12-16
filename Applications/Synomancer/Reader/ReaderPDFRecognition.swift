@@ -393,7 +393,7 @@ enum ReaderPDFRecognition {
         let pageToBitmap: CGAffineTransform
     }
 
-    static func rasterGeometry(_ page: CGPDFPage, region: CGRect?) throws -> RasterGeometry {
+    static func rasterGeometry(_ page: CGPDFPage, region: CGRect?, maxSide: CGFloat = 2600) throws -> RasterGeometry {
         let crop = page.getBoxRect(.cropBox)
         let target = crop.intersection(region ?? crop)
         guard !target.isEmpty, !target.isNull,
@@ -402,7 +402,7 @@ enum ReaderPDFRecognition {
         }
         let rotation = normalizedRotation(page.rotationAngle)
         let sideways = rotation == 90 || rotation == 270
-        let scale = min(2.8, 2_600 / max(crop.width, crop.height))
+        let scale = min(2.8, maxSide / max(crop.width, crop.height))
         guard scale > 0 else { throw ReaderFailure.unsupportedPDFEdit }
         let width = max(1, Int((sideways ? crop.height : crop.width) * scale))
         let height = max(1, Int((sideways ? crop.width : crop.height) * scale))
@@ -418,8 +418,12 @@ enum ReaderPDFRecognition {
                               pageToBitmap: pageToFull.concatenating(offset))
     }
 
-    private static func makeImage(_ page: CGPDFPage, region: CGRect?) throws -> PageImage {
-        let geometry = try rasterGeometry(page, region: region)
+    static func figureBitmap(_ page: CGPDFPage, region: CGRect) throws -> CGImage {
+        try makeImage(page, region: region, maxSide: 2048).bitmap
+    }
+
+    private static func makeImage(_ page: CGPDFPage, region: CGRect?, maxSide: CGFloat = 2600) throws -> PageImage {
+        let geometry = try rasterGeometry(page, region: region, maxSide: maxSide)
         guard let surface = CGContext(data: nil, width: Int(geometry.pixels.width), height: Int(geometry.pixels.height),
                                       bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(),

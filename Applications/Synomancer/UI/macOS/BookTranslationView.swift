@@ -274,7 +274,7 @@ struct BookTranslationView: View {
             }
             let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
                                                        revision: source.document.key, model: model, glossary: packet?.glossary ?? glossary,
-                                                       template: source.document.format == .pdf ? "local-draft-v1" : "linked-v3")
+                                                       template: source.document.format == .pdf ? "pdf-layout-v1" : "linked-v3")
             let blocks = try await source.blocks()
             try Task.checkCancellation()
             try packet?.verify(config, rows: blocks)

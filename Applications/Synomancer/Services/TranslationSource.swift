@@ -85,7 +85,13 @@ struct TranslationSource: Sendable {
         if document.format == .pdf {
             guard let pdf = PDFDocument(url: url), (0..<pdf.pageCount).contains(block.unit),
                   pages == nil || pages?.count == pdf.pageCount else { throw ReaderFailure.externalBookChanged }
-            result = ReaderLocation(pageIndex: block.unit, pdfPageID: pages?[block.unit])
+            var location = ReaderLocation(pageIndex: block.unit, pdfPageID: pages?[block.unit])
+            if let region = block.structure?.pdfRegion {
+                guard let page = pdf.page(at: block.unit), !region.isEmpty,
+                      page.bounds(for: .cropBox).contains(region) else { throw ReaderFailure.externalBookChanged }
+                location.pdfPagePoint = .init(x: region.midX, y: region.midY, displayBox: PDFDisplayBox.cropBox.rawValue)
+            }
+            result = location
         } else {
             let package = try ReaderEPUBPackage.openReflow(file: url, format: document.format)
             guard package.spine.indices.contains(block.unit) else { throw ReaderFailure.externalBookChanged }
@@ -105,7 +111,7 @@ struct TranslationSource: Sendable {
     }
 
     @concurrent func blocks() async throws -> [BookTranslation.Block] {
-        var units = [[String]]()
+        var extraction = PDFTranslationSource()
         if document.format == .pdf {
             let languages = UserDefaults.standard.string(forKey: "readerPDFRecognitionLanguages") ?? ""
             let profile = ReaderPDFRecognition.profile(for: languages.split(separator: ",").map(String.init))
@@ -117,14 +123,14 @@ struct TranslationSource: Sendable {
             guard ids.count == pdf.pageCount else { throw ReaderFailure.externalBookChanged }
             for index in ids.indices {
                 try Task.checkCancellation()
-                guard let page = pdf.page(at: index) else { units.append([]); continue }
+                guard let page = pdf.page(at: index) else { extraction.missing(index); continue }
                 var lines = ReaderPDFTranslation.readingLines(on: page, pageIndex: index)
                 if lines.isEmpty {
                     let target = ReaderPDFRecognitionTarget(pageID: ids[index], index: index, region: nil)
                     let recognized = cache[ids[index]] ?? (try? ReaderPDFRecognition.recognize(source: url, target: target, profile: profile)) ?? []
                     lines = ReaderPDFTranslation.recognitionLines(recognized, page: index, rotation: page.rotation)
                 }
-                units.append(ReaderPDFTranslation.readingParagraphs(lines).map { ReaderPDFTranslation.text(from: $0) })
+                try extraction.append(page, index: index, lines: lines, fingerprint: document.fingerprint)
             }
         } else {
             let package = try ReaderEPUBPackage.openReflow(file: url, format: document.format)
@@ -145,7 +151,10 @@ struct TranslationSource: Sendable {
             return extraction.rows
         }
         try await validate()
-        return try BookTranslation.Block.split(units)
+        guard extraction.rows.contains(where: { !$0.source.isEmpty }) else {
+            throw TranslationFailure("全书没有可翻译的文本。")
+        }
+        return extraction.rows
     }
 }
 

@@ -501,7 +501,11 @@ struct TranslationPassageButtons: View {
     var body: some View {
         HStack {
             Button("定位原文") { selected = block }
-            if let refs = block.structure?.references, !refs.isEmpty {
+            if block.structure?.kind == .caption, let refs = block.structure?.references,
+               refs.count == 1, let target = refs.first?.target, blocks.indices.contains(target),
+               blocks[target].structure?.kind == .figure {
+                Button("定位原图") { selected = blocks[target] }
+            } else if let refs = block.structure?.references, !refs.isEmpty {
                 Menu("书内引用（\(refs.count)）") {
                     ForEach(refs.indices, id: \.self) { index in
                         let ref = refs[index]

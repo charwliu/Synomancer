@@ -7,6 +7,50 @@ struct TranslationStructureTests {
         do { _ = try body(); fatalError("Unexpected acceptance") } catch {}
     }
 
+    private static func checkPDF(_ input: URL, root: URL, compiler: BookTeX.Compiler) async throws {
+        let rows = try JSONDecoder().decode([BookTranslation.Block].self, from: Data(contentsOf: input))
+        let mac = try BookTranslationStore(url: root.appending(path: "pdf-mac.sqlite"))
+        let pad = try BookTranslationStore(url: root.appending(path: "pdf-pad.sqlite"))
+        func configuration(_ model: String) -> BookTranslation.Configuration {
+            .init(book: "test-pdf", generation: 1, revision: "pdf", model: model,
+                  glossary: "", template: "pdf-layout-v1")
+        }
+        let source = try await mac.start(config: configuration("fixture"), title: "图文定位", blocks: rows, action: UUID())
+        let receiver = try await pad.start(config: configuration(TranslationTransfer.receiver),
+                                           title: "图文定位", blocks: rows, action: UUID())
+        var current = try await mac.begin(source)
+        for row in rows {
+            let text = row.structure?.kind == .caption ? "图 1 示例" : "试验 42"
+            let reply = row.fixed ? "" : #"{"id":\#(row.id),"translation":"\#(text)"}"#
+            current = try await mac.commit(current, blockID: row.id, output: reply, truncated: false)
+        }
+        let packet = try await mac.transfer(current)
+        var moved = rows
+        moved[1].structure?.pdfRegion?.origin.x += 0.000001
+        try packet.verify(receiver.config, rows: moved)
+        moved[1].structure?.pdfRegion?.origin.x += 10
+        reject { try packet.verify(receiver.config, rows: moved) }
+        let received = try await pad.receive(packet, for: receiver)
+        let draft = try await pad.draft(received)
+        precondition(draft[1].translation == nil && draft[1].structure?.png != nil)
+        let dir = try BookTranslationExport.publish(received, blocks: draft, parent: root, catalog: .init(units: 2))
+        let tex = try String(contentsOf: dir.appending(path: "unit-1.tex"), encoding: .utf8)
+        precondition(tex.contains(" pdf=") && tex.contains(#"\hyperlink{block1}{原图}"#))
+        let request = BookTeX.Request(id: UUID(), compiler: compiler, input: try .load(dir))
+        let result = try TeXRunner().compile(request)
+        let pdf = try BookTeXPublication.validate(result, job: request)
+        let document = PDFDocument(data: pdf)!
+        let target = (0..<document.pageCount).compactMap { document.page(at: $0) }.first {
+            $0.string?.contains("示例") == true
+        }!
+        precondition(target.annotations.contains { link in
+            let point = (link.action as? PDFActionGoTo)?.destination ?? link.destination
+            return point?.page === target && point!.point.y > link.bounds.midY
+        })
+        let published = try BookTeXPublication.publish(result, job: request, directory: dir) { true }
+        print("PASS PDF region binding, fixed illustration, caption and compiled return link", published.path)
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let input = try Data(contentsOf: URL(fileURLWithPath: args[1]))
@@ -106,6 +150,10 @@ struct TranslationStructureTests {
         reject { try BookTeX.Input(files: ["main.tex": main, asset: oversized]) }
         let jobID = UUID()
         let compiler = try TeXRunner.register("/Library/TeX/texbin/xelatex")
+        let pdfFixture = URL(fileURLWithPath: args[1] + ".pdf-blocks")
+        if FileManager.default.fileExists(atPath: pdfFixture.path) {
+            try await checkPDF(pdfFixture, root: root, compiler: compiler)
+        }
         var expressions = hostile
         expressions[index].structure?.formula = .group([
             .atom(#"\input{unsafe} % # $ & ~ ^ _"#), .space,
