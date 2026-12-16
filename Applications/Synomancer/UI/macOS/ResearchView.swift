@@ -8,6 +8,7 @@ struct ResearchView: View {
     @State private var scope: UUID?
     @State private var runs: [ResearchRun] = []
     @State private var selected: UUID?
+    @State private var browsing = false
     @State private var goal = ""
     @State private var acceptance = ""
     @State private var sources = [ResearchRun.Source()]
@@ -52,6 +53,9 @@ struct ResearchView: View {
             }
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
+        .sheet(isPresented: $browsing) {
+            if let scope { ResearchKnowledgeView(scope: scope, sources: $sources) }
+        }
         .interactiveDismissDisabled(work != nil)
         .onChange(of: selected) { answer = "" }
         .onAppear { launch { try await reload() } }
@@ -92,18 +96,26 @@ struct ResearchView: View {
                 ForEach(models, id: \.self) { Text($0).tag($0) }
             }
             Stepper("最多 \(budget) 轮 · 每份资料取证一轮，组稿和核验各一轮", value: $budget, in: 3...100)
+            Button("从知识库检索书籍和笔记", systemImage: "books.vertical") { browsing = true }
+                .disabled(scope == nil)
             ForEach($sources) { $source in
                 GroupBox {
                     VStack(alignment: .leading) {
                         HStack {
-                            TextField("来源名称与版本", text: $source.title)
+                            if source.reference != nil {
+                                Label(source.title, systemImage: "link").lineLimit(2)
+                                Spacer()
+                            } else { TextField("来源名称与版本", text: $source.title) }
                             Button("移除", systemImage: "trash") {
                                 let id = source.id
                                 sources.removeAll { $0.id == id }
+                                if sources.isEmpty { sources = [.init()] }
                             }
-                                .disabled(sources.count == 1)
+                                .disabled(sources.count == 1 && source.reference == nil)
                         }
-                        TextEditor(text: $source.text).font(.body).frame(minHeight: 100)
+                        if source.reference != nil {
+                            Text(verbatim: source.text).textSelection(.enabled)
+                        } else { TextEditor(text: $source.text).font(.body).frame(minHeight: 100) }
                         Text("\(source.text.utf8.count) / 24,000 字节").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -116,6 +128,7 @@ struct ResearchView: View {
                         let db = try await checkedStore()
                         let run = try ResearchRun(goal: goal, acceptance: acceptance, sources: sources,
                                                   model: model, budget: budget)
+                        try await validate(run)
                         try await db.create(run)
                         runs.insert(run, at: 0)
                         selected = run.id
@@ -184,6 +197,7 @@ struct ResearchView: View {
                     launch {
                         let db = try await checkedStore()
                         let run = try await db.current(run)
+                        try await validate(run)
                         guard let scope else { throw ReaderFailure.cloudAccountChanged }
                         let data = Data(run.markdown.utf8)
                         guard data.count <= ReaderNoteRevision.maximumBodyBytes else {
@@ -264,8 +278,20 @@ struct ResearchView: View {
         return store
     }
 
+    private func validate(_ run: ResearchRun) async throws {
+        guard let scope else { throw ReaderFailure.cloudAccountChanged }
+        let selections = run.sources.compactMap { source in source.reference.map { ($0, source.text) } }
+        guard !selections.isEmpty else { return }
+        try await ReaderLibrary.shared.validateKnowledge(scope: scope, selections: selections)
+        try Task.checkCancellation()
+    }
+
     private func update(_ run: ResearchRun, _ action: ResearchRun.Action) async throws -> ResearchRun {
         let db = try await checkedStore()
+        switch action {
+        case .start, .finish, .deliver: try await validate(run)
+        default: break
+        }
         let next = try await db.update(run, action)
         if let index = runs.firstIndex(where: { $0.id == next.id }) { runs[index] = next }
         return next
@@ -308,6 +334,7 @@ struct ResearchView: View {
         guard await panel.begin() == .OK, let url = panel.url else { return }
         let db = try await checkedStore()
         let current = try await db.current(run)
+        try await validate(current)
         try Data(current.markdown.utf8).write(to: url, options: .atomic)
     }
 }

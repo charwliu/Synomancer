@@ -16,8 +16,10 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         let id: UUID
         var title: String
         var text: String
+        let reference: ReaderKnowledgeReference?
         var version: String { ResearchRun.digest(Data(text.utf8)) }
-        init(title: String = "", text: String = "") {
+        init(title: String = "", text: String = "", reference: ReaderKnowledgeReference? = nil) {
+            self.reference = reference
             id = UUID()
             self.title = title
             self.text = text
@@ -389,6 +391,15 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         parts.append("## 来源与原文")
         for (i, item) in evidence.enumerated() {
             parts.append("[\(i + 1)] \(sources[i].title) · SHA-256 \(item.version) · UTF-8 偏移 \(item.offset)")
+            if let ref = sources[i].reference {
+                let offset = ref.start + item.offset
+                switch ref.entry.member {
+                case .note(let id):
+                    parts.append("笔记 \(id) · 修订 \(ref.revision) · 原文 UTF-8 偏移 \(ref.unit + offset)")
+                case .book(let id, let generation):
+                    parts.append("书目 \(id) · 代次 \(generation) · 索引版本 \(ref.revision) · 段内 UTF-8 偏移 \(offset)")
+                }
+            }
             parts.append("> " + item.quote.replacingOccurrences(of: "\n", with: "\n> "))
         }
         return parts.joined(separator: "\n\n")

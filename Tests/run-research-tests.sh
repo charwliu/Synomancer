@@ -8,7 +8,7 @@ bundle="$dir/Research.app/Contents"
 mkdir -p "$bundle"/{MacOS,Frameworks}
 testbin="$bundle/MacOS/Research"
 swiftc -swift-version 6 -module-cache-path .build/KSModules \
-    Applications/Synomancer/Services/{AgentReceiptRecovery,ResearchRun,ResearchModel,KernStride,LocalChatService,LocalChatModelCache,SpeechCacheAccess,AssistantMessageContent}.swift \
+    Applications/Synomancer/Reader/ReaderKnowledge.swift Applications/Synomancer/Services/{AgentReceiptRecovery,ResearchRun,ResearchModel,KernStride,LocalChatService,LocalChatModelCache,SpeechCacheAccess,AssistantMessageContent}.swift \
     Tests/ResearchTests.swift -o "$testbin"
 "$testbin" "$dir/restart.sqlite" prepare
 "$testbin" "$dir/restart.sqlite" recover

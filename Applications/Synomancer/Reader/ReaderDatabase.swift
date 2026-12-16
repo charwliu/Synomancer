@@ -2608,3 +2608,51 @@ extension ReaderDatabase {
         guard sqlite3_bind_int64(statement, index, Int64(value)) == SQLITE_OK else { throw failure }
     }
 }
+
+// Knowledge membership is account-local. Only references are stored here.
+// Never enqueue this table as a cloud record or copy source bodies into it.
+extension ReaderDatabase {
+    func knowledgeBases() throws -> [ReaderKnowledgeBase] {
+        try execute("""
+            CREATE TABLE IF NOT EXISTS reader_knowledge_bases (
+                id TEXT PRIMARY KEY NOT NULL, definition BLOB NOT NULL
+            )
+            """)
+        return try withStatement("SELECT id, definition FROM reader_knowledge_bases ORDER BY rowid DESC") { statement in
+            var bases: [ReaderKnowledgeBase] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return bases
+                case SQLITE_ROW:
+                    guard let bytes = data(statement, 1) else { throw failure }
+                    let base = try JSONDecoder().decode(ReaderKnowledgeBase.self, from: bytes)
+                    guard base.id.uuidString == text(statement, 0), base.revision >= 0, base.revision < Int.max,
+                          Set(base.entries.map(\.member)).count == base.entries.count else { throw failure }
+                    bases.append(base)
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func writeKnowledge(_ base: ReaderKnowledgeBase?, id: UUID) throws {
+        let sql = base == nil ? "DELETE FROM reader_knowledge_bases WHERE id = ?" :
+            "INSERT OR REPLACE INTO reader_knowledge_bases (id, definition) VALUES (?, ?)"
+        try withStatement(sql) {
+            try bind(id.uuidString, at: 1, $0)
+            if let base { try bind(JSONEncoder().encode(base), at: 2, $0) }
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func knowledgePassage(in document: ReaderSearchDocument, unit: Int, passage: Int) throws -> String? {
+        try prepareSearchSchema()
+        return try withStatement("SELECT original FROM reader_search_passages WHERE corpus = ? AND unit = ? AND passage = ?") {
+            try bind(document.key, at: 1, $0)
+            try bindSearchInteger(unit, at: 2, $0)
+            try bindSearchInteger(passage, at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_ROW, let bytes = data($0, 0) else { return nil }
+            return String(data: bytes, encoding: .utf8)
+        }
+    }
+}

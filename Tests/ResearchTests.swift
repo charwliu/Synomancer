@@ -8,8 +8,13 @@ struct ResearchTests {
         let store = try ResearchStore(url: path)
         let a = "2025 年北区试验显示，方案 A 使平均耗时减少了 20%。"
         let b = "2025 年南区试验显示，方案 A 使平均耗时增加了 10%。"
+        let base = UUID()
+        let ref = ReaderKnowledgeReference(base: base, entry: .init(id: UUID(), member: .note(UUID())),
+            revision: UUID().uuidString, unit: 10, passage: 10 + a.utf8.count, start: 0, label: "段落 1")
+        let book = ReaderKnowledgeReference(base: base, entry: .init(id: UUID(), member: .book(String(repeating: "a", count: 64), 2)),
+            revision: "fixture-v3", unit: 1, passage: 0, start: 200, label: "第 2 页")
         let run = try ResearchRun(goal: "两地试验对方案 A 的耗时影响是否一致？", acceptance: "对照两地结果，说明分歧。",
-                                  sources: [.init(title: "北区", text: a), .init(title: "南区", text: b)],
+                                  sources: [.init(title: "北区", text: a, reference: ref), .init(title: "南区", text: b, reference: book)],
                                   model: args.count > 3 ? args[3] : "fixture", budget: 6)
         if args[2] == "prepare" {
             try await store.create(run)
@@ -64,6 +69,14 @@ struct ResearchTests {
         current = try await store.update(current, .deliver)
         let saved = try await second.history().runs[0]
         precondition(saved.manifest != nil && saved.phase == .done && saved.tokens == 60 && saved.markdown.contains("待核实"))
+        precondition(saved.markdown.contains("原文 UTF-8 偏移 10") && saved.markdown.contains("段内 UTF-8 偏移 200"))
+        precondition(saved.sources.map(\.reference) == [ref, book])
+        let oldSource = ResearchRun.Source(title: "旧版手动资料", text: a)
+        let json = try ResearchRun.json(oldSource)
+        precondition(!json.contains("reference"))
+        let decoded = try JSONDecoder().decode(ResearchRun.Source.self, from: Data(json.utf8))
+        precondition(decoded.reference == nil)
+        print("PASS source bindings, original offsets and compatibility with manual sources")
         var altered = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as! [String: Any]
         altered["manifest"] = "invalid"
         let mismatch = try JSONDecoder().decode(ResearchRun.self, from: JSONSerialization.data(withJSONObject: altered))

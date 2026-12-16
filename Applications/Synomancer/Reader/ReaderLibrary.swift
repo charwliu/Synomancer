@@ -4070,3 +4070,176 @@ actor ReaderLibrary {
 extension Notification.Name {
     static let readerLibraryChanged = Self("Synomancer.readerLibraryChanged")
 }
+
+extension ReaderLibrary {
+    private func knowledgeDatabase(_ scope: UUID) throws -> ReaderDatabase {
+        guard scope == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        return try store()
+    }
+
+    func knowledgeCatalog(scope: UUID) throws -> ([ReaderKnowledgeBase], [ReaderKnowledgeItem]) {
+        let db = try knowledgeDatabase(scope)
+        let notes = try personalNotes().filter { $0.versions.count == 1 && !$0.current.isPrivate }
+        var items = notes.map { ReaderKnowledgeItem(id: .note($0.id), title: "笔记 · " + $0.displayTitle) }
+        for book in try db.read(.book, as: ReaderBook.self) where book.removedAt == nil &&
+            !book.requiresPassword && book.pdfEncrypted != true {
+            items.append(.init(id: .book(book.id, book.generation.number), title: "书籍 · " + book.title))
+        }
+        return try (db.knowledgeBases(), items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
+    }
+
+    @discardableResult
+    func saveKnowledge(scope: UUID, previous: ReaderKnowledgeBase?, name: String,
+                       members: Set<ReaderKnowledgeBase.Member>) throws -> ReaderKnowledgeBase {
+        let db = try knowledgeDatabase(scope)
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.utf8.count <= 240 else { throw ReaderKnowledgeError("请输入有效的知识库名称。") }
+        let available = Set(try knowledgeCatalog(scope: scope).1.map(\.id))
+        return try db.transaction {
+            let bases = try db.knowledgeBases()
+            if let previous, !bases.contains(previous) { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
+            guard !bases.contains(where: { $0.name == clean && $0.id != previous?.id }) else {
+                throw ReaderKnowledgeError("知识库名称已存在。")
+            }
+            var entries = (previous?.entries ?? []).filter { members.contains($0.member) }
+            let additions = members.subtracting(entries.map(\.member))
+            guard additions.isSubset(of: available) else { throw ReaderKnowledgeError("资料已不可用。") }
+            for member in additions {
+                if case .book(let id, let generation) = member {
+                    _ = try knowledgeDocument(id, generation: generation)
+                }
+                entries.append(.init(id: UUID(), member: member))
+            }
+            let base = ReaderKnowledgeBase(id: previous?.id ?? UUID(), name: clean, entries: entries,
+                                           revision: (previous?.revision ?? 0) + 1)
+            try db.writeKnowledge(base, id: base.id)
+            return base
+        }
+    }
+
+    func deleteKnowledge(scope: UUID, base: ReaderKnowledgeBase) throws {
+        let db = try knowledgeDatabase(scope)
+        try db.transaction {
+            guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
+            try db.writeKnowledge(nil, id: base.id)
+        }
+    }
+
+    private func knowledgeDocument(_ id: String, generation: Int) throws -> (ReaderSearchDocument, String) {
+        let db = try store()
+        let missing = ReaderKnowledgeError("书籍不可用、已变化或不允许复制。")
+        guard let book = try db.read(.book, id: id, as: ReaderBook.self), book.removedAt == nil,
+              book.generation.number == generation, try !db.isClosed(book.generation),
+              !book.requiresPassword, book.pdfEncrypted != true else { throw missing }
+        let url: URL
+        var format = book.format
+        var fingerprint = book.id
+        if let revision = book.pdfRevisionID {
+            guard let pdf = try pdfRevision(revision, for: id) else { throw missing }
+            url = try file(for: pdf)
+            fingerprint = pdf.file.fingerprint
+        } else if let revision = book.epubRevisionID {
+            guard let edition = try derivedEPUB(revision, for: book.generation) else { throw missing }
+            url = try file(for: edition)
+            fingerprint = edition.file.fingerprint
+            format = .epub
+        } else {
+            url = try file(for: book)
+        }
+        guard try Self.hashBookFile(url).0 == fingerprint else { throw missing }
+        var doc = ReaderSearchDocument(bookID: id, fingerprint: fingerprint, format: format, generation: generation)
+        if format == .pdf {
+            guard let pdf = PDFDocument(url: url), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying else { throw missing }
+        } else {
+            doc.textVersion = ReaderEPUBChapter.searchTextVersion
+            doc.languagePreferences = ReaderEPUBChapterBuilder.preferredSVGLanguages
+        }
+        return (doc, book.title)
+    }
+
+    func searchKnowledge(scope: UUID, base: ReaderKnowledgeBase, query: String) throws -> ReaderKnowledgeResults {
+        let db = try knowledgeDatabase(scope)
+        guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
+        let normalized = ReaderSearchText.normalize(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !normalized.isEmpty else { throw ReaderKnowledgeError("请输入检索词。") }
+        let notes = try personalNotes().filter { $0.versions.count == 1 && !$0.current.isPrivate }
+        let members = Set(base.entries.map(\.member))
+        let visible = Set(notes.filter { members.contains(.note($0.id)) }.map { $0.current.id })
+        let hits = try searchPersonalNotes(normalized, visibleRevisions: visible)
+        var result = ReaderKnowledgeResults()
+        for entry in base.entries {
+            try Task.checkCancellation()
+            func add(_ source: String, _ title: String, _ revision: String, _ unit: Int, _ passage: Int,
+                     _ anchor: String, _ match: NSRange) {
+                guard let range = Range(match, in: source) else { return }
+                let first = source.index(range.lowerBound, offsetBy: -450, limitedBy: source.startIndex) ?? source.startIndex
+                let end = source.index(range.upperBound, offsetBy: 450, limitedBy: source.endIndex) ?? source.endIndex
+                let excerpt = String(source[first..<end])
+                guard !excerpt.isEmpty, excerpt.utf8.count <= 24000 else { return }
+                let ref = ReaderKnowledgeReference(base: base.id, entry: entry, revision: revision,
+                    unit: unit, passage: passage, start: source[..<first].utf8.count, label: anchor)
+                result.hits.append(.init(reference: ref, title: String(title.prefix(80)) + " · " + anchor, text: excerpt))
+            }
+            switch entry.member {
+            case .note(let id):
+                guard let note = notes.first(where: { $0.id == id }) else {
+                    result.coverage.append("笔记已不可用或有冲突版本")
+                    continue
+                }
+                let version = note.current
+                result.coverage.append("\(note.displayTitle) · 正文已检索")
+                let firstHit = result.hits.count
+                for hit in hits where hit.noteID == id {
+                    if result.hits.count - firstHit >= 12 { break }
+                    guard let bytes = hit.sourceBytes(in: version),
+                          let index = version.blocks.firstIndex(where: { $0.start <= bytes.lowerBound && $0.end > bytes.lowerBound }),
+                          let text = String(data: version.source.subdata(in: bytes), encoding: .utf8),
+                          let match = ReaderSearchText.hits(in: text, normalizedQuery: normalized, unit: 0, passage: 0, limit: 1).first else { continue }
+                    add(text, note.displayTitle, version.id.uuidString, bytes.lowerBound, bytes.upperBound,
+                        "段落 \(index + 1)", match.range)
+                }
+            case .book(let id, let generation):
+                do {
+                    let (doc, title) = try knowledgeDocument(id, generation: generation)
+                    let count = try indexedSearchUnits(for: doc).count
+                    result.coverage.append("\(title) · 已索引 \(count) 个页面或章节，仅检索已有索引")
+                    for hit in try searchIndexedText(normalized, in: doc, unit: nil, limit: 12, firstInPassage: true) {
+                        guard let text = try db.knowledgePassage(in: doc, unit: hit.unit, passage: hit.passage) else { continue }
+                        let location = doc.format == .pdf ? "第 \(hit.unit + 1) 页" : "章节 \(hit.unit + 1)"
+                        add(text, title, doc.key, hit.unit, hit.passage, location + " · 段落 \(hit.passage + 1)", hit.range)
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { result.coverage.append("书籍不可访问 · " + error.localizedDescription) }
+            }
+        }
+        return result
+    }
+
+    func validateKnowledge(scope: UUID, selections: [(ReaderKnowledgeReference, String)]) throws {
+        let db = try knowledgeDatabase(scope)
+        guard !selections.isEmpty else { return }
+        let bases = try db.knowledgeBases()
+        let invalid = ReaderKnowledgeError("来源修订、授权或知识库成员已变化。请重新检索并创建任务。")
+        var documents: [ReaderKnowledgeBase.Member: ReaderSearchDocument] = [:]
+        for (ref, text) in selections {
+            guard bases.contains(where: { $0.id == ref.base && $0.entries.contains(ref.entry) }),
+                  !text.isEmpty, ref.start >= 0 else { throw invalid }
+            let body: Data
+            switch ref.entry.member {
+            case .note(let id):
+                guard let note = try personalNotes().first(where: { $0.id == id }), note.versions.count == 1,
+                      !note.current.isPrivate, note.current.id.uuidString == ref.revision,
+                      ref.unit >= 0, ref.unit < ref.passage, ref.passage <= note.current.source.count else { throw invalid }
+                body = note.current.source.subdata(in: ref.unit..<ref.passage)
+            case .book(let id, let generation):
+                if documents[ref.entry.member] == nil {
+                    documents[ref.entry.member] = try knowledgeDocument(id, generation: generation).0
+                }
+                guard let doc = documents[ref.entry.member], doc.key == ref.revision,
+                      let source = try db.knowledgePassage(in: doc, unit: ref.unit, passage: ref.passage) else { throw invalid }
+                body = Data(source.utf8)
+            }
+            guard body.dropFirst(ref.start).starts(with: text.utf8) else { throw invalid }
+        }
+    }
+}

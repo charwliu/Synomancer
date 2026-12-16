@@ -135,6 +135,10 @@ struct ReaderLibraryTests {
             try await checkPDFEditingGaps(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--knowledge" {
+            try await checkKnowledge()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--research-note" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -35582,5 +35586,69 @@ struct ReaderLibraryTests {
             pdf.endPDFPage()
         }
         pdf.closePDF()
+    }
+}
+
+extension ReaderLibraryTests {
+    private static func checkKnowledge() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let id = UUID(), secret = UUID()
+        let note = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: nil, title: "笔记",
+                                                       source: Data("北区耗时下降 20%".utf8))
+        _ = try await library.savePersonalNote(noteID: secret, revisionID: UUID(), baseID: nil, title: "秘密",
+                                               source: Data("北区内部资料".utf8), privateNote: true)
+        let original = root.appending(path: "test.pdf")
+        try makePDF(original, pages: 1)
+        let book = try await library.importBook(from: original)
+        let doc = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .pdf)
+        try await library.indexSearchUnit(0, passages: ["北区耗时增加 10%"], in: doc)
+        let encrypted = root.appending(path: "locked.pdf")
+        guard PDFDocument(url: original)!.write(to: encrypted, withOptions: [
+            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
+        ]) else { fatalError() }
+        let locked = try await library.importBook(from: encrypted)
+        let catalog = try await library.knowledgeCatalog(scope: scope)
+        precondition(!catalog.1.contains { $0.id == .note(secret) || $0.id == .book(locked.id, 0) })
+        let members: Set<ReaderKnowledgeBase.Member> = [.note(id), .book(book.id, book.generation.number)]
+        let first = try await library.saveKnowledge(scope: scope, previous: nil, name: "甲", members: members)
+        let second = try await library.saveKnowledge(scope: scope, previous: nil, name: "乙", members: [.note(id)])
+        let hits = try await library.searchKnowledge(scope: scope, base: first, query: "北")
+        precondition(hits.hits.count == 2 && hits.hits.allSatisfy { !$0.text.contains("内部") })
+        let selections = hits.hits.map { ($0.reference, $0.text) }
+        try await library.validateKnowledge(scope: scope, selections: selections)
+        let multiID = UUID()
+        let multi = try await library.savePersonalNote(noteID: multiID, revisionID: UUID(), baseID: nil,
+            title: "命中标题", source: Data((1...14).map { "命中段落 \($0)" }.joined(separator: "\n\n").utf8))
+        let many = try await library.saveKnowledge(scope: scope, previous: nil, name: "丙", members: [.note(multiID)])
+        let passages = try await library.searchKnowledge(scope: scope, base: many, query: "命中")
+        precondition(passages.hits.count == 12)
+        for hit in passages.hits {
+            let block = multi.blocks.firstIndex { $0.start == hit.reference.unit }!
+            precondition(hit.reference.label == "段落 \(block + 1)")
+        }
+        try await library.deleteKnowledge(scope: scope, base: many)
+        let reduced = try await library.saveKnowledge(scope: scope, previous: first, name: "甲", members: [.book(book.id, 0)])
+        _ = try await library.saveKnowledge(scope: scope, previous: reduced, name: "甲", members: members)
+        do { try await library.validateKnowledge(scope: scope, selections: selections); fatalError() } catch is ReaderKnowledgeError {}
+        let reopened = ReaderLibrary(root: root)
+        let newScope = try await reopened.researchLocation().scope
+        let noteHits = try await reopened.searchKnowledge(scope: newScope, base: second, query: "北区")
+        precondition(noteHits.hits.count == 1)
+        _ = try await reopened.savePersonalNote(noteID: id, revisionID: UUID(), baseID: note.id,
+                                                title: "笔记", source: Data("改为南区".utf8))
+        do {
+            try await reopened.validateKnowledge(scope: newScope, selections: noteHits.hits.map { ($0.reference, $0.text) })
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        let none = try await reopened.searchKnowledge(scope: newScope, base: second, query: "北区")
+        let current = try await reopened.searchKnowledge(scope: newScope, base: second, query: "南区")
+        precondition(none.hits.isEmpty && current.hits.count == 1)
+        try await reopened.deleteKnowledge(scope: newScope, base: second)
+        let remaining = try await reopened.knowledgeCatalog(scope: newScope)
+        precondition(remaining.0.count == 1 && remaining.1.contains { $0.id == .note(id) })
+        print("PASS member isolation, short queries, note revision, synthetic PDF index, encrypted PDF and private notes")
     }
 }
