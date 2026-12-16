@@ -91,8 +91,12 @@ struct PadTranslationView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("第 \(row.unit + 1) 页或节 · 第 \(row.id + 1) 段").font(.caption)
                         if let issue = row.issue { Text(verbatim: issue).foregroundStyle(.orange) }
-                        Text(verbatim: row.source).foregroundStyle(.secondary)
-                        Text(verbatim: row.translation ?? "【缺少正文】")
+                        if let bytes = row.structure?.png, let image = UIImage(data: bytes) {
+                            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 220)
+                                .accessibilityLabel(Text(verbatim: row.originalText))
+                        }
+                        Text(verbatim: row.originalText).foregroundStyle(.secondary)
+                        Text(verbatim: row.draftText)
                     }.textSelection(.enabled)
                 }.navigationTitle("未校对稿").toolbar { Button("关闭") { reading = false } }
             }
@@ -159,7 +163,7 @@ struct PadTranslationView: View {
                 switch item {
                 case let .start(action, input, config, blocks):
                     Text(verbatim: input.document.fingerprint).font(.caption)
-                    Text("简体中文 · 共 \(blocks.count) 段，含 \(blocks.filter { $0.source.isEmpty }.count) 个取文缺项。相同配置复用已有任务。")
+                    Text("简体中文 · 共 \(blocks.count) 段，含 \(blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项。相同配置复用已有任务。")
                     Text("建立任务后导出请求，在 Mac 的译书任务中选择同一本书和本机模型，点击「接收 iPad 译书请求」。")
                     Button("确认并建立任务") {
                         preview = nil
@@ -221,7 +225,8 @@ struct PadTranslationView: View {
         guard let scope else { throw ReaderFailure.cloudAccountChanged }
         let input = try await TranslationSource.open(book.id, generation: book.generation.number, scope: scope)
         let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
-            revision: input.document.key, model: TranslationTransfer.receiver, glossary: glossary)
+            revision: input.document.key, model: TranslationTransfer.receiver, glossary: glossary,
+            template: input.document.format == .pdf ? "local-draft-v1" : "structured-v2")
         let blocks = try await input.blocks()
         _ = try await checked()
         preview = .start(UUID(), input, config, blocks)

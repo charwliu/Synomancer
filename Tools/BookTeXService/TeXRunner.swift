@@ -59,6 +59,8 @@ final class TeXRunner: @unchecked Sendable {
         guard let resolved = realpath(work.path, nil) else { throw TeXFailure("无法验证工作目录。") }
         let workspace = String(cString: resolved)
         free(resolved)
+        let assets = work.appending(path: "assets")
+        try fm.createDirectory(at: assets, withIntermediateDirectories: false)
         for (name, data) in request.input.files {
             try data.write(to: work.appending(path: name), options: .withoutOverwriting)
         }
@@ -126,7 +128,9 @@ final class TeXRunner: @unchecked Sendable {
 
     private static func oversized(_ work: URL) -> Bool {
         do {
-            let entries = try FileManager.default.contentsOfDirectory(at: work, includingPropertiesForKeys: [.fileSizeKey])
+            var entries = try FileManager.default.contentsOfDirectory(at: work, includingPropertiesForKeys: [.fileSizeKey])
+            entries += try FileManager.default.contentsOfDirectory(at: work.appending(path: "assets"),
+                                                                   includingPropertiesForKeys: [.fileSizeKey])
             guard entries.count <= 12000 else { return true }
             var total = 0
             for url in entries {

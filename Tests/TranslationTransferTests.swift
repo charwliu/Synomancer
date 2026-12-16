@@ -72,5 +72,33 @@ import Foundation
         let published = try BookTranslationExport.publish(complete, blocks: rows, parent: root)
         precondition(FileManager.default.fileExists(atPath: published.appending(path: "main.tex").path))
         print("PASS restart, duplicate, conflicting prefix, provenance, rollback, gaps and LaTeX publication")
+
+        // Device encoders may produce different bytes from an identical embedded source.
+        // Sentinel data lets us verify that the receiver never imports the sender's bytes.
+        var fromMac = input
+        fromMac[2].issue = nil
+        fromMac[2].structure = .init(kind: .figure, offset: 12, png: Data("sender".utf8), originalHash: "same")
+        var fromPad = fromMac
+        fromPad[2].structure?.png = Data("receiver".utf8)
+        var firstConfig = sender
+        var secondConfig = receiver
+        firstConfig.template = "structured-v2"
+        secondConfig.template = "structured-v2"
+        let prepared = try await pad.start(config: secondConfig, title: "图文", blocks: fromPad, action: UUID())
+        let localMac = try await mac.start(config: firstConfig, title: "图文", blocks: fromMac, action: UUID())
+        var current = try await mac.begin(localMac)
+        for item in fromMac {
+            let reply = #"{"id":\#(item.id),"translation":"图文测试"}"#
+            current = try await mac.commit(current, blockID: item.id, output: reply, truncated: false)
+        }
+        let updated = try await mac.transfer(current)
+        var different = fromPad
+        different[2].structure?.originalHash = "other"
+        try await rejects { try updated.verify(secondConfig, rows: different) }
+        let imported = try await pad.receive(updated, for: prepared)
+        let finished = try await pad.draft(imported)
+        precondition(imported.id != complete.id && finished[2].translation == nil)
+        precondition(finished[2].structure?.png == Data("receiver".utf8))
+        print("PASS structured template separation, original asset binding and device-local encoding")
     }
 }

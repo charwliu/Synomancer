@@ -1,0 +1,112 @@
+import Foundation
+import PDFKit
+
+@main
+struct TranslationStructureTests {
+    static func reject<T>(_ body: () throws -> T) {
+        do { _ = try body(); fatalError("Unexpected acceptance") } catch {}
+    }
+
+    static func main() async throws {
+        let args = CommandLine.arguments
+        let input = try Data(contentsOf: URL(fileURLWithPath: args[1]))
+        let rows = try JSONDecoder().decode([BookTranslation.Block].self, from: input)
+        let root = URL(fileURLWithPath: args[2])
+        let mac = try BookTranslationStore(url: root.appending(path: "mac.sqlite"))
+        let pad = try BookTranslationStore(url: root.appending(path: "pad.sqlite"))
+        func config(_ model: String) -> BookTranslation.Configuration {
+            .init(book: "test", generation: 1, revision: "fixture", model: model, glossary: "", template: "structured-v2")
+        }
+        let job = try await mac.start(config: config("test"), title: "图文测试", blocks: rows, action: UUID())
+        let receiver = try await pad.start(config: config(TranslationTransfer.receiver), title: "图文测试", blocks: rows, action: UUID())
+        var active = try await mac.begin(job)
+        let translations = ["Title":"标题", "First line.":"第一段。", "Caption":"示例图", "Before":"代入", "after.":"求值。",
+                            "Second line.":"第二段。", "Note":"注释", "Cell":"单元格", "Third line.":"第三段。"]
+        while active.phase == .running {
+            let block = try await mac.next(active)
+            let text = translations[block.source] ?? block.source
+            let answer = block.fixed ? "" : #"{"id":\#(block.id),"translation":"\#(text)"}"#
+            active = try await mac.commit(active, blockID: block.id, output: answer, truncated: false)
+        }
+        let packet = try await mac.transfer(active)
+        var changed = rows
+        let index = changed.firstIndex { $0.structure?.formula != nil }!
+        changed[index].structure?.formula = .atom(#"\input{unsafe}"#)
+        reject { try packet.verify(receiver.config, rows: changed) }
+        let received = try await pad.receive(packet, for: receiver)
+        precondition(received.issues == 3)
+        let draft = try await pad.draft(received)
+        let dir = try BookTranslationExport.publish(received, blocks: draft, parent: root)
+        let tex = try String(contentsOf: dir.appending(path: "unit-1.tex"), encoding: .utf8)
+        precondition(tex.contains(#"\frac{x}{2}"#) && tex.contains(#"\includegraphics"#))
+        precondition(tex.contains(#"\begin{longtable}"#))
+        precondition(tex.contains(#"\subsection*{标题}"#) && tex.contains("示例图"))
+        var hostile = draft
+        hostile[index].structure?.formula = .atom(#"\input{unsafe} % # $ & ~ ^ _"#)
+        let escaped = try BookTranslationExport.publish(received, blocks: hostile, parent: root)
+        let literal = try String(contentsOf: escaped.appending(path: "unit-1.tex"), encoding: .utf8)
+        precondition(!literal.contains(#"\input{unsafe}"#) && literal.contains(#"\textbackslash{}"#))
+        print("PASS structure, checkpoint, transfer, formula binding, missing images and escaping")
+        let snapshot = try BookTeX.Input.load(dir)
+        let packetData = try JSONEncoder().encode(packet)
+        let encoded = String(decoding: packetData, as: UTF8.self)
+        precondition(!encoded.contains("iVBOR") && !encoded.contains("Test image"))
+        let review = try String(contentsOf: dir.appending(path: "review.txt"), encoding: .utf8)
+        precondition(review.contains("表格") && review.contains("插图缺失") && review.contains("注释"))
+        precondition(rows[index].structure?.paragraph == rows[index - 1].structure?.paragraph)
+        precondition(rows[index].structure?.paragraph == rows[index + 1].structure?.paragraph)
+        let asset = snapshot.files.keys.first(where: BookTeX.Input.asset)!
+        let file = dir.appending(path: asset)
+        let png = snapshot.files[asset]!
+        let main = snapshot.files["main.tex"]!
+        for path in ["../image.png", "assets/../image.png", "assets/figure-0.png", "assets/figure-1.svg"] {
+            reject { try BookTeX.Input(files: ["main.tex": main, path: png]) }
+        }
+        reject { try BookTeX.Input(files: ["main.tex": main, asset: Data("invalid".utf8)]) }
+        var oversized = png
+        oversized[16] = 1
+        reject { try BookTeX.Input(files: ["main.tex": main, asset: oversized]) }
+        let jobID = UUID()
+        let compiler = try TeXRunner.register("/Library/TeX/texbin/xelatex")
+        var expressions = hostile
+        expressions[index].structure?.formula = .group([
+            .atom(#"\input{unsafe} % # $ & ~ ^ _"#), .space,
+            .radical(.atom("x"), .atom("3")), .overline(.atom("y")),
+            .script(.atom("x"), .atom("1"), .atom("2")),
+            .limits(.atom("∑"), .atom("0"), .atom("n")),
+            .matrix([Array(repeating: .atom("x"), count: 11)]),
+            .matrix([[.atom("1"), .atom("2")],[.atom("3"), .atom("4")]])
+        ])
+        let mathDir = try BookTranslationExport.publish(received, blocks: expressions, parent: root)
+        let mathJob = BookTeX.Request(id: UUID(), compiler: compiler, input: try .load(mathDir))
+        let mathResult = try TeXRunner().compile(mathJob)
+        if mathResult.error != nil { FileHandle.standardError.write(Data(mathResult.log.suffix(1600).utf8)) }
+        _ = try BookTeXPublication.validate(mathResult, job: mathJob)
+        print("PASS literal command text, radical, overline, scripts, limits and matrix")
+        let request = BookTeX.Request(id: jobID, compiler: compiler, input: snapshot)
+        let result = try TeXRunner().compile(request)
+        if result.error != nil { FileHandle.standardError.write(Data(result.log.suffix(1600).utf8)) }
+        let pdf = try BookTeXPublication.validate(result, job: request)
+        precondition(PDFDocument(data: pdf)!.pageCount >= 3)
+        let fm = FileManager.default
+        let copy = root.appending(path: "copy.png")
+        try fm.moveItem(at: file, to: copy)
+        reject { try BookTeXPublication.publish(result, job: request, directory: dir) { true } }
+        try fm.createSymbolicLink(at: file, withDestinationURL: copy)
+        reject { try BookTeX.Input.load(dir) }
+        try fm.removeItem(at: file)
+        try fm.linkItem(at: copy, to: file)
+        reject { try BookTeX.Input.load(dir) }
+        try fm.removeItem(at: file)
+        try fm.moveItem(at: copy, to: file)
+        let assets = dir.appending(path: "assets")
+        let moved = root.appending(path: "moved")
+        try fm.moveItem(at: assets, to: moved)
+        try fm.createSymbolicLink(at: assets, withDestinationURL: moved)
+        reject { try BookTeX.Input.load(dir) }
+        try fm.removeItem(at: assets)
+        try fm.moveItem(at: moved, to: assets)
+        let output = try BookTeXPublication.publish(result, job: request, directory: dir) { true }
+        print("PASS compiled A4, asset digest and file/directory link protection", output.path)
+    }
+}

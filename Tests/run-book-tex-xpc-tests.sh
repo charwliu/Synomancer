@@ -14,6 +14,8 @@ echo '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>BookTeXSmo
 echo '<plist version="1.0"><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>' > "$dir/sandbox.plist"
 cat > "$dir/Smoke.swift" <<'SWIFT'
 import Foundation
+import ImageIO
+import CoreGraphics
 @main struct Smoke {
  static func main() async {
   do {
@@ -21,7 +23,16 @@ import Foundation
    let data = try await client.register("/Library/TeX/texbin/xelatex")
    let compiler = try PropertyListDecoder().decode(BookTeX.Compiler.self, from: data)
    print("registered")
-   let job = BookTeX.Request(id: UUID(), compiler: compiler, input: try .init(files: ["main.tex":Data(#"\documentclass[a4paper,fontset=fandol]{ctexbook}\begin{document}中文测试\end{document}"#.utf8)]))
+   let canvas = CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+   canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+   let png = NSMutableData()
+   let writer = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)!
+   CGImageDestinationAddImage(writer, canvas.makeImage()!, nil)
+   precondition(CGImageDestinationFinalize(writer))
+   let source = #"\documentclass[a4paper,fontset=fandol]{ctexbook}\usepackage{graphicx}\begin{document}中文测试\includegraphics{assets/figure-1.png}\end{document}"#
+   let job = BookTeX.Request(id: UUID(), compiler: compiler, input: try .init(files: [
+       "main.tex": Data(source.utf8), "assets/figure-1.png": png as Data]))
    let result = try await client.compile(job)
    if result.error != nil { print(result.log.suffix(512)) }
    let bytes = try BookTeXPublication.validate(result, job: job)

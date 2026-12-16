@@ -15,10 +15,66 @@ enum BookTranslationExport {
         return output
     }
 
+    private static func math(_ expression: BookTranslation.Formula) -> String {
+        func group(_ value: BookTranslation.Formula) -> String { "{" + math(value) + "}" }
+        func scripts(_ lower: BookTranslation.Formula?, _ upper: BookTranslation.Formula?) -> String {
+            (lower.map { "_" + group($0) } ?? "") + (upper.map { "^" + group($0) } ?? "")
+        }
+        switch expression {
+        case .atom(let value):
+            let symbols = ["−": "-", "×": "\\times ", "÷": "\\div ", "≤": "\\leq ", "≥": "\\geq ",
+                           "≠": "\\neq ", "∞": "\\infty ", "π": "\\pi ", "∑": "\\sum ", "∫": "\\int "]
+            if let symbol = symbols[value] { return symbol }
+            if value.wholeMatch(of: /[A-Za-z0-9.,+=()<>:\/-]+/) != nil { return value }
+            return "\\text{" + escape(value) + "}"
+        case .space: return "\\,"
+        case .group(let values): return values.map(math).joined()
+        case let .fraction(a, b, line):
+            return (line ? "\\frac" : "\\genfrac{}{}{0pt}{}") + group(a) + group(b)
+        case let .radical(value, index):
+            return "\\sqrt" + (index.map { "[" + group($0) + "]" } ?? "") + group(value)
+        case .overline(let value): return "\\overline" + group(value)
+        case let .script(value, lower, upper): return group(value) + scripts(lower, upper)
+        case let .limits(value, lower, upper): return "\\mathop" + group(value) + "\\limits" + scripts(lower, upper)
+        case .matrix(let rows):
+            let body = rows.map { $0.map(math).joined(separator: " & ") }.joined(separator: " \\\\ ")
+            // amsmath's matrix environment defaults to ten columns.
+            if let width = rows.map(\.count).max(), width > 10 {
+                return "\\begin{array}{" + String(repeating: "c", count: width) + "}" + body + "\\end{array}"
+            }
+            return "\\begin{matrix}" + body + "\\end{matrix}"
+        }
+    }
+
+    private static func render(_ block: BookTranslation.Block, stage: URL) throws -> String {
+        let text = escape(block.translation ?? "【缺少正文】")
+        guard let layout = block.structure else { return text }
+        switch layout.kind {
+        case .paragraph: return text
+        case .heading: return "\\subsection*{" + text + "}"
+        case .listItem: return "\\hangindent=1.5em\\textbullet{}\\quad " + text
+        case .caption: return "{\\small\\textbf{图表说明}\\quad " + text + "}"
+        case .note: return "{\\footnotesize\\textbf{原注}\\quad " + text + "}"
+        case .tableCell: return "\\textbf{表格单元}\\quad " + text
+        case .figure, .equation:
+            if let formula = layout.formula {
+                let value = math(formula)
+                return layout.inline ? "\\(" + value + "\\)" : "\\[" + value + "\\]"
+            }
+            if let data = layout.png {
+                let name = "assets/figure-\(block.id + 1).png"
+                try data.write(to: stage.appending(path: name), options: .withoutOverwriting)
+                let graphics = "\\includegraphics[width=0.82\\linewidth,height=0.55\\textheight,keepaspectratio]{" + name + "}"
+                return "\\begin{center}" + graphics + "\\end{center}"
+            }
+            return escape(block.originalText + "（待核对）")
+        }
+    }
+
     static func publish(_ job: BookTranslation, blocks: [BookTranslation.Block], parent: URL,
                         edition: String = "未校对稿", digest: String? = nil) throws -> URL {
         guard job.phase == .draft, blocks.count == job.total, blocks.enumerated().allSatisfy({
-            $0.offset == $0.element.id && $0.element.unit >= 0 && ($0.element.translation != nil || $0.element.issue != nil)
+            $0.offset == $0.element.id && $0.element.unit >= 0 && ($0.element.fixed || $0.element.translation != nil || $0.element.issue != nil)
         }) else { throw TranslationFailure("译书检查点不完整。") }
         let fm = FileManager.default
         let stage = parent.appending(path: ".draft-" + UUID().uuidString)
@@ -31,6 +87,7 @@ enum BookTranslationExport {
         }
         var main = #"""
         \documentclass[UTF8,oneside,a4paper,fontset=fandol]{ctexbook}
+        \usepackage{graphicx,amsmath,longtable}
         \title{\#(escape(job.title))}
         \author{本机翻译 · \#(escape(edition))}
         \date{}
@@ -45,10 +102,33 @@ enum BookTranslationExport {
             let file = "unit-\(unit + 1).tex"
             main += "\\input{\(file)}\n"
             var body = "\\section*{原书第 \(unit + 1) 页或节}\n\\addcontentsline{toc}{section}{第 \(unit + 1) 单元}\n"
-            for block in group {
-                body += "% block \(block.id) sha256 \(block.digest)\n"
-                body += "\\noindent{}" + escape(block.translation ?? "【缺少正文】") + "\\par\n"
+            var continuing = false
+            for (i, block) in group.enumerated() {
+                try Task.checkCancellation()
                 if let issue = block.issue { checklist.append("\(file) · 段 \(block.id + 1) · \(issue)") }
+                let offset = block.structure.map { " utf16=\($0.offset) kind=\($0.kind.rawValue)" } ?? ""
+                body += "% block \(block.id) sha256 \(block.digest)\(offset)\n"
+                if let cell = block.structure?.cell, (1...4).contains(cell.columns) {
+                    if cell.position == 0 {
+                        let width = ["", "0.90", "0.43", "0.28", "0.20"][cell.columns]
+                        let columns = String(repeating: "p{" + width + "\\linewidth}", count: cell.columns)
+                        body += "\\begin{longtable}{" + columns + "}\\hline\n"
+                    }
+                    body += "{" + escape(block.translation ?? "【缺少正文】") + "}"
+                    body += (cell.position + 1) % cell.columns == 0 ? #" \\ \hline"# + "\n" : " & "
+                    if cell.position + 1 == cell.count { body += "\\end{longtable}\n" }
+                    continue
+                }
+                let value = try render(block, stage: stage)
+                let inline = block.structure?.inline == true && block.structure?.formula != nil
+                let following = i + 1 < group.count ? group[i + 1].structure : nil
+                let sameParagraph = block.structure?.paragraph != nil && block.structure?.paragraph == following?.paragraph
+                let join = sameParagraph && ((inline && following?.kind == .paragraph) ||
+                    (block.structure?.kind == .paragraph && following?.inline == true && following?.formula != nil))
+                let standalone = block.fixed && !inline || block.structure?.kind == .heading
+                if !continuing && !standalone { body += "\\noindent{}" }
+                body += value + (join ? " " : "\\par\n")
+                continuing = join
             }
             try write(file, body)
         }

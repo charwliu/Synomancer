@@ -162,6 +162,15 @@ struct BookProofTests {
         precondition(revision.contains(edition.digest))
         let complete = try BookProof.edition([draft[0]], rows: [0: .init(id: 0, phase: .accepted, edited: "试验 12")])
         precondition(complete.label == "校对稿")
+        let equation = BookTranslation.Block(id: 0, unit: 0, source: "",
+            structure: .init(kind: .equation, offset: 8, formula: .atom("x")))
+        let unchanged = try BookProof.edition([equation], rows: [0: .init(id: 0, phase: .accepted, edited: "unsupported")])
+        precondition(unchanged.blocks[0].translation == nil && unchanged.blocks[0].digest == equation.digest)
+        var annotated = draft[0]
+        annotated.structure = .init(kind: .note, offset: 0, warning: "检查原注")
+        let reviewed = try BookProof.edition([annotated], rows: [0: .init(id: 0, phase: .accepted, edited: "试验 12")])
+        precondition(reviewed.label.contains("待核对") && reviewed.blocks[0].issue == "检查原注")
+        print("PASS fixed formula and structural review flags survive approval")
         print("PASS budget drift, manual edit and cancellation isolation, late usage, structure guard, immutable original and export")
 
         try await b.change(changed.rows[4]!, .cancel)

@@ -115,8 +115,12 @@ struct BookTranslationView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("原书第 \(block.unit + 1) 页或节 · 第 \(block.id + 1) 段").font(.caption)
                         if let issue = block.issue { Text(verbatim: issue).foregroundStyle(.orange) }
-                        Text(verbatim: block.source).foregroundStyle(.secondary)
-                        Text(verbatim: block.translation ?? "【缺少正文】")
+                        if let bytes = block.structure?.png, let image = NSImage(data: bytes) {
+                            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 220)
+                                .accessibilityLabel(Text(verbatim: block.originalText))
+                        }
+                        Text(verbatim: block.originalText).foregroundStyle(.secondary)
+                        Text(verbatim: block.draftText)
                     }.textSelection(.enabled).padding(.vertical, 6)
                 }
             }.padding().frame(width: 620, height: 530)
@@ -133,7 +137,7 @@ struct BookTranslationView: View {
                         .frame(maxHeight: 100)
                 }
                 Text(verbatim: item.config.model + " · 简体中文")
-                Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty }.count) 个取文缺项）。将保存在当前账户的本机数据库。")
+                Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。将保存在当前账户的本机数据库。")
                 Text("仅生成未校对稿。完成后选择目录导出 A4 LaTeX 工程，PDF 待编译。相同配置将定位已有任务，暂停或取消的任务需手动恢复。")
                 HStack {
                     Button("返回") { preview = nil }
@@ -290,7 +294,8 @@ struct BookTranslationView: View {
                 guard packet?.origin == nil else { throw TranslationTransfer.mismatch }
             }
             let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
-                                                       revision: source.document.key, model: model, glossary: packet?.glossary ?? glossary)
+                                                       revision: source.document.key, model: model, glossary: packet?.glossary ?? glossary,
+                                                       template: source.document.format == .pdf ? "local-draft-v1" : "structured-v2")
             let blocks = try await source.blocks()
             try Task.checkCancellation()
             try packet?.verify(config, rows: blocks)

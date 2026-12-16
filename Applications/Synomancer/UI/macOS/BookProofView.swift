@@ -59,13 +59,19 @@ struct BookProofView: View {
                 }
                 Text("原书第 \(block.unit + 1) 页或节")
                 Spacer()
-                Text(row.phase.rawValue).bold()
+                Text(block.fixed ? "保留原件" : row.phase.rawValue).bold()
                 Text("已确认 \(rows.values.filter { $0.phase == .accepted }.count) 段")
             }
             HStack(alignment: .top, spacing: 12) {
-                column("原文", block.source)
-                column("本机译稿", block.translation ?? "缺少正文")
-                column("校对建议", row.phase == .pending ? "已暂存，继续后可审核。" : row.suggestion ?? "暂无建议")
+                column("原文", block.originalText)
+                column("本机译稿", block.draftText)
+                if let bytes = block.structure?.png, let image = NSImage(data: bytes) {
+                    Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 220)
+                        .accessibilityLabel(Text(verbatim: block.originalText))
+                } else {
+                    column("校对建议", block.fixed ? "不发送至远程模型。" :
+                        (row.phase == .pending ? "已暂存，继续后可审核。" : row.suggestion ?? "暂无建议"))
+                }
             }
             if let edited = row.edited {
                 Text("当前修订稿").bold()

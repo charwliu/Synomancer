@@ -18,6 +18,42 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         var template = "local-draft-v1"
     }
 
+    // Persist structure independently of editable text. No TeX source or paths
+    // are accepted from the book, a model, or an incoming transfer.
+    indirect enum Formula: Codable, Sendable {
+        case atom(String)
+        case group([Formula])
+        case fraction(Formula, Formula, Bool)
+        case radical(Formula, Formula?)
+        case overline(Formula)
+        case script(Formula, Formula?, Formula?)
+        case limits(Formula, Formula?, Formula?)
+        case matrix([[Formula]])
+        case space
+    }
+
+    struct Structure: Codable, Sendable {
+        enum Kind: String, Codable, Sendable {
+            case paragraph, heading, listItem, caption, note, tableCell, figure, equation
+        }
+        let kind: Kind
+        let offset: Int
+        var label: String = ""
+        var formula: Formula?
+        var png: Data?
+        var originalHash: String?
+        struct Cell: Codable, Sendable {
+            let position: Int
+            let columns: Int
+            let count: Int
+        }
+        var cell: Cell?
+        var paragraph: Int?
+        var inline = false
+        var warning: String?
+        var fixed: Bool { kind == .figure || kind == .equation }
+    }
+
     struct Block: Codable, Sendable, Identifiable {
         let id: Int
         let unit: Int
@@ -25,7 +61,31 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         var translation: String?
         var issue: String?
 
-        var digest: String { SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined() }
+        var structure: Structure?
+
+        var fixed: Bool { structure?.fixed == true }
+        var originalText: String {
+            guard let structure, structure.fixed else { return source }
+            let kind = structure.kind == .figure ? "插图" : "公式"
+            return "【" + kind + "】" + structure.label
+        }
+        var draftText: String {
+            if fixed { return issue ?? "按底本排版" }
+            return translation ?? "【缺少正文】"
+        }
+
+        var digest: String {
+            var data = Data(source.utf8)
+            if var structure {
+                // PNG encoders can differ across systems. Bind to the original resource.
+                structure.png = nil
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                data.append(0)
+                if let layout = try? encoder.encode(structure) { data.append(layout) }
+            }
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
 
         static func split(_ units: [[String]]) throws -> [Self] {
             var result = [Self]()
@@ -76,7 +136,7 @@ struct BookTranslation: Codable, Identifiable, Sendable {
             func numbers(_ text: String) -> [String] {
                 text.matches(of: /[0-9]+(?:[.,][0-9]+)*/).map { String($0.output) }.sorted()
             }
-            if numbers(source) != numbers(output.translation) { block.issue = "数字变化，需对照原文。" }
+            if numbers(source) != numbers(output.translation) { block.issue = [structure?.warning, "数字变化，需对照原文。"].compactMap { $0 }.joined(separator: " · ") }
             return block
         }
     }
@@ -138,7 +198,7 @@ actor BookTranslationStore {
         let existing = try allBlocks(job)
         guard existing.count == blocks.count, zip(existing, blocks).allSatisfy({ saved, proposed in
             saved.id == proposed.id && saved.unit == proposed.unit &&
-            saved.source.utf8.elementsEqual(proposed.source.utf8)
+            saved.digest == proposed.digest
         }) else { throw TranslationFailure("本次取文与已有任务不同，请核对识别设置和底本。") }
     }
 
@@ -146,7 +206,7 @@ actor BookTranslationStore {
                subscriber: UUID? = nil, conversation: UUID? = nil) throws -> Job {
         // Persistent chat actions use their own unique ID as the subscription token.
         guard conversation == nil || subscriber == action else { throw stale }
-        guard config.target == "zh-Hans", config.template == "local-draft-v1" else { throw stale }
+        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2"].contains(config.template) else { throw stale }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let configKey = Value.text(try encoder.encode(config).base64EncodedString())
@@ -318,7 +378,7 @@ actor BookTranslationStore {
             try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
         }
         guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id &&
-            ($0.element.translation != nil || $0.element.issue != nil) }) else { throw stale }
+            ($0.element.fixed || $0.element.translation != nil || $0.element.issue != nil) }) else { throw stale }
         return rows
     }
 }
@@ -434,7 +494,7 @@ extension BookTranslationStore {
                     continue
                 }
                 if row.source.isEmpty {
-                    guard text == nil, row.issue != nil else { throw TranslationTransfer.mismatch }
+                    guard text == nil, row.fixed || row.issue != nil else { throw TranslationTransfer.mismatch }
                 } else {
                     struct Reply: Encodable { let id: Int; let translation: String }
                     guard let text, text.utf8.count <= 16000 else { throw TranslationTransfer.mismatch }

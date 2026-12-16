@@ -35613,7 +35613,16 @@ extension ReaderLibraryTests {
         let library = ReaderLibrary(root: root)
         let scope = try await library.researchLocation().scope
         let url = try makeEPUB(in: root, name: "Translation",
-            chapterMarkup: "<html><body><p>First line.</p><p>Second line.</p></body></html>",
+            chapterMarkup: """
+            <html><body><h1>Title</h1><p>First line.</p>
+            <figure><img src="cover.png" alt="Test image"/><figcaption>Caption</figcaption></figure>
+            <p>Before <math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mi>x</mi><mn>2</mn></mfrac></math> after.</p>
+            <ul><li>Second line.</li></ul>
+            <table><tr><th>A</th><th>B</th></tr><tr><td>Cell</td><td>Value</td></tr></table>
+            <table><tr><td colspan="2">Merged</td></tr></table>
+            <aside role="doc-footnote">Note</aside><img src="missing.png" alt="Missing"/>
+            </body></html>
+            """,
             additionalChapters: ["<html><body><p>Third line.</p></body></html>"])
         let ebook = try await library.importBook(from: url)
         let source = try await TranslationSource.open(ebook.id, generation: ebook.generation.number, scope: scope, library: library)
@@ -35621,6 +35630,20 @@ extension ReaderLibraryTests {
         let text = blocks.map(\.source).joined(separator: " ")
         precondition(text.contains("First line.") && text.contains("Second line.") && text.contains("Third line."))
         precondition(blocks.first?.unit == 0 && blocks.last!.unit > 0)
+        let layouts = blocks.compactMap(\.structure)
+        precondition(layouts.contains { $0.png != nil && $0.label == "Test image" })
+        precondition(layouts.contains { $0.kind == .figure && $0.warning != nil })
+        precondition(layouts.contains { $0.kind == .equation && $0.formula != nil })
+        precondition(layouts.contains { $0.kind == .heading } && layouts.contains { $0.kind == .listItem })
+        precondition(layouts.contains { $0.kind == .caption } && layouts.contains { $0.kind == .tableCell })
+        precondition(layouts.contains { $0.kind == .note })
+        precondition(layouts.filter { $0.cell != nil }.count == 4)
+        precondition(layouts.contains { $0.kind == .tableCell && $0.warning != nil })
+        precondition(text.contains("Before") && text.contains("after.") && !text.contains("(x)/(2)"))
+        if let path = ProcessInfo.processInfo.environment["TRANSLATION_FIXTURE_OUT"] {
+            try JSONEncoder().encode(blocks).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        print("PASS chapter anchors, headings, figures, missing image, caption, list, table, note and MathML")
         try await library.setRemoved(true, for: ebook.id)
         do { try await source.validate(); fatalError("Removed edition accepted") } catch ReaderFailure.missingBook {}
         let file = root.appending(path: "trial.pdf")

@@ -105,10 +105,15 @@ struct BookProof: Sendable {
         var draft = blocks
         var complete = true
         for i in draft.indices {
+            if draft[i].fixed {
+                if draft[i].issue != nil { complete = false }
+                continue
+            }
             let value = rows[i]
             if let edited = value?.edited { draft[i].translation = edited }
             if value?.phase == .accepted && value?.edited != nil {
-                draft[i].issue = nil
+                draft[i].issue = draft[i].structure?.warning
+                if draft[i].issue != nil { complete = false }
             } else {
                 complete = false
                 let warning = value?.phase == .pending ? nil : value?.warning
