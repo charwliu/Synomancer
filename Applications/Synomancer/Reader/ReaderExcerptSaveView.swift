@@ -5,11 +5,14 @@ struct ReaderExcerptSaveRequest: Identifiable {
     let draft: ReaderNoteExcerptDraft
     let account: UUID
     let theme: ReaderWebAppearance.Theme?
+    let inbox: Bool
 }
 
 struct ReaderExcerptSaveView: View {
     let request: ReaderExcerptSaveRequest
     let drafts: ReaderNoteDrafts
+    let openNote: (UUID) -> Void
+    @State private var saved: UUID?
 
     @Environment(\.dismiss) private var dismiss
     @State private var library: ReaderLibrary?
@@ -26,7 +29,34 @@ struct ReaderExcerptSaveView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Add to Note", systemImage: "note.text").font(.headline)
+            if let saved {
+                Label("已加入收件箱", systemImage: "checkmark.circle").font(.headline)
+                Text(verbatim: title).lineLimit(2)
+                HStack {
+                    Spacer()
+                    Button("查看") {
+                        dismiss()
+                        if request.account == ReaderCloudController.shared.libraryRevision { openNote(saved) }
+                    }
+                    Button("继续阅读") { dismiss() }.buttonStyle(.borderedProminent)
+                }
+            } else {
+                form
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .frame(idealWidth: 510)
+        .interactiveDismissDisabled(saving)
+        .task {
+            title = request.draft.bookTitle
+            await load()
+        }
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(request.inbox ? "加入收件箱" : "Add to Note", systemImage: request.inbox ? "tray.and.arrow.down" : "note.text").font(.headline)
             Text("\(request.draft.bookTitle) · \(request.draft.target.label)").foregroundStyle(.secondary)
             if !request.draft.quote.isEmpty {
                 ScrollView {
@@ -37,11 +67,16 @@ struct ReaderExcerptSaveView: View {
                 }
                 .frame(height: min(150, max(1, quoteHeight)))
             }
-            Picker("Destination", selection: $existing) {
-                Text("New Note").tag(false)
-                Text("Existing Note").tag(true)
+            if request.draft.quote.isEmpty {
+                Text("此处仅保存原文位置和你的感想，不提取受保护的文字。").font(.caption).foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
+            if !request.inbox {
+                Picker("Destination", selection: $existing) {
+                    Text("New Note").tag(false)
+                    Text("Existing Note").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
             if existing {
                 ReaderNoteDestinationPicker(notes: notes, selection: $selection)
             } else {
@@ -55,19 +90,18 @@ struct ReaderExcerptSaveView: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.disabled(saving)
-                Button(existing ? "Append" : "Save") { save() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(library == nil || saving || (existing && selection == nil))
+                if !existing {
+                    Button("加入收件箱", systemImage: "tray.and.arrow.down") { save(inbox: true) }
+                        .disabled(library == nil || saving)
+                }
+                if !request.inbox {
+                    Button(existing ? "Append" : "Save") { save(inbox: false) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(library == nil || saving || (existing && selection == nil))
+                }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        .frame(idealWidth: 510)
-        .interactiveDismissDisabled(saving)
-        .task {
-            title = request.draft.bookTitle
-            await load()
-        }
+        .disabled(saving)
     }
 
     private func load() async {
@@ -80,7 +114,7 @@ struct ReaderExcerptSaveView: View {
         }
     }
 
-    private func save() {
+    private func save(inbox: Bool) {
         guard let library, !saving, !existing || selection != nil else { return }
         let destination = existing ? selection : nil
         let notebookID = notebookID
@@ -94,11 +128,11 @@ struct ReaderExcerptSaveView: View {
             do {
                 if let destination { try await drafts.flushBeforeAppend(to: destination) }
                 guard request.account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-                _ = try await library.saveExcerpt(request.draft, comment: comment, to: destination,
-                                                  title: title, operation: request.id, notebookID: notebookID)
+                let revision = try await library.saveExcerpt(request.draft, comment: comment, to: destination,
+                                                  title: title, operation: request.id, notebookID: notebookID, inbox: inbox)
                 guard request.account == ReaderCloudController.shared.libraryRevision else { return }
                 drafts.didSaveNote()
-                dismiss()
+                if inbox { saved = revision.noteID } else { dismiss() }
             } catch {
                 self.error = error.localizedDescription
                 if case ReaderNotebookError.unavailable = error { try? await loadShelf(from: library) }

@@ -632,7 +632,7 @@ struct ReaderLibraryView: View {
         .environment(\.readerAINoteCitationRequest, noteCitationRequest)
         .environment(\.openReaderSourceCitation, ReaderAsyncAction(owner: noteActionOwner, perform: openSourceCitation))
         .environment(\.saveReaderNoteExcerpt, ReaderAction(owner: noteActionOwner) { excerpt in
-            excerptToSave = ReaderExcerptSaveRequest(draft: excerpt.draft, account: cloud.libraryRevision, theme: excerpt.theme)
+            excerptToSave = ReaderExcerptSaveRequest(draft: excerpt.draft, account: cloud.libraryRevision, theme: excerpt.theme, inbox: excerpt.inbox)
         })
         .environment(\.readerControls, controls)
         .environment(\.readerReadingPositionWriter, positionWriter)
@@ -782,7 +782,7 @@ struct ReaderLibraryView: View {
             ReaderCitedNoteView(passage: passage)
         }
         .sheet(item: $excerptToSave) { request in
-            let excerpt = ReaderExcerptSaveView(request: request, drafts: noteDrafts)
+            let excerpt = ReaderExcerptSaveView(request: request, drafts: noteDrafts, openNote: openSavedNote)
             if let theme = request.theme {
                 excerpt
                     .presentationSizing(.fitted)

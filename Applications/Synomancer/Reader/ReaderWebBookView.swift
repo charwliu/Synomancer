@@ -559,6 +559,8 @@ struct ReaderReflowBookView: View {
             if saveReaderNoteExcerpt != nil {
                 Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
                     .disabled(session.selectedLocation == nil)
+                Button("加入收件箱", systemImage: "tray.and.arrow.down") { saveExcerpt(inbox: true) }
+                    .disabled(session.selectedLocation == nil)
             }
             Divider()
             Button("Show Highlights and Notes") { sidebarSection = .annotations }
@@ -1013,6 +1015,7 @@ struct ReaderReflowBookView: View {
                     } menu: {
                         if saveReaderNoteExcerpt != nil {
                             Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
+                            Button("加入收件箱", systemImage: "tray.and.arrow.down") { saveExcerpt(mark: mark, inbox: true) }
                         }
                         Button("Edit Note") {
                             didNavigate()
@@ -1040,7 +1043,7 @@ struct ReaderReflowBookView: View {
         return ReaderAction(owner: commandOwner) { _ in saveExcerpt() }
     }
 
-    private func saveExcerpt(mark: ReaderTextMark? = nil) {
+    private func saveExcerpt(mark: ReaderTextMark? = nil, inbox: Bool = false) {
         guard isTabActive, let saveReaderNoteExcerpt else { return }
         Task {
             do {
@@ -1051,7 +1054,7 @@ struct ReaderReflowBookView: View {
                 let draft = ReaderNoteExcerptDraft(book: book, revision: edition?.id, target: target, quote: passage.text,
                                                    annotationID: mark?.id)
                 guard draft.isValid else { throw ReaderNoteError.invalidExcerpt }
-                saveReaderNoteExcerpt((draft, appearance.theme))
+                saveReaderNoteExcerpt((draft, appearance.theme, inbox))
             } catch {
                 if !Task.isCancelled { excerptError = error.localizedDescription }
             }

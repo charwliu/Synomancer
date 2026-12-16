@@ -4198,15 +4198,46 @@ actor ReaderLibrary {
         }
     }
 
+    func noteInbox() throws -> [UUID: ReaderDatabase.InboxItem] {
+        try store().noteInbox()
+    }
+
+    func setNoteInInbox(_ note: UUID, pending: Bool) throws {
+        let database = try store()
+        try database.transaction {
+            guard let current = try personalNotes().first(where: { $0.id == note }),
+                  !current.current.isPrivate else { throw ReaderNoteError.unavailable }
+            if try database.noteInbox()[note] != nil {
+                try database.setInboxProcessed(!pending, note: note)
+            } else if pending {
+                try database.registerCapture(UUID(), note: note, origin: .existing)
+            }
+        }
+    }
+
+    func captureThought(_ text: String, operation: UUID) throws -> ReaderNoteRevision {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ReaderNoteError.unavailable }
+        let title = String(trimmed.prefix(while: { !$0.isNewline }).prefix(48))
+        let source = Data("---\nsynomancer-kind: fleeting\n---\n\n\(text)".utf8)
+        return try savePersonalNote(noteID: operation, revisionID: operation, baseID: nil,
+                                    title: title, source: source, fleeting: true)
+    }
+
     func savePersonalNote(noteID: UUID, revisionID: UUID, baseID: UUID?, title: String, source: Data,
                           resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
                           aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil,
-                          tagID: UUID? = nil, editingBase: ReaderNoteRevision? = nil) throws -> ReaderNoteRevision {
+                          tagID: UUID? = nil, editingBase: ReaderNoteRevision? = nil,
+                          fleeting: Bool = false) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
+            if fleeting {
+                guard noteID == revisionID, baseID == nil, !privateNote else { throw ReaderFailure.invalidCloudData }
+            }
             let phase = try database.notePhase(noteID)
             guard baseID != nil || phase == .active else { throw ReaderNoteError.unavailable }
             if let saved = try database.read(.noteRevision, id: revisionID.uuidString, as: ReaderNoteRevision.self) {
+                if fleeting, try database.noteInbox()[noteID]?.origin != .fleeting { throw ReaderFailure.invalidCloudData }
                 guard saved.noteID == noteID, saved.title == title, saved.source == source,
                       aiAnswer.map({ saved.aiAnswerBlocks?.contains($0) == true }) ?? true
                 else { throw ReaderFailure.invalidCloudData }
@@ -4245,6 +4276,7 @@ actor ReaderLibrary {
                                                   title: title, source: source, privateNote: privateNote, aiAnswer: aiAnswer,
                                                   embedding: associations)
             try saveNoteRevision(revision, in: database)
+            if fleeting { try database.registerCapture(revisionID, note: noteID, origin: .fleeting) }
             if parents.isEmpty {
                 if let notebookID { try setNotePlacement(noteID, notebookID: notebookID, in: database) }
                 if let tagID {
@@ -4330,12 +4362,14 @@ actor ReaderLibrary {
     }
 
     func saveExcerpt(_ draft: ReaderNoteExcerptDraft, comment: String, to noteID: UUID?, title: String,
-                     operation: UUID, notebookID: UUID? = nil) throws -> ReaderNoteRevision {
+                     operation: UUID, notebookID: UUID? = nil, inbox: Bool = false) throws -> ReaderNoteRevision {
+        guard !inbox || noteID == nil else { throw ReaderNoteError.invalidExcerpt }
         guard draft.isValid, comment.utf8.count <= 16_384 else { throw ReaderNoteError.invalidExcerpt }
         let database = try store()
         let destination = noteID ?? operation
         return try database.transaction {
             if let saved = try database.read(.noteRevision, id: operation.uuidString, as: ReaderNoteRevision.self) {
+                if inbox, try database.noteInbox()[destination]?.origin != .reading { throw ReaderFailure.invalidCloudData }
                 guard saved.noteID == destination, noteID != nil || saved.title == title,
                       let excerpt = saved.excerpts?.last, excerpt.id == operation, excerpt.draft == draft,
                       excerpt.comment.utf8.elementsEqual(comment.utf8) else { throw ReaderFailure.invalidCloudData }
@@ -4373,6 +4407,9 @@ actor ReaderLibrary {
             }
             var bytes = parent?.source ?? Data()
             if !bytes.isEmpty { bytes.append(contentsOf: "\n\n---\n\n".utf8) }
+            if inbox, let scope = draft.source.bookScope {
+                bytes = Data("---\nsynomancer-kind: reading\nbook-id: \(scope.bookID)\nbook-generation: \(scope.number)\n---\n\n".utf8)
+            }
             let start = bytes.count
             bytes.append(draft.markdown(comment: comment))
             let excerpt = ReaderNoteExcerpt(id: operation, noteBytes: start..<bytes.count, draft: draft, comment: comment)
@@ -4380,6 +4417,7 @@ actor ReaderLibrary {
                                                   title: parent?.title ?? title, source: bytes, excerpt: excerpt)
             try saveNoteRevision(revision, in: database)
             if noteID == nil, let notebookID { try setNotePlacement(destination, notebookID: notebookID, in: database) }
+            if inbox { try database.registerCapture(operation, note: destination, origin: .reading) }
             return revision
         }
     }

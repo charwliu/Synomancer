@@ -26,11 +26,12 @@ struct ReaderUnifiedNotesWorkspace {
 
 struct ReaderPersonalNotesView: View {
     private enum Scope: Hashable {
-        case all, conflicts, privateNotes, notebook(UUID), recentlyDeleted, recoveredDrafts
+        case all, inbox, conflicts, privateNotes, notebook(UUID), recentlyDeleted, recoveredDrafts
 
         var title: LocalizedStringKey {
             switch self {
             case .all: "All Notes"
+            case .inbox: "收件箱"
             case .conflicts: "Multiple Versions"
             case .privateNotes: "Private Notes"
             case .notebook: "Notebook"
@@ -45,6 +46,10 @@ struct ReaderPersonalNotesView: View {
     @SceneStorage("reader.notes.sidebar.expanded") private var notesExpanded = true
     @Environment(\.scenePhase) private var scenePhase
     @State private var scope: Scope? = .all
+    @State private var inbox = [UUID: ReaderDatabase.InboxItem]()
+    @State private var origin: ReaderDatabase.InboxItem.Origin?
+    @State private var recentDays = 0
+    @State private var showingThought = false
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var cloud = ReaderCloudController.shared
     @State private var library: ReaderLibrary?
@@ -152,6 +157,15 @@ struct ReaderPersonalNotesView: View {
             }
         }
         .onChange(of: workspace?.tab) { _, _ in restoreSelectedTab() }
+        .sheet(isPresented: $showingThought) {
+            if let library {
+                ReaderThoughtCapture(library: library, account: cloud.libraryRevision) { revision in
+                    workspace?.showNotes()
+                    requestedNote = revision.noteID
+                    Task { await refresh() }
+                }
+            }
+        }
         .sheet(item: $notebookRequest) { request in
             ReaderNotebookEditor(request: request, notebooks: notebooks, apply: updateNotebook)
         }
@@ -483,6 +497,9 @@ struct ReaderPersonalNotesView: View {
     private var scopeRows: some View {
         scopeLink(.all) { Label(Scope.all.title, systemImage: "note.text") }
             .accessibilityIdentifier("OpenReaderNotes")
+        scopeLink(.inbox) { Label(Scope.inbox.title, systemImage: "tray") }
+        Button("新建闪念", systemImage: "bolt") { showingThought = true }
+            .disabled(library == nil)
         scopeLink(.privateNotes) { Label(Scope.privateNotes.title, systemImage: "lock") }
         scopeLink(.conflicts) { Label(Scope.conflicts.title, systemImage: "exclamationmark.circle") }
         if !recoveredDrafts.isEmpty {
@@ -666,10 +683,29 @@ struct ReaderPersonalNotesView: View {
         .disabled(library == nil)
     }
 
+    private var inboxFilters: some View {
+        HStack {
+            Picker("来源", selection: $origin) {
+                Text("全部来源").tag(nil as ReaderDatabase.InboxItem.Origin?)
+                Text("阅读摘录").tag(ReaderDatabase.InboxItem.Origin.reading)
+                Text("闪念").tag(ReaderDatabase.InboxItem.Origin.fleeting)
+                Text("已有笔记").tag(ReaderDatabase.InboxItem.Origin.existing)
+            }
+            Picker("时间", selection: $recentDays) {
+                Text("全部时间").tag(0)
+                Text("最近 7 天").tag(7)
+                Text("最近 30 天").tag(30)
+            }
+        }.labelsHidden().pickerStyle(.menu).padding(.horizontal, 10)
+    }
+
     private var noteList: some View {
         let request = searchRequest
         let results = searchResults.flatMap { $0.request == request ? $0 : nil }
-        let shown = sort.ordered(visibleNotes.filter { request == nil || results?.hits[$0.id] != nil })
+        let matches = visibleNotes.filter { request == nil || results?.hits[$0.id] != nil }
+        let shown = scope == .inbox ? matches.sorted {
+            (inbox[$0.id]?.captured ?? .distantPast) > (inbox[$1.id]?.captured ?? .distantPast)
+        } : sort.ordered(matches)
         let pinned = shown.filter(\.isPinned)
         let unpinned = shown.filter { !$0.isPinned }
         return VStack(spacing: 0) {
@@ -683,10 +719,13 @@ struct ReaderPersonalNotesView: View {
                 .accessibilityIdentifier("OpenNoteGraph")
                 .disabled(library == nil)
                 Menu("Filter and Sort", systemImage: "line.3.horizontal.decrease") {
-                    Picker("Sort Notes", selection: $sort) {
-                        Text("Date Modified").tag(ReaderNoteSort.modified)
-                        Text("Title").tag(ReaderNoteSort.title)
+                    if scope != .inbox {
+                        Picker("Sort Notes", selection: $sort) {
+                            Text("Date Modified").tag(ReaderNoteSort.modified)
+                            Text("Title").tag(ReaderNoteSort.title)
+                        }
                     }
+                    Button("新建闪念", systemImage: "bolt") { showingThought = true }.disabled(library == nil)
                     Picker("Filter by Tag", selection: $selectedTagID) {
                         Text("All Tags").tag(nil as UUID?)
                         ForEach(tags) { tag in Text(tag.name).tag(Optional(tag.id)) }
@@ -703,6 +742,7 @@ struct ReaderPersonalNotesView: View {
                 }
             }
             .padding(12)
+            if scope == .inbox { inboxFilters }
             if let selectedTagID, let tag = tags.first(where: { $0.id == selectedTagID }) {
                 HStack {
                     Label(tag.name, systemImage: "tag").lineLimit(1)
@@ -740,7 +780,7 @@ struct ReaderPersonalNotesView: View {
                     if !pinned.isEmpty {
                         Section("Pinned Notes") { ForEach(pinned) { noteLinks($0, matches: results?.hits[$0.id]) } }
                     }
-                    if sort == .modified {
+                    if sort == .modified && scope != .inbox {
                         ForEach(noteMonths(unpinned)) { month in
                             Section {
                                 ForEach(month.notes) { noteLinks($0, matches: results?.hits[$0.id]) }
@@ -790,6 +830,12 @@ struct ReaderPersonalNotesView: View {
 
     @ViewBuilder
     private func noteActions(_ note: ReaderPersonalNote) -> some View {
+        if !note.current.isPrivate {
+            let pending = inbox[note.id]?.processed == false
+            Button(pending ? "标为已处理" : "加入收件箱", systemImage: pending ? "checkmark.circle" : "tray.and.arrow.down") {
+                editOrganization { try await $0.setNoteInInbox(note.id, pending: !pending) }
+            }
+        }
         Button(note.isPinned ? "Unpin Note" : "Pin Note", systemImage: note.isPinned ? "pin.slash" : "pin") {
             editOrganization { try await $0.setNotePinned(note.id, pinned: !note.isPinned) }
         }
@@ -862,6 +908,11 @@ struct ReaderPersonalNotesView: View {
             switch scope {
             case .privateNotes: guard note.current.isPrivate else { return false }
             case .conflicts: guard note.versions.count > 1, !note.current.isPrivate else { return false }
+            case .inbox:
+                guard !note.current.isPrivate, let item = inbox[note.id], !item.processed,
+                      origin == nil || item.origin == origin,
+                      recentDays == 0 || item.captured >= Date.now.addingTimeInterval(-Double(recentDays) * 86400)
+                else { return false }
             case .all, nil: guard !note.current.isPrivate else { return false }
             case .notebook(let id): guard note.notebookID == id, !note.current.isPrivate else { return false }
             case .recentlyDeleted, .recoveredDrafts: return false
@@ -1092,6 +1143,7 @@ struct ReaderPersonalNotesView: View {
         if let selectedNotebook, let notebook = notebooks.first(where: { $0.id == selectedNotebook }) { return notebook.name }
         switch scope ?? .all {
         case .all: return String(localized: "All Notes")
+        case .inbox: return "收件箱"
         case .conflicts: return String(localized: "Multiple Versions")
         case .privateNotes: return String(localized: "Private Notes")
         case .notebook: return String(localized: "Notebook")
@@ -1312,9 +1364,11 @@ struct ReaderPersonalNotesView: View {
         readRequest = request
         do {
             let shelf = try await library.personalNoteShelf()
+            let captures = try await library.noteInbox()
             let pending = try await library.hasPendingPersonalNoteChanges()
             guard !Task.isCancelled, request == readRequest, account == cloud.libraryRevision else { return }
             notes = shelf.notes
+            inbox = captures
             trashedNotes = shelf.trashed
             recoveredDrafts = shelf.recoveries
             notebooks = shelf.notebooks
@@ -1426,6 +1480,54 @@ struct ReaderPersonalNotesView: View {
                 guard account == cloud.libraryRevision else { return }
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct ReaderThoughtCapture: View {
+    let library: ReaderLibrary
+    let account: UUID
+    let saved: (ReaderNoteRevision) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var operation = UUID()
+    @State private var text = ""
+    @State private var saving = false
+    @State private var issue: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("新建闪念", systemImage: "bolt").font(.headline)
+            Text("首行用作标题。保存后可在笔记收件箱继续编辑。").font(.caption).foregroundStyle(.secondary)
+            TextEditor(text: $text).focused($focused).frame(minHeight: 120, idealHeight: 200)
+                .disabled(saving)
+            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.disabled(saving)
+                Button("加入收件箱") { capture() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding().frame(idealWidth: 460)
+        .interactiveDismissDisabled(saving)
+        .onAppear { focused = true }
+        .onChange(of: ReaderCloudController.shared.libraryRevision) { dismiss() }
+    }
+
+    private func capture() {
+        guard !saving, account == ReaderCloudController.shared.libraryRevision else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                let revision = try await library.captureThought(text, operation: operation)
+                guard account == ReaderCloudController.shared.libraryRevision else { return }
+                ReaderNoteEditing.didSave()
+                dismiss()
+                saved(revision)
+            } catch { issue = error.localizedDescription }
         }
     }
 }

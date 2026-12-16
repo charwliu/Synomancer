@@ -227,6 +227,13 @@ final class ReaderDatabase {
                 relative_path TEXT NOT NULL UNIQUE,
                 PRIMARY KEY (book_id, generation)
             );
+            CREATE TABLE IF NOT EXISTS reader_note_inbox (
+                operation TEXT PRIMARY KEY NOT NULL,
+                note_id TEXT UNIQUE NOT NULL,
+                captured REAL NOT NULL,
+                origin TEXT NOT NULL,
+                processed INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS reader_direct_merges (
                 operation TEXT PRIMARY KEY NOT NULL
             );
@@ -239,6 +246,53 @@ final class ReaderDatabase {
     }
 
     deinit { sqlite3_close(connection) }
+
+    struct InboxItem: Sendable {
+        enum Origin: String, Sendable, CaseIterable {
+            case reading, fleeting, existing
+        }
+        let operation: UUID
+        let captured: Date
+        let origin: Origin
+        let processed: Bool
+    }
+
+    func noteInbox() throws -> [UUID: InboxItem] {
+        try withStatement("SELECT operation, note_id, captured, origin, processed FROM reader_note_inbox") { statement in
+            var result = [UUID: InboxItem]()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return result
+                case SQLITE_ROW:
+                    guard let operation = text(statement, 0).flatMap(UUID.init(uuidString:)),
+                          let note = text(statement, 1).flatMap(UUID.init(uuidString:)),
+                          let origin = text(statement, 3).flatMap(InboxItem.Origin.init(rawValue:)) else { throw failure }
+                    result[note] = .init(operation: operation,
+                                         captured: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+                                         origin: origin, processed: sqlite3_column_int(statement, 4) != 0)
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func registerCapture(_ operation: UUID, note: UUID, origin: InboxItem.Origin) throws {
+        try withStatement("INSERT INTO reader_note_inbox(operation, note_id, captured, origin) VALUES (?, ?, ?, ?)") {
+            try bind(operation.uuidString, at: 1, $0)
+            try bind(note.uuidString, at: 2, $0)
+            guard sqlite3_bind_double($0, 3, Date.now.timeIntervalSince1970) == SQLITE_OK else { throw failure }
+            try bind(origin.rawValue, at: 4, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func setInboxProcessed(_ processed: Bool, note: UUID) throws {
+        try withStatement("UPDATE reader_note_inbox SET processed = ? WHERE note_id = ?") {
+            guard sqlite3_bind_int($0, 1, processed ? 1 : 0) == SQLITE_OK else { throw failure }
+            try bind(note.uuidString, at: 2, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
 
     func mergedDirectHistory(_ operation: String) throws -> Bool {
         try withStatement("SELECT 1 FROM reader_direct_merges WHERE operation = ?") {

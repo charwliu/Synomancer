@@ -46,6 +46,6 @@ struct ReaderAsyncAction<Input>: Equatable {
 extension EnvironmentValues {
     @Entry var readerAINoteCitationRequest: ReaderAINoteCitationRequest? = nil
     @Entry var openReaderSourceCitation: ReaderAsyncAction<ReaderSourceCitation>? = nil
-    @Entry var saveReaderNoteExcerpt: ReaderAction<(draft: ReaderNoteExcerptDraft, theme: ReaderWebAppearance.Theme?)>? = nil
+    @Entry var saveReaderNoteExcerpt: ReaderAction<(draft: ReaderNoteExcerptDraft, theme: ReaderWebAppearance.Theme?, inbox: Bool)>? = nil
     @Entry var addEbookSelectionToNote: ReaderAction<Void>? = nil
 }

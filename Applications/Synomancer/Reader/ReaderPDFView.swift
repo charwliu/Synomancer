@@ -3782,7 +3782,7 @@ struct ReaderPDFView: View {
         #endif
     }
 
-    private func saveExcerpt(mark: ReaderPDFMark? = nil) {
+    private func saveExcerpt(mark: ReaderPDFMark? = nil, inbox: Bool = false) {
         guard isTabActive, let saveReaderNoteExcerpt, let document, !document.isLocked else { return }
         let page: PDFPage?
         if let mark {
@@ -3825,7 +3825,7 @@ struct ReaderPDFView: View {
             operationError = ReaderNoteError.invalidExcerpt.localizedDescription
             return
         }
-        if draft.isValid { saveReaderNoteExcerpt((draft, nil)) }
+        if draft.isValid { saveReaderNoteExcerpt((draft, nil, inbox)) }
         else { operationError = ReaderNoteError.invalidExcerpt.localizedDescription }
     }
 
@@ -4818,8 +4818,11 @@ struct ReaderPDFView: View {
             if canExtractText && !document.isEncrypted {
                 Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
                     .disabled(!selectedText)
+                Button("加入收件箱", systemImage: "tray.and.arrow.down") { saveExcerpt(inbox: true) }
+                    .disabled(!selectedText)
             } else {
                 Button("Add Page Location to Note", systemImage: "note.text") { saveExcerpt() }
+                Button("仅将页面位置加入收件箱", systemImage: "tray.and.arrow.down") { saveExcerpt(inbox: true) }
             }
         }
         historyMenu
@@ -8612,6 +8615,8 @@ struct ReaderPDFView: View {
         Divider()
         if saveReaderNoteExcerpt != nil {
             Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
+                .disabled(ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) == nil)
+            Button("加入收件箱", systemImage: "tray.and.arrow.down") { saveExcerpt(mark: mark, inbox: true) }
                 .disabled(ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) == nil)
         }
         if mark.hasEditableText {

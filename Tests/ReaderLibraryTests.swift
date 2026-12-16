@@ -207,6 +207,13 @@ struct ReaderLibraryTests {
             try await checkGitHubNotes(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--note-inbox" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkBookExcerpts(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--personal-notes" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -7055,6 +7062,73 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNoteInbox(in root: URL, pdf: ReaderNoteExcerptDraft, ebook: ReaderNoteExcerptDraft,
+                                       document: PDFDocument, chapter: ReaderEPUBChapter) async throws {
+        let folder = root.appending(path: "Excerpt Library")
+        let library = ReaderLibrary(root: folder)
+        let operation = UUID()
+        var db: OpaquePointer?
+        precondition(sqlite3_open(folder.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER fail_capture BEFORE INSERT ON reader_note_inbox BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            _ = try await library.saveExcerpt(pdf, comment: "", to: nil, title: "PDF", operation: operation, inbox: true)
+            preconditionFailure("Capture without registration")
+        } catch {}
+        let before = try await library.personalNotes()
+        let changes = try await library.pendingCloudChanges()
+        precondition(!before.contains { $0.id == operation } && !changes.contains { $0.id == operation.uuidString })
+        precondition(sqlite3_exec(db, "DROP TRIGGER fail_capture", nil, nil, nil) == SQLITE_OK)
+        let first = try await library.saveExcerpt(pdf, comment: "", to: nil, title: "PDF", operation: operation, inbox: true)
+        let second = try await library.saveExcerpt(ebook, comment: "思考", to: nil, title: "EPUB", operation: UUID(), inbox: true)
+        let thought = try await library.captureThought("灵感\n\n下一步", operation: UUID())
+        let reopened = ReaderLibrary(root: folder)
+        let replay = try await reopened.saveExcerpt(pdf, comment: "", to: nil, title: "PDF", operation: operation, inbox: true)
+        let again = try await reopened.captureThought("灵感\n\n下一步", operation: thought.id)
+        precondition(first == replay && thought == again && thought.markdown.contains("synomancer-kind: fleeting"))
+        let items = try await reopened.noteInbox()
+        precondition(items.count == 3 && items[thought.noteID]?.origin == .fleeting && items[operation]?.operation == operation)
+        let captured = try await reopened.personalNotes().filter { [first.noteID, second.noteID].contains($0.id) }
+        precondition(captured.count == 2)
+        let queued = try await reopened.pendingCloudChanges()
+        for revision in [first, second, thought] {
+            precondition(queued.contains { $0.kind == .noteRevision && $0.id == revision.id.uuidString })
+        }
+        let peer = ReaderLibrary(root: root.appending(path: "Inbox Peer"))
+        let remoteRevision = try remote(first, kind: .noteRevision, id: first.id.uuidString, version: first.id.uuidString)
+        _ = try await peer.applyCloudCatalogPage([remoteRevision], account: "inbox-peer", checkpoint: Data([1]))
+        let peerInbox = try await peer.noteInbox()
+        precondition(peerInbox.isEmpty)
+        try await peer.setNoteInInbox(first.noteID, pending: true)
+        let adopted = try await peer.noteInbox()
+        precondition(adopted[first.noteID]?.origin == .existing)
+        do {
+            _ = try await reopened.captureThought("不同的内容", operation: thought.id)
+            preconditionFailure("A different thought reused an operation")
+        } catch ReaderFailure.invalidCloudData {}
+        for note in captured {
+            let excerpt = note.current.excerpts!.first!
+            let edition = try await reopened.citedBookEdition(for: excerpt.draft.citation)
+            precondition(note.current.markdown.contains("synomancer-kind: reading"))
+            precondition(note.current.source.subdata(in: excerpt.noteBytes) == excerpt.draft.markdown(comment: excerpt.comment))
+            if note.id == operation {
+                precondition(ReaderAIPDFCitation.resolve(excerpt.draft.target, in: document, fingerprint: edition.file.fingerprint,
+                                                         pageIDs: ReaderPDFAnchor.originalPages(count: 1)) != nil)
+            } else {
+                precondition(excerpt.draft.target.reflowRange(in: chapter, revision: edition.file.fingerprint) != nil)
+            }
+        }
+        try await reopened.setNoteInInbox(operation, pending: false)
+        let processed = try await reopened.noteInbox()
+        precondition(processed[operation]?.processed == true)
+        try await reopened.setNoteInInbox(operation, pending: true)
+        _ = try await reopened.saveExcerpt(pdf, comment: "", to: nil, title: "PDF", operation: UUID(), inbox: true)
+        let more = try await reopened.noteInbox()
+        precondition(more.count == 4 && more[operation]?.processed == false)
+        print("PASS offline inbox, capture rollback, restart, replay, PDF and EPUB navigation, thought and independent captures")
+    }
+
     private static func checkBookExcerpts(in root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Excerpt Library"))
         func makeSourcePDF(_ name: String, text: String, more: [String] = [],
@@ -7099,6 +7173,7 @@ struct ReaderLibraryTests {
                                                 sectionCount: publication.spine.count, label: "Chapter")!.passage
         let ebookDraft = ReaderNoteExcerptDraft(book: ebook, revision: nil, target: content.citation!, quote: content.text,
                                                annotationID: "fixture-ebook-annotation")
+        try await checkNoteInbox(in: root, pdf: draft, ebook: ebookDraft, document: native, chapter: chapter)
         let joined = try await library.saveExcerpt(ebookDraft, comment: "", to: note.noteID, title: "", operation: UUID())
         precondition(joined.source.starts(with: note.source) && joined.excerpts?.map(\.draft) == [draft, ebookDraft])
         let answer = ReaderAIAnswer(formalMarkdown: "The selection is documented [[S1]]. Compare the same passage [[S1]].",
@@ -7130,6 +7205,9 @@ struct ReaderLibraryTests {
         let target = ReaderAICitationTarget(label: "Page 1", anchor: .pdfPosition(fingerprint: protected.id,
                                                                                 pageID: pages[0], rect: nil), text: "")
         let position = ReaderNoteExcerptDraft(book: protected, revision: nil, target: target, quote: "")
+        let locationOnly = try await library.saveExcerpt(position, comment: "位置", to: nil, title: "仅位置",
+                                                         operation: UUID(), inbox: true)
+        precondition(!locationOnly.markdown.contains("Restricted original text.") && locationOnly.excerpts?.first?.draft == position)
         let location = try await library.saveExcerpt(position, comment: "Personal follow-up", to: note.noteID, title: "", operation: UUID())
         precondition(location.excerpts?.last?.draft.quote == "" && !location.markdown.contains("Restricted original text."))
         let locked = PDFDocument(url: restricted)!
@@ -7146,6 +7224,13 @@ struct ReaderLibraryTests {
             _ = try await library.saveExcerpt(forged, comment: "", to: nil, title: "", operation: UUID())
             preconditionFailure("Copy-restricted PDF text was saved")
         } catch ReaderAINoteCitationError.protectedPDF {}
+        let denied = UUID()
+        do {
+            _ = try await library.saveExcerpt(forged, comment: "", to: nil, title: "", operation: denied, inbox: true)
+            preconditionFailure("Protected text entered the inbox")
+        } catch ReaderAINoteCitationError.protectedPDF {}
+        let inbox = try await library.noteInbox()
+        precondition(inbox[denied] == nil && inbox[locationOnly.id] != nil)
         do {
             _ = try await library.findExcerptInCurrentEdition(location.excerpts!.last!.id, in: location) { _ in
                 preconditionFailure("A local encrypted file requested a download")
