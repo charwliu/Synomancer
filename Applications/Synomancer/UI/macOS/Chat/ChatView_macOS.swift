@@ -356,6 +356,13 @@ struct ChatView: View {
                 }, compact: detailOnly)
             }
 
+            #if os(macOS)
+            if let selectedConversation {
+                ChatTranslationLinks(conversation: selectedConversation.id)
+                    .id(selectedConversation.id)
+            }
+            #endif
+
             if !reachable {
                 UnreachableAPIView()
             }

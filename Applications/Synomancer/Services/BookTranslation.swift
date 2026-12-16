@@ -109,6 +109,11 @@ actor BookTranslationStore {
         try db.write("CREATE TABLE IF NOT EXISTS translations(id TEXT PRIMARY KEY, config TEXT UNIQUE NOT NULL, job BLOB NOT NULL)", [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_blocks(job TEXT, n INTEGER, block BLOB NOT NULL, PRIMARY KEY(job,n))", [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_starts(action TEXT PRIMARY KEY, job TEXT, subscriber TEXT)", [])
+        try db.write("""
+            CREATE TABLE IF NOT EXISTS translation_chats(
+                conversation TEXT NOT NULL, job TEXT NOT NULL, action TEXT NOT NULL UNIQUE,
+                PRIMARY KEY(conversation,job), FOREIGN KEY(action) REFERENCES translation_starts(action))
+            """, [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_detached(subscriber TEXT PRIMARY KEY)", [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_events(job TEXT, seq INTEGER, snapshot BLOB, PRIMARY KEY(job,seq))", [])
     }
@@ -128,7 +133,19 @@ actor BookTranslationStore {
         try db.write("INSERT INTO translation_events VALUES(?,?,?)", [key(job.id), .integer(Int64(job.revision)), .blob(data)])
     }
 
-    func start(config: Job.Configuration, title: String, blocks: [Job.Block], action: UUID, subscriber: UUID? = nil) throws -> Job {
+    private func verifyExtraction(_ job: Job, blocks: [Job.Block]) throws {
+        // OCR and extraction can change without a new file revision.
+        let existing = try allBlocks(job)
+        guard existing.count == blocks.count, zip(existing, blocks).allSatisfy({ saved, proposed in
+            saved.id == proposed.id && saved.unit == proposed.unit &&
+            saved.source.utf8.elementsEqual(proposed.source.utf8)
+        }) else { throw TranslationFailure("本次取文与已有任务不同，请核对识别设置和底本。") }
+    }
+
+    func start(config: Job.Configuration, title: String, blocks: [Job.Block], action: UUID,
+               subscriber: UUID? = nil, conversation: UUID? = nil) throws -> Job {
+        // Persistent chat actions use their own unique ID as the subscription token.
+        guard conversation == nil || subscriber == action else { throw stale }
         guard config.target == "zh-Hans", config.template == "local-draft-v1" else { throw stale }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -141,7 +158,12 @@ actor BookTranslationStore {
             }).first {
                 guard let id = UUID(uuidString: previous.0 ?? ""), previous.1 == subscriber?.uuidString else { throw stale }
                 let job = try load(id)
-                guard job.config == config else { throw stale }
+                let owner = try db.read("SELECT conversation FROM translation_chats WHERE action=?", [key(action)]) {
+                    $0.text(0) ?? ""
+                }.first
+                guard job.config == config, owner == conversation?.uuidString else { throw stale }
+                try verifyExtraction(job, blocks: blocks)
+                try Task.checkCancellation()
                 result = job
                 return
             }
@@ -149,12 +171,7 @@ actor BookTranslationStore {
             if let id = try db.read("SELECT id FROM translations WHERE config=?", [configKey], map: { $0.text(0) ?? "" }).first {
                 guard let uuid = UUID(uuidString: id) else { throw stale }
                 job = try load(uuid)
-                // OCR and extraction can change without a new file revision.
-                let existing = try allBlocks(job)
-                guard existing.count == blocks.count, zip(existing, blocks).allSatisfy({ saved, proposed in
-                    saved.id == proposed.id && saved.unit == proposed.unit &&
-                    saved.source.utf8.elementsEqual(proposed.source.utf8)
-                }) else { throw TranslationFailure("本次取文与已有任务不同，请核对识别设置和底本。") }
+                try verifyExtraction(job, blocks: blocks)
             } else {
                 guard !blocks.isEmpty, blocks.enumerated().allSatisfy({ $0.offset == $0.element.id && $0.element.translation == nil }),
                       !config.model.isEmpty, config.glossary.utf8.count <= 4096 else { throw stale }
@@ -167,6 +184,16 @@ actor BookTranslationStore {
                 }
             }
             try db.write("INSERT INTO translation_starts VALUES(?,?,?)", [key(action), key(job.id), .text(subscriber?.uuidString)])
+            if let conversation {
+                if let previous = try db.read("SELECT action FROM translation_chats WHERE conversation=? AND job=?",
+                                              [key(conversation), key(job.id)], map: { $0.text(0) ?? "" }).first,
+                   let old = UUID(uuidString: previous) {
+                    try detach(old)
+                }
+                try db.write("INSERT OR REPLACE INTO translation_chats VALUES(?,?,?)",
+                             [key(conversation), key(job.id), key(action)])
+            }
+            try Task.checkCancellation()
             result = job
         }
         guard let result else { throw stale }
@@ -189,18 +216,37 @@ actor BookTranslationStore {
                            [key(id), .integer(Int64(after))]) { try JSONDecoder().decode(Job.self, from: $0.blob(0) ?? Data()) }
     }
 
+    struct ChatLink: Identifiable, Sendable {
+        let id: UUID
+        let job: Job
+    }
+
+    func chatLinks(_ conversation: UUID) throws -> [ChatLink] {
+        let links = try db.read("""
+            SELECT c.action, e.snapshot FROM translation_chats c
+            JOIN translation_events e ON e.job=c.job AND e.seq=(
+                SELECT MAX(seq) FROM translation_events WHERE job=c.job)
+            WHERE c.conversation=? AND NOT EXISTS (
+                SELECT 1 FROM translation_detached d WHERE d.subscriber=c.action)
+            ORDER BY c.rowid DESC
+            """, [key(conversation)]) { row -> ChatLink in
+            guard let action = UUID(uuidString: row.text(0) ?? "") else { throw stale }
+            return ChatLink(id: action, job: try JSONDecoder().decode(Job.self, from: row.blob(1) ?? Data()))
+        }
+        return try links.map { ChatLink(id: $0.id, job: try recover($0.job)) }
+    }
+
+    private func recover(_ job: Job) throws -> Job {
+        guard job.phase == .running, job.owner != process else { return job }
+        do { return try stop(job, reason: "上次执行中断，请继续。") }
+        catch is TranslationFailure { return try load(job.id) }
+    }
+
     func history() throws -> [Job] {
-        var jobs = try db.read("SELECT job FROM translations ORDER BY rowid DESC", []) {
+        let jobs = try db.read("SELECT job FROM translations ORDER BY rowid DESC", []) {
             try JSONDecoder().decode(Job.self, from: $0.blob(0) ?? Data())
         }
-        for i in jobs.indices where jobs[i].phase == .running && jobs[i].owner != process {
-            do { jobs[i] = try stop(jobs[i], reason: "上次执行中断，请继续。") }
-            catch is TranslationFailure {
-                // A second window may already have recovered or resumed this job.
-                jobs[i] = try load(jobs[i].id)
-            }
-        }
-        return jobs
+        return try jobs.map(recover)
     }
 
     private func change(_ snapshot: Job, stopping: Bool = false, _ operation: (inout Job) throws -> Void) throws -> Job {

@@ -21,6 +21,10 @@ struct Chat: View, Sendable {
         let externalModel: ReaderAIExternalModel
     }
 
+    #if os(macOS)
+    @State private var translationIntent: TranslationIntent?
+    @State private var translationTitle: String?
+    #endif
     @State private var pendingBookQuestion: BookQuestion?
     @State private var bookQuestionError: String?
     @State private var confirmedBookSend: UUID?
@@ -85,6 +89,19 @@ struct Chat: View, Sendable {
     private func submitMessage(prompt: String, model: LanguageModelSD, image: Image?, trimmingMessageId: String?) -> Bool {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, pendingBookQuestion == nil else { return false }
         do {
+            #if os(macOS)
+            if image == nil, trimmingMessageId == nil,
+               let intent = TranslationIntent.parse(prompt, conversation: conversationStore.selectedConversation?.id) {
+                guard conversationStore.conversationState != .loading, translationIntent == nil else { return false }
+                translationTitle = intent.title
+                if intent.currentBook {
+                    let source = try readBookContext?().source ?? bookDetails
+                    if source?.noteMarkdown == nil { translationTitle = source?.title }
+                }
+                translationIntent = intent
+                return false
+            }
+            #endif
             guard let context = try readBookContext?() ?? bookDetails.map(ReaderChatContext.init(bookDetails:)) else {
                 sendMessage(prompt: prompt, model: model, image: image, trimmingMessageId: trimmingMessageId)
                 return true
@@ -237,6 +254,16 @@ struct Chat: View, Sendable {
                 confirmedSend: confirmedBookSend,
                 attachesBookContext: readBookContext != nil
             )
+            #if os(macOS)
+            .sheet(item: $translationIntent) { intent in
+                BookTranslationView(initial: nil, chat: .init(title: translationTitle, bind: {
+                    try conversationStore.translationConversation(expected: intent.conversation, newID: intent.id,
+                                                                  model: languageModelStore.selectedModel)
+                }, submitted: {
+                    confirmedBookSend = UUID()
+                }))
+            }
+            #endif
             .sheet(item: $pendingBookQuestion) { question in
                 ReaderChatExternalQuestionView(prompt: question.prompt, context: question.context, model: question.externalModel,
                                                includesHistory: question.conversationID != nil) {

@@ -69,6 +69,34 @@ final class ConversationStore {
     }
     
     
+    #if os(macOS)
+    private struct ConversationChanged: LocalizedError {
+        var errorDescription: String? { "对话已变化，请重新发起译书。" }
+    }
+
+    func translationConversation(expected: UUID?, newID: UUID, model: LanguageModelSD?) throws -> UUID {
+        let target = expected ?? newID
+        guard conversationState != .loading else { throw ConversationChanged() }
+        if let selectedConversation {
+            guard selectedConversation.id == target, try swiftDataService.getConversation(target) != nil else {
+                throw ConversationChanged()
+            }
+            return target
+        }
+        guard expected == nil else {
+            throw ConversationChanged()
+        }
+        let conversation = ConversationSD(name: "整书翻译")
+        conversation.id = newID
+        conversation.model = model
+        try swiftDataService.createConversation(conversation)
+        conversations = try swiftDataService.fetchConversations()
+        selectedConversation = conversation
+        messages = []
+        return conversation.id
+    }
+    #endif
+
     func create(_ conversation: ConversationSD) async throws {
         try swiftDataService.createConversation(conversation)
     }
