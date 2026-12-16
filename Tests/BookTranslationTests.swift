@@ -53,6 +53,9 @@ struct BookTranslationTests {
                                                     model: args.count > 3 ? args[3] : "fixture", glossary: "trial = 试验")
         let source = try BookTranslation.Block.split([["The trial lasted 12 days.", "The result was 5%."], [], ["CLICK HERE TO SIGN UP"]])
         precondition(source.count == 4 && source[2].issue != nil)
+        let longTranslation = String(repeating: "译", count: BookTranslation.maxTranslationBytes / 3)
+        let acceptedLong = try source[0].accepting(longTranslation, truncated: false)
+        precondition(acceptedLong.translation == longTranslation)
         let long = String(repeating: "汉字abc", count: 450)
         let segments = try BookTranslation.Block.split([[long]])
         precondition(segments.map(\.source).joined() == long && segments.allSatisfy { $0.source.count <= 700 })
@@ -119,7 +122,7 @@ struct BookTranslationTests {
             return
         }
         let first = "试验持续 12 天。"
-        for reply in ["", "  \n\t", String(repeating: "中", count: 5334), first] {
+        for reply in ["", "  \n\t", longTranslation + "a", first] {
             try await rejects { _ = try await one.commit(started, blockID: 0, output: reply, truncated: reply == first) }
         }
         try await rejects { _ = try await one.commit(started, blockID: 1, output: "错段", truncated: false) }

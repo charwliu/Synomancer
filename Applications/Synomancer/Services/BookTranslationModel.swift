@@ -24,7 +24,7 @@ enum BookTranslationModel {
         guard !block.source.isEmpty else { return ("", false) }
         let result = try await LocalChatService.shared.generate(modelID: config.model,
             messages: messages(for: block, glossary: config.glossary),
-            cache: cache, temperature: 0, maxTokens: 2048, reusePromptCache: false) { _, _ in }
+            cache: cache, temperature: 0, maxTokens: BookTranslation.maxOutputTokens, reusePromptCache: false) { _, _ in }
         return (result.text, result.finishReason != "stop")
     }
 }

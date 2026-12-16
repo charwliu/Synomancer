@@ -80,6 +80,10 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         var fixed: Bool { kind == .figure || kind == .equation }
     }
 
+    static let maxOutputTokens = 16_384
+    // Separate storage bound for UTF-8 output, including multi-character tokens.
+    static let maxTranslationBytes = 96 * 1024
+
     struct Block: Codable, Sendable, Identifiable {
         let id: Int
         let unit: Int
@@ -146,7 +150,7 @@ struct BookTranslation: Codable, Identifiable, Sendable {
 
         func accepting(_ translation: String, truncated: Bool) throws -> Self {
             guard !truncated else { throw TranslationFailure("第 \(id + 1) 段译文被截断，请重试。") }
-            guard translation.utf8.count <= 16000 else { throw TranslationFailure("第 \(id + 1) 段译文过长，请重试。") }
+            guard translation.utf8.count <= BookTranslation.maxTranslationBytes else { throw TranslationFailure("第 \(id + 1) 段译文过长，请重试。") }
             guard !translation.allSatisfy(\.isWhitespace) else { throw TranslationFailure("第 \(id + 1) 段译文为空，请重试。") }
             var block = self
             block.translation = translation
