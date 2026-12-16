@@ -18,6 +18,8 @@ struct ReaderBookFolderView: View {
     @State private var listing: ReaderBookFolder.Listing?
     @Environment(\.scenePhase) private var scenePhase
     @State private var unavailable = false
+    @State private var readOnlyShelf = false
+    @State private var renewingShelf = false
     @State private var choosingFolder = false
     @State private var writable = false
     @State private var explainInbox = false
@@ -47,8 +49,12 @@ struct ReaderBookFolderView: View {
                             .labelStyle(.iconOnly)
                             .help("Refresh Books")
                         Menu("Book Folder", systemImage: "ellipsis.circle") {
-                            Button("设置收书目录…", systemImage: "tray.and.arrow.down") { explainInbox = true }
-                            Button("选择只读目录…", systemImage: "folder") { writable = false; choosingFolder = true }
+                            if readOnlyShelf {
+                                Button("核验并重新授权书架…", systemImage: "folder") { renewingShelf = true }
+                            } else {
+                                Button("设置收书目录…", systemImage: "tray.and.arrow.down") { explainInbox = true }
+                                Button("选择只读目录…", systemImage: "folder") { writable = false; choosingFolder = true }
+                            }
                             Button("Disconnect Folder", systemImage: "link.badge.minus") {
                                 run {
                                     try await library.unlinkBookFolder()
@@ -151,8 +157,12 @@ struct ReaderBookFolderView: View {
                 } description: {
                     Text("设置可写目录收书，或选择只读目录原地阅读。")
                 } actions: {
-                    Button("设置收书目录…") { explainInbox = true }.disabled(work != nil)
-                    Button("选择只读目录…") { writable = false; choosingFolder = true }.disabled(work != nil)
+                    if readOnlyShelf {
+                        Button("核验并重新授权书架…") { renewingShelf = true }.disabled(work != nil)
+                    } else {
+                        Button("设置收书目录…") { explainInbox = true }.disabled(work != nil)
+                        Button("选择只读目录…") { writable = false; choosingFolder = true }.disabled(work != nil)
+                    }
                     if unavailable {
                         Button("断开不可用目录") {
                             run {
@@ -163,6 +173,9 @@ struct ReaderBookFolderView: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $renewingShelf, onDismiss: { run { try await refresh() } }) {
+            ReaderShelfRenewalView(library: library, account: ReaderCloudController.shared.libraryRevision)
         }
         .confirmationDialog("停止恢复这项移动？", isPresented: Binding(
             get: { stopping != nil }, set: { if !$0 { stopping = nil } }
@@ -247,6 +260,7 @@ struct ReaderBookFolderView: View {
 
     private func refresh() async throws {
         let updated: ReaderBookFolder.Listing?
+        readOnlyShelf = try await library.hasReadOnlyShelf()
         do { updated = try await library.bookFolderListing() }
         catch {
             if !Task.isCancelled { listing = nil; unavailable = true }
@@ -268,6 +282,99 @@ struct ReaderBookFolderView: View {
             do { try await action() }
             catch is CancellationError {}
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+    }
+}
+
+struct ReaderShelfRenewalView: View {
+    let library: ReaderLibrary
+    let account: UUID
+    @Environment(\.dismiss) private var dismiss
+    @State private var review: ReaderLibrary.ShelfReview?
+    @State private var writable = false
+    @State private var choosing = false
+    @State private var work: Task<Void, Never>?
+    @State private var issue: String?
+    private let cloud = ReaderCloudController.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("核验旧书架").font(.title2.bold())
+            Text("请选择原书架根目录。按原相对路径逐本核对内容，保留书目、批注和阅读进度。")
+                .font(.callout).foregroundStyle(.secondary)
+            Toggle("允许写入并启用 Inbox", isOn: $writable)
+                .disabled(work != nil)
+                .onChange(of: writable) { review = nil; issue = nil }
+            Button("选择原书架目录…") { choosing = true }.disabled(work != nil)
+            if let review {
+                Text(verbatim: review.root.path).font(.caption).textSelection(.enabled)
+                Text("已核验 \(review.verified) / \(review.entries.count) 本原件").font(.headline)
+                List(review.entries) { item in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: item.title).lineLimit(2)
+                            Text(verbatim: item.path).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(verbatim: item.state.rawValue)
+                            .foregroundStyle(item.state == .verified ? Color.green : Color.orange)
+                    }
+                }.frame(minHeight: 130)
+                if !review.canConfirm {
+                    Text("无法确认这是原书架。请检查目录或先下载至少一本原件，再重新选择。").foregroundStyle(.orange)
+                } else if review.verified < review.entries.count {
+                    Text("未通过的书仍保留原路径。请在书籍详情的「核验与定位文件…」中找回原件。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            } else {
+                Spacer()
+            }
+            if let issue { Text(verbatim: issue).font(.callout).foregroundStyle(.orange) }
+            HStack {
+                if work != nil { ProgressView().controlSize(.small); Text("正在核验…") }
+                Spacer()
+                Button("取消") { work?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                if let review {
+                    Button(review.writable ? "确认并启用 Inbox" : "确认只读授权") {
+                        run {
+                            try await library.renewShelf(review)
+                            guard account == cloud.libraryRevision else { return }
+                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                            dismiss()
+                        }
+                    }.disabled(work != nil || !review.canConfirm).buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding()
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 580, minHeight: 420, idealHeight: 510)
+        #endif
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+            do {
+                let access = ReaderImportSource(try result.get())
+                review = nil
+                run {
+                    defer { withExtendedLifetime(access) {} }
+                    let preview = try await library.previewShelfRenewal(access.url, writable: writable)
+                    try Task.checkCancellation()
+                    guard account == cloud.libraryRevision else { return }
+                    review = preview
+                }
+            } catch { issue = error.localizedDescription }
+        }
+        .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
+        .onDisappear { work?.cancel() }
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard work == nil, account == cloud.libraryRevision else { return }
+        issue = nil
+        work = Task {
+            defer { work = nil }
+            do { try await action() }
+            catch is CancellationError {}
+            catch { review = nil; issue = error.localizedDescription }
         }
     }
 }

@@ -502,6 +502,15 @@ final class ReaderDatabase {
         }
     }
 
+    // Renew only the grant. Folder paths, revisions and pending operations stay intact.
+    func renewShelfBookmark(_ bookmark: Data, writable: Bool) throws {
+        try withStatement("UPDATE reader_book_folder SET bookmark = ? WHERE id = 1") {
+            try bind(bookmark, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+        if writable { try execute("INSERT INTO reader_inbox_config VALUES (1)") }
+    }
+
     func setBookFolderBookmark(_ bookmark: Data?, keepFiles: Bool, writable: Bool = false) throws {
         try transaction {
             try execute("DELETE FROM reader_inbox_config")

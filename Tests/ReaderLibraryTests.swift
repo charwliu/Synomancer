@@ -36112,7 +36112,94 @@ struct ReaderLibraryTests {
         print("PASS legacy migration with missing PDF history, rollback, retry, collision, retained bookmarks, EPUB and original")
     }
 
+    private static func checkShelfRenewal(in root: URL) async throws {
+        let fm = FileManager.default
+        let shelf = root.appending(path: "Shelf")
+        let other = root.appending(path: "Other")
+        let local = root.appending(path: "Local")
+        let nested = shelf.appending(path: "Nested")
+        let inbox = shelf.appending(path: "Inbox")
+        for url in [nested, other] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+        let first = nested.appending(path: "Original.pdf")
+        let changed = shelf.appending(path: "Changed.pdf")
+        let missing = shelf.appending(path: "Missing.pdf")
+        try makePDF(first, pages: 2)
+        try makePDF(changed, pages: 3)
+        try makePDF(missing, pages: 4)
+        let original = try Data(contentsOf: first)
+        let library = ReaderLibrary(root: local)
+        try await library.linkBookFolder(shelf)
+        let listing = try await library.bookFolderListing()!
+        for entry in listing.entries { _ = try await library.openBookFolderEntry(entry) }
+        let snapshot = try await library.snapshot()
+        let book = snapshot.books.first { $0.title == "Original" }!
+        let bookmark = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 1), title: "Saved")
+        try await library.addBookmark(bookmark)
+        _ = try await library.savePosition(.init(pageIndex: 1), for: book.id, reachedEnd: false)
+        try makePDF(changed, pages: 5)
+        try fm.removeItem(at: missing)
+        do {
+            try await library.linkBookFolder(other, writable: true)
+            preconditionFailure("Rebinding silently lost old paths")
+        } catch ReaderFailure.storage {}
+        let review = try await library.previewShelfRenewal(shelf, writable: false)
+        precondition(review.canConfirm && review.verified == 1 && review.entries.count == 3)
+        precondition(review.entries.first { $0.path == "Changed.pdf" }?.state == .changed)
+        precondition(review.entries.first { $0.path == "Missing.pdf" }?.state == .missing)
+        try await library.renewShelf(review)
+        let readOnly = try await library.hasReadOnlyShelf()
+        precondition(readOnly && !fm.fileExists(atPath: inbox.path))
+        let stale = try await library.previewShelfRenewal(shelf, writable: true)
+        try original.write(to: first, options: .atomic)
+        do {
+            try await library.renewShelf(stale)
+            preconditionFailure("Replaced file accepted after preview")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        precondition(!fm.fileExists(atPath: inbox.path))
+        var db: OpaquePointer?
+        precondition(sqlite3_open(local.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        precondition(sqlite3_exec(db, "UPDATE reader_book_folder SET bookmark=x'00'", nil, nil, nil) == SQLITE_OK)
+        let expired = ReaderLibrary(root: local)
+        let canRecover = try await expired.hasReadOnlyShelf()
+        precondition(canRecover)
+        let wrong = try await expired.previewShelfRenewal(other, writable: true)
+        precondition(!wrong.canConfirm)
+        do {
+            try await expired.renewShelf(wrong)
+            preconditionFailure("Unrelated folder gained every old association")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        let recovered = try await expired.previewShelfRenewal(shelf, writable: true)
+        precondition(recovered.canConfirm && recovered.verified == 1)
+        let trigger = "CREATE TRIGGER fail_grant BEFORE INSERT ON reader_inbox_config BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            try await expired.renewShelf(recovered)
+            preconditionFailure("Failed to roll back authorization")
+        } catch {}
+        let rolledBack = try await expired.hasReadOnlyShelf()
+        precondition(rolledBack)
+        precondition(sqlite3_exec(db, "DROP TRIGGER fail_grant", nil, nil, nil) == SQLITE_OK)
+        try await expired.renewShelf(recovered)
+        let restarted = ReaderLibrary(root: local)
+        let upgraded = try await restarted.bookFolderListing()!
+        let final = try await restarted.snapshot()
+        let state = try await restarted.readingState(for: book.id)!
+        let file = try await restarted.file(for: book)
+        let bytes = try Data(contentsOf: file)
+        precondition(upgraded.writable && fm.fileExists(atPath: inbox.path))
+        precondition(final.linkedOriginals == snapshot.linkedOriginals && state.book.generation == book.generation)
+        precondition(state.book.location?.pageIndex == 1 && state.bookmarks.contains { $0.id == bookmark.id })
+        precondition(bytes == original && file.standardizedFileURL == first.standardizedFileURL)
+        do {
+            try await expired.renewShelf(recovered)
+            preconditionFailure("Stale read-only preview overwrote a writable grant")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        print("PASS read-only shelf renewal, expired bookmark, per-file state, stale preview, rollback, upgrade and retained reading history")
+    }
+
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try await checkShelfRenewal(in: root.appending(path: "Renewal"))
         try await checkChangedBookPreview(in: root.appending(path: "Replaced"))
         try await checkExternalChanges(in: root.appending(path: "External"))
         try await checkFolderPDFEdits(in: root.appending(path: "FolderEdits"))

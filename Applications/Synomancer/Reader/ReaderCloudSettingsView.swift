@@ -13,15 +13,33 @@ struct ReaderCloudSettingsView: View {
     @State private var removingCategory: ReaderBookFolder.Location?
     @State private var choosingFolder = false
     @State private var showMigration = false
+    @State private var readOnlyShelf = false
+    @State private var renewingShelf = false
     @State private var folderIssue: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("存储位置").font(.headline)
             Text(verbatim: location ?? "未设置收书目录").font(.caption).textSelection(.enabled)
-            Text("选择可写的本机目录后，可以添加分类目录。收书时默认复制到 Inbox，保留原件。更换主目录会断开原书架的文件关联。")
-                .font(.caption).foregroundStyle(.secondary)
-            Button("设置收书目录…") { choosingFolder = true }
+            VStack(alignment: .leading, spacing: 8) {
+                if readOnlyShelf {
+                    Text("请重新选择旧 iCloud Drive 书架的根目录。核验后可继续只读，或授权写入并启用 Inbox。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("核验并重新授权书架…") { renewingShelf = true }
+                } else {
+                    Text("选择可写的本机目录后，可以添加分类目录。收书时默认复制到 Inbox，保留原件。更换主目录会断开原书架的文件关联。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("设置收书目录…") { choosingFolder = true }
+                }
+            }
+                .sheet(isPresented: $renewingShelf, onDismiss: {
+                    Task {
+                        do { try await refreshLocation(cloud.libraryRevision) }
+                        catch { folderIssue = error.localizedDescription }
+                    }
+                }) {
+                    ReaderShelfRenewalView(library: .shared, account: cloud.libraryRevision)
+                }
                 .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
                     do {
                         let access = ReaderImportSource(try result.get())
@@ -73,6 +91,8 @@ struct ReaderCloudSettingsView: View {
             location = nil
             categories = []
             showMigration = false
+            renewingShelf = false
+            readOnlyShelf = false
             categoryName = ""
             removingCategory = nil
             choosingCategory = false
@@ -157,6 +177,10 @@ struct ReaderCloudSettingsView: View {
         let locations = try await ReaderLibrary.shared.importLocations()
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         categories = locations.filter { !$0.id.isEmpty }
+        let legacy = try await ReaderLibrary.shared.hasReadOnlyShelf()
+        guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        readOnlyShelf = legacy
+        if legacy { location = "旧只读书架（需核验授权）" }
         let path = try await ReaderLibrary.shared.bookFolderLocation()
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         location = path

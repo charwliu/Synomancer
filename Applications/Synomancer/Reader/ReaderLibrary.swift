@@ -4339,12 +4339,140 @@ actor ReaderLibrary {
         }
     }
 
-    func linkBookFolder(_ folder: URL, writable: Bool = false) throws {
+    struct ShelfReview: Sendable {
+        struct Entry: Identifiable, Sendable, Equatable {
+            let scope: ReaderBookGeneration
+            let title: String
+            let path: String
+            let state: ReaderBookFolder.Availability.State
+            let identity: ReaderBookFolder.FileIdentity?
+            var id: String { scope.key }
+        }
+
+        let partition: UUID
+        let previous: Data
+        let bookmark: Data
+        let root: URL
+        let writable: Bool
+        let entries: [Entry]
+        let sameRoot: Bool
+        var verified: Int { entries.filter { $0.state == .verified }.count }
+        var canConfirm: Bool { sameRoot || entries.isEmpty || verified > 0 }
+    }
+
+    // An expired security scope must still expose the renewal action.
+    func hasReadOnlyShelf() throws -> Bool {
         let database = try store()
-        for category in try database.categoryLocations() {
+        return try !database.inboxEnabled() && database.bookFolderBookmark() != nil
+    }
+
+    private func shelfPaths() throws -> [String: ReaderBookGeneration] {
+        try store().bookFolderOwners().filter { !$0.key.hasPrefix("/") }
+    }
+
+    private func checkShelf(_ review: ShelfReview) throws {
+        try Task.checkCancellation()
+        guard review.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard try hasReadOnlyShelf(), try store().bookFolderBookmark() == review.previous,
+              try shelfPaths() == Dictionary(uniqueKeysWithValues: review.entries.map { ($0.path, $0.scope) }),
+              try ReaderMarkdownWorkspace.resolve(review.bookmark).standardizedFileURL == review.root else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        try checkPrimaryLocation(review.root)
+        for entry in review.entries where entry.state == .verified {
+            try Task.checkCancellation()
+            let file = try ReaderBookFolder.file(entry.path, in: review.root)
+            guard try ReaderBookFolder.FileIdentity(file) == entry.identity else { throw ReaderBookFolder.Failure.fileChanged }
+        }
+    }
+
+    func previewShelfRenewal(_ folder: URL, writable: Bool) async throws -> ShelfReview {
+        let access = ReaderImportSource(folder)
+        defer { withExtendedLifetime(access) {} }
+        let bookmark = try ReaderBookFolder.bookmark(for: folder, writable: writable)
+        return try await inspectShelf(bookmark, writable: writable)
+    }
+
+    private func inspectShelf(_ bookmark: Data, writable: Bool) async throws -> ShelfReview {
+        let partition = partitionRevision
+        let database = try store()
+        guard try hasReadOnlyShelf(), let previous = try database.bookFolderBookmark() else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        let root = try ReaderMarkdownWorkspace.resolve(bookmark).standardizedFileURL
+        let access = ReaderImportSource(root)
+        defer { withExtendedLifetime(access) {} }
+        try checkPrimaryLocation(root)
+        guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        let old = try? ReaderMarkdownWorkspace.resolve(previous)
+        let sameRoot = old?.standardizedFileURL.path == root.path
+        if !sameRoot, let old, FileManager.default.fileExists(atPath: old.path) {
+            throw ReaderFailure.storage("请选择原只读书架的根目录。更换书架前，请先在书籍目录中断开旧书架。")
+        }
+        let paths = try shelfPaths()
+        var entries = [ShelfReview.Entry]()
+        for (path, scope) in paths.sorted(by: { $0.key < $1.key }) {
+            try Task.checkCancellation()
+            guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+            guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  book.generation == scope else { throw ReaderFailure.missingBook }
+            var state: Availability.State = .changed
+            var stamp: ReaderBookFolder.FileIdentity?
+            if let url = try? ReaderBookFolder.file(path, in: root) {
+                let expected = ExpectedFile(revision: nil, identity: .init(book), format: book.format,
+                                            managed: url, reference: nil, cloud: false)
+                let before = try? ReaderBookFolder.FileIdentity(url)
+                state = try await verifyCandidate(url, expected: expected, access: access)
+                if state == .verified {
+                    guard let before, try ReaderBookFolder.FileIdentity(url) == before else {
+                        throw ReaderBookFolder.Failure.fileChanged
+                    }
+                    stamp = before
+                }
+            }
+            entries.append(.init(scope: scope, title: book.title, path: path, state: state, identity: stamp))
+        }
+        let review = ShelfReview(partition: partition, previous: previous, bookmark: bookmark, root: root,
+                                 writable: writable, entries: entries, sameRoot: sameRoot)
+        try checkShelf(review)
+        return review
+    }
+
+    func renewShelf(_ review: ShelfReview) async throws {
+        guard review.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard review.canConfirm else { throw ReaderBookFolder.Failure.unavailable }
+        let access = ReaderImportSource(review.root)
+        defer { withExtendedLifetime(access) {} }
+        try checkShelf(review)
+        let current = try await inspectShelf(review.bookmark, writable: review.writable)
+        guard current.entries == review.entries, current.root == review.root, current.canConfirm else {
+            throw ReaderBookFolder.Failure.fileChanged
+        }
+        try checkShelf(review)
+        if review.writable { try ReaderBookFolder.withInbox(in: review.root) { _ in } }
+        let database = try store()
+        try database.transaction {
+            try checkShelf(review)
+            try database.renewShelfBookmark(review.bookmark, writable: review.writable)
+        }
+        bookFolders[""] = nil
+    }
+
+    private func checkPrimaryLocation(_ folder: URL) throws {
+        for category in try store().categoryLocations() {
             if let url = try? ReaderMarkdownWorkspace.resolve(category.bookmark), ReaderBookFolder.conflictsWithInbox(url, primary: folder) {
                 throw ReaderFailure.storage("此目录已用作分类存储位置。")
             }
+        }
+    }
+
+    func linkBookFolder(_ folder: URL, writable: Bool = false) throws {
+        let database = try store()
+        try checkPrimaryLocation(folder)
+        if try hasReadOnlyShelf(), try !shelfPaths().isEmpty {
+            throw ReaderFailure.storage("请先核验只读书架并重新授权，或在书籍目录中断开旧书架。")
         }
         let previous = try database.bookFolderBookmark().flatMap { try? ReaderMarkdownWorkspace.resolve($0) }
         let sameFolder = previous?.standardizedFileURL.path == folder.standardizedFileURL.path
