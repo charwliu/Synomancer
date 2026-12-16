@@ -7,6 +7,14 @@ struct ReaderBookFolderView: View {
     let formatFilter: String
     let open: (ReaderBook) -> Void
 
+    private struct MoveRequest {
+        let entry: ReaderBookFolder.Entry
+        let category: ReaderBookFolder.Location
+    }
+
+    @State private var categories = [ReaderBookFolder.Location]()
+    @State private var stopping: ReaderBookFolder.MoveIssue?
+    @State private var moveRequest: MoveRequest?
     @State private var listing: ReaderBookFolder.Listing?
     @Environment(\.scenePhase) private var scenePhase
     @State private var unavailable = false
@@ -60,8 +68,18 @@ struct ReaderBookFolderView: View {
                                 .disabled(selection.isEmpty)
                         }
                         .padding(.horizontal).disabled(work != nil)
-                        Text("导入到书库的外部文件将复制到此目录的 Inbox。打开待登记书籍也会完成登记。")
+                        Text(categories.isEmpty ? "打开待登记书籍即可登记。在书库设置中添加分类目录后，可移动已登记的书。"
+                             : "打开待登记书籍即可登记。用已登记书籍旁的文件夹按钮将其移至分类目录。")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
+                    }
+                    if let issue = listing.moveIssues.first {
+                        HStack {
+                            Label("有 \(listing.moveIssues.count) 项移动未完成。检查文件和目录授权后刷新。\(issue.message)",
+                                  systemImage: "exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(.orange)
+                            Button("停止恢复…") { stopping = issue }.disabled(work != nil)
+                        }
+                        .padding(.horizontal)
                     }
                     if entries.isEmpty {
                         ContentUnavailableView(query.isEmpty && formatFilter.isEmpty ? "No Books in This Folder" : "No Matching Books",
@@ -110,6 +128,18 @@ struct ReaderBookFolderView: View {
                                     .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
+                                if listing.writable && entry.inInbox && entry.registered && !categories.isEmpty {
+                                    Menu("移动到分类存储位置", systemImage: "folder.badge.plus") {
+                                        ForEach(categories) { category in
+                                            Button(category.name) {
+                                                moveRequest = MoveRequest(entry: entry, category: category)
+                                            }.disabled(category.url == nil)
+                                        }
+                                    }
+                                    .labelStyle(.iconOnly)
+                                    .fixedSize()
+                                    .help("移动到分类存储位置")
+                                }
                             }
                             .disabled(work != nil)
                         }
@@ -133,6 +163,35 @@ struct ReaderBookFolderView: View {
                     }
                 }
             }
+        }
+        .confirmationDialog("停止恢复这项移动？", isPresented: Binding(
+            get: { stopping != nil }, set: { if !$0 { stopping = nil } }
+        ), titleVisibility: .visible, presenting: stopping) { issue in
+            Button("停止恢复", role: .destructive) {
+                run {
+                    try await library.stopMoveRecovery(issue.operation)
+                    try await refresh()
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { issue in
+            Text("\(issue.message)\n将保留现有文件和当前书目关联，只清除此项移动的恢复记录。")
+        }
+        .confirmationDialog("移动到分类存储位置？", isPresented: Binding(
+            get: { moveRequest != nil }, set: { if !$0 { moveRequest = nil } }
+        ), titleVisibility: .visible, presenting: moveRequest) { request in
+            Button("移动到「\(request.category.name)」") {
+                run {
+                    opening = request.entry.id
+                    defer { opening = nil }
+                    try await library.moveInboxBook(request.entry, to: request.category)
+                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                    try await refresh()
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { request in
+            Text("将「\(request.entry.filename)」移至 \(request.category.url?.path ?? "")。核验成功后移除 Inbox 中的文件，保留阅读进度和批注。同名异版会自动改名。")
         }
         .confirmationDialog("设置收书目录", isPresented: $explainInbox, titleVisibility: .visible) {
             Button("选择可写目录…") { writable = true; choosingFolder = true }
@@ -193,7 +252,9 @@ struct ReaderBookFolderView: View {
             if !Task.isCancelled { listing = nil; unavailable = true }
             throw error
         }
+        let locations = try await library.importLocations()
         try Task.checkCancellation()
+        categories = locations.filter { !$0.id.isEmpty }
         unavailable = false
         selection.removeAll()
         if updated?.writable != true { inboxOnly = false }

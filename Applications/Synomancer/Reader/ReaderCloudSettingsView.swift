@@ -123,6 +123,7 @@ struct ReaderCloudSettingsView: View {
                             try await ReaderLibrary.shared.addBookCategory(name, folder: url)
                             try await refreshLocation(revision)
                             categoryName = ""
+                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
                         } catch { folderIssue = error.localizedDescription }
                     }
                 }

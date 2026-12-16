@@ -4055,9 +4055,133 @@ actor ReaderLibrary {
         bookFolders[""] = nil
     }
 
+    func moveInboxBook(_ entry: ReaderBookFolder.Entry, to category: ReaderBookFolder.Location) async throws {
+        let partition = partitionRevision
+        let database = try store()
+        guard entry.inInbox, entry.registered, entry.location.isEmpty, let fingerprint = entry.fingerprint,
+              !category.id.isEmpty, try database.inboxEnabled(),
+              let folder = try linkedBookFolder(), folder.bookmark == entry.bookmark,
+              let target = try linkedBookFolder(category.id), target.bookmark == category.bookmark,
+              target.access.url == category.url,
+              !ReaderBookFolder.conflictsWithInbox(target.access.url, primary: folder.access.url),
+              let book = try database.read(.book, id: fingerprint, as: ReaderBook.self), book.removedAt == nil,
+              try database.bookFolderPath(for: book.generation) == entry.relativePath else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        let source = try ReaderBookFolder.file(entry.relativePath, in: folder.access.url)
+        let operation = UUID()
+        let stage = try root().appending(path: "Books/.\(operation).move")
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let input = ReaderImportSource(source, folderAccess: folder.access)
+        let identity = try await input.coordinatedRead { url, check in
+            let identity = try ReaderBookFolder.FileIdentity(url)
+            guard identity == entry.identity,
+                  try Self.copyAndHash(source: url, destination: stage, checkCancellation: check) == (fingerprint, book.bytes)
+            else { throw ReaderBookFolder.Failure.fileChanged }
+            return identity
+        }
+        try Task.checkCancellation()
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard try database.inboxEnabled(), try database.bookFolderBookmark() == folder.bookmark,
+              try database.bookFolderBookmark(category.id) == category.bookmark,
+              try ReaderMarkdownWorkspace.resolve(category.bookmark) == target.access.url,
+              try database.bookFolderPath(for: book.generation) == entry.relativePath,
+              try ReaderBookFolder.FileIdentity(source) == identity else { throw ReaderBookFolder.Failure.unavailable }
+        func intent(_ leaf: String) -> ReaderBookFolder.Move {
+            .init(operation: operation, scope: book.generation, source: entry.relativePath, identity: identity,
+                  category: category.id, target: leaf)
+        }
+        let leaf = try Self.publishInbox(stage, in: target.access.url, useInbox: false, name: entry.filename,
+                                         format: book.format, fingerprint: fingerprint, size: book.bytes,
+                                         operation: operation) { leaf in
+            try database.planMove(intent(leaf))
+        }
+        try completeMove(intent(leaf), database: database)
+    }
+
+    private func completeMove(_ move: ReaderBookFolder.Move, database: ReaderDatabase) throws {
+        try Task.checkCancellation()
+        guard move.source.hasPrefix("Inbox/"), !move.category.isEmpty,
+              let folder = try linkedBookFolder(), let category = try linkedBookFolder(move.category),
+              !ReaderBookFolder.conflictsWithInbox(category.access.url, primary: folder.access.url),
+              let book = try database.read(.book, id: move.scope.bookID, as: ReaderBook.self),
+              book.generation == move.scope, book.removedAt == nil else { throw ReaderBookFolder.Failure.unavailable }
+        let source = try ReaderBookFolder.file(move.source, in: folder.access.url)
+        let target = try ReaderBookFolder.file(move.target, in: category.access.url)
+        let key = ReaderBookFolder.Reference(move.category, move.target).key
+        func currentPath() throws -> String {
+            guard try database.inboxEnabled(), try database.bookFolderBookmark() == folder.bookmark,
+                  try database.bookFolderBookmark(move.category) == category.bookmark,
+                  try database.pendingMoves().contains(move), try !database.isClosed(move.scope),
+                  let path = try database.bookFolderPath(for: move.scope), path == move.source || path == key else {
+                throw ReaderBookFolder.Failure.unavailable
+            }
+            return path
+        }
+
+        // A crash can occur after unlink and before the journal deletion commits.
+        var info = stat()
+        if lstat(source.path, &info) != 0 && errno == ENOENT {
+            try ReaderBookFolder.validateFile(target)
+            guard try Self.hashBookFile(target) == (book.id, book.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
+            try database.transaction {
+                guard try currentPath() == key else { throw ReaderBookFolder.Failure.fileUnavailable }
+                try database.finishMove(move)
+            }
+            return
+        }
+        try ReaderBookFolder.coordinateRemoval(of: source, keeping: target) {
+            let targetIdentity = try ReaderBookFolder.FileIdentity(target)
+            guard targetIdentity.device != move.identity.device || targetIdentity.inode != move.identity.inode,
+                  try ReaderBookFolder.FileIdentity(source) == move.identity,
+                  try Self.hashBookFile(target) == (book.id, book.bytes),
+                  try Self.hashBookFile(source) == (book.id, book.bytes) else {
+                throw ReaderBookFolder.Failure.fileChanged
+            }
+            try Task.checkCancellation()
+            try database.transaction {
+                guard try ReaderBookFolder.FileIdentity(target) == targetIdentity,
+                      try ReaderBookFolder.FileIdentity(source) == move.identity else {
+                    throw ReaderBookFolder.Failure.fileChanged
+                }
+                if try currentPath() == move.source {
+                    try database.saveBookFolderPath(key, for: move.scope)
+                }
+            }
+            // The new association is durable. Recheck both names while holding
+            // the coordinator and the SQLite write lock before removing the old one.
+            try database.transaction {
+                guard try currentPath() == key,
+                      try ReaderBookFolder.FileIdentity(target) == targetIdentity,
+                      try ReaderBookFolder.FileIdentity(source) == move.identity else {
+                    throw ReaderBookFolder.Failure.fileChanged
+                }
+                try database.finishMove(move)
+                guard unlink(source.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            }
+        }
+    }
+
+    func stopMoveRecovery(_ operation: UUID) throws {
+        let database = try store()
+        try database.transaction {
+            if let move = try database.pendingMoves().first(where: { $0.operation == operation }) {
+                try database.finishMove(move)
+            }
+        }
+    }
+
     func bookFolderListing() async throws -> ReaderBookFolder.Listing? {
         let partition = partitionRevision
         let database = try store()
+        var moveIssues = [ReaderBookFolder.MoveIssue]()
+        for move in try database.pendingMoves() {
+            do { try completeMove(move, database: database) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                moveIssues.append(.init(operation: move.operation, message: move.source + " · " + error.localizedDescription))
+            }
+        }
         let pending = try database.inboxPaths(pending: true)
         for (key, fingerprint) in pending where key.hasPrefix("/") {
             let ref = try ReaderBookFolder.Reference(key: key)
@@ -4081,7 +4205,13 @@ actor ReaderLibrary {
                 result.entries[index].bookmark = folder.bookmark
                 if entry.inInbox, let id = paths[entry.relativePath],
                    let file = try? ReaderBookFolder.file(entry.relativePath, in: url) {
-                    result.entries[index].registered = (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == id
+                    if let identity = try? ReaderBookFolder.FileIdentity(file),
+                       (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == id,
+                       (try? ReaderBookFolder.FileIdentity(file)) == identity {
+                        result.entries[index].identity = identity
+                        result.entries[index].registered = true
+                        result.entries[index].fingerprint = id
+                    }
                 }
             }
             return result
@@ -4089,6 +4219,7 @@ actor ReaderLibrary {
         try Task.checkCancellation()
         guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         guard try database.bookFolderBookmark() == folder.bookmark else { throw ReaderBookFolder.Failure.unavailable }
+        listing.moveIssues = moveIssues
         // Only resume publications that reached the journaled target. Other external files wait for the user.
         for index in listing.entries.indices {
             let entry = listing.entries[index]
@@ -4096,6 +4227,9 @@ actor ReaderLibrary {
             do {
                 _ = try await openBookFolderEntry(entry, expected: fingerprint)
                 listing.entries[index].registered = true
+                listing.entries[index].fingerprint = fingerprint
+                let url = try ReaderBookFolder.file(entry.relativePath, in: folder.access.url)
+                listing.entries[index].identity = try? ReaderBookFolder.FileIdentity(url)
             } catch ReaderBookFolder.Failure.fileChanged { continue }
             try Task.checkCancellation()
             guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }

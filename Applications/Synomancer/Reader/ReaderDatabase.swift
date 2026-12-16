@@ -211,6 +211,9 @@ final class ReaderDatabase {
             CREATE TABLE IF NOT EXISTS reader_inbox_imports (
                 fingerprint TEXT PRIMARY KEY, operation TEXT NOT NULL, filename TEXT NOT NULL, target TEXT
             );
+            CREATE TABLE IF NOT EXISTS reader_inbox_moves (
+                fingerprint TEXT PRIMARY KEY NOT NULL, category TEXT NOT NULL, payload BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_book_folder_files (
                 book_id TEXT NOT NULL,
                 generation INTEGER NOT NULL,
@@ -331,6 +334,7 @@ final class ReaderDatabase {
     func removeCategory(_ id: UUID) throws {
         try transaction {
             for sql in ["DELETE FROM reader_book_locations WHERE id=?",
+                        "DELETE FROM reader_inbox_moves WHERE category=?",
                         "DELETE FROM reader_book_folder_files WHERE relative_path LIKE '/' || ? || '/%'",
                         "DELETE FROM reader_inbox_imports WHERE target LIKE '/' || ? || '/%'"] {
                 try withStatement(sql) {
@@ -359,6 +363,37 @@ final class ReaderDatabase {
             case SQLITE_DONE: return false
             default: throw failure
             }
+        }
+    }
+
+    func pendingMoves() throws -> [ReaderBookFolder.Move] {
+        try withStatement("SELECT payload FROM reader_inbox_moves") { statement in
+            var result = [ReaderBookFolder.Move]()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    guard let payload = data(statement, 0) else { throw failure }
+                    result.append(try JSONDecoder().decode(ReaderBookFolder.Move.self, from: payload))
+                case SQLITE_DONE: return result
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func planMove(_ move: ReaderBookFolder.Move) throws {
+        try withStatement("INSERT OR REPLACE INTO reader_inbox_moves VALUES (?, ?, ?)") {
+            try bind(move.scope.bookID, at: 1, $0)
+            try bind(move.category, at: 2, $0)
+            try bind(JSONEncoder().encode(move), at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func finishMove(_ move: ReaderBookFolder.Move) throws {
+        try withStatement("DELETE FROM reader_inbox_moves WHERE fingerprint=?") {
+            try bind(move.scope.bookID, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
         }
     }
 
@@ -416,6 +451,7 @@ final class ReaderDatabase {
         try transaction {
             try execute("DELETE FROM reader_inbox_config")
             if writable && bookmark != nil { try execute("INSERT INTO reader_inbox_config VALUES (1)") }
+            if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_moves") }
             if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_imports WHERE target IS NULL OR target NOT LIKE '/%'") }
             if !keepFiles { try execute("DELETE FROM reader_book_folder_files WHERE relative_path NOT LIKE '/%'") }
             if let bookmark {

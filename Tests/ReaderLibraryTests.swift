@@ -35724,6 +35724,71 @@ struct ReaderLibraryTests {
         let second = try await active.confirmImport(updatedPlan, item: updatedPlan.items[0], category: scienceID)
         let secondPath = try await fresh.originalForReading(second)
         precondition(secondPath.standardizedFileURL == science.appending(path: "Book.pdf").standardizedFileURL)
+        let transfer = outside.appending(path: "Transfer.pdf")
+        try makePDF(transfer, pages: 12)
+        let moving = try await active.importBook(from: transfer)
+        _ = try await active.savePosition(.init(pageIndex: 4), for: moving.id, reachedEnd: false)
+        let beforeMove = try await active.bookFolderListing()!.entries.first { $0.fingerprint == moving.id }!
+        let art = updatedPlan.locations.first { $0.id == artID }!
+        let oldFile = inbox.appending(path: "Transfer.pdf")
+        let collision = arts.appending(path: "Transfer.pdf")
+        try makePDF(collision, pages: 13)
+        let untouched = try Data(contentsOf: collision)
+        precondition(sqlite3_exec(connection, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            try await active.moveInboxBook(beforeMove, to: art)
+            preconditionFailure("Expected move registration rollback")
+        } catch {}
+        precondition(manager.fileExists(atPath: oldFile.path))
+        let copied = try manager.contentsOfDirectory(atPath: arts.path).filter { $0.hasPrefix("Transfer-") }
+        precondition(copied.count == 1)
+        precondition(sqlite3_exec(connection, "DROP TRIGGER fail_inbox", nil, nil, nil) == SQLITE_OK)
+        let restartedMove = ReaderLibrary(root: local)
+        let afterMove = try await restartedMove.bookFolderListing()!
+        precondition(afterMove.moveIssues.isEmpty && !manager.fileExists(atPath: oldFile.path))
+        let movedPath = try await restartedMove.originalForReading(moving)
+        precondition(movedPath.lastPathComponent == copied[0])
+        let unchangedCollision = try Data(contentsOf: collision)
+        precondition(unchangedCollision == untouched && manager.fileExists(atPath: transfer.path))
+        let movedSnapshot = try await restartedMove.snapshot()
+        precondition(movedSnapshot.books.first(where: { $0.generation == moving.generation })?.location?.pageIndex == 4)
+        _ = try await restartedMove.bookFolderListing()
+        let cleanupTrigger = """
+            CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON reader_inbox_moves
+            BEGIN SELECT RAISE(ABORT, 'interrupted cleanup'); END
+            """
+        let againEntry = afterMove.entries.first { $0.fingerprint == variant.id }!
+        let replaced = writable.appending(path: againEntry.relativePath)
+        precondition(sqlite3_exec(connection, cleanupTrigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            try await active.moveInboxBook(againEntry, to: art)
+            preconditionFailure("Expected cleanup rollback")
+        } catch {}
+        precondition(sqlite3_exec(connection, "DROP TRIGGER interrupt_cleanup", nil, nil, nil) == SQLITE_OK)
+        let switched = try await restartedMove.originalForReading(variant)
+        precondition(switched.deletingLastPathComponent().standardizedFileURL.path == arts.standardizedFileURL.path)
+        let sameBytes = try Data(contentsOf: replaced)
+        try sameBytes.write(to: replaced, options: .atomic)
+        let guarded = try await restartedMove.bookFolderListing()!
+        precondition(!guarded.moveIssues.isEmpty && manager.fileExists(atPath: replaced.path))
+        try await restartedMove.stopMoveRecovery(guarded.moveIssues[0].operation)
+        let stopped = try await restartedMove.bookFolderListing()!
+        precondition(stopped.moveIssues.isEmpty && manager.fileExists(atPath: replaced.path) &&
+                     manager.fileExists(atPath: switched.path))
+        let staleEntry = guarded.entries.first { $0.fingerprint == a.id }!
+        try original.write(to: originalPath, options: .atomic)
+        do {
+            try await active.moveInboxBook(staleEntry, to: art)
+            preconditionFailure("A same-byte replacement after listing must require a new selection")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let regular = try await active.bookFolderListing()!.entries.first { $0.fingerprint == a.id }!
+        let reusedTarget = arts.appending(path: regular.filename)
+        try manager.copyItem(at: originalPath, to: reusedTarget)
+        try await active.moveInboxBook(regular, to: art)
+        let actualTarget = try await active.originalForReading(a)
+        precondition(actualTarget.standardizedFileURL == reusedTarget.standardizedFileURL)
+        precondition(!manager.fileExists(atPath: originalPath.path))
+        print("PASS Inbox move, collision, registration rollback, restart, reading position and replacement protection")
         try await active.removeBookCategory(UUID(uuidString: artID)!)
         do {
             _ = try await active.confirmImport(updatedPlan, item: updatedPlan.items[0], category: artID)
@@ -35738,7 +35803,7 @@ struct ReaderLibraryTests {
             _ = try await active.openBookFolderEntry(pending)
             preconditionFailure("Used disconnected folder")
         } catch ReaderBookFolder.Failure.unavailable {}
-        precondition(manager.fileExists(atPath: originalPath.path) && manager.fileExists(atPath: source.path))
+        precondition(manager.fileExists(atPath: movedPath.path) && manager.fileExists(atPath: source.path))
         print("PASS writable Inbox, restart, in-place EPUB, concurrent import, collision, discovery, changed source and revocation")
         print("Linked book folders preserved originals, reading positions and provider paths without importing files")
     }

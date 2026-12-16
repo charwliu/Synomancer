@@ -55,12 +55,45 @@ enum ReaderBookFolder {
         let items: [Item]
     }
 
+    struct Move: Codable, Equatable, Sendable {
+        let operation: UUID
+        let scope: ReaderBookGeneration
+        let source: String
+        let identity: FileIdentity
+        let category: String
+        let target: String
+    }
+
+    struct FileIdentity: Codable, Hashable, Sendable {
+        let device: Int32
+        let inode: UInt64
+        let created: Int
+        let nanos: Int
+        let modified: Int
+        let modifiedNanos: Int
+        let bytes: Int64
+
+        init(_ url: URL) throws {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw Failure.fileUnavailable }
+            device = info.st_dev
+            inode = info.st_ino
+            created = info.st_birthtimespec.tv_sec
+            nanos = info.st_birthtimespec.tv_nsec
+            modified = info.st_mtimespec.tv_sec
+            modifiedNanos = info.st_mtimespec.tv_nsec
+            bytes = info.st_size
+        }
+    }
+
     struct Entry: Identifiable, Hashable, Sendable {
         let relativePath: String
         let format: ReaderFormat
         var bookmark: Data?
         var location = ""
         var registered = false
+        var fingerprint: String?
+        var identity: FileIdentity?
         var inInbox: Bool { relativePath.hasPrefix("Inbox/") }
 
         var id: String { relativePath }
@@ -69,10 +102,16 @@ enum ReaderBookFolder {
         var parent: String { (relativePath as NSString).deletingLastPathComponent }
     }
 
+    struct MoveIssue: Sendable {
+        let operation: UUID
+        let message: String
+    }
+
     struct Listing: Sendable {
         let name: String
         var entries: [Entry]
         var writable = false
+        var moveIssues = [MoveIssue]()
     }
 
     enum Failure: LocalizedError {
@@ -99,6 +138,22 @@ enum ReaderBookFolder {
         let options: URL.BookmarkCreationOptions = [.minimalBookmark]
         #endif
         return try folder.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    static func coordinateRemoval(of source: URL, keeping target: URL, body: () throws -> Void) throws {
+        var error: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: target, options: .withoutChanges,
+                                       writingItemAt: source, options: .forDeleting, error: &error) { read, write in
+            result = Result {
+                guard read.standardizedFileURL == target.standardizedFileURL,
+                      write.standardizedFileURL == source.standardizedFileURL else { throw Failure.fileChanged }
+                try body()
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw Failure.unavailable }
+        try result.get()
     }
 
     static func conflictsWithInbox(_ category: URL, primary: URL) -> Bool {
