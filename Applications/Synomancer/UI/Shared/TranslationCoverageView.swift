@@ -109,6 +109,9 @@ struct TranslationCoverageView: View {
                     Button("前往校对") { edit(block.id); dismiss() }.buttonStyle(.borderless)
                 }
             }
+            if let cell = block.structure?.cell?.placement {
+                Text(verbatim: cell.description).font(.caption).foregroundStyle(.secondary)
+            }
             if let issues = snapshot.report.findings[block.id] {
                 Text(verbatim: issues.map(\.reason).joined(separator: "\n")).foregroundStyle(.orange)
             }

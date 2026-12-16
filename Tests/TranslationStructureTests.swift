@@ -51,6 +51,44 @@ struct TranslationStructureTests {
         print("PASS PDF region binding, fixed illustration, caption and compiled return link", published.path)
     }
 
+    private static func checkLongTable(root: URL, compiler: BookTeX.Compiler) throws {
+        let config = BookTranslation.Configuration(book: "long", generation: 1, revision: "table", model: "fixed",
+                                                   glossary: "", template: "tables-v4")
+        let height = 62
+        var cells = [BookTranslation.Block]()
+        for row in 0..<height {
+            for column in 0..<2 {
+                let position = cells.count
+                let value = row == 0 ? ["序号", "核对内容"][column] :
+                    (column == 0 ? "\(row)" : (row == 1 ? #"\input{unsafe} & 100%_#"# : "第 \(row) 条记录"))
+                let cell = BookTranslation.Structure.Cell(position: position, columns: 2, count: height * 2,
+                    placement: .init(row: row, column: column, rowSpan: 1, columnSpan: 1,
+                                     header: row == 0, rows: height, headerRows: 1))
+                cells.append(.init(id: position, unit: 0, source: "source \(position)", translation: value,
+                                   structure: .init(kind: .tableCell, offset: position * 20, cell: cell)))
+            }
+        }
+        let job = BookTranslation(id: UUID(), config: config, title: "跨页表头", total: cells.count,
+                                  completed: cells.count, phase: .draft)
+        let folder = try BookTranslationExport.publish(job, blocks: cells, parent: root)
+        let request = BookTeX.Request(id: UUID(), compiler: compiler, input: try .load(folder))
+        let result = try TeXRunner().compile(request)
+        if result.error != nil { FileHandle.standardError.write(Data(result.log.suffix(2000).utf8)) }
+        let document = PDFDocument(data: try BookTeXPublication.validate(result, job: request))!
+        let pages = (0..<document.pageCount).compactMap { document.page(at: $0)?.string }
+        precondition(pages.filter { $0.contains("核对内容") }.count >= 2)
+        precondition(pages.contains { $0.contains("unsafe") } && pages.contains { $0.contains("61") })
+        let output = try BookTeXPublication.publish(result, job: request, directory: folder) { true }
+        print("PASS repeated table headers across pages and literal TeX text", output.path)
+
+        for i in cells.indices { cells[i].structure?.cell?.placement = nil }
+        let old = try BookTranslationExport.publish(job, blocks: cells, parent: root)
+        let body = try String(contentsOf: old.appending(path: "unit-1.tex"), encoding: .utf8)
+        let main = try String(contentsOf: old.appending(path: "main.tex"), encoding: .utf8)
+        precondition(body.contains(#"\begin{longtable}"#) && !main.contains("tabularray"))
+        print("PASS old simple table layout and dependencies")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let input = try Data(contentsOf: URL(fileURLWithPath: args[1]))
@@ -59,7 +97,7 @@ struct TranslationStructureTests {
         let mac = try BookTranslationStore(url: root.appending(path: "mac.sqlite"))
         let pad = try BookTranslationStore(url: root.appending(path: "pad.sqlite"))
         func config(_ model: String) -> BookTranslation.Configuration {
-            .init(book: "test", generation: 1, revision: "fixture", model: model, glossary: "", template: "linked-v3")
+            .init(book: "test", generation: 1, revision: "fixture", model: model, glossary: "", template: "tables-v4")
         }
         let job = try await mac.start(config: config("test"), title: "图文测试", blocks: rows, action: UUID())
         let receiver = try await pad.start(config: config(TranslationTransfer.receiver), title: "图文测试", blocks: rows, action: UUID())
@@ -69,7 +107,10 @@ struct TranslationStructureTests {
         while active.phase == .running {
             let block = try await mac.next(active)
             let extra = ["📖 See part, 1.": "参见后文，1。", "Broken web": "链接待核对", "Detail": "补充说明"]
-            let text = translations[block.source] ?? extra[block.source] ?? block.source
+            let table = ["Region":"地区", "Season":"季节", "Spring":"春季", "Autumn":"秋季", "East":"东部",
+                         "Rain":"雨", "Cloud":"多云", "Merged":"合并示例", "Left":"左侧", "Right":"右侧",
+                         "Malformed":"异常表格", "Value":"数值"]
+            let text = translations[block.source] ?? extra[block.source] ?? table[block.source] ?? block.source
             let answer = block.fixed ? "" : #"{"id":\#(block.id),"translation":"\#(text)"}"#
             active = try await mac.commit(active, blockID: block.id, output: answer, truncated: false)
         }
@@ -99,11 +140,30 @@ struct TranslationStructureTests {
         let dir = try BookTranslationExport.publish(received, blocks: draft, parent: root, catalog: catalog)
         let tex = try String(contentsOf: dir.appending(path: "unit-1.tex"), encoding: .utf8)
         precondition(tex.contains(#"\frac{x}{2}"#) && tex.contains(#"\includegraphics"#))
-        precondition(tex.contains(#"\begin{longtable}"#))
+        precondition(tex.contains(#"\begin{longtblr}"#) && tex.contains("rowhead=1"))
         precondition(tex.contains(#"\subsection*{标题}"#) && tex.contains("示例图"))
         let refs = draft[origin].structure!.references!
         let second = try String(contentsOf: dir.appending(path: "unit-2.tex"), encoding: .utf8)
         precondition(tex.contains("\\footnote{\\hyperlink{block\(refs[1].target)}{原注} 补充说明}"))
+        precondition(second.contains(#"\SetCell[r=2,c=1]{l,font=\bfseries} {地区}"#))
+        precondition(second.contains(#"\SetCell[r=1,c=2]{l,font=\bfseries} {季节}"#))
+        precondition(second.contains("rowhead=2") && second.contains(#"{左侧} &  & "#))
+        precondition(second.contains(#"\SetCell[r=1,c=2]{l} {合并示例}"#))
+        let merged = draft.firstIndex { $0.source == "Merged" }!
+        var tampered = draft
+        tampered[merged].structure?.cell?.placement = draft[merged - 1].structure?.cell?.placement
+        reject { try packet.verify(receiver.config, rows: tampered) }
+        var legacy = received
+        legacy.sourceHash = nil
+        reject { try BookTranslationExport.publish(legacy, blocks: tampered, parent: root) }
+        tampered[merged].structure?.cell?.placement = .init(row: 3, column: 1, rowSpan: Int.max,
+            columnSpan: Int.max, header: false, rows: 4, headerRows: 2)
+        reject { try BookTranslationExport.publish(legacy, blocks: tampered, parent: root) }
+        tampered[merged].structure?.cell = nil
+        reject { try BookTranslationExport.publish(legacy, blocks: tampered, parent: root) }
+        for i in tampered.indices { tampered[i].structure?.cell = nil }
+        reject { _ = try BookTranslationCoverage(job: legacy, blocks: tampered) }
+        print("PASS span placement, empty cell, repeated header and corrupted geometry rejection")
         for ref in refs {
             precondition(tex.contains("\\hyperlink{block\(ref.target)}"))
             precondition(second.contains("\\hypertarget{block\(ref.target)}"))
@@ -150,6 +210,7 @@ struct TranslationStructureTests {
         reject { try BookTeX.Input(files: ["main.tex": main, asset: oversized]) }
         let jobID = UUID()
         let compiler = try TeXRunner.register("/Library/TeX/texbin/xelatex")
+        try checkLongTable(root: root, compiler: compiler)
         let pdfFixture = URL(fileURLWithPath: args[1] + ".pdf-blocks")
         if FileManager.default.fileExists(atPath: pdfFixture.path) {
             try await checkPDF(pdfFixture, root: root, compiler: compiler)

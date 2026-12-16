@@ -67,6 +67,9 @@ struct BookProofView: View {
                 Text(block.fixed ? "保留原件" : row.phase.rawValue).bold()
                 Text("已确认 \(rows.values.filter { $0.phase == .accepted }.count) 段")
             }
+            if let cell = block.structure?.cell?.placement {
+                Text(verbatim: cell.description).font(.caption).foregroundStyle(.secondary)
+            }
             HStack(alignment: .top, spacing: 12) {
                 column("原文", block.originalText)
                 column("本机译稿", block.draftText)

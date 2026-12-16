@@ -30,7 +30,7 @@ import CoreGraphics
    let writer = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)!
    CGImageDestinationAddImage(writer, canvas.makeImage()!, nil)
    precondition(CGImageDestinationFinalize(writer))
-   let source = #"\documentclass[a4paper,fontset=fandol]{ctexbook}\usepackage{graphicx}\begin{document}中文测试\includegraphics{assets/figure-1.png}\end{document}"#
+   let source = #"\documentclass[a4paper,fontset=fandol]{ctexbook}\usepackage{graphicx,tabularray}\begin{document}中文测试\begin{longtblr}{colspec={XX},hlines}\SetCell[c=2]{l} {表头} & \\ 甲 & 乙 \\\end{longtblr}\includegraphics{assets/figure-1.png}\end{document}"#
    let job = BookTeX.Request(id: UUID(), compiler: compiler, input: try .init(files: [
        "main.tex": Data(source.utf8), "assets/figure-1.png": png as Data]))
    let result = try await client.compile(job)

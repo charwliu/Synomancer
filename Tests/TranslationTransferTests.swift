@@ -124,5 +124,38 @@ import Foundation
         fromMac[2].structure?.pdfRegion?.origin.x += 20
         try await rejects { try pdfRequest.verify(firstConfig, rows: fromMac) }
         print("PASS PDF template isolation, floating-point tolerance and wrong placement rejection")
+
+        firstConfig.template = "tables-v4"
+        secondConfig.template = "tables-v4"
+        let grid: [BookTranslation.Block] = [
+            .init(id: 0, unit: 0, source: "Area", structure: .init(kind: .tableCell, offset: 0,
+                cell: .init(position: 0, columns: 2, count: 3,
+                            placement: .init(row: 0, column: 0, rowSpan: 1, columnSpan: 2, header: true, rows: 2, headerRows: 1)))),
+            .init(id: 1, unit: 0, source: "East", structure: .init(kind: .tableCell, offset: 5,
+                cell: .init(position: 1, columns: 2, count: 3,
+                            placement: .init(row: 1, column: 0, rowSpan: 1, columnSpan: 1, header: false, rows: 2, headerRows: 1)))),
+            .init(id: 2, unit: 0, source: "West", structure: .init(kind: .tableCell, offset: 10,
+                cell: .init(position: 2, columns: 2, count: 3,
+                            placement: .init(row: 1, column: 1, rowSpan: 1, columnSpan: 1, header: false, rows: 2, headerRows: 1))))
+        ]
+        let incoming = try await pad.start(config: secondConfig, title: "表格", blocks: grid, action: UUID())
+        let outgoing = try await mac.start(config: firstConfig, title: "表格", blocks: grid, action: UUID())
+        precondition(incoming.id != prepared.id && outgoing.id != localMac.id)
+        var running = try await mac.begin(outgoing)
+        for (i, text) in ["地区", "东部", "西部"].enumerated() {
+            let output = #"{"id":\#(i),"translation":"\#(text)"}"#
+            running = try await mac.commit(running, blockID: i, output: output, truncated: false)
+        }
+        let transfer = try await mac.transfer(running)
+        var changedGrid = grid
+        changedGrid[0].structure?.cell?.placement = .init(row: 0, column: 0, rowSpan: 1, columnSpan: 1,
+                                                        header: true, rows: 2, headerRows: 1)
+        try await rejects { try transfer.verify(secondConfig, rows: changedGrid) }
+        let receivedGrid = try await pad.receive(transfer, for: incoming)
+        let translated = try await pad.draft(receivedGrid)
+        let tableFolder = try BookTranslationExport.publish(receivedGrid, blocks: translated, parent: root)
+        let table = try String(contentsOf: tableFolder.appending(path: "unit-1.tex"), encoding: .utf8)
+        precondition(table.contains(#"\SetCell[r=1,c=2]{l,font=\bfseries} {地区}"#))
+        print("PASS table template separation, span binding, imported header and local table publication")
     }
 }

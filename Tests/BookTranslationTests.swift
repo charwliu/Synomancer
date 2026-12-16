@@ -6,6 +6,43 @@ struct BookTranslationTests {
         do { try await action(); fatalError("Accepted stale operation") } catch is TranslationFailure {}
     }
 
+    // A short row header ("East") used to return ID 1 even when its ID was 4.
+    static func checkCells(_ store: BookTranslationStore, root: URL, model: String, cache: String) async throws {
+        let config = BookTranslation.Configuration(book: "table", generation: 1, revision: "fixture", model: model,
+            glossary: "Region=地区\nSeason=季节", template: "tables-v4")
+        let grid = [
+            ("Region", 0, 0, 2, 1), ("Season", 0, 1, 1, 2),
+            ("Spring", 1, 1, 1, 1), ("Autumn", 1, 2, 1, 1),
+            ("East", 2, 0, 2, 1), ("Rain", 2, 1, 1, 1), ("Cloud", 2, 2, 1, 1),
+            ("Merged", 3, 1, 1, 2)
+        ]
+        var cells = [BookTranslation.Block]()
+        for (id, item) in grid.enumerated() {
+            let cell = BookTranslation.Structure.Cell(position: id, columns: 3, count: grid.count,
+                placement: .init(row: item.1, column: item.2, rowSpan: item.3, columnSpan: item.4,
+                                 header: id <= 4, rows: 4, headerRows: 2))
+            cells.append(.init(id: id, unit: 0, source: item.0, structure: .init(kind: .tableCell, offset: id * 10, cell: cell)))
+        }
+        let job = try await store.start(config: config, title: "合并表格", blocks: cells, action: UUID())
+        var running = try await store.begin(job)
+        for block in cells {
+            if block.id == 4 {
+                let snapshot = running
+                try await rejects {
+                    _ = try await store.commit(snapshot, blockID: 4, output: #"{"id":1,"translation":"错误编号"}"#, truncated: false)
+                }
+            }
+            let answer = try await BookTranslationModel.translate(block, config: config, cache: .init(path: cache, bookmark: nil))
+            running = try await store.commit(running, blockID: block.id, output: answer.text, truncated: answer.truncated)
+        }
+        let draft = try await store.draft(running)
+        precondition(draft.map(\.digest) == cells.map(\.digest))
+        let folder = try BookTranslationExport.publish(running, blocks: draft, parent: root)
+        let tex = try String(contentsOf: folder.appending(path: "unit-1.tex"), encoding: .utf8)
+        precondition(tex.contains("rowhead=2") && tex.contains("r=2,c=1") && tex.contains("r=1,c=2"))
+        print("PASS real table cell IDs, rejected stale ID, spans and export", draft.map(\.draftText))
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let root = URL(fileURLWithPath: args[1])
@@ -74,6 +111,7 @@ struct BookTranslationTests {
             precondition(rows.map(\.translation) == recovered.map(\.translation) && copy.issues == job.issues)
             _ = try BookTranslationExport.publish(copy, blocks: recovered, parent: root)
             print("PASS real KernStride local draft, offline transfer and TeX export", job.completed, job.issues)
+            try await checkCells(one, root: root, model: config.model, cache: args[2])
             return
         }
         let first = #"{"id":0,"translation":"试验持续 12 天。"}"#

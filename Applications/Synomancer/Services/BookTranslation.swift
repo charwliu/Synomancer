@@ -47,6 +47,24 @@ struct BookTranslation: Codable, Identifiable, Sendable {
             let position: Int
             let columns: Int
             let count: Int
+
+            // Legacy tables have only a linear position and a column count.
+            struct Placement: Codable, Sendable {
+                let row: Int
+                let column: Int
+                let rowSpan: Int
+                let columnSpan: Int
+                let header: Bool
+                let rows: Int
+                let headerRows: Int
+
+                var description: String {
+                    let kind = header ? "表头" : "表格"
+                    let span = rowSpan > 1 || columnSpan > 1 ? " · 占 \(rowSpan) 行 \(columnSpan) 列" : ""
+                    return "\(kind) · 第 \(row + 1) 行第 \(column + 1) 列" + span
+                }
+            }
+            var placement: Placement?
         }
         struct Reference: Codable, Sendable {
             let target: Int
@@ -228,7 +246,7 @@ actor BookTranslationStore {
                subscriber: UUID? = nil, conversation: UUID? = nil) throws -> Job {
         // Persistent chat actions use their own unique ID as the subscription token.
         guard conversation == nil || subscriber == action else { throw stale }
-        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3", "pdf-layout-v1"].contains(config.template) else { throw stale }
+        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3", "pdf-layout-v1", "tables-v4"].contains(config.template) else { throw stale }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let configKey = Value.text(try encoder.encode(config).base64EncodedString())

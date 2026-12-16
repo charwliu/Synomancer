@@ -72,6 +72,35 @@ enum BookTranslationExport {
         }
     }
 
+    private static func table(_ blocks: ArraySlice<BookTranslation.Block>, columns: Int,
+                              layout: BookTranslation.Structure.Cell.Placement,
+                              destinations: Set<Int>, links: (BookTranslation.Block) -> String) throws -> String {
+        var grid = Array(repeating: Array(repeating: "", count: columns), count: layout.rows)
+        var keep = Set<Int>()
+        var notes = ""
+        var repeatRows = layout.headerRows
+        for block in blocks {
+            try Task.checkCancellation()
+            guard let structure = block.structure, let p = structure.cell?.placement else { throw TranslationFailure("缺少表格坐标。") }
+            let target = destinations.contains(block.id)
+            // A repeated PDF destination would make a cross-reference ambiguous.
+            if target && p.row < layout.headerRows { repeatRows = 0 }
+            let anchor = target ? "\\hypertarget{block\(block.id)}{}" : ""
+            let content = escape(block.translation ?? "【缺少正文】")
+            let style = p.header ? "l,font=\\bfseries" : "l"
+            let command = "\\SetCell[r=\(p.rowSpan),c=\(p.columnSpan)]{\(style)}"
+            grid[p.row][p.column] = command + " {" + anchor + content + links(block) + "}"
+            for row in p.row..<(p.row + p.rowSpan - 1) { keep.insert(row) }
+            notes += "% block \(block.id) sha256 \(block.digest) utf16=\(structure.offset) row=\(p.row + 1) column=\(p.column + 1)\n"
+        }
+        let spec = String(repeating: "X[l]", count: columns)
+        var output = notes + "\\begin{longtblr}[entry=none,label=none]{colspec={\(spec)},hlines,vlines,rowhead=\(repeatRows)}\n"
+        for (row, entries) in grid.enumerated() {
+            output += entries.joined(separator: " & ") + (keep.contains(row) ? " \\\\*\n" : " \\\\\n")
+        }
+        return output + "\\end{longtblr}\n"
+    }
+
     static func publish(_ job: BookTranslation, blocks: [BookTranslation.Block], parent: URL,
                         edition requested: String = "未校对稿", digest: String? = nil,
                         catalog: BookTranslation.Catalog? = nil) throws -> URL {
@@ -112,9 +141,11 @@ enum BookTranslationExport {
             }
             return result
         }
+        let tables = blocks.contains { $0.structure?.cell?.placement != nil }
         var main = #"""
         \documentclass[UTF8,oneside,a4paper,fontset=fandol]{ctexbook}
         \usepackage{graphicx,amsmath,longtable}
+        \#(tables ? "\\usepackage{tabularray}\n\\renewcommand{\\tblrcontheadname}{（续表）}\n\\renewcommand{\\tblrcontfootname}{下页续表}" : "")
         \#(destinations.isEmpty ? "" : "\\usepackage[hidelinks]{hyperref}")
         \title{\#(escape(job.title))}
         \author{本机翻译 · \#(escape(edition))}
@@ -133,6 +164,13 @@ enum BookTranslationExport {
             var continuing = false
             for (i, block) in group.enumerated() {
                 try Task.checkCancellation()
+                if let cell = block.structure?.cell, let layout = cell.placement {
+                    if cell.position == 0 {
+                        body += try table(group[i..<(i + cell.count)], columns: cell.columns,
+                                          layout: layout, destinations: destinations, links: links)
+                    }
+                    continue
+                }
                 let offset = block.structure.map { layout in
                     if let rect = layout.pdfRegion {
                         return " pdf=\(rect.minX),\(rect.minY),\(rect.width),\(rect.height) kind=\(layout.kind.rawValue)"
@@ -170,7 +208,7 @@ enum BookTranslationExport {
         try write("coverage.txt", coverage.manifest(blocks))
         try write("review.txt", checklist.joined(separator: "\n"))
         if let digest { try write("revision.txt", "SHA-256 · 修订稿段落清单\n" + digest + "\n") }
-        try write("README.txt", "\(edition) · 任务 \(job.id) · 修订 \(job.revision)\n以 XeLaTeX 编译 main.tex 两次，禁用 shell escape。需要 ctexbook 和 Fandol。\n")
+        try write("README.txt", "\(edition) · 任务 \(job.id) · 修订 \(job.revision)\n以 XeLaTeX 编译 main.tex 两次，禁用 shell escape。需要 ctexbook 和 Fandol。\(tables ? "表格还需要 tabularray。" : "")\n")
         try Task.checkCancellation()
         let target = parent.appending(path: "Translation-\(job.id)-\(UUID().uuidString.prefix(8))")
         try fm.moveItem(at: stage, to: target)

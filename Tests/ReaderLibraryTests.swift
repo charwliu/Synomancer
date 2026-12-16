@@ -35649,13 +35649,21 @@ extension ReaderLibraryTests {
             <p>Before <math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mi>x</mi><mn>2</mn></mfrac></math> after.</p>
             <ul><li>Second line.</li></ul>
             <table><tr><th>A</th><th>B</th></tr><tr><td>Cell</td><td>Value</td></tr></table>
-            <table><tr><td colspan="2">Merged</td></tr></table>
+            <table><tr><td colspan="2000000000000000000000000">Malformed</td></tr></table>
             <p>📖 See <a href="chapter-2.xhtml#part">part</a>, <a role="doc-noteref" href="chapter-2.xhtml#fn">1</a>.</p>
             <p><a href="#absent">Broken</a> <a href="https://example.org/">web</a></p>
             <aside role="doc-footnote">Note</aside><img src="missing.png" alt="Missing"/>
             </body></html>
             """,
-            additionalChapters: [#"<html><body><p id="part">Third line.</p><ol><li id="fn" role="doc-endnote">Detail</li></ol></body></html>"#],
+            additionalChapters: ["""
+            <html><body><p id="part">Third line.</p><ol><li id="fn" role="doc-endnote">Detail</li></ol>
+            <table><thead><tr><th rowspan="2">Region</th><th colspan="2">Season</th></tr>
+            <tr><th>Spring</th><th>Autumn</th></tr></thead>
+            <tbody><tr><th rowspan="0">East</th><td>Rain</td><td>Cloud</td></tr>
+            <tr><td colspan="2">Merged</td></tr></tbody></table>
+            <table><tr><td>Left</td><td></td><td>Right</td></tr></table>
+            </body></html>
+            """],
             navigationLists: """
             <nav epub:type="toc"><ol><li><a href="chapter.xhtml">One</a></li>
             <li><a href="chapter-2.xhtml#part">Two</a></li>
@@ -35674,7 +35682,16 @@ extension ReaderLibraryTests {
         precondition(layouts.contains { $0.kind == .heading } && layouts.contains { $0.kind == .listItem })
         precondition(layouts.contains { $0.kind == .caption } && layouts.contains { $0.kind == .tableCell })
         precondition(layouts.contains { $0.kind == .note })
-        precondition(layouts.filter { $0.cell != nil }.count == 4)
+        func place(_ name: String) -> BookTranslation.Structure.Cell.Placement? {
+            blocks.first { $0.source == name }?.structure?.cell?.placement
+        }
+        precondition(layouts.filter { $0.cell != nil }.count == 14)
+        precondition(place("Region")?.rowSpan == 2 && place("Season")?.columnSpan == 2)
+        precondition(place("Spring")?.column == 1 && place("Spring")?.headerRows == 2)
+        precondition(place("East")?.rowSpan == 2 && place("East")?.header == true)
+        precondition(place("Merged")?.row == 3 && place("Merged")?.column == 1 && place("Merged")?.columnSpan == 2)
+        precondition(place("Right")?.column == 2 && place("Malformed") == nil)
+        print("PASS merged header, row group span, column span, empty slot and overflow fallback")
         precondition(layouts.contains { $0.kind == .tableCell && $0.warning != nil })
         precondition(text.contains("Before") && text.contains("after.") && !text.contains("(x)/(2)"))
         let catalog = try await source.catalog()
@@ -35707,7 +35724,14 @@ extension ReaderLibraryTests {
         print("PASS chapter anchors, headings, figures, missing image, caption, list, table, note and MathML")
         let longLine = String(repeating: "字", count: 700) + String(repeating: "\u{00a0}", count: 800) + "After gap"
         let longURL = try makeEPUB(in: root, name: "Translation gap",
-            chapterMarkup: "<html><body><pre>\(longLine)</pre></body></html>")
+            chapterMarkup: """
+            <html><body><pre>\(longLine)</pre>
+            <table><tr><td>Wide</td><td rowspan="2">Tall</td></tr><tr><td colspan="2">Overlap</td></tr></table>
+            <table><tr><td>Outer<table><tr><td>Inner</td></tr></table></td></tr></table>
+            <table><tr><td>Ragged</td><td>Missing</td></tr><tr><td>Short</td></tr></table>
+            <table><tr><td>Restored</td></tr></table>
+            </body></html>
+            """)
         let longBook = try await library.importBook(from: longURL)
         let longInput = try await TranslationSource.open(longBook.id, generation: longBook.generation.number,
                                                         scope: scope, library: library)
@@ -35715,6 +35739,13 @@ extension ReaderLibraryTests {
         let tail = longBlocks.first { $0.source.contains("After gap") }!
         precondition((tail.structure?.offset ?? 0) >= 1400)
         _ = try await longInput.location(for: tail)
+        for name in ["Wide", "Tall", "Overlap", "Inner", "Ragged", "Short"] {
+            let item = longBlocks.first { $0.source.contains(name) }!
+            precondition(item.structure?.cell == nil && item.issue?.contains("表格") == true)
+        }
+        let restored = longBlocks.first { $0.source == "Restored" }!
+        precondition(restored.issue == nil && restored.structure?.cell != nil)
+        print("PASS overlapping, nested and ragged tables keep their content and do not poison the next table")
         print("PASS original UTF-16 position after whitespace-only chunk")
         try await library.setRemoved(true, for: ebook.id)
         do { try await source.validate(); fatalError("Removed edition accepted") } catch ReaderFailure.missingBook {}

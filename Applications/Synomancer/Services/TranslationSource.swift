@@ -348,7 +348,7 @@ private struct TranslationExtraction {
                 rows[i].structure?.paragraph = paragraph
             }
         }
-        restoreTables(chapter, from: start)
+        try restoreTables(chapter, from: start)
         units[chapter.reference.path, default: []].append(unit)
         ranges[unit] = start..<rows.count
         fragments[unit] = targets.filter { $0.value >= 0 }
@@ -363,49 +363,126 @@ private struct TranslationExtraction {
         }
     }
 
-    // Promote a table only when every cell maps to one intact consecutive text block.
-    // Nested tables, merged cells and rich content keep their original review flags.
-    private mutating func restoreTables(_ chapter: ReaderEPUBChapter, from start: Int) {
+    private struct TableRow {
+        let group: [Int]
+        let head: Bool
+        var cells = [ReaderEPUBChapter.Element]()
+    }
+
+    // Resolve occupied coordinates before changing any block. A malformed span
+    // must never promote just the first few rows of a table.
+    private static func tableLayout(_ grid: [TableRow], blocks: [BookTranslation.Block],
+                                    offsets: [Int: [Int]], text: NSString) throws -> [(Int, Layout.Cell)] {
+        let invalid = TranslationFailure("表格行列或合并范围不完整，请核对原表。")
+        let rich = TranslationFailure("表格包含混排、长段或多段单元格，请对照原表核对。")
+        guard !grid.isEmpty, grid.count <= 512 else { throw invalid }
+        var occupied = Array(repeating: Set<Int>(), count: grid.count)
+        var positions = [(index: Int, row: Int, column: Int, height: Int, width: Int, header: Bool)]()
+        var headers = 0
+        var width = 0
+        for (r, row) in grid.enumerated() {
+            var column = 0
+            let allHeaders = row.head || (!row.cells.isEmpty && row.cells.allSatisfy { $0.name == "th" })
+            if allHeaders && r == headers { headers += 1 }
+            for element in row.cells {
+                while occupied[r].contains(column) { column += 1 }
+                guard let across = Int(element.attributes["colspan"] ?? "1"), (1...8).contains(across),
+                      column + across <= 8, var down = Int(element.attributes["rowspan"] ?? "1") else { throw invalid }
+                if down == 0 { down = grid[r...].prefix { $0.group == row.group }.count }
+                guard (1...min(32, grid.count - r)).contains(down) else { throw invalid }
+                for y in r..<(r + down) {
+                    guard grid[y].group == row.group else { throw invalid }
+                    for x in column..<(column + across) {
+                        guard occupied[y].insert(x).inserted else { throw invalid }
+                    }
+                }
+                defer { column += across }
+                width = max(width, column + across)
+                let raw = text.substring(with: NSRange(element.range))
+                let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if value.isEmpty {
+                    guard across == 1, down == 1 else { throw rich }
+                    continue // An empty slot has no translation or checkpoint.
+                }
+                let offset = element.range.lowerBound + raw.prefix(while: \.isWhitespace).utf16.count
+                guard let matches = offsets[offset], matches.count == 1, let index = matches.first,
+                      blocks[index].source == value,
+                      positions.last.map({ $0.index + 1 == index }) ?? true else { throw rich }
+                positions.append((index, r, column, down, across, row.head || element.name == "th"))
+            }
+        }
+        guard !positions.isEmpty, occupied.allSatisfy({ $0.count == width }) else { throw invalid }
+        if headers == grid.count { headers = 0 }
+        if positions.contains(where: { $0.row < headers && $0.row + $0.height > headers }) {
+            headers = 0 // A row header continuing into the body cannot repeat on page breaks.
+        }
+        return positions.enumerated().map { position, p in
+            let placement = Layout.Cell.Placement(row: p.row, column: p.column, rowSpan: p.height,
+                columnSpan: p.width, header: p.header, rows: grid.count, headerRows: headers)
+            return (p.index, Layout.Cell(position: position, columns: width, count: positions.count, placement: placement))
+        }
+    }
+
+    private mutating func restoreTables(_ chapter: ReaderEPUBChapter, from start: Int) throws {
         let cells = Dictionary(grouping: (start..<rows.count).filter { rows[$0].structure?.kind == .tableCell },
                                by: { rows[$0].structure!.offset })
-        guard !cells.isEmpty else { return }
-        var table: [Int]?
-        var grid = [[Int]]()
-        var valid = false
-        func finish(_ blocks: inout [BookTranslation.Block]) {
-            guard valid, let width = grid.first?.count, (1...4).contains(width),
-                  grid.allSatisfy({ $0.count == width }), let first = grid.first?.first else { return }
-            let ordered = grid.flatMap { $0 }
-            guard ordered.enumerated().allSatisfy({ $0.element == first + $0.offset }) else { return }
-            for (position, index) in ordered.enumerated() {
-                blocks[index].structure?.cell = .init(position: position, columns: width, count: ordered.count)
-                blocks[index].structure?.warning = nil
-                blocks[index].issue = nil
+        guard chapter.elements.contains(where: { $0.name == "table" }) else { return }
+        var table: ReaderEPUBChapter.Element?
+        var head: [Int]?
+        var grid = [TableRow]()
+        var unsupported = false
+        var cursor = start
+        func finish(_ table: ReaderEPUBChapter.Element, blocks: inout [BookTranslation.Block]) {
+            // Source order is monotonic. Visit each fallback block at most once.
+            while cursor < blocks.count, (blocks[cursor].structure?.offset ?? 0) < table.range.lowerBound {
+                cursor += 1
+            }
+            do {
+                guard !unsupported else { throw TranslationFailure("嵌套或混排表格按原顺序保留，请核对原表。") }
+                let layout = try Self.tableLayout(grid, blocks: blocks, offsets: cells, text: chapter.text.string as NSString)
+                for (index, cell) in layout {
+                    blocks[index].structure?.cell = cell
+                    blocks[index].structure?.warning = nil
+                    blocks[index].issue = nil
+                }
+            } catch {
+                while cursor < blocks.count, let layout = blocks[cursor].structure,
+                      table.range.contains(layout.offset) {
+                    let old = layout.kind == .tableCell ? nil : layout.warning
+                    let reason = [old, error.localizedDescription].compactMap { $0 }.joined(separator: " · ")
+                    blocks[cursor].structure?.warning = reason
+                    blocks[cursor].issue = reason
+                    cursor += 1
+                }
             }
         }
         for element in chapter.elements {
-            if let path = table, !element.path.starts(with: path) {
-                finish(&rows)
+            try Task.checkCancellation()
+            if let current = table, !element.path.starts(with: current.path) {
+                finish(current, blocks: &rows)
                 table = nil
             }
-            switch element.name {
-            case "table":
-                if table != nil { valid = false; continue }
-                table = element.path
-                valid = true
+            if element.name == "table" {
+                if table != nil { unsupported = true; continue }
+                table = element
                 grid = []
-            case "tr" where table != nil:
-                grid.append([])
-            case "th", "td":
-                guard table != nil, !grid.isEmpty, valid,
-                      element.attributes["colspan"] ?? "1" == "1", element.attributes["rowspan"] ?? "1" == "1",
-                      let matches = cells[element.range.lowerBound], matches.count == 1,
-                      rows[matches[0]].source.utf16.count == element.range.count else { valid = false; continue }
-                grid[grid.count - 1].append(matches[0])
+                head = nil
+                unsupported = false
+                continue
+            }
+            guard table != nil else { continue }
+            switch element.name {
+            case "thead": head = element.path
+            case "tr":
+                grid.append(TableRow(group: Array(element.path.dropLast()), head: head.map { element.path.starts(with: $0) } ?? false))
+            case "td", "th":
+                if grid.isEmpty { unsupported = true }
+                else { grid[grid.count - 1].cells.append(element) }
+            case "img", "math", "svg": unsupported = true
             default: break
             }
         }
-        if table != nil { finish(&rows) }
+        if let table { finish(table, blocks: &rows) }
     }
 
     private mutating func image(_ ref: ReaderEPUBReference?, _ package: any ReaderReflowPublication,

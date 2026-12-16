@@ -74,6 +74,53 @@ struct BookTranslationCoverage: Sendable {
         value.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
 
+    // Recheck the complete run before any cell can supply a TeX span or array index.
+    private static func validateTables(_ blocks: [BookTranslation.Block]) throws {
+        var index = 0
+        while index < blocks.count {
+            try Task.checkCancellation()
+            let structure = blocks[index].structure
+            // Unsupported tables deliberately retain a warning and linear text only.
+            guard structure?.cell != nil || (structure?.kind == .tableCell && structure?.warning == nil)
+            else { index += 1; continue }
+            let error = TranslationFailure("第 \(index + 1) 段的表格位置或合并范围无效。")
+            guard let first = structure?.cell else { throw error }
+            guard first.position == 0, (1...8).contains(first.columns),
+                  first.count > 0, first.count <= blocks.count - index else { throw error }
+            if let origin = first.placement {
+                guard (1...512).contains(origin.rows), (0..<origin.rows).contains(origin.headerRows),
+                      first.count <= origin.rows * first.columns else { throw error }
+            } else {
+                guard first.columns <= 4, first.count.isMultiple(of: first.columns) else { throw error }
+            }
+            var occupied = Set<Int>()
+            var previous = -1
+            for n in 0..<first.count {
+                let block = blocks[index + n]
+                guard block.unit == blocks[index].unit, block.structure?.kind == .tableCell,
+                      let cell = block.structure?.cell, cell.position == n, cell.count == first.count,
+                      cell.columns == first.columns else { throw error }
+                guard let origin = first.placement else {
+                    guard cell.placement == nil else { throw error }
+                    continue
+                }
+                guard let p = cell.placement, p.rows == origin.rows, p.headerRows == origin.headerRows,
+                      (0..<p.rows).contains(p.row), (0..<cell.columns).contains(p.column),
+                      (1...min(32, p.rows - p.row)).contains(p.rowSpan),
+                      (1...(cell.columns - p.column)).contains(p.columnSpan),
+                      p.row >= p.headerRows || (p.header && p.row + p.rowSpan <= p.headerRows),
+                      p.row * cell.columns + p.column > previous else { throw error }
+                previous = p.row * cell.columns + p.column
+                for y in p.row..<(p.row + p.rowSpan) {
+                    for x in p.column..<(p.column + p.columnSpan) {
+                        guard occupied.insert(y * cell.columns + x).inserted else { throw error }
+                    }
+                }
+            }
+            index += first.count
+        }
+    }
+
     init(job: BookTranslation, blocks: [BookTranslation.Block], catalog: BookTranslation.Catalog? = nil) throws {
         guard job.phase == .draft, !blocks.isEmpty, blocks.count == job.total,
               blocks.enumerated().allSatisfy({ $0.offset == $0.element.id }) else {
@@ -85,6 +132,7 @@ struct BookTranslationCoverage: Sendable {
             }
             verified = true
         }
+        try Self.validateTables(blocks)
         entries = catalog?.entries ?? 0
         notices = catalog?.unresolved ?? []
         let rules = glossary(job.config.glossary)
@@ -151,10 +199,10 @@ struct BookTranslationCoverage: Sendable {
     }
 
     func manifest(_ blocks: [BookTranslation.Block]) -> String {
-        var output = "页或节\t段号\t状态\t核对提示数\t引用目标段号\n"
+        var output = "页或节\t段号\t状态\t核对提示数\t引用目标段号\t表格位置\n"
         for block in blocks {
             let refs = (block.structure?.references ?? []).map { String($0.target + 1) }.joined(separator: ",")
-            output += "\(block.unit + 1)\t\(block.id + 1)\t\(statuses[block.id])\t\(findings[block.id]?.count ?? 0)\t\(refs)\n"
+            output += "\(block.unit + 1)\t\(block.id + 1)\t\(statuses[block.id])\t\(findings[block.id]?.count ?? 0)\t\(refs)\t\(block.structure?.cell?.placement?.description ?? "")\n"
         }
         return output
     }

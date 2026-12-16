@@ -213,7 +213,7 @@ struct PadTranslationView: View {
         let input = try await TranslationSource.open(book.id, generation: book.generation.number, scope: scope)
         let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
             revision: input.document.key, model: TranslationTransfer.receiver, glossary: glossary,
-            template: input.document.format == .pdf ? "pdf-layout-v1" : "linked-v3")
+            template: input.document.format == .pdf ? "pdf-layout-v1" : "tables-v4")
         let blocks = try await input.blocks()
         _ = try await checked()
         preview = .start(UUID(), input, config, blocks)
