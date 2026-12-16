@@ -1,9 +1,13 @@
 import Foundation
+import Darwin
 
 enum ReaderBookFolder {
     struct Entry: Identifiable, Hashable, Sendable {
         let relativePath: String
         let format: ReaderFormat
+        var bookmark: Data?
+        var registered = false
+        var inInbox: Bool { relativePath.hasPrefix("Inbox/") }
 
         var id: String { relativePath }
         var filename: String { (relativePath as NSString).lastPathComponent }
@@ -13,7 +17,8 @@ enum ReaderBookFolder {
 
     struct Listing: Sendable {
         let name: String
-        let entries: [Entry]
+        var entries: [Entry]
+        var writable = false
     }
 
     enum Failure: LocalizedError {
@@ -28,18 +33,64 @@ enum ReaderBookFolder {
         }
     }
 
-    static func bookmark(for folder: URL) throws -> Data {
+    static func bookmark(for folder: URL, writable: Bool = false) throws -> Data {
         let access = ReaderImportSource(folder)
         defer { withExtendedLifetime(access) {} }
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
             throw Failure.unavailable
         }
         #if os(macOS)
-        let options: URL.BookmarkCreationOptions = [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
+        let options: URL.BookmarkCreationOptions = writable ? [.withSecurityScope] : [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
         #else
         let options: URL.BookmarkCreationOptions = [.minimalBookmark]
         #endif
         return try folder.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    static func relativePath(of source: URL, in folder: URL) throws -> String? {
+        let base = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let path = source.standardizedFileURL.pathComponents
+        let prefix = folder.standardizedFileURL.pathComponents
+        let components: [String]
+        if path.starts(with: prefix) {
+            components = Array(path.dropFirst(prefix.count))
+        } else {
+            let resolved = source.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            guard resolved.starts(with: base) else { return nil }
+            components = Array(resolved.dropFirst(base.count))
+        }
+        let relative = components.joined(separator: "/")
+        try validateFile(file(relative, in: folder))
+        return relative
+    }
+
+    static func withInbox<T>(in folder: URL, _ body: (Int32) throws -> T) throws -> T {
+        var error: NSError?
+        var result: Result<T, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: folder, options: .forMerging, error: &error) { url in
+            result = Result {
+                try Task.checkCancellation()
+                let root = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard root >= 0 else { throw Failure.unavailable }
+                defer { close(root) }
+                guard mkdirat(root, "Inbox", 0o700) == 0 || errno == EEXIST else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                let directory = openat(root, "Inbox", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard directory >= 0 else { throw Failure.unavailable }
+                defer { close(directory) }
+                guard faccessat(directory, ".", W_OK, 0) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+                let value = try body(directory)
+                var current = stat()
+                var opened = stat()
+                guard fstat(directory, &opened) == 0, fstatat(root, "Inbox", &current, AT_SYMLINK_NOFOLLOW) == 0,
+                      current.st_ino == opened.st_ino, current.st_dev == opened.st_dev else { throw Failure.unavailable }
+                return value
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw Failure.unavailable }
+        return try result.get()
     }
 
     static func list(in folder: URL, checkCancellation: () throws -> Void) throws -> Listing {

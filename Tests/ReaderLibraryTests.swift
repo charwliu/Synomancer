@@ -35586,6 +35586,102 @@ struct ReaderLibraryTests {
         let saved = try await reopened.readingState(for: moved.id)
         precondition(disconnected == nil && saved?.book.location?.pageIndex == 1)
         precondition(manager.fileExists(atPath: renamed.path) && manager.fileExists(atPath: ebook.path))
+        let writable = root.appending(path: "Writable")
+        let local = root.appending(path: "WritableLibrary")
+        let inbox = writable.appending(path: "Inbox")
+        let outside = root.appending(path: "Outside")
+        try manager.createDirectory(at: writable, withIntermediateDirectories: false)
+        try manager.createDirectory(at: outside, withIntermediateDirectories: false)
+        let legacyLibrary = ReaderLibrary(root: root.appending(path: "LegacyLibrary"))
+        let legacy = try await legacyLibrary.importBook(from: ebook)
+        try await legacyLibrary.linkBookFolder(writable, writable: true)
+        let reused = try await legacyLibrary.importBook(from: ebook)
+        let noDuplicate = try await legacyLibrary.bookFolderListing()!
+        precondition(reused.id == legacy.id && noDuplicate.entries.isEmpty)
+        try manager.removeItem(at: inbox)
+        let receiving = ReaderLibrary(root: local)
+        try manager.createSymbolicLink(at: inbox, withDestinationURL: outside)
+        do {
+            try await receiving.linkBookFolder(writable, writable: true)
+            preconditionFailure("Accepted redirected Inbox")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        try manager.removeItem(at: inbox)
+        try await receiving.linkBookFolder(writable, writable: true)
+        let active = ReaderLibrary(root: local)
+        let source = outside.appending(path: "Manual.pdf")
+        try original.write(to: source)
+        async let one = active.importBook(from: source)
+        async let two = active.importBook(from: source)
+        let (a, b) = try await (one, two)
+        let first = try await active.bookFolderListing()!
+        precondition(a.id == b.id && first.writable && first.entries.count == 1)
+        precondition(first.entries[0].relativePath == "Inbox/Manual.pdf" && first.entries[0].registered)
+        try await active.linkBookFolder(URL(fileURLWithPath: writable.path, isDirectory: true), writable: true)
+        let originalPath = try await active.originalForReading(a)
+        let copiedBytes = try Data(contentsOf: originalPath)
+        let sourceBytes = try Data(contentsOf: source)
+        precondition(copiedBytes == original && sourceBytes == original)
+        try makePDF(source, pages: 4)
+        let variant = try await active.importBook(from: source)
+        let again = try await active.importBook(from: source)
+        let files = try manager.contentsOfDirectory(atPath: inbox.path)
+        precondition(variant.id != a.id && again.id == variant.id && files.count == 2)
+        let managed = try manager.contentsOfDirectory(atPath: local.appending(path: "Books").path)
+        precondition(managed.isEmpty)
+        let direct = try makeEPUB(in: writable, name: "Direct")
+        let registered = try await active.importBook(from: direct)
+        let location = try await active.originalForReading(registered)
+        precondition(location.standardizedFileURL == direct.standardizedFileURL)
+        let external = inbox.appending(path: "External.pdf")
+        try makePDF(external, pages: 5)
+        let pending = try await active.bookFolderListing()!.entries.first { $0.filename == "External.pdf" }!
+        precondition(pending.inInbox && !pending.registered)
+        let newBook = try await active.openBookFolderEntry(pending)
+        let opened = try await active.openBookFolderEntry(pending)
+        precondition(newBook.id == opened.id)
+        let savedEntry = try await active.bookFolderListing()!.entries.first { $0.filename == "External.pdf" }!
+        precondition(savedEntry.registered)
+        try makePDF(external, pages: 6)
+        let changedEntry = try await active.bookFolderListing()!.entries.first { $0.filename == "External.pdf" }!
+        precondition(!changedEntry.registered)
+        let invalid = outside.appending(path: "Invalid.pdf")
+        try Data("invalid".utf8).write(to: invalid)
+        do {
+            _ = try await active.importBook(from: invalid)
+            preconditionFailure("Accepted invalid PDF")
+        } catch ReaderFailure.invalidFormat {}
+        precondition(!manager.fileExists(atPath: inbox.appending(path: "Invalid.pdf").path))
+        let interrupted = outside.appending(path: "Interrupted.pdf")
+        try makePDF(interrupted, pages: 7)
+        var connection: OpaquePointer?
+        precondition(sqlite3_open(local.appending(path: "Library.sqlite").path, &connection) == SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let trigger = """
+            CREATE TRIGGER fail_inbox BEFORE INSERT ON reader_book_folder_files
+            BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END
+            """
+        precondition(sqlite3_exec(connection, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            _ = try await active.importBook(from: interrupted)
+            preconditionFailure("Expected registration rollback")
+        } catch {}
+        precondition(manager.fileExists(atPath: inbox.appending(path: "Interrupted.pdf").path))
+        precondition(sqlite3_exec(connection, "DROP TRIGGER fail_inbox", nil, nil, nil) == SQLITE_OK)
+        let recovery = ReaderLibrary(root: local)
+        let resumed = try await recovery.bookFolderListing()!.entries
+        precondition(resumed.first { $0.filename == "Interrupted.pdf" }?.registered == true)
+        precondition(resumed.first { $0.filename == "External.pdf" }?.registered == false)
+        _ = try await recovery.importBook(from: interrupted)
+        let afterRetry = try manager.contentsOfDirectory(atPath: inbox.path)
+        precondition(afterRetry.filter { $0.hasPrefix("Interrupted") }.count == 1)
+        print("PASS forced SQLite rollback after Inbox publication, restart and idempotent recovery")
+        try await active.unlinkBookFolder()
+        do {
+            _ = try await active.openBookFolderEntry(pending)
+            preconditionFailure("Used disconnected folder")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        precondition(manager.fileExists(atPath: originalPath.path) && manager.fileExists(atPath: source.path))
+        print("PASS writable Inbox, restart, in-place EPUB, concurrent import, collision, discovery, changed source and revocation")
         print("Linked book folders preserved originals, reading positions and provider paths without importing files")
     }
 

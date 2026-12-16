@@ -998,7 +998,7 @@ struct ReaderLibraryView: View {
     @ViewBuilder
     private var libraryRows: some View {
         shelf("All Books", icon: "books.vertical", tag: .all)
-        shelf("iCloud Drive", icon: "folder", tag: .bookFolder)
+        shelf("书籍目录", icon: "folder", tag: .bookFolder)
         shelf("Continue Reading", icon: "book", tag: .reading)
         shelf("Ebooks", icon: "book.closed", tag: .ebooks)
         shelf("PDFs", icon: "doc.richtext", tag: .pdf)
@@ -1708,7 +1708,7 @@ struct ReaderLibraryView: View {
         case .downloaded: String(localized: "Downloaded")
         case .deleted: String(localized: "Trash")
         case .notes: String(localized: "Notes")
-        case .bookFolder: String(localized: "iCloud Drive")
+        case .bookFolder: String(localized: "书籍目录")
         case .collection(let id):
             collections.first { $0.id == id }?.name ?? String(localized: "Collection")
         }

@@ -8,14 +8,20 @@ struct ReaderBookFolderView: View {
     let open: (ReaderBook) -> Void
 
     @State private var listing: ReaderBookFolder.Listing?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var unavailable = false
     @State private var choosingFolder = false
+    @State private var writable = false
+    @State private var explainInbox = false
+    @State private var inboxOnly = false
+    @State private var selection = Set<String>()
     @State private var work: Task<Void, Never>?
     @State private var opening: String?
     @State private var error: String?
 
     private var entries: [ReaderBookFolder.Entry] {
         (listing?.entries ?? []).filter {
-            (query.isEmpty || $0.relativePath.localizedStandardContains(query)) &&
+            (!inboxOnly || $0.inInbox) && (query.isEmpty || $0.relativePath.localizedStandardContains(query)) &&
                 (formatFilter.isEmpty || $0.format.rawValue == formatFilter)
         }
     }
@@ -33,7 +39,8 @@ struct ReaderBookFolderView: View {
                             .labelStyle(.iconOnly)
                             .help("Refresh Books")
                         Menu("Book Folder", systemImage: "ellipsis.circle") {
-                            Button("Choose Another Folder", systemImage: "folder") { choosingFolder = true }
+                            Button("设置收书目录…", systemImage: "tray.and.arrow.down") { explainInbox = true }
+                            Button("选择只读目录…", systemImage: "folder") { writable = false; choosingFolder = true }
                             Button("Disconnect Folder", systemImage: "link.badge.minus") {
                                 run {
                                     try await library.unlinkBookFolder()
@@ -45,39 +52,65 @@ struct ReaderBookFolderView: View {
                     }
                     .padding()
                     .disabled(work != nil)
+                    if listing.writable {
+                        HStack {
+                            Toggle("只看 Inbox", isOn: $inboxOnly)
+                            Spacer()
+                            Button("登记所选（\(selection.count)）") { registerSelected() }
+                                .disabled(selection.isEmpty)
+                        }
+                        .padding(.horizontal).disabled(work != nil)
+                        Text("导入到书库的外部文件将复制到此目录的 Inbox。打开待登记书籍也会完成登记。")
+                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
+                    }
                     if entries.isEmpty {
                         ContentUnavailableView(query.isEmpty && formatFilter.isEmpty ? "No Books in This Folder" : "No Matching Books",
                                                systemImage: "books.vertical")
                     } else {
                         List(entries) { entry in
-                            Button {
-                                run {
-                                    opening = entry.id
-                                    defer { opening = nil }
-                                    let book = try await library.openBookFolderEntry(entry)
-                                    try Task.checkCancellation()
-                                    open(book)
+                            HStack {
+                                if listing.writable && entry.inInbox && !entry.registered {
+                                    Button {
+                                        if !selection.insert(entry.id).inserted { selection.remove(entry.id) }
+                                    } label: {
+                                        Image(systemName: selection.contains(entry.id) ? "checkmark.circle.fill" : "circle")
+                                    }
+                                    .accessibilityLabel("选择待登记书籍")
+                                    .buttonStyle(.plain)
                                 }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: entry.format == .pdf ? "doc.richtext" : "book.closed")
-                                        .foregroundStyle(.secondary)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(entry.title).lineLimit(2)
-                                        if !entry.parent.isEmpty {
-                                            Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Button {
+                                    run {
+                                        opening = entry.id
+                                        defer { opening = nil }
+                                        let book = try await library.openBookFolderEntry(entry)
+                                        try Task.checkCancellation()
+                                        open(book)
+                                        try await refresh()
+                                    }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: entry.format == .pdf ? "doc.richtext" : "book.closed")
+                                            .foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(entry.title).lineLimit(2)
+                                            if !entry.parent.isEmpty {
+                                                Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                        }
+                                        Spacer()
+                                        if listing.writable && entry.inInbox {
+                                            Text(entry.registered ? "已登记" : "待登记").font(.caption)
+                                        }
+                                        if opening == entry.id {
+                                            ProgressView().controlSize(.small).accessibilityLabel("Opening book")
+                                        } else {
+                                            Text(entry.format.rawValue.uppercased()).font(.caption).foregroundStyle(.secondary)
                                         }
                                     }
-                                    Spacer()
-                                    if opening == entry.id {
-                                        ProgressView().controlSize(.small).accessibilityLabel("Opening book")
-                                    } else {
-                                        Text(entry.format.rawValue.uppercased()).font(.caption).foregroundStyle(.secondary)
-                                    }
+                                    .contentShape(.rect)
                                 }
-                                .contentShape(.rect)
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                             .disabled(work != nil)
                         }
                     }
@@ -86,25 +119,48 @@ struct ReaderBookFolderView: View {
                 ContentUnavailableView {
                     Label("Book Folder", systemImage: "folder")
                 } description: {
-                    Text("Choose a folder in iCloud Drive to read its books in place.")
+                    Text("设置可写目录收书，或选择只读目录原地阅读。")
                 } actions: {
-                    Button("Choose Folder") { choosingFolder = true }.disabled(work != nil)
+                    Button("设置收书目录…") { explainInbox = true }.disabled(work != nil)
+                    Button("选择只读目录…") { writable = false; choosingFolder = true }.disabled(work != nil)
+                    if unavailable {
+                        Button("断开不可用目录") {
+                            run {
+                                try await library.unlinkBookFolder()
+                                try await refresh()
+                            }
+                        }.disabled(work != nil)
+                    }
                 }
             }
+        }
+        .confirmationDialog("设置收书目录", isPresented: $explainInbox, titleVisibility: .visible) {
+            Button("选择可写目录…") { writable = true; choosingFolder = true }
+        } message: {
+            Text("将创建 Inbox。以后从外部导入书库的文件会复制到这里，保留原件。目录内的书直接登记。更换目录将断开原书架的文件关联。")
         }
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
             do {
                 let access = ReaderImportSource(try result.get())
                 run {
                     defer { withExtendedLifetime(access) {} }
-                    try await library.linkBookFolder(access.url)
+                    try await library.linkBookFolder(access.url, writable: writable)
+                    inboxOnly = writable
                     try await refresh()
                 }
             } catch {
                 self.error = error.localizedDescription
             }
         }
+        .onChange(of: query) { selection.removeAll() }
+        .onChange(of: formatFilter) { selection.removeAll() }
         .onAppear { run { try await refresh() } }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active && listing?.writable == true { run { try await refresh() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+            run { try await refresh() }
+        }
         .onDisappear { work?.cancel() }
         .alert("Book Folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) {}
@@ -113,9 +169,34 @@ struct ReaderBookFolderView: View {
         }
     }
 
+    private func registerSelected() {
+        let chosen = entries.filter { selection.contains($0.id) && $0.inInbox && !$0.registered }
+        run {
+            var failures = [String]()
+            for entry in chosen {
+                try Task.checkCancellation()
+                do { _ = try await library.openBookFolderEntry(entry) }
+                catch is CancellationError { throw CancellationError() }
+                catch { failures.append(entry.filename + " · " + error.localizedDescription) }
+            }
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            ReaderCloudController.shared.requestSync()
+            try await refresh()
+            if !failures.isEmpty { error = failures.joined(separator: "\n") }
+        }
+    }
+
     private func refresh() async throws {
-        let updated = try await library.bookFolderListing()
+        let updated: ReaderBookFolder.Listing?
+        do { updated = try await library.bookFolderListing() }
+        catch {
+            if !Task.isCancelled { listing = nil; unavailable = true }
+            throw error
+        }
         try Task.checkCancellation()
+        unavailable = false
+        selection.removeAll()
+        if updated?.writable != true { inboxOnly = false }
         listing = updated
     }
 

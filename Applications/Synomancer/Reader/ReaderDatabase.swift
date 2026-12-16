@@ -202,6 +202,12 @@ final class ReaderDatabase {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 bookmark BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reader_inbox_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1)
+            );
+            CREATE TABLE IF NOT EXISTS reader_inbox_imports (
+                fingerprint TEXT PRIMARY KEY, operation TEXT NOT NULL, filename TEXT NOT NULL, target TEXT
+            );
             CREATE TABLE IF NOT EXISTS reader_book_folder_files (
                 book_id TEXT NOT NULL,
                 generation INTEGER NOT NULL,
@@ -304,8 +310,71 @@ final class ReaderDatabase {
         }
     }
 
-    func setBookFolderBookmark(_ bookmark: Data?, keepFiles: Bool) throws {
+    func inboxEnabled() throws -> Bool {
+        try withStatement("SELECT id FROM reader_inbox_config WHERE id=1") {
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
+    func beginInboxImport(_ fingerprint: String, filename: String) throws -> (UUID, String) {
         try transaction {
+            try withStatement("INSERT OR IGNORE INTO reader_inbox_imports(fingerprint,operation,filename) VALUES (?, ?, ?)") {
+                try bind(fingerprint, at: 1, $0)
+                try bind(UUID().uuidString, at: 2, $0)
+                try bind(filename, at: 3, $0)
+                guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+            }
+            return try withStatement("SELECT operation, filename FROM reader_inbox_imports WHERE fingerprint=?") {
+                try bind(fingerprint, at: 1, $0)
+                guard sqlite3_step($0) == SQLITE_ROW, let id = text($0, 0).flatMap(UUID.init(uuidString:)),
+                      let name = text($0, 1) else { throw failure }
+                return (id, name)
+            }
+        }
+    }
+
+    func planInboxTarget(_ path: String, fingerprint: String, operation: UUID) throws {
+        try withStatement("UPDATE reader_inbox_imports SET target=? WHERE fingerprint=? AND operation=?") {
+            try bind(path, at: 1, $0)
+            try bind(fingerprint, at: 2, $0)
+            try bind(operation.uuidString, at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_DONE, sqlite3_changes(connection) == 1 else { throw failure }
+        }
+    }
+
+    func inboxPaths(pending: Bool) throws -> [String: String] {
+        let sql = pending ? "SELECT target, fingerprint FROM reader_inbox_imports WHERE target IS NOT NULL" :
+            "SELECT relative_path, book_id FROM reader_book_folder_files WHERE relative_path LIKE 'Inbox/%'"
+        return try withStatement(sql) { statement in
+            var result = [String: String]()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    guard let path = text(statement, 0), let id = text(statement, 1) else { throw failure }
+                    result[path] = id
+                case SQLITE_DONE: return result
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func finishInboxImport(_ fingerprint: String) throws {
+        try withStatement("DELETE FROM reader_inbox_imports WHERE fingerprint=?") {
+            try bind(fingerprint, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func setBookFolderBookmark(_ bookmark: Data?, keepFiles: Bool, writable: Bool = false) throws {
+        try transaction {
+            try execute("DELETE FROM reader_inbox_config")
+            if writable && bookmark != nil { try execute("INSERT INTO reader_inbox_config VALUES (1)") }
+            if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_imports") }
             if !keepFiles { try execute("DELETE FROM reader_book_folder_files") }
             if let bookmark {
                 try withStatement("INSERT OR REPLACE INTO reader_book_folder (id, bookmark) VALUES (1, ?)") {
