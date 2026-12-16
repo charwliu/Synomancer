@@ -7,6 +7,7 @@ enum ReaderBookFolder {
         let name: String
         let bookmark: Data
         var url: URL?
+        var writable = true
         var destination: URL? { id.isEmpty ? url?.appending(path: "Inbox") : url }
     }
 
@@ -53,6 +54,33 @@ enum ReaderBookFolder {
         let partition: UUID
         let locations: [Location]
         let items: [Item]
+    }
+
+    struct Availability: Sendable {
+        enum State: String, Sendable {
+            case verified = "已核验"
+            case missing = "找不到文件"
+            case pending = "文件尚未同步"
+            case download = "待下载"
+            case offline = "暂时离线"
+            case permission = "重新授权"
+            case changed = "文件内容已变更"
+            case ambiguous = "有多个匹配文件，请手动定位"
+        }
+
+        struct File: Sendable {
+            let state: State
+            let url: URL?
+            let cloudAsset: Bool
+            var bindingKey: String?
+        }
+
+        let partition: UUID
+        let book: ReaderBook
+        let original: File
+        let revision: File?
+        let locations: [Location]
+        var ready: Bool { original.state == .verified && (revision == nil || revision?.state == .verified) }
     }
 
     struct Migration: Codable, Equatable, Sendable {

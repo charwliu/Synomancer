@@ -338,3 +338,170 @@ private struct ReaderMigrationView: View {
         }
     }
 }
+
+struct ReaderFileAvailabilityView: View {
+    typealias Report = ReaderBookFolder.Availability
+    let scope: ReaderBookGeneration
+    let account: UUID
+    let openOriginal: (ReaderDirectBook) -> Void
+    private let cloud = ReaderCloudController.shared
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var report: Report?
+    @State private var category = ""
+    @State private var revision = false
+    @State private var selecting = false
+    @State private var work: Task<Void, Never>?
+    @State private var issue: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("核验与定位文件").font(.title2.bold())
+            if let report {
+                Text(verbatim: report.book.title).font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        fileRow(report.original, revision: false, report: report)
+                        if let version = report.revision {
+                            Divider()
+                            fileRow(version, revision: true, report: report)
+                        }
+                        if report.ready {
+                            Label("原件与所选版本已核验，可离线阅读", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        } else if report.original.state == .verified && report.revision != nil {
+                            Text("目标修订不可用。单独打开原版不会改变书库的版本选择和续读位置。")
+                                .font(.callout).foregroundStyle(.secondary)
+                            Button("单独打开原版") {
+                                run {
+                                    let original = try await ReaderLibrary.shared.openVerifiedOriginal(report)
+                                    guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                                    dismiss()
+                                    openOriginal(original)
+                                }
+                            }
+                        }
+                        Divider()
+                        if report.locations.isEmpty {
+                            Text("请先在设置 → 书库 → 存储位置授权目录。")
+                        } else {
+                            Picker("目录外文件复制到", selection: $category) {
+                                if !report.locations.contains(where: { $0.id.isEmpty }) { Text("请选择分类").tag("") }
+                                ForEach(report.locations) { location in
+                                    Text(verbatim: location.name).tag(location.id)
+                                }
+                            }
+                            if let target = report.locations.first(where: { $0.id == category }), let root = target.url {
+                                if target.writable {
+                                    Text(verbatim: "原件 · " + (target.destination?.path ?? ""))
+                                    if report.revision != nil {
+                                        Text(verbatim: "修订 · " + root.appending(path: ReaderBookFolder.revisionFolder).path)
+                                    }
+                                }
+                            }
+                            Text("已授权目录中的文件原地关联。目录外的文件会保留来源，核验通过后复制到可写目录。")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                    .disabled(work != nil)
+                }
+            }
+            if let issue { Text(verbatim: issue).foregroundStyle(.orange).font(.callout) }
+            HStack {
+                if work != nil { ProgressView().controlSize(.small); Text("待核验…") }
+                else {
+                    Button("刷新") { run { try await refresh() } }
+                    Button("查找授权目录") { run { try await refresh(search: true) } }
+                }
+                Spacer()
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding()
+        #if os(macOS)
+        .frame(minWidth: 500, idealWidth: 580, minHeight: 390, idealHeight: 500)
+        #endif
+        .onAppear { run { try await refresh() } }
+        .onChange(of: phase) { if phase == .active && !selecting { run { try await refresh() } } }
+        .onChange(of: cloud.libraryRevision) { dismiss() }
+        .onDisappear { work?.cancel() }
+        .fileImporter(isPresented: $selecting, allowedContentTypes: ReaderFormat.allCases.map(\.contentType)) { result in
+            guard let report else { return }
+            do {
+                let source = ReaderImportSource(try result.get())
+                run {
+                    try await ReaderLibrary.shared.locateFile(source, for: report, revision: revision, category: category)
+                    try await refresh()
+                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                }
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
+    private func fileRow(_ file: Report.File, revision: Bool, report: Report) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(revision ? "所选修订" : "原件").font(.headline)
+                Spacer()
+                Text(verbatim: !revision && file.state == .missing ? "找不到原件" : file.state.rawValue)
+                    .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
+            }
+            if let path = file.url?.path { Text(verbatim: path).font(.caption).textSelection(.enabled) }
+            HStack {
+                if file.state != .pending {
+                    Button(revision ? "定位修订…" : "定位原件…") {
+                        self.revision = revision
+                        selecting = true
+                    }.disabled(report.locations.isEmpty)
+                }
+                if file.state == .download {
+                    let copy = file.cloudAsset && file.url == nil && report.locations.contains { $0.id == category && $0.writable }
+                    Button(copy ? "下载到所选目录并核验" : "下载并核验") {
+                        run {
+                            let fileURL: URL
+                            if revision, let id = report.book.pdfRevisionID,
+                               let pdf = try await ReaderLibrary.shared.pdfRevision(id, for: scope.bookID) {
+                                fileURL = try await cloud.file(for: pdf, library: .shared, account: account)
+                            } else if revision, let id = report.book.epubRevisionID,
+                                      let epub = try await ReaderLibrary.shared.derivedEPUB(id, for: scope) {
+                                fileURL = try await cloud.file(for: epub, library: .shared, account: account)
+                            } else if !revision {
+                                fileURL = try await cloud.file(for: report.book, library: .shared, account: account)
+                            } else { throw ReaderFailure.cloudFileNotReady }
+                            if copy {
+                                try await ReaderLibrary.shared.locateFile(ReaderImportSource(fileURL), for: report,
+                                                                         revision: revision, category: category)
+                            }
+                            try await refresh()
+                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refresh(search: Bool = false) async throws {
+        let latest = try await ReaderLibrary.shared.fileAvailability(scope, search: search)
+        try Task.checkCancellation()
+        guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        report = latest
+        if search { NotificationCenter.default.post(name: .readerLibraryChanged, object: nil) }
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard work == nil, account == cloud.libraryRevision else { return }
+        issue = nil
+        work = Task {
+            defer { work = nil }
+            do { try await action() }
+            catch is CancellationError {}
+            catch {
+                let message = error.localizedDescription
+                do { try await refresh() } catch { report = nil }
+                issue = message
+            }
+        }
+    }
+}

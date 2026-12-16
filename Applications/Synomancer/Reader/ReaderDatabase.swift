@@ -211,6 +211,10 @@ final class ReaderDatabase {
             CREATE TABLE IF NOT EXISTS reader_inbox_imports (
                 fingerprint TEXT PRIMARY KEY, operation TEXT NOT NULL, filename TEXT NOT NULL, target TEXT
             );
+            CREATE TABLE IF NOT EXISTS reader_located_revisions (
+                scope TEXT NOT NULL, revision TEXT NOT NULL, location TEXT NOT NULL, path TEXT NOT NULL,
+                PRIMARY KEY (scope, revision)
+            );
             CREATE TABLE IF NOT EXISTS reader_book_migrations (
                 scope TEXT PRIMARY KEY NOT NULL, category TEXT NOT NULL, payload BLOB NOT NULL
             );
@@ -339,6 +343,7 @@ final class ReaderDatabase {
             for sql in ["DELETE FROM reader_book_locations WHERE id=?",
                         "DELETE FROM reader_inbox_moves WHERE category=?",
                         "DELETE FROM reader_book_migrations WHERE category=?",
+                        "DELETE FROM reader_located_revisions WHERE location=?",
                         "DELETE FROM reader_book_folder_files WHERE relative_path LIKE '/' || ? || '/%'",
                         "DELETE FROM reader_inbox_imports WHERE target LIKE '/' || ? || '/%'"] {
                 try withStatement(sql) {
@@ -367,6 +372,30 @@ final class ReaderDatabase {
             case SQLITE_DONE: return false
             default: throw failure
             }
+        }
+    }
+
+    func locatedRevision(_ id: String, scope: ReaderBookGeneration) throws -> ReaderBookFolder.Reference? {
+        try withStatement("SELECT location,path FROM reader_located_revisions WHERE scope=? AND revision=?") {
+            try bind(scope.key, at: 1, $0)
+            try bind(id, at: 2, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard let location = text($0, 0), let path = text($0, 1) else { throw failure }
+                return .init(location, path)
+            default: throw failure
+            }
+        }
+    }
+
+    func locateRevision(_ id: String, scope: ReaderBookGeneration, reference: ReaderBookFolder.Reference) throws {
+        try withStatement("INSERT OR REPLACE INTO reader_located_revisions VALUES (?, ?, ?, ?)") {
+            try bind(scope.key, at: 1, $0)
+            try bind(id, at: 2, $0)
+            try bind(reference.location, at: 3, $0)
+            try bind(reference.path, at: 4, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
         }
     }
 
@@ -477,6 +506,7 @@ final class ReaderDatabase {
         try transaction {
             try execute("DELETE FROM reader_inbox_config")
             if writable && bookmark != nil { try execute("INSERT INTO reader_inbox_config VALUES (1)") }
+            if !keepFiles { try execute("DELETE FROM reader_located_revisions WHERE location=''") }
             if !keepFiles { try execute("DELETE FROM reader_book_migrations WHERE category=''") }
             if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_moves") }
             if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_imports WHERE target IS NULL OR target NOT LIKE '/%'") }

@@ -35517,6 +35517,86 @@ struct ReaderLibraryTests {
         print("Direct opening uses original files in all four formats, keeps local positions out of the library, and reuses its tab")
     }
 
+    private static func checkFileAvailability(in root: URL) async throws {
+        let fm = FileManager.default
+        let origin = ReaderLibrary(root: root.appending(path: "Mac"))
+        let device = root.appending(path: "Pad")
+        let peer = ReaderLibrary(root: device)
+        let shelf = root.appending(path: "Shelf")
+        let incoming = root.appending(path: "Incoming")
+        try fm.createDirectory(at: shelf, withIntermediateDirectories: true)
+        try fm.createDirectory(at: incoming, withIntermediateDirectories: true)
+        try await origin.linkBookFolder(shelf, writable: true)
+        try await peer.linkBookFolder(incoming, writable: true)
+        let source = shelf.appending(path: "Shared.pdf")
+        try makePDF(source, pages: 2)
+        let book = try await origin.importBook(from: source)
+        let bookmark = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 1), title: "Shared mark")
+        try await origin.addBookmark(bookmark)
+        _ = try await origin.savePosition(.init(pageIndex: 1), for: book.id, reachedEnd: false)
+        let records = try await origin.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data([1])) }
+        _ = try await peer.applyCloudCatalogPage(records, account: "peer", checkpoint: Data([1]))
+        let empty = try await peer.fileAvailability(book.generation, search: true)
+        let received = try await peer.readingState(for: book.id)!
+        precondition(received.bookmarks.contains { $0.id == bookmark.id })
+        precondition(empty.original.state == .missing && !empty.original.cloudAsset && !empty.ready)
+        let wrong = incoming.appending(path: "Shared.pdf")
+        try makePDF(wrong, pages: 5)
+        do {
+            try await peer.locateFile(ReaderImportSource(wrong), for: empty, revision: false, category: "")
+            preconditionFailure("Bound same-name wrong-content original")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let matching = incoming.appending(path: "Renamed.pdf")
+        try fm.copyItem(at: source, to: matching)
+        let found = try await peer.fileAvailability(book.generation, search: true)
+        precondition(found.ready && found.original.url?.lastPathComponent == "Renamed.pdf")
+        let edition = root.appending(path: "Pages.pdf")
+        try makePDF(edition, pages: 3)
+        let pages = ReaderPDFAnchor.originalPages(count: 3)
+        let revision = try await origin.savePDFRevision(from: edition, bookID: book.id, expectedParent: nil, pages: pages)
+        let history = try await origin.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data([2])) }
+        _ = try await peer.applyCloudCatalogPage(history, account: "peer", checkpoint: Data([2]))
+        let partial = try await peer.fileAvailability(book.generation)
+        precondition(partial.original.state == .verified && partial.revision != nil && !partial.ready)
+        let preview = try await peer.openVerifiedOriginal(partial)
+        let retained = try await peer.readingState(for: book.id)!
+        precondition(preview.book.id == book.id && retained.book.pdfRevisionID == revision.id &&
+                     retained.book.location == received.book.location)
+        do {
+            try await peer.locateFile(ReaderImportSource(wrong), for: partial, revision: true, category: "")
+            preconditionFailure("Bound invalid revision")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        try await peer.locateFile(ReaderImportSource(edition), for: partial, revision: true, category: "")
+        let restarted = ReaderLibrary(root: device)
+        let complete = try await restarted.fileAvailability(book.generation)
+        let linked = try await restarted.file(for: revision)
+        precondition(complete.ready && linked.deletingLastPathComponent().lastPathComponent == ReaderBookFolder.revisionFolder)
+        try Data("changed".utf8).write(to: linked)
+        let broken = try await restarted.fileAvailability(book.generation)
+        precondition(!broken.ready && broken.revision?.state == .changed)
+        do {
+            _ = try await restarted.file(for: revision)
+            preconditionFailure("Accepted changed revision")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        try await peer.choosePDFRevision(nil, for: book.id, expected: revision.id)
+        do {
+            try await peer.locateFile(ReaderImportSource(edition), for: partial, revision: true, category: "")
+            preconditionFailure("Stale file picker replaced the current revision")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        try fm.removeItem(at: matching)
+        for name in ["One.pdf", "Two.pdf"] { try fm.copyItem(at: source, to: incoming.appending(path: name)) }
+        let multiple = try await peer.fileAvailability(book.generation, search: true)
+        precondition(multiple.original.state == .ambiguous)
+        try await peer.locateFile(ReaderImportSource(incoming.appending(path: "One.pdf")), for: multiple, revision: false, category: "")
+        do {
+            try await peer.locateFile(ReaderImportSource(incoming.appending(path: "Two.pdf")), for: multiple, revision: false, category: "")
+            preconditionFailure("Stale picker overwrote a newer location for the same edition")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let chosen = try await peer.fileAvailability(book.generation)
+        precondition(chosen.ready && chosen.original.url?.lastPathComponent == "One.pdf")
+        print("PASS peer catalog without asset, unique and ambiguous matches, partial PDF history, isolated original, stale target and tampering")
+    }
+
     private static func checkLegacyMigration(in root: URL) async throws {
         let manager = FileManager.default
         let sandbox = root.appending(path: "Library")
@@ -35631,6 +35711,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try await checkFileAvailability(in: root.appending(path: "Peer"))
         try await checkLegacyMigration(in: root.appending(path: "Migration"))
         let manager = FileManager.default
         let folder = root.appending(path: "Drive")

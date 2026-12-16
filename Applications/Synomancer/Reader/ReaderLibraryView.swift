@@ -174,6 +174,7 @@ final class ReaderLibraryPresentation {
 
     enum ReadingRequest {
         case book(ReaderBook)
+        case original(ReaderDirectBook, account: UUID)
         case comparison(ReaderBook, ReaderBook)
         case citation(ReaderCitedEditionPresentation, ReaderSourceCitation)
         case note(UUID, account: UUID)
@@ -238,6 +239,7 @@ struct ReaderLibraryView: View {
 #if os(macOS) || os(iOS)
     @State private var translatingBook: ReaderBook?
 #endif
+    @State private var checkingFiles: ReaderBook?
     @State private var editingEditions: ReaderBook?
     @State private var editionSwitch: (bookID: String, request: UUID)?
     @State private var snapshot = ReaderLibrarySnapshot()
@@ -700,6 +702,7 @@ struct ReaderLibraryView: View {
         pendingImports.removeAll()
         approvedImports = nil
         importPreview = nil
+        checkingFiles = nil
         importFailure = nil
         #if os(macOS)
         pdfMergeTask?.cancel()
@@ -746,6 +749,15 @@ struct ReaderLibraryView: View {
 #elseif os(iOS)
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
+        .sheet(item: $checkingFiles) { book in
+            ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision) { original in
+                #if os(macOS)
+                route(.original(original, account: cloud.libraryRevision), for: book)
+                #else
+                readingTabs.open(original)
+                #endif
+            }
+        }
         .sheet(item: $editingEditions) { book in
             if let snapshotLibrary {
                 let expected = snapshotRevision
@@ -1147,6 +1159,9 @@ struct ReaderLibraryView: View {
                         }
                         .foregroundStyle(.secondary)
                         bookProgress(book)
+                        if book.removedAt == nil {
+                            Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
+                        }
                         HStack {
                             if book.removedAt == nil {
                                 Button("Open Book", systemImage: "book", action: { open(book) })
@@ -1591,7 +1606,7 @@ struct ReaderLibraryView: View {
         if book.removedAt == nil {
             if isDownloading(book) {
                 ProgressView().controlSize(.small).accessibilityLabel("Downloading")
-            } else if snapshot.linkedOriginals.contains(book.id) && !snapshot.localOriginals.contains(book.id) {
+            } else if snapshot.linkedOriginals.contains(book.id) {
                 Image(systemName: "folder").foregroundStyle(.secondary).accessibilityLabel("Linked Book Folder")
             } else if cloud.enabled && snapshot.localBooks.contains(book.id) && !snapshot.cloudBooks.contains(book.id) {
                 Image(systemName: "icloud.and.arrow.up")
@@ -1602,9 +1617,9 @@ struct ReaderLibraryView: View {
             } else if snapshot.cloudBooks.contains(book.id) {
                 Image(systemName: "icloud.and.arrow.down")
                     .foregroundStyle(.secondary).accessibilityLabel("Available in iCloud")
-            } else if cloud.enabled && book.originalFileUploaded == false {
-                Image(systemName: "icloud.and.arrow.up")
-                    .foregroundStyle(.secondary).accessibilityLabel("Waiting for Original Upload")
+            } else if book.originalFileUploaded == false {
+                Image(systemName: "folder.badge.questionmark")
+                    .foregroundStyle(.orange).accessibilityLabel("找不到原件")
             }
         }
     }
@@ -1624,6 +1639,7 @@ struct ReaderLibraryView: View {
             Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
             Button("Open", systemImage: "book") { open(book) }
+            Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
 #if os(macOS)
             Button("译成中文书", systemImage: "character.book.closed") { translatingBook = book }
 #elseif os(iOS)
@@ -1635,7 +1651,7 @@ struct ReaderLibraryView: View {
                 Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: [book]) }
             }
             if cloud.enabled {
-                if !snapshot.localBooks.contains(book.id), !snapshot.linkedOriginals.contains(book.id),
+                if snapshot.cloudBooks.contains(book.id), !snapshot.localBooks.contains(book.id), !snapshot.linkedOriginals.contains(book.id),
                    let library = snapshotLibrary, let account = snapshotRevision {
                     Button("Download for Offline Reading", systemImage: "arrow.down.circle") {
                         perform(sync: false) { try await cloud.downloadForOfflineReading(book, library: library, account: account) }
@@ -2034,6 +2050,8 @@ struct ReaderLibraryView: View {
         guard snapshotRevision == cloud.libraryRevision else { return }
         for request in presentation.takeReadingRequests() {
             switch request {
+            case .original(let original, let account):
+                if account == cloud.libraryRevision { readingTabs.open(original) }
             case .book(let book):
                 if let available = snapshot.books.first(where: { $0.id == book.id && $0.generation == book.generation }) {
                     readingTabs.open(available)

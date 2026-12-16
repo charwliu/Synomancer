@@ -167,7 +167,11 @@ final class ReaderCloudController {
 
     func file(for book: ReaderBook, library: ReaderLibrary, account: UUID) async throws -> URL {
         try await readingFile(.original(book.generation), account: account) {
-            try await library.originalForReading(book)
+            do { return try await library.originalForReading(book) }
+            catch ReaderFailure.missingBook {
+                guard try await library.hasCloudAsset(book, revision: false) else { throw ReaderBookFolder.Failure.fileUnavailable }
+                throw ReaderFailure.missingBook
+            }
         } download: {
             try await $0.download(book)
         }
@@ -175,7 +179,11 @@ final class ReaderCloudController {
 
     func file(for revision: ReaderPDFRevision, library: ReaderLibrary, account: UUID? = nil) async throws -> URL {
         try await readingFile(.revision(revision.id), account: account ?? libraryRevision) {
-            try await library.file(for: revision)
+            do { return try await library.file(for: revision) }
+            catch ReaderFailure.missingBook {
+                guard try await library.isPDFRevisionOnCloud(revision.id) else { throw ReaderBookFolder.Failure.fileUnavailable }
+                throw ReaderFailure.missingBook
+            }
         } download: {
             try await $0.download(revision)
         }
@@ -183,7 +191,11 @@ final class ReaderCloudController {
 
     func file(for edition: ReaderDerivedEPUB, library: ReaderLibrary, account: UUID? = nil) async throws -> URL {
         try await readingFile(.revision(edition.id), account: account ?? libraryRevision) {
-            try await library.file(for: edition)
+            do { return try await library.file(for: edition) }
+            catch ReaderFailure.missingBook {
+                guard try await library.isEPUBRevisionOnCloud(edition.id) else { throw ReaderBookFolder.Failure.fileUnavailable }
+                throw ReaderFailure.missingBook
+            }
         } download: {
             try await $0.download(edition)
         }
