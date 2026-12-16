@@ -124,6 +124,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
     private(set) var claims: [Claim] = []
     private(set) var review: Review?
     private var verificationAttempt: UUID?
+    private(set) var delivery: ResearchArchive.Delivery?
     private(set) var manifest: String?
     private(set) var events: [String] = []
     private(set) var reason: String?
@@ -371,6 +372,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             guard phase == .deliver, let review, review.run == id, review.round == rounds,
                   review.input == (try inputDigest()), matches(review.verdicts) else { throw stale }
             manifest = try Self.digest(Data(Self.json(review).utf8))
+            delivery = try ResearchArchive.artifacts(self, sequence: revision + 1).delivery
             phase = .done
             events.append("已确认交付")
         }
@@ -496,6 +498,9 @@ struct ResearchRun: Codable, Sendable, Identifiable {
                   (reservations?.count ?? 0) <= rounds,
                   reservations?.values.allSatisfy({ (1...1000000).contains($0) }) ?? true else { throw invalid }
         } else if reservations != nil { throw invalid }
+        if let delivery {
+            guard phase == .done, delivery == (try ResearchArchive.artifacts(self, sequence: revision).delivery) else { throw invalid }
+        }
         if phase == .deliver || phase == .done {
             try verifyEvidence()
             guard let review, review.run == id, review.round == rounds,

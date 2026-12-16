@@ -25,6 +25,7 @@ struct ResearchView: View {
     @State private var answer = ""
     @State private var work: Task<Void, Never>?
     @State private var cancelRequested = false
+    @State private var archive: ResearchArchive?
     @State private var deleting: ResearchRun?
     @State private var feedback: String?
 
@@ -60,6 +61,19 @@ struct ResearchView: View {
             }
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
+        .sheet(item: $archive) { snapshot in
+            VStack {
+                ResearchArchiveDetail(archive: snapshot)
+                HStack {
+                    Button("取消") { archive = nil }
+                    Spacer()
+                    Button("选择保存目录") {
+                        archive = nil
+                        launch { try await exportArchive(snapshot) }
+                    }.buttonStyle(.borderedProminent)
+                }.padding()
+            }.frame(width: 650, height: 560)
+        }
         .sheet(item: $editing) { run in
             VStack(alignment: .leading, spacing: 12) {
                 Text("调整来源").font(.headline)
@@ -94,6 +108,7 @@ struct ResearchView: View {
             work?.cancel()
             runs = []
             editing = nil
+            archive = nil
             approval = nil
             draft = []
             store = nil
@@ -190,6 +205,10 @@ struct ResearchView: View {
             Button("补证或调整来源", systemImage: "doc.badge.plus") { editError = nil; draft = run.sources; editing = run }
         }
         controls(run)
+        Menu("导出运行归档") {
+            Button("预览允许导出的产物") { previewArchive(run, stateOnly: false) }
+            Button("仅导出状态和轨迹") { previewArchive(run, stateOnly: true) }
+        }.fixedSize().disabled(work != nil)
         if run.terminal {
             Button("删除任务", role: .destructive) { deleting = run }.disabled(work != nil)
         }
@@ -411,6 +430,28 @@ struct ResearchView: View {
                 return
             }
         }
+    }
+
+    private func previewArchive(_ run: ResearchRun, stateOnly: Bool) {
+        launch {
+            let current = try await checkedStore().current(run)
+            archive = try ResearchArchive.prepare(current, stateOnly: stateOnly)
+        }
+    }
+
+    private func exportArchive(_ snapshot: ResearchArchive) async throws {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        guard await panel.begin() == .OK, let folder = panel.url else { return }
+        let db = try await checkedStore()
+        guard let run = runs.first(where: { $0.id == snapshot.state.run_id }),
+              run.revision == snapshot.state.checkpoint_seq else { throw ResearchFailure("检查点已变化，请重新预览。") }
+        _ = try await db.current(run)
+        try Task.checkCancellation()
+        let url = try snapshot.export(to: folder)
+        feedback = "已导出运行归档 " + url.lastPathComponent
     }
 
     private func export(_ run: ResearchRun) async throws {

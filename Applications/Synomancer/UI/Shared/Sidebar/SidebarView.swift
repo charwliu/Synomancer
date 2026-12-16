@@ -15,6 +15,7 @@ struct SidebarView: View {
     var onConversationTap: (_ conversation: ConversationSD) -> ()
     var onConversationDelete: (_ conversation: ConversationSD) -> ()
     var onDeleteDailyConversations: (_ date: Date) -> ()
+    @State private var showArchives = false
     @State private var showResearch = false
     @State var showSettings = false
     @State var showCompletions = false
@@ -50,6 +51,8 @@ struct SidebarView: View {
             SidebarButton(title: "Shortcuts", image: "keyboard.fill", onClick: {showKeyboardShortcutas.toggle()})
 #endif
             
+            SidebarButton(title: "运行归档", image: "archivebox", onClick: { showArchives = true })
+                .sheet(isPresented: $showArchives) { ResearchArchiveView() }
             SidebarButton(title: "Settings", image: "gearshape.fill", onClick: onSettingsTap)
             
         }
