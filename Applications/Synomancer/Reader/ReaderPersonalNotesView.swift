@@ -50,6 +50,8 @@ struct ReaderPersonalNotesView: View {
     @State private var origin: ReaderDatabase.InboxItem.Origin?
     @State private var recentDays = 0
     @State private var showingThought = false
+    @State private var showingProcessed = false
+    @State private var processing: ReaderInboxEditor.Request?
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var cloud = ReaderCloudController.shared
     @State private var library: ReaderLibrary?
@@ -157,6 +159,14 @@ struct ReaderPersonalNotesView: View {
             }
         }
         .onChange(of: workspace?.tab) { _, _ in restoreSelectedTab() }
+        .sheet(item: $processing) { request in
+            if let library {
+                ReaderInboxEditor(request: request, library: library, drafts: drafts) { result in
+                    requestedNote = result
+                    Task { await refresh() }
+                }
+            }
+        }
         .sheet(isPresented: $showingThought) {
             if let library {
                 ReaderThoughtCapture(library: library, account: cloud.libraryRevision) { revision in
@@ -742,7 +752,14 @@ struct ReaderPersonalNotesView: View {
                 }
             }
             .padding(12)
-            if scope == .inbox { inboxFilters }
+            if scope == .inbox {
+                Picker("处理状态", selection: $showingProcessed) {
+                    Text("待处理").tag(false)
+                    Text("已处理").tag(true)
+                }
+                .pickerStyle(.segmented).padding(.horizontal, 10)
+                inboxFilters
+            }
             if let selectedTagID, let tag = tags.first(where: { $0.id == selectedTagID }) {
                 HStack {
                     Label(tag.name, systemImage: "tag").lineLimit(1)
@@ -828,12 +845,48 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    private func prepareInbox(_ note: ReaderPersonalNote, kind: ReaderLibrary.InboxAction.Kind) {
+        guard let library else { return }
+        let account = cloud.libraryRevision
+        Task {
+            do {
+                try await drafts.flushBeforeAppend(to: note.id)
+                let current = try await library.personalNotes()
+                guard account == cloud.libraryRevision else { return }
+                guard let source = current.first(where: { $0.id == note.id }),
+                      source.versions.count == 1, !source.current.isPrivate else { throw ReaderNoteError.versionsChanged }
+                processing = .init(source: source.current, kind: kind, account: account,
+                                   targets: current.filter { $0.id != note.id && !$0.current.isPrivate })
+            } catch {
+                if account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func inboxActions(_ note: ReaderPersonalNote, item: ReaderDatabase.InboxItem) -> some View {
+        if !item.processed {
+            Button("写文献笔记…", systemImage: "book") { prepareInbox(note, kind: .literature) }
+            Button("新建永久笔记…", systemImage: "lightbulb") { prepareInbox(note, kind: .permanent) }
+            Button("关联已有笔记…", systemImage: "link") { prepareInbox(note, kind: .link) }
+        }
+        if let result = item.latestResult, notes.contains(where: { $0.id == result && !$0.current.isPrivate }) {
+            Button("查看上次处理结果", systemImage: "arrow.up.right") { openRequestedNote(result) }
+        }
+        Button(item.processed ? "撤销处理" : "标为已处理", systemImage: item.processed ? "arrow.uturn.backward" : "checkmark.circle") {
+            editOrganization { try await $0.setNoteInInbox(note.id, pending: item.processed) }
+        }
+    }
+
     @ViewBuilder
     private func noteActions(_ note: ReaderPersonalNote) -> some View {
         if !note.current.isPrivate {
-            let pending = inbox[note.id]?.processed == false
-            Button(pending ? "标为已处理" : "加入收件箱", systemImage: pending ? "checkmark.circle" : "tray.and.arrow.down") {
-                editOrganization { try await $0.setNoteInInbox(note.id, pending: !pending) }
+            if let item = inbox[note.id] {
+                inboxActions(note, item: item)
+            } else {
+                Button("加入收件箱", systemImage: "tray.and.arrow.down") {
+                    editOrganization { try await $0.setNoteInInbox(note.id, pending: true) }
+                }
             }
         }
         Button(note.isPinned ? "Unpin Note" : "Pin Note", systemImage: note.isPinned ? "pin.slash" : "pin") {
@@ -909,7 +962,7 @@ struct ReaderPersonalNotesView: View {
             case .privateNotes: guard note.current.isPrivate else { return false }
             case .conflicts: guard note.versions.count > 1, !note.current.isPrivate else { return false }
             case .inbox:
-                guard !note.current.isPrivate, let item = inbox[note.id], !item.processed,
+                guard !note.current.isPrivate, let item = inbox[note.id], item.processed == showingProcessed,
                       origin == nil || item.origin == origin,
                       recentDays == 0 || item.captured >= Date.now.addingTimeInterval(-Double(recentDays) * 86400)
                 else { return false }
@@ -1239,6 +1292,15 @@ struct ReaderPersonalNotesView: View {
                              markdownFolder: note.current.isPrivate ? nil : markdownFolder,
                              gitLibrary: library, githubBinding: githubBinding, gitSync: cloud.progressRevision)
             .id(id)
+            .safeAreaInset(edge: .bottom) {
+                if let item = inbox[id], !note.current.isPrivate {
+                    HStack {
+                        Label(item.processed ? "已处理" : "收件箱", systemImage: "tray").foregroundStyle(.secondary)
+                        Spacer()
+                        Menu("处理笔记") { inboxActions(note, item: item) }.fixedSize()
+                    }.padding(8).background(.bar)
+                }
+            }
         } else {
             ContentUnavailableView("Select a Note", systemImage: "note.text")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1480,6 +1542,119 @@ struct ReaderPersonalNotesView: View {
                 guard account == cloud.libraryRevision else { return }
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct ReaderInboxEditor: View {
+    typealias Action = ReaderLibrary.InboxAction
+    struct Request: Identifiable {
+        let id = UUID()
+        let source: ReaderNoteRevision
+        let kind: Action.Kind
+        let account: UUID
+        let targets: [ReaderPersonalNote]
+    }
+
+    let request: Request
+    let library: ReaderLibrary
+    let drafts: ReaderNoteDrafts
+    let saved: (UUID) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var markdown = ""
+    @State private var targetID: UUID?
+    @State private var excerptID: UUID?
+    @State private var saving = false
+    @State private var issue: String?
+    private let cloud = ReaderCloudController.shared
+
+    private var target: ReaderNoteRevision? {
+        request.targets.first { $0.id == targetID }?.current
+    }
+
+    private var heading: String {
+        switch request.kind {
+        case .literature: "写文献笔记"
+        case .permanent: "新建永久笔记"
+        case .link: "关联已有笔记"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: heading).font(.title2.bold())
+            Text(verbatim: request.source.title).font(.headline).lineLimit(2)
+            if let excerpts = request.source.excerpts, !excerpts.isEmpty {
+                Picker("原文", selection: $excerptID) {
+                    ForEach(excerpts) { excerpt in
+                        Text("\(excerpt.draft.bookTitle) · \(excerpt.draft.target.label)").tag(Optional(excerpt.id))
+                    }
+                    Text("仅关联来源笔记").tag(nil as UUID?)
+                }
+            }
+            if let excerpt = request.source.excerpts?.first(where: { $0.id == excerptID }) {
+                preview(excerpt.draft.quote.isEmpty ? "仅保留原文位置" : excerpt.draft.quote)
+            } else {
+                preview(request.source.markdown)
+            }
+            if request.kind == .link {
+                ReaderNoteDestinationPicker(notes: request.targets, selection: $targetID)
+                Text("在所选笔记末尾追加来源链接和选定的摘录。").font(.caption)
+            } else {
+                TextField(request.kind == .permanent ? "核心观点（作为标题）" : "标题", text: $title)
+                    .textFieldStyle(.roundedBorder)
+                Text("正文会保留来源链接和选定的摘录。可按需编辑以下 Markdown 模板。")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $markdown).frame(minHeight: 115, idealHeight: 180)
+            }
+            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+            HStack {
+                Button("稍后处理") { dismiss() }
+                Spacer()
+                Button("保存并完成处理") { save() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(request.kind == .link ? target == nil : title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .disabled(saving)
+        .padding()
+        .frame(idealWidth: 520)
+        .interactiveDismissDisabled(saving)
+        .onAppear {
+            title = request.kind == .literature ? request.source.title : ""
+            markdown = request.kind.template
+            excerptID = request.source.excerpts?.first?.id
+        }
+        .onChange(of: cloud.libraryRevision) { dismiss() }
+    }
+
+    private func preview(_ text: String) -> some View {
+        ScrollView {
+            Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(minHeight: 50, idealHeight: 80, maxHeight: 110)
+    }
+
+    private func save() {
+        guard !saving, request.account == cloud.libraryRevision else { return }
+        let destination = target
+        let action = Action(operation: request.id, sourceRevision: request.source.id, excerptID: excerptID,
+                            kind: request.kind, title: title, body: markdown, targetRevision: destination?.id)
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await drafts.flushBeforeAppend(to: request.source.noteID)
+                if let destination { try await drafts.flushBeforeAppend(to: destination.noteID) }
+                guard request.account == cloud.libraryRevision else { return }
+                let result = try await library.processInbox(action)
+                guard request.account == cloud.libraryRevision else { return }
+                drafts.didSaveNote()
+                dismiss()
+                saved(result.noteID)
+            } catch ReaderNoteError.versionsChanged {
+                issue = "来源、目标或处理状态已变化。请保留输入内容，关闭后重新核对最新版本。"
+            } catch { issue = error.localizedDescription }
         }
     }
 }

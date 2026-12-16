@@ -7126,7 +7126,90 @@ struct ReaderLibraryTests {
         _ = try await reopened.saveExcerpt(pdf, comment: "", to: nil, title: "PDF", operation: UUID(), inbox: true)
         let more = try await reopened.noteInbox()
         precondition(more.count == 4 && more[operation]?.processed == false)
+        try await checkInboxProcessing(folder: folder, pdf: first, epub: second, thought: thought)
         print("PASS offline inbox, capture rollback, restart, replay, PDF and EPUB navigation, thought and independent captures")
+    }
+
+    private static func checkInboxProcessing(folder: URL, pdf: ReaderNoteRevision, epub: ReaderNoteRevision,
+                                             thought: ReaderNoteRevision) async throws {
+        let library = ReaderLibrary(root: folder)
+        let request = ReaderLibrary.InboxAction(operation: UUID(), sourceRevision: pdf.id, excerptID: pdf.excerpts!.first!.id,
+                                                kind: .literature, title: "文献笔记", body: "## 复述\n\n摘要\n\n## 判断\n\n待核对",
+                                                targetRevision: nil)
+        var db: OpaquePointer?
+        precondition(sqlite3_open(folder.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER interrupt_result BEFORE UPDATE ON reader_note_inbox BEGIN SELECT RAISE(ABORT,'fail'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            _ = try await library.processInbox(request)
+            preconditionFailure("A partial result escaped rollback")
+        } catch {}
+        let pending = try await library.noteInbox()
+        let queued = try await library.pendingCloudChanges()
+        precondition(pending[pdf.noteID]?.processed == false && pending[pdf.noteID]?.latestResult == nil)
+        precondition(!queued.contains { $0.id == request.operation.uuidString })
+        precondition(sqlite3_exec(db, "DROP TRIGGER interrupt_result", nil, nil, nil) == SQLITE_OK)
+        let card = try await library.processInbox(request)
+        precondition(card.markdown.contains("synomancer-kind: literature") && card.excerpts?.first?.draft == pdf.excerpts?.first?.draft)
+        precondition(card.wikiLinkBindings?.first?.targetNoteID == pdf.noteID)
+        let reopened = ReaderLibrary(root: folder)
+        let replay = try await reopened.processInbox(request)
+        let done = try await reopened.noteInbox()
+        precondition(replay == card && done[pdf.noteID]?.processed == true && done[pdf.noteID]?.latestResult == card.noteID)
+        try await reopened.setNoteInInbox(pdf.noteID, pending: true)
+        _ = try await reopened.processInbox(request)
+        let undone = try await reopened.noteInbox()
+        precondition(undone[pdf.noteID]?.processed == false)
+        let permanent = try await reopened.processInbox(.init(operation: UUID(), sourceRevision: epub.id,
+            excerptID: epub.excerpts!.first!.id, kind: .permanent, title: "独立观点", body: "## 适用条件\n\n条件", targetRevision: nil))
+        precondition(permanent.markdown.contains("## 依据") && permanent.excerpts?.first?.draft == epub.excerpts?.first?.draft)
+        let stale = ReaderLibrary.InboxAction(operation: UUID(), sourceRevision: thought.id, excerptID: nil,
+                                             kind: .link, title: "", body: "", targetRevision: card.id)
+        let edited = try await reopened.savePersonalNote(noteID: card.noteID, revisionID: UUID(), baseID: card.id,
+                                                         title: "Edited", source: card.source)
+        do {
+            _ = try await reopened.processInbox(stale)
+            preconditionFailure("Appended to stale target")
+        } catch ReaderNoteError.versionsChanged {}
+        let linked = try await reopened.processInbox(.init(operation: UUID(), sourceRevision: thought.id, excerptID: nil,
+                                                            kind: .link, title: "", body: "", targetRevision: edited.id))
+        precondition(linked.source.starts(with: edited.source) && linked.noteID == edited.noteID)
+        precondition(linked.wikiLinkBindings?.last?.targetNoteID == thought.noteID && linked.excerpts == edited.excerpts)
+        let originals = try await reopened.personalNotes()
+        precondition(originals.first { $0.id == pdf.noteID }?.current == pdf)
+        do {
+            _ = try await reopened.processInbox(.init(operation: request.operation, sourceRevision: pdf.id,
+                excerptID: request.excerptID, kind: .literature, title: "Other", body: "", targetRevision: nil))
+            preconditionFailure("Operation reused for changed payload")
+        } catch ReaderFailure.invalidCloudData {}
+        let fresh = try await reopened.captureThought("草稿", operation: UUID())
+        let old = ReaderLibrary.InboxAction(operation: UUID(), sourceRevision: fresh.id, excerptID: nil,
+                                            kind: .permanent, title: "观点", body: "", targetRevision: nil)
+        let updated = try await reopened.savePersonalNote(noteID: fresh.noteID, revisionID: UUID(), baseID: fresh.id,
+                                                         title: "新版本", source: Data("改写".utf8))
+        do {
+            _ = try await reopened.processInbox(old)
+            preconditionFailure("Stale source accepted")
+        } catch ReaderNoteError.versionsChanged {}
+        let fenced = try await reopened.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                        title: "Fence", source: Data("~~~swift\n".utf8))
+        do {
+            _ = try await reopened.processInbox(.init(operation: UUID(), sourceRevision: updated.id, excerptID: nil,
+                kind: .link, title: "", body: "", targetRevision: fenced.id))
+            preconditionFailure("Inserted a backlink into code")
+        } catch ReaderAIAnswer.InsertionError.openCodeFence {}
+        let privateNote = try await reopened.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                              title: "Private", source: Data("私密".utf8), privateNote: true)
+        do {
+            _ = try await reopened.processInbox(.init(operation: UUID(), sourceRevision: updated.id, excerptID: nil,
+                kind: .link, title: "", body: "", targetRevision: privateNote.id))
+            preconditionFailure("A private note was modified")
+        } catch ReaderNoteError.versionsChanged {}
+        let final = try await reopened.noteInbox()
+        precondition(final[fresh.noteID]?.processed == false && final[fresh.noteID]?.latestResult == nil)
+        print("PASS inbox operation collision, stale source, open code fence, private target and pending state")
+        print("PASS inbox processing rollback, stable links, excerpt anchors, replay after undo and stale destination")
     }
 
     private static func checkBookExcerpts(in root: URL) async throws {

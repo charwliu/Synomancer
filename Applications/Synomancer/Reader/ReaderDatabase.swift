@@ -227,6 +227,13 @@ final class ReaderDatabase {
                 relative_path TEXT NOT NULL UNIQUE,
                 PRIMARY KEY (book_id, generation)
             );
+            CREATE TABLE IF NOT EXISTS reader_inbox_results (
+                operation TEXT PRIMARY KEY NOT NULL,
+                source_note TEXT NOT NULL,
+                target_note TEXT NOT NULL,
+                request_digest BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS reader_inbox_results_by_source ON reader_inbox_results(source_note);
             CREATE TABLE IF NOT EXISTS reader_note_inbox (
                 operation TEXT PRIMARY KEY NOT NULL,
                 note_id TEXT UNIQUE NOT NULL,
@@ -255,10 +262,40 @@ final class ReaderDatabase {
         let captured: Date
         let origin: Origin
         let processed: Bool
+        let latestResult: UUID?
+    }
+
+    func inboxResult(_ operation: UUID, digest: Data) throws -> UUID? {
+        try withStatement("SELECT target_note, request_digest FROM reader_inbox_results WHERE operation = ?") {
+            try bind(operation.uuidString, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard let target = text($0, 0).flatMap(UUID.init(uuidString:)),
+                      data($0, 1) == digest else { throw ReaderFailure.invalidCloudData }
+                return target
+            default: throw failure
+            }
+        }
+    }
+
+    func finishInboxItem(_ note: UUID, target: UUID, operation: UUID, digest: Data) throws {
+        try withStatement("INSERT INTO reader_inbox_results(operation, source_note, target_note, request_digest) VALUES (?, ?, ?, ?)") {
+            try bind(operation.uuidString, at: 1, $0)
+            try bind(note.uuidString, at: 2, $0)
+            try bind(target.uuidString, at: 3, $0)
+            try bind(digest, at: 4, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+        try setInboxProcessed(true, note: note)
     }
 
     func noteInbox() throws -> [UUID: InboxItem] {
-        try withStatement("SELECT operation, note_id, captured, origin, processed FROM reader_note_inbox") { statement in
+        try withStatement("""
+            SELECT operation, note_id, captured, origin, processed,
+                   (SELECT target_note FROM reader_inbox_results WHERE source_note = note_id ORDER BY rowid DESC LIMIT 1)
+            FROM reader_note_inbox
+            """) { statement in
             var result = [UUID: InboxItem]()
             while true {
                 switch sqlite3_step(statement) {
@@ -269,7 +306,8 @@ final class ReaderDatabase {
                           let origin = text(statement, 3).flatMap(InboxItem.Origin.init(rawValue:)) else { throw failure }
                     result[note] = .init(operation: operation,
                                          captured: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
-                                         origin: origin, processed: sqlite3_column_int(statement, 4) != 0)
+                                         origin: origin, processed: sqlite3_column_int(statement, 4) != 0,
+                                         latestResult: text(statement, 5).flatMap(UUID.init(uuidString:)))
                 default: throw failure
                 }
             }

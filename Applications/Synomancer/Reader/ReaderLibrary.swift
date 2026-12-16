@@ -4215,6 +4215,104 @@ actor ReaderLibrary {
         }
     }
 
+    struct InboxAction: Codable, Sendable {
+        enum Kind: String, Codable, Sendable {
+            case literature, permanent, link
+
+            var template: String {
+                switch self {
+                case .literature: "## 复述\n\n\n## 判断\n\n"
+                case .permanent: "## 适用条件\n\n\n## 相关笔记\n\n"
+                case .link: ""
+                }
+            }
+        }
+
+        let operation: UUID
+        let sourceRevision: UUID
+        let excerptID: UUID?
+        let kind: Kind
+        let title: String
+        let body: String
+        let targetRevision: UUID?
+    }
+
+    func processInbox(_ action: InboxAction) throws -> ReaderNoteRevision {
+        let database = try store()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let digest = Data(SHA256.hash(data: try encoder.encode(action)))
+        return try database.transaction {
+            let operation = action.operation
+            if let target = try database.inboxResult(operation, digest: digest) {
+                guard let saved = try database.read(.noteRevision, id: operation.uuidString, as: ReaderNoteRevision.self),
+                      saved.noteID == target, try database.notePhase(target) == .active else { throw ReaderNoteError.unavailable }
+                return saved
+            }
+            let notes = try personalNotes()
+            func checked(_ revision: UUID) throws -> ReaderNoteRevision {
+                guard let note = notes.first(where: { $0.current.id == revision }),
+                      note.versions.count == 1, !note.current.isPrivate else { throw ReaderNoteError.versionsChanged }
+                return note.current
+            }
+            let original = try checked(action.sourceRevision)
+            guard try database.noteInbox()[original.noteID]?.processed == false,
+                  try !database.hasRecordHistory(.noteRevision, id: operation.uuidString),
+                  (action.kind == .link) == (action.targetRevision != nil) else { throw ReaderNoteError.versionsChanged }
+            let parent = try action.targetRevision.map(checked)
+            guard parent?.noteID != original.noteID else { throw ReaderNoteError.invalidExcerpt }
+            let title = parent?.title ?? action.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            var bytes: Data
+            if let parent {
+                if let line = ReaderAIAnswer.unclosedCodeFence(in: parent.markdown) {
+                    throw ReaderAIAnswer.InsertionError.openCodeFence(line: line)
+                }
+                bytes = parent.source
+                bytes.append(contentsOf: "\n\n".utf8)
+            } else {
+                guard !title.isEmpty else { throw ReaderNoteError.unavailable }
+                bytes = Data("---\nsynomancer-kind: \(action.kind.rawValue)\n---\n\n".utf8)
+                if action.kind == .permanent {
+                    let point = title.split(whereSeparator: \.isNewline).joined(separator: " ")
+                    bytes.append(contentsOf: "## 观点\n\n\(point)\n\n## 依据\n\n".utf8)
+                } else {
+                    bytes.append(contentsOf: "## 原文\n\n".utf8)
+                }
+            }
+            let linkStart = bytes.count
+            bytes.append(contentsOf: "[[\(original.noteID.uuidString)|来源笔记]]".utf8)
+            let link = ReaderNoteLinkBinding(source: linkStart..<bytes.count, targetNoteID: original.noteID, targetBlock: nil)
+            var excerpt: ReaderNoteExcerpt?
+            if let id = action.excerptID {
+                guard let selected = original.excerpts?.first(where: { $0.id == id }),
+                      selected.validates(in: original.source) else { throw ReaderNoteError.invalidExcerpt }
+                try validateExcerptSource(selected.draft)
+                bytes.append(contentsOf: "\n\n".utf8)
+                let start = bytes.count
+                bytes.append(selected.draft.markdown(comment: ""))
+                excerpt = ReaderNoteExcerpt(id: operation, noteBytes: start..<bytes.count, draft: selected.draft,
+                                            comment: "", replacement: selected.replacement)
+            }
+            if !action.body.isEmpty { bytes.append(contentsOf: "\n\n\(action.body)".utf8) }
+            if let line = ReaderAIAnswer.unclosedCodeFence(in: String(decoding: bytes, as: UTF8.self)) {
+                throw ReaderAIAnswer.InsertionError.openCodeFence(line: line)
+            }
+            let destination = parent?.noteID ?? operation
+            if parent == nil {
+                guard !notes.contains(where: { $0.id == destination }),
+                      try database.notePhase(destination) == .active else { throw ReaderNoteError.versionsChanged }
+            }
+            let embeds = try automaticNoteEmbeds(in: bytes, noteID: destination, privateNote: false, database: database)
+            let revision = try ReaderNoteRevision(id: operation, noteID: destination,
+                                                  parents: parent.map { [$0] } ?? [], title: title, source: bytes,
+                                                  excerpt: excerpt, confirming: link, embedding: embeds)
+            try Task.checkCancellation()
+            try saveNoteRevision(revision, in: database)
+            try database.finishInboxItem(original.noteID, target: revision.noteID, operation: operation, digest: digest)
+            return revision
+        }
+    }
+
     func captureThought(_ text: String, operation: UUID) throws -> ReaderNoteRevision {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ReaderNoteError.unavailable }
@@ -4361,6 +4459,28 @@ actor ReaderLibrary {
         try database.savePayload(revision.encodedForStorage(), kind: .noteRevision, id: revision.id.uuidString)
     }
 
+    private func validateExcerptSource(_ draft: ReaderNoteExcerptDraft) throws {
+        let captured = try citedBookEdition(for: draft.citation)
+        if captured.book.format == .pdf, !draft.quote.isEmpty {
+            let file: URL
+            let savedPages: [String]?
+            if case .pdf(let revision) = captured.content {
+                file = try self.file(for: revision)
+                savedPages = revision.pages
+            } else {
+                file = try self.file(for: captured.book)
+                savedPages = nil
+            }
+            guard let document = PDFDocument(url: file), !document.isLocked,
+                  !document.isEncrypted, document.allowsCopying else { throw ReaderAINoteCitationError.protectedPDF }
+            let pages = savedPages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
+            let fingerprint = captured.file.fingerprint
+            guard ReaderAIPDFCitation.resolve(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
+                    || ReaderAIPDFCitation.resolveOCR(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
+            else { throw ReaderAINoteCitationError.passageUnavailable }
+        }
+    }
+
     func saveExcerpt(_ draft: ReaderNoteExcerptDraft, comment: String, to noteID: UUID?, title: String,
                      operation: UUID, notebookID: UUID? = nil, inbox: Bool = false) throws -> ReaderNoteRevision {
         guard !inbox || noteID == nil else { throw ReaderNoteError.invalidExcerpt }
@@ -4375,25 +4495,7 @@ actor ReaderLibrary {
                       excerpt.comment.utf8.elementsEqual(comment.utf8) else { throw ReaderFailure.invalidCloudData }
                 return saved
             }
-            let captured = try citedBookEdition(for: draft.citation)
-            if captured.book.format == .pdf, !draft.quote.isEmpty {
-                let file: URL
-                let savedPages: [String]?
-                if case .pdf(let revision) = captured.content {
-                    file = try self.file(for: revision)
-                    savedPages = revision.pages
-                } else {
-                    file = try self.file(for: captured.book)
-                    savedPages = nil
-                }
-                guard let document = PDFDocument(url: file), !document.isLocked,
-                      !document.isEncrypted, document.allowsCopying else { throw ReaderAINoteCitationError.protectedPDF }
-                let pages = savedPages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
-                let fingerprint = captured.file.fingerprint
-                guard ReaderAIPDFCitation.resolve(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
-                        || ReaderAIPDFCitation.resolveOCR(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
-                else { throw ReaderAINoteCitationError.passageUnavailable }
-            }
+            try validateExcerptSource(draft)
             let parent: ReaderNoteRevision?
             if let noteID {
                 guard let note = try personalNotes().first(where: { $0.id == noteID }) else { throw ReaderNoteError.unavailable }
