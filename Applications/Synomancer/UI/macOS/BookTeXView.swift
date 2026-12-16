@@ -51,7 +51,7 @@ struct BookTeXView: View {
                 Spacer()
                 Button("关闭") { dismiss() }.disabled(operation != nil)
             }
-            Text("仅编译 main.tex、unit-编号.tex 和 assets/figure-编号.png。两轮 XeLaTeX 后生成纵向 A4，新建 PDF 目录，保留已有版本。")
+            Text("仅编译 main.tex、unit-编号.tex 和 assets/figure-编号.png。两轮 XeLaTeX 后生成纵向 A4。当前目录未提供版本条件替换，PDF 将写入新目录，重名时自动另存。")
             if registration.isEmpty { Text("TeX 可用，PDF 待编译。请在设置的书库页启用 XeLaTeX。") }
             Button("选择工程目录…", action: choose).disabled(operation != nil)
             if let preview, let directory {

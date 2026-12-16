@@ -40,7 +40,44 @@ struct BookTeXTests {
         let url = try BookTeXPublication.publish(result, job: job, directory: root) { true }
         let original = try Data(contentsOf: url)
         precondition(original == result.pdf)
-        reject { try BookTeXPublication.publish(result, job: job, directory: root) { true } }
+        let duplicate = try BookTeXPublication.publish(result, job: job, directory: root) { true }
+        let saved = try Data(contentsOf: duplicate)
+        precondition(duplicate != url && saved == original)
+        try fm.removeItem(at: duplicate.deletingLastPathComponent())
+
+        let provider = BookVersionFixture()
+        let target = root.appending(path: "PDF-fixture")
+        let kind = BookPublication.Kind.pdf(sourceSHA256: job.input.digest)
+        let preview = try BookPublication.Preview.load(target, kind: kind, provider: provider)!
+        let stale = preview.confirmReplacement()
+        provider.editElsewhere()
+        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: stale) { true } }
+        let wrongSource = try BookPublication.Preview.load(target, kind: .pdf(sourceSHA256: "changed"), provider: provider)!
+        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: wrongSource.confirmReplacement()) { true } }
+        let approval = try BookPublication.Preview.load(target, kind: kind, provider: provider)!.confirmReplacement()
+        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: approval) { false } }
+        precondition(provider.saved == nil)
+        let replaced = try BookTeXPublication.publish(result, job: job, directory: root, replacing: approval) { true }
+        precondition(replaced == target.appending(path: "main.pdf") && provider.saved?.files["main.pdf"] == original)
+        reject { try BookTeXPublication.publish(result, job: job, directory: root, replacing: approval) { true } }
+        print("PASS simulated PDF version conflict, source binding, revocation, confirmed replacement and replay rejection")
+
+        var visits = 0
+        reject {
+            try BookTeXPublication.publish(result, job: job, directory: root) {
+                visits += 1
+                if visits == 2 {
+                    let stage = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                        .first { $0.lastPathComponent.hasPrefix(".publish-") }!
+                    let staged = stage.appending(path: "main.pdf")
+                    try fm.removeItem(at: staged)
+                    try fm.createSymbolicLink(at: staged, withDestinationURL: url)
+                }
+                return true
+            }
+        }
+        precondition(visits == 2)
+        print("PASS staged PDF symlink rejected even with identical bytes")
         print("PASS actual Chinese XeLaTeX A4, cancellation and exclusive publication")
 
         let retry = BookTeX.Request(id: UUID(), compiler: compiler, input: job.input)

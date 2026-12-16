@@ -71,6 +71,30 @@ import Foundation
         let rows = try await pad.draft(complete)
         precondition(complete.issues == 1 && complete.phase == .draft && rows.map(\.translation) == packet.translations)
         let published = try BookTranslationExport.publish(complete, blocks: rows, parent: root)
+        let sameID = UUID()
+        let destinations = try await withThrowingTaskGroup(of: URL.self) { group in
+            for index in 0..<2 {
+                group.addTask {
+                    let content = Data("device-\(index)".utf8)
+                    let files = ["main.tex": content, "unit-1.tex": content, "README.txt": content,
+                                 "review.txt": content, "coverage.txt": content, "glossary.txt": content]
+                    return try BookPublication(kind: .project(complete.id), files: files).publish(in: root, id: sameID)
+                }
+            }
+            var output = Set<URL>()
+            for try await folder in group { output.insert(folder) }
+            return output
+        }
+        precondition(destinations.count == 2)
+        var authors = Set<String>()
+        for folder in destinations {
+            let main = try String(contentsOf: folder.appending(path: "main.tex"), encoding: .utf8)
+            let chapter = try String(contentsOf: folder.appending(path: "unit-1.tex"), encoding: .utf8)
+            precondition(main == chapter)
+            authors.insert(main)
+        }
+        precondition(authors == ["device-0", "device-1"])
+        print("PASS concurrent same-name publication preserves both complete projects")
         precondition(FileManager.default.fileExists(atPath: published.appending(path: "main.tex").path))
         print("PASS restart, duplicate, conflicting prefix, provenance, rollback, gaps and LaTeX publication")
 

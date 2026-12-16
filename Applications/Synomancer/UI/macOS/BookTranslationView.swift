@@ -170,7 +170,7 @@ struct BookTranslationView: View {
                             proof = job
                         }
                     }
-                    Button("导出未校对 LaTeX 工程") { export(job) }
+                    Button("另存未校对 LaTeX 工程") { export(job) }
                 } else if job.phase == .running {
                     Button("暂停") { perform { try await BookTranslationWorker.shared.stop(job, cancel: false, store: try await checked()) } }
                 } else {

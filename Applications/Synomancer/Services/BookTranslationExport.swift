@@ -47,7 +47,7 @@ enum BookTranslationExport {
         }
     }
 
-    private static func render(_ block: BookTranslation.Block, stage: URL) throws -> String {
+    private static func render(_ block: BookTranslation.Block, files: inout [String: Data]) -> String {
         let text = escape(block.translation ?? "【缺少正文】")
         guard let layout = block.structure else { return text }
         switch layout.kind {
@@ -64,7 +64,7 @@ enum BookTranslationExport {
             }
             if let data = layout.png {
                 let name = "assets/figure-\(block.id + 1).png"
-                try data.write(to: stage.appending(path: name), options: .withoutOverwriting)
+                files[name] = data
                 let graphics = "\\includegraphics[width=0.82\\linewidth,height=0.55\\textheight,keepaspectratio]{" + name + "}"
                 return "\\begin{center}" + graphics + "\\end{center}"
             }
@@ -103,20 +103,17 @@ enum BookTranslationExport {
 
     static func publish(_ job: BookTranslation, blocks: [BookTranslation.Block], parent: URL,
                         edition requested: String = "未校对稿", digest: String? = nil,
-                        catalog: BookTranslation.Catalog? = nil) throws -> URL {
+                        catalog: BookTranslation.Catalog? = nil,
+                        replacing approval: BookPublication.Approval? = nil) throws -> URL {
         let coverage = try BookTranslationCoverage(job: job, blocks: blocks, catalog: catalog)
         let edition = requested == "校对稿" && coverage.needsReview ? "修订稿 · 待核对" : requested
         guard job.phase == .draft, blocks.count == job.total, blocks.enumerated().allSatisfy({
             $0.offset == $0.element.id && $0.element.unit >= 0 && ($0.element.fixed || $0.element.translation != nil || $0.element.issue != nil)
         }) else { throw TranslationFailure("译书检查点不完整。") }
-        let fm = FileManager.default
-        let stage = parent.appending(path: ".draft-" + UUID().uuidString)
-        try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: stage) }
-        try fm.createDirectory(at: stage.appending(path: "assets"), withIntermediateDirectories: false)
+        var files = [String: Data]()
         func write(_ name: String, _ text: String) throws {
             try Task.checkCancellation()
-            try Data(text.utf8).write(to: stage.appending(path: name), options: .withoutOverwriting)
+            files[name] = Data(text.utf8)
         }
         // Only generated numeric destinations reach TeX. Model output and book URLs
         // never supply a command, filename or destination name.
@@ -190,7 +187,7 @@ enum BookTranslationExport {
                     if cell.position + 1 == cell.count { body += "\\end{longtable}\n" }
                     continue
                 }
-                let value = try render(block, stage: stage)
+                let value = render(block, files: &files)
                 let inline = block.structure?.inline == true && block.structure?.formula != nil
                 let following = i + 1 < group.count ? group[i + 1].structure : nil
                 let sameParagraph = block.structure?.paragraph != nil && block.structure?.paragraph == following?.paragraph
@@ -210,8 +207,7 @@ enum BookTranslationExport {
         if let digest { try write("revision.txt", "SHA-256 · 修订稿段落清单\n" + digest + "\n") }
         try write("README.txt", "\(edition) · 任务 \(job.id) · 修订 \(job.revision)\n以 XeLaTeX 编译 main.tex 两次，禁用 shell escape。需要 ctexbook 和 Fandol。\(tables ? "表格还需要 tabularray。" : "")\n")
         try Task.checkCancellation()
-        let target = parent.appending(path: "Translation-\(job.id)-\(UUID().uuidString.prefix(8))")
-        try fm.moveItem(at: stage, to: target)
-        return target
+        return try BookPublication(kind: .project(job.id), files: files)
+            .publish(in: parent, id: UUID(), replacing: approval)
     }
 }

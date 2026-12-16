@@ -63,6 +63,64 @@ struct TranslationCoverageTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = try BookTranslationExport.publish(job, blocks: blocks, parent: root,
                                                        edition: "校对稿", catalog: tally)
+        let kind = BookPublication.Kind.project(job.id)
+        let provider = BookVersionFixture()
+        let target = root.appending(path: "Translation-fixture")
+        let unsupported = try BookPublication.Preview.load(target, kind: kind, provider: nil)
+        precondition(unsupported == nil)
+        let preview = try BookPublication.Preview.load(target, kind: kind, provider: provider)!
+        provider.editElsewhere()
+        do {
+            _ = try BookTranslationExport.publish(job, blocks: blocks, parent: root, replacing: preview.confirmReplacement())
+            fatalError("Remote edit lost")
+        } catch BookPublication.Failure.conflict {}
+        let approval = try BookPublication.Preview.load(target, kind: kind, provider: provider)!.confirmReplacement()
+        do {
+            _ = try BookTranslationExport.publish(job, blocks: blocks, parent: folder, replacing: approval)
+            fatalError("Target redirected")
+        } catch BookPublication.Failure.conflict {}
+        let foreignTarget = URL(string: "https://fixture.invalid" + target.path)!
+        let foreignApproval = try BookPublication.Preview.load(foreignTarget, kind: kind, provider: provider)!.confirmReplacement()
+        do {
+            _ = try BookTranslationExport.publish(job, blocks: blocks, parent: root, replacing: foreignApproval)
+            fatalError("Accepted same path on another provider")
+        } catch BookPublication.Failure.conflict {}
+        precondition(provider.saved == nil)
+        let replacement = try BookTranslationExport.publish(job, blocks: blocks, parent: root, replacing: approval)
+        precondition(replacement == target && provider.saved?.files["unit-2.tex"] != nil)
+        let package = provider.saved!
+        do {
+            _ = try package.publish(in: root, id: UUID()) {
+                let stage = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    .first { $0.lastPathComponent.hasPrefix(".publish-") }!
+                try Data("foreign".utf8).write(to: stage.appending(path: "unit-1.tex"))
+            }
+            fatalError("Altered chapter published")
+        } catch BookPublication.Failure.incomplete {}
+        let fm = FileManager.default
+        let moved = root.appending(path: "moved")
+        var replacementFolder: URL?
+        do {
+            _ = try package.publish(in: root, id: UUID()) {
+                let stage = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    .first { $0.lastPathComponent.hasPrefix(".publish-") }!
+                try fm.moveItem(at: stage, to: moved)
+                try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+                try Data("unrelated".utf8).write(to: stage.appending(path: "keep.txt"))
+                replacementFolder = stage
+            }
+            fatalError("Replaced staging directory published")
+        } catch BookPublication.Failure.incomplete {}
+        let foreign = try String(contentsOf: replacementFolder!.appending(path: "keep.txt"), encoding: .utf8)
+        precondition(foreign == "unrelated")
+        let occupied = UUID()
+        let link = root.appending(path: "Translation-\(job.id)-\(occupied)")
+        try fm.createSymbolicLink(at: link, withDestinationURL: folder)
+        let other = try package.publish(in: root, id: occupied)
+        let destination = try fm.destinationOfSymbolicLink(atPath: link.path)
+        precondition(other != link && destination == folder.path)
+        print("PASS staging substitution preserves unrelated directory and occupied symlink triggers save-as")
+        print("PASS unsupported provider, project conflict, approved target binding, simulated commit and tampered chapter rejection")
         let review = try String(contentsOf: folder.appending(path: "review.txt"), encoding: .utf8)
         let manifest = try String(contentsOf: folder.appending(path: "coverage.txt"), encoding: .utf8)
         precondition(review.contains("修订稿 · 待核对") && review.contains("目录引用失效") &&

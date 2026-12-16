@@ -2,6 +2,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
-swiftc -swift-version 6 Applications/Synomancer/Services/BookTeX{,Client}.swift \
-    Tools/BookTeXService/TeXRunner.swift Tests/BookTeXTests.swift -o .build/BookTeXTests
+swiftc -swift-version 6 Applications/Synomancer/Services/{BookTeX,BookTeXClient,BookPublication}.swift \
+    Tools/BookTeXService/TeXRunner.swift Tests/BookVersionFixture.swift Tests/BookTeXTests.swift -o .build/BookTeXTests
 .build/BookTeXTests

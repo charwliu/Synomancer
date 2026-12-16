@@ -51,7 +51,7 @@ import CoreGraphics
 }
 SWIFT
 swiftc -swift-version 6 "$dir/BookTeX.swift" Tools/BookTeXService/*.swift -o "$svc/Contents/MacOS/BookTeXService"
-swiftc -swift-version 6 "$dir/BookTeX.swift" Applications/Synomancer/Services/BookTeXClient.swift "$dir/Smoke.swift" -o "$app/Contents/MacOS/BookTeXSmoke"
+swiftc -swift-version 6 "$dir/BookTeX.swift" Applications/Synomancer/Services/{BookTeXClient,BookPublication}.swift "$dir/Smoke.swift" -o "$app/Contents/MacOS/BookTeXSmoke"
 codesign -f -s "$TEX_TEST_SIGN_IDENTITY" --options runtime "$svc"
 codesign -f -s "$TEX_TEST_SIGN_IDENTITY" --options runtime --entitlements "$dir/sandbox.plist" "$app"
 "$app/Contents/MacOS/BookTeXSmoke"

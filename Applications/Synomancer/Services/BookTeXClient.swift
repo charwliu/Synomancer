@@ -74,7 +74,7 @@ enum BookTeXPublication {
     }
 
     static func publish(_ result: BookTeX.Response, job: BookTeX.Request, directory: URL,
-                        authorized: () throws -> Bool) throws -> URL {
+                        replacing approval: BookPublication.Approval? = nil, authorized: () throws -> Bool) throws -> URL {
         func checkAccess() throws {
             try Task.checkCancellation()
             guard try authorized(), try BookTeX.Input.load(directory).digest == job.input.digest else {
@@ -84,27 +84,14 @@ enum BookTeXPublication {
         let pdf = try validate(result, job: job)
         // Staging can already be visible to a file provider.
         try checkAccess()
-        let fm = FileManager.default
-        let staging = directory.appending(path: ".publish-" + UUID().uuidString)
-        let destination = directory.appending(path: "PDF-" + job.id.uuidString)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: staging) }
         let receipt = ["job": job.id.uuidString, "sourceSHA256": job.input.digest,
                        "pdfSHA256": BookTeX.digest(pdf), "engineSHA256": job.compiler.engineHash,
                        "driverSHA256": job.compiler.driverHash]
         let files = ["main.pdf": pdf, "compiler.log": Data(result.log.utf8),
                      "receipt.json": try JSONEncoder().encode(receipt)]
-        for (name, bytes) in files {
-            let url = staging.appending(path: name)
-            try bytes.write(to: url, options: .withoutOverwriting)
-            guard try Data(contentsOf: url) == bytes else { throw TeXFailure("写入核验失败。") }
-        }
-        try checkAccess()
-        try Task.checkCancellation()
-        guard renamex_np(staging.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
-            throw TeXFailure("目标冲突或目录不支持独占发布，请另存到本地后重试。")
-        }
-        return destination.appending(path: "main.pdf")
+        let package = BookPublication(kind: .pdf(sourceSHA256: job.input.digest), files: files)
+        let folder = try package.publish(in: directory, id: job.id, replacing: approval, check: checkAccess)
+        return folder.appending(path: "main.pdf")
     }
 }
 #endif

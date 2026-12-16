@@ -198,7 +198,7 @@ struct BookProofView: View {
                 }
             }
             Spacer()
-            Button("导出修订稿") { perform { try await export() } }
+            Button("另存修订稿") { perform { try await export() } }
         }.disabled(store == nil)
     }
 

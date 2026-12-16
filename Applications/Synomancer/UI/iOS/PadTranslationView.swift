@@ -127,7 +127,7 @@ struct PadTranslationView: View {
                         reading = job
                     }
                 }
-                Button("导出未校对 LaTeX 工程…") { selection = job; folderPicker = true }
+                Button("另存未校对 LaTeX 工程…") { selection = job; folderPicker = true }
             } else if job.phase == .cancelled {
                 Button("恢复接收并保留进度") {
                     perform {
