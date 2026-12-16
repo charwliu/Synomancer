@@ -740,6 +740,7 @@ actor ReaderLibrary {
     func file(for edition: ReaderDerivedEPUB) throws -> URL {
         guard try !store().isClosed(edition.generation), try derivedEPUB(edition.id, for: edition.generation) == edition
         else { throw ReaderFailure.missingBook }
+        if let migrated = try migratedRevision(edition.id, file: edition.file, scope: edition.generation) { return migrated }
         let url = try derivedFile(edition.file)
         guard FileManager.default.isReadableFile(atPath: url.path) else { throw ReaderFailure.missingBook }
         return url
@@ -978,6 +979,11 @@ actor ReaderLibrary {
                 if let document = originalPDF { try adoptOriginalPDFAnnotations(from: document, in: &book, database: database) }
                 try database.save(book, kind: .book, id: book.id)
                 if let linked {
+                    // A published original is visible before its history has committed.
+                    // Registering it here would hide the unfinished migration from retries.
+                    if try database.migration(book.generation)?.completed == false {
+                        throw ReaderFailure.storage("请先在书库设置中完成这本书的迁移。")
+                    }
                     try database.saveBookFolderPath(ReaderBookFolder.Reference(linked.location, linked.relativePath).key, for: book.generation)
                     try database.finishInboxImport(fingerprint)
                 } else if directSource == nil, !FileManager.default.fileExists(atPath: destination.path) {
@@ -1056,7 +1062,7 @@ actor ReaderLibrary {
             guard fingerprint == book.id, size == book.bytes else { throw ReaderFailure.externalBookChanged }
             return url
         }
-        if let url = try managedOriginal(for: book) { return url }
+        if try !usesMigratedOriginal(book), let url = try managedOriginal(for: book) { return url }
         guard let linked = try linkedOriginal(for: book) else { throw ReaderFailure.missingBook }
         let url = linked.source.url
         let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
@@ -1078,7 +1084,7 @@ actor ReaderLibrary {
                 return url
             }
         }
-        if let url = try managedOriginal(for: book) { return url }
+        if try !usesMigratedOriginal(book), let url = try managedOriginal(for: book) { return url }
         guard let linked = try linkedOriginal(for: book) else { throw ReaderFailure.missingBook }
         let partition = partitionRevision
         let file = try await linked.source.coordinatedRead { url, checkCancellation in
@@ -1140,6 +1146,7 @@ actor ReaderLibrary {
     func file(for revision: ReaderPDFRevision) throws -> URL {
         let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
         guard try !store().isClosed(scope) else { throw ReaderFailure.missingBook }
+        if let migrated = try migratedRevision(revision.id, file: revision.file, scope: scope) { return migrated }
         let url = try revisionFile(for: revision.file)
         guard FileManager.default.isReadableFile(atPath: url.path) else { throw ReaderFailure.missingBook }
         return url
@@ -3975,13 +3982,13 @@ actor ReaderLibrary {
         try store().markdownFolderBookmark().map(ReaderMarkdownWorkspace.resolve)
     }
 
-    private static func publishInbox(_ file: URL, in folder: URL, useInbox: Bool, name: String, format: ReaderFormat,
+    private static func publishInbox(_ file: URL, in folder: URL, useInbox: Bool, revisions: Bool = false, name: String, format: ReaderFormat,
                                      fingerprint: String, size: Int64, operation: UUID, plan: (String) throws -> Void) throws -> String {
         let base = (name as NSString).deletingPathExtension
         let stem = base.isEmpty || base.hasPrefix(".") || base.contains("/") || base.utf8.count > 170
             ? "Book-" + fingerprint.prefix(16) : base
-        let prefix = useInbox ? "Inbox/" : ""
-        return try ReaderBookFolder.withInbox(in: folder, useInbox: useInbox) { directory in
+        let prefix = revisions ? ReaderBookFolder.revisionFolder + "/" : (useInbox ? "Inbox/" : "")
+        return try ReaderBookFolder.withInbox(in: folder, useInbox: useInbox, revisions: revisions) { directory in
             func matches(_ leaf: String) throws -> Bool {
                 let fd = openat(directory, leaf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
                 guard fd >= 0 else { return false }
@@ -4053,6 +4060,168 @@ actor ReaderLibrary {
     func unlinkBookFolder() throws {
         try store().setBookFolderBookmark(nil, keepFiles: false)
         bookFolders[""] = nil
+    }
+
+    private func usesMigratedOriginal(_ book: ReaderBook) throws -> Bool {
+        let database = try store()
+        return try database.migration(book.generation)?.completed == true &&
+            database.bookFolderPath(for: book.generation) != nil
+    }
+
+    private func migratedRevision(_ id: String, file: ReaderFileIdentity, scope: ReaderBookGeneration) throws -> URL? {
+        guard let state = try store().migration(scope), state.completed,
+              let path = state.revisions[id] else { return nil }
+        guard let folder = try linkedBookFolder(state.category) else { throw ReaderBookFolder.Failure.unavailable }
+        let url = try ReaderBookFolder.file(path, in: folder.access.url)
+        try Self.verifyMigrationFile(url, file)
+        return url
+    }
+
+    private static func verifyMigrationFile(_ url: URL, _ identity: ReaderFileIdentity) throws {
+        try ReaderBookFolder.validateFile(url)
+        guard identity.isValid, try hashBookFile(url) == (identity.fingerprint, identity.bytes) else {
+            throw ReaderBookFolder.Failure.fileChanged
+        }
+    }
+
+    private struct LegacyRevision {
+        let id: String
+        let identity: ReaderFileIdentity
+        let format: ReaderFormat
+        let request: OfflineFile
+    }
+
+    private func legacyRevisions() throws -> [ReaderBookGeneration: [LegacyRevision]] {
+        let database = try store()
+        var result = [ReaderBookGeneration: [LegacyRevision]]()
+        for pdf in try database.read(.pdfRevision, as: ReaderPDFRevision.self) {
+            let scope = ReaderBookGeneration(bookID: pdf.bookID, number: pdf.libraryGeneration ?? 0)
+            result[scope, default: []].append(.init(id: pdf.id, identity: pdf.file, format: .pdf, request: .pdf(pdf)))
+        }
+        for epub in try database.read(.epubRevision, as: ReaderDerivedEPUB.self) {
+            result[epub.generation, default: []].append(.init(id: epub.id, identity: epub.file, format: .epub, request: .epub(epub)))
+        }
+        return result
+    }
+
+    private func legacyURL(_ revision: LegacyRevision) throws -> URL {
+        try revision.format == .pdf ? revisionFile(for: revision.identity) : derivedFile(revision.identity)
+    }
+
+    func legacyBooks() throws -> [ReaderBookFolder.LegacyBook] {
+        let database = try store()
+        let directory = try root().appending(path: "Books", directoryHint: .isDirectory)
+        let linked = try database.bookFolderGenerations()
+        let history = try legacyRevisions()
+        var result = [ReaderBookFolder.LegacyBook]()
+        for book in try database.read(.book, as: ReaderBook.self) where book.removedAt == nil {
+            try Task.checkCancellation()
+            guard book.generation.isValid, !linked.contains(book.generation), try !database.isClosed(book.generation) else { continue }
+            let original = Self.fileURL(book, in: directory)
+            let local = FileManager.default.isReadableFile(atPath: original.path)
+            guard local || book.originalFileUploaded != false else { continue }
+            let revisions = history[book.generation] ?? []
+            var files = [String: ReaderFileIdentity]()
+            var cloudFiles: Set<String> = local ? [] : [book.id]
+            var revisionPaths = [String: URL]()
+            var issue: String?
+            for revision in revisions {
+                guard revision.identity.isValid, files[revision.id] == nil else { issue = "修订记录无效"; continue }
+                files[revision.id] = revision.identity
+                let file = try legacyURL(revision)
+                revisionPaths[revision.id] = file
+                if !FileManager.default.isReadableFile(atPath: file.path) { cloudFiles.insert(revision.id) }
+            }
+            if let selected = book.pdfRevisionID ?? book.epubRevisionID, files[selected] == nil {
+                issue = "当前修订记录尚未同步"
+            }
+            result.append(.init(partition: partitionRevision, book: book, original: original, revisions: files,
+                                cloudFiles: cloudFiles, revisionPaths: revisionPaths, issue: issue,
+                                previous: try database.migration(book.generation)))
+        }
+        return result.sorted { $0.book.title.localizedStandardCompare($1.book.title) == .orderedAscending }
+    }
+
+    func migrateLegacyBook(_ item: ReaderBookFolder.LegacyBook, to location: ReaderBookFolder.Location,
+                           download: @Sendable (OfflineFile) async throws -> Void) async throws {
+        let database = try store()
+        let book = item.book
+        let scope = book.generation
+        func check() throws {
+            try Task.checkCancellation()
+            guard partitionRevision == item.partition else { throw ReaderFailure.cloudAccountChanged }
+            guard let current = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  current.generation == scope, current.removedAt == nil, current.title == book.title,
+                  current.pdfRevisionID == book.pdfRevisionID, current.epubRevisionID == book.epubRevisionID,
+                  current.format == book.format, current.bytes == book.bytes else { throw ReaderFailure.pdfRevisionChanged }
+            guard try !database.isClosed(scope),
+                  try database.bookFolderPath(for: scope) == nil,
+                  try database.bookFolderBookmark(location.id) == location.bookmark,
+                  try ReaderMarkdownWorkspace.resolve(location.bookmark) == location.url,
+                  try !location.id.isEmpty || database.inboxEnabled() else { throw ReaderBookFolder.Failure.unavailable }
+        }
+        guard item.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        if try usesMigratedOriginal(book) { return }
+        try check()
+        guard item.issue == nil, let folder = try linkedBookFolder(location.id) else { throw ReaderFailure.cloudFileNotReady }
+        let revisions = try legacyRevisions()[scope] ?? []
+        func matches(_ values: [LegacyRevision]) -> Bool {
+            values.count == item.revisions.count && values.allSatisfy { item.revisions[$0.id] == $0.identity }
+        }
+        guard matches(revisions) else { throw ReaderFailure.pdfRevisionChanged }
+        if !FileManager.default.isReadableFile(atPath: item.original.path) {
+            try await download(.original(book))
+            try check()
+        }
+        try Self.verifyMigrationFile(item.original, ReaderFileIdentity(book))
+        for revision in revisions {
+            let file = try legacyURL(revision)
+            if !FileManager.default.isReadableFile(atPath: file.path) {
+                try await download(revision.request)
+                try check()
+            }
+            try Self.verifyMigrationFile(file, revision.identity)
+        }
+        try check()
+        let name = book.title.components(separatedBy: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:")))
+            .joined(separator: "-")
+        let filename = name + "." + book.format.rawValue
+        var state = try database.transaction {
+            try check()
+            guard matches(try legacyRevisions()[scope] ?? []) else { throw ReaderFailure.pdfRevisionChanged }
+            if let pending = try database.migration(scope), !pending.completed {
+                guard pending.category == location.id else { throw ReaderBookFolder.Failure.unavailable }
+                return pending
+            }
+            let value = ReaderBookFolder.Migration(operation: UUID(), category: location.id, filename: filename)
+            try database.saveMigration(value, for: scope)
+            return value
+        }
+        let operation = state.operation
+        var published = [(String, ReaderFileIdentity)]()
+        for revision in revisions {
+            let file = revision.identity
+            let path = try Self.publishInbox(legacyURL(revision), in: folder.access.url, useInbox: false, revisions: true,
+                                              name: file.fingerprint + "." + revision.format.rawValue, format: revision.format,
+                                              fingerprint: file.fingerprint, size: file.bytes, operation: operation) { _ in }
+            state.revisions[revision.id] = path
+            published.append((path, file))
+        }
+        let path = try Self.publishInbox(item.original, in: folder.access.url, useInbox: location.id.isEmpty,
+                                         name: state.filename, format: book.format, fingerprint: book.id,
+                                         size: book.bytes, operation: operation) { _ in }
+        published.append((path, ReaderFileIdentity(book)))
+        for (relative, identity) in published {
+            try Self.verifyMigrationFile(ReaderBookFolder.file(relative, in: folder.access.url), identity)
+        }
+        try database.transaction {
+            try check()
+            guard try database.migration(scope)?.operation == operation,
+                  matches(try legacyRevisions()[scope] ?? []) else { throw ReaderFailure.pdfRevisionChanged }
+            try database.saveBookFolderPath(ReaderBookFolder.Reference(location.id, path).key, for: scope)
+            state.completed = true
+            try database.saveMigration(state, for: scope)
+        }
     }
 
     func moveInboxBook(_ entry: ReaderBookFolder.Entry, to category: ReaderBookFolder.Location) async throws {

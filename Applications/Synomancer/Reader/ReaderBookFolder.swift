@@ -55,6 +55,27 @@ enum ReaderBookFolder {
         let items: [Item]
     }
 
+    struct Migration: Codable, Equatable, Sendable {
+        let operation: UUID
+        let category: String
+        let filename: String
+        var revisions: [String: String] = [:]
+        var completed = false
+    }
+
+    struct LegacyBook: Identifiable, Sendable {
+        let partition: UUID
+        let book: ReaderBook
+        let original: URL
+        let revisions: [String: ReaderFileIdentity]
+        let cloudFiles: Set<String>
+        let revisionPaths: [String: URL]
+        var missing: Int { cloudFiles.count }
+        let issue: String?
+        let previous: Migration?
+        var id: String { book.generation.key }
+    }
+
     struct Move: Codable, Equatable, Sendable {
         let operation: UUID
         let scope: ReaderBookGeneration
@@ -179,7 +200,10 @@ enum ReaderBookFolder {
         return relative
     }
 
-    static func withInbox<T>(in folder: URL, useInbox: Bool = true, _ body: (Int32) throws -> T) throws -> T {
+    static let revisionFolder = ".Synomancer-Revisions"
+
+    static func withInbox<T>(in folder: URL, useInbox: Bool = true, revisions: Bool = false,
+                             _ body: (Int32) throws -> T) throws -> T {
         var error: NSError?
         var result: Result<T, Error>?
         NSFileCoordinator().coordinate(writingItemAt: folder, options: .forMerging, error: &error) { url in
@@ -188,21 +212,22 @@ enum ReaderBookFolder {
                 let root = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 guard root >= 0 else { throw Failure.unavailable }
                 defer { close(root) }
-                if !useInbox {
+                if !useInbox && !revisions {
                     guard faccessat(root, ".", W_OK, 0) == 0 else { throw CocoaError(.fileWriteNoPermission) }
                     return try body(root)
                 }
-                guard mkdirat(root, "Inbox", 0o700) == 0 || errno == EEXIST else {
+                let child = revisions ? revisionFolder : "Inbox"
+                guard mkdirat(root, child, 0o700) == 0 || errno == EEXIST else {
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
-                let directory = openat(root, "Inbox", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                let directory = openat(root, child, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 guard directory >= 0 else { throw Failure.unavailable }
                 defer { close(directory) }
                 guard faccessat(directory, ".", W_OK, 0) == 0 else { throw CocoaError(.fileWriteNoPermission) }
                 let value = try body(directory)
                 var current = stat()
                 var opened = stat()
-                guard fstat(directory, &opened) == 0, fstatat(root, "Inbox", &current, AT_SYMLINK_NOFOLLOW) == 0,
+                guard fstat(directory, &opened) == 0, fstatat(root, child, &current, AT_SYMLINK_NOFOLLOW) == 0,
                       current.st_ino == opened.st_ino, current.st_dev == opened.st_dev else { throw Failure.unavailable }
                 return value
             }

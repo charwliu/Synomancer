@@ -211,6 +211,9 @@ final class ReaderDatabase {
             CREATE TABLE IF NOT EXISTS reader_inbox_imports (
                 fingerprint TEXT PRIMARY KEY, operation TEXT NOT NULL, filename TEXT NOT NULL, target TEXT
             );
+            CREATE TABLE IF NOT EXISTS reader_book_migrations (
+                scope TEXT PRIMARY KEY NOT NULL, category TEXT NOT NULL, payload BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_inbox_moves (
                 fingerprint TEXT PRIMARY KEY NOT NULL, category TEXT NOT NULL, payload BLOB NOT NULL
             );
@@ -335,6 +338,7 @@ final class ReaderDatabase {
         try transaction {
             for sql in ["DELETE FROM reader_book_locations WHERE id=?",
                         "DELETE FROM reader_inbox_moves WHERE category=?",
+                        "DELETE FROM reader_book_migrations WHERE category=?",
                         "DELETE FROM reader_book_folder_files WHERE relative_path LIKE '/' || ? || '/%'",
                         "DELETE FROM reader_inbox_imports WHERE target LIKE '/' || ? || '/%'"] {
                 try withStatement(sql) {
@@ -363,6 +367,28 @@ final class ReaderDatabase {
             case SQLITE_DONE: return false
             default: throw failure
             }
+        }
+    }
+
+    func migration(_ scope: ReaderBookGeneration) throws -> ReaderBookFolder.Migration? {
+        try withStatement("SELECT payload FROM reader_book_migrations WHERE scope=?") {
+            try bind(scope.key, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard let payload = data($0, 0) else { throw failure }
+                return try JSONDecoder().decode(ReaderBookFolder.Migration.self, from: payload)
+            default: throw failure
+            }
+        }
+    }
+
+    func saveMigration(_ value: ReaderBookFolder.Migration, for scope: ReaderBookGeneration) throws {
+        try withStatement("INSERT OR REPLACE INTO reader_book_migrations VALUES (?, ?, ?)") {
+            try bind(scope.key, at: 1, $0)
+            try bind(value.category, at: 2, $0)
+            try bind(JSONEncoder().encode(value), at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
         }
     }
 
@@ -451,6 +477,7 @@ final class ReaderDatabase {
         try transaction {
             try execute("DELETE FROM reader_inbox_config")
             if writable && bookmark != nil { try execute("INSERT INTO reader_inbox_config VALUES (1)") }
+            if !keepFiles { try execute("DELETE FROM reader_book_migrations WHERE category=''") }
             if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_moves") }
             if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_imports WHERE target IS NULL OR target NOT LIKE '/%'") }
             if !keepFiles { try execute("DELETE FROM reader_book_folder_files WHERE relative_path NOT LIKE '/%'") }

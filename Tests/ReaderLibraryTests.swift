@@ -35517,7 +35517,121 @@ struct ReaderLibraryTests {
         print("Direct opening uses original files in all four formats, keeps local positions out of the library, and reuses its tab")
     }
 
+    private static func checkLegacyMigration(in root: URL) async throws {
+        let manager = FileManager.default
+        let sandbox = root.appending(path: "Library")
+        let folder = root.appending(path: "Shelf")
+        let category = root.appending(path: "Research")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try manager.createDirectory(at: category, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: sandbox)
+        let source = root.appending(path: "Archive.pdf")
+        try makePDF(source, pages: 2)
+        let book = try await library.importBook(from: source)
+        let original = try await library.file(for: book)
+        let mark = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 1), title: "Keep")
+        try await library.addBookmark(mark)
+        _ = try await library.savePosition(.init(pageIndex: 1), for: book.id, reachedEnd: false)
+        let revision = root.appending(path: "Revision.pdf")
+        try makePDF(revision, pages: 3)
+        let first = try await library.savePDFRevision(from: revision, bookID: book.id, expectedParent: nil,
+                                                      pages: ReaderPDFAnchor.originalPages(count: 3))
+        try makePDF(revision, pages: 4)
+        let second = try await library.savePDFRevision(from: revision, bookID: book.id, expectedParent: first.id,
+                                                       pages: ReaderPDFAnchor.originalPages(count: 4))
+        let note = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
+                                 bounds: CGRect(x: 10, y: 20, width: 30, height: 40), kind: .note, contents: "Keep note")
+        try await library.addPDFMarks([note])
+        let oldFirst = try await library.file(for: first)
+        let oldSecond = try await library.file(for: second)
+        let missing = try Data(contentsOf: oldFirst)
+        try manager.removeItem(at: oldFirst)
+        let epub = try await library.importBook(from: makeEPUB(in: root, name: "Legacy EPUB"))
+        try await library.linkBookFolder(folder, writable: true)
+        try await library.addBookCategory("Research", folder: category)
+        let locations = try await library.importLocations()
+        let destination = locations.first { $0.name == "Research" }!
+        let inbox = locations.first { $0.id.isEmpty }!
+        let preview = try await library.legacyBooks()
+        let item = preview.first { $0.book.id == book.id }!
+        precondition(preview.count == 2 && item.revisions.count == 2 && item.missing == 1)
+        do {
+            try await library.migrateLegacyBook(item, to: destination) { _ in throw ReaderFailure.cloudFileNotReady }
+            preconditionFailure("Missing history must prevent publication")
+        } catch ReaderFailure.cloudFileNotReady {}
+        let empty = try manager.contentsOfDirectory(atPath: category.path)
+        precondition(empty.isEmpty)
+        try Data("corrupt".utf8).write(to: oldFirst)
+        do {
+            try await library.migrateLegacyBook(item, to: destination) { _ in preconditionFailure() }
+            preconditionFailure("Accepted corrupt history")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        try manager.removeItem(at: oldFirst)
+        let collision = category.appending(path: "Archive.pdf")
+        try Data("keep".utf8).write(to: collision)
+        var db: OpaquePointer?
+        precondition(sqlite3_open(sandbox.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER interrupt_migration BEFORE INSERT ON reader_book_folder_files BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            try await library.migrateLegacyBook(item, to: destination) { request in
+                guard case .pdf(let version) = request, version.id == first.id else { preconditionFailure() }
+                try missing.write(to: oldFirst)
+            }
+            preconditionFailure("Expected registration rollback")
+        } catch {}
+        precondition(sqlite3_exec(db, "DROP TRIGGER interrupt_migration", nil, nil, nil) == SQLITE_OK)
+        let before = try manager.contentsOfDirectory(atPath: category.path).sorted()
+        let retained = try await library.file(for: book)
+        precondition(before.count == 3 && retained == original)
+        let reopened = ReaderLibrary(root: sandbox)
+        let publishedName = before.first { $0.hasSuffix(".pdf") && $0 != collision.lastPathComponent }!
+        do {
+            _ = try await reopened.importBook(from: category.appending(path: publishedName))
+            preconditionFailure("Reopening a published original bypassed the interrupted history migration")
+        } catch ReaderFailure.storage {}
+        let pending = try await reopened.legacyBooks()
+        let retry = pending.first { $0.book.id == book.id }!
+        precondition(retry.previous?.completed == false)
+        try await reopened.migrateLegacyBook(retry, to: destination) { _ in preconditionFailure() }
+        try await reopened.migrateLegacyBook(retry, to: destination) { _ in preconditionFailure() }
+        let after = try manager.contentsOfDirectory(atPath: category.path).sorted()
+        let preserved = try Data(contentsOf: collision)
+        let linked = try await reopened.originalForReading(book)
+        precondition(before == after && preserved == Data("keep".utf8) && linked != original)
+        let externalFirst = try await reopened.file(for: first)
+        let externalSecond = try await reopened.file(for: second)
+        precondition(externalFirst != oldFirst && externalSecond != oldSecond)
+        let bytes = try Data(contentsOf: externalFirst)
+        precondition(bytes == missing && manager.fileExists(atPath: original.path))
+        let state = try await reopened.readingState(for: book.id)!
+        precondition(state.book.generation == book.generation && state.book.pdfRevisionID == second.id &&
+                     state.book.location?.pageIndex == 1 && state.bookmarks.contains { $0.id == mark.id })
+        let notes = try await reopened.pdfMarks(for: book.id)
+        precondition(notes.contains { $0.id == note.id && $0.contents == note.contents })
+        let ebook = pending.first { $0.book.id == epub.id }!
+        let revoked = root.appending(path: "Removed")
+        try manager.createDirectory(at: revoked, withIntermediateDirectories: false)
+        try await reopened.addBookCategory("Removed", folder: revoked)
+        let stale = try await reopened.importLocations().first { $0.name == "Removed" }!
+        try await reopened.removeBookCategory(UUID(uuidString: stale.id)!)
+        do {
+            try await reopened.migrateLegacyBook(ebook, to: stale) { _ in preconditionFailure() }
+            preconditionFailure("Migrated to a disconnected category")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        let revokedContents = try manager.contentsOfDirectory(atPath: revoked.path)
+        precondition(revokedContents.isEmpty)
+        try await reopened.migrateLegacyBook(ebook, to: inbox) { _ in preconditionFailure() }
+        let again = ReaderLibrary(root: sandbox)
+        let migrated = try await again.legacyBooks()
+        let epubURL = try await again.originalForReading(epub)
+        precondition(migrated.isEmpty && epubURL.deletingLastPathComponent().lastPathComponent == "Inbox")
+        print("PASS legacy migration with missing PDF history, rollback, retry, collision, retained bookmarks, EPUB and original")
+    }
+
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try await checkLegacyMigration(in: root.appending(path: "Migration"))
         let manager = FileManager.default
         let folder = root.appending(path: "Drive")
         let nested = folder.appending(path: "Nested")
