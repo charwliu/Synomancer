@@ -92,6 +92,7 @@ struct BookTranslation: Codable, Identifiable, Sendable {
     var owner: UUID?
     var execution: UUID?
     var reason: String?
+    var origin: TranslationTransfer.Origin?
 }
 
 actor BookTranslationStore {
@@ -148,6 +149,12 @@ actor BookTranslationStore {
             if let id = try db.read("SELECT id FROM translations WHERE config=?", [configKey], map: { $0.text(0) ?? "" }).first {
                 guard let uuid = UUID(uuidString: id) else { throw stale }
                 job = try load(uuid)
+                // OCR and extraction can change without a new file revision.
+                let existing = try allBlocks(job)
+                guard existing.count == blocks.count, zip(existing, blocks).allSatisfy({ saved, proposed in
+                    saved.id == proposed.id && saved.unit == proposed.unit &&
+                    saved.source.utf8.elementsEqual(proposed.source.utf8)
+                }) else { throw TranslationFailure("本次取文与已有任务不同，请核对识别设置和底本。") }
             } else {
                 guard !blocks.isEmpty, blocks.enumerated().allSatisfy({ $0.offset == $0.element.id && $0.element.translation == nil }),
                       !config.model.isEmpty, config.glossary.utf8.count <= 4096 else { throw stale }
@@ -267,5 +274,135 @@ actor BookTranslationStore {
         guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id &&
             ($0.element.translation != nil || $0.element.issue != nil) }) else { throw stale }
         return rows
+    }
+}
+
+/// Only content and provenance cross devices. Execution IDs, scopes, file paths
+/// and permissions stay in their respective databases.
+struct TranslationTransfer: Codable, Sendable {
+    struct Origin: Codable, Sendable, Equatable {
+        let job: UUID
+        let model: String
+    }
+    static let receiver = "KernStride · Mac 离线接力"
+    static let limit = 32 * 1024 * 1024
+    static let mismatch = TranslationFailure("接力文件与底本、术语表或已有译段不符，或没有更新的进度。")
+
+    let version: Int
+    let book: String
+    let revision: String
+    let glossary: String
+    let sourceHash: String
+    let total: Int
+    let origin: Origin?
+    let translations: [String?]
+
+    static func hash(_ rows: [BookTranslation.Block]) throws -> String {
+        var hash = SHA256()
+        for row in rows {
+            try Task.checkCancellation()
+            hash.update(data: Data("\(row.id) \(row.unit) \(row.digest)\n".utf8))
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    func verify(_ config: BookTranslation.Configuration, rows: [BookTranslation.Block]) throws {
+        guard version == 1, book == config.book, revision == config.revision,
+              glossary.utf8.elementsEqual(config.glossary.utf8), total == rows.count,
+              sourceHash == (try Self.hash(rows)) else { throw Self.mismatch }
+    }
+
+    @concurrent static func read(_ url: URL) async throws -> Self {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard url.isFileURL else { throw Self.mismatch }
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else { throw Self.mismatch }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= limit,
+              let data = try file.read(upToCount: limit + 1), data.count == info.st_size,
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.version == 1, value.glossary.utf8.count <= 4096, value.total > 0,
+              value.translations.count <= value.total, (value.origin == nil) == value.translations.isEmpty,
+              (value.origin?.model.utf8.count ?? 1) <= 512 else { throw mismatch }
+        return value
+    }
+
+    @concurrent func write(to folder: URL) async throws -> URL {
+        let data = try JSONEncoder().encode(self)
+        guard data.count <= Self.limit else { throw TranslationFailure("接力文件超过 32 MiB。") }
+        let kind = origin == nil ? "Request" : "Draft"
+        let url = folder.appending(path: "Translation-\(kind)-\(UUID()).json")
+        try Task.checkCancellation()
+        try data.write(to: url, options: .withoutOverwriting)
+        return url
+    }
+}
+
+extension BookTranslationStore {
+    private func allBlocks(_ job: Job) throws -> [Job.Block] {
+        let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? ORDER BY n", [key(job.id)]) {
+            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
+        }
+        guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id }) else { throw stale }
+        return rows
+    }
+
+    func transfer(_ snapshot: Job) throws -> TranslationTransfer {
+        let job = try load(snapshot.id)
+        let request = job.config.model == TranslationTransfer.receiver
+        guard job.phase != .cancelled, job.config == snapshot.config,
+              request || job.completed > 0 else { throw stale }
+        let rows = try allBlocks(job)
+        return try TranslationTransfer(version: 1, book: job.config.book, revision: job.config.revision,
+            glossary: job.config.glossary, sourceHash: TranslationTransfer.hash(rows), total: rows.count,
+            origin: request ? nil : .init(job: job.id, model: job.config.model),
+            translations: request ? [] : rows.prefix(job.completed).map(\.translation))
+    }
+
+    func restartReceiver(_ snapshot: Job) throws -> Job {
+        try change(snapshot) { job in
+            guard job.config.model == TranslationTransfer.receiver, job.phase == .cancelled else { throw stale }
+            job.phase = .paused
+        }
+    }
+
+    func receive(_ packet: TranslationTransfer, for snapshot: Job) throws -> Job {
+        try change(snapshot) { job in
+            guard job.phase == .paused, job.config.model == TranslationTransfer.receiver,
+                  let origin = packet.origin, !origin.model.isEmpty, origin.model.utf8.count <= 512,
+                  job.origin == nil || job.origin == origin, packet.translations.count > job.completed,
+                  packet.translations.count <= job.total else { throw TranslationTransfer.mismatch }
+            let rows = try allBlocks(job)
+            try packet.verify(job.config, rows: rows)
+            for (index, text) in packet.translations.enumerated() {
+                try Task.checkCancellation()
+                var row = rows[index]
+                if index < job.completed {
+                    guard row.translation.map({ Data($0.utf8) }) == text.map({ Data($0.utf8) }) else {
+                        throw TranslationTransfer.mismatch
+                    }
+                    continue
+                }
+                if row.source.isEmpty {
+                    guard text == nil, row.issue != nil else { throw TranslationTransfer.mismatch }
+                } else {
+                    struct Reply: Encodable { let id: Int; let translation: String }
+                    guard let text, text.utf8.count <= 16000 else { throw TranslationTransfer.mismatch }
+                    let data = try JSONEncoder().encode(Reply(id: index, translation: text))
+                    row = try row.accepting(String(decoding: data, as: UTF8.self), truncated: false)
+                    try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
+                                 [.blob(try JSONEncoder().encode(row)), key(job.id), .integer(Int64(index))])
+                }
+                job.completed += 1
+                if row.issue != nil { job.issues += 1 }
+            }
+            try Task.checkCancellation()
+            job.origin = origin
+            if job.completed == job.total { job.phase = .draft }
+        }
     }
 }

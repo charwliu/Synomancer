@@ -233,7 +233,7 @@ struct ReaderLibraryView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var noteDrafts = ReaderNoteDrafts()
     @State private var noteActionOwner = UUID()
-#if os(macOS)
+#if os(macOS) || os(iOS)
     @State private var translatingBook: ReaderBook?
 #endif
     @State private var editingEditions: ReaderBook?
@@ -717,6 +717,8 @@ struct ReaderLibraryView: View {
         readerContent
 #if os(macOS)
         .sheet(item: $translatingBook) { BookTranslationView(initial: $0) }
+#elseif os(iOS)
+        .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
         .sheet(item: $editingEditions) { book in
             if let snapshotLibrary {
@@ -1598,6 +1600,10 @@ struct ReaderLibraryView: View {
             Button("Open", systemImage: "book") { open(book) }
 #if os(macOS)
             Button("译成中文书", systemImage: "character.book.closed") { translatingBook = book }
+#elseif os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Button("译成中文书", systemImage: "character.book.closed") { translatingBook = book }
+            }
 #endif
             if book.format == .pdf {
                 Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: [book]) }

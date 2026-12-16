@@ -31,6 +31,7 @@ struct BookTranslationView: View {
         let source: TranslationSource
         let config: BookTranslation.Configuration
         let blocks: [BookTranslation.Block]
+        let fromPad: Bool
     }
 
     var body: some View {
@@ -59,8 +60,14 @@ struct BookTranslationView: View {
                         ForEach(models, id: \.self) { Text(verbatim: $0).tag($0) }
                     }
                     TextField("术语表（可选，每行一条，最多 4096 字节）", text: $glossary, axis: .vertical).lineLimit(1...5)
-                    Button("提取原文并预览") { prepare() }
-                        .disabled(model.isEmpty || selected.isEmpty || glossary.utf8.count > 4096)
+                    HStack {
+                        Button("提取原文并预览") { prepare() }.disabled(glossary.utf8.count > 4096)
+                        Button("接收 iPad 译书请求…") {
+                            let panel = NSOpenPanel()
+                            panel.allowedContentTypes = [.json]
+                            if panel.runModal() == .OK, let url = panel.url { prepare(request: url) }
+                        }
+                    }.disabled(model.isEmpty || selected.isEmpty)
                 }.padding(6)
             }.disabled(busy)
             if let progress {
@@ -100,6 +107,11 @@ struct BookTranslationView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(verbatim: item.source.book.title).font(.headline)
                 Text(verbatim: "修订 " + item.source.document.fingerprint).textSelection(.enabled)
+                if item.fromPad {
+                    Text("已核对 iPad 底本与段落。使用请求中附带的术语表，译稿需手动导回 iPad。")
+                    ScrollView { Text(verbatim: item.config.glossary.isEmpty ? "无术语表" : item.config.glossary) }
+                        .frame(maxHeight: 100)
+                }
                 Text(verbatim: item.config.model + " · 简体中文")
                 Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty }.count) 个取文缺项）。将保存在当前账户的本机数据库。")
                 Text("仅生成未校对稿。完成后选择目录导出 A4 LaTeX 工程，PDF 待编译。相同配置将定位已有任务，暂停或取消的任务需手动恢复。")
@@ -135,6 +147,9 @@ struct BookTranslationView: View {
             Text(verbatim: "\(job.id) · \(job.config.model)").font(.caption).textSelection(.enabled)
             ProgressView(value: Double(job.completed), total: Double(max(1, job.total)))
             Text("\(job.phase.rawValue) · 已处理 \(job.completed)/\(job.total) 段 · 待核对 \(job.issues) 项")
+            if job.completed > 0 && job.phase != .cancelled {
+                Button("另存 iPad 接力文件（含译文和术语表）…") { sendToPad(job) }
+            }
             if let reason = job.reason { Text(verbatim: reason).foregroundStyle(.orange) }
             HStack {
                 if job.phase == .draft {
@@ -211,15 +226,38 @@ struct BookTranslationView: View {
         }
     }
 
-    private func prepare() {
+    private func sendToPad(_ job: BookTranslation) {
+        perform {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            guard await panel.begin() == .OK, let folder = panel.url, let scope else { return }
+            let access = folder.startAccessingSecurityScopedResource()
+            defer { if access { folder.stopAccessingSecurityScopedResource() } }
+            let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
+            guard source.document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
+            let payload = try await checked().transfer(job)
+            try await source.validate()
+            let target = try await payload.write(to: folder)
+            message = "已导出第 1–" + String(payload.translations.count) + " 段 · " + target.lastPathComponent
+        }
+    }
+
+    private func prepare(request: URL? = nil) {
         guard let scope, let book = books.first(where: { $0.id == selected }) else { return }
         perform {
             let source = try await TranslationSource.open(book.id, generation: book.generation.number, scope: scope)
+            var packet: TranslationTransfer?
+            if let request {
+                packet = try await TranslationTransfer.read(request)
+                guard packet?.origin == nil else { throw TranslationTransfer.mismatch }
+            }
             let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
-                                                       revision: source.document.key, model: model, glossary: glossary)
+                                                       revision: source.document.key, model: model, glossary: packet?.glossary ?? glossary)
             let blocks = try await source.blocks()
             try Task.checkCancellation()
-            preview = TranslationPreview(source: source, config: config, blocks: blocks)
+            try packet?.verify(config, rows: blocks)
+            preview = TranslationPreview(source: source, config: config, blocks: blocks, fromPad: packet != nil)
         }
     }
 

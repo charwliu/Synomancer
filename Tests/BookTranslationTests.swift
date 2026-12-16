@@ -64,7 +64,16 @@ struct BookTranslationTests {
             }
             let rows = try await one.draft(job)
             precondition(rows.count == 4 && rows[0].translation?.contains("12") == true && rows[1].translation?.contains("5") == true)
-            print("PASS real KernStride local draft", job.completed, job.issues)
+            let receiver = try BookTranslationStore(url: root.appending(path: "receiver.sqlite"))
+            let request = BookTranslation.Configuration(book: config.book, generation: config.generation,
+                revision: config.revision, model: TranslationTransfer.receiver, glossary: config.glossary)
+            let local = try await receiver.start(config: request, title: "试验", blocks: source, action: UUID())
+            let file = try await one.transfer(job).write(to: root)
+            let copy = try await receiver.receive(TranslationTransfer.read(file), for: local)
+            let recovered = try await receiver.draft(copy)
+            precondition(rows.map(\.translation) == recovered.map(\.translation) && copy.issues == job.issues)
+            _ = try BookTranslationExport.publish(copy, blocks: recovered, parent: root)
+            print("PASS real KernStride local draft, offline transfer and TeX export", job.completed, job.issues)
             return
         }
         let first = #"{"id":0,"translation":"试验持续 12 天。"}"#
