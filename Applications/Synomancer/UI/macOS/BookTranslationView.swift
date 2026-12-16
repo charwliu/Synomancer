@@ -23,6 +23,7 @@ struct BookTranslationView: View {
     @State private var issuesOnly = false
     @State private var confirm: BookTranslation?
     @State private var preview: TranslationPreview?
+    @State private var compiling = false
     @State private var preparing: Task<Void, Never>?
 
     private struct TranslationPreview: Identifiable {
@@ -36,6 +37,8 @@ struct BookTranslationView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("整书翻译", systemImage: "character.book.closed").font(.title2.bold())
+                Button("编译 TeX 工程…") { compiling = true }
+                    .sheet(isPresented: $compiling) { BookTeXView() }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button("关闭") { dismiss() }

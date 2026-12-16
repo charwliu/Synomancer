@@ -57,7 +57,12 @@ struct SettingsView: View {
             TabView(selection: $selectedTab) {
                 generalSettings
                     .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-                Form { ReaderCloudSettingsView() }
+                Form {
+                    ReaderCloudSettingsView()
+                    #if os(macOS)
+                    BookTeXSettings()
+                    #endif
+                }
                     .formStyle(.grouped)
                     .tabItem { Label("Library", systemImage: "books.vertical") }.tag(SettingsTab.library)
                 modelSettings

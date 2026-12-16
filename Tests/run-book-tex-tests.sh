@@ -1,0 +1,7 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+swiftc -swift-version 6 Applications/Synomancer/Services/BookTeX{,Client}.swift \
+    Tools/BookTeXService/TeXRunner.swift Tests/BookTeXTests.swift -o .build/BookTeXTests
+.build/BookTeXTests

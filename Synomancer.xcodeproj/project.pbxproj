@@ -14,7 +14,21 @@
 		01DF0FE62C92CB2700267DCC /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FE52C92CB2700267DCC /* Logging */; };
 		01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FEE2C92CBBB00267DCC /* Alamofire */; };
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
+		BC0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */; };
+		BC0000000000000000000005 /* Tools/BookTeXService/TeXRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */; };
+		BC0000000000000000000006 /* Tools/BookTeXService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */; };
+		BC0000000000000000000008 /* BookTeXService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000007 /* BookTeXService.xpc */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		BC000000000000000000000F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0169ABA02C7C249D00F166DA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BC000000000000000000000B;
+			remoteInfo = BookTeXService;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
 		01198C022C92AF4C00BA8CA3 /* Embed Frameworks */ = {
@@ -27,11 +41,26 @@
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BC0000000000000000000009 /* Embed XPC Services */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/XPCServices";
+			dstSubfolderSpec = 16;
+			files = (
+				BC0000000000000000000008 /* BookTeXService.xpc in Embed XPC Services */,
+			);
+			name = "Embed XPC Services";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		01198B852C92A5E600BA8CA3 /* Synomancer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Synomancer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Synomancer-Info.plist"; sourceTree = "<group>"; };
+		BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Applications/Synomancer/Services/BookTeX.swift; sourceTree = SOURCE_ROOT; };
+		BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/BookTeXService/TeXRunner.swift; sourceTree = SOURCE_ROOT; };
+		BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/BookTeXService/Service.swift; sourceTree = SOURCE_ROOT; };
+		BC0000000000000000000007 /* BookTeXService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; path = BookTeXService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -91,20 +120,31 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
+		0151CBBD30D262FD00546E1D /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
 		0169AB9F2C7C249D00F166DA = {
 			isa = PBXGroup;
 			children = (
+				BC0000000000000000000011 /* BookTeXService */,
 				01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */,
 				01C628872C927A3D0009E8A0 /* Applications */,
 				01C627AC2C9279660009E8A0 /* Libraries */,
 				0169ABA92C7C249D00F166DA /* Products */,
 				013CD7832C7C312700B4746C /* Frameworks */,
+				0151CBBD30D262FD00546E1D /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
 		0169ABA92C7C249D00F166DA /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				BC0000000000000000000007 /* BookTeXService.xpc */,
 				01198B852C92A5E600BA8CA3 /* Synomancer.app */,
 			);
 			name = Products;
@@ -125,6 +165,15 @@
 			path = Applications;
 			sourceTree = "<group>";
 		};
+		BC0000000000000000000011 /* BookTeXService */ = {
+			isa = PBXGroup;
+			children = (
+				BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */,
+				BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */,
+			);
+			name = BookTeXService;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -132,6 +181,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 01198B932C92A5E600BA8CA3 /* Build configuration list for PBXNativeTarget "Synomancer" */;
 			buildPhases = (
+				BC0000000000000000000009 /* Embed XPC Services */,
 				A50000000000000000000001 /* Embed KernStride */,
 				01198B812C92A5E600BA8CA3 /* Sources */,
 				01198B822C92A5E600BA8CA3 /* Frameworks */,
@@ -141,6 +191,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				BC0000000000000000000010 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				01198B862C92A5E600BA8CA3 /* Synomancer */,
@@ -158,6 +209,21 @@
 			productName = Synomancer;
 			productReference = 01198B852C92A5E600BA8CA3 /* Synomancer.app */;
 			productType = "com.apple.product-type.application";
+		};
+		BC000000000000000000000B /* BookTeXService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BC000000000000000000000C /* Build configuration list for PBXNativeTarget "BookTeXService" */;
+			buildPhases = (
+				BC000000000000000000000A /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BookTeXService;
+			productName = BookTeXService;
+			productReference = BC0000000000000000000007 /* BookTeXService.xpc */;
+			productType = "com.apple.product-type.xpc-service";
 		};
 /* End PBXNativeTarget section */
 
@@ -209,6 +275,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				BC000000000000000000000B /* BookTeXService */,
 				01198B842C92A5E600BA8CA3 /* Synomancer */,
 			);
 		};
@@ -260,7 +327,26 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BC000000000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BC0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */,
+				BC0000000000000000000005 /* Tools/BookTeXService/TeXRunner.swift in Sources */,
+				BC0000000000000000000006 /* Tools/BookTeXService/Service.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		BC0000000000000000000010 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilters = (macos, );
+			target = BC000000000000000000000B /* BookTeXService */;
+			targetProxy = BC000000000000000000000F /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		01198B942C92A5E600BA8CA3 /* Debug */ = {
@@ -495,6 +581,38 @@
 			};
 			name = Release;
 		};
+		BC000000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = Tools/BookTeXService/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 27.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.BookTeXService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		BC000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = Tools/BookTeXService/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 27.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.BookTeXService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -512,6 +630,15 @@
 			buildConfigurations = (
 				0169ABCB2C7C249E00F166DA /* Debug */,
 				0169ABCC2C7C249E00F166DA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BC000000000000000000000C /* Build configuration list for PBXNativeTarget "BookTeXService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BC000000000000000000000D /* Debug */,
+				BC000000000000000000000E /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
