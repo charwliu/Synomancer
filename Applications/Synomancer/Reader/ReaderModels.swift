@@ -316,6 +316,7 @@ struct ReaderDerivedEPUB: Codable, Equatable, Identifiable, Sendable {
     let bookID: String
     let file: ReaderFileIdentity
     let converter: String
+    var folderBacked: Bool?
     let createdAt: Date
     let libraryGeneration: Int?
     var restoredCitationSources: [ReaderRestoredBookSource]? = nil

@@ -278,13 +278,17 @@ struct ReaderBackupCatalog: Sendable {
     }
 
     private static func restoredID(_ original: String, kind: ReaderRecordKind, into scope: ReaderBookGeneration) -> String {
+        restoreOperation(original, kind: kind, into: scope).uuidString
+    }
+
+    static func restoreOperation(_ original: String, kind: ReaderRecordKind, into scope: ReaderBookGeneration) -> UUID {
         // Stable across retries and devices restoring the same archive into the same generation.
         let key = ["reader-backup-restore", scope.key, kind.rawValue, original].joined(separator: "\u{0}")
         var bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x80 // UUID version 8, application-defined.
         bytes[8] = (bytes[8] & 0x3F) | 0x80
         return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15])).uuidString
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 }
 
@@ -340,6 +344,9 @@ struct ReaderBackupContents: Sendable {
 struct ReaderBackupPreview: Sendable {
     let contents: ReaderBackupContents
     let libraryRoot: URL
+    let partition: UUID
+    let destinations: [ReaderBookFolder.Location]
+    let bindings: [ReaderBackupRecord.Key: String]
     let destinationGenerations: [String: Int]
     let restoredCatalog: ReaderBackupCatalog
     let existing: [ReaderBackupRecord.Key: Data]

@@ -826,7 +826,20 @@
 
     },
     "Books" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "书籍"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書籍"
+          }
+        }
+      }
     },
     "Branch" : {
 
@@ -882,7 +895,20 @@
 
     },
     "Cancel Operation" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消操作"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消操作"
+          }
+        }
+      }
     },
     "Cancel Page Export" : {
       "localizations" : {
@@ -1510,10 +1536,36 @@
       }
     },
     "Conflicting Records" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "冲突记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "衝突記錄"
+          }
+        }
+      }
     },
     "Conflicts" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "冲突"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "衝突"
+          }
+        }
+      }
     },
     "Connect" : {
 
@@ -1902,7 +1954,20 @@
 
     },
     "Create Full Backup" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建完整备份"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建立完整備份"
+          }
+        }
+      }
     },
     "Create the GitHub branch with an initial commit before connecting." : {
 
@@ -3596,7 +3661,20 @@
 
     },
     "Keep Current Records" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留当前记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留目前記錄"
+          }
+        }
+      }
     },
     "Keep temperature disabled for models that do not support it." : {
 
@@ -3712,13 +3790,52 @@
 
     },
     "Library Backup" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "书库备份"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書庫備份"
+          }
+        }
+      }
     },
     "Library backup restored." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "书库备份已恢复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書庫備份已還原。"
+          }
+        }
+      }
     },
     "Library backup saved." : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "书库备份已保存。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書庫備份已儲存。"
+          }
+        }
+      }
     },
     "Light" : {
 
@@ -4362,7 +4479,20 @@
 
     },
     "New Records" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增記錄"
+          }
+        }
+      }
     },
     "New Tag" : {
 
@@ -4830,7 +4960,20 @@
 
     },
     "Open Backup for Restore" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开备份以恢复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟備份以還原"
+          }
+        }
+      }
     },
     "Open Book" : {
 
@@ -5290,7 +5433,20 @@
 
     },
     "PDF Revisions" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 修订"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 修訂"
+          }
+        }
+      }
     },
     "PDF Tool Mode" : {
 
@@ -6178,13 +6334,39 @@
 
     },
     "Restore Library Records" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复书库"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還原書庫"
+          }
+        }
+      }
     },
     "Restore Note" : {
 
     },
     "Restore Preview" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复预览"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還原預覽"
+          }
+        }
+      }
     },
     "Restore the Book to Use AI Chat" : {
 
@@ -6212,7 +6394,20 @@
 
     },
     "Review Conflicts" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看冲突"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檢視衝突"
+          }
+        }
+      }
     },
     "Revision" : {
 
@@ -7751,7 +7946,20 @@
 
     },
     "Use Backup Records" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用备份记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用備份記錄"
+          }
+        }
+      }
     },
     "Use Custom Endpoint" : {
       "extractionState" : "stale",
@@ -8127,7 +8335,20 @@
       }
     },
     "Working on Library Backup…" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在处理书库备份…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在處理書庫備份…"
+          }
+        }
+      }
     },
     "X25519 Private Key (PKCS #8)" : {
 

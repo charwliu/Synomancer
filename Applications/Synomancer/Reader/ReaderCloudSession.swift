@@ -347,6 +347,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     func download(_ edition: ReaderDerivedEPUB) async throws -> URL {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         if let existing = try? await library.file(for: edition) { return existing }
+        guard edition.folderBacked != true else { throw ReaderBookFolder.Failure.fileUnavailable }
         let checkpoint = try await library.bookDownloadCheckpoint(for: edition.generation)
         defer { withExtendedLifetime(checkpoint.lease) {} }
         return try await assets.transfer.withDownloadedFile(
@@ -527,8 +528,10 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 }
                 if change.kind == .epubRevision, let bytes = change.payload {
                     let edition = try JSONDecoder().decode(ReaderDerivedEPUB.self, from: bytes)
-                    let source = try await library.file(for: edition)
-                    try await upload(edition.file, for: edition.generation, from: source, using: engine)
+                    if edition.folderBacked != true {
+                        let source = try await library.file(for: edition)
+                        try await upload(edition.file, for: edition.generation, from: source, using: engine)
+                    }
                 }
                 if change.kind == .pdfRevision, let bytes = change.payload {
                     let revision = try JSONDecoder().decode(ReaderPDFRevision.self, from: bytes)

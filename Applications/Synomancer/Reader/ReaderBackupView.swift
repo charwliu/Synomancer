@@ -12,6 +12,7 @@ struct ReaderBackupView: View {
     @State private var operation: Task<Void, Never>?
     @State private var preview: ReaderBackupPreview?
     @State private var replaceConflicts = false
+    @State private var destinationID = ""
     @State private var message: String?
     #if os(iOS)
     @State private var package: Export?
@@ -29,6 +30,7 @@ struct ReaderBackupView: View {
                     Section("Restore Preview") {
                         LabeledContent("Books", value: preview.contents.catalog.books.count.formatted())
                         LabeledContent("PDF Revisions", value: preview.contents.catalog.revisions.count.formatted())
+                        LabeledContent("派生 EPUB", value: preview.restoredCatalog.editions.count.formatted())
                         LabeledContent("New Records", value: preview.newRecords.formatted())
                         LabeledContent("Conflicts", value: preview.conflicts.count.formatted())
                         if !preview.conflicts.isEmpty {
@@ -38,7 +40,11 @@ struct ReaderBackupView: View {
                                 Text("Use Backup Records").tag(true)
                             }
                         }
+                        if !preview.restoredCatalog.books.isEmpty {
+                            restoreDestination(preview)
+                        }
                         Button("Restore Library Records", action: restore)
+                            .disabled(!preview.restoredCatalog.books.isEmpty && destination(preview) == nil)
                     }
                     .disabled(operation != nil)
                 }
@@ -80,6 +86,34 @@ struct ReaderBackupView: View {
         }
         .frame(minWidth: 360, minHeight: 320)
         .onDisappear { operation?.cancel() }
+    }
+
+    private func destination(_ preview: ReaderBackupPreview) -> ReaderBookFolder.Location? {
+        preview.destinations.first { $0.id == destinationID && $0.writable && $0.url != nil }
+    }
+
+    @ViewBuilder
+    private func restoreDestination(_ preview: ReaderBackupPreview) -> some View {
+        let locations = preview.destinations.filter { $0.writable && $0.url != nil }
+        if locations.isEmpty {
+            Text("请先在「设置 → 书库 → 存储位置」授权可写目录，然后重新打开备份。")
+                .foregroundStyle(.orange)
+        } else {
+            Picker("恢复到", selection: $destinationID) {
+                ForEach(locations) { location in Text(verbatim: location.name).tag(location.id) }
+            }
+            if let folder = destination(preview), let root = folder.url, let originals = folder.destination {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("原件 · \(originals.path)")
+                    if !preview.restoredCatalog.revisions.isEmpty || !preview.restoredCatalog.editions.isEmpty {
+                        Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).path)")
+                    }
+                    Text("同名且内容一致时复用，否则另存。恢复成功后，备份中的书籍改为从此目录读取，原位置的文件会保留。")
+                    Text("冲突选项只影响书库记录。中断后可重新打开同一备份，选择相同目录重试。")
+                }
+                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        }
     }
 
     private func conflictList(_ preview: ReaderBackupPreview) -> some View {
@@ -144,6 +178,7 @@ struct ReaderBackupView: View {
             guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
             try Task.checkCancellation()
             replaceConflicts = false
+            destinationID = plan.destinations.first { $0.writable && $0.url != nil }?.id ?? ""
             preview = plan
         }
     }
@@ -151,13 +186,24 @@ struct ReaderBackupView: View {
     private func restore() {
         guard let preview else { return }
         let replace = replaceConflicts
+        let location = preview.restoredCatalog.books.isEmpty ? nil : destination(preview)
+        guard preview.restoredCatalog.books.isEmpty || location != nil else { return }
+        let revision = cloud.libraryRevision
         run {
             do {
-                try await ReaderLibrary.shared.restoreBackup(preview, replaceConflicts: replace)
+                try await ReaderLibrary.shared.restoreBackup(preview, replaceConflicts: replace, destination: location)
             } catch ReaderBackupError.libraryChanged {
-                self.preview = try await ReaderLibrary.shared.previewRestore(preview.contents)
+                let refreshed = try await ReaderLibrary.shared.previewRestore(preview.contents)
+                try Task.checkCancellation()
+                guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                self.preview = refreshed
+                if destination(refreshed) == nil {
+                    destinationID = refreshed.destinations.first { $0.writable && $0.url != nil }?.id ?? ""
+                }
+                replaceConflicts = false
                 throw ReaderBackupError.libraryChanged
             }
+            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
             self.preview = nil
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
             cloud.requestSync()

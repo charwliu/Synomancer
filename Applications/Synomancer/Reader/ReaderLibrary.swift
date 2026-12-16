@@ -544,6 +544,7 @@ actor ReaderLibrary {
         }
         let database = try store()
         let libraryRoot = try root()
+        let destinations = try importLocations()
         let catalog: ReaderBackupCatalog
         if encryptedPDFs.isEmpty {
             catalog = contents.catalog
@@ -569,26 +570,140 @@ actor ReaderLibrary {
                 if !ReaderCloudMerge.equivalent(current, record.payload) { conflicts.append(record) }
             }
             return ReaderBackupPreview(contents: contents, libraryRoot: libraryRoot,
+                                       partition: partitionRevision, destinations: destinations,
+                                       bindings: try restoreBindings(restored, database: database),
                                        destinationGenerations: generations, restoredCatalog: restored,
                                        existing: existing, conflicts: conflicts)
         }
     }
 
-    func restoreBackup(_ preview: ReaderBackupPreview, replaceConflicts: Bool) throws {
-        guard try root() == preview.libraryRoot else { throw ReaderFailure.cloudAccountChanged }
+    private func restoreBindings(_ catalog: ReaderBackupCatalog, database: ReaderDatabase) throws
+        -> [ReaderBackupRecord.Key: String] {
+        var result = [ReaderBackupRecord.Key: String]()
+        for book in catalog.books {
+            guard try database.migration(book.generation)?.completed != false else {
+                throw ReaderFailure.storage("请先完成书库中断的迁移，再恢复备份。")
+            }
+            result[.init(kind: .book, id: book.id)] = try database.bookFolderPath(for: book.generation)
+        }
+        for record in catalog.records where record.kind.isFileRevision {
+            guard let scope = try record.scope() else { throw ReaderBackupError.invalidArchive }
+            result[record.key] = try revisionReference(record.id, scope: scope)?.key
+        }
+        return result
+    }
+
+    private struct RestoredFile {
+        let scope: ReaderBookGeneration
+        let revision: String?
+        let reference: ReaderBookFolder.Reference
+        let url: URL
+        let stamp: VerifiedFile
+        let identity: ReaderFileIdentity
+    }
+
+    private func checkRestore(_ preview: ReaderBackupPreview, database: ReaderDatabase,
+                              destination: ReaderBookFolder.Location?) throws {
+        try Task.checkCancellation()
+        guard partitionRevision == preview.partition, try root() == preview.libraryRoot else {
+            throw ReaderFailure.cloudAccountChanged
+        }
+        if let destination {
+            guard destination.writable, destination.url != nil, preview.destinations.contains(destination),
+                  try importLocations().contains(destination) else { throw ReaderBackupError.libraryChanged }
+        }
+        guard try backupDestinationGenerations(preview.contents.catalog, in: database) == preview.destinationGenerations,
+              try restoreBindings(preview.restoredCatalog, database: database) == preview.bindings else {
+            throw ReaderBackupError.libraryChanged
+        }
+        for record in preview.restoredCatalog.records {
+            let current = try database.currentPayload(of: record)
+            guard ReaderCloudMerge.equivalent(current, preview.existing[record.key]) else { throw ReaderBackupError.libraryChanged }
+            if let current, record.kind.isFileRevision {
+                // Never bind bytes to an existing immutable ID with a different page map or owner.
+                let decoder = JSONDecoder()
+                if record.kind == .pdfRevision {
+                    let old = try decoder.decode(ReaderPDFRevision.self, from: current)
+                    let next = try decoder.decode(ReaderPDFRevision.self, from: record.payload)
+                    guard old.bookID == next.bookID, old.file == next.file, old.pages == next.pages,
+                          (old.libraryGeneration ?? 0) == (next.libraryGeneration ?? 0)
+                    else { throw ReaderBackupError.invalidArchive }
+                } else {
+                    let old = try decoder.decode(ReaderDerivedEPUB.self, from: current)
+                    let next = try decoder.decode(ReaderDerivedEPUB.self, from: record.payload)
+                    guard old.generation == next.generation, old.file == next.file else { throw ReaderBackupError.invalidArchive }
+                }
+            }
+        }
+    }
+
+    private func publishRestore(_ preview: ReaderBackupPreview, to location: ReaderBookFolder.Location) throws -> [RestoredFile] {
+        guard let folder = try linkedBookFolder(location.id), folder.bookmark == location.bookmark,
+              folder.access.url == location.url else { throw ReaderBookFolder.Failure.unavailable }
+        let catalog = preview.restoredCatalog
+        let root = folder.access.url
+        try ReaderBookFolder.withInbox(in: root, useInbox: location.id.isEmpty) { _ in }
+        if !catalog.revisions.isEmpty || !catalog.editions.isEmpty {
+            try ReaderBookFolder.withInbox(in: root, useInbox: false, revisions: true) { _ in }
+        }
+        let owners = try store().bookFolderOwners()
+        var result = [RestoredFile]()
+        func publish(_ identity: ReaderFileIdentity, format: ReaderFormat, scope: ReaderBookGeneration,
+                     revision: String? = nil, title: String? = nil) throws {
+            try Task.checkCancellation()
+            guard try store().bookFolderBookmark(location.id) == location.bookmark else { throw ReaderBackupError.libraryChanged }
+            let stem = title?.components(separatedBy: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:")))
+                .joined(separator: "-") ?? identity.fingerprint
+            let path = try Self.publishInbox(preview.contents.workspace.file(identity), in: root,
+                useInbox: revision == nil && location.id.isEmpty, revisions: revision != nil,
+                name: stem + "." + format.rawValue, format: format, fingerprint: identity.fingerprint,
+                size: identity.bytes, operation: ReaderBackupCatalog.restoreOperation(identity.fingerprint,
+                    kind: revision == nil ? .book : (format == .pdf ? .pdfRevision : .epubRevision), into: scope),
+                accepts: { path in
+                    guard let owner = owners[ReaderBookFolder.Reference(location.id, path).key] else { return true }
+                    return revision == nil && owner == scope
+                }) { _ in }
+            let url = try ReaderBookFolder.file(path, in: root)
+            let stamp = try VerifiedFile(url, identity)
+            try Self.verifyBookFile(url, identity)
+            result.append(.init(scope: scope, revision: revision, reference: .init(location.id, path), url: url, stamp: stamp, identity: identity))
+        }
+        for pdf in catalog.revisions {
+            try publish(pdf.file, format: .pdf, scope: .init(bookID: pdf.bookID, number: pdf.libraryGeneration ?? 0), revision: pdf.id)
+        }
+        for epub in catalog.editions {
+            try publish(epub.file, format: .epub, scope: epub.generation, revision: epub.id)
+        }
+        for book in catalog.books {
+            try publish(ReaderFileIdentity(book), format: book.format, scope: book.generation, title: book.title)
+        }
+        return result
+    }
+
+    func restoreBackup(_ preview: ReaderBackupPreview, replaceConflicts: Bool,
+                       destination: ReaderBookFolder.Location? = nil) throws {
+        guard try root() == preview.libraryRoot, preview.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         let database = try store()
         let contents = preview.contents
         let restored = preview.restoredCatalog
+        if destination == nil && !restored.books.isEmpty && !preview.destinations.isEmpty {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        try checkRestore(preview, database: database, destination: destination)
+        // Check the entire extracted workspace before publishing even the first file.
+        for identity in restored.files {
+            try Task.checkCancellation()
+            try Self.verifyBookFile(contents.workspace.file(identity), identity)
+        }
+        let published = try destination.map { try publishRestore(preview, to: $0) } ?? []
         var installed: [URL] = []
         do {
             try database.transaction {
-                guard try backupDestinationGenerations(contents.catalog, in: database) == preview.destinationGenerations
-                else { throw ReaderBackupError.libraryChanged }
+                try checkRestore(preview, database: database, destination: destination)
                 let manager = FileManager.default
                 for record in restored.records {
-                    let current = try database.currentPayload(of: record)
-                    guard ReaderCloudMerge.equivalent(current, preview.existing[record.key])
-                    else { throw ReaderBackupError.libraryChanged }
+                    try Task.checkCancellation()
+                    let current = preview.existing[record.key]
                     if ReaderCloudMerge.equivalent(current, record.payload) { continue }
                     if record.kind == .pdfMark {
                         try database.restorePDFAnnotation(record, current: current, replacing: replaceConflicts)
@@ -610,13 +725,22 @@ actor ReaderLibrary {
                     } else if record.kind.isNoteOrganization {
                         selected = try ReaderCloudMerge.noteOrganizationPayload(record.kind, local: current, remote: selected)
                     }
+                    if destination != nil, current == nil, let payload = selected,
+                       record.kind == .book || record.kind.isFileRevision {
+                        guard var fields = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
+                            throw ReaderBackupError.invalidArchive
+                        }
+                        if record.kind == .book { fields["originalFileUploaded"] = false }
+                        else { fields["folderBacked"] = true }
+                        selected = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+                    }
                     if let selected, !ReaderCloudMerge.equivalent(current, selected) {
                         try database.savePayload(selected, kind: record.kind, id: record.id)
                     }
                 }
                 if restored.records.contains(where: { $0.kind == .noteRevision }) { try database.reconcileNoteAppends() }
                 try database.reconcileRetiredNoteRevisions()
-                for (identity, target) in try backupFiles(restored, root: preview.libraryRoot) {
+                for (identity, target) in try backupFiles(restored, root: preview.libraryRoot, attachmentsOnly: destination != nil) {
                     try Task.checkCancellation()
                     if manager.fileExists(atPath: target.path) {
                         let (fingerprint, size) = try Self.hashBookFile(target)
@@ -630,14 +754,24 @@ actor ReaderLibrary {
                     let stage = target.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).restore")
                     defer { try? manager.removeItem(at: stage) }
                     let source = contents.workspace.file(identity)
-                    do { try manager.linkItem(at: source, to: stage) }
-                    catch {
-                        let (fingerprint, size) = try Self.copyAndHash(source: source, destination: stage)
-                        guard fingerprint == identity.fingerprint, size == identity.bytes
-                        else { throw ReaderBackupError.invalidArchive }
-                    }
+                    let (fingerprint, size) = try Self.copyAndHash(source: source, destination: stage)
+                    guard fingerprint == identity.fingerprint, size == identity.bytes
+                    else { throw ReaderBackupError.invalidArchive }
                     try manager.moveItem(at: stage, to: target)
                     installed.append(target)
+                }
+                for file in published {
+                    try Task.checkCancellation()
+                    guard let root = destination?.url,
+                          try ReaderBookFolder.file(file.reference.path, in: root) == file.url,
+                          try VerifiedFile(file.url, file.identity) == file.stamp else {
+                        throw ReaderBackupError.libraryChanged
+                    }
+                    if let id = file.revision {
+                        try database.locateRevision(id, scope: file.scope, reference: file.reference)
+                    } else {
+                        try database.restoreBookFolderPath(file.reference.key, for: file.scope)
+                    }
                 }
                 try Task.checkCancellation()
             }
@@ -663,11 +797,12 @@ actor ReaderLibrary {
         return generations
     }
 
-    private func backupFiles(_ catalog: ReaderBackupCatalog, root: URL) throws -> [(ReaderFileIdentity, URL)] {
+    private func backupFiles(_ catalog: ReaderBackupCatalog, root: URL, attachmentsOnly: Bool = false) throws -> [(ReaderFileIdentity, URL)] {
+        let attachments = try catalog.attachments.map { ($0.file, try noteAttachmentURL(id: $0.id, filename: $0.filename)) }
+        if attachmentsOnly { return attachments }
         let originals = root.appending(path: "Books", directoryHint: .isDirectory)
         let revisions = try revisionDirectory()
         let editions = try catalog.editions.map { ($0.file, try derivedFile($0.file)) }
-        let attachments = try catalog.attachments.map { ($0.file, try noteAttachmentURL(id: $0.id, filename: $0.filename)) }
         return editions + catalog.books.map { (ReaderFileIdentity($0), Self.fileURL($0, in: originals)) }
             + catalog.revisions.map { ($0.file, revisions.appending(path: "\($0.file.fingerprint).pdf")) } + attachments
     }
@@ -1173,8 +1308,19 @@ actor ReaderLibrary {
 
     func copyLinkedRevisionForBackup(_ revision: ReaderPDFRevision, to destination: URL) async throws -> Bool {
         let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
-        guard let ref = try revisionReference(revision.id, scope: scope), let folder = try linkedBookFolder(ref.location) else {
-            if revision.folderBacked == true { throw ReaderBookFolder.Failure.fileUnavailable }
+        return try await copyLinkedRevision(revision.id, scope: scope, identity: revision.file,
+                                            required: revision.folderBacked == true, to: destination)
+    }
+
+    func copyLinkedEditionForBackup(_ edition: ReaderDerivedEPUB, to destination: URL) async throws -> Bool {
+        try await copyLinkedRevision(edition.id, scope: edition.generation, identity: edition.file,
+                                     required: edition.folderBacked == true, to: destination)
+    }
+
+    private func copyLinkedRevision(_ id: String, scope: ReaderBookGeneration, identity: ReaderFileIdentity,
+                                    required: Bool, to destination: URL) async throws -> Bool {
+        guard let ref = try revisionReference(id, scope: scope), let folder = try linkedBookFolder(ref.location) else {
+            if required { throw ReaderBookFolder.Failure.fileUnavailable }
             return false
         }
         let partition = partitionRevision
@@ -1183,10 +1329,10 @@ actor ReaderLibrary {
         try await source.coordinatedRead { file, check in
             try ReaderBookFolder.validateFile(file)
             guard try Self.copyAndHash(source: file, destination: destination, checkCancellation: check)
-                    == (revision.file.fingerprint, revision.file.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
+                    == (identity.fingerprint, identity.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
         }
         guard partition == partitionRevision, try store().bookFolderBookmark(ref.location) == folder.bookmark,
-              try revisionReference(revision.id, scope: scope)?.key == ref.key else { throw ReaderBookFolder.Failure.unavailable }
+              try revisionReference(id, scope: scope)?.key == ref.key else { throw ReaderBookFolder.Failure.unavailable }
         return true
     }
 
@@ -2228,6 +2374,10 @@ actor ReaderLibrary {
                 for revision in revisions where revision.scope == book.generation {
                     let url = Self.localRevisionURL(revision, in: root)
                     guard !shared.contains(url), files.fileExists(atPath: url.path) else { continue }
+                    if revision.kind == .epubRevision,
+                       try database.read(.epubRevision, id: revision.id, as: ReaderDerivedEPUB.self)?.folderBacked == true {
+                        continue
+                    }
                     if revision.kind == .pdfRevision,
                        try database.read(.pdfRevision, id: revision.id, as: ReaderPDFRevision.self)?.folderBacked == true {
                         continue
@@ -4136,7 +4286,8 @@ actor ReaderLibrary {
     }
 
     private static func publishInbox(_ file: URL, in folder: URL, useInbox: Bool, revisions: Bool = false, name: String, format: ReaderFormat,
-                                     fingerprint: String, size: Int64, operation: UUID, plan: (String) throws -> Void) throws -> String {
+                                     fingerprint: String, size: Int64, operation: UUID,
+                                     accepts: (String) -> Bool = { _ in true }, plan: (String) throws -> Void) throws -> String {
         let base = (name as NSString).deletingPathExtension
         let stem = base.isEmpty || base.hasPrefix(".") || base.contains("/") || base.utf8.count > 170
             ? "Book-" + fingerprint.prefix(16) : base
@@ -4153,6 +4304,7 @@ actor ReaderLibrary {
             }
             let candidates = [String(stem), "\(stem)-\(fingerprint.prefix(12))", "\(stem)-\(operation)"]
                 .map { $0 + "." + format.rawValue }
+                .filter { accepts(prefix + $0) }
             for leaf in candidates where try matches(leaf) {
                 try plan(prefix + leaf)
                 return prefix + leaf
@@ -4252,7 +4404,7 @@ actor ReaderLibrary {
         }
         if let edition = try derivedEPUB(id, for: scope) {
             return .init(revision: id, identity: edition.file, format: .epub, managed: try derivedFile(edition.file),
-                         reference: ref, cloud: uploaded?.revisions.contains(id) == true)
+                         reference: ref, cloud: edition.folderBacked != true && uploaded?.revisions.contains(id) == true)
         }
         return nil
     }

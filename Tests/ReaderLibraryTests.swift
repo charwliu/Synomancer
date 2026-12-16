@@ -163,6 +163,19 @@ struct ReaderLibraryTests {
             print("PASS research note idempotence, revision persistence and stale scope")
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--backup-folder" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let first = root.appending(path: "First.pdf")
+            let second = root.appending(path: "Second.pdf")
+            try makePDF(first, pages: 2)
+            try makePDF(second, pages: 3)
+            try await checkFolderRestore(root: root, first: first, second: second)
+            try await checkLibraryBackup(root: root.appending(path: "Backups"), first: first, second: second)
+            try await checkBackupAfterPermanentDeletion(root: root.appending(path: "Closed Backup"), first: first, second: second)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -1469,6 +1482,109 @@ struct ReaderLibraryTests {
             _ = try await ReaderPDFSearchPages(file: lockedURL).passages(on: 0)
             preconditionFailure("An encrypted PDF was exposed to the persistent index")
         } catch ReaderFailure.missingBook {}
+    }
+
+    private static func checkFolderRestore(root: URL, first: URL, second: URL) async throws {
+        let fm = FileManager.default
+        let source = ReaderLibrary(root: root.appending(path: "Source"))
+        let local = root.appending(path: "Reader")
+        let shelf = root.appending(path: "Shelf")
+        let category = root.appending(path: "Category")
+        for url in [shelf, category] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+        let pdf = try await source.importBook(from: first)
+        let revision = try await source.savePDFRevision(from: second, bookID: pdf.id, expectedParent: nil,
+                                                         pages: ReaderPDFAnchor.originalPages(count: 3))
+        try await source.addBookmark(.init(bookID: pdf.id, location: .init(pageIndex: 1), title: "Saved"))
+        let kindle = try await source.importBook(from: makeFixedKindle(in: root, hybrid: false))
+        let edition = try await source.importDerivedEPUB(from: makeEPUB(in: root, name: "Converted"), converter: "fixture", for: kindle)
+        let frozen = try await source.freezeBackup()
+        let archive = try await ReaderBackupArchive.create(from: frozen)
+        let contents = try ReaderBackupArchive.read(archive.url)
+        let target = ReaderLibrary(root: local)
+        try await target.linkBookFolder(shelf, writable: true)
+        try await target.addBookCategory("Target", folder: category)
+        let preview = try await target.previewRestore(contents)
+        let location = preview.destinations.first { $0.name == "Target" }!
+        let collision = category.appending(path: pdf.title + ".pdf")
+        let other = Data("preserve me".utf8)
+        try other.write(to: collision)
+        let damaged = try ReaderBackupArchive.read(archive.url)
+        let damagedPlan = try await target.previewRestore(damaged)
+        try other.write(to: damaged.workspace.file(revision.file))
+        do {
+            try await target.restoreBackup(damagedPlan, replaceConflicts: false, destination: location)
+            preconditionFailure("Modified workspace accepted")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let before = try fm.contentsOfDirectory(atPath: category.path)
+        precondition(before == [collision.lastPathComponent])
+        var db: OpaquePointer?
+        precondition(sqlite3_open(local.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER fail_restore BEFORE INSERT ON reader_book_folder_files BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            try await target.restoreBackup(preview, replaceConflicts: false, destination: location)
+            preconditionFailure("Expected registration rollback")
+        } catch {}
+        let empty = try await target.snapshot()
+        let changes = try await target.pendingCloudChanges()
+        let files = try fm.contentsOfDirectory(atPath: category.path).sorted()
+        precondition(empty.books.isEmpty && changes.isEmpty && files.count == 4)
+        precondition(sqlite3_exec(db, "DROP TRIGGER fail_restore", nil, nil, nil) == SQLITE_OK)
+        let restarted = ReaderLibrary(root: local)
+        let retry = try await restarted.previewRestore(contents)
+        try await restarted.restoreBackup(retry, replaceConflicts: false, destination: location)
+        let after = try fm.contentsOfDirectory(atPath: category.path).sorted()
+        let preserved = try Data(contentsOf: collision)
+        precondition(files == after && preserved == other)
+        let current = try await restarted.readingState(for: pdf.id)!
+        let original = try await restarted.file(for: current.book)
+        let restoredPDF = try await restarted.pdfRevision(revision.id, for: pdf.id)!
+        let restoredEPUB = try await restarted.derivedEPUB(edition.id, for: kindle.generation)!
+        let pdfURL = try await restarted.file(for: restoredPDF)
+        let epubURL = try await restarted.file(for: restoredEPUB)
+        let history = category.appending(path: ReaderBookFolder.revisionFolder)
+        let progress = try await restarted.cloudProgress()
+        precondition(current.bookmarks.count == 1 && current.book.originalFileUploaded == false && progress.pendingFiles == 0)
+        precondition(restoredPDF.folderBacked == true && restoredEPUB.folderBacked == true)
+        precondition(original.deletingLastPathComponent().standardizedFileURL == category.standardizedFileURL)
+        precondition([pdfURL, epubURL].allSatisfy { $0.deletingLastPathComponent().standardizedFileURL == history.standardizedFileURL })
+        let secondSnapshot = try await restarted.freezeBackup()
+        let secondArchive = try await ReaderBackupArchive.create(from: secondSnapshot) { identity, url in
+            if identity == restoredPDF.file { _ = try await restarted.copyLinkedRevisionForBackup(restoredPDF, to: url) }
+            else if identity == restoredEPUB.file { _ = try await restarted.copyLinkedEditionForBackup(restoredEPUB, to: url) }
+            else if let book = secondSnapshot.catalog.books.first(where: { $0.id == identity.fingerprint }) {
+                _ = try await restarted.copyLinkedOriginalForBackup(book, to: url)
+            }
+        }
+        let roundtrip = try ReaderBackupArchive.read(secondArchive.url)
+        precondition(Set(roundtrip.catalog.files.map(\.fingerprint)) == Set(contents.catalog.files.map(\.fingerprint)))
+        let stale = try await restarted.previewRestore(contents)
+        try await restarted.updateMetadata(pdf.id, title: "Keep local", author: "")
+        do {
+            try await restarted.restoreBackup(stale, replaceConflicts: true, destination: stale.destinations.first!)
+            preconditionFailure("Stale preview was applied")
+        } catch ReaderBackupError.libraryChanged {}
+        let reserved = shelf.appending(path: "Inbox/\(pdf.title).pdf")
+        try makePDF(reserved, pages: 6)
+        let owner = try await restarted.importBook(from: reserved)
+        try fm.removeItem(at: reserved)
+        let latest = try await restarted.previewRestore(contents)
+        let inbox = latest.destinations.first { $0.id.isEmpty }!
+        try await restarted.restoreBackup(latest, replaceConflicts: false, destination: inbox)
+        let kept = try await restarted.readingState(for: pdf.id)!
+        let moved = try await restarted.file(for: kept.book)
+        precondition(kept.book.title == "Keep local" && moved.deletingLastPathComponent().lastPathComponent == "Inbox")
+        let absent = try await restarted.fileAvailability(owner.generation)
+        precondition(!fm.fileExists(atPath: reserved.path) && absent.original.bindingKey == "Inbox/\(pdf.title).pdf")
+        precondition(fm.fileExists(atPath: original.path))
+        let revoked = try await restarted.previewRestore(contents)
+        try await restarted.removeBookCategory(UUID(uuidString: location.id)!)
+        do {
+            try await restarted.restoreBackup(revoked, replaceConflicts: true, destination: location)
+            preconditionFailure("Revoked target accepted")
+        } catch ReaderBackupError.libraryChanged {}
+        print("PASS folder restore, corruption, rollback, retry, collision, PDF and EPUB history, rebackup, conflicts and revocation")
     }
 
     private static func checkLibraryBackup(root: URL, first: URL, second: URL) async throws {

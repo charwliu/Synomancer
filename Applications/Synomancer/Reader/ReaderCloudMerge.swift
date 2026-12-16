@@ -589,7 +589,7 @@ enum ReaderCloudMerge {
               (prior["libraryGeneration"] as? Int ?? 0) == (fields["libraryGeneration"] as? Int ?? 0),
               kind != .pdfRevision || prior["pages"] == fields["pages"] else { return payload }
         let incoming = fields
-        if kind == .pdfRevision, prior["folderBacked"] as? Bool == true {
+        if kind.isFileRevision, prior["folderBacked"] as? Bool == true {
             fields["folderBacked"] = NSNumber(value: true)
         }
         try retainCitationSources(in: &fields, from: prior)

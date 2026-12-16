@@ -549,6 +549,34 @@ final class ReaderDatabase {
         }
     }
 
+    func bookFolderOwners() throws -> [String: ReaderBookGeneration] {
+        try withStatement("SELECT relative_path, book_id, generation FROM reader_book_folder_files") { statement in
+            var result: [String: ReaderBookGeneration] = [:]
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    guard let path = text(statement, 0), let id = text(statement, 1) else { throw failure }
+                    result[path] = .init(bookID: id, number: Int(sqlite3_column_int64(statement, 2)))
+                case SQLITE_DONE: return result
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    // An unrelated book may already own this path, even when its file has gone missing.
+    func restoreBookFolderPath(_ path: String, for scope: ReaderBookGeneration) throws {
+        try withStatement("""
+            INSERT INTO reader_book_folder_files (book_id, generation, relative_path) VALUES (?, ?, ?)
+            ON CONFLICT(book_id, generation) DO UPDATE SET relative_path = excluded.relative_path
+            """) {
+            try bind(scope.bookID, at: 1, $0)
+            guard sqlite3_bind_int64($0, 2, Int64(scope.number)) == SQLITE_OK else { throw failure }
+            try bind(path, at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
     func saveBookFolderPath(_ path: String, for scope: ReaderBookGeneration, insertOnly: Bool = false) throws {
         let insert = insertOnly ? "INSERT" : "INSERT OR REPLACE"
         try withStatement("\(insert) INTO reader_book_folder_files (book_id, generation, relative_path) VALUES (?, ?, ?)") {
@@ -788,7 +816,7 @@ final class ReaderDatabase {
             LEFT JOIN reader_cloud_values value ON value.kind = base.kind AND value.id = base.id
             LEFT JOIN reader_records local ON local.kind = base.kind AND local.id = base.id
             WHERE base.kind IN ('book', 'pdfRevision', 'epubRevision') AND length(base.system_fields) > 0
-              AND (base.kind != 'pdfRevision' OR COALESCE(json_extract(CAST(local.payload AS TEXT), '$.folderBacked'),
+              AND (base.kind = 'book' OR COALESCE(json_extract(CAST(local.payload AS TEXT), '$.folderBacked'),
                   json_extract(CAST(value.payload AS TEXT), '$.folderBacked'), 0) = 0)
               AND (base.kind IN ('pdfRevision', 'epubRevision') OR (value.payload IS NOT NULL
                 AND COALESCE(json_extract(CAST(value.payload AS TEXT), '$.originalFileUploaded'), 1) != 0))
@@ -2135,7 +2163,7 @@ extension ReaderDatabase {
             SELECT (SELECT COUNT(*) FROM reader_outbox),
                    (SELECT COUNT(*) FROM reader_outbox o
                     JOIN reader_records r ON o.kind = r.kind AND o.id = r.id WHERE o.kind IN ('pdfRevision', 'epubRevision')
-                      AND (o.kind != 'pdfRevision' OR COALESCE(json_extract(CAST(r.payload AS TEXT), '$.folderBacked'), 0) = 0))
+                      AND COALESCE(json_extract(CAST(r.payload AS TEXT), '$.folderBacked'), 0) = 0)
                        + (SELECT COUNT(*) FROM reader_legacy_cloud_assets),
                    EXISTS(SELECT 1 FROM reader_outbox WHERE kind = 'bookClosure')
                        OR EXISTS(SELECT 1 FROM reader_cloud_asset_cleanup)
