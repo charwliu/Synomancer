@@ -31,6 +31,31 @@ struct TranslationSource: Sendable {
         guard values.contentModificationDate == modified, values.fileSize == size else { throw ReaderFailure.externalBookChanged }
     }
 
+    @concurrent func location(for block: BookTranslation.Block) async throws -> ReaderLocation {
+        try await validate()
+        let result: ReaderLocation
+        if document.format == .pdf {
+            guard let pdf = PDFDocument(url: url), (0..<pdf.pageCount).contains(block.unit),
+                  pages == nil || pages?.count == pdf.pageCount else { throw ReaderFailure.externalBookChanged }
+            result = ReaderLocation(pageIndex: block.unit, pdfPageID: pages?[block.unit])
+        } else {
+            let package = try ReaderEPUBPackage.openReflow(file: url, format: document.format)
+            guard package.spine.indices.contains(block.unit) else { throw ReaderFailure.externalBookChanged }
+            let chapter = try package.chapter(at: block.unit)
+            let text = chapter.text.string as NSString
+            let start = block.structure?.offset ?? 0
+            let length = block.structure == nil ? 0 : block.source.utf16.count
+            guard (0...text.length).contains(start), length <= text.length - start,
+                  length == 0 || text.substring(with: NSRange(location: start, length: length)) == block.source,
+                  let anchor = ReaderEPUBAnchor.location(in: chapter, range: start..<(start + length),
+                    revision: document.fingerprint, spineID: package.spine[block.unit].resource.id,
+                    sectionCount: package.spine.count) else { throw ReaderFailure.externalBookChanged }
+            result = anchor
+        }
+        try await validate()
+        return result
+    }
+
     @concurrent func blocks() async throws -> [BookTranslation.Block] {
         var units = [[String]]()
         if document.format == .pdf {
@@ -64,6 +89,7 @@ struct TranslationSource: Sendable {
                 catch { extraction.missing(index); continue }
                 try extraction.append(chapter, unit: index, package: package)
             }
+            try extraction.resolve(package)
             try await validate()
             guard extraction.rows.contains(where: { !$0.source.isEmpty }) else {
                 throw TranslationFailure("全书没有可翻译的文本。")
@@ -81,7 +107,74 @@ private struct TranslationExtraction {
     private var remainingBytes = 20 * 1024 * 1024
     private var remainingImages = 512
 
+    private struct Link {
+        let from: Int
+        let target: ReaderEPUBReference
+        let note: Bool
+    }
+    private var links = [Link]()
+    private var units = [String: [Int]]()
+    private var ranges = [Int: Range<Int>]()
+    private var fragments = [Int: [String: Int]]()
+    private var notes = Set<Int>()
+    private static let noteWarning = "原书注释保留在原位置，请核对脚注引用。"
+
     init() {}
+
+    // Prefer the containing block, then the next visible block for empty anchors.
+    private func block(at offset: Int, in unit: Int) -> Int? {
+        guard let range = ranges[unit] else { return nil }
+        var low = range.lowerBound, high = range.upperBound
+        while low < high {
+            let mid = low + (high - low) / 2
+            if (rows[mid].structure?.offset ?? 0) < offset { low = mid + 1 }
+            else { high = mid }
+        }
+        if low > range.lowerBound, let start = rows[low - 1].structure?.offset,
+           offset - start < rows[low - 1].source.utf16.count { return low - 1 }
+        return low < range.upperBound ? low : nil
+    }
+
+    mutating func resolve(_ package: any ReaderReflowPublication) throws {
+        var confirmed = Set<Int>()
+        var kindle: ReaderEPUBChapter?
+        for link in links {
+            let path = link.target.path
+            try Task.checkCancellation()
+            let origin = rows[link.from].unit
+            let candidates = units[path] ?? []
+            let unit = candidates.contains(origin) ? origin : (candidates.count == 1 ? candidates.first : nil)
+            var offset: Int?
+            if let unit {
+                if let fragment = link.target.fragment { offset = fragments[unit]?[fragment] }
+                else if link.target.sourceByte != nil {
+                    if kindle?.spineIndex != unit { kindle = try? package.chapter(at: unit) }
+                    offset = kindle?.offset(for: link.target)
+                } else { offset = 0 }
+            }
+            guard let unit, let offset, let to = block(at: offset, in: unit),
+                  !link.note || rows[to].structure?.kind == .note else {
+                warn(link.from, "书内引用目标无法确认，请核对底本。")
+                continue
+            }
+            let note = notes.contains(to) && rows[link.from].structure?.kind == .paragraph
+            if note { confirmed.insert(to) }
+            if rows[link.from].structure?.references == nil { rows[link.from].structure?.references = [] }
+            rows[link.from].structure?.references?.append(.init(target: to, footnote: note))
+        }
+        for id in confirmed where rows[id].structure?.warning == Self.noteWarning {
+            rows[id].structure?.warning = nil
+            rows[id].issue = nil
+        }
+    }
+
+    private mutating func warn(_ id: Int, _ message: String) {
+        let prior = rows[id].structure?.warning ?? ""
+        guard !prior.contains(message) else { return }
+        let warning = prior.isEmpty ? message : prior + " · " + message
+        rows[id].structure?.warning = warning
+        rows[id].issue = warning
+    }
 
     mutating func missing(_ unit: Int) {
         rows.append(.init(id: rows.count, unit: unit, source: "", issue: "未能提取正文，请检查原章节。"))
@@ -98,8 +191,19 @@ private struct TranslationExtraction {
         if let page = chapter.imagePage {
             objects[0] = [try image(page, package, layout: Layout(kind: .figure, offset: 0))]
         }
+        var targets = [String: Int]()
+        var references = [(Int, ReaderEPUBReference, Bool)]()
+        var noteRanges = [Range<Int>]()
         for element in chapter.elements {
             try Task.checkCancellation()
+            if let key = element.id ?? (element.name == "a" ? element.attributes["name"] : nil) {
+                targets[key] = targets[key] == nil ? element.range.lowerBound : -1
+            }
+            let types = element.attributes["epub:type"]?.split(whereSeparator: \.isWhitespace) ?? []
+            let role = element.attributes["role"]
+            if element.name == "a", case .book(let ref) = element.link {
+                references.append((element.range.lowerBound, ref, types.contains("noteref") || role == "doc-noteref"))
+            }
             let offset = element.range.lowerBound
             if element.isFormula { continue }
             if element.name == "img" || element.image != nil {
@@ -109,14 +213,19 @@ private struct TranslationExtraction {
                 boundaries.insert(offset)
             }
             let kind: Layout.Kind
-            switch element.name {
-            case "h1", "h2", "h3", "h4", "h5", "h6": kind = .heading
-            case "li": kind = .listItem
-            case "figcaption", "caption": kind = .caption
-            case "td", "th": kind = .tableCell
-            default:
-                guard element.attributes["epub:type"] == "footnote" || element.attributes["role"] == "doc-footnote" else { continue }
+            // EPUB endnotes are commonly list items. Their explicit role takes precedence.
+            if types.contains("footnote") || types.contains("endnote") ||
+                role == "doc-footnote" || role == "doc-endnote" {
+                noteRanges.append(element.range)
                 kind = .note
+            } else {
+                switch element.name {
+                case "h1", "h2", "h3", "h4", "h5", "h6": kind = .heading
+                case "li": kind = .listItem
+                case "figcaption", "caption": kind = .caption
+                case "td", "th": kind = .tableCell
+                default: continue
+                }
             }
             if !element.range.isEmpty {
                 boundaries.insert(offset)
@@ -155,13 +264,18 @@ private struct TranslationExtraction {
                 defer { position += line.utf16.count + 1 }
                 guard !line.allSatisfy(\.isWhitespace) else { continue }
                 let chunks = try BookTranslation.Block.split([[line]])
-                var anchor = position + line.prefix(while: \.isWhitespace).utf16.count
+                let original = line as NSString
+                var cursor = 0
                 for (n, chunk) in chunks.enumerated() {
-                    var layout = Layout(kind: n == 0 ? kind : .paragraph, offset: anchor)
+                    // The splitter can discard whitespace-only chunks between words.
+                    let match = original.range(of: chunk.source, options: .literal,
+                        range: NSRange(location: cursor, length: original.length - cursor))
+                    guard match.location != NSNotFound else { throw ReaderFailure.externalBookChanged }
+                    cursor = NSMaxRange(match)
+                    var layout = Layout(kind: n == 0 ? kind : .paragraph, offset: position + match.location)
                     if kind == .tableCell { layout.warning = "表格按单元格阅读顺序保留，请对照原表核对行列。" }
-                    if kind == .note { layout.warning = "原书注释保留在原位置，请核对脚注引用。" }
+                    if kind == .note { layout.warning = Self.noteWarning }
                     rows.append(.init(id: rows.count, unit: unit, source: chunk.source, issue: layout.warning, structure: layout))
-                    anchor += chunk.source.utf16.count
                 }
             }
         }
@@ -178,6 +292,18 @@ private struct TranslationExtraction {
             }
         }
         restoreTables(chapter, from: start)
+        units[chapter.reference.path, default: []].append(unit)
+        ranges[unit] = start..<rows.count
+        fragments[unit] = targets.filter { $0.value >= 0 }
+        for range in noteRanges {
+            if let id = block(at: range.lowerBound, in: unit), rows[id].structure?.kind == .note,
+               rows[id].source.utf16.count == range.count { notes.insert(id) }
+        }
+        for (offset, target, note) in references {
+            if let from = block(at: offset, in: unit) {
+                links.append(Link(from: from, target: target, note: note))
+            }
+        }
     }
 
     // Promote a table only when every cell maps to one intact consecutive text block.

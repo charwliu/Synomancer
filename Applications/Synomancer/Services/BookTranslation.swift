@@ -47,6 +47,11 @@ struct BookTranslation: Codable, Identifiable, Sendable {
             let columns: Int
             let count: Int
         }
+        struct Reference: Codable, Sendable {
+            let target: Int
+            let footnote: Bool
+        }
+        var references: [Reference]?
         var cell: Cell?
         var paragraph: Int?
         var inline = false
@@ -206,7 +211,7 @@ actor BookTranslationStore {
                subscriber: UUID? = nil, conversation: UUID? = nil) throws -> Job {
         // Persistent chat actions use their own unique ID as the subscription token.
         guard conversation == nil || subscriber == action else { throw stale }
-        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2"].contains(config.template) else { throw stale }
+        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3"].contains(config.template) else { throw stale }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let configKey = Value.text(try encoder.encode(config).base64EncodedString())

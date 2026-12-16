@@ -85,9 +85,38 @@ enum BookTranslationExport {
             try Task.checkCancellation()
             try Data(text.utf8).write(to: stage.appending(path: name), options: .withoutOverwriting)
         }
+        // Only generated numeric destinations reach TeX. Model output and book URLs
+        // never supply a command, filename or destination name.
+        var destinations = Set<Int>()
+        for block in blocks {
+            for ref in block.structure?.references ?? [] {
+                guard blocks.indices.contains(ref.target),
+                      !ref.footnote || (blocks[ref.target].structure?.kind == .note &&
+                                        block.structure?.kind == .paragraph) else {
+                    throw TranslationFailure("书内引用与段落清单不一致。")
+                }
+                destinations.insert(ref.target)
+            }
+        }
+        var printedNotes = Set<Int>()
+        func links(_ block: BookTranslation.Block) -> String {
+            var result = ""
+            for ref in block.structure?.references ?? [] {
+                let target = blocks[ref.target]
+                let label = ref.footnote ? "原注" : "见第 \(target.unit + 1) 节"
+                let jump = "\\hyperlink{block\(ref.target)}{" + label + "}"
+                if ref.footnote && printedNotes.insert(ref.target).inserted {
+                    result += "\\footnote{" + jump + " " + escape(target.draftText) + "}"
+                } else {
+                    result += "\\textsuperscript{[" + jump + "]}"
+                }
+            }
+            return result
+        }
         var main = #"""
         \documentclass[UTF8,oneside,a4paper,fontset=fandol]{ctexbook}
         \usepackage{graphicx,amsmath,longtable}
+        \#(destinations.isEmpty ? "" : "\\usepackage[hidelinks]{hyperref}")
         \title{\#(escape(job.title))}
         \author{本机翻译 · \#(escape(edition))}
         \date{}
@@ -108,13 +137,14 @@ enum BookTranslationExport {
                 if let issue = block.issue { checklist.append("\(file) · 段 \(block.id + 1) · \(issue)") }
                 let offset = block.structure.map { " utf16=\($0.offset) kind=\($0.kind.rawValue)" } ?? ""
                 body += "% block \(block.id) sha256 \(block.digest)\(offset)\n"
+                let anchor = destinations.contains(block.id) ? "\\hypertarget{block\(block.id)}{}" : ""
                 if let cell = block.structure?.cell, (1...4).contains(cell.columns) {
                     if cell.position == 0 {
                         let width = ["", "0.90", "0.43", "0.28", "0.20"][cell.columns]
                         let columns = String(repeating: "p{" + width + "\\linewidth}", count: cell.columns)
                         body += "\\begin{longtable}{" + columns + "}\\hline\n"
                     }
-                    body += "{" + escape(block.translation ?? "【缺少正文】") + "}"
+                    body += "{" + anchor + escape(block.translation ?? "【缺少正文】") + links(block) + "}"
                     body += (cell.position + 1) % cell.columns == 0 ? #" \\ \hline"# + "\n" : " & "
                     if cell.position + 1 == cell.count { body += "\\end{longtable}\n" }
                     continue
@@ -127,7 +157,7 @@ enum BookTranslationExport {
                     (block.structure?.kind == .paragraph && following?.inline == true && following?.formula != nil))
                 let standalone = block.fixed && !inline || block.structure?.kind == .heading
                 if !continuing && !standalone { body += "\\noindent{}" }
-                body += value + (join ? " " : "\\par\n")
+                body += anchor + value + links(block) + (join ? " " : "\\par\n")
                 continuing = join
             }
             try write(file, body)

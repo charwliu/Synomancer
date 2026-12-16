@@ -35620,10 +35620,12 @@ extension ReaderLibraryTests {
             <ul><li>Second line.</li></ul>
             <table><tr><th>A</th><th>B</th></tr><tr><td>Cell</td><td>Value</td></tr></table>
             <table><tr><td colspan="2">Merged</td></tr></table>
+            <p>📖 See <a href="chapter-2.xhtml#part">part</a>, <a role="doc-noteref" href="chapter-2.xhtml#fn">1</a>.</p>
+            <p><a href="#absent">Broken</a> <a href="https://example.org/">web</a></p>
             <aside role="doc-footnote">Note</aside><img src="missing.png" alt="Missing"/>
             </body></html>
             """,
-            additionalChapters: ["<html><body><p>Third line.</p></body></html>"])
+            additionalChapters: [#"<html><body><p id="part">Third line.</p><ol><li id="fn" role="doc-endnote">Detail</li></ol></body></html>"#])
         let ebook = try await library.importBook(from: url)
         let source = try await TranslationSource.open(ebook.id, generation: ebook.generation.number, scope: scope, library: library)
         let blocks = try await source.blocks()
@@ -35640,10 +35642,37 @@ extension ReaderLibraryTests {
         precondition(layouts.filter { $0.cell != nil }.count == 4)
         precondition(layouts.contains { $0.kind == .tableCell && $0.warning != nil })
         precondition(text.contains("Before") && text.contains("after.") && !text.contains("(x)/(2)"))
+        let linked = blocks.first { $0.source.contains("📖") }!
+        let refs = linked.structure?.references ?? []
+        precondition(refs.count == 2 && !refs[0].footnote && refs[1].footnote)
+        precondition(blocks[refs[0].target].source == "Third line." && blocks[refs[0].target].unit == 1)
+        precondition(blocks[refs[1].target].source == "Detail" && blocks[refs[1].target].issue == nil)
+        let broken = blocks.first { $0.source.contains("Broken") }!
+        precondition(broken.issue?.contains("引用") == true && broken.structure?.references == nil)
+        let location = try await source.location(for: linked)
+        let chapter = try ReaderEPUBPackage.openReflow(file: source.url, format: .epub).chapter(at: 0)
+        let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: source.document.fingerprint)!
+        precondition((chapter.text.string as NSString).substring(with: NSRange(range)) == linked.source)
+        var incorrect = linked
+        incorrect.structure = .init(kind: .paragraph, offset: 0)
+        do { _ = try await source.location(for: incorrect); fatalError("Wrong offset accepted") }
+        catch ReaderFailure.externalBookChanged {}
+        print("PASS cross-chapter links, notes, broken and external links, UTF-16 and stale anchors")
         if let path = ProcessInfo.processInfo.environment["TRANSLATION_FIXTURE_OUT"] {
             try JSONEncoder().encode(blocks).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
         }
         print("PASS chapter anchors, headings, figures, missing image, caption, list, table, note and MathML")
+        let longLine = String(repeating: "字", count: 700) + String(repeating: "\u{00a0}", count: 800) + "After gap"
+        let longURL = try makeEPUB(in: root, name: "Translation gap",
+            chapterMarkup: "<html><body><pre>\(longLine)</pre></body></html>")
+        let longBook = try await library.importBook(from: longURL)
+        let longInput = try await TranslationSource.open(longBook.id, generation: longBook.generation.number,
+                                                        scope: scope, library: library)
+        let longBlocks = try await longInput.blocks()
+        let tail = longBlocks.first { $0.source.contains("After gap") }!
+        precondition((tail.structure?.offset ?? 0) >= 1400)
+        _ = try await longInput.location(for: tail)
+        print("PASS original UTF-16 position after whitespace-only chunk")
         try await library.setRemoved(true, for: ebook.id)
         do { try await source.validate(); fatalError("Removed edition accepted") } catch ReaderFailure.missingBook {}
         let file = root.appending(path: "trial.pdf")
@@ -35659,6 +35688,8 @@ extension ReaderLibraryTests {
         let pdfSource = try await TranslationSource.open(pdf.id, generation: pdf.generation.number, scope: scope, library: library)
         let pdfBlocks = try await pdfSource.blocks()
         precondition(pdfBlocks.first?.source.contains("Trial 42") == true)
+        let page = try await pdfSource.location(for: pdfBlocks[0])
+        precondition(page.pageIndex == 0)
         do {
             _ = try await TranslationSource.open(pdf.id, generation: pdf.generation.number, scope: UUID(), library: library)
             fatalError("Account drift accepted")

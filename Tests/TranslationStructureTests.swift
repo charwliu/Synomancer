@@ -15,7 +15,7 @@ struct TranslationStructureTests {
         let mac = try BookTranslationStore(url: root.appending(path: "mac.sqlite"))
         let pad = try BookTranslationStore(url: root.appending(path: "pad.sqlite"))
         func config(_ model: String) -> BookTranslation.Configuration {
-            .init(book: "test", generation: 1, revision: "fixture", model: model, glossary: "", template: "structured-v2")
+            .init(book: "test", generation: 1, revision: "fixture", model: model, glossary: "", template: "linked-v3")
         }
         let job = try await mac.start(config: config("test"), title: "图文测试", blocks: rows, action: UUID())
         let receiver = try await pad.start(config: config(TranslationTransfer.receiver), title: "图文测试", blocks: rows, action: UUID())
@@ -24,7 +24,8 @@ struct TranslationStructureTests {
                             "Second line.":"第二段。", "Note":"注释", "Cell":"单元格", "Third line.":"第三段。"]
         while active.phase == .running {
             let block = try await mac.next(active)
-            let text = translations[block.source] ?? block.source
+            let extra = ["📖 See part, 1.": "参见后文，1。", "Broken web": "链接待核对", "Detail": "补充说明"]
+            let text = translations[block.source] ?? extra[block.source] ?? block.source
             let answer = block.fixed ? "" : #"{"id":\#(block.id),"translation":"\#(text)"}"#
             active = try await mac.commit(active, blockID: block.id, output: answer, truncated: false)
         }
@@ -33,14 +34,30 @@ struct TranslationStructureTests {
         let index = changed.firstIndex { $0.structure?.formula != nil }!
         changed[index].structure?.formula = .atom(#"\input{unsafe}"#)
         reject { try packet.verify(receiver.config, rows: changed) }
+        let origin = rows.firstIndex { $0.structure?.references?.count == 2 }!
+        changed = rows
+        changed[origin].structure?.references = nil
+        reject { try packet.verify(receiver.config, rows: changed) }
         let received = try await pad.receive(packet, for: receiver)
-        precondition(received.issues == 3)
+        precondition(received.issues == 4)
         let draft = try await pad.draft(received)
         let dir = try BookTranslationExport.publish(received, blocks: draft, parent: root)
         let tex = try String(contentsOf: dir.appending(path: "unit-1.tex"), encoding: .utf8)
         precondition(tex.contains(#"\frac{x}{2}"#) && tex.contains(#"\includegraphics"#))
         precondition(tex.contains(#"\begin{longtable}"#))
         precondition(tex.contains(#"\subsection*{标题}"#) && tex.contains("示例图"))
+        let refs = draft[origin].structure!.references!
+        let second = try String(contentsOf: dir.appending(path: "unit-2.tex"), encoding: .utf8)
+        precondition(tex.contains("\\footnote{\\hyperlink{block\(refs[1].target)}{原注} 补充说明}"))
+        for ref in refs {
+            precondition(tex.contains("\\hyperlink{block\(ref.target)}"))
+            precondition(second.contains("\\hypertarget{block\(ref.target)}"))
+        }
+        precondition(!tex.contains("example.org"))
+        var corrupt = draft
+        corrupt[origin].structure?.references = [.init(target: draft.count, footnote: true)]
+        reject { try BookTranslationExport.publish(received, blocks: corrupt, parent: root) }
+        print("PASS anchored references, footnote export and tampered target rejection")
         var hostile = draft
         hostile[index].structure?.formula = .atom(#"\input{unsafe} % # $ & ~ ^ _"#)
         let escaped = try BookTranslationExport.publish(received, blocks: hostile, parent: root)
@@ -87,7 +104,21 @@ struct TranslationStructureTests {
         let result = try TeXRunner().compile(request)
         if result.error != nil { FileHandle.standardError.write(Data(result.log.suffix(1600).utf8)) }
         let pdf = try BookTeXPublication.validate(result, job: request)
-        precondition(PDFDocument(data: pdf)!.pageCount >= 3)
+        let document = PDFDocument(data: pdf)!
+        precondition(document.pageCount >= 3)
+        var destinations = Set<CGFloat>()
+        for i in 0..<document.pageCount {
+            let page = document.page(at: i)!
+            for annotation in page.annotations {
+                let destination = (annotation.action as? PDFActionGoTo)?.destination ?? annotation.destination
+                if let target = destination?.page, document.index(for: target) > i,
+                   target.string?.contains("补充说明") == true, page.string?.contains("参见后文") == true {
+                    destinations.insert(destination!.point.y)
+                }
+            }
+        }
+        precondition(destinations.count == 2)
+        print("PASS PDFKit resolved references to the later page")
         let fm = FileManager.default
         let copy = root.appending(path: "copy.png")
         try fm.moveItem(at: file, to: copy)

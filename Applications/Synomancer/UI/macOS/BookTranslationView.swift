@@ -114,6 +114,7 @@ struct BookTranslationView: View {
                 List(issuesOnly ? rows.filter { $0.issue != nil } : rows) { block in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("原书第 \(block.unit + 1) 页或节 · 第 \(block.id + 1) 段").font(.caption)
+                        if let scope { TranslationPassageButtons(job: job, blocks: rows, block: block, scope: scope) }
                         if let issue = block.issue { Text(verbatim: issue).foregroundStyle(.orange) }
                         if let bytes = block.structure?.png, let image = NSImage(data: bytes) {
                             Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 220)
@@ -295,7 +296,7 @@ struct BookTranslationView: View {
             }
             let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
                                                        revision: source.document.key, model: model, glossary: packet?.glossary ?? glossary,
-                                                       template: source.document.format == .pdf ? "local-draft-v1" : "structured-v2")
+                                                       template: source.document.format == .pdf ? "local-draft-v1" : "linked-v3")
             let blocks = try await source.blocks()
             try Task.checkCancellation()
             try packet?.verify(config, rows: blocks)

@@ -78,12 +78,17 @@ import Foundation
         var fromMac = input
         fromMac[2].issue = nil
         fromMac[2].structure = .init(kind: .figure, offset: 12, png: Data("sender".utf8), originalHash: "same")
+        fromMac[0].structure = .init(kind: .paragraph, offset: 0,
+            references: [.init(target: 2, footnote: false)])
         var fromPad = fromMac
         fromPad[2].structure?.png = Data("receiver".utf8)
         var firstConfig = sender
         var secondConfig = receiver
         firstConfig.template = "structured-v2"
         secondConfig.template = "structured-v2"
+        let previous = try await pad.start(config: secondConfig, title: "图文", blocks: fromPad, action: UUID())
+        firstConfig.template = "linked-v3"
+        secondConfig.template = "linked-v3"
         let prepared = try await pad.start(config: secondConfig, title: "图文", blocks: fromPad, action: UUID())
         let localMac = try await mac.start(config: firstConfig, title: "图文", blocks: fromMac, action: UUID())
         var current = try await mac.begin(localMac)
@@ -95,9 +100,14 @@ import Foundation
         var different = fromPad
         different[2].structure?.originalHash = "other"
         try await rejects { try updated.verify(secondConfig, rows: different) }
+        different = fromPad
+        different[0].structure?.references = [.init(target: 1, footnote: false)]
+        try await rejects { try updated.verify(secondConfig, rows: different) }
+        precondition(prepared.id != previous.id)
         let imported = try await pad.receive(updated, for: prepared)
         let finished = try await pad.draft(imported)
         precondition(imported.id != complete.id && finished[2].translation == nil)
+        precondition(finished[0].structure?.references?.first?.target == 2)
         precondition(finished[2].structure?.png == Data("receiver".utf8))
         print("PASS structured template separation, original asset binding and device-local encoding")
     }

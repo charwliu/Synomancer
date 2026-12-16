@@ -9,6 +9,7 @@ struct ReaderBookView: View {
     let bookID: String
     let positionWriter: ReaderReadingPositionWriter
     var initialLocation: ReaderLocation? = nil
+    var translationSource: TranslationSource? = nil
     var canWritePosition: (() -> Bool)? = nil
     var onViewportLocation: ((ReaderLocation) -> Void)? = nil
     var editionSwitch: UUID? = nil
@@ -313,7 +314,7 @@ struct ReaderBookView: View {
             guard isCurrentLoad() else { return }
             library = resolvedLibrary
             loadedRevision = expected
-            if !keepOpen {
+            if !keepOpen && translationSource == nil {
                 await refreshCatalogPreview(account: expected, request: request)
                 guard isCurrentLoad() else { return }
             }
@@ -327,6 +328,16 @@ struct ReaderBookView: View {
                 if keepOpen { await positionWriter.flush(bookID: positionKey) }
             }
             guard isCurrentLoad() else { return }
+            if let source = translationSource {
+                try await source.validate()
+                guard source.book.generation == prepared.book.generation,
+                      source.book.epubRevisionID == prepared.book.epubRevisionID,
+                      source.book.pdfRevisionID == prepared.book.pdfRevisionID,
+                      source.book.epubRevisionID == prepared.edition?.id else {
+                    throw ReaderFailure.externalBookChanged
+                }
+                guard isCurrentLoad() else { return }
+            }
             if book?.generation != prepared.book.generation || edition?.id != prepared.edition?.id || file != prepared.file {
                 resetNavigation()
                 openingPosition = prepared.book.primaryPosition
@@ -476,5 +487,82 @@ struct ReaderBookView: View {
         guard direct == nil else { return }
         NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         cloud.requestSync()
+    }
+}
+
+// Use a separate reader instance so checking a passage never advances reading progress.
+struct TranslationPassageButtons: View {
+    let job: BookTranslation
+    let blocks: [BookTranslation.Block]
+    let block: BookTranslation.Block
+    let scope: UUID
+    @State private var selected: BookTranslation.Block?
+
+    var body: some View {
+        HStack {
+            Button("定位原文") { selected = block }
+            if let refs = block.structure?.references, !refs.isEmpty {
+                Menu("书内引用（\(refs.count)）") {
+                    ForEach(refs.indices, id: \.self) { index in
+                        let ref = refs[index]
+                        if blocks.indices.contains(ref.target) {
+                            let target = blocks[ref.target]
+                            Button {
+                                selected = target
+                            } label: {
+                                Text(verbatim: (ref.footnote ? "脚注" : "引用") +
+                                    " · 第 \(target.unit + 1) 节 · " + String(target.draftText.prefix(30)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .sheet(item: $selected) { target in
+            TranslationPassageReader(job: job, block: target, scope: scope)
+        }
+    }
+}
+
+private struct TranslationPassageReader: View {
+    let job: BookTranslation
+    let block: BookTranslation.Block
+    let scope: UUID
+    @Environment(\.dismiss) private var dismiss
+    @State private var writer = ReaderReadingPositionWriter()
+    @State private var passage: (TranslationSource, ReaderLocation)?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text("底本 · 第 \(block.unit + 1) 页或节 · 第 \(block.id + 1) 段").bold()
+                Spacer()
+                Button("返回译稿") { dismiss() }
+            }
+            .padding(.horizontal)
+            if let (input, location) = passage {
+                Text(verbatim: block.draftText).lineLimit(4).textSelection(.enabled).padding(.horizontal)
+                ReaderBookView(bookID: job.config.book, positionWriter: writer, initialLocation: location,
+                               translationSource: input, canWritePosition: { false })
+            } else if let failure {
+                Text(verbatim: failure).foregroundStyle(.secondary).padding()
+            } else {
+                ProgressView("正在核对底本…").padding()
+            }
+        }
+        .padding(.vertical)
+        #if os(macOS)
+        .frame(width: 820, height: 620)
+        #endif
+        .task {
+            do {
+                let input = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
+                guard input.document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
+                let location = try await input.location(for: block)
+                passage = (input, location)
+            } catch { failure = error.localizedDescription }
+        }
     }
 }

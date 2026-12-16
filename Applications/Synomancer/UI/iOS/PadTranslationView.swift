@@ -17,7 +17,7 @@ struct PadTranslationView: View {
     @State private var filePicker = false
     @State private var preview: Preview?
     @State private var cancelling: BookTranslation?
-    @State private var reading = false
+    @State private var reading: BookTranslation?
     @State private var rows = [BookTranslation.Block]()
 
     private enum Preview: Identifiable {
@@ -85,11 +85,12 @@ struct PadTranslationView: View {
             dismiss()
         }
         .sheet(item: $preview) { item in confirmation(item) }
-        .sheet(isPresented: $reading, onDismiss: { rows = [] }) {
+        .sheet(item: $reading, onDismiss: { rows = [] }) { job in
             NavigationStack {
                 List(rows) { row in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("第 \(row.unit + 1) 页或节 · 第 \(row.id + 1) 段").font(.caption)
+                        if let scope { TranslationPassageButtons(job: job, blocks: rows, block: row, scope: scope) }
                         if let issue = row.issue { Text(verbatim: issue).foregroundStyle(.orange) }
                         if let bytes = row.structure?.png, let image = UIImage(data: bytes) {
                             Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 220)
@@ -98,7 +99,7 @@ struct PadTranslationView: View {
                         Text(verbatim: row.originalText).foregroundStyle(.secondary)
                         Text(verbatim: row.draftText)
                     }.textSelection(.enabled)
-                }.navigationTitle("未校对稿").toolbar { Button("关闭") { reading = false } }
+                }.navigationTitle("未校对稿").toolbar { Button("关闭") { reading = nil } }
             }
         }
         .fileImporter(isPresented: $folderPicker, allowedContentTypes: [.folder]) { result in
@@ -137,7 +138,7 @@ struct PadTranslationView: View {
                         let draft = try await checked().draft(job)
                         try await input.validate()
                         rows = draft
-                        reading = true
+                        reading = job
                     }
                 }
                 Button("导出未校对 LaTeX 工程…") { selection = job; folderPicker = true }
@@ -226,7 +227,7 @@ struct PadTranslationView: View {
         let input = try await TranslationSource.open(book.id, generation: book.generation.number, scope: scope)
         let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
             revision: input.document.key, model: TranslationTransfer.receiver, glossary: glossary,
-            template: input.document.format == .pdf ? "local-draft-v1" : "structured-v2")
+            template: input.document.format == .pdf ? "local-draft-v1" : "linked-v3")
         let blocks = try await input.blocks()
         _ = try await checked()
         preview = .start(UUID(), input, config, blocks)

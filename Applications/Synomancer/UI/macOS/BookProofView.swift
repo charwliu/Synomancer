@@ -57,7 +57,7 @@ struct BookProofView: View {
                     }) { index = next }
                     else { message = "暂无待审回包。" }
                 }
-                Text("原书第 \(block.unit + 1) 页或节")
+                TranslationPassageButtons(job: job, blocks: blocks, block: block, scope: scope)
                 Spacer()
                 Text(block.fixed ? "保留原件" : row.phase.rawValue).bold()
                 Text("已确认 \(rows.values.filter { $0.phase == .accepted }.count) 段")
