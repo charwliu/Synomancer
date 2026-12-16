@@ -135,6 +135,26 @@ struct ReaderLibraryTests {
             try await checkPDFEditingGaps(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--research-note" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = ReaderLibrary(root: root)
+            let scope = try await library.researchLocation().scope
+            let note = UUID(), revision = UUID()
+            let data = Data("# 简报\n\n- 两地结果不同 [1][2]".utf8)
+            for _ in 0..<2 {
+                try await library.saveResearchNote(scope: scope, note: note, revision: revision, title: "简报", body: data)
+            }
+            let reopened = ReaderLibrary(root: root)
+            do {
+                try await reopened.saveResearchNote(scope: scope, note: UUID(), revision: UUID(), title: "过期", body: data)
+                preconditionFailure("Wrong account session")
+            } catch ReaderFailure.cloudAccountChanged {}
+            let notes = try await reopened.personalNotes()
+            precondition(notes.count == 1 && notes[0].versions.count == 1 && notes[0].current.source == data)
+            print("PASS research note idempotence, revision persistence and stale scope")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }

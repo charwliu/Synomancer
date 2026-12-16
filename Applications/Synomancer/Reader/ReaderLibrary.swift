@@ -91,7 +91,10 @@ actor ReaderLibrary {
     private nonisolated let directSource: ReaderImportSource?
     private let directFingerprint: String?
     private var partition: String?
-    private var partitionRevision = UUID()
+    static let partitionChanged = Notification.Name("Synomancer.ReaderPartitionChanged")
+    private var partitionRevision = UUID() {
+        didSet { NotificationCenter.default.post(name: Self.partitionChanged, object: nil) }
+    }
     private var database: ReaderDatabase?
     private var bookFolder: (bookmark: Data, access: ReaderImportSource)?
 
@@ -177,6 +180,15 @@ actor ReaderLibrary {
         partition = nil
         partitionRevision = UUID()
         UserDefaults.standard.removeObject(forKey: Self.partitionKey)
+    }
+
+    func researchLocation() throws -> (url: URL, scope: UUID) {
+        (try root().appending(path: "OfflineResearch.sqlite"), partitionRevision)
+    }
+
+    func saveResearchNote(scope: UUID, note: UUID, revision: UUID, title: String, body: Data) throws {
+        guard partitionRevision == scope else { throw ReaderFailure.cloudAccountChanged }
+        _ = try savePersonalNote(noteID: note, revisionID: revision, baseID: nil, title: title, source: body)
     }
 
     func activeCloudPartition() -> String? { partition }

@@ -15,6 +15,7 @@ struct SidebarView: View {
     var onConversationTap: (_ conversation: ConversationSD) -> ()
     var onConversationDelete: (_ conversation: ConversationSD) -> ()
     var onDeleteDailyConversations: (_ date: Date) -> ()
+    @State private var showResearch = false
     @State var showSettings = false
     @State var showCompletions = false
     @State var showKeyboardShortcutas = false
@@ -42,6 +43,8 @@ struct SidebarView: View {
             Divider()
             
 #if os(macOS)
+            SidebarButton(title: "离线研究", image: "doc.text.magnifyingglass", onClick: { showResearch = true })
+                .sheet(isPresented: $showResearch) { ResearchView() }
             SidebarButton(title: "Completions", image: "textformat.abc", onClick: {showCompletions.toggle()})
             
             SidebarButton(title: "Shortcuts", image: "keyboard.fill", onClick: {showKeyboardShortcutas.toggle()})

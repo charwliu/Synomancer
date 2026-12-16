@@ -208,7 +208,7 @@ actor AgentRunStore {
     }
 }
 
-private final class AgentRunDatabase {
+final class AgentRunDatabase {
     enum Value {
         case text(String?), integer(Int64?), blob(Data?)
     }
