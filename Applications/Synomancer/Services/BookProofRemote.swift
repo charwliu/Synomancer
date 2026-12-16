@@ -13,6 +13,59 @@ enum BookProofRemote {
         }
     }
 
+    private struct Response: Decodable {
+        struct Output: Decodable {
+            struct Part: Decodable { let type: String; let text: String? }
+            let type: String
+            let role, status: String?
+            let content: [Part]?
+        }
+        let id, object, model, status: String
+        let metadata: [String: String]
+        let usage: OpenAIChatService.Usage
+        let output: [Output]
+
+        var suggestion: String? {
+            let messages = output.filter { $0.type != "reasoning" }
+            guard status == "completed", messages.count == 1, let message = messages.first,
+                  message.type == "message", message.role == "assistant", message.status == "completed",
+                  let parts = message.content, parts.count == 1, parts.first?.type == "output_text"
+            else { return nil }
+            return parts.first?.text
+        }
+    }
+
+    static func lookup(_ item: BookProof.Lookup, store: BookProofStore,
+                       validate: @escaping @MainActor () async throws -> Void,
+                       preferences: UserDefaults = .standard, settings: URLSessionConfiguration = .ephemeral,
+                       readKey: (String) throws -> String = { try ChatSecrets.read($0) }) async throws {
+        guard item.target.supportsLookup, try await store.snapshot().lookups.contains(item) else {
+            throw TranslationFailure("该尝试已结算或不支持补查。")
+        }
+        try check(item.target, in: preferences)
+        let configuration = try OpenAIConfiguration.load(serviceID: item.target.service, in: preferences,
+                                                         expectedGenerationEndpoint: item.target.endpoint, readKey: readKey)
+        settings.httpCookieStorage = nil
+        settings.urlCredentialStorage = nil
+        settings.urlCache = nil
+        settings.timeoutIntervalForResource = 60
+        let session = URLSession(configuration: settings)
+        defer { session.invalidateAndCancel() }
+        let failure = TranslationFailure("未取得可核验的最终回执，保留原预留。")
+        try Task.checkCancellation()
+        guard let data = try? await OpenAIChatService(session: session).retrieve(item.response, configuration: configuration),
+              let result = try? JSONDecoder().decode(Response.self, from: data),
+              result.object == "response", result.id == item.response, result.model == item.model,
+              result.metadata["attempt"] == item.id.uuidString,
+              ["completed", "incomplete", "failed", "cancelled"].contains(result.status),
+              (1...63000).contains(result.usage.input_tokens), (0...BookProof.limit).contains(result.usage.output_tokens),
+              result.usage.total_tokens == result.usage.input_tokens + result.usage.output_tokens else { throw failure }
+        var text = result.usage.output_tokens > 0 ? result.suggestion : nil
+        do { try await validate(); try check(item.target, in: preferences); try Task.checkCancellation() }
+        catch { text = nil }
+        try await store.reconcile(item, text: text ?? "", tokens: result.usage.total_tokens, usable: text != nil)
+    }
+
     static func send(_ approved: BookProof.Preview, retry: UUID?, store: BookProofStore,
                      validate: @escaping @MainActor () async throws -> Void,
                      preferences: UserDefaults = .standard, settings: URLSessionConfiguration = .ephemeral,
@@ -35,15 +88,23 @@ enum BookProofRemote {
         }
         settings.httpCookieStorage = nil
         settings.urlCredentialStorage = nil
+        settings.urlCache = nil
         settings.timeoutIntervalForResource = 300
         let session = URLSession(configuration: settings)
         defer { session.invalidateAndCancel() }
+        let storage: OpenAIChatService.Storage? = request.allowLookup ? .init(attempt: ticket.attempt) { id, model in
+            guard id.utf8.count <= 200, id.wholeMatch(of: /resp_[A-Za-z0-9_-]+/) != nil,
+                  !ResearchWeb.sensitive(id), ResearchRun.valid(model, 256), !ResearchWeb.sensitive(model) else {
+                throw TranslationFailure("服务关联标识无效。")
+            }
+            try await store.record(ticket, response: id, model: model)
+        } : nil
         let result: LocalChatResult
         do {
             result = try await OpenAIChatService(session: session).generate(modelID: request.target.model, messages: [
                 .init(role: "system", content: BookProof.instruction),
                 .init(role: "user", content: request.prompt)
-            ], configuration: configuration, temperature: 0, outputLimit: BookProof.limit) { _, _ in }
+            ], configuration: configuration, temperature: 0, outputLimit: BookProof.limit, storage: storage) { _, _ in }
         } catch {
             try await store.receive(ticket, .unknown)
             throw TranslationFailure("未能确认远程结果，预留保留。请先核实用量，系统不会自动重发。")

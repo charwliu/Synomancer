@@ -13,6 +13,7 @@ struct BookProofView: View {
     @State private var index = 0
     @State private var choices = [ResearchRemote.Option]()
     @State private var selected = ""
+    @State private var lookups = [BookProof.Lookup]()
     @State private var approval: BookProof.Preview?
     @State private var editing: BookProof.Row?
     @State private var text = ""
@@ -133,18 +134,53 @@ struct BookProofView: View {
         }.frame(maxWidth: .infinity)
     }
 
+    private func preview(_ option: ResearchRemote.Option, allowLookup: Bool) {
+        guard let store else { return }
+        let n = index
+        perform {
+            try await validate()
+            let target = BookProofRemote.target(option)
+            try BookProofRemote.check(target)
+            approval = try await store.preview(n, target: target, limit: cap, allowLookup: allowLookup)
+        }
+    }
+
+    private func recover(_ item: BookProof.Lookup) {
+        guard let store else { return }
+        perform {
+            guard try await ReaderLibrary.shared.researchLocation().scope == scope else { throw ReaderFailure.cloudAccountChanged }
+            try await BookProofRemote.lookup(item, store: store, validate: validate)
+            try await refresh()
+            message = "已核对本次用量。仅有效的当前建议可供审核。"
+        }
+    }
+
     private var controls: some View {
         HStack {
             if row.canSend && block.translation != nil {
-                Button("预览本段发送") {
-                    guard let option, let store else { return }
-                    perform {
-                        try await validate()
-                        let target = BookProofRemote.target(option)
-                        try BookProofRemote.check(target)
-                        approval = try await store.preview(index, target: target, limit: cap)
+                if let option, BookProofRemote.target(option).supportsLookup {
+                    Menu("预览本段发送") {
+                        Button("默认 · 不存储响应") { preview(option, allowLookup: false) }
+                        Button("允许 OpenAI 存储本段响应以便补查…") { preview(option, allowLookup: true) }
+                    }.fixedSize().disabled(sending)
+                } else {
+                    Button("预览本段发送") {
+                        if let option { preview(option, allowLookup: false) }
+                    }.disabled(option == nil || sending)
+                }
+            }
+            let pending = lookups.filter { $0.block == index }
+            if !pending.isEmpty {
+                Menu("补查回执") {
+                    ForEach(pending) { item in
+                        Button("\(item.id == row.attempt && row.phase == .unknown ? "查建议与用量" : "仅对账") · \(item.model) · \(item.id.uuidString.prefix(8))") {
+                            recover(item)
+                        }
                     }
-                }.disabled(option == nil || sending)
+                }.fixedSize().disabled(sending)
+                .help("仅向 OpenAI 查询已有响应，不重新发送原文或译稿。")
+            } else if row.phase == .unknown {
+                Text("无可查回执，保留预留。").font(.caption)
             }
             if row.phase == .sending { Button("暂停") { change(row, .pause) } }
             if row.phase == .paused || row.phase == .pending { Button("继续") { change(row, .resume) } }
@@ -152,7 +188,7 @@ struct BookProofView: View {
                 Button("接受建议") { change(row, .accept) }
                     .disabled(BookProof.structuralIssue(source: block.source, candidate: row.suggestion ?? ""))
             }
-            if row.awaiting || row.phase == .pending || row.phase == .review {
+            if row.awaiting || row.phase == .unknown || row.phase == .pending || row.phase == .review {
                 Button("取消本段校对", role: .destructive) { change(row, .cancel) }
             }
             if block.translation != nil {
@@ -171,6 +207,10 @@ struct BookProofView: View {
             Text("第 \(preview.block + 1) 段 · OpenAI 对照校对").font(.title2.bold())
             Text(verbatim: preview.target.model + " · " + preview.target.endpoint.absoluteString)
             Text("预算 \(preview.budget.limit)，剩余 \(preview.budget.remaining)，本段预留 \(preview.estimate) 个词元。仅在有权外发时批准。")
+            if preview.allowLookup {
+                Text("批准后允许 OpenAI 存储本段请求和响应，包括原文、译稿和术语表，并关联随机尝试 ID。中断后可手动补查，能否取回取决于服务保留策略。仅适用于本次发送。")
+                    .foregroundStyle(.orange)
+            }
             if let retry = preview.retry {
                 Text("尚无法确认尝试 \(retry.uuidString) 的用量。重试可能重复计费，旧预留继续占用预算。")
                     .foregroundStyle(.orange)
@@ -213,6 +253,7 @@ struct BookProofView: View {
     private func refresh() async throws {
         guard let store, try await ReaderLibrary.shared.researchLocation().scope == scope else { throw ReaderFailure.cloudAccountChanged }
         let snapshot = try await store.snapshot()
+        lookups = snapshot.lookups
         rows = snapshot.rows
         budget = snapshot.budget
         choices = (try? ResearchRemote.choices()) ?? []

@@ -8,6 +8,7 @@ struct BookProof: Sendable {
         let endpoint: URL
         let model: String
         let sendTemperature: Bool
+        var supportsLookup: Bool { endpoint.absoluteString == "https://api.openai.com/v1/responses" }
     }
 
     enum Phase: String, Codable {
@@ -27,6 +28,7 @@ struct BookProof: Sendable {
         var suggestion: String?
         var warning: String?
         var edited: String?
+        var pausedBeforeUnknown: Bool?
         var awaiting: Bool { phase == .sending || phase == .paused }
         var canSend: Bool { !awaiting && phase != .pending && phase != .review && phase != .accepted }
     }
@@ -46,11 +48,21 @@ struct BookProof: Sendable {
         let budget: Budget
         let estimate: Int
         let retry: UUID?
+        let allowLookup: Bool
     }
 
     struct Ticket: Sendable {
         let preview: Preview
         let attempt: UUID
+    }
+
+    struct Lookup: Codable, Equatable, Sendable, Identifiable {
+        let id: UUID
+        let block: Int
+        let binding: String
+        let target: Target
+        let response: String
+        let model: String
     }
 
     enum Action: Sendable {
@@ -70,7 +82,8 @@ struct BookProof: Sendable {
     """
 
     static func preview(job: BookTranslation, block: BookTranslation.Block, row: Row,
-                        target: Target, budget: Budget, previousLimit: Int, unresolved: UUID?) throws -> Preview {
+                        target: Target, budget: Budget, previousLimit: Int, unresolved: UUID?, allowLookup: Bool) throws -> Preview {
+        guard !allowLookup || target.supportsLookup else { throw TranslationFailure("该服务不支持回执补查。") }
         guard row.canSend, row.id == block.id, let local = block.translation,
               !block.source.isEmpty, target.endpoint.scheme == "https",
               (1...1000000).contains(budget.limit) else { throw TranslationFailure("当前段落不可发送。") }
@@ -82,11 +95,11 @@ struct BookProof: Sendable {
         else { throw TranslationFailure("发现疑似凭据，禁止发送。") }
         let estimate = instruction.utf8.count + prompt.utf8.count + 256 + limit
         let binding = try ResearchRun.json([job.id.uuidString, String(job.revision), ResearchRun.json(job.config),
-                                            ResearchRun.json(target), instruction, prompt, String(limit),
+                                            ResearchRun.json(target), String(allowLookup), instruction, prompt, String(limit),
                                             String(row.revision), row.attempt?.uuidString ?? "",
                                             String(previousLimit), unresolved?.uuidString ?? "", String(budget.limit), String(budget.used), String(budget.reserved)])
         return Preview(id: ResearchRun.digest(Data(binding.utf8)), block: block.id, target: target,
-                       prompt: prompt, budget: budget, estimate: estimate, retry: unresolved)
+                       prompt: prompt, budget: budget, estimate: estimate, retry: unresolved, allowLookup: allowLookup)
     }
 
     static func structuralIssue(source: String, candidate: String) -> Bool {
@@ -161,6 +174,7 @@ actor BookProofStore {
             cap INTEGER NOT NULL, reserved INTEGER NOT NULL, used INTEGER, provider TEXT)
             """, [])
         try db.write("CREATE INDEX IF NOT EXISTS proof_by_job ON proof_attempts(job,n)", [])
+        try db.write("CREATE TABLE IF NOT EXISTS proof_lookups(attempt TEXT PRIMARY KEY, response TEXT UNIQUE NOT NULL, data BLOB NOT NULL)", [])
         let frozen = try db.read("SELECT job FROM translations WHERE id=?", [.text(job.id.uuidString)]) {
             try JSONDecoder().decode(BookTranslation.self, from: $0.blob(0) ?? Data())
         }.first
@@ -200,7 +214,35 @@ actor BookProofStore {
         return Proof.Budget(limit: cap ?? 50000, used: totals.0, reserved: totals.1)
     }
 
-    func snapshot() throws -> (rows: [Int: Proof.Row], budget: Proof.Budget) {
+    func record(_ ticket: Proof.Ticket, response: String, model: String) throws {
+        let preview = ticket.preview
+        guard preview.allowLookup, preview.target.supportsLookup else { throw stale }
+        let lookup = Proof.Lookup(id: ticket.attempt, block: preview.block, binding: preview.id,
+                                  target: preview.target, response: response, model: model)
+        try db.write("""
+            INSERT INTO proof_lookups SELECT id, ?, ? FROM proof_attempts
+            WHERE id=? AND job=? AND n=? AND binding=? AND used IS NULL
+            """, [.text(response), .blob(try JSONEncoder().encode(lookup)), .text(ticket.attempt.uuidString),
+                  key, .integer(Int64(preview.block)), .text(preview.id)])
+    }
+
+    private func unresolvedLookups() throws -> [Proof.Lookup] {
+        try db.read("""
+            SELECT l.data, a.id, a.n, a.binding, l.response FROM proof_attempts a
+            JOIN proof_lookups l ON a.id=l.attempt WHERE a.job=? AND a.used IS NULL ORDER BY a.rowid DESC
+            """, [key]) { row -> Proof.Lookup? in
+            // A damaged reference must not block local editing or release the reservation.
+            guard let data = row.blob(0), let item = try? JSONDecoder().decode(Proof.Lookup.self, from: data),
+                  item.id.uuidString == row.text(1), item.block == Int(row.integer(2)),
+                  item.binding == row.text(3), item.response == row.text(4), item.target.supportsLookup,
+                  item.response.utf8.count <= 200, item.response.wholeMatch(of: /resp_[A-Za-z0-9_-]+/) != nil
+            else { return nil }
+            return item
+        }.compactMap { $0 }
+    }
+
+    func snapshot() throws -> (rows: [Int: Proof.Row], budget: Proof.Budget, lookups: [Proof.Lookup]) {
+        var lookups = [Proof.Lookup]()
         var result = [Int: Proof.Row]()
         var totals = Proof.Budget()
         try db.transaction {
@@ -209,25 +251,30 @@ actor BookProofStore {
             }
             for var row in rows {
                 if row.awaiting && row.owner != process {
+                    row.pausedBeforeUnknown = row.phase == .paused
                     row.phase = .unknown
                     try save(row)
                     row.revision += 1
                 }
                 result[row.id] = row
             }
+            lookups = try unresolvedLookups().filter { item in
+                guard let row = result[item.block] else { return false }
+                return row.attempt != item.id || !row.awaiting
+            }
             totals = try budget()
         }
-        return (result, totals)
+        return (result, totals, lookups)
     }
 
-    func preview(_ n: Int, target: Proof.Target, limit: Int) throws -> Proof.Preview {
+    func preview(_ n: Int, target: Proof.Target, limit: Int, allowLookup: Bool = false) throws -> Proof.Preview {
         var totals = try budget()
         let previousLimit = totals.limit
         totals.limit = limit
         let unresolved = try db.read("SELECT id FROM proof_attempts WHERE job=? AND n=? AND used IS NULL ORDER BY rowid DESC LIMIT 1",
                                      [key, .integer(Int64(n))]) { $0.text(0) ?? "" }.first.flatMap(UUID.init(uuidString:))
         return try Proof.preview(job: job, block: block(n), row: current(n), target: target, budget: totals,
-                                 previousLimit: previousLimit, unresolved: unresolved)
+                                 previousLimit: previousLimit, unresolved: unresolved, allowLookup: allowLookup)
     }
 
     private func input(_ row: Proof.Row) throws -> String {
@@ -241,13 +288,14 @@ actor BookProofStore {
         let id = UUID()
         var ticket: Proof.Ticket?
         try db.transaction {
-            let check = try preview(approved.block, target: approved.target, limit: approved.budget.limit)
+            let check = try preview(approved.block, target: approved.target, limit: approved.budget.limit, allowLookup: approved.allowLookup)
             guard check.id == approved.id, check.retry == retry,
                   check.estimate <= check.budget.remaining else { throw stale }
             ticket = Proof.Ticket(preview: check, attempt: id)
             var row = try current(check.block)
             row.input = try input(row)
             row.attempt = id
+            row.pausedBeforeUnknown = nil
             row.owner = process
             row.target = check.target
             row.phase = .sending
@@ -269,18 +317,31 @@ actor BookProofStore {
     }
 
     func receive(_ ticket: Proof.Ticket, _ receipt: Proof.Receipt) throws {
+        try settle(ticket.attempt, ticket.preview.block, ticket.preview.id, receipt)
+    }
+
+    func reconcile(_ lookup: Proof.Lookup, text: String, tokens: Int, usable: Bool) throws {
+        try settle(lookup.id, lookup.block, lookup.binding,
+                   .result(text: text, tokens: tokens, provider: lookup.response, usable: usable), lookup: lookup)
+    }
+
+    private func settle(_ id: UUID, _ n: Int, _ binding: String, _ receipt: Proof.Receipt,
+                        lookup: Proof.Lookup? = nil) throws {
         try db.transaction {
-            let n = ticket.preview.block
-            let attempt = Value.text(ticket.attempt.uuidString)
+            let attempt = Value.text(id.uuidString)
             guard try !db.read("SELECT 1 FROM proof_attempts WHERE id=? AND job=? AND n=? AND binding=? AND used IS NULL",
-                               [attempt, key, .integer(Int64(n)), .text(ticket.preview.id)], map: { _ in true }).isEmpty else { return }
+                               [attempt, key, .integer(Int64(n)), .text(binding)], map: { _ in true }).isEmpty else { return }
             var row = try current(n)
-            let active = row.attempt == ticket.attempt && (row.awaiting || row.phase == .unknown)
+            if let lookup {
+                guard try unresolvedLookups().contains(lookup), row.attempt != id || !row.awaiting else { throw stale }
+            }
+            let active = row.attempt == id && (row.awaiting || row.phase == .unknown)
             let used: Int
             var provider: String?
             switch receipt {
             case .unknown:
                 guard active, row.awaiting else { return }
+                row.pausedBeforeUnknown = row.phase == .paused
                 row.phase = .unknown
                 try save(row)
                 return
@@ -296,7 +357,7 @@ actor BookProofStore {
                     if usable, row.input == (try? input(row)), let parsed = try? Proof.parse(text, block: source) {
                         row.suggestion = parsed.0
                         row.warning = parsed.1
-                        row.phase = row.phase == .paused ? .pending : .review
+                        row.phase = row.phase == .paused || row.pausedBeforeUnknown == true ? .pending : .review
                     } else {
                         row.phase = .invalid
                         row.warning = "结果截断、格式错误或授权失效，未合并。"
@@ -304,6 +365,7 @@ actor BookProofStore {
                 }
             }
             try db.write("UPDATE proof_attempts SET used=?, provider=? WHERE id=?", [.integer(Int64(used)), .text(provider), attempt])
+            try db.write("DELETE FROM proof_lookups WHERE attempt=?", [attempt])
             if active { try save(row) }
         }
     }
@@ -321,7 +383,7 @@ actor BookProofStore {
                 guard row.phase == .pending || row.phase == .paused, row.input == (try input(row)) else { throw stale }
                 row.phase = row.phase == .pending ? .review : .sending
             case .cancel:
-                guard row.awaiting || row.phase == .pending || row.phase == .review else { throw stale }
+                guard row.awaiting || row.phase == .unknown || row.phase == .pending || row.phase == .review else { throw stale }
                 row.phase = .cancelled
                 row.suggestion = nil
                 row.warning = nil

@@ -53,8 +53,15 @@ actor OpenAIChatService {
     private let session: URLSession
     init(session: URLSession = .shared) { self.session = session }
 
+    struct Usage: Decodable { let input_tokens, output_tokens, total_tokens: Int }
+
+    struct Storage: Sendable {
+        let attempt: UUID
+        let created: @Sendable (String, String) async throws -> Void
+    }
+
     func generate(modelID: String, messages: [LocalChatMessage], configuration: OpenAIConfiguration,
-                  temperature: Float = 0.6, outputLimit: Int? = nil,
+                  temperature: Float = 0.6, outputLimit: Int? = nil, storage: Storage? = nil,
                   onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
         guard !messages.contains(where: { $0.image != nil }) else {
             throw OpenAIError.message("Remote image input is not enabled in this version.")
@@ -66,7 +73,10 @@ actor OpenAIChatService {
         }
         if configuration.useResponses {
             body["input"] = history
-            body["store"] = false
+            body["store"] = storage != nil
+            if let storage {
+                body["metadata"] = ["attempt": storage.attempt.uuidString]
+            }
         } else {
             body["messages"] = history
             body["stream_options"] = ["include_usage": true]
@@ -95,6 +105,8 @@ actor OpenAIChatService {
         var parser = ChatSSEDecoder()
         var text = "", updates = 0, promptTokens = 0, completionTokens = 0, finishReason = "stop"
         var providerID = http.value(forHTTPHeaderField: "x-request-id")
+        var storedID: String?
+        var storedModel: String?
         var completed = false
         let started = Date()
         for try await byte in bytes {
@@ -114,6 +126,28 @@ actor OpenAIChatService {
             }
             if configuration.useResponses {
                 let type = value["type"] as? String ?? ""
+                if let storage, ["response.created", "response.completed", "response.incomplete"].contains(type) {
+                    guard let item = value["response"] as? [String: Any],
+                          let id = item["id"] as? String, let model = item["model"] as? String,
+                          (item["metadata"] as? [String: String])?["attempt"] == storage.attempt.uuidString,
+                          storedID == nil || (storedID == id && storedModel == model) else { throw OpenAIError.message("Invalid response identity.") }
+                    if storedID == nil {
+                        try await storage.created(id, model)
+                        storedID = id
+                        storedModel = model
+                        providerID = id
+                    }
+                    if type != "response.created" {
+                        struct Item: Decodable { let usage: Usage }
+                        struct Event: Decodable { let response: Item }
+                        let usage = try JSONDecoder().decode(Event.self, from: data).response.usage
+                        guard usage.input_tokens > 0, usage.output_tokens >= 0,
+                              usage.total_tokens >= usage.input_tokens,
+                              usage.total_tokens - usage.input_tokens == usage.output_tokens else {
+                            throw OpenAIError.message("Invalid response usage.")
+                        }
+                    }
+                }
                 switch type {
                 case "response.output_text.delta", "response.refusal.delta": text += value["delta"] as? String ?? ""
                 case "response.completed":
@@ -158,6 +192,23 @@ actor OpenAIChatService {
         guard completed else { throw OpenAIError.message("The API stream ended before completion. Please retry.") }
         return LocalChatResult(text: text, tokensPerSecond: Double(completionTokens) / max(Date().timeIntervalSince(started), 0.001),
             promptTokens: promptTokens, completionTokens: completionTokens, finishReason: finishReason, providerRequestID: providerID)
+    }
+
+    func retrieve(_ id: String, configuration: OpenAIConfiguration) async throws -> Data {
+        guard configuration.useResponses, id.utf8.count <= 200,
+              id.wholeMatch(of: /resp_[A-Za-z0-9_-]+/) != nil else { throw URLError(.badURL) }
+        var request = try request(configuration: configuration, path: "responses/" + id)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 30
+        let (bytes, response) = try await session.bytes(for: request, delegate: redirectDelegate)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.mimeType == "application/json" else { throw URLError(.badServerResponse) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 1048576 else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        return data
     }
 
     func models(configuration: OpenAIConfiguration) async throws -> [String] {

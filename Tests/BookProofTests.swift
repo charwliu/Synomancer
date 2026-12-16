@@ -3,11 +3,44 @@ import Synchronization
 
 final class ProofFixture: URLProtocol, @unchecked Sendable {
     static let count = Mutex(0)
+    static let mode = Mutex("ok")
+    static let attempts = Mutex([String: String]())
+
+    private func reply(_ data: Data, stream: Bool = false) {
+        let headers = ["Content-Type": stream ? "text/event-stream" : "application/json", "x-request-id": "request_1"]
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func retrieve() {
+        precondition(request.httpBody == nil && request.httpBodyStream == nil)
+        let id = request.url!.lastPathComponent
+        precondition(request.url!.absoluteString == "https://api.openai.com/v1/responses/" + id)
+        let attempt = Self.attempts.withLock { $0[id]! }
+        let mode = Self.mode.withLock { $0 }
+        let text = #"{"id":0,"translation":"补查 12","issue":""}"#
+        let message: [String: Any] = ["type": "message", "status": "completed", "role": "assistant",
+                                      "content": [["type": "output_text", "text": text]]]
+        let object: [String: Any] = [
+            "object": "response", "id": mode == "id" ? "resp_wrong" : id, "model": mode == "model" ? "other" : "test",
+            "metadata": ["attempt": mode == "attempt" ? "wrong" : attempt],
+            "status": mode == "pending" ? "in_progress" : "completed",
+            "usage": ["input_tokens": 18, "output_tokens": 12, "total_tokens": mode == "usage" ? 99 : 30],
+            "output": [message]
+        ]
+        reply(try! JSONSerialization.data(withJSONObject: object))
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.count.withLock { $0 += 1 }
-        precondition(request.url?.host == "fixture.invalid" && request.httpMethod == "POST")
+        if request.httpMethod == "GET" {
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
+            return retrieve()
+        }
+        precondition(request.httpMethod == "POST")
         precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
         let bytes = request.httpBody ?? request.httpBodyStream.map { stream -> Data in
             stream.open()
@@ -22,22 +55,36 @@ final class ProofFixture: URLProtocol, @unchecked Sendable {
             return data
         } ?? Data()
         let body = try! JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        if request.url?.host == "api.openai.com" {
+            precondition(request.url?.path == "/v1/responses" && body["store"] as? Bool == true)
+            let attempt = (body["metadata"] as! [String: String])["attempt"]!
+            precondition(UUID(uuidString: attempt) != nil)
+            let id = "resp_" + attempt
+            Self.attempts.withLock { $0[id] = attempt }
+            let event = #"data: {"type":"response.created","response":{"id":"\#(id)","model":"test","metadata":{"attempt":"\#(attempt)"}}}"#
+            var stream = event + "\n\n"
+            if Self.mode.withLock({ $0 }) == "complete" {
+                stream += #"""
+                data: {"type":"response.output_text.delta","delta":"{\"id\":0,\"translation\":\"成功 12\",\"issue\":\"\"}"}
+
+                data: {"type":"response.completed","response":{"id":"\#(id)","model":"test","metadata":{"attempt":"\#(attempt)"},"usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30}}}
+                """# + "\n\n"
+            }
+            return reply(Data(stream.utf8), stream: true)
+        }
+        precondition(request.url?.host == "fixture.invalid" && body["metadata"] == nil)
         let input = body["input"] as! [[String: String]]
         precondition(body["store"] as? Bool == false && body["max_output_tokens"] as? Int == BookProof.limit)
         precondition(input.count == 2 && input[0]["content"] == BookProof.instruction)
         let segment = try! JSONSerialization.jsonObject(with: Data(input[1]["content"]!.utf8)) as! [String: Any]
         precondition(segment.count == 4 && segment["id"] as? Int == 0 && segment["source"] as? String == "Trial 12")
         precondition(segment["translation"] as? String == "试验 12" && segment["glossary"] as? String == "trial = 试验")
-        let headers = ["Content-Type": "text/event-stream", "x-request-id": "request_1"]
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         let payload = #"""
         data: {"type":"response.output_text.delta","delta":"{\"id\":0,\"translation\":\"试验为期 12 天。\",\"issue\":\"\"}"}
 
         data: {"type":"response.completed","response":{"usage":{"input_tokens":24,"output_tokens":18}}}
         """# + "\n\n"
-        client?.urlProtocol(self, didLoad: Data(payload.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        reply(Data(payload.utf8), stream: true)
     }
     override func stopLoading() {}
 }
@@ -216,5 +263,84 @@ struct BookProofTests {
         precondition(discarded.rows[0]?.phase == .invalid && discarded.rows[0]?.suggestion == nil)
         precondition(discarded.budget.used == end.budget.used + 42 && ProofFixture.count.withLock { $0 } == 2)
         print("PASS exact outgoing fields and revocation before dispatch and after response")
+        try await reject { _ = try await a.preview(0, target: target, limit: 50000, allowLookup: true) }
+        service.baseURL = "https://api.openai.com/v1"
+        try OpenAIServices.save([service], in: prefs)
+        let official = try BookProofRemote.target(ResearchRemote.choices(in: prefs)[0])
+        let normal = try await a.preview(0, target: official, limit: 50000)
+        let stored = try await a.preview(0, target: official, limit: 50000, allowLookup: true)
+        precondition(normal.id != stored.id && discarded.lookups.isEmpty)
+        try await reject {
+            try await BookProofRemote.send(stored, retry: nil, store: a, validate: {}, preferences: prefs,
+                                           settings: settings, readKey: { _ in "test-only" })
+        }
+        let interrupted = try await b.snapshot()
+        let item = interrupted.lookups[0]
+        try raw.write("UPDATE proof_lookups SET data=? WHERE attempt=?", [.blob(Data()), .text(item.id.uuidString)])
+        let damaged = try await a.snapshot()
+        precondition(damaged.lookups.isEmpty && damaged.budget == interrupted.budget && damaged.rows[0]?.phase == .unknown)
+        try raw.write("UPDATE proof_lookups SET data=? WHERE attempt=?", [.blob(try JSONEncoder().encode(item)), .text(item.id.uuidString)])
+        print("PASS damaged reference isolated without blocking local rows or releasing budget")
+        precondition(item.response == "resp_" + item.id.uuidString && interrupted.rows[0]?.phase == .unknown)
+        precondition(ProofFixture.count.withLock { $0 } == 3)
+        service.useResponses = false
+        try OpenAIServices.save([service], in: prefs)
+        try await reject {
+            try await BookProofRemote.lookup(item, store: b, validate: {}, preferences: prefs,
+                                             settings: settings, readKey: { _ in fatalError("unexpected key lookup") })
+        }
+        service.useResponses = true
+        try OpenAIServices.save([service], in: prefs)
+        for mode in ["id", "model", "attempt", "usage", "pending"] {
+            ProofFixture.mode.withLock { $0 = mode }
+            try await reject {
+                try await BookProofRemote.lookup(item, store: b, validate: {}, preferences: prefs,
+                                                 settings: settings, readKey: { _ in "test-only" })
+            }
+            let untouched = try await a.snapshot()
+            precondition(untouched.budget == interrupted.budget && untouched.lookups == [item])
+        }
+        ProofFixture.mode.withLock { $0 = "ok" }
+        try await BookProofRemote.lookup(item, store: b, validate: {}, preferences: prefs,
+                                         settings: settings, readKey: { _ in "test-only" })
+        try await a.reconcile(item, text: "", tokens: 99, usable: false)
+        let settled = try await a.snapshot()
+        precondition(settled.rows[0]?.suggestion == "补查 12" && settled.rows[0]?.phase == .review)
+        precondition(settled.budget.used == discarded.budget.used + 30 && settled.budget.reserved == discarded.budget.reserved)
+        precondition(settled.lookups.isEmpty && ProofFixture.count.withLock { $0 } == 9)
+        print("PASS explicit storage, interrupted SSE, GET-only receipt, ID/model/attempt/usage guards and single settlement")
+
+        try await a.change(settled.rows[0]!, .cancel)
+        let approval = try await a.preview(0, target: official, limit: 50000, allowLookup: true)
+        let pausedTicket = try await a.claim(approval)
+        try await a.change(try await b.snapshot().rows[0]!, .pause)
+        try await a.record(pausedTicket, response: "resp_paused", model: "test")
+        let restarted = try BookProofStore(url: url, job: job, process: UUID())
+        let restored = try await restarted.snapshot()
+        let reference = restored.lookups[0]
+        try await restarted.reconcile(reference, text: #"{"id":0,"translation":"恢复 12","issue":""}"#, tokens: 9, usable: true)
+        let staged = try await restarted.snapshot()
+        precondition(staged.rows[0]?.phase == .pending && staged.budget.used == settled.budget.used + 9)
+        try await restarted.change(staged.rows[0]!, .cancel)
+        let cancelPreview = try await restarted.preview(0, target: official, limit: 50000, allowLookup: true)
+        let cancelTicket = try await restarted.claim(cancelPreview)
+        try await restarted.record(cancelTicket, response: "resp_cancelTicket", model: "test")
+        try await restarted.receive(cancelTicket, .unknown)
+        let awaiting = try await restarted.snapshot()
+        try await restarted.change(awaiting.rows[0]!, .cancel)
+        try await restarted.reconcile(awaiting.lookups[0], text: #"{"id":0,"translation":"迟到 12","issue":""}"#, tokens: 11, usable: true)
+        let final = try await restarted.snapshot()
+        precondition(final.rows[0]?.phase == .cancelled && final.rows[0]?.suggestion == nil)
+        precondition(final.budget.used == staged.budget.used + 11 && final.lookups.isEmpty)
+        print("PASS paused crash recovery and usage-only reconciliation after cancellation")
+
+        ProofFixture.mode.withLock { $0 = "complete" }
+        let direct = try await restarted.preview(0, target: official, limit: 50000, allowLookup: true)
+        try await BookProofRemote.send(direct, retry: nil, store: restarted, validate: {}, preferences: prefs,
+                                       settings: settings, readKey: { _ in "test-only" })
+        let finished = try await restarted.snapshot()
+        precondition(finished.lookups.isEmpty && finished.rows[0]?.suggestion == "成功 12")
+        precondition(finished.budget.used == final.budget.used + 30 && finished.budget.reserved == final.budget.reserved)
+        print("PASS endpoint drift before credential read and direct completion cleanup")
     }
 }
