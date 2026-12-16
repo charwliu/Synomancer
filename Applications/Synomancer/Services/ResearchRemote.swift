@@ -55,11 +55,12 @@ enum ResearchRemote {
             .init(role: "system", content: ResearchRun.instruction),
             .init(role: "user", content: try run.prompt())
         ], configuration: configuration, temperature: 0, outputLimit: ResearchRun.outputLimit) { _, _ in }
-        try check(run)
         guard (1...63000).contains(result.promptTokens), (1...ResearchRun.outputLimit).contains(result.completionTokens) else {
             throw ResearchFailure("未获得有效用量，预留保留。")
         }
-        return .finish(attempt.id, result.text, result.promptTokens + result.completionTokens, result.finishReason != "stop")
+        let used = result.promptTokens + result.completionTokens
+        do { try check(run) } catch { return .discard(attempt.id, used) }
+        return .finish(attempt.id, result.text, used, result.finishReason != "stop")
     }
 }
 #endif

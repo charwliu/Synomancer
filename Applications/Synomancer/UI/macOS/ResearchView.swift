@@ -8,8 +8,9 @@ struct ResearchView: View {
     @State private var scope: UUID?
     @State private var runs: [ResearchRun] = []
     @State private var selected: UUID?
-    @State private var browsing = false
-    @State private var web = false
+    @State private var editing: ResearchRun?
+    @State private var editError: String?
+    @State private var draft: [ResearchRun.Source] = []
     @State private var remoteOptions: [ResearchRemote.Option] = []
     @State private var remoteID = ""
     @State private var tokenBudget = 50000
@@ -59,11 +60,32 @@ struct ResearchView: View {
             }
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
-        .sheet(isPresented: $web) { ResearchWebView(sources: $sources) }
-        .sheet(item: $approval) { run in approvalView(run) }
-        .sheet(isPresented: $browsing) {
-            if let scope { ResearchKnowledgeView(scope: scope, sources: $sources) }
+        .sheet(item: $editing) { run in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("调整来源").font(.headline)
+                if let query = run.searchQuery { Text(verbatim: "建议检索词：" + query) }
+                Text("将保留已有用量和未变的前缀引文，重新组稿和核验。保存后手动开始。")
+                ScrollView {
+                    ResearchSources(scope: scope, sources: $draft, suggestion: run.searchQuery ?? "",
+                                    hideLinked: run.needsValidation == true)
+                }
+                if let editError { Text(editError).foregroundStyle(.orange) }
+                HStack {
+                    Button("取消") { editing = nil }
+                    Spacer()
+                    Button("验证并保存") {
+                        let updated = draft
+                        launch {
+                            do {
+                                _ = try await update(run, .revise(updated))
+                                editing = nil
+                            } catch { editError = error.localizedDescription }
+                        }
+                    }.disabled(run.needsValidation != true && draft == run.sources)
+                }
+            }.padding().frame(width: 620, height: 540).disabled(work != nil).interactiveDismissDisabled(work != nil)
         }
+        .sheet(item: $approval) { run in approvalView(run) }
         .interactiveDismissDisabled(work != nil)
         .onChange(of: selected) { answer = "" }
         .onAppear { launch { try await reload() } }
@@ -71,6 +93,9 @@ struct ResearchView: View {
         .onReceive(NotificationCenter.default.publisher(for: ReaderLibrary.partitionChanged).receive(on: RunLoop.main)) { _ in
             work?.cancel()
             runs = []
+            editing = nil
+            approval = nil
+            draft = []
             store = nil
             scope = nil
             dismiss()
@@ -115,36 +140,8 @@ struct ResearchView: View {
                 }
             }
             Stepper("最多 \(budget) 轮 · 每份资料取证一轮，组稿和核验各一轮", value: $budget, in: 3...100)
-            Button("从知识库检索书籍和笔记", systemImage: "books.vertical") { browsing = true }
-                .disabled(scope == nil)
-            Button("从公开网页取材", systemImage: "globe") { web = true }
-            ForEach($sources) { $source in
-                GroupBox {
-                    VStack(alignment: .leading) {
-                        HStack {
-                            if source.reference != nil || source.web != nil {
-                                Label(source.title, systemImage: "link").lineLimit(2)
-                                Spacer()
-                            } else { TextField("来源名称与版本", text: $source.title) }
-                            Button("移除", systemImage: "trash") {
-                                let id = source.id
-                                sources.removeAll { $0.id == id }
-                                if sources.isEmpty { sources = [.init()] }
-                            }
-                                .disabled(sources.count == 1 && source.reference == nil && source.web == nil)
-                        }
-                        if source.reference != nil || source.web != nil {
-                            if let origin = source.web {
-                                Text(verbatim: origin.url.absoluteString).font(.caption).textSelection(.enabled)
-                            }
-                            Text(verbatim: source.text).textSelection(.enabled)
-                        } else { TextEditor(text: $source.text).font(.body).frame(minHeight: 100) }
-                        Text("\(source.text.utf8.count) / 24,000 字节").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
+            ResearchSources(scope: scope, sources: $sources)
             HStack {
-                Button("添加来源", systemImage: "plus") { sources.append(.init()) }.disabled(sources.count >= 8)
                 Spacer()
                 Button(option == nil ? "创建并开始" : "创建并预览") {
                     launch {
@@ -188,6 +185,10 @@ struct ResearchView: View {
             Button("回答并继续") { change(run, .answer(question.id, answer)) }
                 .disabled(work != nil || answer.isEmpty)
         }
+        if let query = run.searchQuery { Text(verbatim: "建议检索词：" + query).textSelection(.enabled) }
+        if !run.terminal && work == nil && run.attempt == nil {
+            Button("补证或调整来源", systemImage: "doc.badge.plus") { editError = nil; draft = run.sources; editing = run }
+        }
         controls(run)
         if run.terminal {
             Button("删除任务", role: .destructive) { deleting = run }.disabled(work != nil)
@@ -210,7 +211,8 @@ struct ResearchView: View {
         }
         DisclosureGroup("资料快照") {
             ForEach(run.sources) { source in
-                DisclosureGroup(source.title) { Text(verbatim: source.text).textSelection(.enabled) }
+                if run.needsValidation == true && source.reference != nil { Text("待验证的知识库来源") }
+                else { DisclosureGroup(source.title) { Text(verbatim: source.text).textSelection(.enabled) } }
             }
         }
         DisclosureGroup("运行记录") {
@@ -248,7 +250,7 @@ struct ResearchView: View {
                         if run.review != nil {
                             Button("将不符项降为待核实并重验") { change(run, .downgrade) }
                         }
-                        Button("继续") { change(run, .resume) }.disabled(run.rounds >= run.budget)
+                        Button("继续") { change(run, .resume) }.disabled(run.rounds >= run.budget || run.needsValidation == true)
                         Button("增加 5 轮") { change(run, .extend) }.disabled(run.budget >= 100)
                     } else if run.runnable {
                         Button(run.remote == nil ? "开始" : "预览本轮发送") { launch { try await drive(run) } }
@@ -291,6 +293,11 @@ struct ResearchView: View {
             if let attempt = latest[i].attempt, attempt.process != ResearchRun.process {
                 latest[i] = try await db.update(latest[i], .recover)
             }
+            let run = latest[i]
+            if !run.terminal && run.needsValidation != true && run.attempt == nil {
+                do { try await validate(run) }
+                catch is ReaderKnowledgeError { latest[i] = try await db.update(run, .invalidate) }
+            }
         }
         _ = try await checkedStore()
         runs = latest
@@ -319,11 +326,21 @@ struct ResearchView: View {
 
     private func update(_ run: ResearchRun, _ action: ResearchRun.Action) async throws -> ResearchRun {
         let db = try await checkedStore()
+        var accepted = action
         switch action {
-        case .start, .approve, .finish, .deliver: try await validate(run)
+        case .revise:
+            var candidate = run
+            try candidate.apply(action)
+            try await validate(candidate)
+        case .start, .approve, .finish, .deliver, .resume, .answer, .downgrade:
+            do { try await validate(run) }
+            catch is ReaderKnowledgeError {
+                accepted = .invalidate
+            }
         default: break
         }
-        let next = try await db.update(run, action)
+        try Task.checkCancellation()
+        let next = try await db.update(run, accepted, receipt: action)
         if let index = runs.firstIndex(where: { $0.id == next.id }) { runs[index] = next }
         return next
     }
@@ -367,7 +384,8 @@ struct ResearchView: View {
             try Task.checkCancellation()
             let db = try await checkedStore()
             if run.remote != nil {
-                try await validate(run)
+                do { try await validate(run) }
+                catch is ReaderKnowledgeError { _ = try await update(run, .invalidate); return }
                 try ResearchRemote.check(run)
                 guard let approvalID else { approval = run; return }
                 run = try await update(run, .approve(approvalID))
@@ -375,18 +393,20 @@ struct ResearchView: View {
                 run = try await update(run, .start)
             }
             guard let attempt = run.attempt else { return }
+            var receipt: ResearchRun.Action?
             do {
                 try Task.checkCancellation()
                 let action: ResearchRun.Action
                 if run.remote != nil { action = try await ResearchRemote.step(run) }
                 else { action = try await ResearchModel.step(run, cache: cache) }
+                receipt = action
                 try Task.checkCancellation()
                 run = try await update(run, action)
                 if run.remote != nil { return }
             } catch {
                 let action: ResearchRun.Action = Task.isCancelled
                     ? (cancelRequested ? .cancel : .pause) : .failed(attempt.id, run.remote == nil ? error.localizedDescription : "远程调用未完成或来源已变化。未确认的预留仍计入预算。")
-                let stopped = try await db.update(run, action)
+                let stopped = try await db.update(run, action, receipt: receipt)
                 if let i = runs.firstIndex(where: { $0.id == run.id }) { runs[i] = stopped }
                 return
             }
@@ -401,6 +421,54 @@ struct ResearchView: View {
         let current = try await db.current(run)
         try await validate(current)
         try Data(current.markdown.utf8).write(to: url, options: .atomic)
+    }
+}
+
+private struct ResearchSources: View {
+    let scope: UUID?
+    @Binding var sources: [ResearchRun.Source]
+    var suggestion = ""
+    var hideLinked = false
+    @State private var browsing = false
+    @State private var web = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button("从知识库检索书籍和笔记", systemImage: "books.vertical") { browsing = true }
+                .disabled(scope == nil)
+            Button("从公开网页取材", systemImage: "globe") { web = true }
+            ForEach($sources) { $source in
+                GroupBox {
+                    VStack(alignment: .leading) {
+                        HStack {
+                            if source.reference != nil || source.web != nil {
+                                Label(source.title, systemImage: "link").lineLimit(2)
+                                Spacer()
+                            } else { TextField("来源名称与版本", text: $source.title) }
+                            Button("移除", systemImage: "trash") {
+                                let id = source.id
+                                sources.removeAll { $0.id == id }
+                                if sources.isEmpty { sources = [.init()] }
+                            }
+                                .disabled(sources.count == 1 && source.reference == nil && source.web == nil)
+                        }
+                        if source.reference != nil || source.web != nil {
+                            if let origin = source.web {
+                                Text(verbatim: origin.url.absoluteString).font(.caption).textSelection(.enabled)
+                            }
+                            if hideLinked && source.reference != nil { Text("重新验证后可查看") }
+                            else { Text(verbatim: source.text).textSelection(.enabled) }
+                        } else { TextEditor(text: $source.text).font(.body).frame(minHeight: 100) }
+                        Text("\(source.text.utf8.count) / 24,000 字节").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button("添加来源", systemImage: "plus") { sources.append(.init()) }.disabled(sources.count >= 8)
+        }
+        .sheet(isPresented: $web) { ResearchWebView(sources: $sources, suggestion: suggestion) }
+        .sheet(isPresented: $browsing) {
+            if let scope { ResearchKnowledgeView(scope: scope, sources: $sources, suggestion: suggestion) }
+        }
     }
 }
 #endif

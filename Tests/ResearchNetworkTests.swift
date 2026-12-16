@@ -70,6 +70,26 @@ struct ResearchNetworkTests {
         precondition(persisted.remote == run.remote && persisted.reserved > 0 && persisted.rounds == 1)
         let paused = try await one.update(approved, .pause)
         precondition(paused.reserved == persisted.reserved)
+        let resumed = try await one.update(paused, .resume)
+        let next = try await one.update(resumed, .approve(resumed.approvalID()))
+        var interruptedBeforeSend = next
+        try interruptedBeforeSend.apply(.pause, receipt: .notSent(next.attempt!.id))
+        precondition(interruptedBeforeSend.reserved == paused.reserved && interruptedBeforeSend.tokens == 0)
+        var interrupted = next
+        try interrupted.apply(.failed(next.attempt!.id, "validation failed"),
+                              receipt: .finish(next.attempt!.id, "discard", 21, false))
+        precondition(interrupted.tokens == 21 && interrupted.reserved == paused.reserved && interrupted.evidence.isEmpty)
+        let receipt = ResearchRun.Action.finish(next.attempt!.id, "never apply this text", 42, false)
+        let invalid = try await one.update(next, .invalidate, receipt: receipt)
+        precondition(invalid.phase == .paused && invalid.needsValidation == true && invalid.evidence.isEmpty)
+        precondition(invalid.tokens == 42 && invalid.reserved == paused.reserved)
+        do { _ = try await two.update(next, .cancel, receipt: receipt); fatalError() } catch is ResearchFailure {}
+        let restored = try await two.update(invalid, .revise(invalid.sources))
+        let retry = try await one.update(restored, .approve(restored.approvalID()))
+        do { _ = try await one.update(retry, .pause, receipt: receipt); fatalError() } catch is ResearchFailure {}
+        let stopped = try await two.update(retry, .cancel, receipt: .discard(retry.attempt!.id, 11))
+        precondition(stopped.phase == .cancelled && stopped.tokens == 53 && stopped.reserved == paused.reserved)
+        print("PASS revoked content and cancelled attempt settle once without accepting stale receipts")
         print("PASS durable single-use approval and interrupted reservation")
         try run.apply(.approve(approval))
         let first = run.attempt!.id

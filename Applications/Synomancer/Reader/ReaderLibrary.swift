@@ -4219,7 +4219,7 @@ extension ReaderLibrary {
         let db = try knowledgeDatabase(scope)
         guard !selections.isEmpty else { return }
         let bases = try db.knowledgeBases()
-        let invalid = ReaderKnowledgeError("来源修订、授权或知识库成员已变化。请重新检索并创建任务。")
+        let invalid = ReaderKnowledgeError("来源修订、授权或知识库成员已变化。请移除失效来源并重新检索。")
         var documents: [ReaderKnowledgeBase.Member: ReaderSearchDocument] = [:]
         for (ref, text) in selections {
             guard bases.contains(where: { $0.id == ref.base && $0.entries.contains(ref.entry) }),

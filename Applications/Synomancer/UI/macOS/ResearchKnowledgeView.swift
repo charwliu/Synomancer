@@ -12,6 +12,7 @@ struct ResearchKnowledgeView: View {
     @State private var name = ""
     @State private var members: Set<ReaderKnowledgeBase.Member> = []
     @State private var filter = ""
+    var suggestion = ""
     @State private var query = ""
     @State private var results: ReaderKnowledgeResults?
     @State private var error: String?
@@ -55,6 +56,7 @@ struct ResearchKnowledgeView: View {
                 }
             }
         }
+        .onAppear { query = suggestion }
     }
 
     @ViewBuilder private var editor: some View {

@@ -4,6 +4,7 @@ import SwiftUI
 struct ResearchWebView: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var sources: [ResearchRun.Source]
+    var suggestion = ""
     @State private var query = ""
     @State private var address = ""
     @State private var links: [URL] = []
@@ -66,6 +67,7 @@ struct ResearchWebView: View {
                 }
             }.padding().frame(width: 540, height: 280)
         }
+        .onAppear { query = suggestion }
     }
 
     private func prepare(_ search: Bool) {

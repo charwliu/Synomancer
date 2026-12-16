@@ -142,6 +142,42 @@ struct ResearchTests {
         let id = test.attempt!.id
         try test.apply(.cancel)
         do { try test.apply(.finish(id, "", 10, false)); fatalError() } catch is ResearchFailure {}
+        current = try ResearchRun(goal: run.goal, acceptance: run.acceptance, sources: run.sources, model: "fixture", budget: 24)
+        try await store.create(current)
+        for quote in [a, b] { try await finish(#"{"action":"source.fetch","quote":"\#(quote)"}"#) }
+        let search = #"{"action":"source.search","query":"试验样本量"}"#
+        try await finish(search)
+        let pending = try await second.current(current)
+        precondition(pending.phase == .paused && pending.searchQuery == "试验样本量" && pending.attempt == nil)
+        do { _ = try await store.update(pending, .revise(pending.sources)); fatalError() } catch is ResearchFailure {}
+        do { _ = try await store.update(pending, .revise([run.sources[0], run.sources[0]])); fatalError() } catch is ResearchFailure {}
+        current = try await store.update(pending, .revise(run.sources + [.init(title: "样本", text: "各 20 例")]))
+        precondition(current.evidence.count == 2 && current.rounds == 3 && current.tokens == 30 && current.searchQuery == nil)
+        try await finish(#"{"action":"source.fetch","quote":"各 20 例"}"#)
+        let report = #"{"action":"report","claims":[{"kind":"conflict","text":"方向不同","citations":[1,2,3]}]}"#
+        try await finish(report)
+        try await finish(search)
+        precondition(current.searchCount == 2 && current.phase == .paused)
+        current = try await store.update(current, .resume)
+        try await finish(#"{"action":"verify","verdicts":["conflict"]}"#)
+        let ready = current
+        precondition(ready.phase == .deliver)
+        current = try await store.update(ready, .invalidate)
+        precondition(current.needsValidation == true && current.review == nil && current.claims.isEmpty && current.evidence.isEmpty)
+        do { _ = try await second.update(ready, .deliver); fatalError() } catch is ResearchFailure {}
+        do { _ = try await store.update(current, .resume); fatalError() } catch is ResearchFailure {}
+        current = try await store.update(current, .revise(run.sources))
+        precondition(current.id == ready.id && current.rounds == ready.rounds && current.phase == .research)
+        for quote in [a, b] { try await finish(#"{"action":"source.fetch","quote":"\#(quote)"}"#) }
+        try await finish(search)
+        current = try await store.update(current, .resume)
+        try await finish(search)
+        precondition(current.phase == .paused && current.searchCount == 3 && current.searchQuery == nil)
+        var changed = run.sources
+        changed[1] = .init(title: "改版", text: "新版本")
+        current = try await store.update(current, .revise(changed))
+        precondition(current.evidence.count == 1 && current.claims.isEmpty)
+        print("PASS plan and verifier searches, persisted query, request cap, partial reuse and revoked delivery")
         print("PASS stale answers, grounded quotes, blocked delivery, downgrade and recheck, invalid actions, late results")
     }
 }
