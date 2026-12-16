@@ -177,6 +177,10 @@ struct ChatAPITests {
         let chat = try await client.generate(modelID: "fixture-model", messages: messages, configuration: config(responses: false)) { _, _ in }
         precondition(chat.text == "hello KernStride" && chat.promptTokens == 12 && chat.completionTokens == 5)
         precondition((OpenAIFixtureProtocol.body("/v1/chat/completions")["messages"] as? [[String: String]])?.count == 2)
+        _ = try await client.generate(modelID: "fixture-model", messages: messages, configuration: config(), outputLimit: 2048) { _, _ in }
+        precondition(OpenAIFixtureProtocol.body("/v1/responses")["max_output_tokens"] as? Int == 2048)
+        _ = try await client.generate(modelID: "fixture-model", messages: messages, configuration: config(responses: false), outputLimit: 1024) { _, _ in }
+        precondition(OpenAIFixtureProtocol.body("/v1/chat/completions")["max_completion_tokens"] as? Int == 1024)
         let models = try await client.models(configuration: config())
         precondition(models == ["another-model", "fixture-model"])
         let limited = try await client.generate(modelID: "fixture-model", messages: messages, configuration: config("limited/")) { _, _ in }

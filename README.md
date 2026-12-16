@@ -10,7 +10,7 @@
 
 - 管理和阅读 PDF、EPUB、MOBI 及无 DRM 的重排型 AZW3，支持续读、书签和批注，并可对扫描版 PDF 运行本地 OCR。
 - 用 Markdown 整理书籍摘录和个人笔记，支持笔记双向链接。可以对书籍或笔记提问，并从回答中的引用跳回原文。
-- Mac 聊天侧栏提供[离线研究](docs/ImplementationPlan.md)，可在本机知识库检索普通笔记和已索引书籍，选择原文对照研究、核验引用、导出 Markdown 或保存普通笔记。
+- Mac 聊天侧栏提供[研究任务](docs/ImplementationPlan.md)，默认本机推理，可检索知识库、逐次授权读取公开网页、逐轮审批 OpenAI 调用、核验引用并导出简报。
 - 本地多轮聊天、流式回答、思考区、图片理解及 macOS 快捷补全。
 - Qwen4-35B-A3B 文本及图像理解，Qwen-Image 2.1 生图和编辑。
 - macOS 离线语音识别、系统音色朗读和 Qwen3-TTS 预设音色。

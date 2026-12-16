@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build/KSModules
+swiftc -swift-version 6 -module-cache-path .build/KSModules -I Libraries/ResearchHTTP \
+    Applications/Synomancer/Reader/ReaderKnowledge.swift \
+    Applications/Synomancer/Services/{AgentReceiptRecovery,ResearchRun,ResearchRemote,ResearchWeb,OpenAIChatService,OpenAIServices,OpenAIConfiguration,RemoteAPIHTTPError,KernStride,LocalChatModelCache,SpeechCacheAccess,LocalChatService,AssistantMessageContent}.swift \
+    Tests/ResearchNetworkTests.swift -o .build/ResearchNetworkTests
+.build/ResearchNetworkTests "$@"

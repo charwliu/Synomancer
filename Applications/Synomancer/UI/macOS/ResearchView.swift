@@ -9,6 +9,12 @@ struct ResearchView: View {
     @State private var runs: [ResearchRun] = []
     @State private var selected: UUID?
     @State private var browsing = false
+    @State private var web = false
+    @State private var remoteOptions: [ResearchRemote.Option] = []
+    @State private var remoteID = ""
+    @State private var tokenBudget = 50000
+    @State private var approval: ResearchRun?
+    private var option: ResearchRemote.Option? { remoteOptions.first { $0.id == remoteID } }
     @State private var goal = ""
     @State private var acceptance = ""
     @State private var sources = [ResearchRun.Source()]
@@ -24,7 +30,7 @@ struct ResearchView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("离线研究", systemImage: "doc.text.magnifyingglass").font(.headline)
+                Label("研究任务", systemImage: "doc.text.magnifyingglass").font(.headline)
                 Spacer()
                 Button("刷新", systemImage: "arrow.clockwise") { launch { try await reload() } }.disabled(work != nil)
                 Button("关闭") { dismiss() }.disabled(work != nil)
@@ -53,6 +59,8 @@ struct ResearchView: View {
             }
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
+        .sheet(isPresented: $web) { ResearchWebView(sources: $sources) }
+        .sheet(item: $approval) { run in approvalView(run) }
         .sheet(isPresented: $browsing) {
             if let scope { ResearchKnowledgeView(scope: scope, sources: $sources) }
         }
@@ -79,7 +87,7 @@ struct ResearchView: View {
                 }
             }
         }
-        .alert("离线研究", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+        .alert("研究任务", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
             Button("好") { feedback = nil }
         } message: { Text(feedback ?? "") }
     }
@@ -87,22 +95,34 @@ struct ResearchView: View {
     private var creation: some View {
         Group {
             Text("新建研究").font(.title2.bold())
-            Text("仅使用本机 KernStride。任务和资料快照保存在本机当前账户。请仅粘贴获准留存的普通文本，不要包含私密笔记或受限文档。")
+            Text("默认使用本机 KernStride。网页访问和远程模型分别授权。任务和资料快照保存在本机当前账户。请仅粘贴获准留存的普通文本，不要包含私密笔记或受限文档。")
                 .foregroundStyle(.secondary)
             TextField("研究目标", text: $goal, axis: .vertical)
             TextField("验收条件，例如比较结论并列出证据缺口", text: $acceptance, axis: .vertical)
-            Picker("本地模型", selection: $model) {
-                if models.isEmpty { Text("未发现模型").tag("") }
-                ForEach(models, id: \.self) { Text($0).tag($0) }
+            Picker("推理服务", selection: $remoteID) {
+                Text("本机 KernStride").tag("")
+                ForEach(remoteOptions) { item in
+                    Text("OpenAI · " + item.service.name + " · " + item.model).tag(item.id)
+                }
+            }
+            if let option {
+                Text(verbatim: option.endpoint.absoluteString).foregroundStyle(.secondary)
+                Stepper("远程预算 \(tokenBudget) 个词元 · 每轮单独审批", value: $tokenBudget, in: 5000...1000000, step: 5000)
+            } else {
+                Picker("本地模型", selection: $model) {
+                    if models.isEmpty { Text("未发现模型").tag("") }
+                    ForEach(models, id: \.self) { Text($0).tag($0) }
+                }
             }
             Stepper("最多 \(budget) 轮 · 每份资料取证一轮，组稿和核验各一轮", value: $budget, in: 3...100)
             Button("从知识库检索书籍和笔记", systemImage: "books.vertical") { browsing = true }
                 .disabled(scope == nil)
+            Button("从公开网页取材", systemImage: "globe") { web = true }
             ForEach($sources) { $source in
                 GroupBox {
                     VStack(alignment: .leading) {
                         HStack {
-                            if source.reference != nil {
+                            if source.reference != nil || source.web != nil {
                                 Label(source.title, systemImage: "link").lineLimit(2)
                                 Spacer()
                             } else { TextField("来源名称与版本", text: $source.title) }
@@ -111,9 +131,12 @@ struct ResearchView: View {
                                 sources.removeAll { $0.id == id }
                                 if sources.isEmpty { sources = [.init()] }
                             }
-                                .disabled(sources.count == 1 && source.reference == nil)
+                                .disabled(sources.count == 1 && source.reference == nil && source.web == nil)
                         }
-                        if source.reference != nil {
+                        if source.reference != nil || source.web != nil {
+                            if let origin = source.web {
+                                Text(verbatim: origin.url.absoluteString).font(.caption).textSelection(.enabled)
+                            }
                             Text(verbatim: source.text).textSelection(.enabled)
                         } else { TextEditor(text: $source.text).font(.body).frame(minHeight: 100) }
                         Text("\(source.text.utf8.count) / 24,000 字节").font(.caption).foregroundStyle(.secondary)
@@ -123,11 +146,12 @@ struct ResearchView: View {
             HStack {
                 Button("添加来源", systemImage: "plus") { sources.append(.init()) }.disabled(sources.count >= 8)
                 Spacer()
-                Button("创建并开始") {
+                Button(option == nil ? "创建并开始" : "创建并预览") {
                     launch {
                         let db = try await checkedStore()
+                        let target = option.map { ResearchRun.Remote(service: $0.service.id, endpoint: $0.endpoint, limit: tokenBudget) }
                         let run = try ResearchRun(goal: goal, acceptance: acceptance, sources: sources,
-                                                  model: model, budget: budget)
+                                                  model: option?.model ?? model, budget: budget, remote: target)
                         try await validate(run)
                         try await db.create(run)
                         runs.insert(run, at: 0)
@@ -135,9 +159,10 @@ struct ResearchView: View {
                         goal = ""
                         acceptance = ""
                         sources = [.init()]
+                        remoteID = ""
                         try await drive(run)
                     }
-                }.buttonStyle(.borderedProminent).disabled(model.isEmpty || store == nil)
+                }.buttonStyle(.borderedProminent).disabled((option == nil && model.isEmpty) || store == nil)
             }
         }.disabled(work != nil)
     }
@@ -151,6 +176,10 @@ struct ResearchView: View {
             Text(run.phase.rawValue).bold()
             Spacer()
             Text("\(run.rounds)/\(run.budget) 轮 · \(Int(run.activeSeconds)) 秒 · 已记录 \(run.tokens) tokens").monospacedDigit()
+        }
+        if let remote = run.remote {
+            Text(verbatim: remote.endpoint.absoluteString)
+            Text("总预算 \(remote.limit) · 预留及待确认 \(run.reserved) 个词元").foregroundStyle(.secondary)
         }
         if let reason = run.reason { Text(reason).foregroundStyle(.orange) }
         if let question = run.question {
@@ -222,7 +251,7 @@ struct ResearchView: View {
                         Button("继续") { change(run, .resume) }.disabled(run.rounds >= run.budget)
                         Button("增加 5 轮") { change(run, .extend) }.disabled(run.budget >= 100)
                     } else if run.runnable {
-                        Button("开始") { launch { try await drive(run) } }
+                        Button(run.remote == nil ? "开始" : "预览本轮发送") { launch { try await drive(run) } }
                     } else if run.phase == .deliver {
                         Button("确认交付") { change(run, .deliver) }.buttonStyle(.borderedProminent)
                     }
@@ -265,7 +294,9 @@ struct ResearchView: View {
         }
         _ = try await checkedStore()
         runs = latest
-        models = try await LocalChatService.shared.models(cache: SpeechCacheAccess.configuration()).map(\.id)
+        remoteOptions = (try? ResearchRemote.choices()) ?? []
+        if option == nil { remoteID = "" }
+        models = (try? await LocalChatService.shared.models(cache: SpeechCacheAccess.configuration()).map(\.id)) ?? []
         if !models.contains(model) { model = models.first ?? "" }
     }
 
@@ -289,7 +320,7 @@ struct ResearchView: View {
     private func update(_ run: ResearchRun, _ action: ResearchRun.Action) async throws -> ResearchRun {
         let db = try await checkedStore()
         switch action {
-        case .start, .finish, .deliver: try await validate(run)
+        case .start, .approve, .finish, .deliver: try await validate(run)
         default: break
         }
         let next = try await db.update(run, action)
@@ -305,22 +336,56 @@ struct ResearchView: View {
         }
     }
 
-    private func drive(_ initial: ResearchRun) async throws {
+    @ViewBuilder private func approvalView(_ run: ResearchRun) -> some View {
+        if let remote = run.remote, let digest = try? run.approvalID(), let prompt = try? run.prompt(),
+           let estimate = try? run.estimate() {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("批准第 \(run.rounds + 1) 轮 · \(run.phase.rawValue)").font(.title2.bold())
+                Text(verbatim: run.model + " · " + remote.endpoint.absoluteString).textSelection(.enabled)
+                Text("本轮预留 \(estimate) 个词元，含最多 \(ResearchRun.outputLimit) 个输出词元。剩余额度 \(remote.limit - run.tokens - run.reserved)。")
+                Text("仅向上述服务发送下列系统指令和用户正文。请确认有权外发，服务可能收费。")
+                ScrollView {
+                    Text(verbatim: ResearchRun.instruction + "\n\n" + prompt)
+                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                HStack {
+                    Button("暂不发送") { approval = nil }
+                    Spacer()
+                    Button("仅批准本轮") {
+                        approval = nil
+                        launch { try await drive(run, approvalID: digest) }
+                    }.buttonStyle(.borderedProminent).disabled(estimate > remote.limit - run.tokens - run.reserved)
+                }
+            }.padding().frame(width: 650, height: 520)
+        }
+    }
+
+    private func drive(_ initial: ResearchRun, approvalID: String? = nil) async throws {
         var run = initial
         let cache = SpeechCacheAccess.configuration()
         while run.runnable {
             try Task.checkCancellation()
             let db = try await checkedStore()
-            run = try await update(run, .start)
+            if run.remote != nil {
+                try await validate(run)
+                try ResearchRemote.check(run)
+                guard let approvalID else { approval = run; return }
+                run = try await update(run, .approve(approvalID))
+            } else {
+                run = try await update(run, .start)
+            }
             guard let attempt = run.attempt else { return }
             do {
                 try Task.checkCancellation()
-                let action = try await ResearchModel.step(run, cache: cache)
+                let action: ResearchRun.Action
+                if run.remote != nil { action = try await ResearchRemote.step(run) }
+                else { action = try await ResearchModel.step(run, cache: cache) }
                 try Task.checkCancellation()
                 run = try await update(run, action)
+                if run.remote != nil { return }
             } catch {
                 let action: ResearchRun.Action = Task.isCancelled
-                    ? (cancelRequested ? .cancel : .pause) : .failed(attempt.id, error.localizedDescription)
+                    ? (cancelRequested ? .cancel : .pause) : .failed(attempt.id, run.remote == nil ? error.localizedDescription : "远程调用未完成或来源已变化。未确认的预留仍计入预算。")
                 let stopped = try await db.update(run, action)
                 if let i = runs.firstIndex(where: { $0.id == run.id }) { runs[i] = stopped }
                 return

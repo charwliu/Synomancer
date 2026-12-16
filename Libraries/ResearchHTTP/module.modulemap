@@ -1,0 +1,5 @@
+module ResearchHTTP {
+    header "ResearchHTTP.h"
+    link "curl"
+    export *
+}

@@ -54,13 +54,16 @@ actor OpenAIChatService {
     init(session: URLSession = .shared) { self.session = session }
 
     func generate(modelID: String, messages: [LocalChatMessage], configuration: OpenAIConfiguration,
-                  temperature: Float = 0.6,
+                  temperature: Float = 0.6, outputLimit: Int? = nil,
                   onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
         guard !messages.contains(where: { $0.image != nil }) else {
             throw OpenAIError.message("Remote image input is not enabled in this version.")
         }
         let history = messages.map { ["role": $0.role, "content": $0.content] }
         var body: [String: Any] = ["model": modelID, "stream": true]
+        if let outputLimit {
+            body[configuration.useResponses ? "max_output_tokens" : "max_completion_tokens"] = outputLimit
+        }
         if configuration.useResponses {
             body["input"] = history
             body["store"] = false
