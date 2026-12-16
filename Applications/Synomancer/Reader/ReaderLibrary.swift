@@ -95,12 +95,36 @@ actor ReaderLibrary {
     private var partitionRevision = UUID() {
         didSet {
             bookFolders.removeAll()
+            verifiedFiles.removeAll()
+            mismatchedFiles.removeAll()
             NotificationCenter.default.post(name: Self.partitionChanged, object: nil)
         }
     }
     private var database: ReaderDatabase?
     private typealias FolderAccess = (bookmark: Data, access: ReaderImportSource, location: String)
     private var bookFolders = [String: FolderAccess]()
+    private var verifiedFiles = [URL: VerifiedFile]()
+    private var mismatchedFiles = [URL: VerifiedFile]()
+
+    // Keep this cache local to one library. ctime also catches same-size rewrites
+    // that restore the previous modification date.
+    private struct VerifiedFile: Equatable {
+        let fingerprint: String
+        let identity: ReaderBookFolder.FileIdentity
+        let changed: Int
+        let nanos: Int
+
+        init(_ url: URL, _ file: ReaderFileIdentity) throws {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  FileManager.default.isReadableFile(atPath: url.path) else { throw ReaderBookFolder.Failure.fileUnavailable }
+            guard info.st_size == file.bytes else { throw ReaderBookFolder.Failure.fileChanged }
+            fingerprint = file.fingerprint
+            identity = try ReaderBookFolder.FileIdentity(url)
+            changed = info.st_ctimespec.tv_sec
+            nanos = info.st_ctimespec.tv_nsec
+        }
+    }
 
     init(root: URL? = nil) {
         customRoot = root
@@ -224,6 +248,7 @@ actor ReaderLibrary {
 
     func indexedSearchUnits(for document: ReaderSearchDocument) throws -> Set<Int> {
         try Task.checkCancellation()
+        try validateIndexedSource(document)
         return try store().indexedSearchUnits(for: document)
     }
 
@@ -233,6 +258,7 @@ actor ReaderLibrary {
 
     func indexSearchUnit(_ unit: Int, mappedPassages: [ReaderSearchPassage], in document: ReaderSearchDocument) throws {
         try Task.checkCancellation()
+        try validateIndexedSource(document)
         try store().indexSearchUnit(unit, passages: mappedPassages, in: document)
     }
 
@@ -244,6 +270,7 @@ actor ReaderLibrary {
     func searchIndexedText(_ query: String, in document: ReaderSearchDocument,
                            unit: Int?, limit: Int, firstInPassage: Bool = false) throws -> [ReaderSearchHit] {
         try Task.checkCancellation()
+        try validateIndexedSource(document)
         return try store().searchIndexedText(query, in: document, unit: unit, limit: limit, firstInPassage: firstInPassage)
     }
 
@@ -3808,6 +3835,7 @@ actor ReaderLibrary {
     }
 
     func aiConversationGeneration(_ source: ReaderAIConversationSource) throws -> Int {
+        try validateAnswerSource(source)
         let database = try store()
         return try database.transaction {
             try requireAIConversationSource(source, in: database)
@@ -3817,6 +3845,7 @@ actor ReaderLibrary {
 
     func saveAIConversationTurn(_ turn: ReaderAIRecordedTurn) throws -> ReaderAIConversationHistory {
         try Task.checkCancellation()
+        try validateAnswerSource(turn.source)
         let database = try store()
         return try database.transaction {
             try requireAIConversationSource(turn.source, in: database)
@@ -4182,27 +4211,114 @@ actor ReaderLibrary {
         let cloud: Bool
     }
 
-    private func expectedFile(_ book: ReaderBook, revision: Bool) throws -> ExpectedFile? {
+    private func expectedFile(_ book: ReaderBook, revision: Bool, includeCloud: Bool = true) throws -> ExpectedFile? {
         let database = try store()
-        let uploaded = try database.uploadedReadingFiles()
+        let uploaded = includeCloud ? try database.uploadedReadingFiles() : nil
         let scope = book.generation
         if !revision {
             let ref = try database.bookFolderPath(for: scope).map { try ReaderBookFolder.Reference(key: $0) }
             return .init(revision: nil, identity: .init(book), format: book.format,
                          managed: Self.fileURL(book, in: try root().appending(path: "Books", directoryHint: .isDirectory)),
-                         reference: ref, cloud: book.originalFileUploaded != false && uploaded.books.contains(book.id))
+                         reference: ref, cloud: book.originalFileUploaded != false && uploaded?.books.contains(book.id) == true)
         }
         guard let id = book.pdfRevisionID ?? book.epubRevisionID else { return nil }
         let ref = try revisionReference(id, scope: scope)
         if book.pdfRevisionID != nil, let pdf = try pdfRevision(id, for: book.id) {
             return .init(revision: id, identity: pdf.file, format: .pdf, managed: try revisionFile(for: pdf.file),
-                         reference: ref, cloud: pdf.folderBacked != true && uploaded.revisions.contains(id))
+                         reference: ref, cloud: pdf.folderBacked != true && uploaded?.revisions.contains(id) == true)
         }
         if let edition = try derivedEPUB(id, for: scope) {
             return .init(revision: id, identity: edition.file, format: .epub, managed: try derivedFile(edition.file),
-                         reference: ref, cloud: uploaded.revisions.contains(id))
+                         reference: ref, cloud: uploaded?.revisions.contains(id) == true)
         }
         return nil
+    }
+
+    private func sourceURL(_ file: ExpectedFile) throws -> (URL, ReaderImportSource?) {
+        guard let ref = file.reference else { return (file.managed, nil) }
+        guard let folder = try linkedBookFolder(ref.location) else { throw ReaderBookFolder.Failure.unavailable }
+        return (try ReaderBookFolder.file(ref.path, in: folder.access.url), folder.access)
+    }
+
+    private func editionFiles(_ book: ReaderBook) throws -> [ExpectedFile] {
+        guard let original = try expectedFile(book, revision: false, includeCloud: false) else {
+            throw ReaderFailure.missingBook
+        }
+        guard book.pdfRevisionID != nil || book.epubRevisionID != nil else { return [original] }
+        guard let revision = try expectedFile(book, revision: true, includeCloud: false) else {
+            throw ReaderFailure.missingBook
+        }
+        return [original, revision]
+    }
+
+    // Recheck on the consuming actor even if no library window is currently open.
+    private func validateFolderEdition(_ book: ReaderBook, fingerprint: String? = nil) throws {
+        guard directSource == nil else { return }
+        let scope = book.generation
+        let selected = book.pdfRevisionID ?? book.epubRevisionID
+        guard try book.originalFileUploaded == false || store().bookFolderPath(for: scope) != nil ||
+                selected.flatMap({ try revisionReference($0, scope: scope) }) != nil else { return }
+        let files = try editionFiles(book)
+        if let fingerprint, files.last?.identity.fingerprint != fingerprint { throw ReaderFailure.pdfRevisionChanged }
+        for file in files {
+            let (url, _) = try sourceURL(file)
+            let stamp = try VerifiedFile(url, file.identity)
+            if verifiedFiles[url] == stamp { continue }
+            try Self.verifyBookFile(url, file.identity)
+            guard try VerifiedFile(url, file.identity) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+            verifiedFiles[url] = stamp
+        }
+    }
+
+    private func validateIndexedSource(_ document: ReaderSearchDocument) throws {
+        guard let book = try store().read(.book, id: document.bookID, as: ReaderBook.self) else { return }
+        guard book.generation.number == document.generation, book.removedAt == nil else { throw ReaderFailure.missingBook }
+        try validateFolderEdition(book, fingerprint: document.fingerprint)
+    }
+
+    private func validateAnswerSource(_ source: ReaderAIConversationSource) throws {
+        guard case .book(let scope, let revision) = source else { return }
+        let book = try offlineBook(scope, partition: partitionRevision)
+        guard (book.pdfRevisionID ?? book.epubRevisionID)?.lowercased() == revision else {
+            throw ReaderAIConversationError.changed
+        }
+        try validateFolderEdition(book)
+    }
+
+    func monitoredFileState(_ book: ReaderBook, relocate: Bool) async throws -> ReaderBookFolder.Availability.State {
+        let partition = partitionRevision
+        try checkTarget(book, partition: partition)
+        let files = try editionFiles(book)
+        for file in files {
+            try Task.checkCancellation()
+            var state: Availability.State
+            do {
+                let (url, access) = try sourceURL(file)
+                if (try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus) == .notDownloaded {
+                    return .download
+                }
+                let stamp = try VerifiedFile(url, file.identity)
+                if verifiedFiles[url] == stamp { continue }
+                if mismatchedFiles[url] == stamp { throw ReaderBookFolder.Failure.fileChanged }
+                state = try await verifyCandidate(url, expected: file, access: access)
+                try checkTarget(book, partition: partition)
+                guard let current = try expectedFile(book, revision: file.revision != nil, includeCloud: false),
+                      current.reference?.key == file.reference?.key, try sourceURL(current).0 == url,
+                      try VerifiedFile(url, file.identity) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+                if state == .verified { verifiedFiles[url] = stamp }
+                mismatchedFiles[url] = state == .changed ? stamp : nil
+            } catch is CancellationError { throw CancellationError() }
+            catch ReaderBookFolder.Failure.fileChanged { state = .changed }
+            catch ReaderBookFolder.Failure.fileUnavailable { state = .missing }
+            catch ReaderBookFolder.Failure.unavailable { state = .permission }
+            if state == .verified { continue }
+            if relocate, file.reference != nil, state == .missing || state == .changed {
+                let report = try await fileAvailability(book.generation, search: true)
+                return report.original.state == .verified ? report.revision?.state ?? .verified : report.original.state
+            }
+            return state
+        }
+        return .verified
     }
 
     func hasCloudAsset(_ book: ReaderBook, revision: Bool) throws -> Bool {
@@ -5004,8 +5120,12 @@ extension ReaderLibrary {
     }
 
     private func knowledgeDocument(_ id: String, generation: Int) throws -> (ReaderSearchDocument, String) {
-        let source = try readableDocument(id, generation: generation)
-        return (source.document, source.book.title)
+        do {
+            let source = try readableDocument(id, generation: generation)
+            try validateFolderEdition(source.book)
+            return (source.document, source.book.title)
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw ReaderKnowledgeError("来源文件或授权已变化，请核验后重新检索。") }
     }
 
     func translationSource(_ id: String, generation: Int, scope: UUID) throws

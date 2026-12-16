@@ -240,6 +240,8 @@ struct ReaderLibraryView: View {
     @State private var translatingBook: ReaderBook?
 #endif
     @State private var checkingFiles: ReaderBook?
+    @State private var monitorSession = UUID()
+    @State private var fileStates: [ReaderBookGeneration: ReaderBookFolder.Availability.State] = [:]
     @State private var editingEditions: ReaderBook?
     @State private var editionSwitch: (bookID: String, request: UUID)?
     @State private var snapshot = ReaderLibrarySnapshot()
@@ -612,6 +614,9 @@ struct ReaderLibraryView: View {
     private var readerContent: some View {
         readerSurface
         .environment(\.readerPDFRevisionWrites, revisionWrites)
+        .task(id: scenePhase == .active ? monitorSession : nil) {
+            if scenePhase == .active { await monitorLinkedBooks() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             perform(sync: false) {}
         }
@@ -703,6 +708,8 @@ struct ReaderLibraryView: View {
         approvedImports = nil
         importPreview = nil
         checkingFiles = nil
+        monitorSession = UUID()
+        fileStates.removeAll()
         importFailure = nil
         #if os(macOS)
         pdfMergeTask?.cancel()
@@ -1606,6 +1613,9 @@ struct ReaderLibraryView: View {
         if book.removedAt == nil {
             if isDownloading(book) {
                 ProgressView().controlSize(.small).accessibilityLabel("Downloading")
+            } else if let state = fileStates[book.generation], state != .verified {
+                Image(systemName: "folder.badge.questionmark").foregroundStyle(.orange)
+                    .accessibilityLabel(Text(state.rawValue)).help(Text(state.rawValue))
             } else if snapshot.linkedOriginals.contains(book.id) {
                 Image(systemName: "folder").foregroundStyle(.secondary).accessibilityLabel("Linked Book Folder")
             } else if cloud.enabled && snapshot.localBooks.contains(book.id) && !snapshot.cloudBooks.contains(book.id) {
@@ -1967,6 +1977,55 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private func monitorLinkedBooks() async {
+        guard let library = snapshotLibrary, snapshotRevision == cloud.libraryRevision else { return }
+        let session = monitorSession
+        let account = cloud.libraryRevision
+        let linked = snapshot.books.filter {
+            $0.removedAt == nil && (snapshot.linkedOriginals.contains($0.id) ||
+                ($0.originalFileUploaded == false && !snapshot.localOriginals.contains($0.id)))
+        }
+        let scopes = Set(linked.map(\.generation))
+        fileStates = fileStates.filter { scopes.contains($0.key) }
+        guard !linked.isEmpty else { return }
+        var checked = Set<ReaderBookGeneration>()
+        while !Task.isCancelled {
+            let open = Set(readingTabs.books.flatMap { [$0.primaryPDFID, $0.comparisonID].compactMap { $0 } })
+            let ordered = linked.filter { open.contains($0.id) } + linked.filter { !open.contains($0.id) }
+            for book in ordered {
+                guard !Task.isCancelled, session == monitorSession, account == cloud.libraryRevision else { return }
+                let scope = book.generation
+                let previous = fileStates[scope]
+                let initial = checked.insert(scope).inserted
+                let relocate = initial || previous == .verified
+                let state: ReaderBookFolder.Availability.State
+                do { state = try await library.monitoredFileState(book, relocate: relocate) }
+                catch is CancellationError { return }
+                catch ReaderFailure.pdfRevisionChanged { continue }
+                catch { state = .offline }
+                guard !Task.isCancelled, session == monitorSession, account == cloud.libraryRevision else { return }
+                if initial || state != previous {
+                    fileStates[scope] = state
+                    if state == .verified { snapshot.localBooks.insert(book.id) }
+                    else { snapshot.localBooks.remove(book.id) }
+                }
+                guard state != .verified else { continue }
+                var affected = false
+                for tab in readingTabs.books where tab.direct == nil {
+                    if tab.primaryPDFID == book.id {
+                        readingTabs.close(tab.id)
+                        affected = true
+                    } else if tab.comparisonID == book.id {
+                        readingTabs.setComparison(nil, in: tab.id)
+                        affected = true
+                    }
+                }
+                if affected && checkingFiles == nil { checkingFiles = book }
+            }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        }
+    }
+
     private func loadSnapshot() async throws {
         let revision = cloud.libraryRevision
         let request = UUID()
@@ -1980,6 +2039,7 @@ struct ReaderLibraryView: View {
         revalidateActiveCitation(in: latest.books)
         readingTabs.reconcile(with: latest.books)
         snapshotRevision = revision
+        monitorSession = UUID()
         do { try await library.drainClosedFileCleanup() }
         catch is CancellationError {}
         catch { if revision == cloud.libraryRevision { self.error = error.localizedDescription } }

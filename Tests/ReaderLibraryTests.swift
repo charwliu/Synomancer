@@ -35523,6 +35523,74 @@ struct ReaderLibraryTests {
         print("Direct opening uses original files in all four formats, keeps local positions out of the library, and reuses its tab")
     }
 
+    private static func checkExternalChanges(in root: URL) async throws {
+        let fm = FileManager.default
+        let shelf = root.appending(path: "Shelf")
+        try fm.createDirectory(at: shelf, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        try await library.linkBookFolder(shelf, writable: true)
+        let original = shelf.appending(path: "Source.pdf")
+        try makePDF(original, pages: 2)
+        let book = try await library.importBook(from: original)
+        let doc = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .pdf)
+        let source = ReaderAIConversationSource.book(book.generation, revision: nil)
+        let generation = try await library.aiConversationGeneration(source)
+        let turn = ReaderAIRecordedTurn(id: UUID(), source: source, generation: generation, parentID: nil,
+                                        createdAt: .now, question: "Question", answer: "Stale answer")
+        let scope = try await library.researchLocation().scope
+        try await library.indexSearchUnit(0, passages: ["linked passage"], in: doc)
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "Shelf",
+                                                   members: [.book(book.id, book.generation.number)])
+        let found = try await library.searchKnowledge(scope: scope, base: base, query: "linked")
+        precondition(found.hits.count == 1)
+        let selections = found.hits.map { ($0.reference, $0.text) }
+        let first = try await library.monitoredFileState(book, relocate: false)
+        precondition(first == .verified)
+        let renamed = shelf.appending(path: "Renamed.pdf")
+        try fm.moveItem(at: original, to: renamed)
+        let lost = try await library.monitoredFileState(book, relocate: false)
+        let located = try await library.monitoredFileState(book, relocate: true)
+        let linked = try await library.file(for: book)
+        precondition(lost == .missing && located == .verified && linked.lastPathComponent == "Renamed.pdf")
+        let bytes = try Data(contentsOf: renamed)
+        var altered = bytes
+        altered[10] ^= 1
+        let modified = try renamed.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+        try altered.write(to: renamed)
+        try fm.setAttributes([.modificationDate: modified], ofItemAtPath: renamed.path)
+        let changed = try await library.monitoredFileState(book, relocate: false)
+        precondition(changed == .changed)
+        do {
+            _ = try await library.searchIndexedText("linked", in: doc, unit: nil, limit: 1)
+            preconditionFailure("Stale index returned a hit")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        do {
+            try await library.indexSearchUnit(1, passages: ["stale"], in: doc)
+            preconditionFailure("In-flight index write was accepted")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        do {
+            try await library.validateKnowledge(scope: scope, selections: selections)
+            preconditionFailure("Research kept its evidence after replacement")
+        } catch is ReaderKnowledgeError {}
+        do {
+            _ = try await library.saveAIConversationTurn(turn)
+            preconditionFailure("Stale answer was committed")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        try bytes.write(to: renamed, options: .atomic)
+        let restored = try await library.monitoredFileState(book, relocate: false)
+        let units = try await library.indexedSearchUnits(for: doc)
+        precondition(restored == .verified && units == [0])
+        try await library.validateKnowledge(scope: scope, selections: selections)
+        try await library.unlinkBookFolder()
+        do {
+            _ = try await library.aiConversationGeneration(source)
+            preconditionFailure("Revoked folder was available for a model request")
+        } catch ReaderBookFolder.Failure.fileUnavailable {}
+        let inaccessible = try await library.searchKnowledge(scope: scope, base: base, query: "linked")
+        precondition(inaccessible.hits.isEmpty)
+        print("PASS external rename, same-size replacement, suspended indexing, research and chat invalidation, restore and revocation")
+    }
+
     private static func checkFolderPDFEdits(in root: URL) async throws {
         let fm = FileManager.default
         let sandbox = root.appending(path: "Local")
@@ -35587,6 +35655,28 @@ struct ReaderLibraryTests {
         let backedUp = try Data(contentsOf: archived.workspace.file(result.revision.file))
         let revisionBytes = try Data(contentsOf: url)
         precondition(backedUp == revisionBytes)
+        let active = try await recovered.readingState(for: book.id)!.book
+        let doc = ReaderSearchDocument(bookID: book.id, fingerprint: result.revision.file.fingerprint, format: .pdf)
+        let conversation = ReaderAIConversationSource.book(book.generation, revision: result.revision.id.lowercased())
+        try await recovered.indexSearchUnit(0, passages: ["revision"], in: doc)
+        let verified = try await recovered.monitoredFileState(active, relocate: false)
+        precondition(verified == .verified)
+        var damaged = revisionBytes
+        damaged[12] ^= 1
+        try damaged.write(to: url, options: .atomic)
+        let replaced = try await recovered.monitoredFileState(active, relocate: false)
+        precondition(replaced == .changed)
+        do {
+            _ = try await recovered.indexedSearchUnits(for: doc)
+            preconditionFailure("Replaced revision retained active index")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        do {
+            _ = try await recovered.aiConversationGeneration(conversation)
+            preconditionFailure("Replaced revision was available for a model request")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        try revisionBytes.write(to: url, options: .atomic)
+        let rechecked = try await recovered.monitoredFileState(active, relocate: false)
+        precondition(rechecked == .verified)
         let next = try await recovered.queuePDFEdit(.rotate([pages[1]], 90), input: url, inserted: nil,
                                                      scope: book.generation, expectedParent: result.revision.id, pages: pages)
         let location = try await recovered.importLocations().first { $0.name == "PDF" }!
@@ -35797,6 +35887,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try await checkExternalChanges(in: root.appending(path: "External"))
         try await checkFolderPDFEdits(in: root.appending(path: "FolderEdits"))
         try await checkFileAvailability(in: root.appending(path: "Peer"))
         try await checkLegacyMigration(in: root.appending(path: "Migration"))
