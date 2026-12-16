@@ -2,10 +2,64 @@ import Foundation
 import Darwin
 
 enum ReaderBookFolder {
+    struct Location: Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let bookmark: Data
+        var url: URL?
+        var destination: URL? { id.isEmpty ? url?.appending(path: "Inbox") : url }
+    }
+
+    // Legacy keys are relative paths. A leading slash reserves a namespace per
+    // category authorization. Decode before passing a path to the filesystem.
+    struct Reference: Sendable {
+        let location: String
+        let path: String
+        var key: String { location.isEmpty ? path : "/\(location)/\(path)" }
+
+        init(_ location: String, _ path: String) {
+            self.location = location
+            self.path = path
+        }
+
+        init(key: String) throws {
+            guard key.hasPrefix("/") else { self.init("", key); return }
+            let parts = key.dropFirst().split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let id = UUID(uuidString: String(parts[0])) else { throw Failure.fileUnavailable }
+            self.init(id.uuidString, String(parts[1]))
+        }
+    }
+
+    struct Plan: Identifiable, Sendable {
+        struct Item: Identifiable, Sendable {
+            let id = UUID()
+            let source: ReaderImportSource
+            let inPlace: Location?
+            let version: Version?
+
+            struct Version: Equatable, Sendable {
+                let size: Int?
+                let modified: Date?
+
+                init?(_ url: URL) {
+                    // A URL retained by the sheet can cache resource values across edits.
+                    guard let values = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+                    size = (values[.size] as? NSNumber)?.intValue
+                    modified = values[.modificationDate] as? Date
+                }
+            }
+        }
+        let id = UUID()
+        let partition: UUID
+        let locations: [Location]
+        let items: [Item]
+    }
+
     struct Entry: Identifiable, Hashable, Sendable {
         let relativePath: String
         let format: ReaderFormat
         var bookmark: Data?
+        var location = ""
         var registered = false
         var inInbox: Bool { relativePath.hasPrefix("Inbox/") }
 
@@ -47,6 +101,12 @@ enum ReaderBookFolder {
         return try folder.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
+    static func conflictsWithInbox(_ category: URL, primary: URL) -> Bool {
+        let path = category.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let root = primary.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        return path == root || path.starts(with: root + ["Inbox"])
+    }
+
     static func relativePath(of source: URL, in folder: URL) throws -> String? {
         let base = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         let path = source.standardizedFileURL.pathComponents
@@ -64,7 +124,7 @@ enum ReaderBookFolder {
         return relative
     }
 
-    static func withInbox<T>(in folder: URL, _ body: (Int32) throws -> T) throws -> T {
+    static func withInbox<T>(in folder: URL, useInbox: Bool = true, _ body: (Int32) throws -> T) throws -> T {
         var error: NSError?
         var result: Result<T, Error>?
         NSFileCoordinator().coordinate(writingItemAt: folder, options: .forMerging, error: &error) { url in
@@ -73,6 +133,10 @@ enum ReaderBookFolder {
                 let root = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 guard root >= 0 else { throw Failure.unavailable }
                 defer { close(root) }
+                if !useInbox {
+                    guard faccessat(root, ".", W_OK, 0) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+                    return try body(root)
+                }
                 guard mkdirat(root, "Inbox", 0o700) == 0 || errno == EEXIST else {
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }

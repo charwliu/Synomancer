@@ -35675,7 +35675,65 @@ struct ReaderLibraryTests {
         let afterRetry = try manager.contentsOfDirectory(atPath: inbox.path)
         precondition(afterRetry.filter { $0.hasPrefix("Interrupted") }.count == 1)
         print("PASS forced SQLite rollback after Inbox publication, restart and idempotent recovery")
+        let overlap = inbox.appending(path: "Category")
+        try manager.createDirectory(at: overlap, withIntermediateDirectories: false)
+        do {
+            try await active.addBookCategory("Overlap", folder: overlap)
+            preconditionFailure("A category under Inbox would be rediscovered as an Inbox book")
+        } catch ReaderFailure.storage {}
+        let science = root.appending(path: "Science")
+        let arts = root.appending(path: "Arts")
+        for folder in [science, arts] {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+            try await active.addBookCategory(folder.lastPathComponent, folder: folder)
+        }
+        let nestedBook = science.appending(path: "Nested/Book.pdf")
+        try manager.createDirectory(at: nestedBook.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try makePDF(nestedBook, pages: 9)
+        let copy = outside.appending(path: "Book.pdf")
+        try makePDF(copy, pages: 10)
+        let plan = try await active.previewImports([ReaderImportSource(nestedBook), ReaderImportSource(copy)])!
+        let artID = plan.locations.first { $0.name == "Arts" }!.id
+        let scienceID = plan.locations.first { $0.name == "Science" }!.id
+        precondition(plan.locations.first?.id == "" && plan.items[0].inPlace?.id == scienceID)
+        precondition(plan.items[1].inPlace == nil && !manager.fileExists(atPath: arts.appending(path: "Book.pdf").path))
+        let inPlace = try await active.confirmImport(plan, item: plan.items[0], category: artID)
+        let nestedBookPath = try await active.originalForReading(inPlace)
+        precondition(nestedBookPath.standardizedFileURL == nestedBook.standardizedFileURL, "\(nestedBookPath) != \(nestedBook)")
+        precondition(sqlite3_exec(connection, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            _ = try await active.confirmImport(plan, item: plan.items[1], category: artID)
+            preconditionFailure("Expected category registration rollback")
+        } catch {}
+        let published = arts.appending(path: "Book.pdf")
+        precondition(manager.fileExists(atPath: published.path) && manager.fileExists(atPath: copy.path))
+        precondition(sqlite3_exec(connection, "DROP TRIGGER fail_inbox", nil, nil, nil) == SQLITE_OK)
+        let fresh = ReaderLibrary(root: local)
+        _ = try await fresh.bookFolderListing()
+        let beforeRetry = try await fresh.snapshot()
+        let duplicate = try await fresh.importBook(from: copy)
+        precondition(beforeRetry.linkedOriginals.contains(duplicate.id))
+        let recoveredPath = try await fresh.originalForReading(duplicate)
+        precondition(recoveredPath.standardizedFileURL == published.standardizedFileURL && !manager.fileExists(atPath: inbox.appending(path: "Book.pdf").path))
+        try makePDF(copy, pages: 11)
+        do {
+            _ = try await active.confirmImport(plan, item: plan.items[1], category: scienceID)
+            preconditionFailure("Accepted a changed source")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let updatedPlan = try await active.previewImports([ReaderImportSource(copy)])!
+        let second = try await active.confirmImport(updatedPlan, item: updatedPlan.items[0], category: scienceID)
+        let secondPath = try await fresh.originalForReading(second)
+        precondition(secondPath.standardizedFileURL == science.appending(path: "Book.pdf").standardizedFileURL)
+        try await active.removeBookCategory(UUID(uuidString: artID)!)
+        do {
+            _ = try await active.confirmImport(updatedPlan, item: updatedPlan.items[0], category: artID)
+            preconditionFailure("Used a revoked destination")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        precondition(manager.fileExists(atPath: published.path))
         try await active.unlinkBookFolder()
+        let retained = try await fresh.originalForReading(second)
+        precondition(retained.path == secondPath.path)
+        print("PASS category preview, nested registration, rollback recovery, duplicate, same names and isolated revocation")
         do {
             _ = try await active.openBookFolderEntry(pending)
             preconditionFailure("Used disconnected folder")

@@ -217,6 +217,8 @@ struct ReaderLibraryView: View {
     private struct ImportFailure {
         var messages: [String]
         var retry: [ReaderImportSource]
+        var opening = false
+        var requiresLocation = false
     }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -287,7 +289,16 @@ struct ReaderLibraryView: View {
     #if os(iOS)
     @State private var openingFiles = false
     #endif
-    @State private var pendingImports: [ReaderImportSource] = []
+    private struct ImportBatch {
+        let sources: [ReaderImportSource]
+        let opening: Bool
+        let requiresLocation: Bool
+    }
+
+    @State private var pendingImports = [ImportBatch]()
+    @State private var importPreview: ReaderBookFolder.Plan?
+    @State private var previewOpening = false
+    @State private var approvedImports: (ReaderBookFolder.Plan, [UUID: String])?
     @State private var importTask: Task<Void, Never>?
     @State private var directOpenTask: Task<Void, Never>?
     @State private var importFailure: ImportFailure?
@@ -477,11 +488,20 @@ struct ReaderLibraryView: View {
             .onChange(of: presentation.generation, initial: true) { openPendingBooks() }
             .onChange(of: snapshotRevision) { openPendingBooks() }
             .onDisappear { directOpenTask?.cancel() }
+            .sheet(item: $importPreview, onDismiss: resumeImports) { plan in
+                ReaderImportPreview(plan: plan, opening: previewOpening) { choices in
+                    approvedImports = (plan, choices)
+                    importPreview = nil
+                }
+            }
+            .onChange(of: importFailure == nil) { if importFailure == nil { resumeImports() } }
             .alert("Could Not Import Books", isPresented: Binding(
                 get: { importFailure != nil }, set: { if !$0 { importFailure = nil } }
             ), presenting: importFailure) { failure in
                 if !failure.retry.isEmpty {
-                    Button("Retry") { enqueueImports(failure.retry) }
+                    Button("Retry") {
+                        enqueueImports(failure.retry, opening: failure.opening, requiresLocation: failure.requiresLocation)
+                    }
                 }
                 Button("OK", role: .cancel) {}
             } message: { failure in
@@ -675,6 +695,12 @@ struct ReaderLibraryView: View {
     }
 
     private func resetLibraryAccount() {
+        importTask?.cancel()
+        directOpenTask?.cancel()
+        pendingImports.removeAll()
+        approvedImports = nil
+        importPreview = nil
+        importFailure = nil
         #if os(macOS)
         pdfMergeTask?.cancel()
         pdfMergeRequest = nil
@@ -1980,6 +2006,15 @@ struct ReaderLibraryView: View {
                 directOpenTask = nil
                 if !Task.isCancelled { startOpeningFiles() }
             }
+            do {
+                let configured = try await !ReaderLibrary.shared.importLocations().isEmpty
+                try Task.checkCancellation()
+                if configured {
+                    enqueueImports(requests, opening: true)
+                    return
+                }
+            } catch is CancellationError { return }
+            catch { self.error = error.localizedDescription; return }
             var failures: [String] = []
             for source in requests {
                 do {
@@ -2018,40 +2053,84 @@ struct ReaderLibraryView: View {
         startOpeningFiles()
     }
 
-    private func enqueueImports(_ requests: [ReaderImportSource]) {
+    private func enqueueImports(_ requests: [ReaderImportSource], opening: Bool = false, requiresLocation: Bool = false) {
         guard !requests.isEmpty else { return }
-        pendingImports.append(contentsOf: requests)
-        guard importTask == nil else { return }
-        importTask = Task { await drainImports() }
+        pendingImports.append(.init(sources: requests, opening: opening, requiresLocation: opening || requiresLocation))
+        resumeImports()
     }
 
-    private func drainImports() async {
+    private func resumeImports() {
+        guard importTask == nil, importPreview == nil, importFailure == nil else { return }
+        if let (plan, choices) = approvedImports {
+            approvedImports = nil
+            let batch = ImportBatch(sources: plan.items.map(\.source), opening: previewOpening, requiresLocation: true)
+            importTask = Task { await drainImports(batch, approved: plan, choices: choices) }
+        } else if !pendingImports.isEmpty {
+            let batch = pendingImports.removeFirst()
+            importTask = Task { await drainImports(batch) }
+        }
+    }
+
+    private func drainImports(_ batch: ImportBatch, approved: ReaderBookFolder.Plan? = nil,
+                              choices: [UUID: String] = [:]) async {
         defer {
             importTask = nil
-            if !pendingImports.isEmpty { importTask = Task { await drainImports() } }
+            resumeImports()
+        }
+        let revision = cloud.libraryRevision
+        var plan = approved
+        if plan == nil {
+            do {
+                plan = try await ReaderLibrary.shared.previewImports(batch.sources)
+                guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
+                if let plan, plan.items.contains(where: { $0.inPlace == nil }) {
+                    previewOpening = batch.opening
+                    importPreview = plan
+                    return
+                }
+                if batch.requiresLocation && plan == nil { throw ReaderBookFolder.Failure.unavailable }
+            } catch {
+                guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
+                importFailure = ImportFailure(messages: [error.localizedDescription], retry: batch.sources, opening: batch.opening,
+                                              requiresLocation: batch.requiresLocation)
+                return
+            }
         }
         var failure = ImportFailure(messages: [], retry: [])
         var imported = false
-        while !Task.isCancelled && !pendingImports.isEmpty {
-            let request = pendingImports.removeFirst()
+        for (index, request) in batch.sources.enumerated() {
+            guard !Task.isCancelled, revision == cloud.libraryRevision else { break }
             do {
-                _ = try await ReaderLibrary.shared.importBook(from: request)
+                let book: ReaderBook
+                if let plan {
+                    let item = plan.items[index]
+                    book = try await ReaderLibrary.shared.confirmImport(plan, item: item, category: choices[item.id] ?? "")
+                } else {
+                    book = try await ReaderLibrary.shared.importBook(from: request)
+                }
                 imported = true
-            } catch is CancellationError {
-                break
-            } catch {
+                if batch.opening, revision == cloud.libraryRevision, !Task.isCancelled {
+                    readingTabs.open(book)
+                    controls.show()
+                    if let url = try? await ReaderLibrary.shared.originalForReading(book), revision == cloud.libraryRevision {
+                        ReaderRecentBooks.shared.record(url, id: book.id)
+                    }
+                }
+            } catch is CancellationError { break }
+            catch {
                 failure.messages.append("\(request.url.lastPathComponent) — \(error.localizedDescription)")
-                if case ReaderFailure.importSourceUnavailable = error { failure.retry.append(request) }
-                if case ReaderFailure.cloudAccountChanged = error { failure.retry.append(request) }
+                failure.retry.append(request)
             }
         }
+        guard revision == cloud.libraryRevision else { return }
         if imported {
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
             cloud.requestSync()
         }
         if !failure.messages.isEmpty {
-            importFailure = ImportFailure(messages: (importFailure?.messages ?? []) + failure.messages,
-                                          retry: (importFailure?.retry ?? []) + failure.retry)
+            failure.opening = batch.opening
+            failure.requiresLocation = plan != nil
+            importFailure = failure
         }
     }
 }

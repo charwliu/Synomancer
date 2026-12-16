@@ -210,3 +210,67 @@ struct ReaderBookFolderView: View {
         }
     }
 }
+
+struct ReaderImportPreview: View {
+    let plan: ReaderBookFolder.Plan
+    let opening: Bool
+    let confirm: ([UUID: String]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var batch = ""
+    @State private var overrides = [UUID: String]()
+
+    private func destination(_ item: ReaderBookFolder.Plan.Item) -> ReaderBookFolder.Location? {
+        item.inPlace ?? plan.locations.first { $0.id == (overrides[item.id] ?? batch) }
+    }
+
+    @ViewBuilder private var choices: some View {
+        if !plan.locations.contains(where: { $0.id.isEmpty }) { Text("请选择目录").tag("") }
+        ForEach(plan.locations) { location in
+            Text(verbatim: location.name + (location.url == nil ? "（不可用）" : "")).tag(location.id)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("确认收书").font(.title2.bold())
+            if plan.items.count > 1 {
+                Picker("默认分类", selection: $batch) { choices }
+            }
+            Text("保留来源文件。重复书籍复用已登记的原件，同名异版自动改名。")
+                .font(.caption).foregroundStyle(.secondary)
+            List(plan.items) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: item.source.url.lastPathComponent).font(.headline)
+                    if item.inPlace != nil {
+                        Text("原地登记").foregroundStyle(.secondary)
+                        Text(verbatim: item.source.url.path).font(.caption).textSelection(.enabled)
+                    } else {
+                        Picker("存储位置", selection: Binding(get: { overrides[item.id] ?? (plan.items.count > 1 ? "default" : batch) },
+                                                           set: { overrides[item.id] = $0 == "default" ? nil : $0 })) {
+                            if plan.items.count > 1 { Text("跟随默认分类").tag("default") }
+                            choices
+                        }
+                        if let path = destination(item)?.destination?.path {
+                            Text(verbatim: path).font(.caption).textSelection(.enabled)
+                        } else {
+                            Text("请选择可用目录或在设置中恢复授权。").foregroundStyle(.orange)
+                        }
+                    }
+                }.padding(.vertical, 5)
+            }
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(opening ? "收入并打开" : "确认导入") {
+                    confirm(Dictionary(uniqueKeysWithValues: plan.items.map { ($0.id, overrides[$0.id] ?? batch) }))
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(plan.items.contains { destination($0)?.url == nil })
+            }
+        }
+        .padding()
+        #if os(macOS)
+        .frame(minWidth: 490, idealWidth: 580, minHeight: 350, idealHeight: 460)
+        #endif
+    }
+}

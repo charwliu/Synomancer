@@ -202,6 +202,9 @@ final class ReaderDatabase {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 bookmark BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reader_book_locations (
+                id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE COLLATE NOCASE, bookmark BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_inbox_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1)
             );
@@ -300,8 +303,47 @@ final class ReaderDatabase {
         }
     }
 
-    func bookFolderBookmark() throws -> Data? {
-        try withStatement("SELECT bookmark FROM reader_book_folder WHERE id = 1") {
+    func categoryLocations() throws -> [ReaderBookFolder.Location] {
+        try withStatement("SELECT id,name,bookmark FROM reader_book_locations ORDER BY name") { statement in
+            var result = [ReaderBookFolder.Location]()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    guard let id = text(statement, 0), let name = text(statement, 1),
+                          let bookmark = data(statement, 2) else { throw failure }
+                    result.append(.init(id: id, name: name, bookmark: bookmark))
+                case SQLITE_DONE: return result
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func addCategory(_ name: String, bookmark: Data) throws {
+        try withStatement("INSERT INTO reader_book_locations VALUES (?, ?, ?)") {
+            try bind(UUID().uuidString, at: 1, $0)
+            try bind(name, at: 2, $0)
+            try bind(bookmark, at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func removeCategory(_ id: UUID) throws {
+        try transaction {
+            for sql in ["DELETE FROM reader_book_locations WHERE id=?",
+                        "DELETE FROM reader_book_folder_files WHERE relative_path LIKE '/' || ? || '/%'",
+                        "DELETE FROM reader_inbox_imports WHERE target LIKE '/' || ? || '/%'"] {
+                try withStatement(sql) {
+                    try bind(id.uuidString, at: 1, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+            }
+        }
+    }
+
+    func bookFolderBookmark(_ location: String = "") throws -> Data? {
+        if !location.isEmpty { return try categoryLocations().first { $0.id == location }?.bookmark }
+        return try withStatement("SELECT bookmark FROM reader_book_folder WHERE id = 1") {
             switch sqlite3_step($0) {
             case SQLITE_ROW: return data($0, 0)
             case SQLITE_DONE: return nil
@@ -374,8 +416,8 @@ final class ReaderDatabase {
         try transaction {
             try execute("DELETE FROM reader_inbox_config")
             if writable && bookmark != nil { try execute("INSERT INTO reader_inbox_config VALUES (1)") }
-            if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_imports") }
-            if !keepFiles { try execute("DELETE FROM reader_book_folder_files") }
+            if !keepFiles || !writable { try execute("DELETE FROM reader_inbox_imports WHERE target IS NULL OR target NOT LIKE '/%'") }
+            if !keepFiles { try execute("DELETE FROM reader_book_folder_files WHERE relative_path NOT LIKE '/%'") }
             if let bookmark {
                 try withStatement("INSERT OR REPLACE INTO reader_book_folder (id, bookmark) VALUES (1, ?)") {
                     try bind(bookmark, at: 1, $0)

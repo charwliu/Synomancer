@@ -89,7 +89,10 @@ final class ReaderRecentBooks {
     }()
 
     func record(_ direct: ReaderDirectBook) {
-        let url = direct.source.url
+        record(direct.source.url, id: direct.id)
+    }
+
+    func record(_ url: URL, id: String) {
         let scoped: Data?
         #if os(macOS)
         scoped = try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
@@ -99,7 +102,7 @@ final class ReaderRecentBooks {
         #endif
         guard let bookmark = scoped ?? (try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil,
                                                               relativeTo: nil)) else { return }
-        let entry = Entry(id: direct.id, name: url.lastPathComponent, folder: url.deletingLastPathComponent().path,
+        let entry = Entry(id: id, name: url.lastPathComponent, folder: url.deletingLastPathComponent().path,
                           bookmark: bookmark, scoped: scoped != nil)
         entries.removeAll { $0.id == entry.id }
         entries.insert(entry, at: 0)
