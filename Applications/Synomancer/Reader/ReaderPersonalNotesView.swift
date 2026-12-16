@@ -1235,18 +1235,21 @@ struct ReaderPersonalNotesView: View {
                 cloud.requestSync()
                 await refresh()
             }
-            var parent = snapshot.head
             var uploaded = 0
-            for start in stride(from: 0, to: plan.uploads.count, by: 4) {
-                try Task.checkCancellation()
-                guard account == cloud.libraryRevision, githubBinding == binding else { return }
-                let batch = try plan.uploads[start..<min(start + 4, plan.uploads.count)].map {
-                    try ReaderGitHubNotesClient.publication($0, key: key)
+            if !plan.uploads.isEmpty {
+                let objectFormat = try await client.objectFormat()
+                var parent = snapshot.head
+                for start in stride(from: 0, to: plan.uploads.count, by: 4) {
+                    try Task.checkCancellation()
+                    guard account == cloud.libraryRevision, githubBinding == binding else { return }
+                    let batch = try plan.uploads[start..<min(start + 4, plan.uploads.count)].map {
+                        try ReaderGitHubNotesClient.publication($0, key: key, objectFormat: objectFormat)
+                    }
+                    parent = try await client.push(batch, expecting: parent)
+                    try await library.confirmGitHubNotes(batch, commit: parent, binding: binding)
+                    cloud.requestSync()
+                    uploaded += batch.count
                 }
-                parent = try await client.push(batch, expecting: parent)
-                try await library.confirmGitHubNotes(batch, commit: parent, binding: binding)
-                cloud.requestSync()
-                uploaded += batch.count
             }
             guard account == cloud.libraryRevision, githubBinding == binding else { return }
             githubStatus = String(localized: "GitHub · \(plan.imported) received, \(uploaded) sent, \(plan.conflicts) conflicts, \(plan.skipped) skipped")

@@ -5879,6 +5879,14 @@ struct ReaderLibraryTests {
     }
 
     private static func checkGitHubNotes(in root: URL) async throws {
+        try await checkGitHubNotes(in: root.appending(path: "SHA-1"), objectFormat: .sha1,
+                                   markdownOID: "b879d5296cdea5485b647535f889ed381942da86")
+        try await checkGitHubNotes(in: root.appending(path: "SHA-256"), objectFormat: .sha256,
+                                   markdownOID: "0314068dd7eca3fde37ab71ba9aa0a9dd4d9b25d84f0edf00e11371a963795ae")
+    }
+
+    private static func checkGitHubNotes(in root: URL, objectFormat: ReaderGitHubNotesClient.ObjectFormat,
+                                        markdownOID: String) async throws {
         let first = ReaderLibrary(root: root.appending(path: "GitHub Mac"))
         let second = ReaderLibrary(root: root.appending(path: "GitHub iPad"))
         let replica = ReaderLibrary(root: root.appending(path: "GitHub Cloud"))
@@ -5893,7 +5901,7 @@ struct ReaderLibraryTests {
                                                        title: "Regular", source: original)
         let privateNote = try await first.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
                                                            title: "Private title", source: secret, privateNote: true)
-        let initialHead = String(repeating: "1", count: 40)
+        let initialHead = String(repeating: "1", count: markdownOID.count)
         let blank = ReaderGitHubNotesClient.Snapshot(head: initialHead, notes: [], blocked: [])
         let noKey = try await first.prepareGitHubNotes(blank, binding: binding, canEncrypt: false)
         precondition(noKey.uploads == [regular] && noKey.skipped == 1)
@@ -5904,8 +5912,12 @@ struct ReaderLibraryTests {
         let pem = ReaderGitHubNotesClient.newPrivateKey()
         let macKey = try ReaderGitHubNotesClient.privateKey(pem)!
         let padKey = try ReaderGitHubNotesClient.privateKey(pem)!
-        let regularFile = try ReaderGitHubNotesClient.publication(regular, key: nil)
-        let encrypted = try ReaderGitHubNotesClient.publication(privateNote, key: macKey)
+        let regularFile = try ReaderGitHubNotesClient.publication(regular, key: nil, objectFormat: objectFormat)
+        let encrypted = try ReaderGitHubNotesClient.publication(privateNote, key: macKey, objectFormat: objectFormat)
+        let regularOIDs = regularFile.fingerprint.split(separator: ":")
+        precondition(regularOIDs.count == 2 && regularOIDs[0] == Substring(markdownOID)
+                     && regularOIDs.allSatisfy { $0.count == markdownOID.count })
+        precondition(encrypted.fingerprint.count == markdownOID.count)
         let encryptedFile = encrypted.files.first!
         precondition(encrypted.files.count == 1 && encryptedFile.key.hasSuffix(".synonote"))
         precondition(encryptedFile.value.range(of: secret) == nil)
@@ -5920,7 +5932,7 @@ struct ReaderLibraryTests {
         let invalidTag = try? ReaderGitHubNotesClient.opened(tampered, id: privateNote.noteID, key: padKey)
         precondition(wrong == nil && wrongID == nil && invalidTag == nil)
 
-        let commit = String(repeating: "2", count: 40)
+        let commit = String(repeating: "2", count: markdownOID.count)
         try await first.confirmGitHubNotes([regularFile, encrypted], commit: commit, binding: binding)
         let remote = ReaderGitHubNotesClient.Snapshot(head: commit, notes: [
             .init(id: regular.noteID, markdown: original, metadata: try ReaderGitHubNotesClient.metadata(for: regular),
@@ -5944,7 +5956,7 @@ struct ReaderLibraryTests {
         let appEdit = try await first.savePersonalNote(noteID: regular.noteID, revisionID: UUID(), baseID: regular.id,
                                                        title: regular.title, source: original + Data("local\n".utf8))
         let other = Data("edited in GitHub\n".utf8)
-        let newer = ReaderGitHubNotesClient.Snapshot(head: String(repeating: "3", count: 40), notes: [
+        let newer = ReaderGitHubNotesClient.Snapshot(head: String(repeating: "3", count: markdownOID.count), notes: [
             .init(id: regular.noteID, markdown: other, metadata: try ReaderGitHubNotesClient.metadata(for: regular),
                   fingerprint: "new-content")
         ], blocked: [])
@@ -5953,7 +5965,7 @@ struct ReaderLibraryTests {
         precondition(conflict.conflicts == 1 && conflict.uploads.isEmpty)
         let versions = notes.first(where: { $0.id == regular.noteID })!.versions
         precondition(Set(versions.map(\.source)) == [appEdit.source, other])
-        print("Private GitHub notes shared one X25519 key, rejected a wrong key, preserved concurrent edits and replicated commit IDs")
+        print("\(objectFormat.rawValue): GitHub notes verified blob fingerprints, shared one X25519 key, preserved concurrent edits and replicated commit IDs")
     }
 
     private static func checkMarkdownWorkspace(in root: URL) async throws {

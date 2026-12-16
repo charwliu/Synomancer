@@ -88,6 +88,10 @@ enum ReaderGitHubError: LocalizedError {
 }
 
 struct ReaderGitHubNotesClient: Sendable {
+    enum ObjectFormat: String, Decodable, Sendable {
+        case sha1, sha256
+    }
+
     struct Head: Sendable {
         let repositoryID: String
         let commit: String
@@ -207,6 +211,13 @@ struct ReaderGitHubNotesClient: Sendable {
         }
         let createCommitOnBranch: Mutation?
     }
+    private struct ObjectFormatResponse: Decodable {
+        let hashAlgorithm: ObjectFormat
+
+        enum CodingKeys: String, CodingKey {
+            case hashAlgorithm = "hash_algorithm"
+        }
+    }
 
     private let binding: ReaderGitHubBinding
     private let token: String
@@ -240,6 +251,12 @@ struct ReaderGitHubNotesClient: Sendable {
               ReaderNoteRevision.isGitCommit(target.oid), ReaderNoteRevision.isGitCommit(tree.oid)
         else { throw ReaderGitHubError.branchUnavailable }
         return Head(repositoryID: repository.id, commit: target.oid, tree: tree.oid)
+    }
+
+    func objectFormat() async throws -> ObjectFormat {
+        let request = try makeRequest(path: "/repos/" + binding.name + "/hash-algorithm")
+        let data = try await send(request, limit: 4096)
+        return try JSONDecoder().decode(ObjectFormatResponse.self, from: data).hashAlgorithm
     }
 
     func snapshot(at head: Head, known: [UUID: String], key: Curve25519.KeyAgreement.PrivateKey?) async throws -> Snapshot {
@@ -326,7 +343,7 @@ struct ReaderGitHubNotesClient: Sendable {
             }
         }
         let reply: Envelope<CommitResponse> = try await graph(query, variables: ["input": [
-            "branch": ["repositoryNameWithOwner": binding.name, "refName": "refs/heads/" + binding.branch],
+            "branch": ["repositoryNameWithOwner": binding.name, "branchName": binding.branch],
             "expectedHeadOid": head,
             "message": ["headline": "Sync Markdown notes from Synomancer"],
             "fileChanges": ["additions": additions]
@@ -336,10 +353,14 @@ struct ReaderGitHubNotesClient: Sendable {
         return oid
     }
 
-    static func publication(_ note: ReaderNoteRevision, key: Curve25519.KeyAgreement.PrivateKey?) throws -> Publication {
+    static func publication(_ note: ReaderNoteRevision, key: Curve25519.KeyAgreement.PrivateKey?,
+                            objectFormat: ObjectFormat) throws -> Publication {
         func blobOID(_ body: Data) -> String {
-            let header = Data("blob \(body.count)\u{0}".utf8)
-            return Insecure.SHA1.hash(data: header + body).map { String(format: "%02x", $0) }.joined()
+            let blob = Data("blob \(body.count)\u{0}".utf8) + body
+            switch objectFormat {
+            case .sha1: return Insecure.SHA1.hash(data: blob).map { String(format: "%02x", $0) }.joined()
+            case .sha256: return ReaderNoteGitCommit.digest(blob)
+            }
         }
         if note.isPrivate {
             guard let key else { throw ReaderGitHubError.privateKey }
