@@ -122,7 +122,7 @@ struct ReaderPARAView: View {
         #if os(macOS)
         .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 600)
         #endif
-        .sheet(item: $snapshot) { ReaderSnapshotView(page: $0) }
+        .sheet(item: $snapshot) { ReaderSnapshotView(page: $0, scope: catalog?.scope) }
         .sheet(item: $comparing, onDismiss: {
             if let comparisonNote, account == cloud.libraryRevision {
                 dismiss()

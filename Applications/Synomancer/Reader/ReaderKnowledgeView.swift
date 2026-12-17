@@ -93,6 +93,7 @@ struct ReaderKnowledgeView: View {
     @State private var deleting = false
     @State private var importing = false
     @State private var page: ReaderWebSnapshot?
+    @State private var revisionTarget: SnapshotRevisionTarget?
     @State private var para: ReaderPARAView.Request?
     @State private var query = ""
     @State private var choosingCollection = false
@@ -193,7 +194,15 @@ struct ReaderKnowledgeView: View {
                                             filter: searchFilter, results: results) { citation = $0 }
             }
         }
-        .sheet(item: $page) { ReaderSnapshotView(page: $0) }
+        .sheet(item: $page) { ReaderSnapshotView(page: $0, scope: scope) }
+        .sheet(item: $revisionTarget) { target in
+            if let scope {
+                ReaderSnapshotImport(scope: scope, account: account, target: target) { _, updated in
+                    if let updated { select(updated) }
+                    run { try await reload() }
+                }
+            }
+        }
         .sheet(item: $para) { request in
             ReaderPARAView(request: request, account: account) { destination in
                 guard account == cloud.libraryRevision else { return }
@@ -203,7 +212,7 @@ struct ReaderKnowledgeView: View {
         }
         .sheet(isPresented: $importing) {
             if let scope {
-                ReaderSnapshotImport(scope: scope, account: account) { snapshot in
+                ReaderSnapshotImport(scope: scope, account: account) { snapshot, _ in
                     members.insert(.web(snapshot.id))
                     run { try await reload() }
                 }
@@ -335,6 +344,16 @@ struct ReaderKnowledgeView: View {
         VStack(alignment: .leading, spacing: 4) {
             Button { show(item.id) } label: { Text(verbatim: item.title) }
                 .disabled(coverage[entry.id]?.state == .unavailable)
+            if case .web(let id) = entry.member {
+                Button("更新网页快照…") {
+                    run {
+                        guard let scope else { return }
+                        let original = try await library.webSnapshot(scope: scope, id: id)
+                        guard !Task.isCancelled, account == cloud.libraryRevision, base == value else { return }
+                        revisionTarget = .init(base: value, entry: entry, original: original)
+                    }
+                }
+            }
             if indexing == entry.id {
                 Text("正在处理").font(.caption)
             } else if let info = coverage[entry.id] {
@@ -441,17 +460,42 @@ struct ReaderKnowledgeView: View {
 
 struct ReaderSnapshotView: View {
     let page: ReaderWebSnapshot
+    var scope: UUID?
+    @State private var historical: ReaderWebSnapshot?
+    @State private var previous: ReaderWebSnapshot?
+    @State private var issue: String?
+    private var displayed: ReaderWebSnapshot { historical ?? page }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text(verbatim: page.title).font(.headline)
+                Text(verbatim: displayed.title).font(.headline)
                 Spacer()
                 Button("完成") { dismiss() }
             }
-            ReaderSnapshotBody(page: page)
+            HStack {
+                Text("快照 · \(displayed.id.uuidString.prefix(8))").font(.caption)
+                if let previous {
+                    Button("上一修订") { historical = previous; self.previous = nil }
+                }
+                if historical != nil {
+                    Button("返回打开的快照") { historical = nil; previous = nil }
+                }
+            }
+            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+            ReaderSnapshotBody(page: displayed).id(displayed.id)
         }.padding()
+        .task(id: displayed.id) {
+            guard let scope else { return }
+            issue = nil
+            do {
+                let value = try await ReaderLibrary.shared.previousWebSnapshot(scope: scope, id: displayed.id)
+                try Task.checkCancellation()
+                previous = value
+            } catch is CancellationError {}
+            catch { issue = error.localizedDescription }
+        }
         #if os(macOS)
         .frame(minWidth: 500, minHeight: 420)
         #endif
@@ -469,10 +513,18 @@ private struct ReaderSnapshotBody: View {
     }
 }
 
+private struct SnapshotRevisionTarget: Identifiable {
+    let base: ReaderKnowledgeBase
+    let entry: ReaderKnowledgeBase.Entry
+    let original: ReaderWebSnapshot
+    var id: UUID { original.id }
+}
+
 private struct ReaderSnapshotImport: View {
     let scope: UUID
     let account: UUID
-    let saved: (ReaderWebSnapshot) -> Void
+    var target: SnapshotRevisionTarget? = nil
+    let saved: (ReaderWebSnapshot, ReaderKnowledgeBase?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var title = ""
@@ -484,12 +536,17 @@ private struct ReaderSnapshotImport: View {
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text("添加网页快照").font(.headline)
+                Text(target == nil ? "添加网页快照" : "更新网页快照").font(.headline)
                 Spacer()
                 if work != nil { ProgressView().controlSize(.small) }
                 Button("取消") { dismiss() }
             }
-            Text("确认后快照保存在本机，即使取消编辑知识库也会保留。").font(.callout)
+            if let target {
+                Text("仅更新「\(target.base.name)」中的此成员。保留旧快照和既有引用，其他知识库不变。").font(.callout)
+                Text("原快照 · \(target.original.title) · \(target.original.captured.formatted())").font(.caption)
+            } else {
+                Text("确认后快照保存在本机，即使取消编辑知识库也会保留。").font(.callout)
+            }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
             if let preview {
                 Text(verbatim: preview.title).font(.headline)
@@ -497,20 +554,27 @@ private struct ReaderSnapshotImport: View {
                 HStack {
                     Button("返回") { self.preview = nil; issue = nil }
                     Spacer()
-                    Button("确认保存快照") {
+                    Button(target == nil ? "确认保存快照" : "确认新修订") {
                         run {
-                            try await ReaderLibrary.shared.registerWebSnapshot(scope: scope, page: preview)
+                            let updated: ReaderKnowledgeBase?
+                            if let target {
+                                updated = try await ReaderLibrary.shared.reviseWebSnapshot(
+                                    scope: scope, base: target.base, entry: target.entry, page: preview)
+                            } else {
+                                try await ReaderLibrary.shared.registerWebSnapshot(scope: scope, page: preview)
+                                updated = nil
+                            }
                             guard account == ReaderCloudController.shared.libraryRevision, !Task.isCancelled else { return }
-                            saved(preview)
+                            saved(preview, updated)
                             dismiss()
                         }
                     }
                 }
             } else {
-                TextField("公开 HTTPS 网址", text: $address)
+                TextField("公开 HTTPS 网址", text: $address).disabled(target != nil)
                 TextField("标题", text: $title)
                 #if os(macOS)
-                Button("联网获取静态正文并预览") {
+                Button(target == nil ? "联网获取静态正文并预览" : "重新获取静态正文并预览") {
                     run {
                         let url = try ReaderWebSnapshot.publicURL(address.trimmingCharacters(in: .whitespacesAndNewlines))
                         let response = try await ResearchWeb.fetch(url, search: false)
@@ -530,6 +594,12 @@ private struct ReaderSnapshotImport: View {
         .padding()
         .disabled(work != nil)
         .interactiveDismissDisabled(work != nil)
+        .onAppear {
+            if let target, address.isEmpty {
+                address = target.original.url.absoluteString
+                title = target.original.title
+            }
+        }
         .onDisappear { work?.cancel() }
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 440)

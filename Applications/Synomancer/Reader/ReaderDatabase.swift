@@ -3073,6 +3073,40 @@ extension ReaderDatabase {
         }
     }
 
+    // Separate links leave pre-existing snapshots as independent roots, even at the same URL.
+    private func prepareSnapshotLinks() throws {
+        try execute("""
+            CREATE TABLE IF NOT EXISTS reader_web_revisions (
+                child TEXT PRIMARY KEY NOT NULL, parent TEXT NOT NULL, entry TEXT NOT NULL
+            )
+            """)
+    }
+
+    func linkSnapshot(_ child: UUID, to parent: UUID, entry: UUID) throws {
+        try prepareSnapshotLinks()
+        try withStatement("INSERT INTO reader_web_revisions (child,parent,entry) VALUES (?,?,?)") {
+            try bind(child.uuidString, at: 1, $0)
+            try bind(parent.uuidString, at: 2, $0)
+            try bind(entry.uuidString, at: 3, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func snapshotParent(_ child: UUID, entry: UUID? = nil) throws -> UUID? {
+        try prepareSnapshotLinks()
+        return try withStatement("SELECT parent,entry FROM reader_web_revisions WHERE child=?") {
+            try bind(child.uuidString, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard let parent = UUID(uuidString: text($0, 0) ?? ""),
+                      let owner = UUID(uuidString: text($0, 1) ?? "") else { throw failure }
+                return entry == nil || entry == owner ? parent : nil
+            default: throw failure
+            }
+        }
+    }
+
     func insertSnapshot(_ page: ReaderWebSnapshot) throws {
         try prepareKnowledgeSources()
         try withStatement("INSERT INTO reader_web_snapshots (id,title,address,body,captured,fetched) VALUES (?,?,?,?,?,?)") {

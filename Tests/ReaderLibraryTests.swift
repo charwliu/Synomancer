@@ -38153,6 +38153,49 @@ extension ReaderLibraryTests {
         print("PASS knowledge directory export, hashes, private redaction, restricted attachment, missing file, scope and drift")
     }
 
+    private static func checkWebRevisions(_ library: ReaderLibrary, root: URL, scope: UUID, base: ReaderKnowledgeBase,
+                                          hit: ReaderKnowledgeHit, page: ReaderWebSnapshot) async throws -> ReaderKnowledgeBase {
+        let entry = hit.reference.entry
+        let wrong = try ReaderWebSnapshot(address: "https://example.org/different", title: "其他", text: "正文")
+        let next = try ReaderWebSnapshot(address: page.url.absoluteString, title: "新版", text: "第二版", fetched: true)
+        do {
+            _ = try await library.reviseWebSnapshot(scope: UUID(), base: base, entry: entry, page: next)
+            fatalError("Wrong account")
+        } catch ReaderFailure.cloudAccountChanged {}
+        do {
+            _ = try await library.reviseWebSnapshot(scope: scope, base: base, entry: entry, page: wrong)
+            fatalError("Changed URL")
+        } catch is ReaderKnowledgeError {}
+        let updated = try await library.reviseWebSnapshot(scope: scope, base: base, entry: entry, page: next)
+        precondition(updated.entries.map(\.id) == base.entries.map(\.id) && updated.revision == base.revision + 1)
+        let final = try ReaderWebSnapshot(address: page.url.absoluteString, title: "终版", text: "第三版")
+        do {
+            _ = try await library.reviseWebSnapshot(scope: scope, base: base, entry: entry, page: final)
+            fatalError("Stale revision")
+        } catch is ReaderKnowledgeError {}
+        let choices = try await library.knowledgeCatalog(scope: scope)
+        precondition(!choices.1.contains { $0.id == .web(final.id) || $0.id == .web(wrong.id) })
+        let current = try await library.reviseWebSnapshot(scope: scope, base: updated,
+            entry: updated.entries.first { $0.id == entry.id }!, page: final)
+        let db = ReaderLibrary(root: root)
+        let key = try await db.researchLocation().scope
+        let prior = try await db.previousWebSnapshot(scope: key, id: final.id)
+        let original = try await db.previousWebSnapshot(scope: key, id: next.id)
+        let none = try await db.previousWebSnapshot(scope: key, id: page.id)
+        precondition(prior?.id == next.id && prior?.fetched == true && original?.id == page.id && none == nil)
+        let old = try await db.searchKnowledge(scope: key, base: current, query: "Alpha")
+        let fresh = try await db.searchKnowledge(scope: key, base: current, query: "第三版")
+        precondition(old.hits.isEmpty && fresh.hits.map(\.reference.entry.member) == [.web(final.id)])
+        let cited = try await db.citedWebSnapshot(scope: key, reference: hit.reference, text: hit.text)
+        precondition(cited.id == page.id && cited.text == page.text)
+        do {
+            _ = try await db.citedWebSnapshot(scope: key, reference: hit.reference, text: "第三版")
+            fatalError("Forged excerpt")
+        } catch is ReaderKnowledgeError {}
+        print("PASS web revision lineage, current-only search, frozen citations, stale update and account isolation")
+        return current
+    }
+
     private static func checkKnowledgeCollection() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -38337,7 +38380,14 @@ extension ReaderLibraryTests {
         precondition(hit.reference.label == restored.url.absoluteString && !hit.title.contains("https://"))
         do { try await restart.validateKnowledge(scope: currentScope, selections: [(hit.reference, "错误")]); fatalError() }
         catch is ReaderKnowledgeError {}
-        _ = try await restart.saveKnowledge(scope: currentScope, previous: web, name: web.name, members: [.note(resultID)])
+        let latest = try await checkWebRevisions(restart, root: root, scope: currentScope, base: web, hit: hit, page: page)
+        let removed = try await restart.saveKnowledge(scope: currentScope, previous: latest, name: web.name, members: [.note(resultID)])
+        do {
+            _ = try await restart.citedWebSnapshot(scope: currentScope, reference: hit.reference, text: hit.text)
+            fatalError("Removed membership still authorizes a historical citation")
+        } catch is ReaderKnowledgeError {}
+        _ = try await restart.saveKnowledge(scope: currentScope, previous: removed, name: web.name,
+                                            members: [.web(page.id), .note(resultID)])
         do { try await restart.validateKnowledge(scope: currentScope, selections: refs); fatalError() }
         catch is ReaderKnowledgeError {}
         let retained = try await restart.searchKnowledge(scope: currentScope, base: shared, query: "alpha")

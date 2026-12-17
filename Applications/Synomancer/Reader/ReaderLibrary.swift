@@ -6188,6 +6188,55 @@ extension ReaderLibrary {
         try knowledgeDatabase(scope).snapshot(id)
     }
 
+    func reviseWebSnapshot(scope: UUID, base: ReaderKnowledgeBase, entry: ReaderKnowledgeBase.Entry,
+                           page: ReaderWebSnapshot) throws -> ReaderKnowledgeBase {
+        let db = try knowledgeDatabase(scope)
+        return try db.transaction {
+            try Task.checkCancellation()
+            guard try db.knowledgeBases().contains(base), let index = base.entries.firstIndex(of: entry),
+                  case .web(let old) = entry.member, try db.snapshot(old).url == page.url else {
+                throw ReaderKnowledgeError("知识库、网页成员或网址已变化，请重新打开。")
+            }
+            try db.insertSnapshot(page)
+            try db.linkSnapshot(page.id, to: old, entry: entry.id)
+            var updated = base
+            updated.entries[index] = .init(id: entry.id, member: .web(page.id))
+            updated.revision += 1
+            try db.writeKnowledge(updated, id: updated.id)
+            try Task.checkCancellation()
+            return updated
+        }
+    }
+
+    func previousWebSnapshot(scope: UUID, id: UUID) throws -> ReaderWebSnapshot? {
+        let db = try knowledgeDatabase(scope)
+        guard let parent = try db.snapshotParent(id) else { return nil }
+        return try db.snapshot(parent)
+    }
+
+    func citedWebSnapshot(scope: UUID, reference: ReaderKnowledgeReference, text: String) throws -> ReaderWebSnapshot {
+        guard case .web(let id) = reference.entry.member else { throw ReaderKnowledgeError("引用未指向网页。") }
+        try validateKnowledge(scope: scope, selections: [(reference, text)])
+        return try webSnapshot(scope: scope, id: id)
+    }
+
+    // A frozen citation follows only the uninterrupted history of this membership.
+    // Removing and adding the same page again creates a different entry.
+    private func retainsReference(_ ref: ReaderKnowledgeReference, in bases: [ReaderKnowledgeBase],
+                                  db: ReaderDatabase) throws -> Bool {
+        guard let current = bases.first(where: { $0.id == ref.base })?.entries.first(where: { $0.id == ref.entry.id })
+        else { return false }
+        if current == ref.entry { return true }
+        guard case .web(var child) = current.member, case .web(let target) = ref.entry.member else { return false }
+        var visited = Set<UUID>()
+        while visited.insert(child).inserted, let parent = try db.snapshotParent(child, entry: current.id) {
+            try Task.checkCancellation()
+            if parent == target { return true }
+            child = parent
+        }
+        return false
+    }
+
     private func snapshotVersion(_ page: ReaderWebSnapshot) -> String {
         let bytes = Data((page.url.absoluteString + "\0" + page.title + "\0" + page.text).utf8)
         return Data(SHA256.hash(data: bytes)).base64EncodedString()
@@ -6626,7 +6675,7 @@ extension ReaderLibrary {
         var documents: [ReaderKnowledgeBase.Member: KnowledgeSource] = [:]
         var recognition: [ReaderKnowledgeBase.Member: KnowledgeOCR] = [:]
         for (ref, text) in selections {
-            guard bases.contains(where: { $0.id == ref.base && $0.entries.contains(ref.entry) }),
+            guard try retainsReference(ref, in: bases, db: db),
                   !text.isEmpty, ref.start >= 0 else { throw invalid }
             let body: Data
             switch ref.entry.member {

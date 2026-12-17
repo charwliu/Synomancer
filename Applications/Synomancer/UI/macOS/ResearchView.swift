@@ -27,6 +27,7 @@ struct ResearchView: View {
     @State private var cancelRequested = false
     @State private var translations = false
     @State private var archive: ResearchArchive?
+    @State private var citedPage: ReaderWebSnapshot?
     @State private var deleting: ResearchRun?
     @State private var feedback: String?
 
@@ -64,6 +65,7 @@ struct ResearchView: View {
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
         .sheet(isPresented: $translations) { BookTranslationView(initial: nil) }
+        .sheet(item: $citedPage) { ReaderSnapshotView(page: $0, scope: scope) }
         .sheet(item: $archive) { snapshot in
             VStack {
                 ResearchArchiveDetail(archive: snapshot)
@@ -109,6 +111,7 @@ struct ResearchView: View {
         .onDisappear { work?.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: ReaderLibrary.partitionChanged).receive(on: RunLoop.main)) { _ in
             work?.cancel()
+            citedPage = nil
             runs = []
             editing = nil
             archive = nil
@@ -234,7 +237,23 @@ struct ResearchView: View {
         DisclosureGroup("资料快照") {
             ForEach(run.sources) { source in
                 if run.needsValidation == true && source.reference != nil { Text("待验证的知识库来源") }
-                else { DisclosureGroup(source.title) { Text(verbatim: source.text).textSelection(.enabled) } }
+                else {
+                    DisclosureGroup(source.title) {
+                        Text(verbatim: source.text).textSelection(.enabled)
+                        if let ref = source.reference, case .web = ref.entry.member {
+                            Button("打开引用时的网页快照") {
+                                launch {
+                                    guard let scope else { throw ReaderFailure.cloudAccountChanged }
+                                    let page = try await ReaderLibrary.shared.citedWebSnapshot(
+                                        scope: scope, reference: ref, text: source.text)
+                                    try Task.checkCancellation()
+                                    guard self.scope == scope else { throw ReaderFailure.cloudAccountChanged }
+                                    citedPage = page
+                                }
+                            }.disabled(work != nil)
+                        }
+                    }
+                }
             }
         }
         DisclosureGroup("运行记录") {
