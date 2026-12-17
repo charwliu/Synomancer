@@ -328,6 +328,7 @@ struct ReaderLibraryView: View {
     @State private var bookAuthor = ""
     @State private var showingSync = false
     @State private var showingBackup = false
+    @State private var knowledgeAccount: UUID?
     @State private var paraRequest: ReaderPARAView.Request?
     @State private var showingRecoveredNotes = false
     @State private var pendingDeletion: PermanentDeletion?
@@ -723,6 +724,7 @@ struct ReaderLibraryView: View {
         pendingImports.removeAll()
         approvedImports = nil
         importPreview = nil
+        knowledgeAccount = nil
         paraRequest = nil
         checkingFiles = nil
         monitorSession = UUID()
@@ -787,6 +789,17 @@ struct ReaderLibraryView: View {
                     guard expected == cloud.libraryRevision else { return }
                     editionSwitch = (book.id, UUID())
                     perform {}
+                }
+            }
+        }
+        .sheet(isPresented: Binding(get: { knowledgeAccount != nil }, set: { if !$0 { knowledgeAccount = nil } })) {
+            if let account = knowledgeAccount {
+                ReaderKnowledgeView(account: account) { destination in
+                    switch destination {
+                    case .book(let book): open(book)
+                    case .note(let id): openSavedNote(id)
+                    case .knowledge: break
+                    }
                 }
             }
         }
@@ -1068,6 +1081,8 @@ struct ReaderLibraryView: View {
     private var libraryRows: some View {
         shelf("All Books", icon: "books.vertical", tag: .all)
         shelf("书籍目录", icon: "folder", tag: .bookFolder)
+        Button("知识库", systemImage: "books.vertical") { knowledgeAccount = cloud.libraryRevision }
+            .buttonStyle(.plain)
         Button("PARA 分组", systemImage: "square.grid.2x2") { paraRequest = .init(member: nil) }
             .buttonStyle(.plain)
         shelf("Continue Reading", icon: "book", tag: .reading)

@@ -220,7 +220,7 @@ actor ReaderLibrary {
 
     func saveResearchNote(scope: UUID, note: UUID, revision: UUID, title: String, body: Data) throws {
         guard partitionRevision == scope else { throw ReaderFailure.cloudAccountChanged }
-        _ = try savePersonalNote(noteID: note, revisionID: revision, baseID: nil, title: title, source: body)
+        _ = try savePersonalNote(noteID: note, revisionID: revision, baseID: nil, title: title, source: body, confirmedResult: true)
     }
 
     func activeCloudPartition() -> String? { partition }
@@ -4368,7 +4368,7 @@ actor ReaderLibrary {
                           resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
                           aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil,
                           tagID: UUID? = nil, editingBase: ReaderNoteRevision? = nil,
-                          fleeting: Bool = false) throws -> ReaderNoteRevision {
+                          fleeting: Bool = false, confirmedResult: Bool = false) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
             if fleeting {
@@ -4416,6 +4416,7 @@ actor ReaderLibrary {
                                                   title: title, source: source, privateNote: privateNote, aiAnswer: aiAnswer,
                                                   embedding: associations)
             try saveNoteRevision(revision, in: database)
+            if confirmedResult { try database.registerResult(revisionID) }
             if fleeting { try database.registerCapture(revisionID, note: noteID, origin: .fleeting) }
             if parents.isEmpty {
                 if let notebookID { try setNotePlacement(noteID, notebookID: notebookID, in: database) }
@@ -6060,9 +6061,11 @@ extension ReaderLibrary {
             if case .knowledge(let id) = member {
                 guard let base = bases.first(where: { $0.id == id }) else { continue }
                 for entry in base.entries {
-                    let source: ReaderPARA.Member = switch entry.member {
-                    case .book(let key, let generation): .book(.init(bookID: key, number: generation))
-                    case .note(let id): .note(id)
+                    let source: ReaderPARA.Member
+                    switch entry.member {
+                    case .web: continue
+                    case .book(let key, let generation): source = .book(.init(bookID: key, number: generation))
+                    case .note(let id): source = .note(id)
                     }
                     if let label = titles[source] {
                         choices.append(.init(member: source, title: "\(title) / \(label)", base: id, baseRevision: base.revision))
@@ -6176,10 +6179,28 @@ extension ReaderLibrary {
         }
     }
 
+    func registerWebSnapshot(scope: UUID, page: ReaderWebSnapshot) throws {
+        try knowledgeDatabase(scope).insertSnapshot(page)
+    }
+
+    func webSnapshot(scope: UUID, id: UUID) throws -> ReaderWebSnapshot {
+        try knowledgeDatabase(scope).snapshot(id)
+    }
+
+    private func snapshotVersion(_ page: ReaderWebSnapshot) -> String {
+        let bytes = Data((page.url.absoluteString + "\0" + page.title + "\0" + page.text).utf8)
+        return Data(SHA256.hash(data: bytes)).base64EncodedString()
+    }
+
     func knowledgeCatalog(scope: UUID) throws -> ([ReaderKnowledgeBase], [ReaderKnowledgeItem]) {
         let db = try knowledgeDatabase(scope)
         let notes = try personalNotes().filter { $0.versions.count == 1 && !$0.current.isPrivate }
-        var items = notes.map { ReaderKnowledgeItem(id: .note($0.id), title: "笔记 · " + $0.displayTitle) }
+        let confirmed = try db.confirmedResults()
+        var items = try db.snapshotItems()
+        items += notes.map {
+            let kind = confirmed.contains($0.current.id) ? "已确认成果" : "笔记"
+            return ReaderKnowledgeItem(id: .note($0.id), title: "\(kind) · \($0.displayTitle)")
+        }
         for book in try db.read(.book, as: ReaderBook.self) where book.removedAt == nil &&
             !book.requiresPassword && book.pdfEncrypted != true {
             items.append(.init(id: .book(book.id, book.generation.number), title: "书籍 · " + book.title))
@@ -6310,9 +6331,27 @@ extension ReaderLibrary {
                 guard !excerpt.isEmpty, excerpt.utf8.count <= 24000 else { return }
                 let ref = ReaderKnowledgeReference(base: base.id, entry: entry, revision: revision,
                     unit: unit, passage: passage, start: source[..<first].utf8.count, label: anchor)
-                result.hits.append(.init(reference: ref, title: String(title.prefix(80)) + " · " + anchor, text: excerpt))
+                let location: String
+                if case .web = entry.member {
+                    // Keep full URLs in the citation, outside the model's bounded source title.
+                    location = "网页快照"
+                    if result.hits.last?.reference == ref { return }
+                } else {
+                    location = anchor
+                }
+                result.hits.append(.init(reference: ref, title: String(title.prefix(80)) + " · " + location, text: excerpt))
             }
             switch entry.member {
+            case .web(let id):
+                guard let page = try? db.snapshot(id) else {
+                    result.coverage.append("网页快照不可用")
+                    continue
+                }
+                let version = snapshotVersion(page)
+                result.coverage.append("\(page.title) · 已检索静态正文")
+                for hit in ReaderSearchText.hits(in: page.text, normalizedQuery: normalized, unit: 0, passage: 0, limit: 12) {
+                    add(page.text, page.title, version, 0, 0, page.url.absoluteString, hit.range)
+                }
             case .note(let id):
                 guard let note = notes.first(where: { $0.id == id }) else {
                     result.coverage.append("笔记已不可用或有冲突版本")
@@ -6364,6 +6403,10 @@ extension ReaderLibrary {
                   !text.isEmpty, ref.start >= 0 else { throw invalid }
             let body: Data
             switch ref.entry.member {
+            case .web(let id):
+                guard let page = try? db.snapshot(id), ref.revision == snapshotVersion(page),
+                      ref.unit == 0, ref.passage == 0, ref.label == page.url.absoluteString else { throw invalid }
+                body = Data(page.text.utf8)
             case .note(let id):
                 guard let note = try personalNotes().first(where: { $0.id == id }), note.versions.count == 1,
                       !note.current.isPrivate, note.current.id.uuidString == ref.revision,

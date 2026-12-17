@@ -10,33 +10,11 @@ enum ResearchWeb {
     }
 
     static func publicURL(_ raw: String) throws -> URL {
-        let bad = ResearchFailure("仅允许公开 HTTPS 域名、默认端口和不含凭据的地址。")
-        guard raw.utf8.count <= 2048, !raw.contains("\\"), !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              var c = URLComponents(string: raw), c.scheme?.lowercased() == "https",
-              c.user == nil, c.password == nil, c.port == nil || c.port == 443,
-              let host = c.host?.lowercased(), host.utf8.count <= 253,
-              host.contains("."), host.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
-              let suffix = host.split(separator: ".").last, suffix.allSatisfy(\.isLetter),
-              !["localhost","local","internal","home","lan","invalid","test","onion"].contains(String(suffix)),
-              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
-                  (1...63).contains($0.count) && !$0.hasPrefix("-") && !$0.hasSuffix("-")
-              }) else { throw bad }
-        c.scheme = "https"
-        c.host = host
-        c.port = nil
-        c.fragment = nil
-        guard let url = c.url, url.absoluteString.hasPrefix("https://" + host),
-              let decoded = url.absoluteString.removingPercentEncoding,
-              !decoded.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains), !sensitive(decoded),
-              !(c.queryItems ?? []).contains(where: { ["token","key","access_token","api_key","password","signature","auth"].contains($0.name.lowercased()) })
-        else { throw bad }
-        return url
+        do { return try ReaderWebSnapshot.publicURL(raw) }
+        catch { throw ResearchFailure(error.localizedDescription) }
     }
 
-    static func sensitive(_ value: String) -> Bool {
-        value.range(of: #"(?i)(?:sk-[a-z0-9_-]{12,}|-----BEGIN [^-]*PRIVATE KEY|bearer\s+\S+|(?:api[_-]?key|password|secret|access_token|authorization)["']?\s*[:=]\s*\S+|(?:^|[/"'\s])\.env\b)"#,
-                    options: .regularExpression) != nil
-    }
+    static func sensitive(_ value: String) -> Bool { ReaderWebSnapshot.sensitive(value) }
 
     static func searchURL(_ query: String) throws -> URL {
         guard ResearchRun.valid(query, 256), !sensitive(query) else { throw ResearchFailure("请检查检索词，最多 256 字节。") }

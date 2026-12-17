@@ -530,6 +530,8 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             if let ref = sources[i].reference {
                 let offset = ref.start + item.offset
                 switch ref.entry.member {
+                case .web(let id):
+                    parts.append("网页快照 \(id) · \(ref.label) · 摘要 \(ref.revision) · UTF-8 偏移 \(offset)")
                 case .note(let id):
                     parts.append("笔记 \(id) · 修订 \(ref.revision) · 原文 UTF-8 偏移 \(ref.unit + offset)")
                 case .book(let id, let generation):

@@ -71,6 +71,15 @@ struct ResearchTests {
         precondition(saved.manifest != nil && saved.phase == .done && saved.tokens == 60 && saved.markdown.contains("待核实"))
         precondition(saved.markdown.contains("原文 UTF-8 偏移 10") && saved.markdown.contains("段内 UTF-8 偏移 200"))
         precondition(saved.sources.map(\.reference) == [ref, book])
+        let webID = UUID()
+        let web = ReaderKnowledgeReference(base: base, entry: .init(id: UUID(), member: .web(webID)),
+            revision: "web-digest", unit: 0, passage: 0, start: 32, label: "https://example.org/article")
+        var webFixture = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as! [String: Any]
+        var webSources = webFixture["sources"] as! [[String: Any]]
+        webSources[0]["reference"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(web))
+        webFixture["sources"] = webSources
+        let webRun = try JSONDecoder().decode(ResearchRun.self, from: JSONSerialization.data(withJSONObject: webFixture))
+        precondition(webRun.markdown.contains("网页快照 \(webID) · https://example.org/article · 摘要 web-digest · UTF-8 偏移 32"))
         let oldSource = ResearchRun.Source(title: "旧版手动资料", text: a)
         let json = try ResearchRun.json(oldSource)
         precondition(!json.contains("reference"))

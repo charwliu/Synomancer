@@ -63,6 +63,7 @@ struct ReaderPARAView: View {
     @State private var exporting = false
     @State private var issue: String?
     @State private var work: Task<Void, Never>?
+    @State private var snapshot: ReaderWebSnapshot?
     @State private var knowledge: ReaderKnowledgeBase?
     @State private var results: ReaderKnowledgeResults?
     @State private var assembling = false
@@ -120,6 +121,7 @@ struct ReaderPARAView: View {
         #if os(macOS)
         .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 600)
         #endif
+        .sheet(item: $snapshot) { ReaderSnapshotView(page: $0) }
         .sheet(item: $comparing, onDismiss: {
             if let comparisonNote, account == cloud.libraryRevision {
                 dismiss()
@@ -381,21 +383,22 @@ struct ReaderPARAView: View {
                 } else {
                     Section("知识库成员") {
                         ForEach(base.entries) { entry in
-                            let member = memberFor(entry.member)
-                            Button(catalog?.titles[member] ?? "资料不可用") { resolve(member) }
-                                .disabled(catalog?.titles[member] == nil)
+                            if case .web(let id) = entry.member {
+                                Button("网页快照 · \(id.uuidString.prefix(8))") {
+                                    run {
+                                        guard let scope = catalog?.scope else { return }
+                                        snapshot = try await library.webSnapshot(scope: scope, id: id)
+                                    }
+                                }
+                            } else if let member = entry.member.paraMember {
+                                Button(catalog?.titles[member] ?? "资料不可用") { resolve(member) }
+                                    .disabled(catalog?.titles[member] == nil)
+                            }
                         }
                     }
                 }
             }
         }.onChange(of: query) { results = nil }
-    }
-
-    private func memberFor(_ member: ReaderKnowledgeBase.Member) -> ReaderPARA.Member {
-        switch member {
-        case .note(let id): .note(id)
-        case .book(let id, let generation): .book(.init(bookID: id, number: generation))
-        }
     }
 
     private func resolve(_ member: ReaderPARA.Member) {

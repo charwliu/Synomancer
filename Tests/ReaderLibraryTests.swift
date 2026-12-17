@@ -37888,6 +37888,47 @@ extension ReaderLibraryTests {
         try await reopened.deleteKnowledge(scope: newScope, base: second)
         let remaining = try await reopened.knowledgeCatalog(scope: newScope)
         precondition(remaining.0.count == 1 && remaining.1.contains { $0.id == .note(id) })
+        for address in ["http://example.org", "https://127.0.0.1", "https://a.local", "https://example.org/?token=x"] {
+            do { _ = try ReaderWebSnapshot(address: address, title: "标题", text: "正文"); fatalError() }
+            catch is ReaderKnowledgeError {}
+        }
+        for title in ["A\0B", "A\n# 伪造标题"] {
+            do { _ = try ReaderWebSnapshot(address: "https://example.org", title: title, text: "正文"); fatalError() }
+            catch is ReaderKnowledgeError {}
+        }
+        let page = try ReaderWebSnapshot(address: "https://example.org/page#fragment", title: "网页", text: "第一行\n\n北岸 Alpha 岸")
+        do { try await reopened.registerWebSnapshot(scope: UUID(), page: page); fatalError() } catch {}
+        try await reopened.registerWebSnapshot(scope: newScope, page: page)
+        let resultID = UUID(), revision = UUID()
+        try await reopened.saveResearchNote(scope: newScope, note: resultID, revision: revision,
+                                            title: "简报", body: Data("北岸".utf8))
+        let web = try await reopened.saveKnowledge(scope: newScope, previous: nil, name: "网页库",
+                                                    members: [.web(page.id), .note(resultID)])
+        let shared = try await reopened.saveKnowledge(scope: newScope, previous: nil, name: "共享网页", members: [.web(page.id)])
+        let restart = ReaderLibrary(root: root)
+        let currentScope = try await restart.researchLocation().scope
+        let choices = try await restart.knowledgeCatalog(scope: currentScope)
+        precondition(choices.1.contains { $0.id == .note(resultID) && $0.title.hasPrefix("已确认成果") })
+        let restored = try await restart.webSnapshot(scope: currentScope, id: page.id)
+        precondition(restored.url.absoluteString == "https://example.org/page" && restored.text == page.text && !restored.fetched)
+        let matches = try await restart.searchKnowledge(scope: currentScope, base: web, query: "岸")
+        precondition(matches.hits.count == 2)
+        let refs = matches.hits.map { ($0.reference, $0.text) }
+        try await restart.validateKnowledge(scope: currentScope, selections: refs)
+        let hit = matches.hits.first { $0.reference.entry.member == .web(page.id) }!
+        precondition(hit.reference.label == restored.url.absoluteString && !hit.title.contains("https://"))
+        do { try await restart.validateKnowledge(scope: currentScope, selections: [(hit.reference, "错误")]); fatalError() }
+        catch is ReaderKnowledgeError {}
+        _ = try await restart.saveKnowledge(scope: currentScope, previous: web, name: web.name, members: [.note(resultID)])
+        do { try await restart.validateKnowledge(scope: currentScope, selections: refs); fatalError() }
+        catch is ReaderKnowledgeError {}
+        let retained = try await restart.searchKnowledge(scope: currentScope, base: shared, query: "alpha")
+        precondition(retained.hits.count == 1)
+        _ = try await restart.savePersonalNote(noteID: resultID, revisionID: UUID(), baseID: revision,
+                                               title: "简报", source: Data("改写".utf8))
+        let edited = try await restart.knowledgeCatalog(scope: currentScope)
+        precondition(edited.1.contains { $0.id == .note(resultID) && $0.title.hasPrefix("笔记") })
+        print("PASS local web snapshot, URL policy, restart, cross-base removal and confirmed revision identity")
         print("PASS member isolation, short queries, note revision, synthetic PDF index, encrypted PDF and private notes")
     }
 }

@@ -3039,6 +3039,81 @@ extension ReaderDatabase {
         }
     }
 
+    private func prepareKnowledgeSources() throws {
+        try execute("""
+            CREATE TABLE IF NOT EXISTS reader_web_snapshots (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, address TEXT NOT NULL, body BLOB NOT NULL,
+                captured REAL NOT NULL, fetched INTEGER NOT NULL
+            )
+            """)
+        try execute("CREATE TABLE IF NOT EXISTS reader_confirmed_results (revision TEXT PRIMARY KEY)")
+    }
+
+    func registerResult(_ revision: UUID) throws {
+        try prepareKnowledgeSources()
+        try withStatement("INSERT OR IGNORE INTO reader_confirmed_results VALUES (?)") {
+            try bind(revision.uuidString, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func confirmedResults() throws -> Set<UUID> {
+        try prepareKnowledgeSources()
+        return try withStatement("SELECT revision FROM reader_confirmed_results") { statement in
+            var ids = Set<UUID>()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return ids
+                case SQLITE_ROW:
+                    guard let id = UUID(uuidString: text(statement, 0) ?? "") else { throw failure }
+                    ids.insert(id)
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func insertSnapshot(_ page: ReaderWebSnapshot) throws {
+        try prepareKnowledgeSources()
+        try withStatement("INSERT INTO reader_web_snapshots (id,title,address,body,captured,fetched) VALUES (?,?,?,?,?,?)") {
+            try bind(page.id.uuidString, at: 1, $0)
+            try bind(page.title, at: 2, $0)
+            try bind(page.url.absoluteString, at: 3, $0)
+            try bind(Data(page.text.utf8), at: 4, $0)
+            guard sqlite3_bind_double($0, 5, page.captured.timeIntervalSince1970) == SQLITE_OK,
+                  sqlite3_bind_int($0, 6, page.fetched ? 1 : 0) == SQLITE_OK,
+                  sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func snapshotItems() throws -> [ReaderKnowledgeItem] {
+        try prepareKnowledgeSources()
+        return try withStatement("SELECT id,title,captured FROM reader_web_snapshots") { statement in
+            var items = [ReaderKnowledgeItem]()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return items
+                case SQLITE_ROW:
+                    guard let id = UUID(uuidString: text(statement, 0) ?? ""), let title = text(statement, 1) else { throw failure }
+                    let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+                    items.append(.init(id: .web(id), title: "网页 · \(title) · \(date.formatted())"))
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func snapshot(_ id: UUID) throws -> ReaderWebSnapshot {
+        try prepareKnowledgeSources()
+        return try withStatement("SELECT address,title,body,captured,fetched FROM reader_web_snapshots WHERE id=?") {
+            try bind(id.uuidString, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_ROW, let address = text($0, 0), let title = text($0, 1),
+                  let bytes = data($0, 2), let body = String(data: bytes, encoding: .utf8) else { throw failure }
+            return try ReaderWebSnapshot(id: id, address: address, title: title, text: body,
+                captured: Date(timeIntervalSince1970: sqlite3_column_double($0, 3)), fetched: sqlite3_column_int($0, 4) == 1)
+        }
+    }
+
     func knowledgeBases() throws -> [ReaderKnowledgeBase] {
         try execute("""
             CREATE TABLE IF NOT EXISTS reader_knowledge_bases (
