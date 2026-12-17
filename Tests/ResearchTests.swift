@@ -2,6 +2,40 @@ import Foundation
 
 @main
 struct ResearchTests {
+    private static func checkLimitsAndCorrections(_ sample: ResearchRun, base: UUID) throws {
+        func create(context: Int = 32768, seconds: Int = 60, library: UUID) throws -> ResearchRun {
+            try ResearchRun(goal: sample.goal, acceptance: sample.acceptance, sources: [sample.sources[0]],
+                            model: "fixture", budget: 8,
+                            limits: .init(context: context, seconds: seconds, searchBases: [library]))
+        }
+        do { _ = try create(library: UUID()); fatalError() } catch is ResearchFailure {}
+        do { _ = try create(context: 4095, library: base); fatalError() } catch is ResearchFailure {}
+        do { _ = try create(seconds: 59, library: base); fatalError() } catch is ResearchFailure {}
+        var current = try create(library: base)
+        try current.apply(.block("等待环境"))
+        precondition(current.blocked == true && current.rounds == 0 && current.attempt == nil)
+        try current.apply(.extendTime)
+        precondition(current.remainingTime == 360)
+        try current.apply(.resume)
+        func step(_ response: String) throws {
+            try current.apply(.start)
+            try current.apply(.finish(current.attempt!.id, response, 5, false))
+            try current.validateCheckpoint()
+        }
+        try step(#"{"action":"source.fetch","quote":"减少了 20%"}"#)
+        try step(#"{"action":"report","claims":[{"kind":"supported","text":"减少","citations":[1]},{"kind":"unknown","text":"原因未明","citations":[]}]}"#)
+        try step(#"{"action":"verify","verdicts":["supported","unknown"]}"#)
+        precondition(current.phase == .deliver)
+        do { try current.apply(.removeClaim(0)); fatalError() } catch is ResearchFailure {}
+        try current.apply(.removeClaim(1))
+        precondition(current.review == nil && current.claims.count == 1 && current.phase == .verify)
+        do { try current.apply(.deliver); fatalError() } catch is ResearchFailure {}
+        try step(#"{"action":"verify","verdicts":["supported"]}"#)
+        try current.apply(.deliver)
+        try current.validateCheckpoint()
+        print("PASS scoped budgets, blocked resume and re-verification after claim removal")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let path = URL(fileURLWithPath: args[1])
@@ -17,6 +51,7 @@ struct ResearchTests {
                                   sources: [.init(title: "北区", text: a, reference: ref), .init(title: "南区", text: b, reference: book)],
                                   model: args.count > 3 ? args[3] : "fixture", budget: 6)
         if args[2] == "prepare" {
+            try checkLimitsAndCorrections(run, base: base)
             try await store.create(run)
             _ = try await store.update(run, .start)
             return
