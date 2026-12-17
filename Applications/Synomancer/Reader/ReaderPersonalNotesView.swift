@@ -2536,7 +2536,9 @@ private struct ReaderNoteEditor: View {
     }
 
     private var noteAIInspector: some View {
-        VStack(spacing: 0) {
+        let privateSession = editing.base.isPrivate
+        let account = ReaderCloudController.shared.libraryRevision
+        return VStack(spacing: 0) {
             HStack {
                 Label("Note AI", systemImage: "sparkles").font(.headline)
                 Spacer()
@@ -2550,7 +2552,14 @@ private struct ReaderNoteEditor: View {
                 key: .note(editing.base.noteID),
                 source: .init(title: editing.title.isEmpty ? String(localized: "Untitled Note") : editing.title,
                               noteMarkdown: editing.markdown),
-                readNote: { try await editing.savedVersionForAI() },
+                isPrivate: privateSession,
+                readNote: {
+                    let revision = try await editing.savedVersionForAI()
+                    guard revision.isPrivate == privateSession else { throw ReaderNoteError.versionsChanged }
+                    if !privateSession { try await editing.library.validatePublicNote(revision) }
+                    guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                    return revision
+                },
                 openCitation: { target in
                     beginCitationOpening(.source(.init(source: .note(editing.base.noteID), target: target)))
                 },

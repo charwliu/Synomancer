@@ -3561,8 +3561,42 @@ actor ReaderLibrary {
         }
     }
 
+    // Recheck the frozen passages, not just the note that contains them.
+    private func validateWritingSources(_ revision: ReaderNoteRevision, within range: Range<Int>? = nil) throws {
+        let db = try store()
+        var pending = [(revision, range ?? 0..<revision.source.count)]
+        var checked = [UUID: Set<Range<Int>>]()
+        while let (note, span) = pending.popLast() {
+            try Task.checkCancellation()
+            guard checked[note.id, default: []].insert(span).inserted else { continue }
+            guard !note.isPrivate, try db.notePhase(note.noteID) == .active else { throw ReaderNoteError.unavailable }
+            for excerpt in note.excerpts ?? [] where excerpt.noteBytes.overlaps(span) && !excerpt.draft.quote.isEmpty {
+                try validateExcerptSource(excerpt.draft)
+            }
+            for source in note.assemblySources ?? [] {
+                guard let bytes = source.bytes, bytes.overlaps(span) else { continue }
+                guard source.passage(in: note.source) != nil else { throw ReaderNoteError.invalidExcerpt }
+                let cited = try citedNote(for: source.citation.target)
+                pending.append((cited.revision, cited.sourceBytes))
+            }
+        }
+    }
+
+    func validatePublicNote(_ revision: ReaderNoteRevision) throws {
+        try Task.checkCancellation()
+        guard !revision.isPrivate else { throw ReaderNoteError.unavailable }
+        let db = try store()
+        guard try db.hasActiveNote(revision.noteID, publicOnly: true) else { throw ReaderNoteError.versionsChanged }
+        let stored = try db.read(.noteRevision, id: revision.id.uuidString, as: ReaderNoteRevision.self)
+        // Concurrent appends can produce a deterministic virtual merge revision.
+        let saved = try stored ?? currentSourceNote(noteID: revision.noteID, revisionID: revision.id)
+        guard try saved.matchesCompatibleRevision(revision) else { throw ReaderNoteError.versionsChanged }
+        try validateWritingSources(saved)
+    }
+
     func prepareNoteExport(_ revision: ReaderNoteRevision,
                            download: (@Sendable (ReaderNoteAttachment) async throws -> Void)? = nil) async throws -> ReaderNoteExport {
+        try validatePublicNote(revision)
         let references = ReaderNoteAttachmentReference.read(revision.markdown)
         guard !references.isEmpty else { return .init(source: revision.source, workspace: nil) }
         let account = partitionRevision
@@ -3606,6 +3640,7 @@ actor ReaderLibrary {
             }
         }
         guard unavailable.isEmpty else { throw ReaderNoteAttachmentError.missing(unavailable.sorted()) }
+        try validatePublicNote(revision)
         try revision.source.write(to: workspace.directory.appending(path: "Note.md"), options: .atomic)
         return .init(source: revision.source, workspace: workspace)
     }
@@ -4102,7 +4137,7 @@ actor ReaderLibrary {
     func setNotePinned(_ noteID: UUID, pinned: Bool) throws {
         let database = try store()
         try database.transaction {
-            guard try database.hasAINoteSource(noteID) else { throw ReaderNoteError.unavailable }
+            guard try database.hasActiveNote(noteID) else { throw ReaderNoteError.unavailable }
             let id = noteID.uuidString
             let old = try database.read(.notePin, id: id, as: ReaderNotePin.self)
             guard (old?.pinned ?? false) != pinned else { return }
@@ -4119,7 +4154,7 @@ actor ReaderLibrary {
     }
 
     private func setNoteTagLink(_ tagID: UUID, on noteID: UUID, attached: Bool, in database: ReaderDatabase) throws {
-        guard try database.hasAINoteSource(noteID) else { throw ReaderNoteError.unavailable }
+        guard try database.hasActiveNote(noteID) else { throw ReaderNoteError.unavailable }
         let id = ReaderNoteTagLink.recordID(noteID: noteID, tagID: tagID)
         let old = try database.read(.noteTagLink, id: id, as: ReaderNoteTagLink.self)
         guard (old?.attached ?? false) != attached else { return }
@@ -4193,7 +4228,7 @@ actor ReaderLibrary {
                 let originals = try root().appending(path: "Books", directoryHint: .isDirectory)
                 if Self.isEncryptedPDF(at: Self.fileURL(book, in: originals)) { throw ReaderFailure.missingBook }
             }
-        } else if case .note(let id) = source, try !database.hasAINoteSource(id) {
+        } else if case .note(let id) = source, try !database.hasActiveNote(id, publicOnly: true) {
             throw ReaderAIConversationError.sourceUnavailable
         }
     }
@@ -4461,6 +4496,9 @@ actor ReaderLibrary {
 
     private func validateExcerptSource(_ draft: ReaderNoteExcerptDraft) throws {
         let captured = try citedBookEdition(for: draft.citation)
+        if captured.book.format != .pdf, !draft.quote.isEmpty {
+            _ = try file(forCitation: captured)
+        }
         if captured.book.format == .pdf, !draft.quote.isEmpty {
             let file: URL
             let savedPages: [String]?
@@ -5717,6 +5755,7 @@ extension ReaderLibrary {
     private func paraTitles(_ db: ReaderDatabase) throws -> [ReaderPARA.Member: String] {
         var titles = [ReaderPARA.Member: String]()
         for book in try db.read(.book, as: ReaderBook.self) where book.removedAt == nil {
+            guard !book.requiresPassword, book.pdfEncrypted != true else { continue }
             titles[.book(book.generation)] = book.title
         }
         for note in try personalNotes() where !note.current.isPrivate && note.versions.count == 1 {
@@ -5739,7 +5778,8 @@ extension ReaderLibrary {
         switch member {
         case .book(let generation):
             if let book = try db.read(.book, id: generation.bookID, as: ReaderBook.self),
-               book.generation == generation, book.removedAt == nil { return .book(book) }
+               book.generation == generation, book.removedAt == nil,
+               !book.requiresPassword, book.pdfEncrypted != true { return .book(book) }
         case .note(let id):
             if try personalNotes().contains(where: { $0.id == id && !$0.current.isPrivate && $0.versions.count == 1 }) {
                 return .note(id)
@@ -5886,10 +5926,7 @@ extension ReaderLibrary {
     private func checkAssemblySource(_ source: ReaderAssembly.Source, in revision: ReaderNoteRevision) throws -> ReaderCitedNote {
         guard source.passage(in: revision.source) != nil else { throw ReaderNoteError.invalidExcerpt }
         let cited = try citedNote(for: source.citation.target)
-        guard !cited.revision.isPrivate else { throw ReaderNoteError.unavailable }
-        for excerpt in cited.revision.excerpts ?? [] where excerpt.noteBytes.overlaps(cited.sourceBytes) {
-            try validateExcerptSource(excerpt.draft)
-        }
+        try validateWritingSources(cited.revision, within: cited.sourceBytes)
         return cited
     }
 
@@ -5987,6 +6024,7 @@ extension ReaderLibrary {
         let id = note.id
         let revision = note.current
         let block = revision.blocks[index]
+        try validateWritingSources(revision, within: block.start..<block.end)
         let text = String(decoding: revision.source[block.start..<block.end], as: UTF8.self)
         let anchor = ReaderAINoteAnchor(noteID: id, revisionID: revision.id, revisionDigest: revision.sourceDigest,
                                         blockID: block.id, blockBytes: 0..<(block.end - block.start))
@@ -6104,6 +6142,10 @@ extension ReaderLibrary {
             let additions = members.subtracting(entries.map(\.member))
             guard additions.isSubset(of: available) else { throw ReaderKnowledgeError("资料已不可用。") }
             for member in additions {
+                if case .note(let id) = member {
+                    guard let note = try personalNotes().first(where: { $0.id == id }) else { throw ReaderNoteError.unavailable }
+                    try validateWritingSources(note.current)
+                }
                 if case .book(let id, let generation) = member {
                     _ = try knowledgeDocument(id, generation: generation)
                 }
@@ -6215,6 +6257,12 @@ extension ReaderLibrary {
                     continue
                 }
                 let version = note.current
+                do { try validateWritingSources(version) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    result.coverage.append("笔记出处已不可访问，已跳过")
+                    continue
+                }
                 result.coverage.append("\(note.displayTitle) · 正文已检索")
                 let firstHit = result.hits.count
                 for hit in hits where hit.noteID == id {
@@ -6258,6 +6306,9 @@ extension ReaderLibrary {
                 guard let note = try personalNotes().first(where: { $0.id == id }), note.versions.count == 1,
                       !note.current.isPrivate, note.current.id.uuidString == ref.revision,
                       ref.unit >= 0, ref.unit < ref.passage, ref.passage <= note.current.source.count else { throw invalid }
+                do { try validateWritingSources(note.current) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw invalid }
                 body = note.current.source.subdata(in: ref.unit..<ref.passage)
             case .book(let id, let generation):
                 if documents[ref.entry.member] == nil {

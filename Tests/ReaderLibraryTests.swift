@@ -211,6 +211,12 @@ struct ReaderLibraryTests {
             try await checkGitHubNotes(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--writing-permissions" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkWritingPermissions(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--offline-writing" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -6898,6 +6904,7 @@ struct ReaderLibraryTests {
         try await checkHistoricalNoteCitation(in: root)
         try await checkBookExcerpts(in: root)
         try await checkOfflineWriting(in: root.appending(path: "Offline Writing"))
+        try await checkWritingPermissions(in: root.appending(path: "Writing Permissions"))
         try await checkScannedBookExcerpts(in: root)
         try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
@@ -7415,6 +7422,151 @@ struct ReaderLibraryTests {
         }
         pdf.closePDF()
         return url
+    }
+
+    private static func checkWritingPermissions(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let scope = try await library.researchLocation().scope
+        let privateNote = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "私密资料", source: Data("secret text".utf8), privateNote: true)
+        try await library.setNotePinned(privateNote.noteID, pinned: true)
+        let pinned = try await library.personalNotes().first { $0.id == privateNote.noteID }
+        precondition(pinned?.isPinned == true)
+        do {
+            _ = try await library.saveAIConversationTurn(.init(id: UUID(), source: .note(privateNote.noteID),
+                generation: 0, parentID: nil, createdAt: .now, question: "fixture", answer: "fixture"))
+            preconditionFailure("Persisted private note conversation")
+        } catch ReaderAIConversationError.sourceUnavailable {}
+        let pendingTurns = try await library.pendingCloudChanges()
+        precondition(!pendingTurns.contains { $0.kind == .aiTurn })
+        do {
+            _ = try await library.prepareNoteExport(privateNote)
+            preconditionFailure("Private Markdown export")
+        } catch ReaderNoteError.unavailable {}
+        do {
+            _ = try await library.aiConversation(.note(privateNote.noteID))
+            preconditionFailure("Private note entered persistent AI history")
+        } catch ReaderAIConversationError.sourceUnavailable {}
+        do {
+            _ = try await library.setNoteInInbox(privateNote.noteID, pending: true)
+            preconditionFailure("Private note in inbox")
+        } catch ReaderNoteError.unavailable {}
+        let permissions: [CFString: Any] = [kCGPDFContextOwnerPassword: "owner", kCGPDFContextAccessPermissions: 0]
+        var blocked: [ReaderPARA.Member] = [.note(privateNote.noteID)]
+        for locked in [false, true] {
+            var options = permissions
+            if locked { options[kCGPDFContextUserPassword] = "reader" }
+            let file = try makeSourcePDF(in: root, "Blocked-\(locked).pdf", text: "Protected words", permissions: options)
+            let pdf = PDFDocument(url: file)!
+            precondition(pdf.isEncrypted && pdf.isLocked == locked)
+            if locked { precondition(pdf.unlock(withPassword: "reader")) }
+            precondition(!pdf.allowsCopying)
+            let book = try await library.importBook(from: file)
+            blocked.append(.book(book.generation))
+            let page = ReaderPDFAnchor.originalPages(count: 1)[0]
+            let target = ReaderAICitationTarget(label: "Page 1", anchor: .pdfPosition(fingerprint: book.id, pageID: page, rect: nil),
+                                                text: "")
+            let position = ReaderNoteExcerptDraft(book: book, revision: nil, target: target, quote: "")
+            let saved = try await library.saveExcerpt(position, comment: "我的感想", to: nil, title: "位置",
+                                                      operation: UUID(), inbox: true)
+            let exported = try await library.prepareNoteExport(saved)
+            precondition(!saved.markdown.contains("Protected words") && saved.markdown.contains("我的感想") && exported.source == saved.source)
+            let denied = ReaderAICitationTarget(label: "Page 1", anchor: .pdf(fingerprint: book.id,
+                pages: [.init(pageID: page, ranges: [0..<9])]), text: "Protected")
+            do {
+                _ = try await library.saveExcerpt(.init(book: book, revision: nil, target: denied, quote: "Protected"),
+                    comment: "", to: nil, title: "拒绝", operation: UUID(), inbox: true)
+                preconditionFailure("Copied restricted text")
+            } catch ReaderAINoteCitationError.protectedPDF {}
+        }
+        let catalog = try await library.paraCatalog(scope: scope)
+        for member in blocked {
+            precondition(catalog.titles[member] == nil)
+            do {
+                _ = try await library.savePARA(scope: scope, group: .init(
+                    details: .init(id: UUID(), category: .project, name: "拒绝"), members: [member]), expected: nil)
+                preconditionFailure("Restricted project member")
+            } catch is ReaderKnowledgeError {}
+        }
+        print("PASS private notes stay out of export, persistent AI and inbox; restricted and locked PDFs allow position only")
+
+        let url = try makeSourcePDF(in: root, "Public.pdf", text: "Revocable passage")
+        let book = try await library.importBook(from: url)
+        let page = ReaderAIPDFCitation.currentPage(in: PDFDocument(url: url)!, index: 0, fingerprint: book.id,
+            pageIDs: ReaderPDFAnchor.originalPages(count: 1))!.passage
+        let capture = ReaderNoteExcerptDraft(book: book, revision: nil, target: page.citation!, quote: page.text)
+        let card = try await library.saveExcerpt(capture, comment: "保留批注", to: nil, title: "取材", operation: UUID(), inbox: true)
+        let project = try await library.savePARA(scope: scope, group: .init(
+            details: .init(id: UUID(), category: .project, name: "权限"), members: [.note(card.noteID)]), expected: nil)
+        let conversation = try await library.aiConversation(.note(card.noteID))
+        _ = try await library.saveAIConversationTurn(.init(id: UUID(), source: .note(card.noteID),
+            generation: conversation.generation, parentID: nil, createdAt: .now, question: "fixture", answer: "fixture"))
+        let history = try await library.aiConversation(.note(card.noteID))
+        precondition(history.turns.count == 1)
+        let block = card.blocks.firstIndex { String(decoding: card.source[$0.start..<$0.end], as: UTF8.self).contains("Revocable") }!
+        let outline = ReaderAssembly(project: project, title: "组稿", parts: [
+            .init(noteID: card.noteID, revision: card.id, block: block, heading: "保留标题")])
+        let preview = try await library.previewAssembly(scope: scope, draft: outline)
+        let draft = try await library.saveAssembly(scope: scope, preview: preview)
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "核验",
+            members: [.note(card.noteID), .note(draft.noteID)])
+        let before = try await library.searchKnowledge(scope: scope, base: base, query: "Revocable")
+        let selections = before.hits.map { ($0.reference, $0.text) }
+        precondition(Set(before.hits.map { $0.reference.entry.member }).count == 2)
+        try await library.validateKnowledge(scope: scope, selections: selections)
+        let current = try await library.paraCatalog(scope: scope).groups.first!
+        let pending = try await library.previewAssembly(scope: scope, draft: .init(project: current,
+            title: "未提交", parts: outline.parts))
+        try await library.setRemoved(true, for: book.id)
+        do {
+            try await library.validatePublicNote(draft)
+            preconditionFailure("Revoked material accepted for AI")
+        } catch ReaderAINoteCitationError.sourceUnavailable {}
+        let after = try await library.searchKnowledge(scope: scope, base: base, query: "Revocable")
+        precondition(after.hits.isEmpty)
+        do {
+            try await library.validateKnowledge(scope: scope, selections: selections)
+            preconditionFailure("Stale evidence accepted")
+        } catch is ReaderKnowledgeError {}
+        do {
+            _ = try await library.saveAssembly(scope: scope, preview: pending)
+            preconditionFailure("Revoked assembly committed")
+        } catch ReaderAINoteCitationError.sourceUnavailable {}
+        for note in [card, draft] {
+            do {
+                _ = try await library.prepareNoteExport(note)
+                preconditionFailure("Exported revoked excerpt")
+            } catch ReaderAINoteCitationError.sourceUnavailable {}
+        }
+        let held = try await library.personalNotes()
+        precondition(held.contains { $0.current == draft } && held.contains { $0.current == card } && held.count == 5)
+        try await library.setRemoved(false, for: book.id)
+        let restored = try await library.prepareNoteExport(draft)
+        precondition(restored.source == draft.source)
+        try await library.validateKnowledge(scope: scope, selections: selections)
+        let other = ReaderLibrary(root: root.appending(path: "Other"))
+        do {
+            _ = try await other.saveAssembly(scope: scope, preview: pending)
+            preconditionFailure("Wrong account wrote preview")
+        } catch ReaderFailure.cloudAccountChanged {}
+        do {
+            _ = try await other.prepareNoteExport(draft)
+            preconditionFailure("Wrong account exported note")
+        } catch ReaderNoteError.versionsChanged {}
+        let empty = try await other.personalNotes()
+        precondition(empty.isEmpty)
+        let collision = try await library.savePersonalNote(noteID: privateNote.noteID, revisionID: UUID(), baseID: nil,
+            title: "同一标识的普通修订", source: Data("public".utf8))
+        do {
+            _ = try await library.aiConversation(.note(collision.noteID))
+            preconditionFailure("Mixed-privacy history opened")
+        } catch ReaderAIConversationError.sourceUnavailable {}
+        do {
+            _ = try await library.prepareNoteExport(collision)
+            preconditionFailure("Mixed-privacy note exported")
+        } catch ReaderNoteError.versionsChanged {}
+        print("PASS source revocation blocks evidence, assembly and export; restoration preserves bytes and stale account writes fail")
     }
 
     private static func checkOfflineWriting(in root: URL) async throws {

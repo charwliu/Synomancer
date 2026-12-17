@@ -1249,13 +1249,15 @@ final class ReaderDatabase {
                                         records: readAIRecords(.aiTurn, source: source, as: ReaderAIRecordedTurn.self))
     }
 
-    func hasAINoteSource(_ id: UUID) throws -> Bool {
+    func hasActiveNote(_ id: UUID, publicOnly: Bool = false) throws -> Bool {
         guard try notePhase(id) == .active else { return false }
         return try withStatement("""
-            SELECT 1 FROM reader_records
-            WHERE kind = 'noteRevision' AND json_extract(CAST(payload AS TEXT), '$.noteID') = ?1 LIMIT 1
+            SELECT COUNT(*) FROM reader_records
+            WHERE kind = 'noteRevision' AND json_extract(CAST(payload AS TEXT), '$.noteID') = ?1
+            HAVING COUNT(*) > 0 AND (?2 = 0 OR MAX(coalesce(json_extract(CAST(payload AS TEXT), '$.privateNote'), 0)) = 0)
             """) { statement in
             try bind(id.uuidString, at: 1, statement)
+            guard sqlite3_bind_int(statement, 2, publicOnly ? 1 : 0) == SQLITE_OK else { throw failure }
             switch sqlite3_step(statement) {
             case SQLITE_ROW: return true
             case SQLITE_DONE: return false
