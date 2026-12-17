@@ -1,7 +1,21 @@
 import CryptoKit
 import Foundation
+import Observation
 
 enum ReaderPARA {
+    // SwiftUI can still access a field binding while removing its editor.
+    // Give every edit a separate lifetime, even when reopening the same group.
+    @MainActor @Observable
+    final class EditSession {
+        var group: Group
+        let expectedVersion: UUID?
+
+        init(_ group: Group, expectedVersion: UUID?) {
+            self.group = group
+            self.expectedVersion = expectedVersion
+        }
+    }
+
     enum Category: String, Codable, CaseIterable, Sendable {
         case project, area, resource
 

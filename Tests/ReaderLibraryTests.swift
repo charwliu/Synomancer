@@ -37183,7 +37183,51 @@ extension ReaderLibraryTests {
         print("PASS EPUB chapters, native PDF reading order, revoked source and account isolation")
     }
 
+    @MainActor
+    private static func checkPARAEditorExit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let initial = ReaderPARA.Group(details: .init(id: UUID(), category: .project, name: "新建"))
+        var draft: ReaderPARA.EditSession? = .init(initial, expectedVersion: nil)
+
+        // Retain the same projected bindings as SwiftUI during editor teardown.
+        func fields(_ session: ReaderPARA.EditSession) -> (Binding<String>, Binding<String>) {
+            @Bindable var editor = session
+            return ($editor.group.details.name, $editor.group.details.goal)
+        }
+
+        let (name, goal) = fields(draft!)
+        name.wrappedValue = "已保存"
+        goal.wrappedValue = "原目标"
+        let saved = try await library.savePARA(scope: scope, group: draft!.group, expected: draft!.expectedVersion)
+        draft = nil
+        precondition(name.wrappedValue == "已保存" && goal.wrappedValue == "原目标")
+        draft = .init(saved, expectedVersion: saved.details.version)
+        name.wrappedValue = "上次保存后的迟到输入"
+        precondition(draft!.group == saved)
+        print("PASS PARA save closes the draft and isolates late field updates")
+
+        let (cancelledName, cancelledGoal) = fields(draft!)
+        cancelledName.wrappedValue = "未保存"
+        cancelledGoal.wrappedValue = "放弃的目标"
+        draft = nil
+        precondition(cancelledName.wrappedValue == "未保存")
+        let reopened = try await library.paraCatalog(scope: scope)
+        precondition(reopened.groups == [saved])
+        draft = .init(saved, expectedVersion: saved.details.version)
+        cancelledGoal.wrappedValue = "返回后的迟到输入"
+        precondition(draft!.group == saved)
+        draft!.group.details.nextStep = "继续编辑"
+        let updated = try await library.savePARA(scope: scope, group: draft!.group, expected: draft!.expectedVersion)
+        precondition(updated.details.name == "已保存" && updated.details.goal == "原目标" &&
+                     updated.details.nextStep == "继续编辑")
+        print("PASS PARA back discards changes and reopening preserves the saved version")
+    }
+
     private static func checkPARA() async throws {
+        try await checkPARAEditorExit()
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = ReaderLibrary(root: root)

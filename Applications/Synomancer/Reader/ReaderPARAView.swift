@@ -38,7 +38,7 @@ struct ReaderPARAView: View {
     @State private var catalog: ReaderPARA.Catalog?
     @State private var category: ReaderPARA.Category? = .project
     @State private var selected: UUID?
-    @State private var draft: ReaderPARA.Group?
+    @State private var draft: ReaderPARA.EditSession?
     @State private var type = ""
     @State private var query = ""
     @State private var archive: UUID?
@@ -68,7 +68,7 @@ struct ReaderPARAView: View {
                 if work != nil { ProgressView().controlSize(.small) }
                 if draft != nil {
                     Button("保存") {
-                        if let draft { save(draft, expected: group?.details.version) }
+                        if let draft { save(draft.group, expected: draft.expectedVersion) }
                     }.buttonStyle(.borderedProminent)
                 } else {
                     Button("刷新", systemImage: "arrow.clockwise") { run { try await load() } }
@@ -79,8 +79,10 @@ struct ReaderPARAView: View {
             if let issue { Text(verbatim: issue).font(.callout).foregroundStyle(.orange) }
             if let knowledge {
                 knowledgePanel(knowledge)
-            } else if let draft = Binding($draft) {
-                editor(draft)
+            } else if let draft {
+                @Bindable var session = draft
+                editor($session.group)
+                    .id(ObjectIdentifier(draft))
             } else if let group {
                 detail(group)
             } else if let catalog {
@@ -337,7 +339,7 @@ struct ReaderPARAView: View {
         query = ""
         archive = nil
         issue = nil
-        draft = value
+        draft = ReaderPARA.EditSession(value, expectedVersion: group?.details.version)
     }
 
     private func back() {
