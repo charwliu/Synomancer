@@ -6589,7 +6589,8 @@ extension ReaderLibrary {
                 } else {
                     location = anchor
                 }
-                result.hits.append(.init(reference: ref, title: String(title.prefix(80)) + " · " + location, text: excerpt))
+                result.hits.append(.init(reference: ref, title: String(title.prefix(80)) + " · " + location, text: excerpt,
+                                         matchRange: match, normalizedQuery: normalized))
             }
             switch entry.member {
             case .web(let id):
@@ -6668,8 +6669,25 @@ extension ReaderLibrary {
     }
 
     func validateKnowledge(scope: UUID, selections: [(ReaderKnowledgeReference, String)]) throws {
+        _ = try resolveKnowledge(scope: scope, selections: selections, opening: nil)
+    }
+
+    enum KnowledgeLocation: Sendable {
+        case note(ReaderCitedNote)
+        case web(ReaderWebSnapshot, NSRange)
+        case book(ReaderPreparedBookCitation, ReaderSourceCitation)
+    }
+
+    func knowledgeLocation(scope: UUID, hit: ReaderKnowledgeHit) throws -> KnowledgeLocation {
+        guard let location = try resolveKnowledge(scope: scope, selections: [(hit.reference, hit.text)], opening: hit)
+        else { throw ReaderAINoteCitationError.passageUnavailable }
+        return location
+    }
+
+    private func resolveKnowledge(scope: UUID, selections: [(ReaderKnowledgeReference, String)],
+                                  opening: ReaderKnowledgeHit?) throws -> KnowledgeLocation? {
         let db = try knowledgeDatabase(scope)
-        guard !selections.isEmpty else { return }
+        guard !selections.isEmpty else { return nil }
         let bases = try db.knowledgeBases()
         let invalid = ReaderKnowledgeError("来源修订、授权或知识库成员已变化。请移除失效来源并重新检索。")
         var documents: [ReaderKnowledgeBase.Member: KnowledgeSource] = [:]
@@ -6678,10 +6696,13 @@ extension ReaderLibrary {
             guard try retainsReference(ref, in: bases, db: db),
                   !text.isEmpty, ref.start >= 0 else { throw invalid }
             let body: Data
+            var snapshot: ReaderWebSnapshot?
+            var revision: ReaderNoteRevision?
             switch ref.entry.member {
             case .web(let id):
                 guard let page = try? db.snapshot(id), ref.revision == snapshotVersion(page),
                       ref.unit == 0, ref.passage == 0, ref.label == page.url.absoluteString else { throw invalid }
+                snapshot = page
                 body = Data(page.text.utf8)
             case .note(let id):
                 guard let note = try personalNotes().first(where: { $0.id == id }), note.versions.count == 1,
@@ -6692,6 +6713,7 @@ extension ReaderLibrary {
                 do { try validateWritingSources(note.current) }
                 catch is CancellationError { throw CancellationError() }
                 catch { throw invalid }
+                revision = note.current
                 body = note.current.source.subdata(in: ref.unit..<ref.passage)
             case .book:
                 let member = ref.entry.member
@@ -6715,7 +6737,76 @@ extension ReaderLibrary {
                 }
             }
             guard body.dropFirst(ref.start).starts(with: text.utf8) else { throw invalid }
+            guard let hit = opening else { continue }
+            try Task.checkCancellation()
+            guard let match = hit.matchRange, match.location >= 0, match.length > 0,
+                  let passage = String(data: body, encoding: .utf8),
+                  match.location <= passage.utf16.count, match.length <= passage.utf16.count - match.location,
+                  let range = Range(match, in: passage) else { throw invalid }
+            let lower = passage[..<range.lowerBound].utf8.count
+            let upper = lower + passage[range].utf8.count
+            guard lower >= ref.start, upper <= ref.start + text.utf8.count else { throw invalid }
+            if let snapshot { return .web(snapshot, match) }
+            if let revision {
+                let note = ReaderCitedNote(revision: revision, sourceBytes: (ref.unit + lower)..<(ref.unit + upper))
+                guard note.sourceRange != nil else { throw invalid }
+                return .note(note)
+            }
+            guard let source = documents[ref.entry.member] else { throw invalid }
+            let target = try knowledgeBookTarget(hit, source: source, match: match, text: String(passage[range]),
+                                                 ocr: recognition[ref.entry.member])
+            let book = source.book
+            let version = book.format == .pdf ? book.pdfRevisionID : book.epubRevisionID
+            let citation = ReaderSourceCitation(source: .book(book.generation, revision: version?.lowercased()), target: target)
+            let edition = try citedBookEdition(for: citation)
+            guard edition.isCurrent, edition.file == source.identity,
+                  try VerifiedFile(source.url, source.identity) == source.stamp else { throw invalid }
+            return .book(.init(edition: edition, file: source.url, lease: source.lease), citation)
         }
+        return nil
+    }
+
+    private func knowledgeBookTarget(_ hit: ReaderKnowledgeHit, source: KnowledgeSource, match: NSRange,
+                                     text: String, ocr: KnowledgeOCR?) throws -> ReaderAICitationTarget {
+        let ref = hit.reference
+        let fingerprint = source.document.fingerprint
+        let missing = ReaderAINoteCitationError.passageUnavailable
+        if let publication = source.publication {
+            let chapter = try publication.chapter(at: ref.unit)
+            let search = ReaderSearchHit(unit: ref.unit, passage: ref.passage, range: match, match: text, excerpt: hit.text)
+            let range: Range<Int>
+            switch chapter.searchTarget(for: search) {
+            case .body(let body): range = body
+            case .ruby(let reading): range = reading.base
+            case nil: throw missing
+            }
+            guard let location = ReaderEPUBAnchor.location(in: chapter, range: range, revision: fingerprint,
+                spineID: publication.spine[ref.unit].resource.id, sectionCount: publication.spine.count) else { throw missing }
+            let target = ReaderAICitationTarget(label: ref.label, anchor: .reflow(location),
+                text: (chapter.text.string as NSString).substring(with: NSRange(range)))
+            guard target.reflowRange(in: chapter, revision: fingerprint) == range else { throw missing }
+            return target
+        }
+        guard let pdf = PDFDocument(url: source.url), let page = pdf.page(at: ref.unit),
+              !pdf.isEncrypted, pdf.allowsCopying else { throw missing }
+        if ref.revision != source.document.key {
+            guard let passages = ocr?.passages[ref.unit], passages.indices.contains(ref.passage) else { throw missing }
+            let passage = passages[ref.passage]
+            return .init(label: ref.label, anchor: .pdfOCR(fingerprint: fingerprint, pageID: source.pageIDs[ref.unit],
+                                                          regions: passage.regions), text: passage.text)
+        }
+        // Rebuild page fragments, including hits spanning interleaved PDF text runs.
+        let passages = try ReaderPDFNativeSearch.passages(on: page, text: page.string ?? "")
+        guard passages.indices.contains(ref.passage), !hit.normalizedQuery.isEmpty else { throw missing }
+        let passage = passages[ref.passage]
+        guard let original = ReaderSearchText.hits(in: passage.text, normalizedQuery: hit.normalizedQuery,
+                  unit: ref.unit, passage: ref.passage, limit: 1, removingLayout: passage.layoutRemovals,
+                  pdfGeometry: passage.pdfGeometry).first,
+              original.range == match, original.match.utf8.elementsEqual(text.utf8),
+              let selection = ReaderPDFNativeSearch.selection(for: original, on: page),
+              let target = ReaderAIPDFCitation.capture(selection, in: pdf, fingerprint: fingerprint,
+                                                       pageIDs: source.pageIDs)?.citation else { throw missing }
+        return target
     }
 }
 

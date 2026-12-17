@@ -93,6 +93,7 @@ struct ReaderKnowledgeView: View {
     @State private var deleting = false
     @State private var importing = false
     @State private var page: ReaderWebSnapshot?
+    @State private var jump: ReaderKnowledgeJump?
     @State private var revisionTarget: SnapshotRevisionTarget?
     @State private var para: ReaderPARAView.Request?
     @State private var query = ""
@@ -194,6 +195,7 @@ struct ReaderKnowledgeView: View {
                                             filter: searchFilter, results: results) { citation = $0 }
             }
         }
+        .sheet(item: $jump) { $0 }
         .sheet(item: $page) { ReaderSnapshotView(page: $0, scope: scope) }
         .sheet(item: $revisionTarget) { target in
             if let scope {
@@ -406,7 +408,12 @@ struct ReaderKnowledgeView: View {
     private func show(_ member: ReaderKnowledgeBase.Member, hit: ReaderKnowledgeHit? = nil) {
         run {
             guard let scope else { return }
-            if let hit { try await library.validateKnowledge(scope: scope, selections: [(hit.reference, hit.text)]) }
+            if let hit {
+                let location = try await library.knowledgeLocation(scope: scope, hit: hit)
+                guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                jump = .init(location: location, scope: scope, account: account)
+                return
+            }
             if case .web(let id) = member {
                 page = try await library.webSnapshot(scope: scope, id: id)
             } else if let source = member.paraMember {
@@ -458,9 +465,29 @@ struct ReaderKnowledgeView: View {
     }
 }
 
+struct ReaderKnowledgeJump: View, Identifiable {
+    let id = UUID()
+    let location: ReaderLibrary.KnowledgeLocation
+    let scope: UUID
+    let account: UUID
+
+    var body: some View {
+        switch location {
+        case .book(let prepared, let reference):
+            ReaderCitedEditionView(presentation: .init(prepared: prepared, reference: reference,
+                                                       library: .shared, account: account))
+        case .note(let passage):
+            ReaderCitedNoteView(passage: passage)
+        case .web(let page, let match):
+            ReaderSnapshotView(page: page, scope: scope, match: match)
+        }
+    }
+}
+
 struct ReaderSnapshotView: View {
     let page: ReaderWebSnapshot
     var scope: UUID?
+    var match: NSRange?
     @State private var historical: ReaderWebSnapshot?
     @State private var previous: ReaderWebSnapshot?
     @State private var issue: String?
@@ -484,7 +511,7 @@ struct ReaderSnapshotView: View {
                 }
             }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
-            ReaderSnapshotBody(page: displayed).id(displayed.id)
+            ReaderSnapshotBody(page: displayed, match: historical == nil ? match : nil).id(displayed.id)
         }.padding()
         .task(id: displayed.id) {
             guard let scope else { return }
@@ -504,14 +531,59 @@ struct ReaderSnapshotView: View {
 
 private struct ReaderSnapshotBody: View {
     let page: ReaderWebSnapshot
+    var match: NSRange?
     var body: some View {
         Text(verbatim: page.url.absoluteString).textSelection(.enabled)
         Text("\(page.fetched ? "网络抓取" : "手动录入") · \(page.captured.formatted())").foregroundStyle(.secondary)
-        ScrollView {
-            Text(verbatim: page.text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+        if let match {
+            SnapshotMatchText(text: page.text, match: match)
+        } else {
+            ScrollView {
+                Text(verbatim: page.text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }
         }
     }
 }
+
+// Keep the complete plain text selectable, even for a single very long paragraph.
+#if os(macOS)
+private struct SnapshotMatchText: NSViewRepresentable {
+    let text: String
+    let match: NSRange
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        view.isEditable = false
+        view.string = text
+        view.font = .preferredFont(forTextStyle: .body)
+        view.textColor = .labelColor
+        view.textStorage?.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.45), range: match)
+        DispatchQueue.main.async { view.scrollRangeToVisible(match) }
+        return scroll
+    }
+
+    func updateNSView(_ view: NSScrollView, context: Context) {}
+}
+#else
+private struct SnapshotMatchText: UIViewRepresentable {
+    let text: String
+    let match: NSRange
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.text = text
+        view.font = .preferredFont(forTextStyle: .body)
+        view.textColor = .label
+        view.textStorage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.45), range: match)
+        DispatchQueue.main.async { view.scrollRangeToVisible(match) }
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {}
+}
+#endif
 
 private struct SnapshotRevisionTarget: Identifiable {
     let base: ReaderKnowledgeBase

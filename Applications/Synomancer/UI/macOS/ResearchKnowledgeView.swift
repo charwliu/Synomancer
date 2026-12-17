@@ -16,6 +16,7 @@ struct ResearchKnowledgeView: View {
     @State private var query = ""
     @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
+    @State private var jump: ReaderKnowledgeJump?
     @State private var error: String?
     @State private var busy = false
     @State private var deleting = false
@@ -65,6 +66,7 @@ struct ResearchKnowledgeView: View {
                 }
             }
         }
+        .sheet(item: $jump) { $0 }
         .sheet(item: $paraRequest) { request in
             ReaderPARAView(request: request, account: ReaderCloudController.shared.libraryRevision) { destination in
                 let account = ReaderCloudController.shared.libraryRevision
@@ -150,7 +152,16 @@ struct ResearchKnowledgeView: View {
                     ForEach(results.hits) { hit in
                         Divider()
                         HStack {
-                            Text(hit.title).bold()
+                            Button {
+                                perform {
+                                    let account = ReaderCloudController.shared.libraryRevision
+                                    let location = try await ReaderLibrary.shared.knowledgeLocation(scope: scope, hit: hit)
+                                    guard account == ReaderCloudController.shared.libraryRevision else { return }
+                                    jump = .init(location: location, scope: scope, account: account)
+                                }
+                            } label: {
+                                Text(verbatim: hit.title).bold()
+                            }.buttonStyle(.link)
                             Spacer()
                             let added = sources.contains { $0.text == hit.text }
                             Button(added ? "已加入" : "加入研究") {

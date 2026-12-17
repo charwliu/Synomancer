@@ -64,6 +64,7 @@ struct ReaderPARAView: View {
     @State private var issue: String?
     @State private var work: Task<Void, Never>?
     @State private var snapshot: ReaderWebSnapshot?
+    @State private var jump: ReaderKnowledgeJump?
     @State private var knowledge: ReaderKnowledgeBase?
     @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
@@ -122,6 +123,7 @@ struct ReaderPARAView: View {
         #if os(macOS)
         .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 600)
         #endif
+        .sheet(item: $jump) { $0 }
         .sheet(item: $snapshot) { ReaderSnapshotView(page: $0, scope: catalog?.scope) }
         .sheet(item: $comparing, onDismiss: {
             if let comparisonNote, account == cloud.libraryRevision {
@@ -378,7 +380,19 @@ struct ReaderPARAView: View {
                 if let results {
                     ForEach(results.hits) { hit in
                         VStack(alignment: .leading) {
-                            Text("\(hit.title) · \(hit.reference.label)").font(.headline)
+                            Button {
+                                run {
+                                    guard let scope = catalog?.scope else { return }
+                                    let location = try await library.knowledgeLocation(scope: scope, hit: hit)
+                                    guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                                    jump = .init(location: location, scope: scope, account: account)
+                                }
+                            } label: {
+                                Text(verbatim: hit.title).font(.headline)
+                            }
+                            if case .web = hit.reference.entry.member {
+                                Text(verbatim: hit.reference.label).font(.caption)
+                            }
                             Text(verbatim: hit.text).textSelection(.enabled)
                         }
                     }

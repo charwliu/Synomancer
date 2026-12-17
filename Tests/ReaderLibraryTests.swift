@@ -37861,6 +37861,9 @@ extension ReaderLibraryTests {
         let matches = try await library.searchKnowledge(scope: scope, base: base, query: "岸",
             filter: .init(kind: .book, state: .partial, ocrOnly: true))
         precondition(matches.hits.count == 1 && matches.hits[0].reference.unit == 2 && matches.hits[0].title.contains("OCR"))
+        guard case .book(_, let linked) = try await library.knowledgeLocation(scope: scope, hit: matches.hits[0]),
+              case .pdfOCR(_, let pageID, let regions) = linked.target.anchor,
+              pageID == ids[2], regions == [box] else { fatalError("Lost OCR region") }
         let citation = matches.hits.map { ($0.reference, $0.text) }
         try await library.validateKnowledge(scope: scope, selections: citation)
         let hidden = try await library.searchKnowledge(scope: scope, base: base, query: "Alpha", filter: .init(ocrOnly: true))
@@ -37934,6 +37937,9 @@ extension ReaderLibraryTests {
         precondition(completed.state == .partial && completed.processed == 3 && completed.searchable == 2 && !completed.canIndex)
         let second = try await peer.searchKnowledge(scope: key, base: base, query: "beta")
         precondition(second.hits.count == 1 && second.hits[0].reference.unit == 1)
+        guard case .book(_, let linked) = try await peer.knowledgeLocation(scope: key, hit: second.hits[0]),
+              case .pdf(_, let pages) = linked.target.anchor, pages.first?.ranges == [7..<11],
+              linked.target.matches("Beta") else { fatalError("Lost PDF match") }
         let local = try await peer.file(for: book)
         let originalBytes = try Data(contentsOf: local)
         try Data("changed".utf8).write(to: local, options: .atomic)
@@ -37977,6 +37983,8 @@ extension ReaderLibraryTests {
         let found = try await peer.searchKnowledge(scope: key, base: other, query: "短")
         precondition(!found.hits.isEmpty)
         try await peer.validateKnowledge(scope: key, selections: found.hits.map { ($0.reference, $0.text) })
+        guard case .book(_, let chapterLink) = try await peer.knowledgeLocation(scope: key, hit: found.hits[0]),
+              case .reflow = chapterLink.target.anchor, chapterLink.target.matches("短") else { fatalError("Lost EPUB match") }
         try await peer.deleteKnowledge(scope: key, base: other)
         do {
             try await peer.indexKnowledge(scope: key, base: other, entry: chapter, revision: info.revision)
@@ -38187,6 +38195,13 @@ extension ReaderLibraryTests {
         let fresh = try await db.searchKnowledge(scope: key, base: current, query: "第三版")
         precondition(old.hits.isEmpty && fresh.hits.map(\.reference.entry.member) == [.web(final.id)])
         let cited = try await db.citedWebSnapshot(scope: key, reference: hit.reference, text: hit.text)
+        guard case .web(let linked, let range) = try await db.knowledgeLocation(scope: key, hit: hit),
+              linked.id == page.id, range == (page.text as NSString).range(of: "岸") else { fatalError("Lost historical match") }
+        var bad = hit
+        bad.matchRange = NSRange(location: Int.max, length: 10)
+        do { _ = try await db.knowledgeLocation(scope: key, hit: bad); fatalError("Out of range") }
+        catch is ReaderKnowledgeError {}
+        print("PASS knowledge jumps to PDF text, OCR regions, EPUB anchors, Markdown bytes and historical web matches")
         precondition(cited.id == page.id && cited.text == page.text)
         do {
             _ = try await db.citedWebSnapshot(scope: key, reference: hit.reference, text: "第三版")
@@ -38317,13 +38332,26 @@ extension ReaderLibraryTests {
             let block = multi.blocks.firstIndex { $0.start == hit.reference.unit }!
             precondition(hit.reference.label == "段落 \(block + 1)")
         }
+        let prefix = "开头🧭\n\n" + String(repeating: "段落🧭", count: 250)
+        let longNote = try await library.savePersonalNote(noteID: multiID, revisionID: UUID(), baseID: multi.id,
+            title: "定位", source: Data((prefix + "唯一目标").utf8))
+        let distant = try await library.searchKnowledge(scope: scope, base: many, query: "唯一")
+        guard let far = distant.hits.first, far.reference.start > 0, far.reference.unit > 0,
+              case .note(let located) = try await library.knowledgeLocation(scope: scope, hit: far),
+              located.revision.id == longNote.id, located.sourceBytes.lowerBound == prefix.utf8.count,
+              located.sourceRange?.location == prefix.utf16.count else { fatalError("Wrong Unicode offset") }
         try await library.deleteKnowledge(scope: scope, base: many)
+        do { _ = try await library.knowledgeLocation(scope: scope, hit: far); fatalError("Opened deleted base") }
+        catch is ReaderKnowledgeError {}
         let reduced = try await library.saveKnowledge(scope: scope, previous: first, name: "甲", members: [.book(book.id, 0)])
         _ = try await library.saveKnowledge(scope: scope, previous: reduced, name: "甲", members: members)
         do { try await library.validateKnowledge(scope: scope, selections: selections); fatalError() } catch is ReaderKnowledgeError {}
         let reopened = ReaderLibrary(root: root)
         let newScope = try await reopened.researchLocation().scope
         let noteHits = try await reopened.searchKnowledge(scope: newScope, base: second, query: "北区")
+        guard case .note(let citedNote) = try await reopened.knowledgeLocation(scope: newScope, hit: noteHits.hits[0]),
+              citedNote.revision.id == note.id,
+              citedNote.revision.source.subdata(in: citedNote.sourceBytes) == Data("北区".utf8) else { fatalError("Lost note match") }
         precondition(noteHits.hits.count == 1)
         _ = try await reopened.savePersonalNote(noteID: id, revisionID: UUID(), baseID: note.id,
                                                 title: "笔记", source: Data("改为南区".utf8))

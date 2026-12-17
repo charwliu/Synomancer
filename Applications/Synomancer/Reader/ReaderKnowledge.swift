@@ -38,6 +38,9 @@ struct ReaderKnowledgeHit: Identifiable, Sendable {
     let reference: ReaderKnowledgeReference
     let title: String
     let text: String
+    // UTF-16 in the indexed passage. The persisted reference locates the wider excerpt in UTF-8.
+    var matchRange: NSRange?
+    var normalizedQuery = ""
 }
 
 struct ReaderKnowledgeResults: Sendable {
