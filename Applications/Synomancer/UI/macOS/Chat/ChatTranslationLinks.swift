@@ -36,6 +36,7 @@ struct ChatTranslationLinks: View {
                                 Text("\(job.phase.rawValue) · \(job.completed)/\(job.total) 段 · 待核对 \(job.issues) 项")
                                 ProgressView(value: Double(job.completed), total: Double(max(1, job.total)))
                                 if let execution = job.execution { LiveTranslationStatus(execution: execution).id(execution) }
+                                if job.phase == .draft, let store { TranslationSteps(job: job, store: store) }
                                 if let reason = job.reason { Text(verbatim: reason).foregroundStyle(.orange) }
                                 if job.completed > 0, let store, let scope {
                                     TranslationDraftReader(job: job, store: store, scope: scope)

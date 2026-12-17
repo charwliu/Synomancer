@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UniformTypeIdentifiers
+import QuickLook
 
 struct PadTranslationView: View {
     let book: ReaderBook
@@ -14,6 +15,9 @@ struct PadTranslationView: View {
     @State private var message = ""
     @State private var selection: BookTranslation?
     @State private var folderPicker = false
+    @State private var choosingPDF = false
+    @State private var openedPDF: URL?
+    @State private var leasedPDF: URL?
     @State private var filePicker = false
     @State private var preview: Preview?
     @State private var cancelling: BookTranslation?
@@ -92,6 +96,25 @@ struct PadTranslationView: View {
         .sheet(item: $reading, onDismiss: { rows = [] }) { job in
             if let scope { TranslationCoverageView(job: job, blocks: rows, scope: scope) }
         }
+        .fileImporter(isPresented: $choosingPDF, allowedContentTypes: [.pdf]) { result in
+            guard let job = selection else { return }
+            perform {
+                let url = try result.get()
+                guard url.startAccessingSecurityScopedResource() else { throw TranslationFailure("PDF 未获授权。") }
+                do {
+                    if let hash = job.deliveredPDF { try await TranslationTransfer.checkPDF(url, digest: hash) }
+                    _ = try await source(job)
+                    try Task.checkCancellation()
+                    leasedPDF = url
+                    openedPDF = url
+                } catch { url.stopAccessingSecurityScopedResource(); throw error }
+            }
+        }
+        .quickLookPreview($openedPDF)
+        .onChange(of: openedPDF) {
+            if openedPDF == nil { leasedPDF?.stopAccessingSecurityScopedResource(); leasedPDF = nil }
+        }
+        .onDisappear { leasedPDF?.stopAccessingSecurityScopedResource(); leasedPDF = nil }
         .fileImporter(isPresented: $folderPicker, allowedContentTypes: [.folder]) { result in
             guard let job = selection else { return }
             perform { try await export(job, to: result.get()) }
@@ -140,6 +163,10 @@ struct PadTranslationView: View {
                         proof = job
                     }
                 }
+                Button(job.deliveredPDF == nil ? "打开 PDF…（无交付摘要）" : "核验并打开 Mac 交付的 PDF…") {
+                    selection = job
+                    choosingPDF = true
+                }
                 Button("另存未校对 LaTeX 工程…") { selection = job; folderPicker = true }
                 BookCloudButton(filename: "Translation-\(job.id).zip") {
                     let input = try await source(job)
@@ -182,6 +209,7 @@ struct PadTranslationView: View {
                     Text(verbatim: "文件声明的模型 · " + (packet.origin?.model ?? ""))
                     Text(verbatim: "Mac 任务 · " + (packet.origin?.job.uuidString ?? ""))
                     Text("本机已有 \(job.completed) 段，文件含前 \(packet.translations.count) 段。只追加通过核对的新译段。文件未签名，请确认来源可信。")
+                    if packet.deliveredPDF != nil { Text("附带 Mac 交付 PDF 的摘要，打开时需选择匹配的文件。") }
                     if let sample = packet.translations.dropFirst(job.completed).compactMap({ $0 }).first {
                         Text(verbatim: String(sample.prefix(300))).foregroundStyle(.secondary)
                     }

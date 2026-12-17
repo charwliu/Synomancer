@@ -22,6 +22,20 @@ struct TranslationCoverageTests {
             .init(id: 7, unit: 1, source: "Tiny", translation: "短"),
             .init(id: 8, unit: 1, source: "Tiny", translation: "短", issue: "数字变化")
         ]
+        let kinds: [BookTranslation.Structure.Kind] = [.caption, .listItem, .note, .note]
+        let complex = kinds.enumerated().map { i, kind in
+            Block(id: i, unit: 0, source: "A", translation: "甲", structure: .init(kind: kind, offset: i))
+        }
+        var layout = config
+        layout.spacious = true
+        let test = BookTranslation(id: UUID(), config: layout, title: "结构", total: complex.count,
+                                   completed: complex.count, phase: .draft)
+        let check = try BookTranslationCoverage(job: test, blocks: complex)
+        precondition(Set(check.findings.keys) == [0, 1, 3])
+        let files = try BookTranslationExport.prepare(test, blocks: complex, edition: "校对稿").files
+        precondition(String(decoding: files["main.tex"]!, as: UTF8.self).contains("\\linespread{1.45}"))
+        precondition(String(decoding: files["review.txt"]!, as: UTF8.self).contains("待核对"))
+        print("PASS complex captions, list depth, consecutive notes and spacious template")
         let tally = BookTranslation.Catalog(units: 2, entries: 2, unresolved: ["目录引用失效"])
         let job = BookTranslation(id: UUID(), config: config, title: "合成核对", total: blocks.count,
             completed: blocks.count, phase: .draft, sourceHash: try TranslationTransfer.hash(blocks))

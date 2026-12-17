@@ -149,6 +149,7 @@ enum BookTranslationExport {
         \usepackage{graphicx,amsmath,longtable}
         \#(tables ? "\\usepackage{tabularray}\n\\renewcommand{\\tblrcontheadname}{（续表）}\n\\renewcommand{\\tblrcontfootname}{下页续表}" : "")
         \#(destinations.isEmpty ? "" : "\\usepackage[hidelinks]{hyperref}")
+        \#(job.config.spacious == true ? "\\linespread{1.45}" : "")
         \title{\#(escape(job.title))}
         \author{本机翻译 · \#(escape(edition))}
         \date{}

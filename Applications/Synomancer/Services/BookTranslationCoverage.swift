@@ -186,6 +186,25 @@ struct BookTranslationCoverage: Sendable {
                     issues.append(.init(category: .terminology, reason: "未找到约定译法 · \(term.source) → \(term.target)"))
                 }
             }
+            if let layout = block.structure {
+                let previous = id > 0 ? blocks[id - 1].structure : nil
+                let following = id + 1 < blocks.count ? blocks[id + 1].structure : nil
+                let warning: String?
+                switch layout.kind {
+                case .caption where previous?.kind != .figure && following?.kind != .figure:
+                    warning = "图表标题未与相邻插图配对，请核对跨页或多段图注。"
+                case .note where previous?.kind == .note:
+                    warning = "连续注释分段保留，请核对多段脚注的归属和层级。"
+                case .listItem:
+                    warning = "列表按阅读顺序排列，原编号与嵌套层级需核对。"
+                case .figure where layout.png != nil && layout.pdfRegion == nil:
+                    warning = "插图按位图单独排版，请核对矢量细节与行内位置。"
+                case .equation where layout.inline && layout.formula == nil && layout.png != nil:
+                    warning = "行内公式按图像保留，请核对上下文和基线。"
+                default: warning = nil
+                }
+                if let warning { issues.append(.init(category: .review, reason: warning)) }
+            }
             if let reason = block.issue, !issues.contains(where: { $0.reason == reason }) {
                 issues.append(.init(category: .review, reason: reason))
             }

@@ -49,6 +49,42 @@ enum TranslationFolder {
     }
 }
 
+struct TranslationSteps: View {
+    let job: BookTranslation
+    let store: BookTranslationStore
+    @State private var events = [BookTranslation.Milestone]()
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let step = events.last {
+                Text(verbatim: step.message).font(.callout)
+                if let path = step.path { Text(verbatim: path).font(.caption).textSelection(.enabled) }
+                DisclosureGroup("校对与交付记录") {
+                    ForEach(events.indices, id: \.self) { i in
+                        let item = events[i]
+                        Text(verbatim: [item.message, item.manuscript, item.project, item.pdf, item.path]
+                            .compactMap { $0 }.joined(separator: "\n")).font(.caption).textSelection(.enabled)
+                    }
+                }
+            }
+        }.task(id: job.id) {
+            events = []
+            var cursor = 0
+            do {
+                while !Task.isCancelled {
+                    let updates = try await store.steps(job.id, after: cursor)
+                    try Task.checkCancellation()
+                    if let last = updates.last {
+                        cursor = last.0
+                        events.append(contentsOf: updates.map { $0.1 })
+                    }
+                    if updates.count < 100 { try await Task.sleep(for: .seconds(2)) }
+                }
+            } catch {}
+        }
+    }
+}
+
 struct BookTranslationView: View {
     struct ChatLaunch {
         let title: String?
@@ -91,6 +127,12 @@ struct BookTranslationView: View {
     @State private var refreshed = UUID()
     @State private var preview: TranslationPreview?
     @State private var compiling = false
+    @State private var destination: URL?
+    @State private var requirePDF = true
+    @State private var spacious = false
+    @State private var proofChoices = [ResearchRemote.Option]()
+    @State private var service = ""
+    @State private var wholeBook = true
     @State private var preparing: Task<Void, Never>?
 
     private struct TranslationPreview: Identifiable {
@@ -99,7 +141,7 @@ struct BookTranslationView: View {
         let config: BookTranslation.Configuration
         let blocks: [BookTranslation.Block]
         let fromPad: Bool
-        var affected: [Int]? = nil
+        var revisionPlan: BookTranslation.RevisionPlan?
     }
 
     var body: some View {
@@ -115,7 +157,7 @@ struct BookTranslationView: View {
                 Button("关闭") { close() }.disabled(busy)
             }
             if focusedJob == nil {
-                Text("KernStride 在本机按章翻译，长章自动分批。关闭面板后继续运行。可选 OpenAI 校对，每段外发前单独确认。")
+                Text("KernStride 在本机按章翻译，长章自动分批。关闭面板后继续运行。可选 OpenAI 校对，按段或按预览范围授权外发。")
                     .foregroundStyle(.secondary)
             }
             HStack {
@@ -185,7 +227,7 @@ struct BookTranslationView: View {
         .sheet(item: $changingTerms) { job in
             VStack(alignment: .leading) {
                 Text("术语新版本").font(.headline)
-                Text("旧任务和人工修订保留。新版本按新术语表重译全书。相同配置会定位已有版本。")
+                Text("旧任务和人工修订保留。只重译命中段落并续译未完成部分。非「原词=译词」变更将核对全书。相同配置会定位已有版本。")
                 TextEditor(text: $nextTerms)
                 HStack {
                     Button("取消") { changingTerms = nil }
@@ -203,7 +245,7 @@ struct BookTranslationView: View {
             if let scope { TranslationCoverageView(job: job, blocks: rows, scope: scope) }
         }
         .sheet(item: Binding(get: { onClose == nil ? preview : nil }, set: { preview = $0 })) { item in
-            confirmation(item).padding(20).frame(width: 520)
+            ScrollView { confirmation(item).padding(20) }.frame(width: 560, height: 560)
         }
         .confirmationDialog("取消译书并保留已完成的译段？", isPresented: Binding(get: { confirm != nil },
                             set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm) { job in
@@ -243,7 +285,10 @@ struct BookTranslationView: View {
                     .frame(maxHeight: 100)
             }
             Text(verbatim: item.config.model + " · 简体中文 · " + item.config.template)
-            if let affected = item.affected {
+            if let plan = item.revisionPlan {
+                let affected = plan.affected.map { $0 + 1 }
+                Text("可复用 \(plan.reuse.count) 段，其中保护人工或外部修订 \(plan.protected.count) 段。")
+                Text("旧版未记录初译摘要的外部编辑请先保存到校对稿。原任务独立保留。").font(.caption)
                 Text("变更术语命中 \(affected.count) 段，列出前 30 个段号")
                 Text(verbatim: affected.prefix(30).map(String.init).joined(separator: "、"))
             }
@@ -252,7 +297,33 @@ struct BookTranslationView: View {
             }
             Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。")
             Text(verbatim: workspace.map { "Markdown 工作目录 " + $0.path } ?? "将保存在当前账户的本机数据库。")
-            Text("仅生成未校对稿。完成后选择目录导出 A4 LaTeX 工程，PDF 待编译。相同配置将定位已有任务，暂停或取消的任务需手动恢复。")
+            Toggle("A4 宽行距校阅模板（关闭使用标准模板）", isOn: $spacious)
+            Picker("校对计划", selection: $service) {
+                Text("仅本机初译").tag("")
+                ForEach(proofChoices) { choice in
+                    Text(verbatim: choice.service.name + " · " + choice.model).tag(choice.id)
+                }
+            }
+            if let choice = proofChoices.first(where: { $0.id == service }) {
+                Text(verbatim: choice.endpoint.absoluteString).font(.caption)
+                Toggle("预选全书待校对段落（关闭则逐段）", isOn: $wholeBook)
+                Text("校对需另行预览并批准。审核后在任务中确认交付。").font(.caption)
+            }
+            HStack {
+                Button("选择交付目录…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.canCreateDirectories = true
+                    if panel.runModal() == .OK { destination = panel.url }
+                }
+                if destination != nil {
+                    Toggle("自动编译 A4 PDF", isOn: $requirePDF)
+                    Button("取消交付") { destination = nil }
+                }
+            }
+            Text(verbatim: destination?.path ?? "仅保存译稿，可稍后手动导出。").textSelection(.enabled)
+            Text("相同配置定位已有任务。暂停、取消或编译失败需手动重试。").font(.caption)
             HStack {
                 Button("返回") { preview = nil }
                 Spacer()
@@ -271,6 +342,23 @@ struct BookTranslationView: View {
                 Button("修改术语并另建版本…") {
                     nextTerms = job.config.glossary
                     changingTerms = job
+                }
+            }
+            if job.phase == .draft, let store, let scope {
+                TranslationSteps(job: job, store: store)
+                if let plan = job.config.plan, let path = plan.folder {
+                    Text(verbatim: path).font(.caption).textSelection(.enabled)
+                    HStack {
+                        Button(plan.pdf ? "交付当前稿并编译 PDF" : "交付当前 TeX 工程") {
+                            perform { try await BookTranslationWorker.shared.deliver(job, scope: scope, store: store) }
+                        }
+                        if plan.pdf {
+                            Button("接受仅交付 TeX") {
+                                perform { try await BookTranslationWorker.shared.deliver(job, scope: scope, store: store, texOnly: true) }
+                            }
+                        }
+                    }
+                    Text("使用当前修订，未确认段落标为待核对。重编另存新目录。").font(.caption)
                 }
             }
             if let execution = job.execution { LiveTranslationStatus(execution: execution).id(execution) }
@@ -335,6 +423,7 @@ struct BookTranslationView: View {
         do {
             let location = try await ReaderLibrary.shared.researchLocation()
             scope = location.scope
+            proofChoices = (try? ResearchRemote.choices()) ?? []
             let db = try BookTranslationStore(url: location.url)
             store = db
             workspace = try? await db.workspace()
@@ -427,16 +516,11 @@ struct BookTranslationView: View {
             let source = try await TranslationSource.open(old.book, generation: old.generation, scope: scope)
             guard source.document.key == old.revision else { throw ReaderFailure.externalBookChanged }
             let blocks = try await source.blocks()
-            let changed = Set(old.glossary.components(separatedBy: .newlines))
-                .symmetricDifference(terms.components(separatedBy: .newlines))
-                .map { $0.components(separatedBy: "=")[0].trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            let affected = blocks.filter { block in
-                changed.contains { block.source.localizedStandardContains($0) }
-            }.map { $0.id + 1 }
+            let plan = try await checked().plan(parent: job.id, count: job.completed, terms: terms, blocks: blocks, scope: scope)
             let config = BookTranslation.Configuration(book: old.book, generation: old.generation,
-                revision: old.revision, model: old.model, glossary: terms, target: old.target, template: old.template)
-            preview = TranslationPreview(source: source, config: config, blocks: blocks, fromPad: false, affected: affected)
+                revision: old.revision, model: old.model, glossary: terms, target: old.target, template: old.template,
+                extraction: old.extraction, fork: plan.fork)
+            preview = TranslationPreview(source: source, config: config, blocks: blocks, fromPad: false, revisionPlan: plan)
         }
     }
 
@@ -469,8 +553,17 @@ struct BookTranslationView: View {
             try Task.checkCancellation()
             let catalog = try await item.source.catalog()
             let conversation = try chat?.bind()
-            let job = try await db.start(config: item.config, title: item.source.book.title, blocks: item.blocks,
-                                         action: item.id, subscriber: subscriber, conversation: conversation, catalog: catalog)
+            var config = item.config
+            config.spacious = spacious ? true : nil
+            let option = proofChoices.first { $0.id == service }
+            if let option { try BookProofRemote.check(BookProofRemote.target(option)) }
+            if option != nil || destination != nil {
+                config.plan = .init(folder: destination?.standardizedFileURL.path, pdf: destination != nil && requirePDF,
+                                    proofService: option?.id, endpoint: option?.endpoint, wholeBook: option != nil && wholeBook)
+            }
+            let bookmark = try destination.map { try ReaderMarkdownWorkspace.makeBookmark($0) }
+            let job = try await db.start(config: config, title: item.source.book.title, blocks: item.blocks,
+                                         action: item.id, subscriber: subscriber, conversation: conversation, catalog: catalog, bookmark: bookmark)
             if chat == nil, subscriber != nil { tracking = job.id }
             message = "任务 " + job.id.uuidString
             if job.revision == 0 {

@@ -18,6 +18,39 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         var target = "zh-Hans"
         var template = "local-draft-v1"
         var extraction: UUID?
+        var spacious: Bool?
+        var plan: Plan?
+        var fork: Fork?
+    }
+
+    struct Plan: Codable, Equatable, Sendable {
+        let folder: String?
+        let pdf: Bool
+        let proofService: String?
+        let endpoint: URL?
+        let wholeBook: Bool
+    }
+
+    struct Fork: Codable, Equatable, Sendable {
+        let parent: UUID
+        let count: Int
+        let digest: Data
+    }
+
+    struct RevisionPlan: Sendable {
+        let fork: Fork
+        let reuse: [Int: String]
+        let affected: [Int]
+        let protected: Set<Int>
+    }
+
+    struct Milestone: Codable, Sendable, Equatable {
+        let message: String
+        var manuscript: String?
+        var project: String?
+        var pdf: String?
+        var draftDigest: Data?
+        var path: String?
     }
 
     // Persist structure independently of editable text. No TeX source or paths
@@ -204,6 +237,7 @@ struct BookTranslation: Codable, Identifiable, Sendable {
     var execution: UUID?
     var reason: String?
     var origin: TranslationTransfer.Origin?
+    var deliveredPDF: String?
     // Older tasks have no independent extraction checksum.
     var sourceHash: String?
 }
@@ -228,6 +262,10 @@ actor BookTranslationStore {
                 conversation TEXT NOT NULL, job TEXT NOT NULL, action TEXT NOT NULL UNIQUE,
                 PRIMARY KEY(conversation,job), FOREIGN KEY(action) REFERENCES translation_starts(action))
             """, [])
+        try db.write("CREATE TABLE IF NOT EXISTS translation_outputs(job TEXT, n INTEGER, hash BLOB, protected INTEGER, PRIMARY KEY(job,n))", [])
+        try db.write("CREATE TABLE IF NOT EXISTS translation_access(job TEXT PRIMARY KEY, bookmark BLOB)", [])
+        try db.write("CREATE TABLE IF NOT EXISTS translation_steps(seq INTEGER PRIMARY KEY, job TEXT, data BLOB)", [])
+        try db.write("CREATE INDEX IF NOT EXISTS steps_by_job ON translation_steps(job,seq)", [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_detached(subscriber TEXT PRIMARY KEY)", [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_events(job TEXT, seq INTEGER, snapshot BLOB, PRIMARY KEY(job,seq))", [])
     }
@@ -254,6 +292,71 @@ actor BookTranslationStore {
             saved.id == proposed.id && saved.unit == proposed.unit &&
             saved.digest == proposed.digest
         }) else { throw TranslationFailure("本次取文与已有任务不同，请核对识别设置和底本。") }
+    }
+
+    func milestone(_ id: UUID, _ value: Job.Milestone) throws {
+        try db.transaction {
+            guard try load(id).phase == .draft else { throw stale }
+            if try steps(id, after: 0, latest: true).first?.1 != value {
+                try db.write("INSERT INTO translation_steps(job,data) VALUES(?,?)", [key(id), .blob(try JSONEncoder().encode(value))])
+            }
+        }
+    }
+
+    func steps(_ id: UUID, after: Int, latest: Bool = false) throws -> [(Int, Job.Milestone)] {
+        let order = latest ? "DESC LIMIT 1" : "ASC LIMIT 100"
+        return try db.read("SELECT seq,data FROM translation_steps WHERE job=? AND seq>? ORDER BY seq " + order,
+                           [key(id), .integer(Int64(after))]) {
+            (Int($0.integer(0)), try JSONDecoder().decode(Job.Milestone.self, from: $0.blob(1) ?? Data()))
+        }
+    }
+
+    func access(_ id: UUID) throws -> Data? {
+        try db.read("SELECT bookmark FROM translation_access WHERE job=?", [key(id)]) { $0.blob(0) }.first ?? nil
+    }
+
+    func revisionPlan(parent id: UUID, count: Int, terms: String, blocks: [Job.Block],
+                      edits: [Int: String]) throws -> Job.RevisionPlan {
+        let parent = try load(id)
+        guard count >= 0, count <= parent.completed, parent.config.glossary != terms else { throw stale }
+        try verifyExtraction(parent, blocks: blocks)
+        let old = try translatedRows(parent, from: 0)
+        let changed = Set(parent.config.glossary.components(separatedBy: .newlines))
+            .symmetricDifference(terms.components(separatedBy: .newlines))
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let keys = changed.map { $0.components(separatedBy: "=")[0].trimmingCharacters(in: .whitespaces) }
+        let global = changed.contains { !$0.contains("=") } || keys.contains("")
+        let affected = blocks.filter { block in
+            !block.source.isEmpty && (global || keys.contains { block.source.localizedStandardContains($0) })
+        }.map(\.id)
+        let hits = Set(affected)
+        let outputs = try db.read("SELECT n,hash,protected FROM translation_outputs WHERE job=?", [key(id)]) {
+            (Int($0.integer(0)), ($0.blob(1) ?? Data(), $0.integer(2) != 0))
+        }
+        var hashes = Dictionary(uniqueKeysWithValues: outputs)
+        // Jobs migrated before per-block hashes were introduced still have their original database snapshot.
+        if hashes.count < count {
+            let archived = try db.read("SELECT block FROM translation_backup WHERE job=? AND n<?", [key(id), .integer(Int64(count))]) {
+                try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
+            }
+            for row in archived where hashes[row.id] == nil {
+                if let text = row.translation { hashes[row.id] = (TranslationWorkspace.digest(Data(text.utf8)), false) }
+            }
+        }
+        var protected = Set<Int>(), reuse = [Int: String]()
+        for row in old.prefix(count) {
+            guard let text = edits[row.id] ?? row.translation else { continue }
+            if edits[row.id] != nil || hashes[row.id].map({ $0.1 || $0.0 != TranslationWorkspace.digest(Data(text.utf8)) }) == true {
+                protected.insert(row.id)
+            }
+            if !hits.contains(row.id) || protected.contains(row.id) { reuse[row.id] = text }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var bytes = try encoder.encode(reuse)
+        bytes.append(try encoder.encode(protected.sorted()))
+        let fork = Job.Fork(parent: id, count: count, digest: TranslationWorkspace.digest(bytes))
+        return .init(fork: fork, reuse: reuse, affected: affected, protected: protected)
     }
 
     func workspace() throws -> URL? { try TranslationWorkspace.root(db) }
@@ -305,6 +408,8 @@ actor BookTranslationStore {
             var config = job.config
             config.template = template
             config.extraction = action
+            config.fork = nil
+            config.plan = nil
             let fresh = try start(config: config, title: job.title, blocks: blocks, action: action, catalog: catalog)
             return "段落或结构变化，已保留旧任务并新建暂停任务（" + String(fresh.total) + " 段）。请在本机任务中查看。"
         }
@@ -319,7 +424,9 @@ actor BookTranslationStore {
     #endif
 
     func start(config: Job.Configuration, title: String, blocks: [Job.Block], action: UUID,
-               subscriber: UUID? = nil, conversation: UUID? = nil, catalog: Job.Catalog? = nil) throws -> Job {
+               subscriber: UUID? = nil, conversation: UUID? = nil, catalog: Job.Catalog? = nil, bookmark: Data? = nil) throws -> Job {
+        guard (config.plan?.folder != nil) == (bookmark != nil),
+              config.plan?.pdf != true || bookmark != nil else { throw stale }
         // Persistent chat actions use their own unique ID as the subscription token.
         guard conversation == nil || subscriber == action else { throw stale }
         guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3", "pdf-layout-v1", "tables-v4", "epub-v5"].contains(config.template) else { throw stale }
@@ -363,6 +470,9 @@ actor BookTranslationStore {
                                      [key(job.id), .integer(Int64(block.id)), .blob(try encoder.encode(block))])
                     }
                 }
+            }
+            if let bookmark {
+                try db.write("INSERT OR REPLACE INTO translation_access VALUES(?,?)", [key(job.id), .blob(bookmark)])
             }
             try AgentLoop.authorize(.translation, stage: .translation)
             try AgentLoop.enqueue(db, action: action, run: job.id, version: job.revision,
@@ -502,13 +612,13 @@ actor BookTranslationStore {
         try commitRange(snapshot, firstID: blockID, outputs: [output], singleTruncated: truncated)
     }
 
-    func commitChapter(_ snapshot: Job, rows: [Job.Block], outputs: [String]) throws -> Job {
+    func commitChapter(_ snapshot: Job, rows: [Job.Block], outputs: [String], protected: Set<Int> = []) throws -> Job {
         guard let first = rows.first, rows.count == outputs.count,
               rows.enumerated().allSatisfy({ $0.element.id == snapshot.completed + $0.offset }) else { throw stale }
-        return try commitRange(snapshot, firstID: first.id, outputs: outputs, singleTruncated: nil)
+        return try commitRange(snapshot, firstID: first.id, outputs: outputs, singleTruncated: nil, protected: protected)
     }
 
-    private func commitRange(_ snapshot: Job, firstID: Int, outputs: [String], singleTruncated: Bool?) throws -> Job {
+    private func commitRange(_ snapshot: Job, firstID: Int, outputs: [String], singleTruncated: Bool?, protected: Set<Int> = []) throws -> Job {
         try change(snapshot) { job in
             guard job.phase == .running, job.owner == process, firstID == job.completed,
                   !outputs.isEmpty, outputs.count <= job.total - job.completed else { throw stale }
@@ -519,6 +629,11 @@ actor BookTranslationStore {
                 try Task.checkCancellation()
                 guard singleTruncated != nil || !source.source.isEmpty || output.isEmpty else { throw stale }
                 let result = source.source.isEmpty ? source : try source.accepting(output, truncated: singleTruncated ?? false)
+                if let text = result.translation {
+                    try db.write("INSERT OR REPLACE INTO translation_outputs VALUES(?,?,?,?)", [
+                        key(job.id), .integer(Int64(result.id)), .blob(TranslationWorkspace.digest(Data(text.utf8))),
+                        .integer(protected.contains(result.id) ? 1 : 0)])
+                }
                 results.append(result)
                 job.completed += 1
                 if result.issue != nil { job.issues += 1 }
@@ -569,6 +684,28 @@ struct TranslationTransfer: Codable, Sendable {
     let total: Int
     let origin: Origin?
     let translations: [String?]
+    var deliveredPDF: String?
+
+    static func draftDigest(_ values: [String?]) throws -> Data {
+        TranslationWorkspace.digest(try JSONEncoder().encode(values))
+    }
+
+    @concurrent static func checkPDF(_ url: URL, digest: String) async throws {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        var size = 0
+        while let part = try file.read(upToCount: 1024 * 1024), !part.isEmpty {
+            try Task.checkCancellation()
+            guard size > 0 || part.starts(with: Data("%PDF-".utf8)) else { throw mismatch }
+            size += part.count
+            guard size <= 64 * 1024 * 1024 else { throw mismatch }
+            hash.update(data: part)
+        }
+        guard size > 0, hash.finalize().map({ String(format: "%02x", $0) }).joined() == digest else {
+            throw TranslationFailure("所选 PDF 与接力文件中的交付摘要不符。")
+        }
+    }
 
     static func hash(_ rows: [BookTranslation.Block]) throws -> String {
         var hash = SHA256()
@@ -628,10 +765,16 @@ extension BookTranslationStore {
         guard job.phase != .cancelled, job.config == snapshot.config,
               request || job.completed > 0 else { throw stale }
         let rows = try allBlocks(job)
+        let texts = request ? [] : rows.prefix(job.completed).map(\.translation)
+        var pdf: String?
+        if !request, job.phase == .draft, let step = try steps(job.id, after: 0, latest: true).first?.1,
+           step.draftDigest == (try TranslationTransfer.draftDigest(texts)) {
+            pdf = step.pdf
+        }
         return try TranslationTransfer(version: 1, book: job.config.book, revision: job.config.revision,
             glossary: job.config.glossary, sourceHash: TranslationTransfer.hash(rows), total: rows.count,
             origin: request ? nil : .init(job: job.id, model: job.config.model),
-            translations: request ? [] : rows.prefix(job.completed).map(\.translation))
+            translations: texts, deliveredPDF: pdf)
     }
 
     func restartReceiver(_ snapshot: Job) throws -> Job {
@@ -672,6 +815,10 @@ extension BookTranslationStore {
             }
             try Task.checkCancellation()
             try workspace.append(results)
+            if let hash = packet.deliveredPDF {
+                guard job.completed == job.total, hash.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw TranslationTransfer.mismatch }
+                job.deliveredPDF = hash
+            }
             job.origin = origin
             if job.completed == job.total { job.phase = .draft }
         }

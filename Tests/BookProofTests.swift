@@ -355,6 +355,20 @@ struct BookProofTests {
         try await reject { try await restarted.change(saved.rows[2]!, .edit("过期 12")) }
         let externalEdit = try await restarted.snapshot()
         precondition(externalEdit.rows[2]?.edited == "外部编辑 12" && externalEdit.rows[2]?.phase == .edited)
+        let translated = folder.appendingPathComponent("fixture/translated/00-Chapter 0.md")
+        let originalDraft = try String(contentsOf: translated, encoding: .utf8)
+        precondition(externalEdit.rows[1]?.phase == .accepted)
+        try originalDraft.replacingOccurrences(of: "试验 12", with: "外部初译 12").write(to: translated, atomically: true, encoding: .utf8)
+        let invalidated = try await restarted.snapshot()
+        precondition(invalidated.rows[1]?.phase == .edited && invalidated.rows[1]?.warning != nil)
+        let events = try await local.steps(job.id, after: 0)
+        precondition(events.contains { $0.1.message.contains("已确认") })
+        print("PASS changed draft invalidates accepted proof and preserves the approval event")
+        let epoch = try await restarted.batchEpoch()
+        try await restarted.revokeBatch()
+        let revoked = try await a.batchEpoch()
+        precondition(epoch != revoked)
+        print("PASS task-wide batch revocation across stores")
         print("PASS migrated proof, Markdown save, external edit and stale proof rejection")
     }
 }

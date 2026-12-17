@@ -94,6 +94,51 @@ struct BookTranslationTests {
         let done = try await store.commitChapter(resumed, rows: rest, outputs: ["末段"])
         let delta = try await store.translatedRows(done, from: preview.count)
         precondition(delta.map(\.translation) == ["末段"] && done.phase == .draft)
+        let plan = try await store.revisionPlan(parent: done.id, count: 4, terms: "First=首段\nLast=尾段",
+            blocks: rows, edits: [3: "人工末段"])
+        precondition(plan.affected == [0, 3] && plan.protected == [3])
+        let subset = try await BookTranslationModel.translateChapter(rows, glossary: "First=首段\nLast=尾段", plan: plan) {
+            precondition($0.last!.content.contains("First"))
+            return ("首段", false)
+        }
+        precondition(subset == ["首段", "", "第二段", "人工末段"])
+        var alternate = config
+        alternate.plan = .init(folder: "/fixture", pdf: true, proofService: nil, endpoint: nil, wholeBook: false)
+        let separate = try await store.start(config: alternate, title: "章节", blocks: rows, action: UUID(), bookmark: Data([1]))
+        precondition(separate.id != done.id)
+        var distinct: Set<UUID> = [done.id, separate.id]
+        for (folder, pdf, whole, spaced) in [("/one", true, true, true), ("/two", true, true, true),
+                                              ("/two", false, true, true), ("/two", false, false, true),
+                                              ("/two", false, false, false)] {
+            alternate.spacious = spaced ? true : nil
+            alternate.plan = .init(folder: folder, pdf: pdf, proofService: "fixture",
+                                   endpoint: URL(string: "https://fixture.invalid/v1"), wholeBook: whole)
+            let first = try await store.start(config: alternate, title: "版本", blocks: rows, action: UUID(), bookmark: Data([1]))
+            let repeated = try await store.start(config: alternate, title: "版本", blocks: rows, action: UUID(), bookmark: Data([2]))
+            let renewed = try await store.access(first.id)
+            precondition(distinct.insert(first.id).inserted && first.id == repeated.id && renewed == Data([2]))
+        }
+        let adjacent = try await store.revisionPlan(parent: done.id, count: 4, terms: "Second=次段", blocks: rows, edits: [:])
+        let updated = try await BookTranslationModel.translateChapter(rows, glossary: "Second=次段", plan: adjacent) {
+            precondition($0.last!.content.contains("Last") && $0.last!.content.contains("相邻原文"))
+            return ("次段", false)
+        }
+        precondition(updated == ["第一段", "", "次段", "末段"])
+        let persisted = try BookTranslationStore(url: root.appending(path: "chapters.sqlite"))
+        let rebuilt = try await persisted.revisionPlan(parent: done.id, count: 4, terms: "Second=次段", blocks: rows, edits: [:])
+        let drifted = try await persisted.revisionPlan(parent: done.id, count: 4, terms: "Second=次段",
+                                                      blocks: rows, edits: [0: "改写"])
+        precondition(adjacent.fork == rebuilt.fork && rebuilt.fork != drifted.fork)
+        print("PASS distinct folder, PDF, proof scope, template, bookmark renewal, context and changed parent digest")
+        try await store.milestone(done.id, .init(message: "待编译"))
+        try await store.milestone(done.id, .init(message: "待编译"))
+        let reopened = try BookTranslationStore(url: root.appending(path: "chapters.sqlite"))
+        let events = try await reopened.steps(done.id, after: 0)
+        precondition(events.count == 1)
+        try await store.milestone(done.id, .init(message: "完成", pdf: "hash"))
+        let deltaEvents = try await reopened.steps(done.id, after: events[0].0)
+        precondition(deltaEvents.count == 1 && deltaEvents.first?.1.pdf == "hash")
+        print("PASS delivery identity, restart, event cursor, selective retranslation and protected edit")
         print("PASS cross-file chapters, anchor boundaries, split recovery, atomic save, live draft and resume")
     }
 

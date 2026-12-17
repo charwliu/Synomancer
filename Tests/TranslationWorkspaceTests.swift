@@ -37,6 +37,11 @@ struct TranslationWorkspaceTests {
         job = try await reopened.commit(job, blockID: 2, output: "三", truncated: false)
         let draft = try await reopened.draft(job)
         precondition(draft[0].translation == "手改\n<!-- block:8 -->" && draft[2].translation == "三")
+        let branch = try await reopened.revisionPlan(parent: job.id, count: job.completed, terms: "First=首段\nSecond=次段",
+                                                     blocks: rows, edits: [:])
+        precondition(branch.protected == [0] && branch.affected == [0, 1])
+        precondition(branch.reuse[0] == draft[0].translation && branch.reuse[1] == nil && branch.reuse[2] == "三")
+        print("PASS external Markdown edits survive glossary change and restart")
         let db = try AgentRunDatabase(url: url)
         let workspace = TranslationWorkspace(db: db, job: job)
         try db.transaction { try workspace.review(0, previous: nil, text: "校对一") }

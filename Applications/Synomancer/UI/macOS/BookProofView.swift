@@ -30,6 +30,8 @@ struct BookProofView: View {
     @State private var choosingFolder = false
     @State private var requests = [BookProof.Preview]()
     @State private var showingBatch = false
+    @State private var epoch = ""
+    @State private var wholeBook = false
     @State private var batch: Task<Void, Never>?
 
     var body: some View {
@@ -62,7 +64,7 @@ struct BookProofView: View {
                 if batch != nil {
                     Button("停止后续发送") { batch?.cancel() }
                 } else if let option {
-                    Button("预览最多 5 段…") { prepareBatch(option) }.disabled(sending)
+                    Button(wholeBook ? "预览全书待校对段…" : "预览最多 5 段…") { prepareBatch(option) }.disabled(sending)
                 }
                 Button("刷新") { perform { try await refresh() } }
                 Button("关闭") { dismiss() }
@@ -75,6 +77,20 @@ struct BookProofView: View {
                     }
                 }
                 Stepper("全书上限 \(cap) 词元", value: $cap, in: 5000...1000000, step: 5000)
+            }
+            HStack {
+                Toggle("从全书选取", isOn: $wholeBook).disabled(sending)
+                let total = blocks.filter { !$0.fixed && $0.translation != nil }.count
+                let accepted = rows.values.filter { $0.phase == .accepted }.count
+                let pending = rows.values.filter { $0.phase == .review }.count
+                Text("全书可校对 \(total) 段 · 已确认 \(accepted) · 待审核 \(pending)")
+                Button("撤销本任务批量授权") {
+                    batch?.cancel()
+                    perform {
+                        try await store?.revokeBatch()
+                        message = "已阻止后续批量发送，已发请求仍可能计费。"
+                    }
+                }
             }
             Text("已使用 \(budget.used) · 在途及待确认 \(budget.reserved) · 批准时应用上限。每次只发送一段及术语表。")
                 .font(.callout).foregroundStyle(.secondary)
@@ -133,7 +149,7 @@ struct BookProofView: View {
             if let message { Text(verbatim: message).foregroundStyle(.orange).lineLimit(3) }
             controls
         }
-        .padding(18).frame(width: 900, height: 640)
+        .padding(18).frame(width: 940, height: 680)
         .disabled(busy)
         .onChange(of: index) { message = nil }
         .task { await setup() }
@@ -278,10 +294,21 @@ struct BookProofView: View {
         }.padding().frame(width: 650, height: 540)
     }
 
-    private func validate() async throws {
+    private func validateSource() async throws {
         let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
         guard source.document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
         try await source.validate()
+        let location = try await ReaderLibrary.shared.researchLocation()
+        guard location.scope == scope else { throw ReaderFailure.cloudAccountChanged }
+    }
+
+    private func validate() async throws {
+        try await validateSource()
+        let location = try await ReaderLibrary.shared.researchLocation()
+        guard location.scope == scope else { throw ReaderFailure.cloudAccountChanged }
+        let fresh = try await BookTranslationStore(url: location.url).draft(job)
+        guard fresh.count == blocks.count, zip(fresh, blocks).allSatisfy({ $0.digest == $1.digest && $0.translation == $1.translation })
+        else { throw TranslationFailure("Markdown 已修改，请重新打开校对页。") }
     }
 
     private func setup() async {
@@ -291,6 +318,11 @@ struct BookProofView: View {
             store = try BookProofStore(url: location.url, job: job)
             try await refresh()
             cap = budget.limit
+            if let plan = job.config.plan, let id = plan.proofService,
+               choices.contains(where: { $0.id == id && $0.endpoint == plan.endpoint }) {
+                selected = id
+                wholeBook = plan.wholeBook
+            }
             while !Task.isCancelled {
                 try await Task.sleep(for: .seconds(1))
                 if sending || rows.values.contains(where: { $0.awaiting }) { try await refresh() }
@@ -353,17 +385,24 @@ struct BookProofView: View {
     private func prepareBatch(_ option: ResearchRemote.Option) {
         guard let store else { return }
         let target = BookProofRemote.target(option)
-        let start = index
+        let start = wholeBook ? 0 : index
+        let end = wholeBook ? blocks.count : min(blocks.count, start + 5)
         perform {
             try await validate()
             try BookProofRemote.check(target)
             try await refresh()
             var pending = [BookProof.Preview]()
-            for n in start..<min(blocks.count, start + 5) {
+            epoch = try await store.batchEpoch()
+            var estimate = 0
+            for n in start..<end {
+                try Task.checkCancellation()
                 guard !blocks[n].fixed, blocks[n].translation != nil,
                       (rows[n]?.phase ?? .ready) == .ready else { continue }
+                try await store.checkDraft(blocks[n])
                 let item = try await store.preview(n, target: target, limit: cap)
                 guard item.retry == nil else { throw TranslationFailure("存在待确认用量，请单段处理。") }
+                if !pending.isEmpty && estimate + item.estimate > item.budget.remaining { break }
+                estimate += item.estimate
                 pending.append(item)
             }
             guard !pending.isEmpty else { throw TranslationFailure("当前范围没有未校对段落。") }
@@ -378,6 +417,7 @@ struct BookProofView: View {
             VStack(alignment: .leading) {
                 Text(verbatim: first.target.model + " · " + first.target.endpoint.absoluteString)
                 Text("仅按顺序发送以下 \(requests.count) 段。预留合计 \(estimate)，剩余 \(first.budget.remaining)。不自动重试，停止前已发送的请求仍可能计费。")
+                Text("按剩余额度截取可批准范围。跳过人工稿、待审核与已确认段落，关闭页面即停止后续发送。")
                 ScrollView {
                     Text(verbatim: BookProof.instruction)
                     ForEach(requests) { item in
@@ -397,6 +437,7 @@ struct BookProofView: View {
     private func sendBatch(_ approved: [BookProof.Preview]) {
         guard let store, !sending else { return }
         sending = true
+        let authorization = epoch
         batch = Task {
             defer { sending = false; batch = nil }
             do {
@@ -410,7 +451,13 @@ struct BookProofView: View {
                         throw TranslationFailure("内容或预算已变化，请重新预览。")
                     }
                     index = item.block
-                    try await BookProofRemote.send(fresh, retry: nil, store: store, validate: validate)
+                    try await BookProofRemote.send(fresh, retry: nil, store: store, validate: {
+                        try await validateSource()
+                        try await store.checkDraft(blocks[item.block])
+                        guard try await store.batchEpoch() == authorization else {
+                            throw TranslationFailure("任务授权已撤销，请重新预览。")
+                        }
+                    })
                     try await refresh()
                     guard rows[item.block]?.phase == .review else { break }
                 }

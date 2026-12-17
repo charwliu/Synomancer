@@ -53,6 +53,10 @@ import Foundation
         let second = try await mac.commit(resumed, blockID: 1, output: "第二段", truncated: false)
         let third = try await mac.commit(second, blockID: 2, output: "", truncated: false)
         let draft = try await mac.commit(third, blockID: 3, output: "最后一段", truncated: false)
+        let pdfHash = String(repeating: "a", count: 64)
+        let raw = try await mac.draft(draft)
+        try await mac.milestone(draft.id, .init(message: "PDF", pdf: pdfHash,
+            draftDigest: TranslationTransfer.draftDigest(raw.map(\.translation))))
         let url = try await mac.transfer(draft).write(to: root)
         let packet = try await TranslationTransfer.read(url)
         func bad(_ translations: [String?], other: Bool = false) -> TranslationTransfer {
@@ -66,7 +70,13 @@ import Foundation
             let after = try await pad.history().first!
             precondition(after.completed == 1 && after.revision == restored.revision)
         }
+        var malformed = packet
+        malformed.deliveredPDF = "invalid"
+        let invalidHash = malformed
+        try await rejects { _ = try await pad.receive(invalidHash, for: restored) }
         let complete = try await pad.receive(packet, for: restored)
+        precondition(complete.deliveredPDF == pdfHash)
+        print("PASS transferred PDF hash, invalid digest rollback and partial draft continuation")
         try await rejects { _ = try await pad.receive(packet, for: restored) }
         let rows = try await pad.draft(complete)
         precondition(complete.issues == 1 && complete.phase == .draft && rows.map(\.translation) == packet.translations)

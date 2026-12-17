@@ -29,6 +29,7 @@ struct BookProof: Sendable {
         var warning: String?
         var edited: String?
         var editHash: Data?
+        var draftHash: Data?
         var pausedBeforeUnknown: Bool?
         var awaiting: Bool { phase == .sending || phase == .paused }
         var canSend: Bool { !awaiting && phase != .pending && phase != .review && phase != .accepted }
@@ -181,6 +182,7 @@ actor BookProofStore {
         self.process = process ?? Self.currentProcess
         db = try AgentRunDatabase(url: url)
         try TranslationWorkspace.setup(db)
+        try db.write("CREATE TABLE IF NOT EXISTS proof_revocations(job TEXT PRIMARY KEY, epoch TEXT)", [])
         try db.write("CREATE TABLE IF NOT EXISTS proof_rows(job TEXT, n INTEGER, data BLOB NOT NULL, PRIMARY KEY(job,n))", [])
         try db.write("""
             CREATE TABLE IF NOT EXISTS proof_attempts(
@@ -221,6 +223,13 @@ actor BookProofStore {
         }
     }
 
+    func checkDraft(_ expected: BookTranslation.Block) throws {
+        let fresh = try block(expected.id)
+        guard fresh.digest == expected.digest, fresh.translation == expected.translation else {
+            throw TranslationFailure("Markdown 已修改，请重新打开校对页。")
+        }
+    }
+
     private func current(_ n: Int) throws -> Proof.Row {
         let value = try db.read("SELECT data FROM proof_rows WHERE job=? AND n=?", [key, .integer(Int64(n))]) {
             try JSONDecoder().decode(Proof.Row.self, from: $0.blob(0) ?? Data())
@@ -231,6 +240,9 @@ actor BookProofStore {
 
     private func save(_ row: Proof.Row) throws {
         var next = row
+        if row.phase == .accepted || row.phase == .edited {
+            next.draftHash = TranslationWorkspace.digest(Data((try block(row.id).translation ?? "").utf8))
+        }
         next.revision += 1
         if let text = next.edited, try TranslationWorkspace.root(db) != nil {
             next.editHash = TranslationWorkspace.digest(Data(text.utf8))
@@ -238,6 +250,8 @@ actor BookProofStore {
         }
         try db.write("INSERT OR REPLACE INTO proof_rows VALUES(?,?,?)",
                      [key, .integer(Int64(next.id)), .blob(try JSONEncoder().encode(next))])
+        let milestone = BookTranslation.Milestone(message: "校对 · 第 \(next.id + 1)/\(job.total) 段 · \(next.phase.rawValue)")
+        try db.write("INSERT INTO translation_steps(job,data) VALUES(?,?)", [key, .blob(try JSONEncoder().encode(milestone))])
     }
 
     private func budget() throws -> Proof.Budget {
@@ -284,7 +298,15 @@ actor BookProofStore {
             let rows = try db.read("SELECT data FROM proof_rows WHERE job=?", [key]) {
                 try JSONDecoder().decode(Proof.Row.self, from: $0.blob(0) ?? Data())
             }
+            let draft = try rows.contains(where: { $0.phase == .accepted })
+                ? TranslationWorkspace(db: db, job: job).read(0..<job.total) : []
             for var row in try restore(rows) {
+                guard (0..<job.total).contains(row.id) else { throw stale }
+                if row.phase == .accepted,
+                   row.draftHash != TranslationWorkspace.digest(Data((draft[row.id].translation ?? "").utf8)) {
+                    row.phase = .edited
+                    row.warning = "初译已变动或缺少旧版摘要，请重新核对。"
+                }
                 if row.awaiting && row.owner != process {
                     row.pausedBeforeUnknown = row.phase == .paused
                     row.phase = .unknown
@@ -300,6 +322,14 @@ actor BookProofStore {
             totals = try budget()
         }
         return (result, totals, lookups)
+    }
+
+    func revokeBatch() throws {
+        try db.write("INSERT OR REPLACE INTO proof_revocations VALUES(?,?)", [key, .text(UUID().uuidString)])
+    }
+
+    func batchEpoch() throws -> String {
+        try db.read("SELECT epoch FROM proof_revocations WHERE job=?", [key]) { $0.text(0) ?? "" }.first ?? ""
     }
 
     func preview(_ n: Int, target: Proof.Target, limit: Int, allowLookup: Bool = false) throws -> Proof.Preview {
