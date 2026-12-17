@@ -44,7 +44,7 @@ struct SidebarView: View {
             Divider()
             
 #if os(macOS)
-            SidebarButton(title: "研究任务", image: "doc.text.magnifyingglass", onClick: { showResearch = true })
+            SidebarButton(title: "研究与译书", image: "doc.text.magnifyingglass", onClick: { showResearch = true })
                 .sheet(isPresented: $showResearch) { ResearchView() }
             SidebarButton(title: "Completions", image: "textformat.abc", onClick: {showCompletions.toggle()})
             

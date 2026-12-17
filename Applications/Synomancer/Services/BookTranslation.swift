@@ -364,6 +364,10 @@ actor BookTranslationStore {
                     }
                 }
             }
+            try AgentLoop.authorize(.translation, stage: .translation)
+            try AgentLoop.enqueue(db, action: action, run: job.id, version: job.revision,
+                                  tool: .translation, binding: SHA256.hash(data: try encoder.encode(config)).map { String(format: "%02x", $0) }.joined())
+            try AgentLoop.advance(db, action: action, from: "pending", to: "attached")
             try db.write("INSERT INTO translation_starts VALUES(?,?,?)", [key(action), key(job.id), .text(subscriber?.uuidString)])
             if let conversation {
                 if let previous = try db.read("SELECT action FROM translation_chats WHERE conversation=? AND job=?",

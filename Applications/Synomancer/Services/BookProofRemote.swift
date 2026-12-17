@@ -13,28 +13,6 @@ enum BookProofRemote {
         }
     }
 
-    private struct Response: Decodable {
-        struct Output: Decodable {
-            struct Part: Decodable { let type: String; let text: String? }
-            let type: String
-            let role, status: String?
-            let content: [Part]?
-        }
-        let id, object, model, status: String
-        let metadata: [String: String]
-        let usage: OpenAIChatService.Usage
-        let output: [Output]
-
-        var suggestion: String? {
-            let messages = output.filter { $0.type != "reasoning" }
-            guard status == "completed", messages.count == 1, let message = messages.first,
-                  message.type == "message", message.role == "assistant", message.status == "completed",
-                  let parts = message.content, parts.count == 1, parts.first?.type == "output_text"
-            else { return nil }
-            return parts.first?.text
-        }
-    }
-
     static func lookup(_ item: BookProof.Lookup, store: BookProofStore,
                        validate: @escaping @MainActor () async throws -> Void,
                        preferences: UserDefaults = .standard, settings: URLSessionConfiguration = .ephemeral,
@@ -54,7 +32,7 @@ enum BookProofRemote {
         let failure = TranslationFailure("未取得可核验的最终回执，保留原预留。")
         try Task.checkCancellation()
         guard let data = try? await OpenAIChatService(session: session).retrieve(item.response, configuration: configuration),
-              let result = try? JSONDecoder().decode(Response.self, from: data),
+              let result = try? JSONDecoder().decode(OpenAIChatService.StoredResponse.self, from: data),
               result.object == "response", result.id == item.response, result.model == item.model,
               result.metadata["attempt"] == item.id.uuidString,
               ["completed", "incomplete", "failed", "cancelled"].contains(result.status),

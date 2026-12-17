@@ -1,9 +1,14 @@
 import Foundation
 import ResearchHTTP
+import Synchronization
 
 @main
 struct ResearchNetworkTests {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1].hasPrefix("dispatch-") {
+            try await checkDispatch(CommandLine.arguments[1], URL(fileURLWithPath: CommandLine.arguments[2]))
+            return
+        }
         for address in ["file:///etc/hosts", "http://example.com", "https://localhost:8080",
                         "https://127.1", "https://127.0.0.1:443", "https://[::1]", "https://[::ffff:127.0.0.1]",
                         "https://10.1.1.1", "https://server.local", "https://example.org/%0A", "https://name:password@example.org/",
@@ -76,6 +81,7 @@ struct ResearchNetworkTests {
         do { _ = try await two.update(run, .approve(approval)); fatalError() } catch is ResearchFailure {}
         let persisted = try await two.current(approved)
         precondition(persisted.remote == run.remote && persisted.reserved > 0 && persisted.rounds == 1)
+        _ = try await one.claim(approved)
         let paused = try await one.update(approved, .pause)
         precondition(paused.reserved == persisted.reserved)
         let resumed = try await one.update(paused, .resume)
@@ -138,5 +144,232 @@ struct ResearchNetworkTests {
                 exit(2)
             }
         }
+    }
+}
+
+
+private final class DispatchFixture: URLProtocol, @unchecked Sendable {
+    static let posts = Mutex(0)
+    static let mode = Mutex("")
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        precondition(url.host == "api.openai.com" && request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+        let post = request.httpMethod == "POST"
+        let mode = Self.mode.withLock { $0 }
+        let id: String
+        if post {
+            Self.posts.withLock { $0 += 1 }
+            let data = request.httpBody ?? request.httpBodyStream.map { stream in
+                stream.open()
+                defer { stream.close() }
+                var data = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    data.append(contentsOf: buffer.prefix(count))
+                }
+                return data
+            }!
+            let body = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+            precondition(body["store"] as? Bool == true && body["parallel_tool_calls"] as? Bool == false)
+            precondition((body["tool_choice"] as? [String: String])?["name"] == "submit_action")
+            id = (body["metadata"] as! [String: String])["attempt"]!
+        } else {
+            precondition(request.httpMethod == "GET" && request.httpBody == nil && request.httpBodyStream == nil)
+            id = String(url.lastPathComponent.dropFirst(5))
+        }
+        let call = ["type":"function_call", "name":"submit_action", "status":"completed",
+                    "arguments": #"{"action":"source.fetch","quote":"样本"}"#]
+        let response: [String: Any] = [
+            "id":"resp_" + id, "model":"fixture-v1", "object":"response", "status":"completed",
+            "metadata":["attempt":mode == "wrong" ? "mismatch" : id],
+            "usage":["input_tokens":15,"output_tokens":10,"total_tokens":25], "output":[call]
+        ]
+        var bytes = try! JSONSerialization.data(withJSONObject: response)
+        if post {
+            bytes = Data()
+            for type in mode == "finish" ? ["response.created","response.completed"] : ["response.created"] {
+                bytes += Data("data: ".utf8)
+                bytes += try! JSONSerialization.data(withJSONObject: ["type":type,"response":response])
+                bytes += Data("\n\n".utf8)
+            }
+        }
+        let headers = ["Content-Type":post ? "text/event-stream" : "application/json"]
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: bytes)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension ResearchNetworkTests {
+    private static func checkOrdering(_ db: ResearchStore, _ sample: ResearchRun) async throws {
+        let preview = try await db.pendingApproval(sample)
+        do {
+            _ = try await db.update(sample, .approve(sample.approvalID()), approvalAction: UUID())
+            fatalError("unrelated action approved")
+        } catch is ResearchFailure {}
+        let stillPending = try await db.pendingApproval(sample)
+        precondition(preview == stillPending)
+        let unsent = try ResearchRun(goal:"撤销", acceptance:sample.acceptance, sources:sample.sources,
+                                          model:sample.model, budget:6, remote:sample.remote)
+        try await db.create(unsent)
+        let accepted = try await db.update(unsent, .approve(unsent.approvalID()))
+        let cancelled = try await db.update(accepted, .cancel)
+        precondition(cancelled.reserved == 0)
+        try await db.delete(cancelled)
+        do { try await db.create(unsent); fatalError("deleted task recreated") }
+        catch AgentRunStore.Failure.runClosed {}
+        let target = sample.remote!
+        let bounded = try ResearchRun(goal:sample.goal, acceptance:sample.acceptance, sources:sample.sources,
+            model:sample.model, budget:6, remote:.init(service: target.service, endpoint: target.endpoint, limit:5000))
+        let activeRun = try ResearchRun(goal:sample.goal, acceptance:sample.acceptance, sources:sample.sources,
+            model:sample.model, budget:6, remote:.init(service: target.service, endpoint: target.endpoint, limit:try bounded.estimate()+100))
+        try await db.create(activeRun)
+        let active = try await db.update(activeRun, .approve(activeRun.approvalID()))
+        let old = try await db.claim(active)
+        let stopped = try await db.update(active, .pause)
+        let resumed = try await db.update(stopped, .resume)
+        let blocked = try await db.update(resumed, .blockBudget)
+        precondition(blocked.waitingForBudget == true && blocked.phase == .paused)
+        try await db.recovery.receive(.init(id:old, finalUsage:25))
+        let ready = try await db.project(blocked, permitContent:false)!
+        precondition(ready.waitingApproval && ready.attempt == nil && ready.rounds == 1 && ready.tokens == 25)
+        print("PASS mismatched approval rollback, released budget returns to approval without dispatch")
+        for first in ["usage", "output", "cancel", "done", "changed"] {
+            let run = try ResearchRun(goal:first, acceptance:sample.acceptance, sources:sample.sources,
+                                      model:sample.model, budget:8, remote:sample.remote)
+            try await db.create(run)
+            let approved = try await db.update(run, .approve(run.approvalID()))
+            let ticket = try await db.claim(approved)
+            let payload = try JSONEncoder().encode(ResearchStore.Output(text: #"{"action":"source.fetch","quote":"样本"}"#,
+                                                                        truncated:false))
+            let result = AgentExecutionReceipt(id: ticket, result: payload)
+            let usage = AgentExecutionReceipt(id: ticket, finalUsage: 30)
+            var checkpoint = try await db.update(approved, first == "cancel" ? .cancel : .pause)
+            if first == "done" {
+                checkpoint = try await db.update(checkpoint, .resume)
+                for message in [#"{"action":"source.fetch","quote":"原始样本"}"#,
+                                #"{"action":"report","claims":[{"kind":"supported","text":"已核对","citations":[1]}]}"#,
+                                #"{"action":"verify","verdicts":["supported"]}"#] {
+                    let dispatched = try await db.update(checkpoint, .approve(checkpoint.approvalID()))
+                    checkpoint = try await db.update(dispatched, .finish(dispatched.attempt!.id, message, 10, false))
+                }
+                checkpoint = try await db.update(checkpoint, .deliver)
+            }
+            if first == "changed" {
+                checkpoint = try await db.update(checkpoint, .revise([.init(title:"新底本", text:"修改")]))
+            }
+            let delivery = checkpoint.delivery
+            try await db.recovery.receive(first == "usage" ? usage : result)
+            let partial = try await db.project(checkpoint, permitContent:true)!
+            if first == "usage" {
+                precondition(partial.tokens == 30 && partial.reserved == 0 && partial.interruptedUsage == 30)
+            } else { precondition(partial.reserved > 0 && partial.tokens == checkpoint.tokens) }
+            try await db.recovery.receive(first == "usage" ? result : usage)
+            let final = try await db.project(partial, permitContent:true)!
+            precondition(final.tokens == checkpoint.tokens + 30 && final.reserved == 0)
+            if first == "done" {
+                precondition(final.phase == .done && final.delivery == delivery && final.evidence[0].quote == "原始样本")
+                let archive = try ResearchArchive.prepare(final)
+                precondition(archive.verified)
+            } else if first == "changed" || first == "cancel" {
+                precondition(final.evidence.isEmpty && final.phase == checkpoint.phase)
+            } else {
+                precondition(final.evidence.first?.quote == "样本" && final.phase == .plan)
+            }
+            try await db.recovery.receive(.init(id:ticket, result:payload, finalUsage:30))
+            let snapshot = try await db.recovery.store.snapshot(ticket)
+            precondition(snapshot.result == nil && snapshot.settledUsage == 30)
+            let repeated = try await db.project(final, permitContent:true)!
+            precondition(repeated.revision == final.revision && repeated.tokens == final.tokens)
+        }
+        print("PASS split receipts in either order, withdrawn inputs, terminal settlement and frozen delivery")
+    }
+
+    @MainActor static func checkDispatch(_ stage: String, _ path: URL) async throws {
+        let db = try ResearchStore(url: path)
+        let suite = UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let service = OpenAIService(id: OpenAIService.legacyID, models: "fixture", enabled: true)
+        try OpenAIServices.save([service], in: prefs)
+        let endpoint = try ResearchRemote.choices(in: prefs)[0].endpoint
+        func settings() -> URLSessionConfiguration {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [DispatchFixture.self]
+            return config
+        }
+        let keys = ["pending", "unsent", "interrupted", "finish", "deleted", "revoked"]
+        if stage == "dispatch-prepare" {
+            for key in keys {
+                let run = try ResearchRun(goal: key, acceptance: "核验", sources: [.init(title:"材料",text:"原始样本")],
+                    model:"fixture", budget:6, remote:.init(service:service.id, endpoint:endpoint, limit:50000,
+                        storeResponses:true, nativeAction:true), limits:.init(context:16384, seconds:300, searchBases:[]))
+                try await db.create(run)
+                let action = try await db.pendingApproval(run)
+                if key == "pending" {
+                    try Data(action.uuidString.utf8).write(to: path.appendingPathExtension("id"))
+                    continue
+                }
+                let active = try await db.update(run, .approve(run.approvalID()))
+                if key == "unsent" { continue }
+                DispatchFixture.mode.withLock { $0 = key }
+                do {
+                    _ = try await ResearchRemote.step(active, store: db, preferences: prefs, settings: settings(), readKey: { _ in "fixture" })
+                    precondition(key == "finish")
+                } catch { if key == "finish" { throw error } }
+                do { _ = try await db.claim(active); fatalError("double dispatch") } catch is ResearchFailure {}
+                if key == "deleted" {
+                    let cancelled = try await db.update(active, .cancel)
+                    try await db.delete(cancelled)
+                }
+            }
+            precondition(DispatchFixture.posts.withLock { $0 } == 4)
+            return
+        }
+        try await db.restoreReceipts()
+        let history = try await db.history()
+        precondition(history.runs.count == keys.count - 1 && history.damaged == 0)
+        let pending = history.runs.first { $0.goal == "pending" }!
+        let action = try await db.pendingApproval(pending)
+        let saved = try String(contentsOf: path.appendingPathExtension("id"), encoding: .utf8)
+        precondition(action.uuidString == saved)
+        let profile = try await db.profile(model: pending.model, remote: pending.remote)
+        precondition(profile?.0 == 16384 && profile?.1 == true)
+        for snapshot in history.runs where snapshot.attempt != nil {
+            _ = try await db.recoverInterrupted(snapshot)
+        }
+        let resumed = try await db.history()
+        let items = try await db.lookups()
+        precondition(items.count == 3)
+        for item in items {
+            DispatchFixture.mode.withLock { $0 = "wrong" }
+            do {
+                try await ResearchRemote.lookup(item, store: db, preferences: prefs, settings: settings(), readKey: { _ in "fixture" })
+                fatalError("wrong receipt accepted")
+            } catch is ResearchFailure {}
+            DispatchFixture.mode.withLock { $0 = "" }
+            try await ResearchRemote.lookup(item, store: db, preferences: prefs, settings: settings(), readKey: { _ in "fixture" })
+        }
+        _ = try await db.project(nil, permitContent: false)
+        let usage = try await db.usage()
+        precondition(usage.pending == 0)
+        for paused in resumed.runs where paused.goal != "pending" {
+            let snapshot = paused
+            precondition(paused.phase == .paused)
+            let result = try await db.project(paused, permitContent: snapshot.goal != "revoked")!
+            precondition(result.reserved == 0 && result.tokens == (snapshot.goal == "unsent" ? 0 : 25))
+            precondition(result.evidence.count == (["unsent","revoked"].contains(snapshot.goal) ? 0 : 1))
+            let replay = try await db.project(result, permitContent: true)!
+            precondition(replay.revision == result.revision && replay.tokens == result.tokens)
+        }
+        precondition(DispatchFixture.posts.withLock { $0 } == 0)
+        try await checkOrdering(db, pending)
+        print("PASS durable approval, pre-send recovery, GET-only lookup, native action, revoked and deleted settlement, no repeat POST")
     }
 }

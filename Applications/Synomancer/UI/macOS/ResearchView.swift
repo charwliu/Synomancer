@@ -14,8 +14,13 @@ struct ResearchView: View {
     @State private var remoteOptions: [ResearchRemote.Option] = []
     @State private var remoteID = ""
     @State private var tokenBudget = 50000
+    @State private var intake: ResearchRun?
     @State private var savingReport: ResearchRun?
     @State private var approval: ResearchRun?
+    @State private var approvalAction: UUID?
+    @State private var storeResponses = false
+    @State private var nativeAction = false
+    @State private var lookups: [ResearchStore.Lookup] = []
     private var option: ResearchRemote.Option? { remoteOptions.first { $0.id == remoteID } }
     @State private var goal = ""
     @State private var acceptance = ""
@@ -43,9 +48,24 @@ struct ResearchView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("研究任务", systemImage: "doc.text.magnifyingglass").font(.headline)
+                Label("研究与译书", systemImage: "doc.text.magnifyingglass").font(.headline)
                 Spacer()
                 Button("译书任务", systemImage: "character.book.closed") { translations = true }.disabled(work != nil)
+                if !lookups.isEmpty {
+                    Menu("补查已存储回执（\(lookups.count)）") {
+                        ForEach(lookups) { item in
+                            let label = runs.first { $0.id == item.run }?.goal ?? "已删除 · 仅对账"
+                            Button(String(label.prefix(20)) + " · " + String(item.id.uuidString.prefix(8))) {
+                                launch {
+                                    let db = try await checkedStore()
+                                    try await ResearchRemote.lookup(item, store: db)
+                                    try await reload()
+                                    feedback = "已核对用量。仅有效且获准的暂停步骤可采纳原结果。"
+                                }
+                            }
+                        }
+                    }.disabled(work != nil).help("只查询已有 OpenAI 响应，不会重新发送原文。")
+                }
                 Button("存储与清理") {
                     launch {
                         let db = try await checkedStore()
@@ -63,7 +83,7 @@ struct ResearchView: View {
                     List(runs, selection: $selected) { run in
                         VStack(alignment: .leading) {
                             Text(run.goal).lineLimit(2)
-                            Text(run.phase.rawValue).font(.caption).foregroundStyle(.secondary)
+                            Text(run.waitingApproval ? "等待审批" : run.phase.rawValue).font(.caption).foregroundStyle(.secondary)
                         }.padding(.vertical, 4).tag(run.id)
                     }
                 }.frame(width: 205).disabled(work != nil)
@@ -147,6 +167,35 @@ struct ResearchView: View {
                 }
             }.padding().frame(width: 620, height: 540).disabled(work != nil).interactiveDismissDisabled(work != nil)
         }
+        .sheet(item: $intake) { run in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("确认研究任务").font(.title2.bold())
+                Text(verbatim: run.goal).bold()
+                Text(verbatim: "验收条件 · " + run.acceptance)
+                Text(verbatim: run.model + " · " + (run.remote?.endpoint.absoluteString ?? "本机 KernStride"))
+                Text("最多 \(run.budget) 轮 · \(run.limits?.seconds ?? 0) 秒 · 上下文 \(run.limits?.context ?? 0) 词元")
+                if let remote = run.remote {
+                    Text("总预算 \(remote.limit) 词元，每轮发送前单独批准。")
+                    if remote.storeResponses == true { Text("已选择由 OpenAI 存储请求与响应以便手动补查。").foregroundStyle(.orange) }
+                }
+                Text("仅可自动检索已授权的 \(Set(run.limits?.searchBases ?? []).count) 个知识库。网页取材另行确认。")
+                ScrollView {
+                    ForEach(run.sources) { source in
+                        DisclosureGroup(source.title + " · " + String(source.version.prefix(12))) {
+                            Text(verbatim: source.text).textSelection(.enabled)
+                        }
+                    }
+                }
+                HStack {
+                    Button("返回修改") { intake = nil }
+                    Spacer()
+                    Button(run.remote == nil ? "确认并在本机开始" : "确认并预览首轮") {
+                        intake = nil
+                        launch { try await start(run) }
+                    }.disabled(work != nil).buttonStyle(.borderedProminent)
+                }
+            }.padding().frame(width: 600, height: 520)
+        }
         .sheet(item: $savingReport) { report in
             if let scope, let store {
                 ResearchNotePreview(run: report, scope: scope, store: store) {
@@ -165,9 +214,11 @@ struct ResearchView: View {
             evidencePage = nil
             evidenceBases = []
             runs = []
+            lookups = []
             editing = nil
             archive = nil
             approval = nil
+            intake = nil
             draft = []
             store = nil
             scope = nil
@@ -190,6 +241,14 @@ struct ResearchView: View {
         } message: { Text(feedback ?? "") }
     }
 
+    private var chosenRemote: ResearchRun.Remote? {
+        option.map { item in
+            ResearchRun.Remote(service: item.service.id, endpoint: item.endpoint, limit: tokenBudget,
+                storeResponses: storeResponses && item.endpoint.absoluteString == "https://api.openai.com/v1/responses",
+                nativeAction: nativeAction && item.service.useResponses, temperatureEnabled: item.service.sendTemperature)
+        }
+    }
+
     private var creation: some View {
         Group {
             Text("新建研究").font(.title2.bold())
@@ -205,6 +264,12 @@ struct ResearchView: View {
             }
             if let option {
                 Text(verbatim: option.endpoint.absoluteString).foregroundStyle(.secondary)
+                if option.service.useResponses {
+                    Toggle("使用 Responses 单动作函数调用", isOn: $nativeAction)
+                }
+                if chosenRemote?.canLookup == true {
+                    Toggle("允许 OpenAI 存储本任务每轮请求和响应以供中断后补查", isOn: $storeResponses)
+                }
                 Stepper("远程预算 \(tokenBudget) 个词元 · 每轮单独审批", value: $tokenBudget, in: 5000...1000000, step: 5000)
             } else {
                 Picker("本地模型", selection: $model) {
@@ -223,27 +288,47 @@ struct ResearchView: View {
             ResearchSources(scope: scope, sources: $sources)
             HStack {
                 Spacer()
-                Button(option == nil ? "创建并开始" : "创建并预览") {
+                Button("检查任务与授权…") {
                     launch {
-                        let db = try await checkedStore()
-                        let target = option.map { ResearchRun.Remote(service: $0.service.id, endpoint: $0.endpoint, limit: tokenBudget) }
+                        _ = try await checkedStore()
+                        let target = chosenRemote
                         let run = try ResearchRun(goal: goal, acceptance: acceptance, sources: sources,
                                                   model: option?.model ?? model, budget: budget, remote: target,
                                                   limits: .init(context: contextLimit, seconds: minutes * 60,
                                                       searchBases: autoSearch ? sources.compactMap { $0.reference?.base } : []))
                         try await validate(run)
-                        try await db.create(run)
-                        runs.insert(run, at: 0)
-                        selected = run.id
-                        goal = ""
-                        acceptance = ""
-                        sources = [.init()]
-                        remoteID = ""
-                        try await drive(run)
+                        if let remote = run.remote {
+                            try ResearchRemote.check(run)
+                            guard try run.estimate() <= remote.limit else { throw ResearchFailure("首轮预留超过总预算，请缩短资料或增加额度。") }
+                        }
+                        intake = run
                     }
                 }.buttonStyle(.borderedProminent).disabled((option == nil && model.isEmpty) || store == nil)
             }
         }.disabled(work != nil)
+        .onChange(of: remoteID) { storeResponses = false }
+        .task(id: remoteID + "|" + model) {
+            let profile = try? await store?.profile(model: option?.model ?? model, remote: chosenRemote)
+            guard !Task.isCancelled else { return }
+            contextLimit = profile?.0 ?? 32768
+            nativeAction = profile?.1 ?? false
+        }
+    }
+
+    private func start(_ run: ResearchRun) async throws {
+        let db = try await checkedStore()
+        try await validate(run)
+        try Task.checkCancellation()
+        try await db.create(run)
+        runs.insert(run, at: 0)
+        selected = run.id
+        goal = ""
+        acceptance = ""
+        sources = [.init()]
+        remoteID = ""
+        storeResponses = false
+        autoSearch = false
+        try await drive(run)
     }
 
     @ViewBuilder private func detail(_ run: ResearchRun) -> some View {
@@ -258,10 +343,15 @@ struct ResearchView: View {
         }
         if let remote = run.remote {
             Text(verbatim: remote.endpoint.absoluteString)
+            if run.reserved > 0 && run.attempt == nil {
+                Text("仍有待核对的旧请求。继续会发起新尝试，可能重复计费。可优先从顶部补查已存储回执。").foregroundStyle(.orange)
+            }
             Text("总预算 \(remote.limit) · 预留及待确认 \(run.reserved) 个词元").foregroundStyle(.secondary)
         }
         if !gateMessage.isEmpty { Text(verbatim: gateMessage) }
-        if run.blocked == true { Text("已阻塞 · 恢复前将重新检查环境").foregroundStyle(.orange) }
+        if run.interruptedUsage != nil { Text("已对账，等待原结果。继续新一轮将放弃旧结果。").foregroundStyle(.orange) }
+        if run.waitingForBudget == true { Text("等待对账释放额度").foregroundStyle(.orange) }
+        else if run.blocked == true { Text("已阻塞 · 恢复前将重新检查环境").foregroundStyle(.orange) }
         else if run.waitingApproval { Text("等待本轮授权 · 未发送") }
         if run.limits != nil {
             Text("剩余 \(Int(run.remainingTime)) 秒 · 补证 \(run.searchCount ?? 0)/3").font(.caption)
@@ -437,20 +527,30 @@ struct ResearchView: View {
         let db = try ResearchStore(url: location.url)
         scope = location.scope
         store = db
+        try await db.restoreReceipts()
         let history = try await db.history()
         var latest = history.runs
         if history.damaged > 0 { feedback = "有 \(history.damaged) 条研究记录未通过完整性检查，已保留原记录。" }
         for i in latest.indices {
             if let attempt = latest[i].attempt, attempt.process != ResearchRun.process {
-                latest[i] = try await db.update(latest[i], .recover)
+                latest[i] = try await db.recoverInterrupted(latest[i])
             }
             let run = latest[i]
             if !run.terminal && run.needsValidation != true && run.attempt == nil {
                 do { try await validate(run) }
                 catch is ReaderKnowledgeError { latest[i] = try await db.update(run, .invalidate) }
             }
+            let candidate = latest[i]
+            if candidate.reserved > 0 || candidate.interruptedUsage != nil, candidate.attempt == nil {
+                let allowed = candidate.interrupted != nil && candidate.needsValidation != true &&
+                    (try? ResearchRemote.checkConfiguration(candidate)) != nil
+                if let projected = try await db.project(candidate, permitContent: allowed) { latest[i] = projected }
+            }
         }
+        _ = try await db.project(nil, permitContent: false)
+        let pending = try await db.lookups()
         _ = try await checkedStore()
+        lookups = pending
         runs = latest
         remoteOptions = (try? ResearchRemote.choices()) ?? []
         if option == nil { remoteID = "" }
@@ -491,7 +591,12 @@ struct ResearchView: View {
         default: break
         }
         try Task.checkCancellation()
-        let next = try await db.update(run, accepted, receipt: action)
+        let binding: UUID?
+        if case .approve = accepted {
+            guard let approvalAction else { throw ResearchFailure("缺少审批动作，请重新预览。") }
+            binding = approvalAction
+        } else { binding = nil }
+        let next = try await db.update(run, accepted, receipt: action, approvalAction: binding)
         if let index = runs.firstIndex(where: { $0.id == next.id }) { runs[index] = next }
         return next
     }
@@ -511,6 +616,13 @@ struct ResearchView: View {
                 Text("批准第 \(run.rounds + 1) 轮 · \(run.phase.rawValue)").font(.title2.bold())
                 Text(verbatim: run.model + " · " + remote.endpoint.absoluteString).textSelection(.enabled)
                 Text("本轮预留 \(estimate) 个词元，含最多 \(ResearchRun.outputLimit) 个输出词元。剩余额度 \(remote.limit - run.tokens - run.reserved)。")
+                if let approvalAction {
+                    Text("动作 \(approvalAction.uuidString) · \(remote.nativeAction == true ? "函数调用" : "受控 JSON")").font(.caption)
+                }
+                if remote.storeResponses == true {
+                    Text("本轮请求和响应允许存储在 OpenAI，并关联随机尝试 ID 以便补查。").foregroundStyle(.orange)
+                }
+                if run.reserved > 0 { Text("继续可能重复计费，旧预留仍保留。").foregroundStyle(.orange) }
                 Text("仅向上述服务发送下列系统指令和用户正文。请确认有权外发，服务可能收费。")
                 ScrollView {
                     Text(verbatim: ResearchRun.instruction + "\n\n" + prompt)
@@ -547,11 +659,26 @@ struct ResearchView: View {
             if run.remote != nil {
                 do { try await validate(run) }
                 catch is ReaderKnowledgeError { _ = try await update(run, .invalidate); return }
-                do { try ResearchRemote.check(run) }
+                do {
+                    try ResearchRemote.check(run)
+                    try run.preflight()
+                    if let remote = run.remote, try run.estimate() > remote.limit - run.tokens - run.reserved {
+                        _ = try await update(run, .blockBudget)
+                        return
+                    }
+                }
                 catch { _ = try await update(run, .block(error.localizedDescription)); return }
-                guard let approvalID else { approval = run; return }
+                guard let approvalID else {
+                    approvalAction = try await db.pendingApproval(run)
+                    approval = run
+                    return
+                }
                 run = try await update(run, .approve(approvalID))
             } else {
+                guard models.contains(run.model) else {
+                    _ = try await update(run, .block("本机模型不可用，请恢复模型后刷新。"))
+                    return
+                }
                 run = try await update(run, .start)
             }
             guard let attempt = run.attempt else { return }
@@ -559,8 +686,16 @@ struct ResearchView: View {
             do {
                 try Task.checkCancellation()
                 let action: ResearchRun.Action
-                if run.remote != nil { action = try await ResearchRemote.step(run) }
-                else { action = try await ResearchModel.step(run, cache: cache) }
+                if run.remote != nil {
+                    action = try await ResearchRemote.step(run, store: db, validate: {
+                        _ = try await checkedStore()
+                        try await validate(run)
+                    })
+                }
+                else {
+                    _ = try await db.claim(run)
+                    action = try await ResearchModel.step(run, cache: cache)
+                }
                 receipt = action
                 try Task.checkCancellation()
                 run = try await update(run, action)
@@ -569,6 +704,11 @@ struct ResearchView: View {
                 let action: ResearchRun.Action = Task.isCancelled
                     ? (cancelRequested ? .cancel : .pause) : .failed(attempt.id, run.remote == nil ? error.localizedDescription : "远程调用未完成或来源已变化。未确认的预留仍计入预算。")
                 let stopped = try await db.update(run, action, receipt: receipt)
+                if run.remote != nil {
+                    let pending = try await db.lookups()
+                    _ = try await checkedStore()
+                    lookups = pending
+                }
                 if let i = runs.firstIndex(where: { $0.id == run.id }) { runs[i] = stopped }
                 return
             }

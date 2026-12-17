@@ -55,13 +55,43 @@ actor OpenAIChatService {
 
     struct Usage: Decodable { let input_tokens, output_tokens, total_tokens: Int }
 
+    struct StoredResponse: Decodable {
+        struct Output: Decodable {
+            struct Part: Decodable { let type: String; let text: String? }
+            let type: String
+            let role, status, name, arguments: String?
+            let content: [Part]?
+        }
+        let id, object, model, status: String
+        let metadata: [String: String]
+        let usage: OpenAIChatService.Usage
+        let output: [Output]
+
+        var action: String? {
+            let items = output.filter { $0.type != "reasoning" }
+            guard status == "completed", items.count == 1, let item = items.first,
+                  item.type == "function_call", item.name == "submit_action", item.status == "completed"
+            else { return nil }
+            return item.arguments
+        }
+
+        var suggestion: String? {
+            let messages = output.filter { $0.type != "reasoning" }
+            guard status == "completed", messages.count == 1, let message = messages.first,
+                  message.type == "message", message.role == "assistant", message.status == "completed",
+                  let parts = message.content, parts.count == 1, parts.first?.type == "output_text"
+            else { return nil }
+            return parts.first?.text
+        }
+    }
+
     struct Storage: Sendable {
         let attempt: UUID
         let created: @Sendable (String, String) async throws -> Void
     }
 
     func generate(modelID: String, messages: [LocalChatMessage], configuration: OpenAIConfiguration,
-                  temperature: Float = 0.6, outputLimit: Int? = nil, storage: Storage? = nil,
+                  temperature: Float = 0.6, outputLimit: Int? = nil, storage: Storage? = nil, nativeAction: Bool = false,
                   onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
         guard !messages.contains(where: { $0.image != nil }) else {
             throw OpenAIError.message("Remote image input is not enabled in this version.")
@@ -70,6 +100,16 @@ actor OpenAIChatService {
         var body: [String: Any] = ["model": modelID, "stream": true]
         if let outputLimit {
             body[configuration.useResponses ? "max_output_tokens" : "max_completion_tokens"] = outputLimit
+        }
+        if nativeAction {
+            guard configuration.useResponses else { throw OpenAIError.message("当前端点不支持单动作工具。") }
+            let schema: [String: Any] = ["type": "object", "properties": ["action": ["type": "string"]],
+                                         "required": ["action"], "additionalProperties": true]
+            let tool: [String: Any] = ["type": "function", "name": "submit_action", "strict": false,
+                                       "parameters": schema, "description": "Submit the single JSON action requested by the prompt, including its arguments."]
+            body["tools"] = [tool]
+            body["tool_choice"] = ["type": "function", "name": "submit_action"]
+            body["parallel_tool_calls"] = false
         }
         if configuration.useResponses {
             body["input"] = history
@@ -112,7 +152,11 @@ actor OpenAIChatService {
         for try await byte in bytes {
             try Task.checkCancellation()
             guard let event = try parser.consume(byte) else { continue }
-            if event == "[DONE]" { completed = true; break }
+            if event == "[DONE]" {
+                guard !nativeAction && storage == nil else { throw OpenAIError.message("Missing final response.") }
+                completed = true
+                break
+            }
             guard let data = event.data(using: .utf8),
                   let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw OpenAIError.message("Malformed API stream event.")
@@ -153,6 +197,16 @@ actor OpenAIChatService {
                 case "response.completed":
                     completed = true
                     let response = value["response"] as? [String: Any]
+                    if nativeAction {
+                        let items = (response?["output"] as? [[String: Any]])?.filter { $0["type"] as? String != "reasoning" } ?? []
+                        if items.count == 1, let item = items.first, item["type"] as? String == "function_call",
+                           item["name"] as? String == "submit_action", item["status"] as? String == "completed",
+                           let arguments = item["arguments"] as? String {
+                            text = arguments
+                        } else {
+                            text = ""
+                        }
+                    }
                     let usage = response?["usage"] as? [String: Any]
                     promptTokens = usage?["input_tokens"] as? Int ?? 0
                     completionTokens = usage?["output_tokens"] as? Int ?? 0

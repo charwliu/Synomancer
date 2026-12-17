@@ -1,6 +1,72 @@
 import Foundation
 import SQLite3
 
+/// All callers operate inside the transaction that changes their domain checkpoint.
+/// The journal contains bindings and decisions, never prompts or book text.
+enum AgentLoop {
+    enum Tool: String, Sendable {
+        case local = "model.local", remote = "model.remote", translation = "translation.start"
+        case ask, fetch = "source.fetch", search = "source.search", report, verify
+    }
+
+    enum Stage: String {
+        case research = "RESEARCH", plan = "PLAN", verify = "VERIFY", translation = "TRANSLATION"
+
+        var allowed: Set<Tool> {
+            switch self {
+            case .research: [.ask, .fetch]
+            case .plan: [.report, .search]
+            case .verify: [.verify, .search]
+            case .translation: [.translation]
+            }
+        }
+    }
+
+    struct Proposal {
+        let tool: Tool
+        let arguments: [String: Any]
+
+        init(_ object: [String: Any], stage: Stage) throws {
+            guard let name = object["action"] as? String, let tool = Tool(rawValue: name) else {
+                throw AgentRunStore.Failure.attemptMismatch
+            }
+            try AgentLoop.authorize(tool, stage: stage)
+            let valid: Bool
+            switch tool {
+            case .ask: valid = object["question"] is String
+            case .fetch: valid = object["quote"] is String
+            case .search: valid = object["query"] is String
+            case .report: valid = object["claims"] is [[String: Any]]
+            case .verify: valid = object["verdicts"] is [String]
+            case .translation, .local, .remote: valid = false // require a user-created action
+            }
+            guard valid, object.count == 2 else { throw AgentRunStore.Failure.attemptMismatch }
+            self.tool = tool
+            arguments = object
+        }
+    }
+
+    static func authorize(_ tool: Tool, stage: Stage) throws {
+        guard stage.allowed.contains(tool) else { throw AgentRunStore.Failure.attemptMismatch }
+    }
+
+    static func enqueue(_ db: AgentRunDatabase, action: UUID, run: UUID, version: Int,
+                        tool: Tool, binding: String) throws {
+        try db.write("""
+            INSERT INTO agent_actions(id,run,version,tool,binding,state) VALUES(?,?,?,?,?,'pending')
+            """, [.text(action.uuidString), .text(run.uuidString), .integer(Int64(version)),
+                  .text(tool.rawValue), .text(binding)])
+    }
+
+    static func advance(_ db: AgentRunDatabase, action: UUID, from: String, to: String) throws {
+        try db.write("UPDATE agent_actions SET state=? WHERE id=? AND state=?",
+                     [.text(to), .text(action.uuidString), .text(from)])
+        guard try db.read("SELECT changes()", [], map: { $0.integer(0) }).first == 1 else {
+            throw AgentRunStore.Failure.attemptMismatch
+        }
+    }
+}
+
 struct AgentAttemptID: Equatable, Sendable {
     let account: String
     let run: UUID
@@ -91,28 +157,32 @@ actor AgentRunStore {
     /// Registers a previously authorized action before the execution adapter sends it.
     /// A nonnil delivery is the caller's accepted delivery manifest for the final action.
     func register(_ id: AgentAttemptID, reservation: Int64, delivery: String? = nil) throws {
+        try db.transaction { try Self.register(in: db, id, reservation: reservation, delivery: delivery) }
+    }
+
+    static func register(in db: AgentRunDatabase, _ id: AgentAttemptID, reservation: Int64, delivery: String? = nil) throws {
         guard reservation >= 0 else { throw Failure.invalidUsage }
-        try db.transaction {
-            let run = try db.read("""
-                SELECT phase, budget, (SELECT COALESCE(SUM(COALESCE(usage, reserved)), 0)
-                    FROM agent_attempts WHERE run = agent_runs.id)
-                FROM agent_runs WHERE id = ? AND account = ?
-                """, [.text(id.run.uuidString), .text(id.account)]) { row in
-                (row.text(0), row.integer(1), row.integer(2))
-            }.first
-            guard let run, run.0 == "ACTIVE" else { throw Failure.runClosed }
-            guard run.1 >= run.2, reservation <= run.1 - run.2 else { throw Failure.insufficientBudget }
-            try db.write("""
-                INSERT INTO agent_attempts (id, run, action, reserved, final_delivery) VALUES (?, ?, ?, ?, ?)
-                """, [.text(id.attempt.uuidString), .text(id.run.uuidString), .text(id.action.uuidString),
-                      .integer(reservation), .text(delivery)])
-        }
+        let run = try db.read("""
+            SELECT phase, budget, (SELECT COALESCE(SUM(COALESCE(usage, reserved)), 0)
+                FROM agent_attempts WHERE run = agent_runs.id)
+            FROM agent_runs WHERE id = ? AND account = ?
+            """, [.text(id.run.uuidString), .text(id.account)]) { row in
+            (row.text(0), row.integer(1), row.integer(2))
+        }.first
+        guard let run, run.0 == "ACTIVE" else { throw Failure.runClosed }
+        guard run.1 >= run.2, reservation <= run.1 - run.2 else { throw Failure.insufficientBudget }
+        try db.write("""
+            INSERT INTO agent_attempts (id, run, action, reserved, final_delivery) VALUES (?, ?, ?, ?, ?)
+            """, [.text(id.attempt.uuidString), .text(id.run.uuidString), .text(id.action.uuidString),
+                  .integer(reservation), .text(delivery)])
     }
 
     func record(_ receipt: AgentExecutionReceipt) throws {
         if let usage = receipt.finalUsage, usage < 0 { throw Failure.invalidUsage }
         try db.transaction {
             let attempt = try readAttempt(receipt.id)
+            if try !db.read("SELECT 1 FROM agent_events WHERE attempt=? AND kind='projected'",
+                            [.text(receipt.id.attempt.uuidString)], map: { $0.integer(0) }).isEmpty { return }
             try db.write("""
                 UPDATE agent_attempts SET
                     pending_result = COALESCE(pending_result, ?),
@@ -162,6 +232,7 @@ actor AgentRunStore {
         try db.read("""
             SELECT r.id, a.action, a.id FROM agent_attempts a JOIN agent_runs r ON r.id = a.run
             WHERE r.account = ? AND (a.usage IS NULL OR (r.phase = 'ACTIVE' AND a.result IS NULL))
+            AND NOT EXISTS(SELECT 1 FROM agent_events WHERE attempt=a.id AND kind='projected')
             ORDER BY a.rowid
             """, [.text(account)]) { row in
             guard let run = row.text(0).flatMap(UUID.init(uuidString:)),
@@ -249,6 +320,12 @@ final class AgentRunDatabase {
         try execute("""
             PRAGMA foreign_keys = ON;
             PRAGMA synchronous = FULL;
+            CREATE TABLE IF NOT EXISTS agent_actions (
+                id TEXT PRIMARY KEY, run TEXT NOT NULL, version INTEGER NOT NULL,
+                tool TEXT NOT NULL, binding TEXT NOT NULL, state TEXT NOT NULL,
+                attempt TEXT UNIQUE, proposal TEXT
+            );
+            CREATE INDEX IF NOT EXISTS agent_action_run ON agent_actions(run,version);
             CREATE TABLE IF NOT EXISTS agent_runs (
                 id TEXT PRIMARY KEY NOT NULL, account TEXT NOT NULL, budget INTEGER NOT NULL,
                 phase TEXT NOT NULL, delivery TEXT
