@@ -125,7 +125,9 @@ struct ReaderBookFolderView: View {
                                             }
                                         }
                                         Spacer()
-                                        if listing.writable {
+                                        if entry.requiresDownload {
+                                            Label("下载后登记", systemImage: "icloud.and.arrow.down").font(.caption)
+                                        } else if listing.writable {
                                             Text(entry.registered ? "已登记" : "待登记").font(.caption)
                                         }
                                         if opening == entry.id {
@@ -158,12 +160,14 @@ struct ReaderBookFolderView: View {
                 ContentUnavailableView {
                     Label("Book Folder", systemImage: "folder")
                 } description: {
-                    Text("设置可写目录收书，或选择只读目录原地阅读。")
+                    Text(location.isEmpty
+                         ? "选择可写主目录后，新书将收进 Inbox。只想原地阅读可选只读目录。分类目录不会另建 Inbox。"
+                         : "分类目录暂不可用。请检查文件提供方或切换到主目录。")
                 } actions: {
                     if !categories.isEmpty || !location.isEmpty { locationMenu }
-                    if readOnlyShelf {
+                    if location.isEmpty && readOnlyShelf {
                         Button("核验并重新授权书架…") { renewingShelf = true }.disabled(work != nil)
-                    } else {
+                    } else if location.isEmpty {
                         Button("设置收书目录…") { explainInbox = true }.disabled(work != nil)
                         Button("选择只读目录…") { writable = false; choosingFolder = true }.disabled(work != nil)
                     }

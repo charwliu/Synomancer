@@ -141,6 +141,7 @@ enum ReaderBookFolder {
         var bookmark: Data?
         var location = ""
         var registered = false
+        var requiresDownload = false
         var fingerprint: String?
         var identity: FileIdentity?
         var inInbox: Bool { location.isEmpty && relativePath.hasPrefix("Inbox/") }
@@ -266,7 +267,7 @@ enum ReaderBookFolder {
     }
 
     static func list(in folder: URL, checkCancellation: () throws -> Void) throws -> Listing {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .ubiquitousItemDownloadingStatusKey]
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
               FileManager.default.isReadableFile(atPath: folder.path),
               let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
@@ -281,7 +282,8 @@ enum ReaderBookFolder {
                   values.isRegularFile == true, values.isSymbolicLink != true else { continue }
             let path = file.standardizedFileURL.pathComponents
             guard path.starts(with: prefix), path.count > prefix.count else { continue }
-            entries.append(.init(relativePath: path.dropFirst(prefix.count).joined(separator: "/"), format: format))
+            entries.append(.init(relativePath: path.dropFirst(prefix.count).joined(separator: "/"), format: format,
+                                 requiresDownload: values.ubiquitousItemDownloadingStatus == .notDownloaded))
         }
         entries.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
         return .init(name: folder.lastPathComponent, entries: entries)

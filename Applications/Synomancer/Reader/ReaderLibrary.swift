@@ -5535,7 +5535,7 @@ actor ReaderLibrary {
                 let entry = result.entries[index]
                 result.entries[index].bookmark = folder.bookmark
                 result.entries[index].location = location
-                if let id = paths[ReaderBookFolder.Reference(location, entry.relativePath).key],
+                if !entry.requiresDownload, let id = paths[ReaderBookFolder.Reference(location, entry.relativePath).key],
                    let file = try? ReaderBookFolder.file(entry.relativePath, in: url) {
                     if let identity = try? ReaderBookFolder.FileIdentity(file),
                        (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == id,
@@ -5555,7 +5555,7 @@ actor ReaderLibrary {
         // Only resume publications that reached the journaled target. Other external files wait for the user.
         for index in listing.entries.indices {
             let entry = listing.entries[index]
-            guard entry.inInbox, !entry.registered, let fingerprint = pending[entry.relativePath] else { continue }
+            guard entry.inInbox, !entry.requiresDownload, !entry.registered, let fingerprint = pending[entry.relativePath] else { continue }
             do {
                 _ = try await openBookFolderEntry(entry, expected: fingerprint)
                 listing.entries[index].registered = true
@@ -5574,6 +5574,11 @@ actor ReaderLibrary {
         let partition = partitionRevision
         guard entry.bookmark == nil || entry.bookmark == folder.bookmark else { throw ReaderBookFolder.Failure.unavailable }
         let original = try ReaderBookFolder.file(entry.relativePath, in: folder.access.url)
+        if (try? original.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus) == .notDownloaded {
+            guard expected == nil else { throw ReaderBookFolder.Failure.fileUnavailable }
+            try Task.checkCancellation()
+            try FileManager.default.startDownloadingUbiquitousItem(at: original)
+        }
         let source = ReaderImportSource(original, folderAccess: folder.access)
         let (file, fingerprint, size) = try await source.coordinatedRead { url, checkCancellation in
             try ReaderBookFolder.validateFile(url)
