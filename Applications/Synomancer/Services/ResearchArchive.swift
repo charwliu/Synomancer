@@ -98,6 +98,21 @@ struct ResearchArchive: Identifiable, Sendable {
         return [text, text.removingPercentEncoding ?? text].contains { $0.range(of: pattern, options: .regularExpression) != nil }
     }
 
+    static func journal(_ run: ResearchRun) throws -> Data {
+        let snapshot = try prepare(run, stateOnly: true)
+        struct Entry: Encodable {
+            let run: UUID
+            let sequence: Int
+            let event: String
+        }
+        var result = Data()
+        for (index, event) in snapshot.state.events.enumerated() {
+            result += try encode(Entry(run: run.id, sequence: index + 1, event: event))
+            result.append(10)
+        }
+        return result
+    }
+
     static func prepare(_ run: ResearchRun, stateOnly: Bool = false) throws -> Self {
         try run.validateCheckpoint()
         let restricted = run.sources.contains { $0.reference != nil } || run.needsValidation == true
@@ -107,7 +122,8 @@ struct ResearchArchive: Identifiable, Sendable {
         var files = [String: Data]()
         let omission: String?
         if restricted || unsafe || stateOnly {
-            omission = restricted ? "知识库来源不跨设备导出，仅保留状态。" :
+            let excluded = run.sources.indices.filter { run.sources[$0].reference != nil }.map { String($0 + 1) }
+            omission = restricted ? "知识库来源不跨设备导出，仅保留状态。受限来源编号 " + excluded.joined(separator: "、") :
                 unsafe ? "检测到疑似凭据或本机路径，仅保留状态。" : "用户选择仅导出状态。"
         } else if let frozen = run.delivery {
             let result = try artifacts(run, sequence: run.revision)

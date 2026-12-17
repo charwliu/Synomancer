@@ -48,6 +48,9 @@ struct ResearchArchiveTests {
         let delivered = try Archive.prepare(restored)
         precondition(delivered.verified && delivered.state.checkpoint_seq == pending.state.checkpoint_seq + 1)
         precondition(!delivered.files.values.contains { String(decoding: $0, as: UTF8.self).contains("额外文本") })
+        let journal = try Archive.journal(restored)
+        let events = String(decoding: journal, as: UTF8.self)
+        precondition(events.split(separator: "\n").count == 3 && !events.contains(run.goal) && !events.contains("减少"))
         let partial = try Archive.prepare(restored, stateOnly: true)
         precondition(!partial.verified && partial.state.status == .done && partial.files.count == 2)
         if CommandLine.arguments.count == 3 {

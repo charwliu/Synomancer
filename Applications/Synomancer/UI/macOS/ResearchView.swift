@@ -14,6 +14,7 @@ struct ResearchView: View {
     @State private var remoteOptions: [ResearchRemote.Option] = []
     @State private var remoteID = ""
     @State private var tokenBudget = 50000
+    @State private var savingReport: ResearchRun?
     @State private var approval: ResearchRun?
     private var option: ResearchRemote.Option? { remoteOptions.first { $0.id == remoteID } }
     @State private var goal = ""
@@ -146,6 +147,13 @@ struct ResearchView: View {
                 }
             }.padding().frame(width: 620, height: 540).disabled(work != nil).interactiveDismissDisabled(work != nil)
         }
+        .sheet(item: $savingReport) { report in
+            if let scope, let store {
+                ResearchNotePreview(run: report, scope: scope, store: store) {
+                    feedback = "已保存笔记。"
+                }
+            }
+        }
         .sheet(item: $approval) { run in approvalView(run) }
         .interactiveDismissDisabled(work != nil)
         .onChange(of: selected) { answer = "" }
@@ -272,6 +280,16 @@ struct ResearchView: View {
         controls(run)
         Menu("导出运行归档") {
             Button("预览允许导出的产物") { previewArchive(run, stateOnly: false) }
+            Button("另存脱敏轮次日志…") {
+                launch {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "events.jsonl"
+                    guard await panel.begin() == .OK, let url = panel.url else { return }
+                    let current = try await checkedStore().current(run)
+                    let journal = try ResearchArchive.journal(current)
+                    try journal.write(to: url, options: .atomic)
+                }
+            }
             Button("仅导出状态和轨迹") { previewArchive(run, stateOnly: true) }
         }.fixedSize().disabled(work != nil)
         if run.terminal {
@@ -347,6 +365,13 @@ struct ResearchView: View {
         if run.phase == .done {
             HStack {
                 Button("导出 Markdown") { launch { try await export(run) } }
+                Button("预览追加或选存证据…") {
+                    launch {
+                        let current = try await checkedStore().current(run)
+                        try await validate(current)
+                        savingReport = current
+                    }
+                }
                 Button("保存为普通笔记") {
                     launch {
                         let db = try await checkedStore()
@@ -600,6 +625,89 @@ struct ResearchView: View {
         let current = try await db.current(run)
         try await validate(current)
         try Data(current.markdown.utf8).write(to: url, options: .atomic)
+    }
+}
+
+private struct ResearchNotePreview: View {
+    let run: ResearchRun
+    let scope: UUID
+    let store: ResearchStore
+    let saved: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var notes = [ReaderNoteRevision]()
+    @State private var target: UUID?
+    @State private var selected = Set<Int>()
+    @State private var evidenceOnly = false
+    @State private var operation = UUID()
+    @State private var issue: String?
+    @State private var busy = false
+
+    private var base: ReaderNoteRevision? { notes.first { $0.id == target } }
+    private var content: String {
+        let prefix = base.map { $0.markdown + "\n\n" } ?? ""
+        guard evidenceOnly else { return prefix + run.markdown }
+        var text = prefix + "## 研究证据\n"
+        for index in selected.sorted() where run.evidence.indices.contains(index) {
+            let item = run.evidence[index]
+            let title = run.sources[index].title
+            let value = "[\(index + 1)] \(title)\n版本 \(item.version) · 偏移 \(item.offset)\n" + item.quote
+            text += "\n" + value.components(separatedBy: .newlines).map { "    " + $0 }.joined(separator: "\n") + "\n"
+        }
+        return text
+    }
+    var body: some View {
+        VStack(alignment: .leading) {
+            Picker("保存位置", selection: $target) {
+                Text("新建笔记").tag(UUID?.none)
+                ForEach(notes) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+            }
+            Toggle("仅保存所选证据", isOn: $evidenceOnly)
+            if evidenceOnly {
+                ForEach(run.evidence.indices, id: \.self) { index in
+                    Toggle(run.sources[index].title, isOn: Binding(get: { selected.contains(index) }, set: { value in
+                        if value { selected.insert(index) } else { selected.remove(index) }
+                    }))
+                }
+            }
+            ScrollView {
+                Text(verbatim: content).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+            if content.utf8.count > ReaderNoteRevision.maximumBodyBytes {
+                Text("超过笔记长度限制，请减少证据或导出完整 Markdown。").foregroundStyle(.orange)
+            }
+            HStack {
+                Button("取消") { dismiss() }
+                Spacer()
+                Button("保存预览内容") { save() }
+                    .disabled((evidenceOnly && selected.isEmpty) || content.utf8.count > ReaderNoteRevision.maximumBodyBytes)
+            }
+        }.padding().frame(width: 600, height: 550).disabled(busy)
+        .interactiveDismissDisabled(busy)
+        .task {
+            do { notes = try await ReaderLibrary.shared.answerTargets(scope: scope) }
+            catch { issue = error.localizedDescription }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderLibrary.partitionChanged).receive(on: RunLoop.main)) { _ in dismiss() }
+    }
+
+    private func save() {
+        let destination = base
+        let data = Data(content.utf8)
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let current = try await store.current(run)
+                let selections = current.sources.compactMap { source in source.reference.map { ($0, source.text) } }
+                if !selections.isEmpty { try await ReaderLibrary.shared.validateKnowledge(scope: scope, selections: selections) }
+                let full = destination == nil && !evidenceOnly
+                try await ReaderLibrary.shared.saveResearchNote(scope: scope, note: destination?.noteID ?? (full ? run.noteID : operation),
+                    revision: full ? run.revisionID : operation, title: destination?.title ?? run.goal, body: data, target: destination)
+                saved()
+                dismiss()
+            } catch { issue = error.localizedDescription }
+        }
     }
 }
 

@@ -164,6 +164,21 @@ struct ReaderLibraryTests {
             } catch ReaderFailure.cloudAccountChanged {}
             let notes = try await reopened.personalNotes()
             precondition(notes.count == 1 && notes[0].versions.count == 1 && notes[0].current.source == data)
+            let base = notes[0].current
+            let next = try await reopened.researchLocation().scope
+            let appended = data + Data("\n\n## 新证据".utf8)
+            let operation = UUID()
+            for _ in 0..<2 {
+                try await reopened.saveResearchNote(scope: next, note: note, revision: operation,
+                    title: base.title, body: appended, target: base)
+            }
+            do {
+                try await reopened.saveResearchNote(scope: next, note: note, revision: UUID(),
+                    title: base.title, body: appended, target: base)
+                preconditionFailure("Stale report preview")
+            } catch ReaderNoteError.versionsChanged {}
+            let after = try await reopened.personalNotes()
+            precondition(after[0].current.source == appended && after[0].versions.count == 1)
             print("PASS research note idempotence, revision persistence and stale scope")
             return
         }

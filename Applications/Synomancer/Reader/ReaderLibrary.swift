@@ -219,9 +219,17 @@ actor ReaderLibrary {
         (try root().appending(path: "OfflineResearch.sqlite"), partitionRevision)
     }
 
-    func saveResearchNote(scope: UUID, note: UUID, revision: UUID, title: String, body: Data) throws {
+    func saveResearchNote(scope: UUID, note: UUID, revision: UUID, title: String, body: Data,
+                          target: ReaderNoteRevision? = nil) throws {
         guard partitionRevision == scope else { throw ReaderFailure.cloudAccountChanged }
-        _ = try savePersonalNote(noteID: note, revisionID: revision, baseID: nil, title: title, source: body, confirmedResult: true)
+        if let target {
+            guard target.noteID == note, target.title == title, !target.isPrivate,
+                  body.starts(with: target.source + Data("\n\n".utf8)),
+                  ReaderAIAnswer.unclosedCodeFence(in: target.markdown) == nil else { throw ReaderNoteError.versionsChanged }
+            try validatePublicNote(target)
+        }
+        _ = try savePersonalNote(noteID: note, revisionID: revision, baseID: target?.id, title: title, source: body,
+                                 resolving: target.map { Set([$0.id]) }, confirmedResult: true)
     }
 
     func activeCloudPartition() -> String? { partition }
