@@ -12,11 +12,19 @@ struct ResearchNetworkTests {
         }
         for ip: UInt32 in [0, 0x7f000001, 0x7fffffff, 0x0a010203, 0x64400001, 0x647fffff, 0xa9fe0001,
                            0xac100001, 0xac1fffff, 0xc0a80001, 0xc6120001, 0xc0000201, 0xe0000001, 0xffffffff] {
-            precondition(research_public_ipv4(ip) == 0)
+            precondition(research_public_ipv4(ip) == 0 && !SnapshotHTTP.allowed(ip))
         }
         precondition(research_public_ipv4(0x08080808) == 1)
         let html = "<head><script>private</script></head><p>A &amp; B</p><script>alert(1)</script><div>甲</div>"
         precondition(ResearchWeb.staticText(html) == "A & B\n甲")
+        let decoded = try SnapshotHTTP.decode(Data(("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html).utf8))
+        precondition(decoded == "A & B\n甲" && SnapshotHTTP.allowed(0x08080808))
+        for sample in ["302 Found\r\nLocation: https://example.org", "200 OK\r\nContent-Type: image/png",
+                       "200 OK\r\nContent-Type: text/plain\r\nContent-Length: 222",
+                       "200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked"] {
+            do { _ = try SnapshotHTTP.decode(Data(("HTTP/1.1 " + sample + "\r\n\r\nx").utf8)); fatalError() }
+            catch is ResearchFailure {}
+        }
         let response = #"["q",[],[],["file:///tmp/a","https://127.0.0.1/","https://example.org/a#s"]]"#
         let links = try ResearchWeb.searchResults(response)
         precondition(links.map(\.absoluteString) == ["https://example.org/a"])

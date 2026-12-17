@@ -6181,7 +6181,12 @@ extension ReaderLibrary {
     }
 
     func registerWebSnapshot(scope: UUID, page: ReaderWebSnapshot) throws {
-        try knowledgeDatabase(scope).insertSnapshot(page)
+        let db = try knowledgeDatabase(scope)
+        try db.transaction {
+            try Task.checkCancellation()
+            try db.insertSnapshot(page)
+            try Task.checkCancellation()
+        }
     }
 
     func webSnapshot(scope: UUID, id: UUID) throws -> ReaderWebSnapshot {

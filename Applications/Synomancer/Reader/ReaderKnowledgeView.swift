@@ -611,60 +611,59 @@ private struct ReaderSnapshotImport: View {
                 Text(target == nil ? "添加网页快照" : "更新网页快照").font(.headline)
                 Spacer()
                 if work != nil { ProgressView().controlSize(.small) }
-                Button("取消") { dismiss() }
+                Button("取消") { work?.cancel(); dismiss() }
             }
-            if let target {
-                Text("仅更新「\(target.base.name)」中的此成员。保留旧快照和既有引用，其他知识库不变。").font(.callout)
-                Text("原快照 · \(target.original.title) · \(target.original.captured.formatted())").font(.caption)
-            } else {
-                Text("确认后快照保存在本机，即使取消编辑知识库也会保留。").font(.callout)
-            }
-            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
-            if let preview {
-                Text(verbatim: preview.title).font(.headline)
-                ReaderSnapshotBody(page: preview)
-                HStack {
-                    Button("返回") { self.preview = nil; issue = nil }
-                    Spacer()
-                    Button(target == nil ? "确认保存快照" : "确认新修订") {
-                        run {
-                            let updated: ReaderKnowledgeBase?
-                            if let target {
-                                updated = try await ReaderLibrary.shared.reviseWebSnapshot(
-                                    scope: scope, base: target.base, entry: target.entry, page: preview)
-                            } else {
-                                try await ReaderLibrary.shared.registerWebSnapshot(scope: scope, page: preview)
-                                updated = nil
+            Group {
+                if let target {
+                    Text("仅更新「\(target.base.name)」中的此成员。保留旧快照和既有引用，其他知识库不变。").font(.callout)
+                    Text("原快照 · \(target.original.title) · \(target.original.captured.formatted())").font(.caption)
+                } else {
+                    Text("确认后快照保存在本机，即使取消编辑知识库也会保留。").font(.callout)
+                }
+                if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+                if let preview {
+                    Text(verbatim: preview.title).font(.headline)
+                    ReaderSnapshotBody(page: preview)
+                    HStack {
+                        Button("返回") { self.preview = nil; issue = nil }
+                        Spacer()
+                        Button(target == nil ? "确认保存快照" : "确认新修订") {
+                            run {
+                                let updated: ReaderKnowledgeBase?
+                                if let target {
+                                    updated = try await ReaderLibrary.shared.reviseWebSnapshot(
+                                        scope: scope, base: target.base, entry: target.entry, page: preview)
+                                } else {
+                                    try await ReaderLibrary.shared.registerWebSnapshot(scope: scope, page: preview)
+                                    updated = nil
+                                }
+                                guard account == ReaderCloudController.shared.libraryRevision, !Task.isCancelled else { return }
+                                saved(preview, updated)
+                                dismiss()
                             }
-                            guard account == ReaderCloudController.shared.libraryRevision, !Task.isCancelled else { return }
-                            saved(preview, updated)
-                            dismiss()
                         }
                     }
-                }
-            } else {
-                TextField("公开 HTTPS 网址", text: $address).disabled(target != nil)
-                TextField("标题", text: $title)
-                #if os(macOS)
-                Button(target == nil ? "联网获取静态正文并预览" : "重新获取静态正文并预览") {
-                    run {
-                        let url = try ReaderWebSnapshot.publicURL(address.trimmingCharacters(in: .whitespacesAndNewlines))
-                        let response = try await ResearchWeb.fetch(url, search: false)
-                        try Task.checkCancellation()
-                        preview = try ReaderWebSnapshot(address: url.absoluteString, title: title.isEmpty ? url.host() ?? "" : title,
-                                                        text: response.text, captured: response.fetched, fetched: true)
+                } else {
+                    TextField("公开 HTTPS 网址", text: $address).disabled(target != nil)
+                    TextField("标题", text: $title)
+                    Button(target == nil ? "联网获取静态正文并预览" : "重新获取静态正文并预览") {
+                        run {
+                            let url = try ReaderWebSnapshot.publicURL(address.trimmingCharacters(in: .whitespacesAndNewlines))
+                            let response = try await ResearchWeb.fetch(url, search: false)
+                            try Task.checkCancellation()
+                            preview = try ReaderWebSnapshot(address: url.absoluteString, title: title.isEmpty ? url.host() ?? "" : title,
+                                                            text: response.text, captured: response.fetched, fetched: true)
+                        }
                     }
+                    Text("手动粘贴静态正文").font(.callout)
+                    TextEditor(text: $text).border(.secondary)
+                    Button("预览粘贴内容") {
+                        run { preview = try ReaderWebSnapshot(address: address, title: title, text: text) }
+                    }.disabled(text.isEmpty)
                 }
-                #endif
-                Text("手动粘贴静态正文").font(.callout)
-                TextEditor(text: $text).border(.secondary)
-                Button("预览粘贴内容") {
-                    run { preview = try ReaderWebSnapshot(address: address, title: title, text: text) }
-                }.disabled(text.isEmpty)
-            }
+            }.disabled(work != nil)
         }
         .padding()
-        .disabled(work != nil)
         .interactiveDismissDisabled(work != nil)
         .onAppear {
             if let target, address.isEmpty {
