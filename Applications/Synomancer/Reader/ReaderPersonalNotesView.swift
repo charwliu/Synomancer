@@ -1902,6 +1902,18 @@ fileprivate final class ReaderNoteEditing {
         }
     }
 
+    func recoverAssemblySources(expected: UUID) async throws {
+        let revision = try await savedVersionForAI()
+        guard revision.id == expected else { throw ReaderNoteError.versionsChanged }
+        saving = true
+        defer {
+            saving = false
+            if hasEdits { scheduleSave() }
+        }
+        base = try await library.recoverAssemblySources(noteID: revision.noteID, baseID: revision.id)
+        Self.didSave()
+    }
+
     func appendAttachment(_ source: ReaderImportSource) async throws {
         let revision = try await savedVersionForAI()
         saving = true
@@ -2170,6 +2182,7 @@ private struct ReaderNoteEditor: View {
     @State private var openingCitation: CitationTask?
     @State private var searchingSource: SourceSearchRequest?
     @State private var sourceSearch: ReaderNoteSourceSearch?
+    @State private var recoveryIssue: String?
     @State private var sourceSearchError: String?
     @State private var sourceTextPrompt: SourceTextPrompt?
     @State private var pendingSourceSearch: SourceSearchRequest?
@@ -2703,7 +2716,24 @@ private struct ReaderNoteEditor: View {
             DisclosureGroup("组稿出处核对") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        if base.hasUnmappedAssembly { Text("部分出处缺少唯一映射，请核对正文。").foregroundStyle(.orange) }
+                        if base.hasUnmappedAssembly || base.assemblySources?.contains(where: { $0.passage(in: base.source) == nil }) == true {
+                            Text("部分出处待核对。仅恢复与历史修订唯一匹配的引文，正文保持不变。").foregroundStyle(.orange)
+                            Button("从历史修订恢复出处") {
+                                let editor = editing
+                                let account = ReaderCloudController.shared.libraryRevision
+                                recoveryIssue = nil
+                                Task {
+                                    guard account == ReaderCloudController.shared.libraryRevision else { return }
+                                    do { try await editor.recoverAssemblySources(expected: base.id) }
+                                    catch {
+                                        guard account == ReaderCloudController.shared.libraryRevision,
+                                              editing.base.id == base.id else { return }
+                                        recoveryIssue = error.localizedDescription
+                                    }
+                                }
+                            }.disabled(editing.saving || editing.hasEdits || versions.count > 1)
+                            if let recoveryIssue { Text(verbatim: recoveryIssue).foregroundStyle(.secondary) }
+                        }
                         ForEach(base.assemblySources ?? []) { source in
                             assemblyRow(source, base: base)
                         }

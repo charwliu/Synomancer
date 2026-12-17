@@ -211,6 +211,12 @@ struct ReaderLibraryTests {
             try await checkGitHubNotes(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--writing-recovery" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkWritingRecovery(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--writing-permissions" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -6905,6 +6911,7 @@ struct ReaderLibraryTests {
         try await checkBookExcerpts(in: root)
         try await checkOfflineWriting(in: root.appending(path: "Offline Writing"))
         try await checkWritingPermissions(in: root.appending(path: "Writing Permissions"))
+        try await checkWritingRecovery(in: root.appending(path: "Writing Recovery"))
         try await checkScannedBookExcerpts(in: root)
         try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
@@ -7422,6 +7429,150 @@ struct ReaderLibraryTests {
         }
         pdf.closePDF()
         return url
+    }
+
+    private static func checkWritingRecovery(in root: URL) async throws {
+        let host = root.appending(path: "Host")
+        let library = ReaderLibrary(root: host)
+        let scope = try await library.researchLocation().scope
+        let card = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "来源卡片", source: Data("原文🙂".utf8))
+        let project = try await library.savePARA(scope: scope, group: .init(
+            details: .init(id: UUID(), category: .project, name: "恢复"), members: [.note(card.noteID)]), expected: nil)
+        let outline = ReaderAssembly(project: project, title: "草稿", parts: [
+            .init(noteID: card.noteID, revision: card.id, block: 0)])
+        let preview = try await library.previewAssembly(scope: scope, draft: outline)
+        let draft = try await library.saveAssembly(scope: scope, preview: preview)
+        let original = draft.assemblySources!.first!
+        let folder = root.appending(path: "Markdown")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let db = try ReaderDatabase(url: host.appending(path: "Library.sqlite"))
+        let file = folder.appending(path: ReaderMarkdownWorkspace.filename(for: draft.noteID))
+        func reconcile() throws {
+            let result = try ReaderMarkdownWorkspace.reconcile(in: folder, database: db)
+            precondition(result.issue == nil)
+        }
+        func current(_ store: ReaderLibrary) async throws -> ReaderNoteRevision {
+            let notes = try await store.personalNotes()
+            let note = notes.first { $0.id == draft.noteID }!
+            precondition(note.versions.count == 1)
+            return note.current
+        }
+        func deliver(_ revisions: [ReaderNoteRevision], to store: ReaderLibrary, cursor: UInt8) async throws {
+            let records = try revisions.map { try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString) }
+            _ = try await store.applyCloudCatalogPage(records, account: "writing", checkpoint: Data([cursor]))
+        }
+        try reconcile()
+        let duplicate = draft.source + Data("\n\n".utf8) + Data(original.passage(in: draft.source)!)
+        try duplicate.write(to: file, options: .atomic)
+        try reconcile()
+        let ambiguous = try await current(library)
+        precondition(ambiguous.hasUnmappedAssembly)
+        do {
+            _ = try await library.recoverAssemblySources(noteID: draft.noteID, baseID: ambiguous.id)
+            preconditionFailure("Repaired duplicate quote")
+        } catch is ReaderKnowledgeError {}
+        try await library.trashPersonalNote(card.noteID)
+        do {
+            _ = try await library.prepareNoteExport(ambiguous)
+            preconditionFailure("Duplicating a quote bypassed revocation")
+        } catch ReaderNoteError.unavailable {}
+        let active = try await library.paraCatalog(scope: scope).groups.first!
+        let materials = try await library.comparisonMaterials(scope: scope, project: active)
+        let selection = materials.first { $0.member == .note(draft.noteID) }!
+        let quoteIndex = ambiguous.blocks.firstIndex {
+            String(decoding: ambiguous.source[$0.start..<$0.end], as: UTF8.self).contains("原文🙂")
+        }!
+        do {
+            _ = try await library.comparisonEvidence(scope: scope, project: active,
+                row: .init(material: selection, unit: quoteIndex + 1))
+            preconditionFailure("Selecting a duplicated quote without its label bypassed revocation")
+        } catch ReaderNoteError.unavailable {}
+        let edited = Data("外部编辑\r\n\r\n".utf8) + draft.source
+        try edited.write(to: file, options: .atomic)
+        try reconcile()
+        let moved = try await current(library)
+        precondition(moved.source == edited && moved.hasUnmappedAssembly)
+        do {
+            _ = try await library.recoverAssemblySources(noteID: draft.noteID, baseID: moved.id)
+            preconditionFailure("Recovered revoked card")
+        } catch is ReaderKnowledgeError {}
+        try await library.restoreTrashedPersonalNote(card.noteID)
+        let restored = try await library.recoverAssemblySources(noteID: draft.noteID, baseID: moved.id)
+        precondition(restored.parents == [moved.id] && restored.source == edited && !restored.hasUnmappedAssembly)
+        precondition(restored.assemblySources?.first?.citation == original.citation)
+        try reconcile()
+        let bytes = try Data(contentsOf: file)
+        precondition(bytes == edited)
+        do {
+            _ = try await library.recoverAssemblySources(noteID: draft.noteID, baseID: moved.id)
+            preconditionFailure("Stale recovery committed")
+        } catch ReaderNoteError.versionsChanged {}
+        print("PASS external duplicate, revoked source, exact recovery, stale editor and byte-identical Markdown")
+
+        let damagedPeer = ReaderLibrary(root: root.appending(path: "Damaged"))
+        var invalid = original
+        invalid.bytes = (draft.source.count + 1)..<(draft.source.count + 5)
+        let damaged = try ReaderNoteRevision(noteID: draft.noteID, parents: [draft], title: draft.title,
+                                             source: draft.source, restoringAssembly: [invalid])
+        try await deliver([card, draft, damaged], to: damagedPeer, cursor: 1)
+        do {
+            _ = try await damagedPeer.prepareNoteExport(damaged)
+            preconditionFailure("Out-of-range reference skipped permission checks")
+        } catch ReaderNoteError.invalidExcerpt {}
+        let fixed = try await damagedPeer.recoverAssemblySources(noteID: draft.noteID, baseID: damaged.id)
+        precondition(fixed.source == damaged.source && fixed.assemblySources == draft.assemblySources)
+
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        var legacyJSON = try JSONSerialization.jsonObject(with: moved.encodedForStorage()) as! [String: Any]
+        legacyJSON.removeValue(forKey: "assemblySources")
+        let legacy = try JSONDecoder().decode(ReaderNoteRevision.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+        precondition(legacy.source == moved.source && legacy.assemblySources == nil)
+        try await deliver([legacy], to: peer, cursor: 1)
+        try await deliver([ambiguous, draft], to: peer, cursor: 2)
+        let waiting = try await current(peer)
+        precondition(waiting.id == legacy.id && waiting.hasUnmappedAssembly)
+        do {
+            _ = try await peer.recoverAssemblySources(noteID: draft.noteID, baseID: legacy.id)
+            preconditionFailure("Recovered without the original card")
+        } catch is ReaderKnowledgeError {}
+        try await deliver([card], to: peer, cursor: 3)
+        let repaired = try await peer.recoverAssemblySources(noteID: draft.noteID, baseID: legacy.id)
+        precondition(repaired.source == edited && repaired.assemblySources == restored.assemblySources)
+        let standalone = try await peer.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: draft.title, source: edited)
+        do {
+            _ = try await peer.recoverAssemblySources(noteID: standalone.noteID, baseID: standalone.id)
+            preconditionFailure("Matched unrelated note by title or body")
+        } catch is ReaderKnowledgeError {}
+        let reopened = ReaderLibrary(root: root.appending(path: "Peer"))
+        let persisted = try await current(reopened)
+        let check = try await reopened.assemblyChecklist(persisted)
+        precondition(persisted.id == repaired.id && check.count == 1 && check[0].hasPrefix("可核对"))
+        print("PASS child before parent, legacy metadata loss, late source and persisted recovery")
+
+        let replica = ReaderLibrary(root: root.appending(path: "Replica"))
+        try await deliver([draft, card], to: replica, cursor: 1)
+        let (answer, _, _) = makeAINoteProvenanceFixture()
+        let left = try await replica.appendAIAnswer(answer, to: draft.noteID, baseID: draft.id, operation: UUID()).revision
+        let other = ReaderLibrary(root: root.appending(path: "Other"))
+        try await deliver([draft, card], to: other, cursor: 1)
+        let right = try await other.appendAIAnswer(answer, to: draft.noteID, baseID: draft.id, operation: UUID()).revision
+        try await deliver([right], to: replica, cursor: 2)
+        try await deliver([left], to: other, cursor: 2)
+        let merged = try await current(replica)
+        let converged = try await current(other)
+        precondition(merged == converged && merged.parents.count == 2 && merged.assemblySources == draft.assemblySources)
+        let modern = try merged.encodedForStorage()
+        var old = try JSONSerialization.jsonObject(with: modern) as! [String: Any]
+        old.removeValue(forKey: "assemblySources")
+        let oldBytes = try JSONSerialization.data(withJSONObject: old)
+        for (a, b) in [(modern, oldBytes), (oldBytes, modern)] {
+            let combined = try ReaderCloudMerge.coalescingNoteRevisions(a, b)!
+            let result = try JSONDecoder().decode(ReaderNoteRevision.self, from: combined)
+            precondition(result.source == merged.source && result.assemblySources == merged.assemblySources)
+        }
+        print("PASS concurrent append convergence and optional assembly metadata on deterministic merges")
     }
 
     private static func checkWritingPermissions(in root: URL) async throws {

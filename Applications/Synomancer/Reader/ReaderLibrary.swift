@@ -3574,8 +3574,15 @@ actor ReaderLibrary {
                 try validateExcerptSource(excerpt.draft)
             }
             for source in note.assemblySources ?? [] {
-                guard let bytes = source.bytes, bytes.overlaps(span) else { continue }
-                guard source.passage(in: note.source) != nil else { throw ReaderNoteError.invalidExcerpt }
+                if let bytes = source.bytes {
+                    guard source.passage(in: note.source) != nil else { throw ReaderNoteError.invalidExcerpt }
+                    guard bytes.overlaps(span) else { continue }
+                } else {
+                    // A duplicate can lose its unique location without losing the copied material.
+                    let marker = Data((ReaderAssembly.Source.marker + source.label).utf8)
+                    // The selected quote and its label are separate Markdown blocks.
+                    guard note.source.range(of: marker) != nil else { continue }
+                }
                 let cited = try citedNote(for: source.citation.target)
                 pending.append((cited.revision, cited.sourceBytes))
             }
@@ -5928,6 +5935,61 @@ extension ReaderLibrary {
         let cited = try citedNote(for: source.citation.target)
         try validateWritingSources(cited.revision, within: cited.sourceBytes)
         return cited
+    }
+
+    func recoverAssemblySources(noteID: UUID, baseID: UUID) throws -> ReaderNoteRevision {
+        let db = try store()
+        return try db.transaction {
+            let base = try currentSourceNote(noteID: noteID, revisionID: baseID)
+            guard !base.isPrivate, try db.hasActiveNote(noteID, publicOnly: true) else {
+                throw ReaderNoteError.unavailable
+            }
+            var sources = base.assemblySources ?? []
+            let valid = sources.filter { $0.passage(in: base.source) != nil }
+            let retained = Set(valid.map(\.id))
+            var candidates = [UUID: ReaderAssembly.Source]()
+            var ambiguous = Set<UUID>()
+            var pending = base.parents
+            var visited = Set<UUID>()
+            // Only the same note's ancestors can supply a missing association.
+            while let id = pending.popLast() {
+                try Task.checkCancellation()
+                guard visited.insert(id).inserted,
+                      let prior = try db.read(.noteRevision, id: id.uuidString, as: ReaderNoteRevision.self),
+                      prior.noteID == noteID, !prior.isPrivate else { continue }
+                pending.append(contentsOf: prior.parents)
+                for source in prior.assemblySources ?? [] where !retained.contains(source.id) {
+                    let candidate = source.relocated(from: prior.source, to: base.source)
+                    guard let bytes = candidate.bytes,
+                          !valid.contains(where: { $0.bytes?.overlaps(bytes) == true }) else { continue }
+                    if let previous = candidates[source.id], previous != candidate {
+                        ambiguous.insert(source.id)
+                    }
+                    candidates[source.id] = candidate
+                }
+            }
+            var recovered = 0
+            for candidate in candidates.values where !ambiguous.contains(candidate.id) {
+                guard let bytes = candidate.bytes,
+                      !candidates.values.contains(where: { $0.id != candidate.id && $0.bytes?.overlaps(bytes) == true })
+                else { continue }
+                do { _ = try checkAssemblySource(candidate, in: base) }
+                catch is CancellationError { throw CancellationError() }
+                catch { continue }
+                sources.removeAll { $0.id == candidate.id }
+                sources.append(candidate)
+                recovered += 1
+            }
+            guard recovered > 0 else {
+                throw ReaderKnowledgeError("未找到能唯一定位且可访问的历史出处。请检查原文、重复段落或同步状态。")
+            }
+            sources.sort { ($0.bytes?.lowerBound ?? Int.max) < ($1.bytes?.lowerBound ?? Int.max) }
+            let revision = try ReaderNoteRevision(noteID: noteID, parents: [base], title: base.title,
+                                                  source: base.source, restoringAssembly: sources)
+            try Task.checkCancellation()
+            try saveNoteRevision(revision, in: db)
+            return revision
+        }
     }
 
     func assemblyChecklist(_ revision: ReaderNoteRevision) throws -> [String] {

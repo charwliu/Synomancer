@@ -63,7 +63,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
          confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
          restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = [],
          updatingExcerpt: ReaderNoteExcerpt? = nil, bindingAISource: ReaderAINoteSourceBinding? = nil,
-         comparison: [ReaderComparison.Reference]? = nil, assembly: [ReaderAssembly.Source] = []) throws {
+         comparison: [ReaderComparison.Reference]? = nil, assembly: [ReaderAssembly.Source] = [],
+         restoringAssembly: [ReaderAssembly.Source]? = nil) throws {
         guard source.count <= Self.maximumBodyBytes else { throw ReaderNoteError.bodyTooLarge(source.count) }
         let titleBytes = title.utf8.count
         guard titleBytes <= Self.maximumTitleBytes else {
@@ -143,7 +144,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         let inherited = prior.map { parent in
             (parent.assemblySources ?? []).map { $0.relocated(from: parent.source, to: source) }
         } ?? []
-        assemblySources = inherited.isEmpty && assembly.isEmpty ? nil : inherited + assembly
+        assemblySources = restoringAssembly ?? (inherited.isEmpty && assembly.isEmpty ? nil : inherited + assembly)
         comparisonSources = comparison ?? (snapshot ?? parents.first)?.comparisonSources
         excerpts = kept.isEmpty ? nil : kept
         try validate()
