@@ -18,6 +18,8 @@ struct ResearchKnowledgeView: View {
     @State private var error: String?
     @State private var busy = false
     @State private var deleting = false
+    @State private var paraRequest: ReaderPARAView.Request?
+    @Environment(\.openWindow) private var openWindow
 
     private var base: ReaderKnowledgeBase? { bases.first { $0.id == selected } }
     private var unavailable: [ReaderKnowledgeBase.Entry] {
@@ -31,6 +33,12 @@ struct ResearchKnowledgeView: View {
                 Label("本机知识库", systemImage: "books.vertical").font(.title2.bold())
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                Menu("PARA 分组") {
+                    Button("查看全部分组") { paraRequest = .init(member: nil, scope: scope) }
+                    if let base {
+                        Button("将当前知识库加入分组…") { paraRequest = .init(member: .knowledge(base.id), scope: scope) }
+                    }
+                }.fixedSize().disabled(editing)
                 Button("完成") { dismiss() }.disabled(editing)
             }
             if let error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
@@ -53,6 +61,19 @@ struct ResearchKnowledgeView: View {
                         try await ReaderLibrary.shared.deleteKnowledge(scope: scope, base: base)
                         await reload(preferred: nil)
                     }
+                }
+            }
+        }
+        .sheet(item: $paraRequest) { request in
+            ReaderPARAView(request: request, account: ReaderCloudController.shared.libraryRevision) { destination in
+                let account = ReaderCloudController.shared.libraryRevision
+                switch destination {
+                case .knowledge(let base): perform { await reload(preferred: base.id) }
+                case .note(let id):
+                    ReaderLibraryPresentation.shared.enqueue(.note(id, account: account))
+                    openWindow(id: "reader-library")
+                case .book(let book):
+                    ReaderLibraryPresentation.route(.book(book), for: book, account: account, using: openWindow)
                 }
             }
         }

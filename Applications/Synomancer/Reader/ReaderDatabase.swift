@@ -227,6 +227,17 @@ final class ReaderDatabase {
                 relative_path TEXT NOT NULL UNIQUE,
                 PRIMARY KEY (book_id, generation)
             );
+            CREATE TABLE IF NOT EXISTS reader_workflow_collections (
+                id TEXT PRIMARY KEY NOT NULL,
+                definition BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reader_workflow_members (
+                collection_id TEXT NOT NULL,
+                member_key TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (collection_id, member_key),
+                UNIQUE (collection_id, position)
+            );
             CREATE TABLE IF NOT EXISTS reader_inbox_results (
                 operation TEXT PRIMARY KEY NOT NULL,
                 source_note TEXT NOT NULL,
@@ -2971,6 +2982,61 @@ extension ReaderDatabase {
 // Knowledge membership is account-local. Only references are stored here.
 // Never enqueue this table as a cloud record or copy source bodies into it.
 extension ReaderDatabase {
+    func paraGroups() throws -> [ReaderPARA.Group] {
+        try withStatement("""
+            SELECT g.id, g.definition, m.member_key
+            FROM reader_workflow_collections g LEFT JOIN reader_workflow_members m ON g.id = m.collection_id
+            ORDER BY g.id, m.position
+            """) { statement in
+            var groups = [ReaderPARA.Group]()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return groups.sorted { $0.details.updated > $1.details.updated }
+                case SQLITE_ROW:
+                    guard let key = text(statement, 0) else { throw failure }
+                    if groups.last?.id.uuidString != key {
+                        guard let bytes = data(statement, 1) else { throw failure }
+                        let details = try JSONDecoder().decode(ReaderPARA.Details.self, from: bytes)
+                        guard details.id.uuidString == key else { throw failure }
+                        groups.append(.init(details: details))
+                    }
+                    if let key = text(statement, 2) {
+                        guard let member = ReaderPARA.Member(key: key) else { throw failure }
+                        groups[groups.count - 1].members.append(member)
+                    }
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    // Called inside the same transaction as the version and membership checks.
+    func writePARA(_ group: ReaderPARA.Group) throws {
+        let key = group.id.uuidString
+        try withStatement("""
+            INSERT INTO reader_workflow_collections(id, definition) VALUES (?, ?)
+            ON CONFLICT(id) DO UPDATE SET definition = excluded.definition
+            """) {
+            try bind(key, at: 1, $0)
+            try bind(JSONEncoder().encode(group.details), at: 2, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+        try withStatement("DELETE FROM reader_workflow_members WHERE collection_id = ?") {
+            try bind(key, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+        try withStatement("INSERT INTO reader_workflow_members(collection_id, member_key, position) VALUES (?, ?, ?)") { statement in
+            for (index, member) in group.members.enumerated() {
+                try Task.checkCancellation()
+                sqlite3_reset(statement)
+                try bind(key, at: 1, statement)
+                try bind(member.key, at: 2, statement)
+                guard sqlite3_bind_int64(statement, 3, Int64(index)) == SQLITE_OK,
+                      sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+        }
+    }
+
     func knowledgeBases() throws -> [ReaderKnowledgeBase] {
         try execute("""
             CREATE TABLE IF NOT EXISTS reader_knowledge_bases (

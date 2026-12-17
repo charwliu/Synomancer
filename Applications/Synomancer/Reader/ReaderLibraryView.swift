@@ -146,6 +146,18 @@ final class ReaderLibraryPresentation {
         return true
     }
 
+    static func route(_ request: ReadingRequest, for book: ReaderBook, account: UUID, using openWindow: OpenWindowAction) {
+        let kind = ReaderWindowKind(format: book.format)
+        if kind == .pdf {
+            ReaderLibraryPresentation.shared.enqueue(request)
+            ReaderLibraryPresentation.reveal(kind.id, using: openWindow)
+        } else {
+            let id = account.uuidString + ":" + book.generation.key
+            ReaderLibraryPresentation.ebook(id).enqueue(request)
+            ReaderLibraryPresentation.reveal(id, using: openWindow)
+        }
+    }
+
     static func reveal(_ window: String, using openWindow: OpenWindowAction) {
         shared.lastReadingWindow = window
         if window == ReaderWindowKind.pdf.id { openWindow(id: window) }
@@ -316,6 +328,7 @@ struct ReaderLibraryView: View {
     @State private var bookAuthor = ""
     @State private var showingSync = false
     @State private var showingBackup = false
+    @State private var paraRequest: ReaderPARAView.Request?
     @State private var showingRecoveredNotes = false
     @State private var pendingDeletion: PermanentDeletion?
 
@@ -626,6 +639,9 @@ struct ReaderLibraryView: View {
     private var readerSurface: some View {
         titledWorkspace
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { workspaceWidth = $0 }
+        .environment(\.openReaderPARA, ReaderAction(owner: noteActionOwner) { member in
+            paraRequest = .init(member: member)
+        })
         .environment(\.readerBookAI, bookAI)
         .environment(\.readerAIAnswerNoteWriter, ReaderAIAnswerNoteWriter(account: cloud.libraryRevision, drafts: noteDrafts,
                                                                            open: openSavedNote))
@@ -707,6 +723,7 @@ struct ReaderLibraryView: View {
         pendingImports.removeAll()
         approvedImports = nil
         importPreview = nil
+        paraRequest = nil
         checkingFiles = nil
         monitorSession = UUID()
         fileStates.removeAll()
@@ -770,6 +787,15 @@ struct ReaderLibraryView: View {
                     guard expected == cloud.libraryRevision else { return }
                     editionSwitch = (book.id, UUID())
                     perform {}
+                }
+            }
+        }
+        .sheet(item: $paraRequest) { request in
+            ReaderPARAView(request: request, account: cloud.libraryRevision) { destination in
+                switch destination {
+                case .book(let book): open(book)
+                case .note(let id): openSavedNote(id)
+                case .knowledge: break
                 }
             }
         }
@@ -1042,6 +1068,8 @@ struct ReaderLibraryView: View {
     private var libraryRows: some View {
         shelf("All Books", icon: "books.vertical", tag: .all)
         shelf("书籍目录", icon: "folder", tag: .bookFolder)
+        Button("PARA 分组", systemImage: "square.grid.2x2") { paraRequest = .init(member: nil) }
+            .buttonStyle(.plain)
         shelf("Continue Reading", icon: "book", tag: .reading)
         shelf("Ebooks", icon: "book.closed", tag: .ebooks)
         shelf("PDFs", icon: "doc.richtext", tag: .pdf)
@@ -1166,6 +1194,7 @@ struct ReaderLibraryView: View {
                         .foregroundStyle(.secondary)
                         bookProgress(book)
                         if book.removedAt == nil {
+                            Button("加入分组…", systemImage: "square.grid.2x2") { paraRequest = .init(member: .book(book.generation)) }
                             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
                         }
                         HStack {
@@ -1648,6 +1677,7 @@ struct ReaderLibraryView: View {
             Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
             Button("Open", systemImage: "book") { open(book) }
+            Button("加入分组…", systemImage: "square.grid.2x2") { paraRequest = .init(member: .book(book.generation)) }
             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
 #if os(macOS)
             Button("译成中文书", systemImage: "character.book.closed") {
@@ -1819,15 +1849,7 @@ struct ReaderLibraryView: View {
 
     #if os(macOS)
     private func route(_ request: ReaderLibraryPresentation.ReadingRequest, for book: ReaderBook) {
-        let kind = ReaderWindowKind(format: book.format)
-        if kind == .pdf {
-            ReaderLibraryPresentation.shared.enqueue(request)
-            ReaderLibraryPresentation.reveal(kind.id, using: openWindow)
-        } else {
-            let id = cloud.libraryRevision.uuidString + ":" + book.generation.key
-            ReaderLibraryPresentation.ebook(id).enqueue(request)
-            ReaderLibraryPresentation.reveal(id, using: openWindow)
-        }
+        ReaderLibraryPresentation.route(request, for: book, account: cloud.libraryRevision, using: openWindow)
     }
     #endif
 

@@ -1,0 +1,367 @@
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var openReaderPARA: ReaderAction<ReaderPARA.Member?>? = nil
+}
+
+private extension ReaderPARA.Member {
+    var type: String {
+        switch self {
+        case .book: "书籍"
+        case .note: "笔记"
+        case .knowledge: "知识库"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .book: "book"
+        case .note: "note.text"
+        case .knowledge: "books.vertical"
+        }
+    }
+}
+
+struct ReaderPARAView: View {
+    struct Request: Identifiable {
+        let id = UUID()
+        let member: ReaderPARA.Member?
+        var scope: UUID?
+    }
+
+    let request: Request
+    let account: UUID
+    let open: (ReaderPARA.Destination) -> Void
+    private let library = ReaderLibrary.shared
+    private let cloud = ReaderCloudController.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var catalog: ReaderPARA.Catalog?
+    @State private var category: ReaderPARA.Category? = .project
+    @State private var selected: UUID?
+    @State private var draft: ReaderPARA.Group?
+    @State private var type = ""
+    @State private var query = ""
+    @State private var archive: UUID?
+    @State private var issue: String?
+    @State private var work: Task<Void, Never>?
+    @State private var knowledge: ReaderKnowledgeBase?
+    @State private var results: ReaderKnowledgeResults?
+
+    private var groups: [ReaderPARA.Group] { catalog?.groups ?? [] }
+    private var group: ReaderPARA.Group? { groups.first { $0.id == selected } }
+    private var filtered: [ReaderPARA.Group] {
+        groups.filter { category == nil ? $0.details.archived : !$0.details.archived && $0.details.category == category }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if draft != nil || knowledge != nil || selected != nil {
+                    Button("返回", systemImage: "chevron.left") { back() }
+                }
+                Text(knowledge?.name ?? draft.map { _ in "编辑分组" } ?? group?.details.name ?? "PARA 分组")
+                    .font(.title2.bold()).lineLimit(1)
+                Spacer()
+                if work != nil { ProgressView().controlSize(.small) }
+                if draft != nil {
+                    Button("保存") {
+                        if let draft { save(draft, expected: group?.details.version) }
+                    }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("刷新", systemImage: "arrow.clockwise") { run { try await load() } }
+                        .labelStyle(.iconOnly)
+                    Button("完成") { dismiss() }
+                }
+            }
+            if let issue { Text(verbatim: issue).font(.callout).foregroundStyle(.orange) }
+            if let knowledge {
+                knowledgePanel(knowledge)
+            } else if let draft = Binding($draft) {
+                editor(draft)
+            } else if let group {
+                detail(group)
+            } else if let catalog {
+                browser(catalog)
+            } else {
+                Spacer()
+            }
+        }
+        .padding()
+        .disabled(work != nil)
+        .interactiveDismissDisabled(work != nil || draft != nil)
+        #if os(macOS)
+        .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 600)
+        #endif
+        .onAppear { run { try await load() } }
+        .onDisappear { work?.cancel() }
+        .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
+    }
+
+    private func browser(_ catalog: ReaderPARA.Catalog) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let member = request.member {
+                Label(catalog.titles[member] ?? "资料不可用", systemImage: member.symbol).lineLimit(2)
+                Text("勾选分组即可加入，取消勾选只移除关联。").font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("分组类型", selection: $category) {
+                ForEach(ReaderPARA.Category.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                Text("归档").tag(ReaderPARA.Category?.none)
+            }.pickerStyle(.segmented).labelsHidden()
+            List(filtered) { item in
+                HStack {
+                    if let member = request.member, !item.details.archived {
+                        let joined = item.members.contains(member)
+                        Button(joined ? "移出分组" : "加入分组", systemImage: joined ? "checkmark.circle.fill" : "circle") {
+                            var next = item
+                            if joined { next.members.removeAll { $0 == member } } else { next.members.append(member) }
+                            save(next, expected: item.details.version)
+                        }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .disabled(!joined && catalog.titles[member] == nil)
+                    }
+                    Button {
+                        selected = item.id
+                        issue = nil
+                        type = ""
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: item.details.name).font(.headline)
+                                if !item.details.nextStep.isEmpty {
+                                    Text("下一步  \(item.details.nextStep)").lineLimit(1).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Text("\(item.members.count) 项").foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }.padding(.vertical, 4)
+            }.overlay {
+                if filtered.isEmpty { ContentUnavailableView("暂无分组", systemImage: "square.grid.2x2") }
+            }
+            if let category {
+                Button("新建\(category.label)", systemImage: "plus") {
+                    let members = request.member.flatMap { catalog.titles[$0] == nil ? nil : [$0] } ?? []
+                    edit(.init(details: .init(id: UUID(), category: category, name: ""), members: members))
+                }.buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private var filter: some View {
+        Picker("材料类型", selection: $type) {
+            Text("全部").tag("")
+            ForEach(["书籍", "笔记", "知识库"], id: \.self) { Text($0).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden()
+    }
+
+    private func detail(_ group: ReaderPARA.Group) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("\(group.details.category.label) · \(group.members.count) 项").foregroundStyle(.secondary)
+                Spacer()
+                if !group.details.archived {
+                    Button("编辑分组与材料") { edit(group) }
+                }
+                Button(group.details.archived ? "恢复分组" : "归档") {
+                    var next = group
+                    next.details.archived.toggle()
+                    save(next, expected: group.details.version, transition: true)
+                }
+            }
+            filter
+            List {
+                if group.details.category == .project {
+                    Section("项目计划") {
+                        LabeledContent("目标", value: group.details.goal)
+                        LabeledContent("完成条件", value: group.details.completion)
+                        LabeledContent("下一步", value: group.details.nextStep)
+                    }
+                }
+                Section("材料清单") {
+                    ForEach(group.members.filter { type.isEmpty || $0.type == type }) { member in
+                        HStack {
+                            Button { resolve(member) } label: {
+                                Label(catalog?.titles[member] ?? "\(member.type)已移除或不可访问", systemImage: member.symbol)
+                            }.buttonStyle(.plain).disabled(catalog?.titles[member] == nil)
+                            Spacer()
+                            if !group.details.archived {
+                                Menu("调整材料", systemImage: "ellipsis.circle") {
+                                    Button("上移") { move(member, in: group, by: -1) }.disabled(member == group.members.first)
+                                    Button("下移") { move(member, in: group, by: 1) }.disabled(member == group.members.last)
+                                    Button("移出分组") { move(member, in: group, by: 0) }
+                                }.labelStyle(.iconOnly).fixedSize()
+                            }
+                        }
+                    }
+                }
+            }
+            if group.details.archived {
+                Text("在其他分组的编辑面板中选择此归档，即可复用材料。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func candidates(_ catalog: ReaderPARA.Catalog) -> [ReaderPARA.Member] {
+        let source = groups.first { $0.id == archive }?.members ?? catalog.titles.keys.sorted {
+            (catalog.titles[$0] ?? "").localizedStandardCompare(catalog.titles[$1] ?? "") == .orderedAscending
+        }
+        return source.filter {
+            guard let title = catalog.titles[$0] else { return false }
+            return (type.isEmpty || $0.type == type) && (query.isEmpty || title.localizedStandardContains(query))
+        }
+    }
+
+    private func editor(_ value: Binding<ReaderPARA.Group>) -> some View {
+        List {
+            Section(value.wrappedValue.details.category.label) {
+                LabeledContent("名称") { TextField("分组名称", text: value.details.name) }
+                if value.wrappedValue.details.category == .project {
+                    LabeledContent("目标") { TextField("可选", text: value.details.goal, axis: .vertical) }
+                    LabeledContent("完成条件") { TextField("可选", text: value.details.completion, axis: .vertical) }
+                    LabeledContent("下一步") { TextField("可选", text: value.details.nextStep, axis: .vertical) }
+                }
+            }
+            Section("已选 \(value.wrappedValue.members.count) 项") {
+                Picker("材料来源", selection: $archive) {
+                    Text("全部可用材料").tag(UUID?.none)
+                    ForEach(groups.filter { $0.details.archived }) { item in
+                        Text("归档 · \(item.details.name)").tag(Optional(item.id))
+                    }
+                }
+                filter
+                TextField("搜索材料", text: $query)
+                if let catalog {
+                    ForEach(candidates(catalog)) { member in
+                        Toggle(isOn: Binding(get: { value.wrappedValue.members.contains(member) }, set: { add in
+                            var members = value.wrappedValue.members
+                            members.removeAll { $0 == member }
+                            if add { members.append(member) }
+                            value.wrappedValue.members = members
+                        })) {
+                            Label(catalog.titles[member] ?? "", systemImage: member.symbol)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func knowledgePanel(_ base: ReaderKnowledgeBase) -> some View {
+        VStack(alignment: .leading) {
+            HStack {
+                TextField("在知识库中检索", text: $query)
+                Button("检索") {
+                    run {
+                        guard let scope = catalog?.scope else { return }
+                        results = try await library.searchKnowledge(scope: scope, base: base, query: query)
+                    }
+                }.disabled(query.isEmpty)
+                #if os(macOS)
+                if request.scope != nil {
+                    Button("在知识库中查看") { dismiss(); open(.knowledge(base)) }
+                }
+                #endif
+            }
+            List {
+                if let results {
+                    ForEach(results.hits) { hit in
+                        VStack(alignment: .leading) {
+                            Text("\(hit.title) · \(hit.reference.label)").font(.headline)
+                            Text(verbatim: hit.text).textSelection(.enabled)
+                        }
+                    }
+                    ForEach(results.coverage, id: \.self) { Text(verbatim: $0).foregroundStyle(.secondary) }
+                    if results.hits.isEmpty { Text("未找到匹配材料") }
+                } else {
+                    Section("知识库成员") {
+                        ForEach(base.entries) { entry in
+                            let member = memberFor(entry.member)
+                            Button(catalog?.titles[member] ?? "资料不可用") { resolve(member) }
+                                .disabled(catalog?.titles[member] == nil)
+                        }
+                    }
+                }
+            }
+        }.onChange(of: query) { results = nil }
+    }
+
+    private func memberFor(_ member: ReaderKnowledgeBase.Member) -> ReaderPARA.Member {
+        switch member {
+        case .note(let id): .note(id)
+        case .book(let id, let generation): .book(.init(bookID: id, number: generation))
+        }
+    }
+
+    private func resolve(_ member: ReaderPARA.Member) {
+        run {
+            guard let scope = catalog?.scope else { return }
+            let destination = try await library.paraDestination(scope: scope, member: member)
+            guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+            if case .knowledge(let base) = destination {
+                knowledge = base
+                query = ""
+                results = nil
+            } else {
+                dismiss()
+                open(destination)
+            }
+        }
+    }
+
+    private func edit(_ value: ReaderPARA.Group) {
+        type = ""
+        query = ""
+        archive = nil
+        issue = nil
+        draft = value
+    }
+
+    private func back() {
+        issue = nil
+        if draft != nil { draft = nil }
+        else if knowledge != nil { knowledge = nil; results = nil }
+        else { selected = nil }
+    }
+
+    private func move(_ member: ReaderPARA.Member, in group: ReaderPARA.Group, by delta: Int) {
+        guard let index = group.members.firstIndex(of: member) else { return }
+        var next = group
+        if delta == 0 { next.members.remove(at: index) }
+        else if next.members.indices.contains(index + delta) { next.members.swapAt(index, index + delta) }
+        save(next, expected: group.details.version)
+    }
+
+    private func save(_ value: ReaderPARA.Group, expected: UUID?, transition: Bool = false) {
+        run {
+            guard let scope = catalog?.scope else { return }
+            let saved = try await library.savePARA(scope: scope, group: value, expected: expected)
+            try await load()
+            if transition { category = saved.details.archived ? nil : saved.details.category }
+            if draft != nil { selected = saved.id; draft = nil; type = "" }
+        }
+    }
+
+    private func load() async throws {
+        let scope: UUID
+        if let supplied = request.scope ?? catalog?.scope { scope = supplied }
+        else { scope = try await library.researchLocation().scope }
+        let loaded = try await library.paraCatalog(scope: scope)
+        guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+        catalog = loaded
+        if let group { category = group.details.archived ? nil : group.details.category }
+        knowledge = nil
+        results = nil
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard work == nil, account == cloud.libraryRevision else { return }
+        issue = nil
+        work = Task {
+            defer { work = nil }
+            do { try await action() }
+            catch is CancellationError {}
+            catch { issue = error.localizedDescription }
+        }
+    }
+}

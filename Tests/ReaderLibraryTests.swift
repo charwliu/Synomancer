@@ -139,6 +139,10 @@ struct ReaderLibraryTests {
             try await checkTranslationSource()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--para" {
+            try await checkPARA()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--knowledge" {
             try await checkKnowledge()
             return
@@ -36998,6 +37002,106 @@ extension ReaderLibraryTests {
             fatalError("Account drift accepted")
         } catch ReaderFailure.cloudAccountChanged {}
         print("PASS EPUB chapters, native PDF reading order, revoked source and account isolation")
+    }
+
+    private static func checkPARA() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let note = try await library.captureThought("同一张卡片", operation: UUID())
+        let secret = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "Secret", source: Data("Private".utf8), privateNote: true)
+        let file = root.appending(path: "Original.pdf")
+        try makePDF(file, pages: 2)
+        let book = try await library.importBook(from: file)
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "资料库", members: [.note(note.noteID)])
+        let items: [ReaderPARA.Member] = [.book(book.generation), .note(note.noteID), .knowledge(base.id)]
+        let duplicateTitle = try await library.captureThought("同一张卡片", operation: UUID())
+        let pending = try await library.pendingCloudChanges()
+        var project = ReaderPARA.Group(details: .init(id: UUID(), category: .project, name: " 项目 ",
+            goal: "读书", completion: "完成卡片", nextStep: "读第一章"), members: items + items)
+        project = try await library.savePARA(scope: scope, group: project, expected: nil)
+        precondition(project.members == items && project.details.name == "项目")
+        let stale = project
+        project.members.reverse()
+        project = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
+        do {
+            try await library.savePARA(scope: scope, group: stale, expected: stale.details.version)
+            preconditionFailure("Stale writes must fail")
+        } catch is ReaderKnowledgeError {}
+        let library2 = ReaderLibrary(root: root)
+        let scope2 = try await library2.researchLocation().scope
+        let catalog = try await library2.paraCatalog(scope: scope2)
+        precondition(catalog.groups == [project] && catalog.titles[.note(secret.noteID)] == nil)
+        do {
+            _ = try await library2.paraCatalog(scope: scope)
+            preconditionFailure("Wrong partition")
+        } catch ReaderFailure.cloudAccountChanged {}
+        project.details.archived = true
+        project = try await library2.savePARA(scope: scope2, group: project, expected: project.details.version)
+        var blocked = project
+        blocked.members = []
+        do {
+            try await library2.savePARA(scope: scope2, group: blocked, expected: project.details.version)
+            preconditionFailure("Archive contents changed without restoration")
+        } catch is ReaderKnowledgeError {}
+        let second = try await library.savePARA(scope: scope, group: .init(
+            details: .init(id: UUID(), category: .project, name: "第二个项目"), members: [.note(note.noteID)]), expected: nil)
+        let independent = try await library2.paraCatalog(scope: scope2)
+        precondition(independent.groups.contains(second) && independent.groups.contains(project))
+        guard case .note(let target) = try await library2.paraDestination(scope: scope2, member: second.members[0]),
+              target == note.noteID, target != duplicateTitle.noteID else { preconditionFailure("Resolved by title") }
+        var area = ReaderPARA.Group(details: .init(id: UUID(), category: .area, name: "领域"), members: project.members)
+        area = try await library.savePARA(scope: scope, group: area, expected: nil)
+        var invalid = area
+        invalid.members.append(.note(secret.noteID))
+        do {
+            try await library.savePARA(scope: scope, group: invalid, expected: area.details.version)
+            preconditionFailure("Private material accepted")
+        } catch is ReaderKnowledgeError {}
+        var db: OpaquePointer?
+        precondition(sqlite3_open(root.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER fail_member BEFORE INSERT ON reader_workflow_members BEGIN SELECT RAISE(ABORT,'interrupt'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        var moved = area
+        moved.members.removeFirst()
+        do {
+            try await library.savePARA(scope: scope, group: moved, expected: area.details.version)
+            preconditionFailure("Failed reorder committed")
+        } catch {}
+        precondition(sqlite3_exec(db, "DROP TRIGGER fail_member", nil, nil, nil) == SQLITE_OK)
+        let rollback = try await library.paraCatalog(scope: scope)
+        precondition(rollback.groups.contains(area))
+        try await library.savePARA(scope: scope, group: moved, expected: area.details.version)
+        project.details.archived = false
+        project = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
+        precondition(project.members == Array(items.reversed()))
+        let after = try await library.pendingCloudChanges()
+        precondition(Set(after.map(\.version)) == Set(pending.map(\.version)))
+        let results = try await library.searchKnowledge(scope: scope, base: base, query: "卡片")
+        precondition(!results.hits.isEmpty)
+        for item in items { _ = try await library.paraDestination(scope: scope, member: item) }
+        try await library.setRemoved(true, for: book.id)
+        try await library.closeDeletedBook(book.generation)
+        let next = try await library.importBook(from: file)
+        let final = try await library.paraCatalog(scope: scope)
+        precondition(next.generation != book.generation && final.titles[items[0]] == nil && final.groups.contains(project))
+        do {
+            _ = try await library.paraDestination(scope: scope, member: items[0])
+            preconditionFailure("Reimport unexpectedly inherited old membership")
+        } catch is ReaderKnowledgeError {}
+        try await library.deleteKnowledge(scope: scope, base: base)
+        try await library.trashPersonalNote(note.noteID)
+        let unavailable = try await library.paraCatalog(scope: scope)
+        precondition(unavailable.titles[items[1]] == nil && unavailable.titles[items[2]] == nil)
+        precondition(unavailable.groups.contains(project) && unavailable.titles[.note(duplicateTitle.noteID)] != nil)
+        try await library.restoreTrashedPersonalNote(note.noteID)
+        let recovered = try await library.paraCatalog(scope: scope)
+        precondition(recovered.titles[items[1]] == "同一张卡片" && recovered.groups.contains(second))
+        print("PASS PARA archive protection, shared note, duplicate titles, deleted knowledge and restored membership")
+        print("PASS PARA stable identity, ordering, duplicate suppression, stale edits, rollback, archive reuse, privacy and generation isolation")
     }
 
     private static func checkKnowledge() async throws {

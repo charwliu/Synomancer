@@ -5714,6 +5714,73 @@ extension ReaderLibrary {
         return try store()
     }
 
+    private func paraTitles(_ db: ReaderDatabase) throws -> [ReaderPARA.Member: String] {
+        var titles = [ReaderPARA.Member: String]()
+        for book in try db.read(.book, as: ReaderBook.self) where book.removedAt == nil {
+            titles[.book(book.generation)] = book.title
+        }
+        for note in try personalNotes() where !note.current.isPrivate && note.versions.count == 1 {
+            titles[.note(note.id)] = note.displayTitle
+        }
+        for base in try db.knowledgeBases() { titles[.knowledge(base.id)] = base.name }
+        return titles
+    }
+
+    func paraCatalog(scope: UUID) throws -> ReaderPARA.Catalog {
+        let db = try knowledgeDatabase(scope)
+        return try db.transaction {
+            try Task.checkCancellation()
+            return try .init(scope: scope, groups: db.paraGroups(), titles: paraTitles(db))
+        }
+    }
+
+    func paraDestination(scope: UUID, member: ReaderPARA.Member) throws -> ReaderPARA.Destination {
+        let db = try knowledgeDatabase(scope)
+        switch member {
+        case .book(let generation):
+            if let book = try db.read(.book, id: generation.bookID, as: ReaderBook.self),
+               book.generation == generation, book.removedAt == nil { return .book(book) }
+        case .note(let id):
+            if try personalNotes().contains(where: { $0.id == id && !$0.current.isPrivate && $0.versions.count == 1 }) {
+                return .note(id)
+            }
+        case .knowledge(let id):
+            if let base = try db.knowledgeBases().first(where: { $0.id == id }) { return .knowledge(base) }
+        }
+        throw ReaderKnowledgeError("资料已移除、存在版本冲突或当前不可访问。")
+    }
+
+    @discardableResult
+    func savePARA(scope: UUID, group: ReaderPARA.Group, expected: UUID?) throws -> ReaderPARA.Group {
+        let db = try knowledgeDatabase(scope)
+        return try db.transaction {
+            var saved = group
+            saved.details.name = group.details.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !saved.details.name.isEmpty, saved.details.name.utf8.count <= 240,
+                  [group.details.goal, group.details.completion, group.details.nextStep].allSatisfy({ $0.utf8.count <= 4096 })
+            else { throw ReaderKnowledgeError("请输入分组名称，并检查名称和项目说明的长度。") }
+            let current = try db.paraGroups().first { $0.id == group.id }
+            guard expected == current?.details.version else { throw ReaderKnowledgeError("分组已变化，请刷新后重试。") }
+            var seen = Set<ReaderPARA.Member>()
+            saved.members = group.members.filter { seen.insert($0).inserted }
+            if let current, current.details.archived || saved.details.archived {
+                var transition = current
+                transition.details.archived = !current.details.archived
+                guard saved == transition else { throw ReaderKnowledgeError("请先恢复归档分组，再修改内容。") }
+            }
+            let added = seen.subtracting(current?.members ?? [])
+            if !added.isEmpty {
+                let available = try paraTitles(db)
+                guard added.allSatisfy({ available[$0] != nil }) else { throw ReaderKnowledgeError("有资料已不可用，请刷新后重新选择。") }
+            }
+            saved.details.version = UUID()
+            saved.details.updated = .now
+            try Task.checkCancellation()
+            try db.writePARA(saved)
+            return saved
+        }
+    }
+
     func knowledgeCatalog(scope: UUID) throws -> ([ReaderKnowledgeBase], [ReaderKnowledgeItem]) {
         let db = try knowledgeDatabase(scope)
         let notes = try personalNotes().filter { $0.versions.count == 1 && !$0.current.isPrivate }

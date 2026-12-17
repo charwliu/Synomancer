@@ -50,6 +50,7 @@ struct ReaderPersonalNotesView: View {
     @State private var origin: ReaderDatabase.InboxItem.Origin?
     @State private var recentDays = 0
     @State private var showingThought = false
+    @Environment(\.openReaderPARA) private var openPARA
     @State private var showingProcessed = false
     @State private var processing: ReaderInboxEditor.Request?
     @State private var compactColumn: NavigationSplitViewColumn = .content
@@ -508,6 +509,7 @@ struct ReaderPersonalNotesView: View {
         scopeLink(.all) { Label(Scope.all.title, systemImage: "note.text") }
             .accessibilityIdentifier("OpenReaderNotes")
         scopeLink(.inbox) { Label(Scope.inbox.title, systemImage: "tray") }
+        if let openPARA { Button("PARA 分组", systemImage: "square.grid.2x2") { openPARA(nil) } }
         Button("新建闪念", systemImage: "bolt") { showingThought = true }
             .disabled(library == nil)
         scopeLink(.privateNotes) { Label(Scope.privateNotes.title, systemImage: "lock") }
@@ -881,6 +883,10 @@ struct ReaderPersonalNotesView: View {
     @ViewBuilder
     private func noteActions(_ note: ReaderPersonalNote) -> some View {
         if !note.current.isPrivate {
+            if let openPARA {
+                Button("加入分组…", systemImage: "square.grid.2x2") { openPARA(.note(note.id)) }
+                    .disabled(note.versions.count != 1)
+            }
             if let item = inbox[note.id] {
                 inboxActions(note, item: item)
             } else {
@@ -1297,7 +1303,13 @@ struct ReaderPersonalNotesView: View {
                     HStack {
                         Label(item.processed ? "已处理" : "收件箱", systemImage: "tray").foregroundStyle(.secondary)
                         Spacer()
-                        Menu("处理笔记") { inboxActions(note, item: item) }.fixedSize()
+                        Menu("处理笔记") {
+                            inboxActions(note, item: item)
+                            if let openPARA {
+                                Button("加入分组…", systemImage: "square.grid.2x2") { openPARA(.note(id)) }
+                                    .disabled(note.versions.count != 1)
+                            }
+                        }.fixedSize()
                     }.padding(8).background(.bar)
                 }
             }
