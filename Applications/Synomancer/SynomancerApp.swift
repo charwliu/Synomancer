@@ -36,7 +36,7 @@ struct SynomancerApp: App {
                     if CommandLine.arguments.dropFirst().elementsEqual(["--check-code-service"]) {
                         do {
                             try await CodeCheckClient.smokeTest()
-                            print("PASS signed CodeCheckService: grep and JavaScriptCore")
+                            print("PASS signed CodeCheckService: grep, JavaScriptCore and Python unittest")
                             exit(0)
                         } catch {
                             print("FAIL CodeCheckService: \(error.localizedDescription)")

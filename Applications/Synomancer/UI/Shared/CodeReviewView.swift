@@ -22,6 +22,8 @@ struct CodeReviewView: View {
     @State private var active = ""
     @State private var search = ""
     @State private var cases = ""
+    @State private var pythonProject = false
+    @State private var unitCases = ""
     @State private var journal: CodeJournal?
     @State private var entry: CodeJournal.Entry?
     @State private var recent = [UUID]()
@@ -103,14 +105,28 @@ struct CodeReviewView: View {
         }
         .onDisappear { work?.cancel() }
         .onChange(of: ReaderCloudController.shared.libraryRevision) { work?.cancel(); dismiss() }
-        .confirmationDialog("批准本次冻结检查？", isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { request in
-                Button("仅执行本次检查") { verify(request) }
-                Button("取消", role: .cancel) {}
-            } message: { request in
-                Text(verbatim: "独立临时目录 · LC_ALL=C · 15 秒 · 无网络 · 仅所选文件\n" +
-                    request.plan.commands.joined(separator: "\n") + "\n补丁 SHA-256 " + CodeReview.digest(Data(request.patch.utf8)))
-            }
+        .sheet(item: $pending) { request in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("批准第 \(request.attempt) 次冻结检查？").font(.headline)
+                Text("独立临时目录 · LC_ALL=C · 总限时 15 秒 · 无网络 · 不写回仓库")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(verbatim: request.plan.markdown)
+                        Text(verbatim: "补丁 SHA-256 " + CodeReview.digest(Data(request.patch.utf8)))
+                        Text(verbatim: request.patch).font(.body.monospaced())
+                    }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack {
+                    Spacer()
+                    Button("取消", role: .cancel) { pending = nil }
+                    Button("仅执行本次检查") {
+                        guard pending?.approval == request.approval else { return }
+                        pending = nil
+                        verify(request)
+                    }
+                }
+            }.padding().frame(width: 640, height: 500)
+        }
         #endif
     }
 
@@ -118,8 +134,16 @@ struct CodeReviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 Text(item.report.partial == true ? "未验证 · 部分归档" :
+                    item.blocked ? "验证受阻 · 请检查工具链或资源限制" :
                     item.passed ? "冻结检查通过" : "检查失败 · 请修改候选").bold()
-                Text("仅核验主文件的冻结条件，其他文件未执行检查。未运行完整项目构建。")
+                if let suite = item.request.plan.python {
+                    Text("Python 项目 · \(item.request.plan.sources.count) 个模块 · \(suite.units.count) 个冻结用例")
+                } else {
+                    Text("仅核验主文件的冻结条件，其他文件未执行检查。未运行完整项目构建。")
+                }
+                if item.blocked {
+                    Text("请核对 Apple Python 3 开发工具和 CPU 限额。重新验证需要再次审批。")
+                }
                 if item.request.plan.vectors != nil {
                     Text("数值用例 0 通过，1 不匹配，2 不支持或编译失败。")
                 }
@@ -145,7 +169,7 @@ struct CodeReviewView: View {
                 if entry?.closed != true {
                     Button("返回修改") { self.result = nil }
                 }
-                if !result.passed && attempts < 3 && repairs < 2 && !model.isEmpty {
+                if !result.passed && !result.blocked && attempts < 3 && repairs < 2 && !model.isEmpty {
                     Button("本机修复候选") { propose(result.request.plan, failure: result) }
                 }
                 Button(entry?.manifest == nil ? "审阅完成，导出补丁和完整源码归档…" : "重新导出已交付归档…") { deliver(result) }
@@ -156,7 +180,8 @@ struct CodeReviewView: View {
             Text("只读 Git 提交，最多 12 个文件。冻结时在当前书库本机保存源码与记录，不写回或推送。").font(.caption)
             if let frozen {
                 Text(verbatim: frozen.path + " · " + frozen.base).textSelection(.enabled)
-                Text("仅检查主文件。其他文件随补丁交付，需单独审阅。").font(.caption)
+                Text(frozen.python == nil ? "仅检查主文件。其他文件随补丁交付，需单独审阅。" :
+                    "构建全部 Python 模块并运行冻结单元测试。文本断言仅作用于主文件。").font(.caption)
                 DisclosureGroup("冻结计划与证据") {
                     ScrollView { Text(verbatim: frozen.markdown).textSelection(.enabled) }.frame(maxHeight: 140)
                 }
@@ -246,6 +271,7 @@ struct CodeReviewView: View {
                         Picker("文本检查主文件", selection: $path) {
                             ForEach(originals.keys.sorted(), id: \.self) { Text(verbatim: $0).tag($0) }
                         }
+                        if path.hasSuffix(".py") { projectControls(base) }
                         if path.hasSuffix(".js") {
                             TextField("可选 JS 用例，每行输入=预期，例如 3=9", text: $cases, axis: .vertical)
                             Text("仅支持 function f(x) { return x*x; } 形式的整数常量、x、括号和四则、取余表达式。").font(.caption)
@@ -265,7 +291,9 @@ struct CodeReviewView: View {
                                 evidence: research + evidence, checks: checks.split(whereSeparator: \.isNewline).map(String.init),
                                 environment: CodeBaseline.environment, original: originals[path] ?? "",
                                 companions: originals.filter { $0.key != path }, pinned: pinned,
-                                vectors: path.hasSuffix(".js") ? try CodeReview.Vector.parse(cases) : nil)
+                                vectors: path.hasSuffix(".js") ? try CodeReview.Vector.parse(cases) : nil,
+                                python: path.hasSuffix(".py") && pythonProject ?
+                                    try .parse(unitCases, runner: CodeReview.PythonSuite.runnerDigest) : nil)
                             try plan.validate()
                             try await Task.detached { try base.recheck(plan) }.value
                             try Task.checkCancellation()
@@ -286,6 +314,32 @@ struct CodeReviewView: View {
                     Text(verbatim: history.joined(separator: "\n")).textSelection(.enabled)
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func projectControls(_ base: CodeBaseline) -> some View {
+        Toggle("构建 Python 项目并运行 unittest", isOn: $pythonProject)
+        if pythonProject {
+            Text("需要开发工具提供的 Python 3。仅支持同目录整数函数和 from 模块 import 函数。每个进程 CPU 限时 2 秒。")
+                .font(.caption)
+            Button("补齐目录内所有 .py 模块") {
+                let primary = path
+                launch {
+                    let files = try await Task.detached {
+                        try base.projectPaths(primary).map { ($0, try base.read($0)) }
+                    }.value
+                    try Task.checkCancellation()
+                    guard Set(originals.keys).isSubset(of: Set(files.map(\.0))) else {
+                        throw CodeReview.Failure("请先移除其他目录或非 Python 文件。")
+                    }
+                    for (name, body) in files where originals[name] == nil {
+                        originals[name] = body
+                        drafts[name] = body
+                    }
+                }
+            }
+            TextField("每行一个用例，例如 ops.add(2,3)=5", text: $unitCases, axis: .vertical)
+                .lineLimit(1...4)
         }
     }
 
@@ -351,6 +405,8 @@ struct CodeReviewView: View {
             base = selected
             source = access
             pinned = ref != "HEAD"
+            pythonProject = saved?.plan.python != nil
+            unitCases = saved?.plan.python?.units.map(\.label).joined(separator: "\n") ?? ""
             path = saved?.plan.path ?? ""
             originals = saved?.plan.sources ?? [:]
             drafts = saved?.files ?? [:]
@@ -372,7 +428,7 @@ struct CodeReviewView: View {
 
     private func propose(_ plan: CodeReview.Plan, failure: CodeReview?) {
         guard let base, plan == frozen, models.contains(model), attempts < 3 else { return }
-        if failure != nil { active = plan.path }
+        if failure != nil && plan.python == nil { active = plan.path }
         let prior = text
         launch {
             try await validateResearch()

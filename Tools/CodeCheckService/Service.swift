@@ -27,6 +27,61 @@ final class CodeVerifier: NSObject, CodeCheckProtocol, @unchecked Sendable {
         }
     }
 
+    private struct BuildInput: Encodable {
+        let files: [String: String]
+        let units: [CodeReview.PythonSuite.Unit]
+    }
+
+    private struct BuildOutput: Decodable {
+        let codes: [Int32]
+        let trace: CodeReview.BuildTrace
+    }
+
+    private func build(_ suite: CodeReview.PythonSuite, sources: [String: String], root: URL) throws -> ([Int32], CodeReview.BuildTrace?) {
+        let input = BuildInput(files: Dictionary(uniqueKeysWithValues: sources.keys.map {
+            (CodeReview.PythonSuite.module($0), $0)
+        }), units: suite.units)
+        let spec = root.deletingLastPathComponent().appending(path: root.lastPathComponent + ".json")
+        try CodeReview.bytes(input).write(to: spec, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: spec.path)
+        let handle = try FileHandle(forReadingFrom: spec)
+        defer { try? handle.close() }
+        let process = Process()
+        let output = Pipe()
+        guard suite.tool.fingerprint == suite.identity else {
+            return ([7] + Array(repeating: 6, count: suite.units.count), nil)
+        }
+        process.executableURL = URL(fileURLWithPath: suite.tool.executable)
+        process.arguments = ["-I", "-S", "-B", "-c", CodeReview.PythonSuite.driver]
+        process.currentDirectoryURL = root
+        process.environment = ["LC_ALL": "C"]
+        process.standardInput = handle
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let skipped = Array(repeating: Int32(6), count: suite.units.count)
+        do {
+            try lock.withLock {
+                guard !stopped else { throw CancellationError() }
+                try process.run()
+                active = process
+            }
+        } catch is CancellationError { throw CancellationError() }
+        catch { return ([7] + skipped, nil) }
+        process.waitUntilExit()
+        try lock.withLock {
+            active = nil
+            guard !stopped else { throw CancellationError() }
+        }
+        if process.terminationReason == .uncaughtSignal {
+            return ([process.terminationStatus == SIGXCPU ? 8 : 7] + skipped, nil)
+        }
+        guard let data = try output.fileHandleForReading.readToEnd(), data.count <= 1024,
+              let result = try? JSONDecoder().decode(BuildOutput.self, from: data),
+              result.codes.count == suite.units.count + 1, CodeReview.PythonSuite.validResults(result.codes),
+              process.terminationStatus == 0 || result.codes.first == 2 else { return ([7] + skipped, nil) }
+        return (result.codes, result.trace)
+    }
+
     func stop() {
         lock.withLock {
             stopped = true
@@ -110,7 +165,17 @@ final class CodeVerifier: NSObject, CodeCheckProtocol, @unchecked Sendable {
             codes.append(process.terminationStatus)
         }
         var reference: [Int32]?
-        if let vectors = request.plan.vectors {
+        var builds: [CodeReview.BuildTrace?]?
+        if let suite = request.plan.python {
+            guard suite.runner == CodeReview.PythonSuite.runnerDigest else {
+                throw CodeReview.Failure("冻结验证器已更换。")
+            }
+            let before = try build(suite, sources: request.plan.sources, root: baseline)
+            let after = try build(suite, sources: request.files, root: candidate)
+            reference = before.0
+            codes += after.0
+            builds = [before.1, after.1]
+        } else if let vectors = request.plan.vectors {
             reference = try test(request.plan.original, vectors: vectors)
             codes += try test(request.candidate, vectors: vectors)
         }
@@ -118,7 +183,7 @@ final class CodeVerifier: NSObject, CodeCheckProtocol, @unchecked Sendable {
         try check(request.files, in: candidate)
         try lock.withLock { if stopped { throw CancellationError() } }
         let result = try CodeReview.record(request, codes: codes,
-            elapsed: Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000), baseline: reference)
+            elapsed: Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000), baseline: reference, builds: builds)
         try result.validate()
         return result
     }

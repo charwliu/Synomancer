@@ -35,6 +35,73 @@ enum CodeReviewTests {
             p.waitUntilExit()
             precondition(p.terminationStatus == 0)
         }
+        let fixture = try CodeCheckClient.projectFixture()
+        let built = try CodeVerifier().verify(fixture)
+        print(built.log)
+        precondition(built.passed && built.report.baseline == [0, 1, 1] && built.report.codes == [0, 0, 0, 0])
+        guard let traces = built.report.builds, let before = traces.first ?? nil, let after = traces.last ?? nil else {
+            fatalError("missing build identities")
+        }
+        precondition(before.runtime == after.runtime && before.artifact != after.artifact)
+        let noTrace = try CodeReview.record(fixture, codes: built.report.codes, elapsed: 1, baseline: [0, 1, 1])
+        precondition(!noTrace.passed)
+        let blocked = try CodeReview.record(fixture, codes: [0, 0, 0, 0], elapsed: 1,
+            baseline: [7,6,6], builds: [nil, after])
+        try blocked.validate()
+        precondition(blocked.blocked && !blocked.passed)
+        let draftProject = try CodeReview.record(fixture, codes: [], elapsed: 0, partial: true)
+        try draftProject.validate()
+        precondition(!draftProject.passed)
+        let mismatch = CodeReview.BuildTrace(runtime: "3.0.0", module: "", line: 0, artifact: after.artifact)
+        let drift = try CodeReview.record(fixture, codes: built.report.codes, elapsed: 1, baseline: [0,1,1],
+            builds: [before, mismatch])
+        precondition((try? drift.validate()) == nil)
+        let recovered = try CodeReview.inspect(built.files())
+        precondition(recovered.passed)
+        for (body, expected): (String, [Int32]) in [
+            ("def square(x:\n    return x\n", [2, 6, 6]),
+            ("import os\ndef square(x):\n    return x\n", [3, 6, 6]),
+            ("def square(x):\n    return x.__class__\n", [3, 6, 6]),
+            ("def square(x):\n    return eval(x)\n", [4, 6, 6]),
+            ("from main import solve\ndef square(x):\n    return x*x\n", [4, 6, 6]),
+            ("def other(x):\n    return x\n", [4, 6, 6]),
+            ("def square(x):\n    return x//0\n", [0, 5, 5]),
+            ("def square(x):\n    return 9\n", [0, 0, 1]),
+            ("def square(x):\n    while x:\n        x = x+1\n    return x\n", [8, 6, 6])
+        ] {
+            var failing = fixture
+            failing.edits = ["src/ops.py": body]
+            let review = try CodeVerifier().verify(failing)
+            precondition(!review.passed && review.report.codes == [0] + expected, review.log)
+        }
+        for text in ["", "main.solve(-3)=9\nmain.solve(-3)=4", "unknown.test(1)=2", "main.f(2147483648)=1",
+                     "main.f(1,2,3,4,5,6,7,8,9)=0", "main.f(1)=3;import os"] {
+            var plan = fixture.plan
+            do {
+                plan.python = try .parse(text, runner: CodeReview.PythonSuite.runnerDigest)
+                try plan.validate()
+                fatalError("accepted invalid suite: \(text)")
+            } catch {}
+        }
+        var replaced = fixture.plan
+        replaced.python = try .parse("main.solve(2)=4", runner: String(repeating: "0", count: 64))
+        let swapped = CodeReview.Request(plan: replaced, candidate: fixture.candidate,
+            approval: UUID(), attempt: 1, edits: fixture.edits)
+        precondition((try? CodeVerifier().verify(swapped)) == nil)
+        var changedTool = fixture.plan
+        let originalSuite = fixture.plan.python!
+        changedTool.python = .init(tool: originalSuite.tool, identity: String(repeating: "0", count: 64),
+                                   units: originalSuite.units, runner: originalSuite.runner)
+        let toolRequest = CodeReview.Request(plan: changedTool, candidate: fixture.candidate,
+            approval: UUID(), attempt: 1, edits: fixture.edits)
+        let blockedTool = try CodeVerifier().verify(toolRequest)
+        precondition(blockedTool.blocked && !blockedTool.passed && blockedTool.report.codes == [0,7,6,6])
+        let blockedImport = try CodeReview.inspect(blockedTool.files())
+        precondition(blockedImport.blocked && !blockedImport.passed)
+        print("PASS toolchain mismatch, missing traces, runtime drift, changed verifier and skipped tests")
+        let falsePass = try CodeReview.record(fixture, codes: [0, 2, 0, 0], elapsed: 1, baseline: [0,1,1])
+        precondition(!falsePass.passed && (try? falsePass.files()) == nil)
+        print("PASS full Python project, isolated unittest, import and AST policy, failure classes and CPU limit")
         try git(["init", "-q"])
         let file = root.appending(path: "test.swift")
         let original = "let 变量 = 0\n\n// fixture\n"
@@ -43,10 +110,47 @@ enum CodeReviewTests {
         try fm.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: false)
         let javascript = "function f(x) { return x; }\n"
         try Data(javascript.utf8).write(to: script)
-        try git(["add", "--", "test.swift", "src/math.js"])
+        let project = root.appending(path: "src")
+        for (path, body) in fixture.plan.sources {
+            try Data(body.utf8).write(to: root.appending(path: path))
+        }
+        let extra = project.appending(path: "unused.py")
+        try Data("def identity(n):\n    return n\n".utf8).write(to: extra)
+        try git(["add", "--", "test.swift", "src"])
         try git(["commit", "-qm", "fixture"])
         try Data("dirty".utf8).write(to: file)
         let baseline = try CodeBaseline.load(root)
+        try Data("uncommitted".utf8).write(to: extra)
+        let paths = try baseline.projectPaths("src/main.py")
+        precondition(paths == ["src/main.py", "src/ops.py", "src/unused.py"])
+        func projectPlan(_ paths: [String]) throws -> CodeReview.Plan {
+            let companions = try Dictionary(uniqueKeysWithValues: paths.filter { $0 != "src/main.py" }.map {
+                ($0, try baseline.read($0))
+            })
+            return CodeReview.Plan(run: UUID(), base: baseline.commit, path: "src/main.py", goal: "all modules",
+                evidence: "", checks: ["+square"], environment: CodeBaseline.environment,
+                original: try baseline.read("src/main.py"), companions: companions, pinned: true, python: fixture.plan.python)
+        }
+        let missing = try projectPlan(Array(paths.dropLast()))
+        precondition((try? baseline.recheck(missing)) == nil)
+        let complete = try projectPlan(paths)
+        try baseline.recheck(complete)
+        var allFiles = complete.companions!
+        allFiles["src/ops.py"] = fixture.edits?["src/ops.py"]
+        let whole = CodeReview.Request(plan: complete, candidate: complete.original, approval: UUID(), attempt: 1, edits: allFiles)
+        var changedSuite = complete
+        changedSuite.python = changedTool.python
+        precondition((try? baseline.recheck(changedSuite)) == nil)
+        let clean = try CodeVerifier().verify(whole)
+        precondition(clean.passed)
+        var broken = whole
+        broken.edits?["src/unused.py"] = "def broken(:\n"
+        let unusedFailure = try CodeVerifier().verify(broken)
+        precondition(!unusedFailure.passed && unusedFailure.report.codes == [0, 2, 6, 6])
+        precondition(unusedFailure.log.contains("unused.py:1"))
+        let untouched = try String(contentsOf: extra, encoding: .utf8)
+        precondition(untouched == "uncommitted")
+        print("PASS Git project completeness, dirty checkout isolation and compilation of unreferenced modules")
         let saved = try baseline.read("test.swift")
         precondition(saved == original)
         for bad in ["../test.swift", ".git/config", "a/../x.py", "key.pem", "/a.swift", "-x.swift"] {
@@ -219,6 +323,13 @@ enum CodeReviewTests {
         precondition((try? baseline.recheck(plan)) == nil)
         try baseline.recheck(multi)
         precondition((try? CodeBaseline.load(root, revision: "--help")) == nil)
+        try fm.createSymbolicLink(atPath: project.appending(path: "linked.py").path, withDestinationPath: "ops.py")
+        try git(["add", "--", "src/linked.py"])
+        try git(["commit", "-qm", "linked source"])
+        let linked = try CodeBaseline.load(root)
+        precondition((try? linked.projectPaths("src/main.py")) == nil)
+        try linked.recheck(complete)
+        print("PASS refusing linked project source and rechecking immutable commit")
         print("PASS pinned old commit after HEAD advanced and real multi-file git apply")
         print("PASS clean Git snapshot, dirty worktree isolation, frozen grep checks, cancellation, archive tampering, patch application and stale HEAD")
     }

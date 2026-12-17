@@ -21,6 +21,18 @@ final class CodeCheckClient: @unchecked Sendable {
             approval: UUID(), attempt: 1, edits: plan.companions)
         let receipt = try await CodeCheckClient().verify(request)
         guard receipt.passed, receipt.report.baseline == [1] else { throw CodeReview.Failure("服务自检失败。") }
+        let built = try await CodeCheckClient().verify(projectFixture())
+        guard built.passed, built.report.baseline == [0, 1, 1] else { throw CodeReview.Failure(built.log) }
+    }
+
+    static func projectFixture() throws -> CodeReview.Request {
+        let plan = CodeReview.Plan(run: UUID(), base: String(repeating: "0", count: 40),
+            path: "src/main.py", goal: "project smoke test", evidence: "", checks: ["+square"],
+            environment: CodeBaseline.environment, original: "from ops import square\ndef solve(x):\n    return square(x)\n",
+            companions: ["src/ops.py": "def square(x):\n    return x\n"], pinned: true,
+            python: try .parse("main.solve(-3)=9\nops.square(4)=16", runner: CodeReview.PythonSuite.runnerDigest))
+        return .init(plan: plan, candidate: plan.original, approval: UUID(), attempt: 1,
+                     edits: ["src/ops.py": "def square(x):\n    return x*x\n"])
     }
 
     deinit { connection.invalidate() }
@@ -50,6 +62,7 @@ final class CodeCheckClient: @unchecked Sendable {
 struct CodeBaseline: Sendable {
     let commit: String
     let paths: [String: String]
+    let excludedPython: [String]
     let root: URL
     static let environment = CodeReview.verifierEnvironment
 
@@ -98,15 +111,19 @@ struct CodeBaseline: Sendable {
         guard revision == "HEAD" || revision == commit, commit.wholeMatch(of: /[a-f0-9]{40}/) != nil else { throw CodeReview.Failure("需要 SHA-1 提交。") }
         let tree = try git(["ls-tree", "-r", "-z", commit], in: root, limit: 8 * 1024 * 1024)
         var paths = [String: String]()
+        var excluded = [String]()
         for row in tree.split(separator: 0) {
-            guard let line = String(data: row, encoding: .utf8) else { continue }
+            let line = String(decoding: row, as: UTF8.self)
             let pair = line.split(separator: "\t", maxSplits: 1)
-            guard pair.count == 2, pair[0].wholeMatch(of: /100(644|755) blob [0-9a-f]{40}/) != nil else { continue }
+            guard pair.count == 2 else { continue }
             let path = String(pair[1])
-            guard CodeReview.Plan.allowed(path) else { continue }
+            guard pair[0].wholeMatch(of: /100(644|755) blob [0-9a-f]{40}/) != nil, CodeReview.Plan.allowed(path) else {
+                if path.lowercased().hasSuffix(".py") || pair[0].hasPrefix("160000 ") { excluded.append(path) }
+                continue
+            }
             paths[path] = String(pair[0].suffix(40))
         }
-        return Self(commit: commit, paths: paths, root: root)
+        return Self(commit: commit, paths: paths, excludedPython: excluded, root: root)
     }
 
     func read(_ path: String) throws -> String {
@@ -116,8 +133,26 @@ struct CodeBaseline: Sendable {
         return text
     }
 
+    func projectPaths(_ primary: String) throws -> [String] {
+        let folder = (primary as NSString).deletingLastPathComponent
+        let prefix = folder.isEmpty ? "" : folder + "/"
+        let names = paths.keys.filter { $0.hasPrefix(prefix) && $0.hasSuffix(".py") }.sorted()
+        guard names.contains(primary), names.count <= 12,
+              !excludedPython.contains(where: { $0.hasPrefix(prefix) }),
+              names.allSatisfy({ ($0 as NSString).deletingLastPathComponent == folder }) else {
+            throw CodeReview.Failure("项目限同目录 1–12 个普通 .py 模块，不允许子包、子模块或链接。")
+        }
+        return names
+    }
+
     func recheck(_ plan: CodeReview.Plan) throws {
         let current = try Self.load(root, revision: plan.pinned == true ? plan.base : "HEAD")
+        if let suite = plan.python {
+            guard suite.runner == CodeReview.PythonSuite.runnerDigest, suite.tool.fingerprint == suite.identity,
+                  try current.projectPaths(plan.path) == plan.sources.keys.sorted() else {
+                throw CodeReview.Failure("项目模块清单不完整或验证器已变化，请重新冻结。")
+            }
+        }
         guard plan.environment == Self.environment, current.commit == plan.base,
               try plan.sources.allSatisfy({ try current.read($0.key).utf8.elementsEqual($0.value.utf8) }) else {
             throw CodeReview.Failure("基线或环境已变更，请重新选择并冻结。")
