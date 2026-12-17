@@ -37967,7 +37967,89 @@ extension ReaderLibraryTests {
         print("PASS knowledge indexing, resume, cancel, retry, PDF text coverage, EPUB short query and stale jobs")
     }
 
+    @MainActor
+    private static func checkKnowledgeQuestion() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let id = UUID()
+        let original = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: nil,
+            title: "不发送的标题", source: Data("北区下降 20%".utf8))
+        let tag = try await library.createNoteTag("内部标签", attachingTo: id)
+        let page = try ReaderWebSnapshot(address: "https://example.org", title: "南区", text: "南区上升 10%")
+        try await library.registerWebSnapshot(scope: scope, page: page)
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "对比",
+                                                    members: [.note(id), .web(page.id)])
+        let target = ReaderKnowledgeQuestion.Destination(model: "fixture", serviceID: nil, endpoint: nil)
+        let search = try await library.searchKnowledge(scope: scope, base: base, query: "区")
+        let note = search.hits.first { $0.reference.entry.member == .note(id) }!
+        let web = search.hits.first { $0.reference.entry.member == .web(page.id) }!
+        func request(_ hits: [ReaderKnowledgeHit]) throws -> ReaderKnowledgeQuestion {
+            try .init(scope: scope, base: base, query: "区", filter: .init(), hits: hits, coverage: search.coverage,
+                      destination: target, question: "方向是否一致？")
+        }
+        let repeated = ReaderKnowledgeHit(reference: note.reference, title: note.title, text: note.text)
+        for invalid in [[], [note, note], [note, repeated], Array(repeating: note, count: 9)] {
+            do { _ = try request(invalid); fatalError() } catch is ReaderKnowledgeError {}
+        }
+        let single = try request([note])
+        precondition(!single.payload.contains("南区") && !single.payload.contains("不发送的标题"))
+        let both = try request([note, web])
+        let valid = try await both.answer(in: library) { frozen in
+            precondition(frozen.destination == target && frozen.payload.contains("北区下降") && frozen.payload.contains("南区上升"))
+            return "<think>hidden</think>\n\n“北区下降 20%” [[S1]]\n\n“南区上升 10%” [[S2]]"
+        }
+        precondition(!valid.markdown.contains("hidden") && valid.review.numbers == [1, 2])
+        #if KNOWLEDGE_MODEL_TEST
+        let cache = SpeechCacheAccess.Configuration(path: CommandLine.arguments[2], bookmark: nil)
+        let model = CommandLine.arguments[3]
+        let real = try ReaderKnowledgeQuestion(scope: scope, base: base, query: "区", filter: .init(), hits: [note, web],
+            coverage: search.coverage, destination: .init(model: model, serviceID: nil, endpoint: nil),
+            question: "北区和南区的变化方向一致吗？分两段分别说明数据，每段末尾标记对应出处。")
+        let generated = try await real.answer(in: library) { frozen in
+            let result = try await LocalChatService.shared.generate(modelID: frozen.destination.model,
+                messages: [.init(role: "system", content: ReaderKnowledgeQuestion.instruction),
+                           .init(role: "user", content: frozen.payload)],
+                cache: cache, temperature: 0, maxTokens: 2048, frameReasoning: true, reusePromptCache: false,
+                onUpdate: { _, _ in })
+            guard result.finishReason != "length" else { throw ReaderKnowledgeError("输出被截断") }
+            return result.text
+        }
+        print(generated.markdown)
+        guard generated.review.numbers == [1, 2], !generated.review.mismatched,
+              generated.markdown.contains("20%"), generated.markdown.contains("10%") else {
+            throw ReaderKnowledgeError("真实推理未返回两处数据和对应出处。")
+        }
+        print("PASS real KernStride knowledge QA with two checked citations")
+        #endif
+        let bad = try await both.answer(in: library) { _ in
+            "“北区上升 70%” [[S1]]\n\n未知 [[S8]]\n\n``[[S2]]``"
+        }
+        precondition(bad.review.mismatched && bad.review.unsupported && bad.review.numbers.isEmpty)
+        let filter = ReaderKnowledgeFilter(tag: tag.id)
+        let tagged = try await library.searchKnowledge(scope: scope, base: base, query: "区", filter: filter)
+        let restricted = try ReaderKnowledgeQuestion(scope: scope, base: base, query: "区", filter: filter, hits: tagged.hits,
+            coverage: tagged.coverage, destination: target, question: "变化？")
+        try await library.deleteNoteTag(tag.id)
+        do {
+            _ = try await restricted.answer(in: library) { _ in fatalError("Sent after tag removal") }
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        do {
+            _ = try await both.answer(in: library) { _ in
+                _ = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: original.id,
+                    title: "改写", source: Data("北区下降 20%".utf8))
+                return "旧回答 [[S1]]"
+            }
+            fatalError("Accepted a late answer after revision change")
+        } catch is ReaderKnowledgeError {}
+        print("PASS knowledge QA preview, conflicting sources, quote checks, tag revocation and stale response")
+    }
+
     private static func checkKnowledge() async throws {
+        checkAIAnswerCitations()
+        try await checkKnowledgeQuestion()
         try await checkKnowledgeIndex()
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

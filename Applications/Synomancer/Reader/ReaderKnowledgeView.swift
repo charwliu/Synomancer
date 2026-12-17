@@ -95,6 +95,8 @@ struct ReaderKnowledgeView: View {
     @State private var page: ReaderWebSnapshot?
     @State private var para: ReaderPARAView.Request?
     @State private var query = ""
+    @State private var asking = false
+    @State private var citation: ReaderKnowledgeHit?
     @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
     @State private var coverage = [UUID: ReaderKnowledgeCoverage]()
@@ -165,6 +167,17 @@ struct ReaderKnowledgeView: View {
         .onChange(of: cloud.libraryRevision) { indexTask?.cancel(); dismiss() }
         .onChange(of: query) { results = nil }
         .onChange(of: searchFilter) { results = nil }
+        .sheet(isPresented: $asking, onDismiss: {
+            if let hit = citation {
+                citation = nil
+                show(hit.reference.entry.member, hit: hit)
+            }
+        }) {
+            if let base, let scope, let results {
+                ReaderKnowledgeQuestionView(account: account, scope: scope, base: base, query: query,
+                                            filter: searchFilter, results: results) { citation = $0 }
+            }
+        }
         .sheet(item: $page) { ReaderSnapshotView(page: $0) }
         .sheet(item: $para) { request in
             ReaderPARAView(request: request, account: account) { destination in
@@ -256,6 +269,9 @@ struct ReaderKnowledgeView: View {
                         results = try await library.searchKnowledge(scope: scope, base: value, query: query, filter: searchFilter)
                     }
                 }.disabled(query.isEmpty)
+                if let results, !results.hits.isEmpty {
+                    Button("选片段提问…") { asking = true }.disabled(indexTask != nil)
+                }
                 if results != nil { Button("查看成员") { query = ""; results = nil } }
             }
             List {

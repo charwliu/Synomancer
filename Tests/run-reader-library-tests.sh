@@ -30,7 +30,7 @@ sources=(
     ReaderEPUBSVGFilters ReaderEPUBSVGPatterns ReaderEPUBSVGMarkers ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
     ReaderCodeHighlighter ReaderLaTeXMath ReaderMarkdownCode ReaderMarkdownMath ReaderMarkupScanner ReaderNoteMathFonts
     ReaderMOBI6Markup ReaderMOBI6Publication
-    ReaderBookFolder ReaderKnowledge ReaderPARA ReaderLibrary ReaderMarkdownDocument ReaderMarkdownFormatting ReaderMarkdownNotes ReaderMarkdownSyntax ReaderMarkdownTable ReaderMarkdownWorkspace ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
+    ReaderBookFolder ReaderKnowledge ReaderKnowledgeQuestion ReaderPARA ReaderLibrary ReaderMarkdownDocument ReaderMarkdownFormatting ReaderMarkdownNotes ReaderMarkdownSyntax ReaderMarkdownTable ReaderMarkdownWorkspace ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
     ReaderPDFAnnotations ReaderPDFBodyText ReaderPDFEditing ReaderPDFFormula ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageContent ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting ReaderPDFScript
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTrackpadSlide ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderNoteEmbed ReaderNoteGraph ReaderNoteLinkCompletion ReaderNoteLinkIndex ReaderNoteLinkPreview ReaderNoteViewport ReaderNoteWikiLink ReaderRawMarkdownEditor
@@ -42,6 +42,12 @@ reader_files=()
 for source in "${sources[@]}"; do
     reader_files+=("$reader_dir/$source.swift")
 done
+
+if [[ "${1:-}" == "--knowledge" && "$#" -eq 3 ]]; then
+    reader_files+=(-D KNOWLEDGE_MODEL_TEST Applications/Synomancer/Services/{KernStride,LocalChatService,LocalChatModelCache,SpeechCacheAccess}.swift)
+    mkdir -p "$app/Frameworks"
+    cp "${KS_BUILD:-../kernstride/cmake-build-release}/libks_chat.dylib" "$app/Frameworks/"
+fi
 
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \

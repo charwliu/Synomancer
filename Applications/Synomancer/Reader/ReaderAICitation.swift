@@ -250,13 +250,36 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
     }
 
     init(document: ReaderMarkdownDocument, numberedPassages: [Int: ReaderAITextPassage]) {
-        let text = document.text as NSString
-        var sources: [Int: (ReaderAICitationTarget, String)] = [:]
+        var targets: [Int: ReaderAICitationTarget] = [:]
+        var texts: [Int: String] = [:]
         for (number, passage) in numberedPassages where (1...Self.maximumReferenceNumber).contains(number) {
             if let target = passage.citation, target.isValid, target.matches(passage.text) {
-                sources[number] = (target, ReaderEPUBAnchor.normalize(passage.text))
+                targets[number] = target
+                texts[number] = passage.text
             }
         }
+        let review = Self.reviewProse(document: document, passages: texts)
+        let accepted = review.numbers.compactMap { number in
+            targets[number].map { Reference(number: number, target: $0) }
+        }
+        // Older builds validate the first reference with the aggregate mismatch flag.
+        let first = !review.mismatched && accepted.first?.number == 1 ? accepted.first : nil
+        verified = first?.target
+        let rest = first == nil ? accepted : Array(accepted.dropFirst())
+        additional = rest.isEmpty ? nil : rest
+        hasUnsupportedText = review.unsupported
+        hasMismatchedQuote = review.mismatched
+    }
+
+    struct ProseReview: Sendable {
+        let numbers: [Int]
+        let unsupported: Bool
+        let mismatched: Bool
+    }
+
+    static func reviewProse(document: ReaderMarkdownDocument, passages: [Int: String]) -> ProseReview {
+        let text = document.text as NSString
+        let sources = passages.mapValues { ReaderEPUBAnchor.normalize($0) }
         var supported: Set<Int> = []
         var mismatched: Set<Int> = []
         var unsupported = false
@@ -270,7 +293,7 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
             for reference in references {
                 guard let number = Int(text.substring(with: reference.range(at: 1))),
                       text.substring(with: reference.range) == Self.marker(for: number),
-                      let (_, original) = sources[number] else {
+                      let original = sources[number] else {
                     unsupported = true
                     continue
                 }
@@ -283,16 +306,9 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
             }
         }
         let valid = supported.subtracting(mismatched)
-        let accepted = valid.sorted().prefix(Self.maximumReferences).compactMap { number in
-            sources[number].map { Reference(number: number, target: $0.0) }
-        }
-        // Older builds validate the first reference with the aggregate mismatch flag.
-        let first = mismatched.isEmpty && accepted.first?.number == 1 ? accepted.first : nil
-        verified = first?.target
-        let rest = first == nil ? accepted : Array(accepted.dropFirst())
-        additional = rest.isEmpty ? nil : rest
-        hasUnsupportedText = unsupported || accepted.isEmpty || valid.count > accepted.count
-        hasMismatchedQuote = !mismatched.isEmpty
+        let accepted = Array(valid.sorted().prefix(Self.maximumReferences))
+        return .init(numbers: accepted, unsupported: unsupported || accepted.isEmpty || valid.count > accepted.count,
+                     mismatched: !mismatched.isEmpty)
     }
 
     func isValid(for markdown: String) -> Bool {

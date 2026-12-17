@@ -71,7 +71,7 @@ struct KernStrideSmoke {
             .init(role: "user", content: "只回答数字，2+3等于几？")
         ], cache: cache, temperature: 0, maxTokens: 512, useMTP: false, frameReasoning: true) { _, _ in }
         let content = AssistantMessageContent(reasoning.text)
-        guard !content.isThinking, content.answer.contains("5") else { throw KernStrideError("Missing final answer") }
+        guard !reasoning.text.contains("<think>"), !content.isThinking, content.answer.contains("5") else { throw KernStrideError("Missing final answer") }
         print("PASS reasoning and final answer separation")
     }
 }

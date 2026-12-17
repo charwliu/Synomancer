@@ -74,7 +74,8 @@ final class KernStrideChat {
     deinit { _ = run(&session, nil, nil, nil, nil, nil, 0) }
 
     private final class Stream {
-        var text: String
+        // ks_chat_run_v1 filters reasoning and its delimiters before emitting visible bytes.
+        var text = ""
         var first: Date?
         var matchedStop = false
         // Borrowed only during the synchronous ks_chat_run_v1 call.
@@ -84,8 +85,7 @@ final class KernStrideChat {
         var lastStatus: String?
         let stop: [String]
         let update: @Sendable (String, Int) -> Void
-        init(_ reasoning: Bool, _ stop: [String], _ update: @escaping @Sendable (String, Int) -> Void) {
-            text = reasoning ? "<think>" : ""
+        init(_ stop: [String], _ update: @escaping @Sendable (String, Int) -> Void) {
             self.stop = stop.filter { !$0.isEmpty }
             self.update = update
         }
@@ -140,7 +140,7 @@ final class KernStrideChat {
         let input = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
         var stats = [Int64](repeating: 0, count: 6)
         var error = [CChar](repeating: 0, count: 2048)
-        let stream = Stream(reasoning, stop, update)
+        let stream = Stream(stop, update)
         stream.fallback = fallback
         stream.onMTP = onMTP
         let start = Date()
