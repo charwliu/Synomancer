@@ -171,6 +171,10 @@ struct ResearchTests {
         try await finish(#"{"action":"verify","verdicts":["conflict"]}"#)
         let ready = current
         precondition(ready.phase == .deliver)
+        var replanned = ready
+        try replanned.apply(.replan)
+        precondition(replanned.evidence.count == ready.evidence.count && replanned.claims.isEmpty && replanned.review == nil)
+        do { try replanned.apply(.deliver); fatalError() } catch is ResearchFailure {}
         current = try await store.update(ready, .invalidate)
         precondition(current.needsValidation == true && current.review == nil && current.claims.isEmpty && current.evidence.isEmpty)
         do { _ = try await second.update(ready, .deliver); fatalError() } catch is ResearchFailure {}

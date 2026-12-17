@@ -48,7 +48,7 @@ enum ResearchRemote {
         let settings = URLSessionConfiguration.ephemeral
         settings.httpCookieStorage = nil
         settings.urlCredentialStorage = nil
-        settings.timeoutIntervalForResource = 300
+        settings.timeoutIntervalForResource = max(1, min(300, run.remainingTime))
         let session = URLSession(configuration: settings)
         defer { session.invalidateAndCancel() }
         let result = try await OpenAIChatService(session: session).generate(modelID: run.model, messages: [

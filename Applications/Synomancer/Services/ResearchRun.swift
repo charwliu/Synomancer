@@ -35,7 +35,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
     func approvalID() throws -> String {
         guard let remote, runnable else { throw ResearchFailure("当前任务无需远程审批。") }
         return try Self.digest(Data(Self.json([id.uuidString, String(revision), model, Self.json(remote),
-            String(budget), String(tokens), String(reserved), String(estimate()), Self.instruction, prompt()]).utf8))
+            String(budget), Self.json(limits), String(tokens), String(reserved), String(estimate()), Self.instruction, prompt()]).utf8))
     }
 
     struct Source: Codable, Equatable, Sendable, Identifiable {
@@ -111,6 +111,28 @@ struct ResearchRun: Codable, Sendable, Identifiable {
     }
     let model: String
     let created: Date
+    // Nil on pre-policy checkpoints. No implicit permission to search or send data.
+    struct Limits: Codable, Sendable {
+        let context: Int
+        let seconds: Int
+        let searchBases: [UUID]
+    }
+    let limits: Limits?
+    private(set) var timeExtension: Int?
+    private(set) var blocked: Bool?
+    var remainingTime: Double {
+        max(0, Double(limits?.seconds ?? 86400) + Double(timeExtension ?? 0) - activeSeconds)
+    }
+    var waitingApproval: Bool { runnable && remote != nil }
+    func preflight() throws {
+        guard let limits else { return }
+        guard (4096...2_000_000).contains(limits.context), (60...86400).contains(limits.seconds) else {
+            throw ResearchFailure("请核对模型上下文、时间上限和授权知识库。")
+        }
+        guard try estimate() <= limits.context else {
+            throw ResearchFailure("当前轮按 UTF-8 字节保守估算超过声明的上下文容量，请缩短资料。")
+        }
+    }
     private(set) var budget: Int
     private(set) var revision = 0
     private(set) var phase = Phase.research
@@ -130,7 +152,11 @@ struct ResearchRun: Codable, Sendable, Identifiable {
     private(set) var reason: String?
     private var resumePhase = Phase.research
 
-    init(goal: String, acceptance: String, sources: [Source], model: String, budget: Int, remote: Remote? = nil) throws {
+    init(goal: String, acceptance: String, sources: [Source], model: String, budget: Int, remote: Remote? = nil, limits: Limits? = nil) throws {
+        guard Set(limits?.searchBases ?? []).isSubset(of: Set(sources.compactMap { $0.reference?.base })) else {
+            throw ResearchFailure("不能自动检索未选择的知识库。")
+        }
+        self.limits = limits
         self.remote = remote
         if let remote {
             guard (1...1000000).contains(remote.limit), remote.endpoint.scheme == "https" else { throw ResearchFailure("请检查远程 HTTPS 端点和词元预算。") }
@@ -152,6 +178,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         self.model = model
         self.budget = budget
         events = ["已冻结任务和 \(sources.count) 份离线资料"]
+        try preflight()
     }
 
     static func valid(_ text: String, _ limit: Int) -> Bool {
@@ -232,11 +259,13 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         var fields = try [id.uuidString, goal, acceptance, model, Self.json(answers),
                           Self.json(sources), Self.json(evidence), Self.json(claims)]
         if let remote { fields.append(try Self.json(remote)) }
+        if let limits { fields.append(try Self.json(limits)) }
         return try Self.digest(Data(Self.json(fields).utf8))
     }
 
     enum Action: Sendable {
         case start, approve(String)
+        case block(String), extendTime, replan, removeClaim(Int)
         case finish(UUID, String, Int, Bool)
         case failed(UUID, String), notSent(UUID)
         case answer(UUID, String)
@@ -261,8 +290,48 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         default: break
         }
         switch action {
+        case .block(let reason):
+            guard runnable, Self.valid(reason, 2048) else { throw stale }
+            blocked = true
+            pause(reason)
+        case .extendTime:
+            guard phase == .paused, limits != nil, (timeExtension ?? 0) < 86400 else { throw stale }
+            timeExtension = (timeExtension ?? 0) + 300
+            events.append("增加 5 分钟执行时间")
+        case .replan:
+            guard attempt == nil, [.paused, .deliver, .verify].contains(phase), !claims.isEmpty else { throw stale }
+            try verifyEvidence()
+            resetReport()
+            searchQuery = nil
+            phase = .plan
+            reason = nil
+            events.append("退回计划 · 保留证据，撤回旧报告与核验")
+            if rounds >= budget { pause("请增加预算后重拟简报。") }
+        case .removeClaim(let index):
+            guard attempt == nil, [.paused, .deliver].contains(phase), claims.indices.contains(index),
+                  claims.count > 1 else { throw stale }
+            var next = claims
+            next.remove(at: index)
+            guard !evidence.isEmpty, Set(next.flatMap(\.citations)) == Set(1...evidence.count) else {
+                throw ResearchFailure("删除后有证据未被引用，请改用重新组稿。")
+            }
+            resetReport()
+            claims = next
+            searchQuery = nil
+            phase = .verify
+            reason = nil
+            events.append("已删除论断 \(index + 1)，重新冻结并核验")
+            if rounds >= budget { pause("请增加预算后核验。") }
         case .start, .approve:
             guard runnable else { throw stale }
+            blocked = nil
+            guard remainingTime > 0 else { pause("已达到执行时间上限。"); break }
+            do { try preflight() }
+            catch {
+                blocked = true
+                pause(error.localizedDescription)
+                break
+            }
             if let remote {
                 guard case let .approve(digest) = action, digest == (try approvalID()) else { throw stale }
                 guard try estimate() <= remote.limit - tokens - reserved else {
@@ -317,11 +386,18 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             guard attempt == nil, needsValidation == true || updated != sources else { throw stale }
             // Apply creation limits without resetting spent rounds or raising the budget.
             _ = try Self(goal: goal, acceptance: acceptance, sources: updated, model: model, budget: 100, remote: remote)
-            let prefix = zip(sources, updated).prefix { $0 == $1 && $0.version == $1.version }.count
-            evidence = Array(evidence.prefix(prefix))
+            // Reuse evidence even when an unrelated earlier source moved or was removed.
+            let saved = Dictionary(uniqueKeysWithValues: zip(sources, evidence).map { ($0.id, ($0, $1)) })
+            var retained = [Evidence]()
+            for item in updated {
+                guard let old = saved[item.id], old.0 == item, old.1.version == item.version else { break }
+                retained.append(old.1)
+            }
+            evidence = retained
             sources = updated
             resetReport()
             needsValidation = nil
+            blocked = nil
             searchQuery = nil
             reason = nil
             phase = evidence.count == sources.count ? .plan : .research
@@ -336,6 +412,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         case .resume:
             guard phase == .paused, needsValidation != true, rounds < budget else { throw stale }
             phase = resumePhase
+            blocked = nil
             searchQuery = nil
             reason = nil
             events.append("恢复 \(phase.rawValue)")
@@ -425,6 +502,10 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         return count
     }
 
+    private enum Proposal: String {
+        case ask, fetch = "source.fetch", search = "source.search", report, verify
+    }
+
     private mutating func accept(_ raw: String, _ active: Attempt) throws {
         let bad = ResearchFailure("提议格式不正确或当前阶段不允许该动作，未执行。")
         let data = Data(raw.utf8)
@@ -432,14 +513,15 @@ struct ResearchRun: Codable, Sendable, Identifiable {
               let name = object["action"] as? String, object.count == 2 else { throw bad }
         let rows = object["claims"] as? [[String: Any]]
         guard Self.fieldCount(data) == 2 + 3 * (rows?.count ?? 0) else { throw bad }
-        switch (phase, name) {
-        case (.research, "ask"):
+        guard let operation = Proposal(rawValue: name) else { throw bad }
+        switch (phase, operation) {
+        case (.research, .ask):
             guard let text = object["question"] as? String, Self.valid(text, 1024), answers.count < 8 else { throw bad }
             question = Question(id: UUID(), text: text)
             resumePhase = phase
             phase = .waiting
             events.append("等待回答")
-        case (.research, "source.fetch"):
+        case (.research, .fetch):
             let source = sources[evidence.count]
             guard let quote = object["quote"] as? String, Self.valid(quote, 1500),
                   let range = Data(source.text.utf8).range(of: Data(quote.utf8)) else {
@@ -448,13 +530,13 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             evidence.append(.init(source: source.id, version: source.version, quote: quote, offset: range.lowerBound))
             events.append("已定位证据 [\(evidence.count)]")
             if evidence.count == sources.count { phase = .plan }
-        case (.plan, "source.search"), (.verify, "source.search"):
+        case (.plan, .search), (.verify, .search):
             guard canSearch, let query = object["query"] as? String, Self.valid(query, 256),
                   query.rangeOfCharacter(from: .controlCharacters) == nil else { throw bad }
             searchCount = (searchCount ?? 0) + 1
             searchQuery = query
             pause("模型请求补证。请调整来源，或继续使用现有证据。")
-        case (.plan, "report"):
+        case (.plan, .report):
             try verifyEvidence()
             guard let rows, (1...16).contains(rows.count),
                   rows.allSatisfy({ Set($0.keys) == ["kind", "text", "citations"] }),
@@ -470,7 +552,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             claims = proposed
             phase = .verify
             events.append("已冻结简报与证据")
-        case (.verify, "verify"):
+        case (.verify, .verify):
             try verifyEvidence()
             guard let verdicts = object["verdicts"] as? [String], verdicts.count == claims.count,
                   verdicts.allSatisfy({ Claim.Kind(rawValue: $0) != nil }) else { throw bad }
@@ -486,7 +568,9 @@ struct ResearchRun: Codable, Sendable, Identifiable {
 
     func validateCheckpoint() throws {
         let invalid = ResearchFailure("研究记录与证据或交付清单不匹配。")
-        guard (0...3).contains(searchCount ?? 0),
+        guard Set(sources.map(\.id)).count == sources.count,
+              (0...86400).contains(timeExtension ?? 0),
+              (0...3).contains(searchCount ?? 0),
               searchQuery == nil || phase == .paused,
               needsValidation != true || ((phase == .paused || phase == .cancelled) && evidence.isEmpty && claims.isEmpty && review == nil && attempt == nil),
               evidence.count <= sources.count, (1...8).contains(sources.count),
@@ -552,10 +636,45 @@ actor ResearchStore {
     init(url: URL) throws {
         database = try AgentRunDatabase(url: url)
         try database.write("""
+            CREATE TABLE IF NOT EXISTS research_deleted_holds(
+                run TEXT NOT NULL, attempt TEXT NOT NULL, reserved INTEGER NOT NULL, used INTEGER,
+                PRIMARY KEY(run,attempt))
+            """, [])
+        try database.write("""
             CREATE TABLE IF NOT EXISTS offline_research(
                 id TEXT PRIMARY KEY NOT NULL, checkpoint BLOB NOT NULL
             )
             """, [])
+    }
+
+    struct Usage: Sendable {
+        let bytes: Int
+        let pending: Int
+        let terminal: Int
+    }
+
+    func usage() throws -> Usage {
+        let records = try history().runs
+        let bytes = try database.read("SELECT COALESCE(SUM(length(checkpoint)),0) FROM offline_research", []) {
+            Int($0.integer(0))
+        }.first ?? 0
+        let pending = try database.read("SELECT COALESCE(SUM(reserved),0) FROM research_deleted_holds WHERE used IS NULL", []) {
+            Int($0.integer(0))
+        }.first ?? 0
+        return Usage(bytes: bytes, pending: pending, terminal: records.filter(\.terminal).count)
+    }
+
+    func clean(_ snapshots: [ResearchRun]) throws {
+        try database.transaction {
+            for snapshot in snapshots { try remove(snapshot) }
+        }
+    }
+
+    // Retain only billing keys. A late receipt can never recreate a deleted report.
+    func settleDeleted(run: UUID, attempt: UUID, used: Int) throws {
+        guard (1...65536).contains(used) else { throw ResearchFailure("用量无效。") }
+        try database.write("UPDATE research_deleted_holds SET used=? WHERE run=? AND attempt=? AND used IS NULL",
+            [.integer(Int64(used)), .text(run.uuidString), .text(attempt.uuidString)])
     }
 
     func create(_ run: ResearchRun) throws {
@@ -590,13 +709,18 @@ actor ResearchStore {
     }
 
     func delete(_ snapshot: ResearchRun) throws {
-        try database.transaction {
-            let key = AgentRunDatabase.Value.text(snapshot.id.uuidString)
-            guard try current(snapshot).terminal else {
-                throw ResearchFailure("仅可删除已完成或已取消的任务。")
-            }
-            try database.write("DELETE FROM offline_research WHERE id = ?", [key])
+        try clean([snapshot])
+    }
+
+    private func remove(_ snapshot: ResearchRun) throws {
+        let key = AgentRunDatabase.Value.text(snapshot.id.uuidString)
+        let stored = try current(snapshot)
+        guard stored.terminal else { throw ResearchFailure("仅可删除已完成或已取消的任务。") }
+        for (attempt, reserved) in stored.reservations ?? [:] {
+            try database.write("INSERT OR IGNORE INTO research_deleted_holds(run,attempt,reserved) VALUES (?,?,?)",
+                               [key, .text(attempt), .integer(Int64(reserved))])
         }
+        try database.write("DELETE FROM offline_research WHERE id = ?", [key])
     }
 
     func update(_ snapshot: ResearchRun, _ action: ResearchRun.Action, receipt: ResearchRun.Action? = nil) throws -> ResearchRun {

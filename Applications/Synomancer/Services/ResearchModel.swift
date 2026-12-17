@@ -10,11 +10,11 @@ enum ResearchModel {
         let result = try await withThrowingTaskGroup(of: LocalChatResult.self) { group in
             group.addTask {
                 try await LocalChatService.shared.generate(modelID: run.model, messages: messages, cache: cache,
-                    temperature: 0, maxTokens: ResearchRun.outputLimit, reusePromptCache: false) { _, _ in }
+                    temperature: 0, maxTokens: ResearchRun.outputLimit, reusePromptCache: false, backgroundResearch: true) { _, _ in }
             }
             group.addTask {
-                try await Task.sleep(for: .seconds(300))
-                throw ResearchFailure("本轮等待或推理超过 5 分钟，已暂停。")
+                try await Task.sleep(for: .seconds(min(300, run.remainingTime)))
+                throw ResearchFailure("本轮等待或推理超过时限，已暂停。")
             }
             defer { group.cancelAll() }
             guard let result = try await group.next() else { throw CancellationError() }

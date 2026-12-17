@@ -98,6 +98,13 @@ struct ResearchNetworkTests {
         let stopped = try await two.update(retry, .cancel, receipt: .discard(retry.attempt!.id, 11))
         precondition(stopped.phase == .cancelled && stopped.tokens == 53 && stopped.reserved == paused.reserved)
         print("PASS revoked content and cancelled attempt settle once without accepting stale receipts")
+        do { try await one.clean([stopped, stopped]); fatalError() } catch is ResearchFailure {}
+        try await two.clean([stopped])
+        let held = try await one.usage()
+        precondition(held.pending == paused.reserved && held.terminal == 0)
+        for _ in 0..<2 { try await two.settleDeleted(run: run.id, attempt: approved.attempt!.id, used: 17) }
+        let cleared = try await one.usage()
+        precondition(cleared.pending == 0 && cleared.bytes == 0)
         print("PASS durable single-use approval and interrupted reservation")
         try run.apply(.approve(approval))
         let first = run.attempt!.id

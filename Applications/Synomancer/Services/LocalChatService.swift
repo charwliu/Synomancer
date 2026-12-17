@@ -62,6 +62,9 @@ actor LocalChatService {
     private var engine: KernStrideChat?
     private var generating = false
     private var waitingImageTasks = 0
+    private var foregroundWaiters = 0
+    private var imageGeneration = 0
+    var researchGate: (Int, Bool) { (imageGeneration, waitingImageTasks > 0 || generating || foregroundWaiters > 0) }
 
     func clearPromptCache() { engine = nil }
 
@@ -70,6 +73,7 @@ actor LocalChatService {
     func withUnloadedChat<T: Sendable>(
         _ operation: @Sendable () async throws -> T
     ) async throws -> T {
+        imageGeneration &+= 1
         waitingImageTasks += 1
         defer { waitingImageTasks -= 1 }
         while generating {
@@ -93,13 +97,18 @@ actor LocalChatService {
 
     func generate(modelID: String, messages: [LocalChatMessage], cache: SpeechCacheAccess.Configuration,
                   temperature: Float = Float(LocalChatPreferences.defaultTemperature), maxTokens: Int = 2048, topP: Float = 1, stop: [String] = [], useMTP: Bool = LocalChatPreferences.defaultMTP, frameReasoning: Bool = false, reusePromptCache: Bool = true,
+                  backgroundResearch: Bool = false,
                   onProgress: @escaping @Sendable (String, Double?) -> Void = { _, _ in },
                   onMTP: @escaping @Sendable (String) -> Void = { _ in },
                   onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
         onProgress("等待模型就绪", nil)
-        while generating || waitingImageTasks > 0 {
-            try Task.checkCancellation()
-            try await Task.sleep(for: .milliseconds(20))
+        if !backgroundResearch { foregroundWaiters += 1 }
+        do {
+            defer { if !backgroundResearch { foregroundWaiters -= 1 } }
+            while generating || waitingImageTasks > 0 || (backgroundResearch && foregroundWaiters > 0) {
+                try Task.checkCancellation()
+                try await Task.sleep(for: .milliseconds(20))
+            }
         }
         try Task.checkCancellation()
         generating = true

@@ -22,15 +22,21 @@ struct ResearchView: View {
     @State private var models: [String] = []
     @State private var model = ""
     @State private var budget = 12
+    @State private var contextLimit = 32768
+    @State private var minutes = 30
+    @State private var autoSearch = false
     @State private var answer = ""
     @State private var work: Task<Void, Never>?
     @State private var cancelRequested = false
+    @State private var gateMessage = ""
     @State private var translations = false
     @State private var archive: ResearchArchive?
     @State private var citedPage: ReaderWebSnapshot?
     @State private var evidencePage: ReaderWebSnapshot?
     @State private var evidenceBases = [ReaderKnowledgeBase]()
     @State private var deleting: ResearchRun?
+    @State private var usage: ResearchStore.Usage?
+    @State private var cleaning = false
     @State private var feedback: String?
 
     var body: some View {
@@ -39,6 +45,13 @@ struct ResearchView: View {
                 Label("研究任务", systemImage: "doc.text.magnifyingglass").font(.headline)
                 Spacer()
                 Button("译书任务", systemImage: "character.book.closed") { translations = true }.disabled(work != nil)
+                Button("存储与清理") {
+                    launch {
+                        let db = try await checkedStore()
+                        usage = try await db.usage()
+                        cleaning = true
+                    }
+                }.disabled(work != nil)
                 Button("刷新", systemImage: "arrow.clockwise") { launch { try await reload() } }.disabled(work != nil)
                 Button("关闭") { dismiss() }.disabled(work != nil)
             }.padding()
@@ -66,6 +79,19 @@ struct ResearchView: View {
             }
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
+        .confirmationDialog("清理已结束的研究任务？", isPresented: $cleaning, presenting: usage) { _ in
+            Button("删除列表中已完成和已取消的任务", role: .destructive) {
+                let snapshots = runs.filter(\.terminal)
+                launch {
+                    let db = try await checkedStore()
+                    try await db.clean(snapshots)
+                    selected = nil
+                    try await reload()
+                }
+            }
+        } message: { usage in
+            Text("研究记录共 \(usage.bytes) 字节，已结束 \(usage.terminal) 项。历史删除任务待核对 \(usage.pending) 个词元。已保存笔记、导出文件和未结算记录保留。")
+        }
         .sheet(isPresented: $translations) { BookTranslationView(initial: nil) }
         .confirmationDialog("保存网页片段到知识库", isPresented: Binding(get: { evidencePage != nil },
             set: { if !$0 { evidencePage = nil } }), titleVisibility: .visible, presenting: evidencePage) { page in
@@ -179,6 +205,13 @@ struct ResearchView: View {
                 }
             }
             Stepper("最多 \(budget) 轮 · 每份资料取证一轮，组稿和核验各一轮", value: $budget, in: 3...100)
+            DisclosureGroup("执行限制与授权") {
+                Stepper("最长执行 \(minutes) 分钟", value: $minutes, in: 5...1440, step: 5)
+                Stepper("声明上下文 \(contextLimit) 词元", value: $contextLimit, in: 4096...1048576, step: 4096)
+                Text("模型须支持按指令返回单个 JSON 对象。按输入字节和输出上限估算，实际容量由模型决定。").font(.caption)
+                Toggle("允许补证时自动检索本次已选片段所属的知识库", isOn: $autoSearch)
+                Text("仅取不同来源的正文，每次最多追加两段。网页和远程发送仍单独批准。").font(.caption)
+            }
             ResearchSources(scope: scope, sources: $sources)
             HStack {
                 Spacer()
@@ -187,7 +220,9 @@ struct ResearchView: View {
                         let db = try await checkedStore()
                         let target = option.map { ResearchRun.Remote(service: $0.service.id, endpoint: $0.endpoint, limit: tokenBudget) }
                         let run = try ResearchRun(goal: goal, acceptance: acceptance, sources: sources,
-                                                  model: option?.model ?? model, budget: budget, remote: target)
+                                                  model: option?.model ?? model, budget: budget, remote: target,
+                                                  limits: .init(context: contextLimit, seconds: minutes * 60,
+                                                      searchBases: autoSearch ? sources.compactMap { $0.reference?.base } : []))
                         try await validate(run)
                         try await db.create(run)
                         runs.insert(run, at: 0)
@@ -216,6 +251,12 @@ struct ResearchView: View {
         if let remote = run.remote {
             Text(verbatim: remote.endpoint.absoluteString)
             Text("总预算 \(remote.limit) · 预留及待确认 \(run.reserved) 个词元").foregroundStyle(.secondary)
+        }
+        if !gateMessage.isEmpty { Text(verbatim: gateMessage) }
+        if run.blocked == true { Text("已阻塞 · 恢复前将重新检查环境").foregroundStyle(.orange) }
+        else if run.waitingApproval { Text("等待本轮授权 · 未发送") }
+        if run.limits != nil {
+            Text("剩余 \(Int(run.remainingTime)) 秒 · 补证 \(run.searchCount ?? 0)/3").font(.caption)
         }
         if let reason = run.reason { Text(reason).foregroundStyle(.orange) }
         if let question = run.question {
@@ -287,6 +328,16 @@ struct ResearchView: View {
                 }
             }
         }
+        if !run.claims.isEmpty && [.deliver, .paused].contains(run.phase) && work == nil {
+            Menu("修订简报并重新核验") {
+                Button("保留证据，重新组稿") { change(run, .replan) }
+                if run.claims.count > 1 {
+                    ForEach(run.claims.indices, id: \.self) { index in
+                        Button("删除并重验 · " + String(run.claims[index].text.prefix(40))) { change(run, .removeClaim(index)) }
+                    }
+                }
+            }
+        }
         DisclosureGroup("运行记录") {
             Text(run.events.joined(separator: "\n")).font(.callout.monospaced()).textSelection(.enabled)
         }
@@ -323,6 +374,9 @@ struct ResearchView: View {
                             Button("将不符项降为待核实并重验") { change(run, .downgrade) }
                         }
                         Button("继续") { change(run, .resume) }.disabled(run.rounds >= run.budget || run.needsValidation == true)
+                        if run.limits != nil {
+                            Button("增加 5 分钟") { change(run, .extendTime) }
+                        }
                         Button("增加 5 轮") { change(run, .extend) }.disabled(run.budget >= 100)
                     } else if run.runnable {
                         Button(run.remote == nil ? "开始" : "预览本轮发送") { launch { try await drive(run) } }
@@ -404,7 +458,7 @@ struct ResearchView: View {
             var candidate = run
             try candidate.apply(action)
             try await validate(candidate)
-        case .start, .approve, .finish, .deliver, .resume, .answer, .downgrade:
+        case .start, .approve, .finish, .deliver, .resume, .answer, .downgrade, .replan, .removeClaim:
             do { try await validate(run) }
             catch is ReaderKnowledgeError {
                 accepted = .invalidate
@@ -452,13 +506,24 @@ struct ResearchView: View {
     private func drive(_ initial: ResearchRun, approvalID: String? = nil) async throws {
         var run = initial
         let cache = SpeechCacheAccess.configuration()
+        let initialGate = await LocalChatService.shared.researchGate
+        defer { gateMessage = "" }
         while run.runnable {
+            if run.remote == nil {
+                let gate = await LocalChatService.shared.researchGate
+                if gate.0 != initialGate.0 {
+                    _ = try await update(run, .block("图像任务已请求显存，研究在已提交步骤暂停。可在图像任务结束后继续。"))
+                    return
+                }
+                gateMessage = gate.1 ? "等待前台任务释放本机模型" : ""
+            }
             try Task.checkCancellation()
             let db = try await checkedStore()
             if run.remote != nil {
                 do { try await validate(run) }
                 catch is ReaderKnowledgeError { _ = try await update(run, .invalidate); return }
-                try ResearchRemote.check(run)
+                do { try ResearchRemote.check(run) }
+                catch { _ = try await update(run, .block(error.localizedDescription)); return }
                 guard let approvalID else { approval = run; return }
                 run = try await update(run, .approve(approvalID))
             } else {
@@ -474,7 +539,7 @@ struct ResearchView: View {
                 receipt = action
                 try Task.checkCancellation()
                 run = try await update(run, action)
-                if run.remote != nil { return }
+                receipt = nil
             } catch {
                 let action: ResearchRun.Action = Task.isCancelled
                     ? (cancelRequested ? .cancel : .pause) : .failed(attempt.id, run.remote == nil ? error.localizedDescription : "远程调用未完成或来源已变化。未确认的预留仍计入预算。")
@@ -482,7 +547,27 @@ struct ResearchView: View {
                 if let i = runs.firstIndex(where: { $0.id == run.id }) { runs[i] = stopped }
                 return
             }
+            if let query = run.searchQuery { run = try await supplement(run, query: query) }
+            if run.remote != nil { return }
         }
+    }
+
+    private func supplement(_ run: ResearchRun, query: String) async throws -> ResearchRun {
+        guard let scope, let limits = run.limits else { return run }
+        let allowed = Set(limits.searchBases).intersection(run.sources.compactMap { $0.reference?.base })
+        guard !allowed.isEmpty else { return run }
+        let bases = try await ReaderLibrary.shared.knowledgeCatalog(scope: scope).0
+        var items = run.sources
+        for base in bases where allowed.contains(base.id) {
+            let found = try await ReaderLibrary.shared.searchKnowledge(scope: scope, base: base, query: query)
+            for hit in found.hits {
+                guard items.count < min(8, run.sources.count + 2) else { break }
+                guard !items.contains(where: { $0.text == hit.text || $0.reference?.entry.member == hit.reference.entry.member }) else { continue }
+                items.append(.init(title: hit.title, text: hit.text, reference: hit.reference))
+            }
+        }
+        if items.count == run.sources.count { return run }
+        return try await update(run, .revise(items))
     }
 
     private func previewArchive(_ run: ResearchRun, stateOnly: Bool) {
