@@ -65,6 +65,7 @@ struct ReaderPARAView: View {
     @State private var work: Task<Void, Never>?
     @State private var snapshot: ReaderWebSnapshot?
     @State private var knowledge: ReaderKnowledgeBase?
+    @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
     @State private var assembling = false
     @State private var comparing: ReaderPARA.Group?
@@ -356,12 +357,15 @@ struct ReaderPARAView: View {
 
     private func knowledgePanel(_ base: ReaderKnowledgeBase) -> some View {
         VStack(alignment: .leading) {
+            if let scope = catalog?.scope {
+                ReaderKnowledgeFilters(scope: scope, base: base, filter: $searchFilter)
+            }
             HStack {
                 TextField("在知识库中检索", text: $query)
                 Button("检索") {
                     run {
                         guard let scope = catalog?.scope else { return }
-                        results = try await library.searchKnowledge(scope: scope, base: base, query: query)
+                        results = try await library.searchKnowledge(scope: scope, base: base, query: query, filter: searchFilter)
                     }
                 }.disabled(query.isEmpty)
                 #if os(macOS)
@@ -378,7 +382,7 @@ struct ReaderPARAView: View {
                             Text(verbatim: hit.text).textSelection(.enabled)
                         }
                     }
-                    ForEach(results.coverage, id: \.self) { Text(verbatim: $0).foregroundStyle(.secondary) }
+                    ForEach(results.coverage.indices, id: \.self) { Text(verbatim: results.coverage[$0]).foregroundStyle(.secondary) }
                     if results.hits.isEmpty { Text("未找到匹配材料") }
                 } else {
                     Section("知识库成员") {
@@ -399,6 +403,7 @@ struct ReaderPARAView: View {
                 }
             }
         }.onChange(of: query) { results = nil }
+        .onChange(of: searchFilter) { results = nil }
     }
 
     private func resolve(_ member: ReaderPARA.Member) {
@@ -408,6 +413,7 @@ struct ReaderPARAView: View {
             guard account == cloud.libraryRevision, !Task.isCancelled else { return }
             if case .knowledge(let base) = destination {
                 knowledge = base
+                searchFilter = .init()
                 query = ""
                 results = nil
             } else {

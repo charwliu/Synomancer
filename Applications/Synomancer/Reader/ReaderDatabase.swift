@@ -3167,23 +3167,32 @@ extension ReaderDatabase {
         }
     }
 
-    func knowledgeCoverage(_ doc: ReaderSearchDocument, total: Int, running: Bool) throws -> ReaderKnowledgeCoverage {
+    func knowledgeCoverage(_ doc: ReaderSearchDocument, total: Int, running: Bool,
+                           ocr: Set<Int>, wholeOCR: Set<Int>) throws -> ReaderKnowledgeCoverage {
         try prepareKnowledgeJobs()
         try prepareSearchSchema()
-        let counts = try withStatement("""
-            SELECT count(*), count(DISTINCT p.unit) FROM reader_search_units u
-            LEFT JOIN (SELECT DISTINCT unit FROM reader_search_passages WHERE corpus=?1) p ON p.unit=u.unit
-            WHERE u.corpus=?1 AND u.unit>=0 AND u.unit<?2
+        var processed = 0
+        var textUnits = Set<Int>()
+        try withStatement("""
+            SELECT u.unit, EXISTS(SELECT 1 FROM reader_search_passages p WHERE p.corpus=u.corpus AND p.unit=u.unit)
+            FROM reader_search_units u WHERE u.corpus=?1 AND u.unit>=0 AND u.unit<?2
             """) { statement in
             try bind(doc.key, at: 1, statement)
             try bindSearchInteger(total, at: 2, statement)
-            guard sqlite3_step(statement) == SQLITE_ROW else { throw failure }
-            return (Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)))
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return
+                case SQLITE_ROW:
+                    processed += 1
+                    if sqlite3_column_int(statement, 1) != 0 { textUnits.insert(Int(sqlite3_column_int64(statement, 0))) }
+                default: throw failure
+                }
+            }
         }
-        let (processed, searchable) = counts
+        let searchable = textUnits.union(ocr).count
         let state: ReaderKnowledgeCoverage.State
         if processed == total {
-            state = searchable == 0 ? .empty : searchable == total ? .ready : .partial
+            state = searchable == 0 ? .empty : textUnits.union(wholeOCR).count == total ? .ready : .partial
         } else if running {
             state = .running
         } else {
@@ -3196,7 +3205,8 @@ extension ReaderDatabase {
                 }
             }
         }
-        return .init(state: state, revision: doc.key, processed: processed, searchable: searchable, total: total)
+        return .init(state: state, revision: doc.key, processed: processed, searchable: searchable, total: total,
+                     ocrPages: ocr.count, wholeOCRPages: wholeOCR.count)
     }
 
     func knowledgePassage(in document: ReaderSearchDocument, unit: Int, passage: Int) throws -> String? {

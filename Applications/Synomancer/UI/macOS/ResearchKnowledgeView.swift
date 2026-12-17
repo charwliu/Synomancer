@@ -14,6 +14,7 @@ struct ResearchKnowledgeView: View {
     @State private var filter = ""
     var suggestion = ""
     @State private var query = ""
+    @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
     @State private var error: String?
     @State private var busy = false
@@ -120,7 +121,7 @@ struct ResearchKnowledgeView: View {
                 ForEach(bases) { base in
                     Text("\(base.name) · \(base.entries.count) 项").tag(Optional(base.id))
                 }
-            }.onChange(of: selected) { results = nil; error = nil }
+            }.onChange(of: selected) { searchFilter = .init(); results = nil; error = nil }
             Button("新建") { edit(nil) }
             Button("管理成员") { edit(base) }.disabled(base == nil)
             Button("删除", role: .destructive) { deleting = true }.disabled(base == nil)
@@ -128,12 +129,16 @@ struct ResearchKnowledgeView: View {
                 perform { await reload(preferred: selected) }
             }.labelStyle(.iconOnly)
         }
+        if let base {
+            ReaderKnowledgeFilters(scope: scope, base: base, filter: $searchFilter)
+                .onChange(of: searchFilter) { results = nil }
+        }
         HStack {
             TextField("搜索正文，支持单个汉字", text: $query)
                 .onSubmit { search() }.onChange(of: query) { results = nil }
             Button("检索") { search() }.disabled(base == nil || query.isEmpty)
         }
-        Text("每份资料最多显示 12 条。只检索已建立索引的书籍内容，未命中不代表全文没有相关内容。")
+        Text("每份资料最多显示 12 条。书籍只检索已有索引和 OCR 缓存，未命中不代表全文没有相关内容。")
             .font(.callout).foregroundStyle(.secondary)
         if let results {
             ScrollView {
@@ -177,7 +182,7 @@ struct ResearchKnowledgeView: View {
     private func search() {
         guard let base, !query.isEmpty else { return }
         results = nil
-        perform { results = try await ReaderLibrary.shared.searchKnowledge(scope: scope, base: base, query: query) }
+        perform { results = try await ReaderLibrary.shared.searchKnowledge(scope: scope, base: base, query: query, filter: searchFilter) }
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {

@@ -103,7 +103,7 @@ struct ReaderWebSnapshot: Identifiable, Sendable {
 }
 
 struct ReaderKnowledgeCoverage: Sendable {
-    enum State: String, Sendable {
+    enum State: String, Sendable, CaseIterable {
         case pending = "待处理", running = "处理中", paused = "已暂停", failed = "失败"
         case ready = "可检索", partial = "部分可检索", empty = "无可检索文字", unavailable = "来源不可用"
     }
@@ -113,10 +113,31 @@ struct ReaderKnowledgeCoverage: Sendable {
     var processed = 0
     var searchable = 0
     var total = 0
+    var ocrUnavailable = false
+    var ocrPages = 0
+    var wholeOCRPages = 0
 
     var canIndex: Bool { total > processed && state != .running }
     var summary: String {
         guard total > 0 else { return state.rawValue }
-        return "\(state.rawValue) · 已处理 \(processed)/\(total) · 有文字 \(searchable)/\(total)"
+        let main = "\(state.rawValue) · 已处理 \(processed)/\(total) · 有文字 \(searchable)/\(total)"
+        if ocrUnavailable { return main + " · OCR 缓存无法读取" }
+        guard ocrPages > 0 else { return main }
+        return main + " · OCR 有文字 \(ocrPages) 页，其中整页识别 \(wholeOCRPages) 页"
+    }
+}
+
+struct ReaderKnowledgeFilter: Equatable, Sendable {
+    enum Kind: String, Sendable, CaseIterable {
+        case book = "书籍", note = "普通笔记", result = "已确认成果", web = "网页快照"
+    }
+
+    var kind: Kind?
+    var tag: UUID?
+    var state: ReaderKnowledgeCoverage.State?
+    var ocrOnly = false
+
+    func accepts(_ value: ReaderKnowledgeCoverage.State) -> Bool {
+        state == nil || state == value
     }
 }

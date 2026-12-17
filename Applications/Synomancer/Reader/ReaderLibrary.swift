@@ -6259,6 +6259,7 @@ extension ReaderLibrary {
         let lease: ReaderReadingLease
         let publication: (any ReaderReflowPublication)?
         let total: Int
+        let pageIDs: [String]
 
         @concurrent
         func passages(_ unit: Int, pdf: ReaderPDFSearchPages?) async throws -> [ReaderSearchPassage] {
@@ -6287,7 +6288,73 @@ extension ReaderLibrary {
         }
         guard total > 0 else { throw ReaderFailure.missingBook }
         return .init(document: source.document, book: source.book, url: source.url,
-                     stamp: source.stamp, identity: source.identity, lease: lease, publication: publication, total: total)
+                     stamp: source.stamp, identity: source.identity, lease: lease, publication: publication, total: total,
+                     pageIDs: source.pages ?? (publication == nil ? ReaderPDFAnchor.originalPages(count: total) : []))
+    }
+
+    private func knowledgeLabel(_ doc: ReaderSearchDocument, unit: Int, passage: Int) -> String {
+        let location = doc.format == .pdf ? "第 \(unit + 1) 页" : "章节 \(unit + 1)"
+        return location + " · 段落 \(passage + 1)"
+    }
+
+    private struct KnowledgeOCR {
+        var passages: [Int: [ReaderAIPDFOCRPassage]] = [:]
+        var whole = Set<Int>()
+        var unavailable = false
+
+        func revision(_ source: KnowledgeSource, unit: Int, passage: ReaderAIPDFOCRPassage) throws -> String {
+            let geometry = try JSONEncoder().encode(passage.regions)
+            let bytes = Data((source.pageIDs[unit] + "\0" + passage.text + "\0").utf8) + geometry
+            return source.document.key + ":ocr:" + Data(SHA256.hash(data: bytes)).base64EncodedString()
+        }
+
+        static func label(_ unit: Int, _ passage: Int) -> String {
+            "第 \(unit + 1) 页 · OCR 段落 \(passage + 1)"
+        }
+    }
+
+    private func knowledgeOCR(_ source: KnowledgeSource) throws -> KnowledgeOCR {
+        var result = KnowledgeOCR()
+        guard source.document.format == .pdf, source.pageIDs.count == source.total else { return result }
+        let snapshot: (pages: [String: [ReaderPDFRecognizedLine]], completed: Set<String>)
+        do {
+            snapshot = try pdfRecognitionForSummary(source.document.fingerprint, profile: ReaderPDFRecognition.profile(for: []))
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            // A corrupt recognition cache must not hide a separately verified native text index.
+            result.unavailable = true
+            return result
+        }
+        guard !snapshot.pages.isEmpty else { return result }
+        guard let pdf = PDFDocument(url: source.url), pdf.pageCount == source.total,
+              !pdf.isEncrypted, pdf.allowsCopying else { throw ReaderFailure.missingBook }
+        for (unit, id) in source.pageIDs.enumerated() {
+            try Task.checkCancellation()
+            guard let lines = snapshot.pages[id], !lines.isEmpty, let page = pdf.page(at: unit) else { continue }
+            let passages = ReaderAIPDFCitation.recognizedPassages(lines, on: page, pageID: id)
+            guard !passages.isEmpty else { continue }
+            result.passages[unit] = passages
+            if snapshot.completed.contains(id) { result.whole.insert(unit) }
+        }
+        return result
+    }
+
+    private func bookCoverage(_ source: KnowledgeSource, ocr: KnowledgeOCR, db: ReaderDatabase) throws -> ReaderKnowledgeCoverage {
+        var coverage = try db.knowledgeCoverage(source.document, total: source.total,
+            running: indexingKnowledge.contains(source.document.key), ocr: Set(ocr.passages.keys), wholeOCR: ocr.whole)
+        coverage.ocrUnavailable = ocr.unavailable
+        return coverage
+    }
+
+    func knowledgeTags(scope: UUID, base: ReaderKnowledgeBase) throws -> [ReaderNoteTag] {
+        let db = try knowledgeDatabase(scope)
+        guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
+        let shelf = try personalNoteShelf()
+        let members = Set(base.entries.map(\.member))
+        let ids = Set(shelf.notes.filter {
+            $0.versions.count == 1 && !$0.current.isPrivate && members.contains(.note($0.id))
+        }.flatMap(\.tagIDs))
+        return shelf.tags.filter { ids.contains($0.id) }
     }
 
     func knowledgeCoverage(scope: UUID, base: ReaderKnowledgeBase) throws -> [UUID: ReaderKnowledgeCoverage] {
@@ -6309,8 +6376,7 @@ extension ReaderLibrary {
                     output[entry.id] = .init(state: .ready, revision: note.current.id.uuidString)
                 case .book:
                     let source = try knowledgeSource(entry.member)
-                    output[entry.id] = try db.knowledgeCoverage(source.document, total: source.total,
-                        running: indexingKnowledge.contains(source.document.key))
+                    output[entry.id] = try bookCoverage(source, ocr: knowledgeOCR(source), db: db)
                 }
             } catch is CancellationError { throw CancellationError() }
             catch { output[entry.id] = .init(state: .unavailable) }
@@ -6428,17 +6494,34 @@ extension ReaderLibrary {
         return (doc, book, url, pages, stamp, identity)
     }
 
-    func searchKnowledge(scope: UUID, base: ReaderKnowledgeBase, query: String) throws -> ReaderKnowledgeResults {
+    func searchKnowledge(scope: UUID, base: ReaderKnowledgeBase, query: String,
+                         filter: ReaderKnowledgeFilter = .init()) throws -> ReaderKnowledgeResults {
         let db = try knowledgeDatabase(scope)
         guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
         let normalized = ReaderSearchText.normalize(query.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !normalized.isEmpty else { throw ReaderKnowledgeError("请输入检索词。") }
         let notes = try personalNotes().filter { $0.versions.count == 1 && !$0.current.isPrivate }
-        let members = Set(base.entries.map(\.member))
+        let confirmed = try db.confirmedResults()
+        let byID = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+        let entries = base.entries.filter { entry in
+            switch entry.member {
+            case .book:
+                return filter.tag == nil && (filter.kind == nil || filter.kind == .book)
+            case .web:
+                return !filter.ocrOnly && filter.tag == nil && (filter.kind == nil || filter.kind == .web)
+            case .note(let id):
+                guard !filter.ocrOnly else { return false }
+                guard let note = byID[id] else { return filter.kind == nil && filter.tag == nil }
+                if let tag = filter.tag, !note.tagIDs.contains(tag) { return false }
+                let kind: ReaderKnowledgeFilter.Kind = confirmed.contains(note.current.id) ? .result : .note
+                return filter.kind == nil || filter.kind == kind
+            }
+        }
+        let members = Set(entries.map(\.member))
         let visible = Set(notes.filter { members.contains(.note($0.id)) }.map { $0.current.id })
-        let hits = try searchPersonalNotes(normalized, visibleRevisions: visible)
+        let hits = visible.isEmpty || !filter.accepts(.ready) ? [] : try searchPersonalNotes(normalized, visibleRevisions: visible)
         var result = ReaderKnowledgeResults()
-        for entry in base.entries {
+        for entry in entries {
             try Task.checkCancellation()
             func add(_ source: String, _ title: String, _ revision: String, _ unit: Int, _ passage: Int,
                      _ anchor: String, _ match: NSRange) {
@@ -6462,9 +6545,10 @@ extension ReaderLibrary {
             switch entry.member {
             case .web(let id):
                 guard let page = try? db.snapshot(id) else {
-                    result.coverage.append("网页快照不可用")
+                    if filter.accepts(.unavailable) { result.coverage.append("网页快照不可用") }
                     continue
                 }
+                guard filter.accepts(.ready) else { continue }
                 let version = snapshotVersion(page)
                 result.coverage.append("\(page.title) · 已检索静态正文")
                 for hit in ReaderSearchText.hits(in: page.text, normalizedQuery: normalized, unit: 0, passage: 0, limit: 12) {
@@ -6472,16 +6556,17 @@ extension ReaderLibrary {
                 }
             case .note(let id):
                 guard let note = notes.first(where: { $0.id == id }) else {
-                    result.coverage.append("笔记已不可用或有冲突版本")
+                    if filter.accepts(.unavailable) { result.coverage.append("笔记已不可用或有冲突版本") }
                     continue
                 }
                 let version = note.current
                 do { try validateWritingSources(version) }
                 catch is CancellationError { throw CancellationError() }
                 catch {
-                    result.coverage.append("笔记出处已不可访问，已跳过")
+                    if filter.accepts(.unavailable) { result.coverage.append("笔记出处已不可访问，已跳过") }
                     continue
                 }
+                guard filter.accepts(.ready) else { continue }
                 result.coverage.append("\(note.displayTitle) · 正文已检索")
                 let firstHit = result.hits.count
                 for hit in hits where hit.noteID == id {
@@ -6497,16 +6582,37 @@ extension ReaderLibrary {
                 do {
                     let source = try knowledgeSource(.book(id, generation))
                     let doc = source.document, title = source.book.title
-                    let coverage = try db.knowledgeCoverage(doc, total: source.total, running: indexingKnowledge.contains(doc.key))
-                    result.coverage.append("\(title) · \(coverage.summary)")
+                    if filter.ocrOnly && doc.format != .pdf { continue }
+                    let ocr = try knowledgeOCR(source)
+                    let coverage = try bookCoverage(source, ocr: ocr, db: db)
+                    guard filter.accepts(coverage.state) else { continue }
+                    let gap = filter.ocrOnly && !ocr.unavailable && ocr.passages.isEmpty ? " · 无 OCR 文字" : ""
+                    result.coverage.append("\(title) · \(coverage.summary)\(gap)")
                     guard coverage.searchable > 0 else { continue }
-                    for hit in try searchIndexedText(normalized, in: doc, unit: nil, limit: 12, firstInPassage: true) where (0..<source.total).contains(hit.unit) {
+                    let firstHit = result.hits.count
+                    let native = filter.ocrOnly ? [] : try searchIndexedText(normalized, in: doc, unit: nil, limit: 12, firstInPassage: true)
+                    for hit in native where (0..<source.total).contains(hit.unit) {
                         guard let text = try db.knowledgePassage(in: doc, unit: hit.unit, passage: hit.passage) else { continue }
-                        let location = doc.format == .pdf ? "第 \(hit.unit + 1) 页" : "章节 \(hit.unit + 1)"
-                        add(text, title, doc.key, hit.unit, hit.passage, location + " · 段落 \(hit.passage + 1)", hit.range)
+                        add(text, title, doc.key, hit.unit, hit.passage,
+                            knowledgeLabel(doc, unit: hit.unit, passage: hit.passage), hit.range)
+                    }
+                    for unit in ocr.passages.keys.sorted() {
+                        try Task.checkCancellation()
+                        if result.hits.count - firstHit >= 12 { break }
+                        for (index, passage) in (ocr.passages[unit] ?? []).enumerated() {
+                            if result.hits.count - firstHit >= 12 { break }
+                            guard let hit = ReaderSearchText.hits(in: passage.text, normalizedQuery: normalized,
+                                unit: unit, passage: index, limit: 1).first else { continue }
+                            let revision = try ocr.revision(source, unit: unit, passage: passage)
+                            add(passage.text, title, revision, unit, index, KnowledgeOCR.label(unit, index), hit.range)
+                        }
                     }
                 } catch is CancellationError { throw CancellationError() }
-                catch { result.coverage.append("书籍不可访问 · 请检查文件、版本与复制授权。") }
+                catch {
+                    if filter.accepts(.unavailable) {
+                        result.coverage.append("书籍不可访问 · 请检查文件、版本与复制授权。")
+                    }
+                }
             }
         }
         return result
@@ -6517,7 +6623,8 @@ extension ReaderLibrary {
         guard !selections.isEmpty else { return }
         let bases = try db.knowledgeBases()
         let invalid = ReaderKnowledgeError("来源修订、授权或知识库成员已变化。请移除失效来源并重新检索。")
-        var documents: [ReaderKnowledgeBase.Member: ReaderSearchDocument] = [:]
+        var documents: [ReaderKnowledgeBase.Member: KnowledgeSource] = [:]
+        var recognition: [ReaderKnowledgeBase.Member: KnowledgeOCR] = [:]
         for (ref, text) in selections {
             guard bases.contains(where: { $0.id == ref.base && $0.entries.contains(ref.entry) }),
                   !text.isEmpty, ref.start >= 0 else { throw invalid }
@@ -6530,18 +6637,33 @@ extension ReaderLibrary {
             case .note(let id):
                 guard let note = try personalNotes().first(where: { $0.id == id }), note.versions.count == 1,
                       !note.current.isPrivate, note.current.id.uuidString == ref.revision,
-                      ref.unit >= 0, ref.unit < ref.passage, ref.passage <= note.current.source.count else { throw invalid }
+                      ref.unit >= 0, ref.unit < ref.passage, ref.passage <= note.current.source.count,
+                      let block = note.current.blocks.firstIndex(where: { $0.start <= ref.unit && $0.end > ref.unit }),
+                      ref.label == "段落 \(block + 1)" else { throw invalid }
                 do { try validateWritingSources(note.current) }
                 catch is CancellationError { throw CancellationError() }
                 catch { throw invalid }
                 body = note.current.source.subdata(in: ref.unit..<ref.passage)
-            case .book(let id, let generation):
-                if documents[ref.entry.member] == nil {
-                    documents[ref.entry.member] = try knowledgeDocument(id, generation: generation).0
+            case .book:
+                let member = ref.entry.member
+                if documents[member] == nil {
+                    do { documents[member] = try knowledgeSource(member) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { throw invalid }
                 }
-                guard let doc = documents[ref.entry.member], doc.key == ref.revision,
-                      let source = try db.knowledgePassage(in: doc, unit: ref.unit, passage: ref.passage) else { throw invalid }
-                body = Data(source.utf8)
+                guard let source = documents[member], (0..<source.total).contains(ref.unit), ref.passage >= 0 else { throw invalid }
+                if ref.revision == source.document.key {
+                    guard ref.passage < Int.max, ref.label == knowledgeLabel(source.document, unit: ref.unit, passage: ref.passage),
+                          let passage = try db.knowledgePassage(in: source.document, unit: ref.unit, passage: ref.passage)
+                    else { throw invalid }
+                    body = Data(passage.utf8)
+                } else {
+                    if recognition[member] == nil { recognition[member] = try knowledgeOCR(source) }
+                    guard let ocr = recognition[member], let passages = ocr.passages[ref.unit],
+                          passages.indices.contains(ref.passage), ref.label == KnowledgeOCR.label(ref.unit, ref.passage),
+                          try ocr.revision(source, unit: ref.unit, passage: passages[ref.passage]) == ref.revision else { throw invalid }
+                    body = Data(passages[ref.passage].text.utf8)
+                }
             }
             guard body.dropFirst(ref.start).starts(with: text.utf8) else { throw invalid }
         }

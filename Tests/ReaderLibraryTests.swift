@@ -37829,6 +37829,45 @@ extension ReaderLibraryTests {
         print("PASS PARA stable identity, ordering, duplicate suppression, stale edits, rollback, archive reuse, privacy and generation isolation")
     }
 
+    private static func checkKnowledgeOCR(_ library: ReaderLibrary, scope: UUID, base: ReaderKnowledgeBase,
+                                          book: ReaderBook) async throws {
+        let ids = ReaderPDFAnchor.originalPages(count: 3)
+        let profile = ReaderPDFRecognition.profile(for: [])
+        let box = CGRect(x: 30, y: 40, width: 70, height: 20)
+        let key = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: .init(pageID: ids[2], index: 2, region: box),
+                                               profile: profile)
+        let line = ReaderPDFRecognizedLine(pageID: ids[2], text: "岸 OCRlocal", bounds: box)
+        _ = try await library.savePDFRecognitionResult([line], key: key, for: book.generation)
+        let first = try await library.knowledgeCoverage(scope: scope, base: base)[base.entries[0].id]!
+        precondition(first.searchable == 3 && first.ocrPages == 1 && first.wholeOCRPages == 0 && first.state == .partial)
+        let matches = try await library.searchKnowledge(scope: scope, base: base, query: "岸",
+            filter: .init(kind: .book, state: .partial, ocrOnly: true))
+        precondition(matches.hits.count == 1 && matches.hits[0].reference.unit == 2 && matches.hits[0].title.contains("OCR"))
+        let citation = matches.hits.map { ($0.reference, $0.text) }
+        try await library.validateKnowledge(scope: scope, selections: citation)
+        let hidden = try await library.searchKnowledge(scope: scope, base: base, query: "Alpha", filter: .init(ocrOnly: true))
+        precondition(hidden.hits.isEmpty)
+        let excluded = try await library.searchKnowledge(scope: scope, base: base, query: "岸", filter: .init(state: .ready))
+        precondition(excluded.hits.isEmpty && excluded.coverage.isEmpty)
+        _ = try await library.correctPDFRecognitionLine(line, text: "湖 corrected", key: key, for: book.generation)
+        do { try await library.validateKnowledge(scope: scope, selections: citation); fatalError() }
+        catch is ReaderKnowledgeError {}
+        let corrected = try await library.searchKnowledge(scope: scope, base: base, query: "湖")
+        precondition(corrected.hits.count == 1)
+        for index in [0, 2] {
+            let whole = ReaderPDFRecognitionCacheKey(fingerprint: book.id,
+                target: .init(pageID: ids[index], index: index, region: nil), profile: profile)
+            let valid = ReaderPDFRecognizedLine(pageID: ids[index], text: "Whole page", bounds: box.offsetBy(dx: 0, dy: 40))
+            let outside = ReaderPDFRecognizedLine(pageID: ids[index], text: "outside", bounds: box.offsetBy(dx: 600, dy: 0))
+            _ = try await library.savePDFRecognitionResult([valid, outside], key: whole, for: book.generation)
+        }
+        let all = try await library.knowledgeCoverage(scope: scope, base: base)[base.entries[0].id]!
+        precondition(all.state == .ready && all.searchable == 3 && all.ocrPages == 2 && all.wholeOCRPages == 2)
+        let outside = try await library.searchKnowledge(scope: scope, base: base, query: "outside")
+        precondition(outside.hits.isEmpty)
+        print("PASS cached OCR whole/region coverage, correction invalidation, bounded geometry and scope filters")
+    }
+
     private static func checkKnowledgeIndex() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -37903,6 +37942,14 @@ extension ReaderLibraryTests {
         try await peer.indexKnowledge(scope: key, base: base, entry: entry, revision: initial.revision)
         let rebuilt = try await peer.searchKnowledge(scope: key, base: base, query: "Alpha")
         precondition(rebuilt.hits.count == 1)
+        let cache = root.appending(path: "PDF Recognition")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let invalid = cache.appending(path: "\(book.id).json")
+        try Data("corrupt".utf8).write(to: invalid)
+        let fallback = try await peer.searchKnowledge(scope: key, base: base, query: "Alpha")
+        precondition(fallback.hits.count == 1 && fallback.coverage[0].contains("OCR 缓存无法读取"))
+        try FileManager.default.removeItem(at: invalid)
+        try await checkKnowledgeOCR(peer, scope: key, base: base, book: book)
         let epubFile = try makeEPUB(in: root, name: "source", chapterMarkup: "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Test</title></head><body><p>中文短词</p></body></html>")
         let epub = try await peer.importBook(from: epubFile)
         let other = try await peer.saveKnowledge(scope: key, previous: nil, name: "EPUB", members: [.book(epub.id, 0)])
@@ -37950,6 +37997,12 @@ extension ReaderLibraryTests {
         precondition(hits.hits.count == 2 && hits.hits.allSatisfy { !$0.text.contains("内部") })
         let selections = hits.hits.map { ($0.reference, $0.text) }
         try await library.validateKnowledge(scope: scope, selections: selections)
+        for (ref, text) in selections {
+            let forged = ReaderKnowledgeReference(base: ref.base, entry: ref.entry, revision: ref.revision,
+                unit: ref.unit, passage: ref.passage, start: ref.start, label: "第 99 页 · OCR 段落 1")
+            do { try await library.validateKnowledge(scope: scope, selections: [(forged, text)]); fatalError() }
+            catch is ReaderKnowledgeError {}
+        }
         let multiID = UUID()
         let multi = try await library.savePersonalNote(noteID: multiID, revisionID: UUID(), baseID: nil,
             title: "命中标题", source: Data((1...14).map { "命中段落 \($0)" }.joined(separator: "\n\n").utf8))
@@ -38005,6 +38058,18 @@ extension ReaderLibraryTests {
         precondition(restored.url.absoluteString == "https://example.org/page" && restored.text == page.text && !restored.fetched)
         let matches = try await restart.searchKnowledge(scope: currentScope, base: web, query: "岸")
         precondition(matches.hits.count == 2)
+        let tag = try await restart.createNoteTag("范围", attachingTo: resultID)
+        _ = try await restart.createNoteTag("秘密标签", attachingTo: secret)
+        let tags = try await restart.knowledgeTags(scope: currentScope, base: web)
+        precondition(tags.map(\.id) == [tag.id])
+        let filtered = try await restart.searchKnowledge(scope: currentScope, base: web, query: "岸",
+                                                        filter: .init(kind: .result, tag: tag.id, state: .ready))
+        precondition(filtered.hits.map(\.reference.entry.member) == [.note(resultID)] && filtered.coverage.count == 1)
+        let pages = try await restart.searchKnowledge(scope: currentScope, base: web, query: "岸", filter: .init(kind: .web))
+        precondition(pages.hits.map(\.reference.entry.member) == [.web(page.id)] && pages.coverage.count == 1)
+        try await restart.deleteNoteTag(tag.id)
+        let expired = try await restart.searchKnowledge(scope: currentScope, base: web, query: "岸", filter: .init(tag: tag.id))
+        precondition(expired.hits.isEmpty && expired.coverage.isEmpty)
         let refs = matches.hits.map { ($0.reference, $0.text) }
         try await restart.validateKnowledge(scope: currentScope, selections: refs)
         let hit = matches.hits.first { $0.reference.entry.member == .web(page.id) }!

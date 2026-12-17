@@ -10,6 +10,73 @@ extension ReaderKnowledgeBase.Member {
     }
 }
 
+struct ReaderKnowledgeFilters: View {
+    let scope: UUID
+    let base: ReaderKnowledgeBase
+    @Binding var filter: ReaderKnowledgeFilter
+    @State private var tags = [ReaderNoteTag]()
+    @State private var tagError = false
+
+    private var summary: String {
+        var parts = [filter.kind?.rawValue ?? "全部来源", filter.state?.rawValue ?? "全部状态"]
+        if let tag = filter.tag { parts.append(tags.first { $0.id == tag }?.name ?? "标签不可用") }
+        if filter.ocrOnly { parts.append("仅 OCR") }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack {
+            Menu {
+                Picker("资料类型", selection: $filter.kind) {
+                    Text("全部来源").tag(ReaderKnowledgeFilter.Kind?.none)
+                    ForEach(ReaderKnowledgeFilter.Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                }
+                Picker("索引状态", selection: $filter.state) {
+                    Text("全部状态").tag(ReaderKnowledgeCoverage.State?.none)
+                    ForEach(ReaderKnowledgeCoverage.State.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                }
+                Picker("笔记标签", selection: $filter.tag) {
+                    Text("不限标签").tag(UUID?.none)
+                    if let selected = filter.tag, !tags.contains(where: { $0.id == selected }) {
+                        Text("标签不可用").tag(Optional(selected))
+                    }
+                    ForEach(tags) { tag in Text(verbatim: tag.name).tag(Optional(tag.id)) }
+                }.disabled(tags.isEmpty && filter.tag == nil)
+                Toggle("仅检索 PDF 的 OCR 文字", isOn: $filter.ocrOnly)
+            } label: {
+                Label("检索范围", systemImage: "line.3.horizontal.decrease.circle")
+            }.fixedSize()
+            Text(verbatim: summary).font(.callout).lineLimit(2)
+            if tagError { Text("标签读取失败").foregroundStyle(.orange) }
+            Spacer()
+            if filter != .init() { Button("重置") { filter = .init() } }
+        }
+        .task(id: base.id) {
+            tags = []
+            tagError = false
+            do {
+                let values = try await ReaderLibrary.shared.knowledgeTags(scope: scope, base: base)
+                try Task.checkCancellation()
+                tags = values
+            } catch is CancellationError {}
+            catch { if !Task.isCancelled { tagError = true } }
+        }
+        .onChange(of: filter.ocrOnly) {
+            if filter.ocrOnly { filter.kind = .book; filter.tag = nil }
+        }
+        .onChange(of: filter.tag) {
+            if filter.tag != nil {
+                filter.ocrOnly = false
+                if filter.kind == .web || filter.kind == .book { filter.kind = nil }
+            }
+        }
+        .onChange(of: filter.kind) {
+            if filter.kind != .book { filter.ocrOnly = false }
+            if filter.kind == .web || filter.kind == .book { filter.tag = nil }
+        }
+    }
+}
+
 struct ReaderKnowledgeView: View {
     let account: UUID
     let open: (ReaderPARA.Destination) -> Void
@@ -28,6 +95,7 @@ struct ReaderKnowledgeView: View {
     @State private var page: ReaderWebSnapshot?
     @State private var para: ReaderPARAView.Request?
     @State private var query = ""
+    @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
     @State private var coverage = [UUID: ReaderKnowledgeCoverage]()
     @State private var refresh = UUID()
@@ -96,6 +164,7 @@ struct ReaderKnowledgeView: View {
         .onDisappear { work?.cancel(); indexTask?.cancel() }
         .onChange(of: cloud.libraryRevision) { indexTask?.cancel(); dismiss() }
         .onChange(of: query) { results = nil }
+        .onChange(of: searchFilter) { results = nil }
         .sheet(item: $page) { ReaderSnapshotView(page: $0) }
         .sheet(item: $para) { request in
             ReaderPARAView(request: request, account: account) { destination in
@@ -170,10 +239,13 @@ struct ReaderKnowledgeView: View {
                 }
             } else if results == nil {
                 HStack {
-                    Text("按当前修订核验，扫描页仅统计已有文字层。").font(.caption)
+                    Text("包含已有 OCR 缓存，局部识别可能遗漏文字。").font(.caption)
                     Spacer()
                     Button("刷新状态") { refresh = UUID() }
                 }
+            }
+            if let scope {
+                ReaderKnowledgeFilters(scope: scope, base: value, filter: $searchFilter)
             }
             HStack {
                 TextField("在本库检索", text: $query)
@@ -181,7 +253,7 @@ struct ReaderKnowledgeView: View {
                     run {
                         guard let scope else { return }
                         results = nil
-                        results = try await library.searchKnowledge(scope: scope, base: value, query: query)
+                        results = try await library.searchKnowledge(scope: scope, base: value, query: query, filter: searchFilter)
                     }
                 }.disabled(query.isEmpty)
                 if results != nil { Button("查看成员") { query = ""; results = nil } }
@@ -306,6 +378,7 @@ struct ReaderKnowledgeView: View {
         coverage = [:]
         refresh = UUID()
         base = value
+        searchFilter = .init()
         editing = false
         query = ""
         results = nil
