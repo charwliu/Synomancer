@@ -9,6 +9,18 @@ enum ReaderPARA {
     final class EditSession {
         var group: Group
         let expectedVersion: UUID?
+        private(set) var origins = [Member: ArchiveOrigin]()
+
+        func select(_ member: Member, included: Bool, from archive: Group?) {
+            guard group.members.contains(member) != included else { return }
+            if included {
+                group.members.append(member)
+                origins[member] = archive.map(ArchiveOrigin.init)
+            } else {
+                group.members.removeAll { $0 == member }
+                origins[member] = nil
+            }
+        }
 
         init(_ group: Group, expectedVersion: UUID?) {
             self.group = group
@@ -75,6 +87,38 @@ enum ReaderPARA {
         var details: Details
         var members: [Member] = []
         var id: UUID { details.id }
+    }
+
+    struct ArchiveOrigin: Sendable {
+        let groupID: UUID
+        let version: UUID
+
+        init(_ group: Group) {
+            groupID = group.id
+            version = group.details.version
+        }
+    }
+
+    struct Manifest: Encodable, Equatable, Sendable {
+        struct Entry: Encodable, Equatable, Sendable {
+            let position: Int
+            let key: String?
+            let title: String?
+            let available: Bool
+        }
+
+        let formatVersion = 1
+        let project: Details
+        let members: [Entry]
+
+        var missing: Int { members.filter { !$0.available }.count }
+
+        func json() throws -> Data {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            return try encoder.encode(self)
+        }
     }
 
     struct Catalog: Sendable {

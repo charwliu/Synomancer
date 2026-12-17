@@ -5750,8 +5750,45 @@ extension ReaderLibrary {
         throw ReaderKnowledgeError("资料已移除、存在版本冲突或当前不可访问。")
     }
 
+    private func canReusePARA(_ member: ReaderPARA.Member, titles: [ReaderPARA.Member: String]) throws -> Bool {
+        try Task.checkCancellation()
+        guard titles[member] != nil else { return false }
+        guard case .book(let generation) = member else { return true }
+        do {
+            let file = try readableDocument(generation.bookID, generation: generation.number)
+            try validateFolderEdition(file.book)
+            return true
+        } catch is CancellationError { throw CancellationError() }
+        catch { return false }
+    }
+
+    func projectManifest(scope: UUID, project: ReaderPARA.Group) throws -> ReaderPARA.Manifest {
+        let catalog = try paraCatalog(scope: scope)
+        guard project.details.category == .project, catalog.groups.contains(project) else {
+            throw ReaderKnowledgeError("项目已变化，请刷新后重新预览清单。")
+        }
+        // Hashing large books must not hold the SQLite writer lock.
+        let members = try project.members.enumerated().map { index, member in
+            let available = try canReusePARA(member, titles: catalog.titles)
+            return ReaderPARA.Manifest.Entry(position: index + 1, key: available ? member.key : nil,
+                title: available ? catalog.titles[member] : nil, available: available)
+        }
+        let latest = try paraCatalog(scope: scope)
+        guard latest.groups.contains(project), project.members.allSatisfy({ latest.titles[$0] == catalog.titles[$0] })
+        else { throw ReaderKnowledgeError("项目或材料已变化，请刷新后重新预览清单。") }
+        return ReaderPARA.Manifest(project: project.details, members: members)
+    }
+
+    func exportProjectManifest(scope: UUID, project: ReaderPARA.Group, preview: ReaderPARA.Manifest) throws -> Data {
+        let current = try projectManifest(scope: scope, project: project)
+        guard current == preview else { throw ReaderKnowledgeError("材料清单已变化，请重新预览后导出。") }
+        try Task.checkCancellation()
+        return try current.json()
+    }
+
     @discardableResult
-    func savePARA(scope: UUID, group: ReaderPARA.Group, expected: UUID?) throws -> ReaderPARA.Group {
+    func savePARA(scope: UUID, group: ReaderPARA.Group, expected: UUID?,
+                  origins: [ReaderPARA.Member: ReaderPARA.ArchiveOrigin] = [:]) throws -> ReaderPARA.Group {
         let db = try knowledgeDatabase(scope)
         return try db.transaction {
             var saved = group
@@ -5759,7 +5796,8 @@ extension ReaderLibrary {
             guard !saved.details.name.isEmpty, saved.details.name.utf8.count <= 240,
                   [group.details.goal, group.details.completion, group.details.nextStep].allSatisfy({ $0.utf8.count <= 4096 })
             else { throw ReaderKnowledgeError("请输入分组名称，并检查名称和项目说明的长度。") }
-            let current = try db.paraGroups().first { $0.id == group.id }
+            let groups = try db.paraGroups()
+            let current = groups.first { $0.id == group.id }
             guard expected == current?.details.version else { throw ReaderKnowledgeError("分组已变化，请刷新后重试。") }
             var seen = Set<ReaderPARA.Member>()
             saved.members = group.members.filter { seen.insert($0).inserted }
@@ -5772,6 +5810,14 @@ extension ReaderLibrary {
             if !added.isEmpty {
                 let available = try paraTitles(db)
                 guard added.allSatisfy({ available[$0] != nil }) else { throw ReaderKnowledgeError("有资料已不可用，请刷新后重新选择。") }
+                for member in added {
+                    guard let origin = origins[member] else { continue }
+                    guard let archive = groups.first(where: { $0.id == origin.groupID }),
+                          archive.details.archived, archive.details.version == origin.version,
+                          archive.members.contains(member), try canReusePARA(member, titles: available) else {
+                        throw ReaderKnowledgeError("归档或材料已变化，请返回刷新后重新选择。")
+                    }
+                }
             }
             saved.details.version = UUID()
             saved.details.updated = .now

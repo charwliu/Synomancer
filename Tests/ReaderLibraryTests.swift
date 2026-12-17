@@ -37209,6 +37209,12 @@ extension ReaderLibraryTests {
         precondition(draft!.group == saved)
         print("PASS PARA save closes the draft and isolates late field updates")
 
+        let cancelled = draft!
+        let member = ReaderPARA.Member.note(UUID())
+        var archived = initial
+        archived.details.archived = true
+        archived.members = [member]
+        cancelled.select(member, included: true, from: archived)
         let (cancelledName, cancelledGoal) = fields(draft!)
         cancelledName.wrappedValue = "未保存"
         cancelledGoal.wrappedValue = "放弃的目标"
@@ -37217,6 +37223,11 @@ extension ReaderLibraryTests {
         let reopened = try await library.paraCatalog(scope: scope)
         precondition(reopened.groups == [saved])
         draft = .init(saved, expectedVersion: saved.details.version)
+        draft!.select(member, included: true, from: archived)
+        cancelled.select(member, included: false, from: nil)
+        precondition(draft!.origins[member]?.version == archived.details.version && cancelled.origins.isEmpty)
+        draft!.select(member, included: false, from: nil)
+        precondition(draft!.origins.isEmpty)
         cancelledGoal.wrappedValue = "返回后的迟到输入"
         precondition(draft!.group == saved)
         draft!.group.details.nextStep = "继续编辑"
@@ -37263,6 +37274,39 @@ extension ReaderLibraryTests {
         } catch ReaderFailure.cloudAccountChanged {}
         project.details.archived = true
         project = try await library2.savePARA(scope: scope2, group: project, expected: project.details.version)
+        let origin = ReaderPARA.ArchiveOrigin(project)
+        let manifest = try await library2.projectManifest(scope: scope2, project: project)
+        let payload = try await library2.exportProjectManifest(scope: scope2, project: project, preview: manifest)
+        let json = try JSONSerialization.jsonObject(with: payload) as! [String: Any]
+        let fields = json["project"] as! [String: Any]
+        let entries = json["members"] as! [[String: Any]]
+        precondition(fields["archived"] as? Bool == true && fields["id"] as? String == project.id.uuidString)
+        precondition(fields["goal"] as? String == "读书" && fields["completion"] as? String == "完成卡片")
+        precondition(fields["nextStep"] as? String == "读第一章" && fields["updated"] is String)
+        precondition(entries.compactMap { $0["key"] as? String } == project.members.map(\.key))
+        precondition(entries.compactMap { $0["position"] as? Int } == [1, 2, 3] && manifest.missing == 0)
+        let exported = String(decoding: payload, as: UTF8.self)
+        precondition(!exported.contains(secret.noteID.uuidString) && !exported.contains(duplicateTitle.noteID.uuidString))
+        precondition(!exported.contains(root.path) && !exported.contains("synomancer-kind"))
+        do {
+            _ = try await library2.exportProjectManifest(scope: scope, project: project, preview: manifest)
+            preconditionFailure("Cross-account export")
+        } catch ReaderFailure.cloudAccountChanged {}
+        let original = try await library.file(for: book)
+        let displaced = root.appending(path: "Temporarily missing.pdf")
+        try FileManager.default.moveItem(at: original, to: displaced)
+        let offline = try await library.projectManifest(scope: scope, project: project)
+        precondition(offline.missing == 1 && offline.members.last?.key == nil && offline.members.last?.title == nil)
+        do {
+            _ = try await library.exportProjectManifest(scope: scope, project: project, preview: manifest)
+            preconditionFailure("Exported outdated book")
+        } catch is ReaderKnowledgeError {}
+        let destination = ReaderPARA.Group(details: .init(id: UUID(), category: .resource, name: "缺件检查"), members: items)
+        do {
+            _ = try await library.savePARA(scope: scope, group: destination, expected: nil, origins: [items[0]: origin])
+            preconditionFailure("Offline book reused")
+        } catch is ReaderKnowledgeError {}
+        try FileManager.default.moveItem(at: displaced, to: original)
         var blocked = project
         blocked.members = []
         do {
@@ -37276,7 +37320,13 @@ extension ReaderLibraryTests {
         guard case .note(let target) = try await library2.paraDestination(scope: scope2, member: second.members[0]),
               target == note.noteID, target != duplicateTitle.noteID else { preconditionFailure("Resolved by title") }
         var area = ReaderPARA.Group(details: .init(id: UUID(), category: .area, name: "领域"), members: project.members)
-        area = try await library.savePARA(scope: scope, group: area, expected: nil)
+        area = try await library.savePARA(scope: scope, group: area, expected: nil,
+            origins: Dictionary(uniqueKeysWithValues: items.map { ($0, origin) }))
+        precondition(area.members == project.members)
+        do {
+            _ = try await library.projectManifest(scope: scope, project: area)
+            preconditionFailure("Exported non-project")
+        } catch is ReaderKnowledgeError {}
         var invalid = area
         invalid.members.append(.note(secret.noteID))
         do {
@@ -37301,6 +37351,16 @@ extension ReaderLibraryTests {
         project.details.archived = false
         project = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
         precondition(project.members == Array(items.reversed()))
+        do {
+            _ = try await library.savePARA(scope: scope, group: destination, expected: nil, origins: [items[1]: origin])
+            preconditionFailure("Reused a restored archive")
+        } catch is ReaderKnowledgeError {}
+        do {
+            _ = try await library.exportProjectManifest(scope: scope, project: project, preview: manifest)
+            preconditionFailure("Exported stale archive")
+        } catch is ReaderKnowledgeError {}
+        let active = try await library.projectManifest(scope: scope, project: project)
+        precondition(!active.project.archived && active.missing == 0)
         let after = try await library.pendingCloudChanges()
         precondition(Set(after.map(\.version)) == Set(pending.map(\.version)))
         let results = try await library.searchKnowledge(scope: scope, base: base, query: "卡片")
@@ -37320,6 +37380,13 @@ extension ReaderLibraryTests {
         let unavailable = try await library.paraCatalog(scope: scope)
         precondition(unavailable.titles[items[1]] == nil && unavailable.titles[items[2]] == nil)
         precondition(unavailable.groups.contains(project) && unavailable.titles[.note(duplicateTitle.noteID)] != nil)
+        let hidden = try await library.projectManifest(scope: scope, project: project)
+        let redacted = try await library.exportProjectManifest(scope: scope, project: project, preview: hidden)
+        let masked = String(decoding: redacted, as: UTF8.self)
+        precondition(hidden.missing == 3 && hidden.members.allSatisfy { $0.title == nil && $0.key == nil })
+        precondition(!masked.contains(book.id) && !masked.contains(note.noteID.uuidString) && !masked.contains(base.id.uuidString))
+        precondition(!masked.contains("同一张卡片") && !masked.contains("资料库"))
+        print("PASS project manifest ordered JSON, redaction, missing book, account, preview drift and archive origins")
         try await library.restoreTrashedPersonalNote(note.noteID)
         let recovered = try await library.paraCatalog(scope: scope)
         precondition(recovered.titles[items[1]] == "同一张卡片" && recovered.groups.contains(second))

@@ -1,4 +1,20 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct ReaderProjectFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let data: Data
+
+    init(_ data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let content = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data = content
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 extension EnvironmentValues {
     @Entry var openReaderPARA: ReaderAction<ReaderPARA.Member?>? = nil
@@ -42,6 +58,9 @@ struct ReaderPARAView: View {
     @State private var type = ""
     @State private var query = ""
     @State private var archive: UUID?
+    @State private var manifest: ReaderPARA.Manifest?
+    @State private var exportFile: ReaderProjectFile?
+    @State private var exporting = false
     @State private var issue: String?
     @State private var work: Task<Void, Never>?
     @State private var knowledge: ReaderKnowledgeBase?
@@ -62,11 +81,13 @@ struct ReaderPARAView: View {
                 if draft != nil || knowledge != nil || selected != nil {
                     Button("返回", systemImage: "chevron.left") { back() }
                 }
-                Text(knowledge?.name ?? draft.map { _ in "编辑分组" } ?? group?.details.name ?? "PARA 分组")
+                Text(manifest != nil ? "核对项目清单" : knowledge?.name ?? draft.map { _ in "编辑分组" } ?? group?.details.name ?? "PARA 分组")
                     .font(.title2.bold()).lineLimit(1)
                 Spacer()
                 if work != nil { ProgressView().controlSize(.small) }
-                if draft != nil {
+                if let manifest, let group {
+                    Button("导出 JSON…") { export(manifest, group: group) }.buttonStyle(.borderedProminent)
+                } else if draft != nil {
                     Button("保存") {
                         if let draft { save(draft.group, expected: draft.expectedVersion) }
                     }.buttonStyle(.borderedProminent)
@@ -77,11 +98,13 @@ struct ReaderPARAView: View {
                 }
             }
             if let issue { Text(verbatim: issue).font(.callout).foregroundStyle(.orange) }
-            if let knowledge {
+            if let manifest {
+                manifestPreview(manifest)
+            } else if let knowledge {
                 knowledgePanel(knowledge)
             } else if let draft {
                 @Bindable var session = draft
-                editor($session.group)
+                editor($session.group, session: draft)
                     .id(ObjectIdentifier(draft))
             } else if let group {
                 detail(group)
@@ -111,9 +134,21 @@ struct ReaderPARAView: View {
                 }
             }
         }
+        .fileExporter(isPresented: $exporting, document: exportFile, contentType: .json,
+                      defaultFilename: "Project-\(manifest?.project.id.uuidString ?? "PARA")") { result in
+            exportFile = nil
+            guard account == cloud.libraryRevision else { return }
+            if case .failure(let error) = result { issue = error.localizedDescription }
+        }
         .onAppear { run { try await load() } }
         .onDisappear { work?.cancel() }
-        .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
+        .onChange(of: cloud.libraryRevision) {
+            work?.cancel()
+            exporting = false
+            exportFile = nil
+            manifest = nil
+            dismiss()
+        }
     }
 
     private func browser(_ catalog: ReaderPARA.Catalog) -> some View {
@@ -201,6 +236,14 @@ struct ReaderPARAView: View {
                         LabeledContent("目标", value: group.details.goal)
                         LabeledContent("完成条件", value: group.details.completion)
                         LabeledContent("下一步", value: group.details.nextStep)
+                        Button("导出项目清单…", systemImage: "square.and.arrow.up") {
+                            run {
+                                guard let scope = catalog?.scope else { return }
+                                let preview = try await library.projectManifest(scope: scope, project: group)
+                                guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                                manifest = preview
+                            }
+                        }.buttonStyle(.borderless)
                     }
                 }
                 Section("材料清单") {
@@ -227,6 +270,45 @@ struct ReaderPARAView: View {
         }
     }
 
+    private func manifestPreview(_ preview: ReaderPARA.Manifest) -> some View {
+        List {
+            Section("项目计划") {
+                Text(verbatim: preview.project.name).font(.headline)
+                Text(preview.project.archived ? "已归档" : "在办")
+                Text(verbatim: preview.project.id.uuidString).font(.caption).textSelection(.enabled)
+                LabeledContent("目标", value: preview.project.goal)
+                LabeledContent("完成条件", value: preview.project.completion)
+                LabeledContent("下一步", value: preview.project.nextStep)
+                LabeledContent("更新时间", value: preview.project.updated.formatted())
+            }
+            Section("全部材料 · \(preview.members.count) 项") {
+                Text("清单包含项目说明、成员标题和稳定标识，不包含正文、附件或知识库内部成员。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if preview.missing > 0 {
+                    Text("\(preview.missing) 项缺失、受限或当前不可读，仅保留序号和可用状态。").foregroundStyle(.orange)
+                }
+                ForEach(preview.members, id: \.position) { entry in
+                    VStack(alignment: .leading) {
+                        Text(verbatim: "\(entry.position). \(entry.title ?? "不可用")")
+                        if let key = entry.key {
+                            Text(verbatim: key).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func export(_ preview: ReaderPARA.Manifest, group: ReaderPARA.Group) {
+        run {
+            guard let scope = catalog?.scope else { return }
+            let data = try await library.exportProjectManifest(scope: scope, project: group, preview: preview)
+            guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+            exportFile = ReaderProjectFile(data)
+            exporting = true
+        }
+    }
+
     private func candidates(_ catalog: ReaderPARA.Catalog) -> [ReaderPARA.Member] {
         let source = groups.first { $0.id == archive }?.members ?? catalog.titles.keys.sorted {
             (catalog.titles[$0] ?? "").localizedStandardCompare(catalog.titles[$1] ?? "") == .orderedAscending
@@ -237,8 +319,9 @@ struct ReaderPARAView: View {
         }
     }
 
-    private func editor(_ value: Binding<ReaderPARA.Group>) -> some View {
-        List {
+    private func editor(_ value: Binding<ReaderPARA.Group>, session: ReaderPARA.EditSession) -> some View {
+        let source = groups.first { $0.id == archive }
+        return List {
             Section(value.wrappedValue.details.category.label) {
                 LabeledContent("名称") { TextField("分组名称", text: value.details.name) }
                 if value.wrappedValue.details.category == .project {
@@ -259,10 +342,7 @@ struct ReaderPARAView: View {
                 if let catalog {
                     ForEach(candidates(catalog)) { member in
                         Toggle(isOn: Binding(get: { value.wrappedValue.members.contains(member) }, set: { add in
-                            var members = value.wrappedValue.members
-                            members.removeAll { $0 == member }
-                            if add { members.append(member) }
-                            value.wrappedValue.members = members
+                            session.select(member, included: add, from: source)
                         })) {
                             Label(catalog.titles[member] ?? "", systemImage: member.symbol)
                         }
@@ -344,7 +424,8 @@ struct ReaderPARAView: View {
 
     private func back() {
         issue = nil
-        if draft != nil { draft = nil }
+        if manifest != nil { manifest = nil; exportFile = nil }
+        else if draft != nil { draft = nil }
         else if knowledge != nil { knowledge = nil; results = nil }
         else { selected = nil }
     }
@@ -358,9 +439,11 @@ struct ReaderPARAView: View {
     }
 
     private func save(_ value: ReaderPARA.Group, expected: UUID?, transition: Bool = false) {
+        let origins = draft?.origins ?? [:]
         run {
             guard let scope = catalog?.scope else { return }
-            let saved = try await library.savePARA(scope: scope, group: value, expected: expected)
+            let saved = try await library.savePARA(scope: scope, group: value, expected: expected,
+                                                   origins: origins)
             try await load()
             if transition { category = saved.details.archived ? nil : saved.details.category }
             if draft != nil { selected = saved.id; draft = nil; type = "" }
