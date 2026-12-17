@@ -659,6 +659,7 @@ struct ReaderPDFView: View {
     @State private var outlineTitleEdit: OutlineTitleEdit?
     @State private var outlineTitleFingerprint: String?
     @State private var tools = ToolMode.read
+    @State private var movingObjects = false
     @State private var showingPageJump = false
     @State private var jumpHistory = ReaderPDFJumpHistory()
     #if os(macOS)
@@ -1170,6 +1171,14 @@ struct ReaderPDFView: View {
         #if os(macOS)
         .focusedSceneValue(\.readerPrint, printCommand)
         #endif
+        .sheet(isPresented: $movingObjects) {
+            if let page = document?.page(at: pageIndex), pageIDs.indices.contains(pageIndex) {
+                ReaderPDFGroupMove(pageID: pageIDs[pageIndex], objects: ReaderPDFPageContent.objects(on: page)) { move in
+                    movingObjects = false
+                    performEdit(.translate(move))
+                }
+            }
+        }
         .sheet(isPresented: $showingPageJump) {
             if let document {
                 ReaderPageJumpView(count: document.pageCount, labels: pdfPageLabels(in: document)) {
@@ -4283,6 +4292,8 @@ struct ReaderPDFView: View {
             case .annotate:
                 annotationToolbarActions
             case .edit:
+                Button("整体移动", systemImage: "rectangle.3.group") { movingObjects = true }
+                    .disabled(!canEditBodyText || !pageIDs.indices.contains(pageIndex))
                 #if os(macOS)
                 pageContentButton("Text", icon: "text.cursor", selected: editsBodyText, action: toggleBodyTextEditing)
                 Menu("Text Selection", systemImage: "text.alignleft") {
@@ -5716,7 +5727,7 @@ struct ReaderPDFView: View {
         if isTabActive, !showingPages, let tool = iPadContentTool, let document {
             ReaderPDFIPadContentEditor(tool: tool, pdfView: pdfView, document: document, pageIDs: pageIDs,
                                       canEdit: canEditBodyText && !redacting, edit: { performEdit($0) },
-                                      redact: { prepareRedactedExport($0, $1, searchable: $2) },
+                                      redact: { prepareRedactedExport($0, $1, searchable: $2, precise: $3) },
                                       dismiss: { iPadContentTool = nil }, error: { operationError = $0 })
                 .id(tool)
         } else {
@@ -6963,6 +6974,10 @@ struct ReaderPDFView: View {
                 }
                 Button("Export Redacted Copy…", systemImage: "square.and.arrow.up", action: exportRedactedCopy)
                     .disabled(!canEditBodyText || !canStartPDFExport)
+                Text("精确模式重排保留字形，移除批注和外链，目录改用页码。请核对导出结果。").font(.caption)
+                Button("精确删改副本…") {
+                    prepareRedactedExport(redactionRegions, redactionStyle, precise: true)
+                }.disabled(!canEditBodyText || !canStartPDFExport)
                 Button("Export Searchable Redacted Copy…", systemImage: "text.viewfinder") {
                     prepareRedactedExport(redactionRegions, redactionStyle, searchable: true)
                 }
@@ -10849,7 +10864,7 @@ struct ReaderPDFView: View {
     }
 
     private func prepareRedactedExport(_ regions: [ReaderPDFPageContent.Region], _ style: ReaderPDFPageContent.Redaction,
-                                       searchable: Bool = false) {
+                                       searchable: Bool = false, precise: Bool = false) {
         guard canEditBodyText, canStartPDFExport, let document, !regions.isEmpty else { return }
         let pages = pageIDs
         redacting = true
@@ -10858,8 +10873,15 @@ struct ReaderPDFView: View {
             do {
                 guard await loadMarks(), self.document === document, !revisionIsBusy, !writingMarks,
                       let source = committedPDFData(document) else { throw ReaderFailure.unsupportedPDFEdit }
-                let bytes = try await ReaderPDFPageContent.redactedCopy(of: source, pages: pages, regions: regions,
-                                                                         style: style, searchable: searchable)
+                let bytes: Data
+                if precise {
+                    bytes = try await Task.detached(priority: .userInitiated) {
+                        try ReaderPDFPageContent.preciseCopy(of: source, pages: pages, regions: regions, style: style)
+                    }.value
+                } else {
+                    bytes = try await ReaderPDFPageContent.redactedCopy(of: source, pages: pages, regions: regions,
+                                                                        style: style, searchable: searchable)
+                }
                 guard self.document === document, isTabActive else { return }
                 exportDocument = ReaderPDFExport(data: bytes, filename: String(localized: "\(book.title) - Redacted.pdf"))
                 exporting = true
@@ -12857,3 +12879,46 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     }
 }
 #endif
+
+private struct ReaderPDFGroupMove: View {
+    let pageID: String
+    let objects: [ReaderPDFPageContent.Object]
+    let apply: (ReaderPDFPageContent.Translation) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection = Set<Int>()
+    @State private var dx = 0.0
+    @State private var dy = 0.0
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("整体移动 · 同一页").font(.headline)
+            Text("选择正文行或图片，按页面坐标移动。保存为一个可撤销的修订。")
+            List(objects.indices, id: \.self) { n in
+                let item = objects[n]
+                Toggle(isOn: Binding(get: { selection.contains(n) }, set: {
+                    if $0 { selection.insert(n) } else { selection.remove(n) }
+                })) {
+                    Text(verbatim: item.text ?? "图片 \(n + 1)").lineLimit(2)
+                    Text("x \(item.bounds.minX.formatted()) · y \(item.bounds.minY.formatted())").font(.caption)
+                }
+            }
+            HStack {
+                Text("向右 pt")
+                TextField("X", value: $dx, format: .number)
+                Text("向上 pt")
+                TextField("Y", value: $dy, format: .number)
+            }
+            HStack {
+                Button("取消") { dismiss() }
+                Spacer()
+                Button("移动所选 \(selection.count) 项") {
+                    guard selection.allSatisfy(objects.indices.contains) else { return }
+                    apply(.init(pageID: pageID, items: selection.sorted().map { objects[$0] }, dx: dx, dy: dy))
+                }.disabled(!(2...256).contains(selection.count) || (dx == 0 && dy == 0))
+            }
+        }.padding()
+        #if os(macOS)
+        .frame(minWidth: 460, minHeight: 380)
+        #endif
+    }
+}

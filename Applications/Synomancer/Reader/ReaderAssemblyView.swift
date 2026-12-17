@@ -96,6 +96,8 @@ struct ReaderAssemblyView: View {
             Section("从项目笔记选取段落") {
                 Toggle("同时列出归档材料", isOn: $draft.includeArchives)
                     .onChange(of: draft.includeArchives) { refresh() }
+                Toggle("包含其他项目中可用的公开笔记", isOn: $draft.includeProjects)
+                    .onChange(of: draft.includeProjects) { refresh() }
                 TextField("检索标题或正文", text: $query)
                 let matches = sources.filter {
                     query.isEmpty || $0.displayTitle.localizedStandardContains(query) || $0.current.markdown.localizedStandardContains(query)
@@ -139,7 +141,7 @@ struct ReaderAssemblyView: View {
                     Button("下移") { draft.parts.swapAt(i, i + 1) }.disabled(i + 1 >= draft.parts.count)
                     Button("移除", role: .destructive) { draft.parts.remove(at: i) }
                 }.buttonStyle(.borderless)
-                if let note = notes.first(where: { $0.current.id == part.revision }) {
+                if let note = sources.first(where: { $0.current.id == part.revision }) {
                     Text(verbatim: "\(i + 1). \(name(note)) · 段落 \(part.block + 1) · \(fragment(note, part.block))")
                         .font(.caption).lineLimit(2)
                 } else { Text("来源已更新或不可用，请移除此项并重新选取。").foregroundStyle(.orange) }
@@ -150,7 +152,7 @@ struct ReaderAssemblyView: View {
     private func refresh() {
         run {
             notes = try await library.assemblyNotes(scope: scope, project: draft.project)
-            sources = try await library.assemblyNotes(scope: scope, project: draft.project, includeArchives: draft.includeArchives)
+            sources = try await library.assemblyNotes(scope: scope, project: draft.project, includeArchives: draft.includeArchives, includeProjects: draft.includeProjects)
             selection = sources.first?.id
         }
     }

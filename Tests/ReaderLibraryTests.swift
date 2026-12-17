@@ -218,6 +218,13 @@ struct ReaderLibraryTests {
             try await checkLinkedBookFolder(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-group" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkGroupedPDFEdits(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-body-text" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -4359,6 +4366,72 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkGroupedPDFEdits(in root: URL) async throws {
+        let url = root.appending(path: "Groups.pdf")
+        var box = CGRect(x: 0, y: 0, width: 420, height: 320)
+        let ctx = CGContext(url as CFURL, mediaBox: &box, nil)!
+        ctx.beginPDFPage(nil)
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 20, y: 20, width: 40, height: 10))
+        for (n, value) in ["SENSITIVE", "PUBLIC", "UNCHANGED"].enumerated() {
+            ctx.textPosition = CGPoint(x: 50, y: 250 - n * 70)
+            let line = NSAttributedString(string: value, attributes: [.font: CTFontCreateWithName("Helvetica" as CFString, 16, nil)])
+            CTLineDraw(CTLineCreateWithAttributedString(line), ctx)
+        }
+        ctx.endPDFPage()
+        ctx.closePDF()
+        let original = try Data(contentsOf: url)
+        let document = PDFDocument(data: original)!
+        let page = document.page(at: 0)!
+        let objects = ReaderPDFPageContent.objects(on: page)
+        precondition(objects.count == 3)
+        let pages = ReaderPDFAnchor.originalPages(count: 1)
+        let library = ReaderLibrary(root: root.appending(path: "Groups"))
+        let book = try await library.importBook(from: url)
+        let group = ReaderPDFPageContent.Translation(pageID: pages[0], items: Array(objects.prefix(2)), dx: 17, dy: -9)
+        let queued = try await library.queuePDFEdit(.translate(group), input: url, inserted: nil,
+            scope: book.generation, expectedParent: nil, pages: pages)
+        let result = try await library.commitPDFEdit(queued)
+        let revised = try await library.file(for: result.revision)
+        let output = PDFDocument(url: revised)!
+        let shifted = ReaderPDFPageContent.objects(on: output.page(at: 0)!)
+        precondition(shifted[2] == objects[2] && abs(shifted[1].bounds.minX - objects[1].bounds.minX - 17) < 0.1)
+        try await library.choosePDFRevision(nil, for: book.id, expected: result.revision.id)
+        let restored = try await library.originalForReading(book)
+        let bytes = try Data(contentsOf: restored)
+        precondition(bytes == original)
+        let mask = ReaderPDFPageContent.Region(pageID: pages[0], bounds: objects[0].bounds)
+        let copy = try ReaderPDFPageContent.preciseCopy(of: original, pages: pages, regions: [mask, mask], style: .blackout)
+        let visible = PDFDocument(data: copy)!.string!
+        precondition(!visible.contains("SENSITIVE") && visible.contains("PUBLIC") && visible.contains("UNCHANGED"), visible)
+        if let target = ProcessInfo.processInfo.environment["READER_REDACTION_FIXTURE"] {
+            try copy.write(to: URL(fileURLWithPath: target), options: .atomic)
+        }
+        let navigable = PDFDocument()
+        navigable.insert(page, at: 0)
+        let link = PDFAnnotation(bounds: CGRect(x: 240, y: 50, width: 40, height: 12), forType: .link, withProperties: nil)
+        link.destination = PDFDestination(page: page, at: CGPoint(x: 70, y: 180))
+        page.addAnnotation(link)
+        let outline = PDFOutline()
+        let section = PDFOutline()
+        section.label = "SENSITIVE"
+        section.destination = link.destination
+        outline.insertChild(section, at: 0)
+        navigable.outlineRoot = outline
+        page.rotation = 90
+        let rotated = try ReaderPDFPageContent.preciseCopy(of: navigable.dataRepresentation()!, pages: pages, regions: [mask], style: .erase)
+        let reopened = PDFDocument(data: rotated)!
+        precondition(reopened.page(at: 0)!.annotations.count == 1 && reopened.outlineRoot?.child(at: 0)?.destination != nil)
+        precondition(reopened.outlineRoot?.child(at: 0)?.label != "SENSITIVE" && !reopened.string!.contains("SENSITIVE"))
+        do {
+            _ = try ReaderPDFPageContent.preciseCopy(of: original, pages: pages,
+                regions: [.init(pageID: pages[0], bounds: .init(x: 21, y: 21, width: 6, height: 6))], style: .erase)
+            preconditionFailure("Uncertain vector overlap must block export")
+        } catch {}
+        print("PASS grouped native PDF move, single revision undo, overlapping redactions and native text")
+    }
+
+    @MainActor
     private static func checkPDFBodyText(in root: URL) async throws {
         checkPDFDeleteShortcut()
         checkPDFHighlightVisibility()
@@ -4409,6 +4482,7 @@ struct ReaderLibraryTests {
         let initialDocument = PDFDocument(url: input)!
         let pages = ReaderPDFAnchor.originalPages(count: initialDocument.pageCount)
         let page = initialDocument.page(at: 0)!
+        try await checkGroupedPDFEdits(in: root)
         try checkPDFAnnotationReviewMetadata(book: book)
         try await checkPDFAnnotationReviewExport(in: root)
         try await checkPDFAnnotationDeletionHistory(library: library, book: book, pageID: pages[0])
@@ -6166,7 +6240,7 @@ struct ReaderLibraryTests {
         let id = UUID()
         let filename = ReaderMarkdownWorkspace.filename(for: id)
         let file = workspace.appending(path: filename)
-        let original = Data("基础笔记\r\n".utf8)
+        let original = Data("---\r\nunknown: [1, true]\r\ntemplate: '0042'\r\n---\r\n基础笔记\r\n".utf8)
         let base = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: nil,
                                                       title: "External Markdown", source: original)
         _ = try ReaderMarkdownWorkspace.reconcile(in: workspace, database: database)
@@ -7290,7 +7364,19 @@ struct ReaderLibraryTests {
         let append = try await library.previewAssembly(scope: scope, draft: draft)
         let appended = try await library.saveAssembly(scope: scope, preview: append)
         precondition(appended.source.starts(with: changed.source) && appended.parents == [changed.id])
-        let package = try await library.prepareNoteExport(appended, includeCitations: true)
+        let related = try await library.relatedDocuments(appended)
+        precondition(related.map(\.id) == [card.noteID])
+        let package = try await library.prepareNoteExport(appended, includeCitations: true, related: related)
+        let attached = try Data(contentsOf: package.directory!.appending(path: related[0].path))
+        precondition(attached == card.source)
+        let derived = try await library.processInbox(.init(operation: UUID(), sourceRevision: card.id, excerptID: nil,
+            kind: .permanent, title: "独立卡片", body: "用途 · 研究", targetRevision: nil, direct: true))
+        precondition(derived.wikiLinkBindings?.first?.targetNoteID == card.noteID)
+        let other = try await library.savePARA(scope: scope, group: .init(details: .init(id: UUID(), category: .project,
+            name: "其他项目"), members: [.note(derived.noteID)]), expected: nil)
+        let shared = try await library.assemblyNotes(scope: scope, project: other, includeProjects: true)
+        precondition(shared.contains(where: { $0.id == card.noteID }))
+        print("PASS direct card, cross-project selection and opted-in related document")
         let manifest = try Data(contentsOf: package.directory!.appending(path: "citations.json"))
         let citations = try JSONDecoder().decode([ReaderAssembly.Source].self, from: manifest)
         precondition(citations == appended.assemblySources && !citations.isEmpty)
@@ -7363,6 +7449,17 @@ struct ReaderLibraryTests {
         let scope = try await library.researchLocation().scope
         let book = try await library.importBook(from: pdf)
         let ebook = try await library.importBook(from: epub)
+        let record = try await library.createReadingRecord(book, mode: "分析", goal: "目标", chapters: "第二章", question: "问题")
+        precondition(record.markdown.contains(book.generation.key) && record.markdown.contains("第二章"))
+        let legacy = Data("---\r\nunknown: [true, 3]\r\ntemplate: '0042'\r\n---\r\n旧笔记\r\n".utf8)
+        let unbound = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                         title: "旧记录", source: legacy)
+        let bound = try await library.bindReadingRecord(unbound, to: book)
+        precondition(bound.source.starts(with: legacy) && bound.markdown.contains(book.generation.key))
+        do {
+            _ = try await library.bindReadingRecord(unbound, to: ebook)
+            preconditionFailure("Stale binding replaced newer record")
+        } catch {}
         let note = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
                                                        title: "作者甲 | 条件", source: Data("条件甲：固定规模".utf8))
         let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "来源库", members: [.note(note.noteID)])
@@ -7446,6 +7543,25 @@ struct ReaderLibraryTests {
         _ = try await peer.applyCloudCatalogPage(records, account: "comparison", checkpoint: Data([1]))
         let copy = try await peer.personalNotes().first!.current
         precondition(copy.comparisonSources == refs && copy.source == edit.source)
+        let snapshot = try ReaderWebSnapshot(address: "https://example.org/topic", title: "对照资料", text: "依据来自独立网页。")
+        try await reopened.registerWebSnapshot(scope: newScope, page: snapshot)
+        let web = try await reopened.saveKnowledge(scope: newScope, previous: nil, name: "网页核验", members: [.web(snapshot.id)])
+        let group = try await reopened.savePARA(scope: newScope, group: .init(details: .init(id: UUID(), category: .project,
+            name: "网页项目"), members: [.knowledge(web.id)]), expected: nil)
+        let rows = try await reopened.comparisonMatches(scope: newScope, project: group, query: "独立网页")
+        precondition(rows.first?.material.web == snapshot.id)
+        let savedWeb = try await reopened.saveComparison(scope: newScope, draft: .init(project: group, question: "依据", rows: rows))
+        let refsWeb = try await reopened.knowledgeNoteSources(scope: newScope, note: savedWeb.noteID, markdown: savedWeb.markdown)
+        guard let link = refsWeb.first?.links.first, case .web(let resolved, _) = try await reopened.knowledgeNoteLocation(scope: newScope, link: link),
+              resolved.id == snapshot.id else { preconditionFailure("Missing web evidence") }
+        let bundle = try await reopened.prepareNoteExport(savedWeb, includeCitations: true)
+        precondition(FileManager.default.fileExists(atPath: bundle.directory!.appending(path: "knowledge.json").path))
+        try await reopened.deleteKnowledge(scope: newScope, base: web)
+        do {
+            _ = try await reopened.prepareNoteExport(savedWeb, includeCitations: true)
+            preconditionFailure("Exported revoked knowledge source")
+        } catch {}
+        print("PASS book reading record and web comparison source, export and revocation")
         print("PASS comparison eight-column table, scope revocation, edited row checks and simulated sync")
         print("PASS comparison Markdown, gap, rollback, replay, PDF/EPUB anchors, historical note, stale source and pending question")
     }

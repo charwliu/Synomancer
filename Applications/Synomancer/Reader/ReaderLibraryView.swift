@@ -260,6 +260,7 @@ struct ReaderLibraryView: View {
 #if os(macOS) || os(iOS)
     @State private var translatingBook: ReaderBook?
 #endif
+    @State private var journalBook: ReaderBook?
     @State private var checkingFiles: ReaderBook?
     @State private var monitorSession = UUID()
     @State private var fileStates: [ReaderBookGeneration: ReaderBookFolder.Availability.State] = [:]
@@ -825,6 +826,10 @@ struct ReaderLibraryView: View {
 #if os(iOS)
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
+        .sheet(item: $journalBook) { book in
+            ReaderJournalView(book: book, account: cloud.libraryRevision, openNote: openSavedNote,
+                              read: { open(book) }, compare: { showPARA(.book(book.generation)) })
+        }
         .sheet(item: $checkingFiles) { book in
             ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision) { original in
                 #if os(macOS)
@@ -1760,6 +1765,7 @@ struct ReaderLibraryView: View {
             Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
             Button("Open", systemImage: "book") { open(book) }
+            Button("阅读记录…", systemImage: "book.pages") { journalBook = book }
             Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
 #if os(macOS)
@@ -2439,4 +2445,129 @@ struct ReaderSidebarFooter: View {
 
 extension Notification.Name {
     static let readerPDFEditsChanged = Self("Synomancer.readerPDFEditsChanged")
+}
+
+private struct ReaderJournalView: View {
+    let book: ReaderBook
+    let account: UUID
+    let openNote: (UUID) -> Void
+    let read: () -> Void
+    let compare: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var entries = [ReaderPersonalNote]()
+    @State private var unbound = [ReaderPersonalNote]()
+    @State private var binding: UUID?
+    @State private var projects: ReaderPARA.Catalog?
+    @State private var comparing: ReaderPARA.Group?
+    @State private var mode = "基础"
+    @State private var goal = ""
+    @State private var chapters = ""
+    @State private var question = ""
+    @State private var issue: String?
+    @State private var saving = false
+    private let cloud = ReaderCloudController.shared
+    private var marker: String { "阅读书目 · " + book.generation.key }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("新建记录") {
+                    Picker("读法", selection: $mode) {
+                        ForEach(["基础", "检视", "分析", "主题"], id: \.self) { Text(verbatim: $0) }
+                    }.pickerStyle(.segmented)
+                    TextField("阅读目的", text: $goal)
+                    TextField("关键章节 / 页码", text: $chapters)
+                    TextField(mode == "分析" ? "问题、主张、论据与判断" : "问题或感想", text: $question, axis: .vertical)
+                    if mode == "主题" {
+                        ForEach(projects?.groups.filter { $0.details.category == .project && !$0.details.archived &&
+                            $0.members.contains(.book(book.generation)) } ?? []) { project in
+                            Button("主题对照 · " + project.details.name) { comparing = project }
+                        }
+                        Button("将书加入其他项目…") { dismiss(); compare() }
+                    } else if mode == "检视" {
+                        Button("返回书中查看目录与书签") { dismiss(); read() }
+                    }
+                    Button("保存到笔记") {
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do {
+                                let note = try await ReaderLibrary.shared.createReadingRecord(book, mode: mode,
+                                    goal: goal, chapters: chapters, question: question)
+                                guard account == cloud.libraryRevision else { return }
+                                cloud.requestSync()
+                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                                dismiss()
+                                openNote(note.noteID)
+                            } catch { issue = error.localizedDescription }
+                        }
+                    }.disabled(saving || [goal, chapters, question].joined().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+                }
+                if !unbound.isEmpty {
+                    Section("关联已有笔记") {
+                        Picker("未绑定记录", selection: $binding) {
+                            Text("请选择").tag(UUID?.none)
+                            ForEach(unbound) { note in Text(verbatim: note.displayTitle).tag(Optional(note.id)) }
+                        }
+                        Button("在所选笔记末尾追加本书标识") {
+                            guard let current = unbound.first(where: { $0.id == binding })?.current else { return }
+                            saving = true
+                            Task {
+                                defer { saving = false }
+                                do {
+                                    guard account == cloud.libraryRevision else { return }
+                                    let result = try await ReaderLibrary.shared.bindReadingRecord(current, to: book)
+                                    guard account == cloud.libraryRevision else { return }
+                                    cloud.requestSync()
+                                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                                    dismiss()
+                                    openNote(result.noteID)
+                                } catch { issue = error.localizedDescription }
+                            }
+                        }.disabled(binding == nil || saving)
+                    }
+                }
+                Section("本书记录与摘录") {
+                    TextField("搜索记录", text: $query)
+                    ForEach(entries.filter { query.isEmpty || $0.displayTitle.localizedStandardContains(query) ||
+                        $0.current.markdown.localizedStandardContains(query) }) { note in
+                        Button(note.displayTitle) { dismiss(); openNote(note.id) }
+                    }
+                }
+            }
+            .navigationTitle(book.title)
+            .toolbar { Button("关闭") { dismiss() } }
+        }
+        .task {
+            do {
+                let scope = try await ReaderLibrary.shared.researchLocation().scope
+                projects = try await ReaderLibrary.shared.paraCatalog(scope: scope)
+                let notes = try await ReaderLibrary.shared.personalNotes()
+                guard account == cloud.libraryRevision else { return }
+                unbound = notes.filter { note in
+                    !note.current.isPrivate && note.versions.count == 1 &&
+                    !note.current.markdown.split(separator: "\n").contains(where: { $0.hasPrefix("阅读书目 · ") })
+                }
+                entries = notes.filter {
+                    $0.current.markdown.split(separator: "\n").contains(Substring(marker)) ||
+                    $0.current.excerpts?.contains(where: { $0.draft.source.bookScope == book.generation }) == true
+                }
+            } catch { issue = error.localizedDescription }
+        }
+        .sheet(item: $comparing) { project in
+            if let scope = projects?.scope {
+                ReaderComparisonView(scope: scope, project: project, account: account) { id in
+                    comparing = nil
+                    dismiss()
+                    openNote(id)
+                }
+            }
+        }
+        .onChange(of: cloud.libraryRevision) { dismiss() }
+        #if os(macOS)
+        .frame(minWidth: 440, minHeight: 480)
+        #endif
+    }
 }

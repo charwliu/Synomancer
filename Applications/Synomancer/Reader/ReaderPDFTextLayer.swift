@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import PDFKit
 
@@ -1189,7 +1190,14 @@ private struct PDFScanner {
 }
 
 private struct PDFBodyTextShows {
+    struct Position {
+        let range: Range<Int>
+        let matrix: CGAffineTransform
+        let graphics: CGAffineTransform
+    }
+
     struct Show {
+        let position: Position?
         let origin: CGPoint
         let operand: Range<Int>
         let replacement: Data
@@ -1235,6 +1243,7 @@ private struct PDFBodyTextShows {
         var graphicsStack: [State] = []
         var line: CGAffineTransform?
         var operands: [PDFValue] = []
+        var position: Position?
         var shows: [Show] = []
         while let token = try scanner.contentValue() {
             guard let keyword = token.keyword else {
@@ -1267,8 +1276,13 @@ private struct PDFBodyTextShows {
                 let n = try numbers(6)
                 let transform = CGAffineTransform(a: n[0], b: n[1], c: n[2], d: n[3], tx: n[4], ty: n[5])
                 if keyword == "cm" { state.graphics = transform.concatenating(state.graphics) }
-                else { line = transform }
+                else {
+                    line = transform
+                    position = Position(range: operands[0].range.lowerBound..<token.value.range.upperBound,
+                                        matrix: transform, graphics: state.graphics)
+                }
             case "BT":
+                position = nil
                 line = .identity
             case "ET":
                 line = nil
@@ -1326,7 +1340,7 @@ private struct PDFBodyTextShows {
                                 || bytes[operand.range.lowerBound] == 60)
                         }
                         if hasString {
-                            shows.append(Show(origin: CGPoint(x: placement.tx, y: placement.ty), operand: operand.range,
+                            shows.append(Show(position: position, origin: CGPoint(x: placement.tx, y: placement.ty), operand: operand.range,
                                               replacement: Data((keyword == "TJ" ? "[]" : "()").utf8), font: state.font,
                                               foreground: state.foreground))
                         }
@@ -2836,5 +2850,326 @@ private struct IncrementalPDF {
         }
         bytes.append(Data(" >>".utf8))
         return bytes
+    }
+}
+
+extension ReaderPDFPageContent {
+    struct Object: Codable, Equatable, Sendable {
+        let bounds: CGRect
+        let text: String?
+        let image: ImageID?
+    }
+
+    struct Translation: Codable, Sendable {
+        let pageID: String
+        let items: [Object]
+        let dx: CGFloat
+        let dy: CGFloat
+    }
+
+    static func objects(on page: PDFPage) -> [Object] {
+        let box = page.bounds(for: .cropBox)
+        let lines = page.selection(for: box)?.selectionsByLine() ?? []
+        return lines.compactMap { line -> Object? in
+            guard let text = line.string, !ReaderPDFBodyText.comparable(text).isEmpty else { return nil }
+            return Object(bounds: line.bounds(for: page), text: text, image: nil)
+        } + placedImages(on: page).map { Object(bounds: $0.bounds, text: nil, image: $0.id) }
+    }
+
+    static func translate(_ edit: Translation, on index: Int, into file: URL) throws {
+        let failure = ReaderFailure.unsupportedPDFEdit
+        let source = try Data(contentsOf: file)
+        guard (2...256).contains(edit.items.count), edit.dx.isFinite, edit.dy.isFinite,
+              edit.dx != 0 || edit.dy != 0, let doc = PDFDocument(data: source),
+              !ReaderPDFEditing.isProtected(doc), doc.allowsDocumentChanges,
+              let page = doc.page(at: index), let raw = page.pageRef else { throw failure }
+        let crop = page.bounds(for: .cropBox)
+        var content = try ReaderPDFBodyText.pageContent(raw)
+        let original = objects(on: page)
+        let operators = try PDFBodyTextShows(content)
+        var changes = [Range<Int>: Data]()
+        var selected = Set<Int>()
+        func local(_ transform: CGAffineTransform) throws -> CGPoint {
+            let det = transform.a * transform.d - transform.b * transform.c
+            guard abs(det) > 1e-8 else { throw failure }
+            let point = CGPoint(x: (edit.dx * transform.d - edit.dy * transform.c) / det,
+                                y: (edit.dy * transform.a - edit.dx * transform.b) / det)
+            guard abs(point.x) < 1e7, abs(point.y) < 1e7 else { throw failure }
+            return point
+        }
+        func numbers(_ values: [CGFloat]) -> String {
+            values.map { String(format: "%.9f", locale: Locale(identifier: "en_US_POSIX"), Double($0)) }.joined(separator: " ")
+        }
+        let draws = try imageResources(on: raw).map { try imageDraws(in: content, resources: $0) } ?? []
+        for item in edit.items {
+            try Task.checkCancellation()
+            guard let id = original.firstIndex(of: item), original.lastIndex(of: item) == id,
+                  selected.insert(id).inserted, crop.contains(item.bounds.offsetBy(dx: edit.dx, dy: edit.dy)) else { throw failure }
+            if let image = item.image {
+                guard let draw = draws.first(where: { $0.image.id == image }) else { throw failure }
+                let delta = try local(draw.image.transform)
+                var value = Data("q 1 0 0 1 \(numbers([delta.x, delta.y])) cm ".utf8)
+                value.append(content[draw.range])
+                value.append(Data(" Q".utf8))
+                changes[draw.range] = value
+            } else {
+                for show in try operators.line(near: item.bounds) {
+                    guard let position = show.position else { throw failure }
+                    let m = position.matrix
+                    let delta = try local(position.graphics)
+                    let values = numbers([m.a, m.b, m.c, m.d, m.tx + delta.x, m.ty + delta.y])
+                    changes[position.range] = Data((values + " Tm").utf8)
+                }
+            }
+        }
+        for (range, value) in changes.sorted(by: { $0.key.lowerBound > $1.key.lowerBound }) {
+            content.replaceSubrange(range, with: value)
+        }
+        var writer = try IncrementalPDF(source: source)
+        try writer.replaceBodyContent(content, generated: nil, on: index)
+        let result = try writer.finish()
+        guard let reopened = PDFDocument(data: result), let revised = reopened.page(at: index) else { throw failure }
+        var remaining = objects(on: revised)
+        guard remaining.count == original.count else { throw failure }
+        for (id, item) in original.enumerated() {
+            let target = selected.contains(id) ? item.bounds.offsetBy(dx: edit.dx, dy: edit.dy) : item.bounds
+            guard let match = remaining.firstIndex(where: {
+                $0.text == item.text && $0.image == item.image && abs($0.bounds.minX - target.minX) < 0.1 &&
+                abs($0.bounds.minY - target.minY) < 0.1 && abs($0.bounds.width - target.width) < 0.1 &&
+                abs($0.bounds.height - target.height) < 0.1
+            }) else { throw failure }
+            remaining.remove(at: match)
+        }
+        try result.write(to: file, options: .atomic)
+    }
+}
+
+extension ReaderPDFPageContent {
+    // Rebuild from geometry and retained Unicode only. Never import source objects,
+    // fonts, annotation appearances, incremental updates or arbitrary actions.
+    static func preciseCopy(of source: Data, pages: [String], regions: [Region], style: Redaction) throws -> Data {
+        let failure = ReaderFailure.storage("无法安全重建此 PDF。请检查标记或另选位图删改副本。")
+        guard let doc = PDFDocument(data: source), !ReaderPDFEditing.isProtected(doc), doc.allowsDocumentChanges,
+              doc.pageCount == pages.count, Set(pages).count == pages.count, !regions.isEmpty,
+              regions.count <= 10000, regions.allSatisfy({ pages.contains($0.pageID) }) else { throw failure }
+        let bytes = NSMutableData()
+        guard let consumer = CGDataConsumer(data: bytes as CFMutableData),
+              let out = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw failure }
+        let grouped = Dictionary(grouping: regions, by: \.pageID)
+        var expected = [String]()
+        var links = [(Int, CGRect, Int, CGPoint)]()
+        var transforms = [CGAffineTransform]()
+        for (index, id) in pages.enumerated() {
+            try Task.checkCancellation()
+            guard let page = doc.page(at: index), let ref = page.pageRef else { throw failure }
+            let crop = page.bounds(for: .cropBox)
+            let sideways = !page.rotation.isMultiple(of: 180)
+            var paper = CGRect(origin: .zero, size: sideways ? CGSize(width: crop.height, height: crop.width) : crop.size)
+            guard !paper.isEmpty, paper.width <= 14400, paper.height <= 14400 else { throw failure }
+            let transform = ref.getDrawingTransform(.cropBox, rect: paper, rotate: 0, preserveAspectRatio: true)
+            transforms.append(transform)
+            let masks = try (grouped[id] ?? []).map { try $0.clipped(to: page) }
+            out.beginPDFPage([kCGPDFContextMediaBox: Data(bytes: &paper, count: MemoryLayout<CGRect>.size)] as CFDictionary)
+            out.saveGState()
+            out.concatenate(transform)
+            let content = try ReaderPDFBodyText.pageContent(ref)
+            try replayVectors(content, into: out, crop: crop, masks: masks, failure: failure)
+            let shows = try PDFBodyTextShows(content, page: ref)
+            var used = Set<Range<Int>>()
+            var retained = ""
+            let text = (page.string ?? "") as NSString
+            guard text.length <= 500_000, masks.count <= 10_000_000 / max(1, text.length) else { throw failure }
+            let lines = page.selection(for: crop)?.selectionsByLine() ?? []
+            for line in lines {
+                try Task.checkCancellation()
+                let bounds = line.bounds(for: page)
+                guard !ReaderPDFBodyText.comparable(line.string ?? "").isEmpty else { continue }
+                let matches = try shows.line(near: bounds)
+                guard let base = matches.first, matches.allSatisfy({ used.insert($0.operand).inserted }),
+                      let ink = base.foreground else { throw failure }
+                out.setFillColor(red: ink.red, green: ink.green, blue: ink.blue, alpha: 1)
+                for part in 0..<line.numberOfTextRanges(on: page) {
+                    let range = line.range(at: part, on: page)
+                    guard range.location >= 0, range.location <= text.length, range.length <= text.length - range.location else { throw failure }
+                    var cursor = range.location
+                    while cursor < NSMaxRange(range) {
+                        let glyph = text.rangeOfComposedCharacterSequence(at: cursor)
+                        guard glyph.location == cursor, NSMaxRange(glyph) <= NSMaxRange(range) else { throw failure }
+                        cursor = NSMaxRange(glyph)
+                        let value = text.substring(with: glyph)
+                        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                        guard let selection = page.selection(for: glyph) else { throw failure }
+                        let box = selection.bounds(for: page)
+                        guard !box.isEmpty, crop.contains(box) else { throw failure }
+                        if masks.contains(where: { $0.intersects(box) }) { continue }
+                        let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+                        let run = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
+                            NSAttributedString.Key(kCTFontAttributeName as String): font,
+                            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true
+                        ]))
+                        let width = CTLineGetTypographicBounds(run, nil, nil, nil)
+                        guard width > 0 else { throw failure }
+                        out.textMatrix = CGAffineTransform(scaleX: box.width / width,
+                            y: box.height / (CTFontGetAscent(font) + CTFontGetDescent(font)))
+                        out.textPosition = CGPoint(x: box.minX, y: base.origin.y)
+                        CTLineDraw(run, out)
+                        retained += value
+                    }
+                }
+            }
+            guard used.count == shows.shows.count else { throw failure }
+            expected.append(ReaderPDFBodyText.comparable(retained))
+            for annotation in page.annotations where !masks.contains(where: { $0.intersects(annotation.bounds) }) {
+                guard annotation.type == "Link", let target = annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination,
+                      let targetPage = target.page, pages.indices.contains(doc.index(for: targetPage)) else { continue }
+                links.append((index, annotation.bounds.applying(transform), doc.index(for: targetPage), target.point))
+            }
+            out.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
+            for mask in masks { out.fill(mask) }
+            out.restoreGState()
+            out.endPDFPage()
+        }
+        out.closePDF()
+        guard let native = PDFDocument(data: bytes as Data) else { throw failure }
+        // PDFKit needs a new owning document to serialize cross-page destinations.
+        let clean = PDFDocument()
+        for n in pages.indices {
+            guard let page = native.page(at: n) else { throw failure }
+            clean.insert(page, at: n)
+        }
+        func destination(_ index: Int, _ point: CGPoint) throws -> PDFDestination {
+            guard let page = clean.page(at: index) else { throw failure }
+            let mapped = point.applying(transforms[index])
+            return PDFDestination(page: page, at: page.bounds(for: .mediaBox).contains(mapped) ? mapped : .zero)
+        }
+        for (index, rect, target, point) in links {
+            let link = PDFAnnotation(bounds: rect, forType: .link, withProperties: nil)
+            link.destination = try destination(target, point)
+            clean.page(at: index)?.addAnnotation(link)
+        }
+        if let root = doc.outlineRoot {
+            let safe = PDFOutline()
+            var visited = Set<ObjectIdentifier>()
+            func copy(_ parent: PDFOutline, _ output: PDFOutline, depth: Int) throws {
+                guard depth < 64, visited.insert(ObjectIdentifier(parent)).inserted else { throw failure }
+                for i in 0..<parent.numberOfChildren {
+                    guard let entry = parent.child(at: i) else { throw failure }
+                    let node = PDFOutline()
+                    node.label = "§ \(i + 1)"
+                    if let dest = entry.destination ?? (entry.action as? PDFActionGoTo)?.destination, let page = dest.page {
+                        let n = doc.index(for: page)
+                        guard pages.indices.contains(n) else { throw failure }
+                        node.label = "Page \(n + 1)"
+                        node.destination = try destination(n, dest.point)
+                    }
+                    output.insertChild(node, at: i)
+                    try copy(entry, node, depth: depth + 1)
+                }
+            }
+            try copy(root, safe, depth: 0)
+            clean.outlineRoot = safe
+        }
+        guard let data = clean.dataRepresentation(), let check = PDFDocument(data: data),
+              check.pageCount == pages.count else { throw failure }
+        guard check.outlineRoot?.numberOfChildren == clean.outlineRoot?.numberOfChildren else { throw failure }
+        for (index, rect, target, _) in links {
+            guard let page = check.page(at: index), page.annotations.contains(where: {
+                guard let destination = $0.destination ?? ($0.action as? PDFActionGoTo)?.destination,
+                      let linked = destination.page else { return false }
+                return check.index(for: linked) == target && abs($0.bounds.minX - rect.minX) < 0.1 &&
+                    abs($0.bounds.minY - rect.minY) < 0.1
+            }) else { throw failure }
+        }
+        for i in pages.indices {
+            guard let page = check.page(at: i), ReaderPDFBodyText.comparable(page.string ?? "") == expected[i] else { throw failure }
+        }
+        return data
+    }
+
+    private static func replayVectors(_ content: Data, into out: CGContext, crop: CGRect, masks: [CGRect], failure: Error) throws {
+        var scanner = PDFScanner(bytes: content, cursor: 0)
+        var operands = [PDFValue]()
+        var depth = 0
+        var inText = false
+        let initial = out.ctm
+        out.saveGState()
+        while let token = try scanner.contentValue() {
+            guard let op = token.keyword else { operands.append(token.value); continue }
+            defer { operands.removeAll(keepingCapacity: true) }
+            func args(_ n: Int) throws -> [CGFloat] {
+                guard operands.count == n else { throw failure }
+                return try operands.map {
+                    guard let x = Double(String(decoding: content[$0.range], as: UTF8.self)), abs(x) < 1e7 else { throw failure }
+                    return CGFloat(x)
+                }
+            }
+            switch op {
+            case "BT": guard !inText else { throw failure }; inText = true
+            case "ET": guard inText else { throw failure }; inText = false
+            case "Tm","Td","TD","T*","Tj","TJ","'","\"","Tf","TL","Tw","Tc","Tz": break
+            case "Tr","Ts": guard try args(1)[0] == 0 else { throw failure }
+            case "q": depth += 1; guard depth <= 64 else { throw failure }; out.saveGState()
+            case "Q": depth -= 1; guard depth >= 0 else { throw failure }; out.restoreGState()
+            case "cm":
+                let v = try args(6)
+                out.concatenate(.init(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5]))
+            case "cs", "CS": break
+            case "sc", "SC", "scn", "SCN":
+                let v = try args(operands.count)
+                guard v.allSatisfy({ (0...1).contains($0) }) else { throw failure }
+                let fill = op.first == "s"
+                switch v.count {
+                case 1:
+                    if fill { out.setFillColor(gray: v[0], alpha: 1) } else { out.setStrokeColor(gray: v[0], alpha: 1) }
+                case 3:
+                    if fill { out.setFillColor(red: v[0], green: v[1], blue: v[2], alpha: 1) }
+                    else { out.setStrokeColor(red: v[0], green: v[1], blue: v[2], alpha: 1) }
+                default: throw failure
+                }
+            case "w": out.setLineWidth(try args(1)[0])
+            case "g": out.setFillColor(gray: try args(1)[0], alpha: 1)
+            case "G": out.setStrokeColor(gray: try args(1)[0], alpha: 1)
+            case "rg","RG":
+                let v = try args(3)
+                if op == "rg" { out.setFillColor(red: v[0], green: v[1], blue: v[2], alpha: 1) }
+                else { out.setStrokeColor(red: v[0], green: v[1], blue: v[2], alpha: 1) }
+            case "m","l":
+                let v = try args(2)
+                let p = CGPoint(x: v[0], y: v[1])
+                if op == "m" { out.move(to: p) } else { out.addLine(to: p) }
+            case "re":
+                let v = try args(4)
+                out.addRect(CGRect(x: v[0], y: v[1], width: v[2], height: v[3]))
+            case "c":
+                let v = try args(6)
+                out.addCurve(to: .init(x: v[4], y: v[5]), control1: .init(x: v[0], y: v[1]), control2: .init(x: v[2], y: v[3]))
+            case "h": out.closePath()
+            case "W", "W*":
+                var rect = CGRect.zero
+                guard out.ctm == initial, out.path?.isRect(&rect) == true, rect.contains(crop) else { throw failure }
+            case "n": out.beginPath()
+            case "f","F","f*","S","B","B*":
+                guard !inText else { throw failure }
+                guard let path = out.path else { throw failure }
+                var area = out.boundingBoxOfPath
+                if op == "S" || op.hasPrefix("B") {
+                    out.replacePathWithStrokedPath()
+                    area = area.union(out.boundingBoxOfPath)
+                    out.beginPath()
+                    out.addPath(path)
+                }
+                let bounds = area.applying(out.ctm.concatenating(initial.inverted()))
+                guard !masks.contains(where: { $0.intersects(bounds) }) else { throw failure }
+                switch op {
+                case "S": out.strokePath()
+                case "B": out.drawPath(using: .fillStroke)
+                case "B*": out.drawPath(using: .eoFillStroke)
+                default: out.drawPath(using: op == "f*" ? .eoFill : .fill)
+                }
+            default: throw failure
+            }
+        }
+        guard depth == 0, !inText, out.isPathEmpty, operands.isEmpty else { throw failure }
+        out.restoreGState()
     }
 }

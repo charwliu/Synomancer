@@ -72,7 +72,7 @@ struct ReaderComparisonView: View {
                 Text("可以先保存待查问题。选择项目材料或知识库成员后，核验原文再记录结论。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("按原文查找项目及知识库笔记") {
+            Section("查找项目书籍、笔记与知识库网页") {
                 TextField("查找正文段落", text: $query).onChange(of: query) { hits = [] }
                 Button("检索前 30 个匹配段落") {
                     let text = query
@@ -86,7 +86,7 @@ struct ReaderComparisonView: View {
                         draft.rows.append(hit)
                         hits.removeAll { $0.id == hit.id }
                     } label: {
-                        Text(verbatim: hit.material.title + " · \(hit.unit) · " + (hit.evidence?.text ?? "")).lineLimit(3)
+                        Text(verbatim: hit.material.title + " · \(hit.unit) · " + (hit.evidence?.text ?? hit.hit?.text ?? "")).lineLimit(3)
                     }.disabled(draft.rows.count >= 64)
                 }
             }
@@ -97,7 +97,7 @@ struct ReaderComparisonView: View {
             }
             Section {
                 Menu("添加对照来源", systemImage: "plus") {
-                    ForEach(materials) { material in
+                    ForEach(materials.filter { $0.web == nil }) { material in
                         Button {
                             draft.rows.append(.init(material: material))
                         } label: {
@@ -116,6 +116,10 @@ struct ReaderComparisonView: View {
     @ViewBuilder
     private func fields(_ row: Binding<ReaderComparison.Row>) -> some View {
         let item = row.wrappedValue
+        if let hit = item.hit, item.material.web != nil {
+            Text(verbatim: hit.reference.label).font(.caption)
+            Text(verbatim: hit.text).textSelection(.enabled)
+        } else {
         HStack {
             if case .book = item.material.member {
                 location("页 / 章节", value: row.unit, row: row)
@@ -131,6 +135,7 @@ struct ReaderComparisonView: View {
                     draft.rows[index].evidence = evidence
                 }
             }.buttonStyle(.borderless)
+        }
         }
         if let source = item.evidence {
             Text("\(source.citation.target.label) · 修订 \(source.revision.prefix(12))").font(.caption)
@@ -156,6 +161,8 @@ struct ReaderComparisonView: View {
                 if value.wrappedValue != number {
                     value.wrappedValue = number
                     row.evidence.wrappedValue = nil
+                    row.hit.wrappedValue = nil
+                    row.indexed.wrappedValue = nil
                 }
             }), format: .number.grouping(.never)).frame(width: 58).textFieldStyle(.roundedBorder)
         }

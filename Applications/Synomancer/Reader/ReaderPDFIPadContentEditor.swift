@@ -34,7 +34,7 @@ struct ReaderPDFIPadContentEditor: View {
     let pageIDs: [String]
     let canEdit: Bool
     let edit: (ReaderPDFEditing.Change) -> Void
-    let redact: ([ReaderPDFPageContent.Region], ReaderPDFPageContent.Redaction, Bool) -> Void
+    let redact: ([ReaderPDFPageContent.Region], ReaderPDFPageContent.Redaction, Bool, Bool) -> Void
     let dismiss: () -> Void
     let error: (String) -> Void
 
@@ -183,8 +183,10 @@ struct ReaderPDFIPadContentEditor: View {
                     findControls
                     if !redactionRegions.isEmpty {
                         Button("Clear Marks") { manualMarks = []; marked = [] }
-                        Button("Export Redacted Copy…") { redact(redactionRegions, redactionStyle, false) }
-                        Button("Export Searchable Redacted Copy…") { redact(redactionRegions, redactionStyle, true) }
+                        Button("Export Redacted Copy…") { redact(redactionRegions, redactionStyle, false, false) }
+                        Button("Export Searchable Redacted Copy…") { redact(redactionRegions, redactionStyle, true, false) }
+                        Text("精确模式重排字形，移除批注和外链，目录改用页码。").font(.caption)
+                        Button("精确删改副本…") { redact(redactionRegions, redactionStyle, false, true) }
                     }
                 }
             }

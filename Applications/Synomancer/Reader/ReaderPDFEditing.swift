@@ -11,6 +11,7 @@ enum ReaderPDFEditing {
         case blank(after: String)
         case insert(PDFDocument, after: String)
         case retain(Set<String>)
+        case translate(ReaderPDFPageContent.Translation)
         case bodyText(ReaderPDFBodyText.Edit)
         case image(ReaderPDFPageContent.Image)
         case link(ReaderPDFPageContent.Link)
@@ -134,6 +135,7 @@ enum ReaderPDFEditing {
         case blank(after: String)
         case insert(after: String)
         case retain(Set<String>)
+        case translate(ReaderPDFPageContent.Translation)
         case bodyText(ReaderPDFBodyText.Edit)
         case image(ReaderPDFPageContent.Image)
         case link(ReaderPDFPageContent.Link)
@@ -141,7 +143,7 @@ enum ReaderPDFEditing {
 
         var hasPreparedPageContent: Bool {
             switch self {
-            case .bodyText, .image: true
+            case .translate, .bodyText, .image: true
             default: false
             }
         }
@@ -153,7 +155,7 @@ enum ReaderPDFEditing {
 
         var preservesViewport: Bool {
             switch self {
-            case .bodyText, .image, .link, .outline: true
+            case .translate, .bodyText, .image, .link, .outline: true
             default: false
             }
         }
@@ -169,6 +171,7 @@ enum ReaderPDFEditing {
         case .blank(let page): (.blank(after: page), nil)
         case .insert(let document, let page): (.insert(after: page), document)
         case .retain(let pages): (.retain(pages), nil)
+        case .translate(let edit): (.translate(edit), nil)
         case .bodyText(let edit): (.bodyText(edit), nil)
         case .image(let edit): (.image(edit), nil)
         case .link(let edit): (.link(edit), nil)
@@ -195,7 +198,7 @@ enum ReaderPDFEditing {
         case .retain(let pages): change = .retain(pages)
         case .link(let edit): change = .link(edit)
         case .outline(let edit): change = .outline(edit)
-        case .bodyText, .image:
+        case .translate, .bodyText, .image:
             guard !isProtected(document), document.allowsDocumentChanges, document.pageCount == pageIDs.count
             else { throw ReaderFailure.unsupportedPDFEdit }
             return pageIDs
@@ -611,7 +614,7 @@ enum ReaderPDFEditing {
             updated = retained
         case .retain(let ids):
             return try apply(.delete(Set(pageIDs).subtracting(ids)), document: document, pageIDs: pageIDs)
-        case .bodyText, .image:
+        case .translate, .bodyText, .image:
             throw ReaderFailure.unsupportedPDFEdit
         case .link(let edit):
             try ReaderPDFPageContent.addLink(edit, to: document, pageIDs: pageIDs)

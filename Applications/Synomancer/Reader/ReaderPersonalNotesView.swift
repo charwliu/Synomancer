@@ -860,7 +860,7 @@ struct ReaderPersonalNotesView: View {
                 guard account == cloud.libraryRevision else { return }
                 guard let source = current.first(where: { $0.id == note.id }),
                       source.versions.count == 1, !source.current.isPrivate else { throw ReaderNoteError.versionsChanged }
-                processing = .init(source: source.current, kind: kind, account: account,
+                processing = .init(source: source.current, kind: kind, account: account, direct: inbox[note.id] == nil,
                                    targets: current.filter { $0.id != note.id && !$0.current.isPrivate })
             } catch {
                 if account == cloud.libraryRevision { self.error = error.localizedDescription }
@@ -893,6 +893,9 @@ struct ReaderPersonalNotesView: View {
             if let item = inbox[note.id] {
                 inboxActions(note, item: item)
             } else {
+                Button("派生文献卡片…") { prepareInbox(note, kind: .literature) }
+                Button("派生永久卡片…") { prepareInbox(note, kind: .permanent) }
+                Button("关联并说明…") { prepareInbox(note, kind: .link) }
                 Button("加入收件箱", systemImage: "tray.and.arrow.down") {
                     editOrganization { try await $0.setNoteInInbox(note.id, pending: true) }
                 }
@@ -1568,6 +1571,7 @@ private struct ReaderInboxEditor: View {
         let source: ReaderNoteRevision
         let kind: Action.Kind
         let account: UUID
+        let direct: Bool
         let targets: [ReaderPersonalNote]
     }
 
@@ -1580,6 +1584,10 @@ private struct ReaderInboxEditor: View {
     @State private var markdown = ""
     @State private var targetID: UUID?
     @State private var excerptID: UUID?
+    @State private var bold = ""
+    @State private var highlight = ""
+    @State private var summary = ""
+    @State private var usage = ""
     @State private var saving = false
     @State private var issue: String?
     private let cloud = ReaderCloudController.shared
@@ -1616,9 +1624,16 @@ private struct ReaderInboxEditor: View {
             if request.kind == .link {
                 ReaderNoteDestinationPicker(notes: request.targets, selection: $targetID)
                 Text("在所选笔记末尾追加来源链接和选定的摘录。").font(.caption)
+                TextField("关联说明", text: $markdown, axis: .vertical)
             } else {
                 TextField(request.kind == .permanent ? "核心观点（作为标题）" : "标题", text: $title)
                     .textFieldStyle(.roundedBorder)
+                DisclosureGroup("渐进式提炼") {
+                    TextField("加粗原句", text: $bold)
+                    TextField("重点短语", text: $highlight)
+                    TextField("个人摘要", text: $summary, axis: .vertical)
+                    TextField("用途标签", text: $usage)
+                }
                 Text("正文会保留来源链接和选定的摘录。可按需编辑以下 Markdown 模板。")
                     .font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $markdown).frame(minHeight: 115, idealHeight: 180)
@@ -1627,7 +1642,7 @@ private struct ReaderInboxEditor: View {
             HStack {
                 Button("稍后处理") { dismiss() }
                 Spacer()
-                Button("保存并完成处理") { save() }
+                Button(request.direct ? "保存" : "保存并完成处理") { save() }
                     .buttonStyle(.borderedProminent)
                     .disabled(request.kind == .link ? target == nil : title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -1653,8 +1668,13 @@ private struct ReaderInboxEditor: View {
     private func save() {
         guard !saving, request.account == cloud.libraryRevision else { return }
         let destination = target
+        let quote = request.source.excerpts?.first { $0.id == excerptID }?.draft.quote ?? request.source.markdown
+        guard (bold.isEmpty || quote.contains(bold)), (highlight.isEmpty || (bold.isEmpty ? quote : bold).contains(highlight))
+        else { issue = "加粗句须来自原文，重点须来自加粗句或原文。"; return }
+        let layers = [bold.isEmpty ? "" : "**\(bold)**", highlight.isEmpty ? "" : "重点 · \(highlight)",
+                      summary.isEmpty ? "" : "个人摘要 · \(summary)", usage.isEmpty ? "" : "用途 · \(usage)", markdown]
         let action = Action(operation: request.id, sourceRevision: request.source.id, excerptID: excerptID,
-                            kind: request.kind, title: title, body: markdown, targetRevision: destination?.id)
+                            kind: request.kind, title: title, body: layers.filter { !$0.isEmpty }.joined(separator: "\n\n"), targetRevision: destination?.id, direct: request.direct ? true : nil)
         saving = true
         Task {
             defer { saving = false }
@@ -2158,7 +2178,9 @@ private struct ReaderNoteEditor: View {
     private struct ExportReview: Identifiable {
         let id: UUID
         let lines: [String]
+        let related: [ReaderLibrary.RelatedDocument]
     }
+    @State private var includedDocuments = Set<UUID>()
     @State private var exportReview: ExportReview?
     @State private var exportedNote: ReaderNoteExport?
     @State private var preparingExport = false
@@ -2446,13 +2468,24 @@ private struct ReaderNoteEditor: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("导出前核对出处").font(.title2.bold())
                 Text("Markdown 会保留正文和出处说明。请先核对待确认或不可访问的内容。")
-                List(review.lines.indices, id: \.self) { i in
-                    Text(verbatim: review.lines[i]).textSelection(.enabled)
+                List {
+                    ForEach(review.lines.indices, id: \.self) { i in
+                        Text(verbatim: review.lines[i]).textSelection(.enabled)
+                    }
+                    if !review.related.isEmpty {
+                        Section("附带关联笔记正文（不含二级附件）") {
+                            ForEach(review.related) { item in
+                                Toggle(item.title, isOn: Binding(get: { includedDocuments.contains(item.id) }, set: {
+                                    if $0 { includedDocuments.insert(item.id) } else { includedDocuments.remove(item.id) }
+                                }))
+                            }
+                        }
+                    }
                 }
                 HStack {
                     Button("返回笔记") { exportReview = nil }
                     Spacer()
-                    Button("含组稿引用清单导出") {
+                    Button("导出成果包与出处清单") {
                         exportReview = nil
                         exportNote(approved: review, includeCitations: true)
                     }
@@ -2698,15 +2731,22 @@ private struct ReaderNoteEditor: View {
             do {
                 let revision = try await editing.savedVersionForAI()
                 guard cloud.libraryRevision == account else { return }
-                if revision.assemblySources != nil || revision.hasUnmappedAssembly {
+                let documents = try await library.relatedDocuments(revision)
+                let scope = try await library.researchLocation().scope
+                let knowledge = try await library.knowledgeNoteSources(scope: scope, note: revision.noteID, markdown: revision.markdown)
+                if !knowledge.isEmpty || revision.assemblySources != nil || revision.hasUnmappedAssembly || revision.excerpts != nil ||
+                    revision.comparisonSources != nil || !documents.isEmpty {
                     let lines = try await library.assemblyChecklist(revision)
                     guard cloud.libraryRevision == account else { return }
-                    guard approved?.id == revision.id, approved?.lines == lines else {
-                        exportReview = ExportReview(id: revision.id, lines: lines)
+                    guard approved?.id == revision.id, approved?.lines == lines, approved?.related == documents else {
+                        includedDocuments = []
+                        exportReview = ExportReview(id: revision.id, lines: lines, related: documents)
                         return
                     }
                 }
-                let package = try await library.prepareNoteExport(revision, includeCitations: includeCitations) { attachment in
+                let chosen = documents.filter { includedDocuments.contains($0.id) }
+                let package = try await library.prepareNoteExport(revision, includeCitations: includeCitations,
+                                                                  related: approved == nil ? [] : chosen) { attachment in
                     guard await cloud.libraryRevision == account else { throw ReaderFailure.cloudAccountChanged }
                     _ = try await cloud.file(for: attachment, library: library)
                 }

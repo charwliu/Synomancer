@@ -1897,6 +1897,9 @@ actor ReaderLibrary {
                 if command.hasPreparedPageContent {
                     guard document.allowsDocumentChanges else { throw ReaderFailure.unsupportedPDFEdit }
                     switch command {
+                    case .translate(let group):
+                        guard let index = pages.firstIndex(of: group.pageID) else { throw ReaderFailure.unsupportedPDFEdit }
+                        try ReaderPDFPageContent.translate(group, on: index, into: inputTarget)
                     case .bodyText(let body):
                         guard let index = pages.firstIndex(of: body.pageID) else { throw ReaderFailure.unsupportedPDFBodyText }
                         try ReaderPDFBodyText.write(body, on: index, into: inputTarget)
@@ -3698,11 +3701,34 @@ actor ReaderLibrary {
         try validateWritingSources(saved)
     }
 
+    struct RelatedDocument: Codable, Identifiable, Equatable, Sendable {
+        let id: UUID
+        let revision: UUID
+        let title: String
+        let digest: Data
+        var path: String { "related/" + id.uuidString + ".md" }
+    }
+
+    func relatedDocuments(_ revision: ReaderNoteRevision) throws -> [RelatedDocument] {
+        try validatePublicNote(revision)
+        let notes = try personalNotes()
+        var ids = Set((revision.wikiLinkBindings ?? []).map(\.targetNoteID))
+        for source in revision.assemblySources ?? [] {
+            if case .note(let id) = source.citation.source { ids.insert(id) }
+        }
+        return notes.compactMap { note in
+            guard ids.contains(note.id), note.id != revision.noteID, note.versions.count == 1,
+                  !note.current.isPrivate, (try? validatePublicNote(note.current)) != nil else { return nil }
+            return RelatedDocument(id: note.id, revision: note.current.id, title: note.displayTitle, digest: note.current.sourceDigest)
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+
     func prepareNoteExport(_ revision: ReaderNoteRevision, includeCitations: Bool = false,
+                           related: [RelatedDocument] = [],
                            download: (@Sendable (ReaderNoteAttachment) async throws -> Void)? = nil) async throws -> ReaderNoteExport {
         try validatePublicNote(revision)
         let references = ReaderNoteAttachmentReference.read(revision.markdown)
-        guard includeCitations || !references.isEmpty else { return .init(source: revision.source, workspace: nil) }
+        guard includeCitations || !references.isEmpty || !related.isEmpty else { return .init(source: revision.source, workspace: nil) }
         let account = partitionRevision
         let workspace = try ReaderBackupWorkspace()
         let catalog = try Dictionary(uniqueKeysWithValues: noteAttachments(revision.noteID, including: references).map { ($0.id, $0) })
@@ -3746,7 +3772,13 @@ actor ReaderLibrary {
         guard unavailable.isEmpty else { throw ReaderNoteAttachmentError.missing(unavailable.sorted()) }
         try validatePublicNote(revision)
         if includeCitations {
-            guard !revision.hasUnmappedAssembly, let sources = revision.assemblySources, !sources.isEmpty else {
+            let sources = revision.assemblySources ?? []
+            let knowledge = try knowledgeNoteSources(scope: account, note: revision.noteID, markdown: revision.markdown)
+            for set in knowledge {
+                for link in set.links { _ = try knowledgeNoteLocation(scope: account, link: link) }
+            }
+            guard !revision.hasUnmappedAssembly, !knowledge.isEmpty || !sources.isEmpty || !(revision.comparisonSources ?? []).isEmpty ||
+                  !(revision.excerpts ?? []).isEmpty || !related.isEmpty else {
                 throw ReaderNoteError.invalidExcerpt
             }
             let notes = try personalNotes()
@@ -3760,6 +3792,32 @@ actor ReaderLibrary {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(sources).write(to: workspace.directory.appending(path: "citations.json"), options: .atomic)
+            var locations = (revision.excerpts ?? []).map(\.draft.citation)
+            for entry in revision.comparisonSources ?? [] {
+                guard entry.matches(revision.markdown) else { throw ReaderNoteError.invalidExcerpt }
+                switch entry.citation.source {
+                case .note(let id):
+                    guard let note = notes.first(where: { $0.id == id }), note.versions.count == 1,
+                          !note.current.isPrivate else { throw ReaderNoteError.unavailable }
+                    _ = try citedNote(for: entry.citation.target)
+                case .book:
+                    _ = try citedBookEdition(for: entry.citation)
+                }
+                locations.append(entry.citation)
+            }
+            try encoder.encode(knowledge).write(to: workspace.directory.appending(path: "knowledge.json"), options: .atomic)
+            try encoder.encode(locations).write(to: workspace.directory.appending(path: "locations.json"), options: .atomic)
+        }
+        if !related.isEmpty {
+            let available = try relatedDocuments(revision)
+            guard related.count <= 64, Set(related.map(\.id)).count == related.count,
+                  related.allSatisfy(available.contains) else { throw ReaderNoteError.versionsChanged }
+            try FileManager.default.createDirectory(at: workspace.directory.appending(path: "related"), withIntermediateDirectories: true)
+            for item in related {
+                let current = try currentSourceNote(noteID: item.id, revisionID: item.revision)
+                try current.source.write(to: workspace.directory.appending(path: item.path), options: .atomic)
+            }
+            try JSONEncoder().encode(related).write(to: workspace.directory.appending(path: "documents.json"), options: .atomic)
         }
         try revision.source.write(to: workspace.directory.appending(path: "Note.md"), options: .atomic)
         return .init(source: revision.source, workspace: workspace)
@@ -4390,6 +4448,7 @@ actor ReaderLibrary {
         let title: String
         let body: String
         let targetRevision: UUID?
+        var direct: Bool? = nil
     }
 
     func processInbox(_ action: InboxAction) throws -> ReaderNoteRevision {
@@ -4411,7 +4470,8 @@ actor ReaderLibrary {
                 return note.current
             }
             let original = try checked(action.sourceRevision)
-            guard try database.noteInbox()[original.noteID]?.processed == false,
+            let item = try database.noteInbox()[original.noteID]
+            guard action.direct == true ? item == nil : item?.processed == false,
                   try !database.hasRecordHistory(.noteRevision, id: operation.uuidString),
                   (action.kind == .link) == (action.targetRevision != nil) else { throw ReaderNoteError.versionsChanged }
             let parent = try action.targetRevision.map(checked)
@@ -4466,6 +4526,53 @@ actor ReaderLibrary {
             try database.finishInboxItem(original.noteID, target: revision.noteID, operation: operation, digest: digest)
             return revision
         }
+    }
+
+    func bindReadingRecord(_ revision: ReaderNoteRevision, to book: ReaderBook) throws -> ReaderNoteRevision {
+        _ = try offlineBook(book.generation, partition: partitionRevision)
+        let note = try currentSourceNote(noteID: revision.noteID, revisionID: revision.id)
+        guard note == revision, !note.isPrivate, ReaderAIAnswer.unclosedCodeFence(in: note.markdown) == nil,
+              !note.markdown.split(separator: "\n").contains(where: { $0.hasPrefix("阅读书目 · ") }),
+              try personalNotes().first(where: { $0.id == note.noteID })?.versions.count == 1 else {
+            throw ReaderNoteError.versionsChanged
+        }
+        var bytes = note.source
+        bytes.append(Data("\n\n阅读书目 · \(book.generation.key)\n".utf8))
+        return try savePersonalNote(noteID: note.noteID, revisionID: UUID(), baseID: note.id, title: note.title,
+                                    source: bytes, resolving: [note.id])
+    }
+
+    func createReadingRecord(_ book: ReaderBook, mode: String, goal: String, chapters: String,
+                             question: String) throws -> ReaderNoteRevision {
+        let current = try offlineBook(book.generation, partition: partitionRevision)
+        guard current.pdfRevisionID == book.pdfRevisionID, current.epubRevisionID == book.epubRevisionID,
+              ["基础", "检视", "分析", "主题"].contains(mode),
+              ![goal, chapters, question].joined().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ReaderNoteError.versionsChanged
+        }
+        let title = "\(current.title) · \(mode)阅读"
+        let version = current.pdfRevisionID ?? current.epubRevisionID ?? "原版"
+        let text = """
+        # \(title)
+
+        阅读书目 · \(current.generation.key)
+
+        版本 · \(version)
+
+        ## 阅读目的
+
+        \(goal)
+
+        ## 关键章节
+
+        \(chapters)
+
+        ## 问题与思考
+
+        \(question)
+        """
+        return try savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                    title: title, source: Data(text.utf8))
     }
 
     func captureThought(_ text: String, operation: UUID) throws -> ReaderNoteRevision {
@@ -6150,15 +6257,16 @@ extension ReaderLibrary {
         }
     }
 
-    func assemblyNotes(scope: UUID, project: ReaderPARA.Group, includeArchives: Bool = false) throws -> [ReaderPersonalNote] {
+    func assemblyNotes(scope: UUID, project: ReaderPARA.Group, includeArchives: Bool = false, includeProjects: Bool = false) throws -> [ReaderPersonalNote] {
         let db = try knowledgeDatabase(scope)
         guard project.details.category == .project, !project.details.archived,
               try db.paraGroups().contains(project) else { throw ReaderKnowledgeError("项目已改变，请重新打开。") }
         let notes = Dictionary(uniqueKeysWithValues: try personalNotes().map { ($0.id, $0) })
         var members = project.members
-        if includeArchives {
+        if includeArchives || includeProjects {
             var seen = Set(members)
-            for group in try db.paraGroups() where group.details.archived {
+            for group in try db.paraGroups() where group.details.archived ? includeArchives :
+                (includeProjects && group.details.category == .project) {
                 for member in group.members where seen.insert(member).inserted { members.append(member) }
             }
         }
@@ -6188,7 +6296,7 @@ extension ReaderLibrary {
         }
         var data = parent?.source ?? Data("---\nsynomancer-kind: draft\nproject-id: \(draft.project.id)\n---\n\n# \(literal(title))".utf8)
         var added = [ReaderAssembly.Source]()
-        let sources = draft.includeArchives ? try assemblyNotes(scope: scope, project: draft.project, includeArchives: true) : notes
+        let sources = try assemblyNotes(scope: scope, project: draft.project, includeArchives: draft.includeArchives, includeProjects: draft.includeProjects)
         for part in draft.parts {
             try Task.checkCancellation()
             guard let note = sources.first(where: { $0.id == part.noteID }), note.current.id == part.revision,
@@ -6211,7 +6319,7 @@ extension ReaderLibrary {
                                                title: title, source: data, assembly: added)
         _ = try revision.encodedForStorage()
         for source in added { _ = try checkAssemblySource(source, in: revision) }
-        return .init(project: draft.project, revision: revision, added: added, includeArchives: draft.includeArchives)
+        return .init(project: draft.project, revision: revision, added: added, includeArchives: draft.includeArchives, includeProjects: draft.includeProjects)
     }
 
     private func checkAssemblySource(_ source: ReaderAssembly.Source, in revision: ReaderNoteRevision) throws -> ReaderCitedNote {
@@ -6314,7 +6422,7 @@ extension ReaderLibrary {
                 guard let parent = notes.first(where: { $0.id == revision.noteID }), [parent.current.id] == revision.parents
                 else { throw ReaderKnowledgeError("目标已改变，请返回重新预览或另存为新草稿。") }
             }
-            let sources = preview.includeArchives ? try assemblyNotes(scope: scope, project: preview.project, includeArchives: true) : notes
+            let sources = try assemblyNotes(scope: scope, project: preview.project, includeArchives: preview.includeArchives, includeProjects: preview.includeProjects)
             for source in preview.added {
                 let old = try checkAssemblySource(source, in: revision).revision
                 guard let note = sources.first(where: { $0.id == old.noteID }) else { throw ReaderNoteError.unavailable }
@@ -6347,7 +6455,11 @@ extension ReaderLibrary {
                 for entry in base.entries {
                     let source: ReaderPARA.Member
                     switch entry.member {
-                    case .web: continue
+                    case .web(let page):
+                        guard let snapshot = try? db.snapshot(page) else { continue }
+                        choices.append(.init(member: .knowledge(id), title: "\(title) / \(snapshot.title)",
+                                             base: id, baseRevision: base.revision, web: page))
+                        continue
                     case .book(let key, let generation): source = .book(.init(bookID: key, number: generation))
                     case .note(let id): source = .note(id)
                     }
@@ -6368,7 +6480,42 @@ extension ReaderLibrary {
         let materials = try comparisonMaterials(scope: scope, project: project)
         let notes = Dictionary(uniqueKeysWithValues: try personalNotes().map { ($0.id, $0) })
         var matches = [ReaderComparison.Row]()
+        let bases = try knowledgeDatabase(scope).knowledgeBases()
+        let allowed = Set(materials.compactMap(\.base))
+        for base in bases where allowed.contains(base.id) {
+            for hit in try searchKnowledge(scope: scope, base: base, query: text).hits {
+                if case .web(let page) = hit.reference.entry.member,
+                   let material = materials.first(where: { $0.base == base.id && $0.web == page }),
+                   case .web = try? knowledgeLocation(scope: scope, hit: hit) {
+                    matches.append(.init(material: material, hit: hit))
+                    if matches.count == 30 { return matches }
+                    continue
+                }
+                guard case .book(let key, let number) = hit.reference.entry.member,
+                      let material = materials.first(where: { $0.base == base.id && $0.member == .book(.init(bookID: key, number: number)) })
+                else { continue }
+                var row = ReaderComparison.Row(material: material, unit: hit.reference.unit + 1,
+                                               paragraph: hit.reference.passage + 1, hit: hit)
+                guard let evidence = try? comparisonPassage(row) else { continue }
+                row.evidence = evidence
+                matches.append(row)
+                if matches.count == 30 { return matches }
+            }
+        }
         for material in materials {
+            try Task.checkCancellation()
+            if case .book(let generation) = material.member, material.base == nil,
+               let file = try? readableDocument(generation.bookID, generation: generation.number) {
+                let hits = try searchIndexedText(text, in: file.document, unit: nil, limit: 30, firstInPassage: true)
+                for hit in hits {
+                    var row = ReaderComparison.Row(material: material, unit: hit.unit + 1, paragraph: hit.passage + 1,
+                                                    indexed: hit)
+                    guard let evidence = try? comparisonPassage(row) else { continue }
+                    row.evidence = evidence
+                    matches.append(row)
+                    if matches.count == 30 { return matches }
+                }
+            }
             guard case .note(let id) = material.member, let note = notes[id],
                   note.versions.count == 1, !note.current.isPrivate else { continue }
             for index in note.current.blocks.indices {
@@ -6417,6 +6564,39 @@ extension ReaderLibrary {
             let file = try readableDocument(generation.bookID, generation: generation.number)
             try validateFolderEdition(file.book)
             let fingerprint = file.document.fingerprint
+            if let hit = row.hit {
+                guard row.material.base == hit.reference.base, row.unit == hit.reference.unit + 1,
+                      row.paragraph == hit.reference.passage + 1,
+                      case .book(_, let citation) = try knowledgeLocation(scope: partitionRevision, hit: hit),
+                      citation.source.bookScope == generation else { throw unavailable }
+                return .init(citation: citation, revision: hit.reference.revision, text: hit.text, partial: true)
+            }
+            if let hit = row.indexed {
+                guard hit.unit == index, hit.passage + 1 == row.paragraph else { throw unavailable }
+                let target: ReaderAICitationTarget
+                let quote: String
+                if file.document.format == .pdf {
+                    guard let pdf = PDFDocument(url: file.url),
+                          let part = ReaderAIPDFCitation.bookPassage(for: hit, in: pdf, fingerprint: fingerprint,
+                            pageIDs: file.pages ?? ReaderPDFAnchor.originalPages(count: pdf.pageCount)),
+                          let citation = part.citation else { throw unavailable }
+                    target = citation
+                    quote = part.text
+                } else {
+                    let publication = try ReaderEPUBPackage.openReflow(file: file.url, format: file.document.format)
+                    guard publication.spine.indices.contains(index) else { throw unavailable }
+                    let chapter = try publication.chapter(at: index)
+                    guard case .body(let range) = chapter.searchTarget(for: hit),
+                          let location = ReaderEPUBAnchor.location(in: chapter, range: range, revision: fingerprint,
+                              spineID: publication.spine[index].resource.id, sectionCount: publication.spine.count) else { throw unavailable }
+                    quote = (chapter.text.string as NSString).substring(with: NSRange(range))
+                    target = .init(label: "章节 \(row.unit) · 段落 \(row.paragraph)", anchor: .reflow(location), text: quote)
+                }
+                let revision = file.book.pdfRevisionID ?? file.book.epubRevisionID
+                guard target.isValid else { throw unavailable }
+                return .init(citation: .init(source: .book(generation, revision: revision?.lowercased()), target: target),
+                             revision: revision ?? fingerprint, text: quote, partial: true)
+            }
             let passage: ReaderAICurrentText?
             switch file.document.format {
             case .pdf:
@@ -6463,7 +6643,11 @@ extension ReaderLibrary {
             for row in draft.rows {
                 try Task.checkCancellation()
                 guard allowed.contains(row.material) else { throw ReaderKnowledgeError("来源或知识库成员已变化，请重新选择。") }
-                if let evidence = row.evidence {
+                if let page = row.material.web {
+                    guard row.evidence == nil, let hit = row.hit, hit.reference.base == row.material.base,
+                          hit.reference.entry.member == .web(page),
+                          case .web = try knowledgeLocation(scope: scope, hit: hit) else { throw ReaderNoteError.versionsChanged }
+                } else if let evidence = row.evidence {
                     guard try comparisonPassage(row) == evidence else { throw ReaderNoteError.versionsChanged }
                 } else if row.status.needsEvidence || !row.wording.isEmpty || !row.answer.isEmpty {
                     throw ReaderKnowledgeError("请先核验原文，再填写作者原词、回答或分歧。")
@@ -6474,6 +6658,18 @@ extension ReaderLibrary {
             let revision = try ReaderNoteRevision(id: id, noteID: id, parents: [], title: title, source: rendered.source,
                                                   embedding: embeds, comparison: rendered.references)
             try saveNoteRevision(revision, in: db)
+            let links = draft.rows.enumerated().compactMap { index, row -> ReaderKnowledgeQuestion.Link? in
+                guard row.material.web != nil, let hit = row.hit else { return nil }
+                let bytes = Data(hit.text.utf8)
+                return .init(number: index + 1, reference: hit.reference, match: hit.matchRange,
+                             normalizedQuery: hit.normalizedQuery, length: bytes.count,
+                             digest: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+            }
+            if !links.isEmpty {
+                let set = ReaderKnowledgeQuestion.NoteSources(id: revision.id, size: revision.source.count,
+                                                              digest: Data(SHA256.hash(data: revision.source)), links: links)
+                try db.putKnowledgeState("citations." + id.uuidString, [set])
+            }
             var project = draft.project
             project.members.append(.note(id))
             project.details.version = UUID()

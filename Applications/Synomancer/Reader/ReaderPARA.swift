@@ -140,7 +140,8 @@ struct ReaderComparison: Sendable {
         let title: String
         var base: UUID?
         var baseRevision: Int?
-        var id: String { (base?.uuidString ?? "project") + ":" + member.key }
+        var web: UUID?
+        var id: String { (base?.uuidString ?? "project") + ":" + member.key + (web?.uuidString ?? "") }
     }
 
     struct Evidence: Equatable, Sendable {
@@ -166,6 +167,8 @@ struct ReaderComparison: Sendable {
         var unit = 1
         var paragraph = 1
         var evidence: Evidence?
+        var hit: ReaderKnowledgeHit?
+        var indexed: ReaderSearchHit?
         var wording = ""
         var term = ""
         var answer = ""
@@ -205,9 +208,10 @@ struct ReaderComparison: Sendable {
         var references = [Reference]()
         for (index, row) in rows.enumerated() {
             let evidence = row.evidence
-            let revision = evidence.map { String($0.revision.prefix(12)) } ?? "—"
+            let web = row.material.web == nil ? nil : row.hit?.reference
+            let revision = (evidence?.revision ?? web?.revision).map { String($0.prefix(12)) } ?? "—"
             let label = "\(index + 1). \(row.material.title)"
-            let position = evidence?.citation.target.label ?? "待核对"
+            let position = evidence?.citation.target.label ?? web.map { "\($0.label) · UTF-8 \($0.start)" } ?? "待核对"
             let prefix = "| \(cell(label)) | \(cell(revision)) | \(cell(position)) |"
             if let evidence {
                 references.append(.init(id: row.id, label: "\(label) · \(position) · \(revision)",
@@ -282,11 +286,13 @@ struct ReaderAssembly: Sendable {
     var target: UUID?
     var parts = [Part]()
     var includeArchives = false
+    var includeProjects = false
 
     struct Preview: Sendable {
         let project: ReaderPARA.Group
         let revision: ReaderNoteRevision
         let added: [Source]
         var includeArchives = false
+        var includeProjects = false
     }
 }
