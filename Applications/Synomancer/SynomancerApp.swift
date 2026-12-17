@@ -33,6 +33,16 @@ struct SynomancerApp: App {
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onOpenURL(perform: openBookInReader)
                 .task {
+                    if CommandLine.arguments.dropFirst().elementsEqual(["--check-code-service"]) {
+                        do {
+                            try await CodeCheckClient.smokeTest()
+                            print("PASS signed CodeCheckService: grep and JavaScriptCore")
+                            exit(0)
+                        } catch {
+                            print("FAIL CodeCheckService: \(error.localizedDescription)")
+                            exit(1)
+                        }
+                    }
                     ReaderCloudController.shared.restore()
                     await TranslationFolder.launchIfRequested()
                     await LocalChatAPIServer.shared.restore()
