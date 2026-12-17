@@ -46,6 +46,7 @@ struct ReaderPARAView: View {
     @State private var work: Task<Void, Never>?
     @State private var knowledge: ReaderKnowledgeBase?
     @State private var results: ReaderKnowledgeResults?
+    @State private var assembling = false
     @State private var comparing: ReaderPARA.Group?
     @State private var comparisonNote: UUID?
 
@@ -101,7 +102,11 @@ struct ReaderPARAView: View {
             }
         }) { project in
             if let scope = catalog?.scope {
-                ReaderComparisonView(scope: scope, project: project, account: account) { comparisonNote = $0 }
+                if assembling {
+                    ReaderAssemblyView(scope: scope, project: project, account: account) { comparisonNote = $0 }
+                } else {
+                    ReaderComparisonView(scope: scope, project: project, account: account) { comparisonNote = $0 }
+                }
             }
         }
         .onAppear { run { try await load() } }
@@ -174,7 +179,10 @@ struct ReaderPARAView: View {
                 Spacer()
                 if !group.details.archived {
                     if group.details.category == .project {
-                        Button("主题对照…") { comparing = group }
+                        Menu("项目写作") {
+                            Button("主题对照…") { assembling = false; comparing = group }
+                            Button("组装草稿…") { assembling = true; comparing = group }
+                        }
                     }
                     Button("编辑分组与材料") { edit(group) }
                 }

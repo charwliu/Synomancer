@@ -2141,6 +2141,11 @@ private struct ReaderNoteEditor: View {
     @State private var linkSelection: SourceSelection?
     @State private var linkAddress = ""
     @State private var exporting = false
+    private struct ExportReview: Identifiable {
+        let id: UUID
+        let lines: [String]
+    }
+    @State private var exportReview: ExportReview?
     @State private var exportedNote: ReaderNoteExport?
     @State private var preparingExport = false
     @State private var choosingAttachments = false
@@ -2220,6 +2225,7 @@ private struct ReaderNoteEditor: View {
             .background(.bar)
             Divider()
             if versions.count > 1 { versionPicker }
+            assemblySources
             comparisonSources
             excerptSources
             aiSources
@@ -2416,6 +2422,26 @@ private struct ReaderNoteEditor: View {
             recordedGitCommit = links?.filter { link in
                 link.markdownDigest == digest && (githubBinding.map { binding in binding.key == link.repository } ?? true)
             }.map(\.commit).sorted().last
+        }
+        .sheet(item: $exportReview) { review in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("导出前核对出处").font(.title2.bold())
+                Text("Markdown 会保留正文和出处说明。请先核对待确认或不可访问的内容。")
+                List(review.lines.indices, id: \.self) { i in
+                    Text(verbatim: review.lines[i]).textSelection(.enabled)
+                }
+                HStack {
+                    Button("返回笔记") { exportReview = nil }
+                    Spacer()
+                    Button("继续导出") {
+                        exportReview = nil
+                        exportNote(approved: review)
+                    }.buttonStyle(.borderedProminent)
+                }
+            }.padding()
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 360)
+            #endif
         }
         .fileExporter(isPresented: $exporting, document: exportedNote.map(ReaderPersonalMarkdownFile.init),
                       contentTypes: [exportedNote?.directory == nil ? ReaderPersonalMarkdownFile.contentType : .folder],
@@ -2629,7 +2655,7 @@ private struct ReaderNoteEditor: View {
         }
     }
 
-    private func exportNote() {
+    private func exportNote(approved: ExportReview? = nil) {
         guard !preparingExport else { return }
         let cloud = ReaderCloudController.shared
         let account = cloud.libraryRevision
@@ -2639,6 +2665,15 @@ private struct ReaderNoteEditor: View {
             defer { preparingExport = false }
             do {
                 let revision = try await editing.savedVersionForAI()
+                guard cloud.libraryRevision == account else { return }
+                if revision.assemblySources != nil || revision.hasUnmappedAssembly {
+                    let lines = try await library.assemblyChecklist(revision)
+                    guard cloud.libraryRevision == account else { return }
+                    guard approved?.id == revision.id, approved?.lines == lines else {
+                        exportReview = ExportReview(id: revision.id, lines: lines)
+                        return
+                    }
+                }
                 let package = try await library.prepareNoteExport(revision) { attachment in
                     guard await cloud.libraryRevision == account else { throw ReaderFailure.cloudAccountChanged }
                     _ = try await cloud.file(for: attachment, library: library)
@@ -2650,6 +2685,46 @@ private struct ReaderNoteEditor: View {
                 if cloud.libraryRevision == account { exportError = error.localizedDescription }
             }
         }
+    }
+
+    @ViewBuilder
+    private var assemblySources: some View {
+        let base = editing.base
+        if base.assemblySources != nil || base.hasUnmappedAssembly {
+            DisclosureGroup("组稿出处核对") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if base.hasUnmappedAssembly { Text("部分出处缺少唯一映射，请核对正文。").foregroundStyle(.orange) }
+                        ForEach(base.assemblySources ?? []) { source in
+                            assemblyRow(source, base: base)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 150)
+            }.padding(.horizontal, 20).padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func assemblyRow(_ source: ReaderAssembly.Source, base: ReaderNoteRevision) -> some View {
+        let valid = source.passage(in: base.source) != nil && !editing.hasEdits
+        HStack {
+            Text(verbatim: source.label).lineLimit(2)
+            Spacer()
+            if !valid {
+                Text("待核对").foregroundStyle(.orange)
+            } else if case .note(let anchor) = source.citation.target.anchor,
+                      let note = linkNotes.first(where: { $0.id == anchor.noteID && !$0.current.isPrivate }) {
+                Button("取材原文") { openAnswerCitation(source.citation) }.disabled(openSourceCitation == nil)
+                if note.current.id != anchor.revisionID {
+                    Button("查看新版本") {
+                        openEmbeddedNote(.init(id: .init(revision: note.current.id, sourceBytes: nil),
+                                               noteID: note.id, title: note.displayTitle, notebook: "", line: nil))
+                    }
+                }
+            } else {
+                Text("不可访问").foregroundStyle(.secondary)
+            }
+        }.buttonStyle(.borderless)
     }
 
     @ViewBuilder
@@ -2880,7 +2955,7 @@ private struct ReaderNoteEditor: View {
                 .disabled(!editing.hasEdits || editing.saving)
                 .keyboardShortcut("s", modifiers: .command)
             if !editing.base.isPrivate {
-                Button(action: exportNote) { Label("Export Note", systemImage: "square.and.arrow.up") }
+                Button(action: { exportNote() }) { Label("Export Note", systemImage: "square.and.arrow.up") }
                     .labelStyle(.iconOnly)
                     .disabled(attaching || preparingExport)
             }

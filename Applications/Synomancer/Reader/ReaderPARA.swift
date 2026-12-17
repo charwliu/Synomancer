@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum ReaderPARA {
@@ -159,5 +160,73 @@ struct ReaderComparison: Sendable {
         }
         markdown += "\n## 综合判断\n\n" + judgment
         return (Data(markdown.utf8), references)
+    }
+}
+
+struct ReaderAssembly: Sendable {
+    struct Changed: Error {}
+    struct Part: Identifiable, Sendable {
+        let id = UUID()
+        let noteID: UUID
+        let revision: UUID
+        let block: Int
+        var heading = ""
+    }
+
+    struct Source: Codable, Equatable, Identifiable, Sendable {
+        let id: UUID
+        let label: String
+        let citation: ReaderSourceCitation
+        var bytes: Range<Int>?
+        let digest: Data
+
+        static let marker = "出处 · "
+
+        static func checksum(_ data: Data, id: UUID, citation: ReaderSourceCitation, label: String) throws -> Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            var hash = SHA256()
+            hash.update(data: Data(id.uuidString.utf8))
+            hash.update(data: try encoder.encode(citation))
+            hash.update(data: Data(label.utf8))
+            hash.update(data: data)
+            return Data(hash.finalize())
+        }
+
+        func passage(in data: Data) -> Data? {
+            guard let bytes, bytes.lowerBound >= 0, !bytes.isEmpty, bytes.upperBound <= data.count,
+                  citation.source.isValid, citation.target.isValid, citation.target.belongs(to: citation.source),
+                  case .note = citation.target.anchor else { return nil }
+            guard Self.isWholeBlock(bytes, in: data) else { return nil }
+            let slice = data[bytes]
+            guard (try? Self.checksum(slice, id: id, citation: citation, label: label)) == digest else { return nil }
+            return slice
+        }
+
+        private static func isWholeBlock(_ range: Range<Int>, in data: Data) -> Bool {
+            let newlines: [UInt8] = [10, 13]
+            return (range.lowerBound == 0 || newlines.contains(data[range.lowerBound - 1]))
+                && (range.upperBound == data.count || newlines.contains(data[range.upperBound]))
+        }
+
+        func relocated(from previous: Data, to data: Data) -> Self {
+            var copy = self
+            copy.bytes = nil
+            guard let text = passage(in: previous), let range = data.range(of: text),
+                  data.range(of: text, options: .backwards) == range, Self.isWholeBlock(range, in: data) else { return copy }
+            copy.bytes = range
+            return copy
+        }
+    }
+
+    let project: ReaderPARA.Group
+    var title = ""
+    var target: UUID?
+    var parts = [Part]()
+
+    struct Preview: Sendable {
+        let project: ReaderPARA.Group
+        let revision: ReaderNoteRevision
+        let added: [Source]
     }
 }

@@ -38,6 +38,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     let blocks: [Block]
     let aiAnswerBlocks: [ReaderAINoteAnswerBlock]?
     let aiSourceBindings: [ReaderAINoteSourceBinding]?
+    let assemblySources: [ReaderAssembly.Source]?
     let comparisonSources: [ReaderComparison.Reference]?
     let excerpts: [ReaderNoteExcerpt]?
     let wikiLinkBindings: [ReaderNoteLinkBinding]?
@@ -48,6 +49,12 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
 
     var isPrivate: Bool { privateNote == true }
 
+    var hasUnmappedAssembly: Bool {
+        guard source.range(of: Data(ReaderAssembly.Source.marker.utf8)) != nil else { return false }
+        let count = markdown.split(whereSeparator: \.isNewline).filter { $0.hasPrefix(ReaderAssembly.Source.marker) }.count
+        return count > (assemblySources ?? []).filter { $0.passage(in: source) != nil }.count
+    }
+
     var markdown: String { String(decoding: source, as: UTF8.self) }
 
     init(id: UUID = UUID(), noteID: UUID, parents: [ReaderNoteRevision], title: String, source: Data,
@@ -56,7 +63,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
          confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
          restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = [],
          updatingExcerpt: ReaderNoteExcerpt? = nil, bindingAISource: ReaderAINoteSourceBinding? = nil,
-         comparison: [ReaderComparison.Reference]? = nil) throws {
+         comparison: [ReaderComparison.Reference]? = nil, assembly: [ReaderAssembly.Source] = []) throws {
         guard source.count <= Self.maximumBodyBytes else { throw ReaderNoteError.bodyTooLarge(source.count) }
         let titleBytes = title.utf8.count
         guard titleBytes <= Self.maximumTitleBytes else {
@@ -132,6 +139,11 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
             kept[index] = updatingExcerpt
         }
         if let excerpt { kept.append(excerpt) }
+        let prior = snapshot ?? parents.first
+        let inherited = prior.map { parent in
+            (parent.assemblySources ?? []).map { $0.relocated(from: parent.source, to: source) }
+        } ?? []
+        assemblySources = inherited.isEmpty && assembly.isEmpty ? nil : inherited + assembly
         comparisonSources = comparison ?? (snapshot ?? parents.first)?.comparisonSources
         excerpts = kept.isEmpty ? nil : kept
         try validate()
@@ -159,6 +171,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         aiAnswerBlocks = answers
         aiSourceBindings = base.aiSourceBindings
         // The same merge ID can also be computed by a client using first-page OCR anchors.
+        assemblySources = base.assemblySources?.map { $0.relocated(from: base.source, to: source) }
         comparisonSources = base.comparisonSources
         excerpts = base.excerpts?.map(\.withoutOCRContinuation)
         appendHistory = .merge(base: base.id, operations: operations)
@@ -187,6 +200,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         blocks = original.blocks
         aiAnswerBlocks = original.aiAnswerBlocks
         aiSourceBindings = original.aiSourceBindings
+        assemblySources = original.assemblySources
         comparisonSources = original.comparisonSources
         excerpts = original.excerpts
         wikiLinkBindings = original.wikiLinkBindings
@@ -226,6 +240,10 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         guard ranges.count == blocks.count,
               zip(ranges, blocks).allSatisfy({ $0.lowerBound == $1.start && $0.upperBound == $1.end })
         else { throw ReaderFailure.invalidCloudData }
+        if let sources = assemblySources {
+            guard sources.count <= 128, Set(sources.map(\.id)).count == sources.count,
+                  sources.allSatisfy({ $0.label.utf8.count <= 8192 }) else { throw ReaderFailure.invalidCloudData }
+        }
         if let references = comparisonSources {
             guard references.count <= 64, Set(references.map(\.id)).count == references.count,
                   references.allSatisfy({ !$0.label.isEmpty && $0.label.utf8.count <= 8192 &&

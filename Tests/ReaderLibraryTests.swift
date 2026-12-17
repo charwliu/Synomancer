@@ -7216,6 +7216,91 @@ struct ReaderLibraryTests {
         print("PASS inbox processing rollback, stable links, excerpt anchors, replay after undo and stale destination")
     }
 
+    private static func checkAssembly(in root: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let card = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "同名", source: Data("重复🙂\n\n重复🙂".utf8))
+        let target = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "同名", source: Data("原有段落".utf8))
+        let group = try await library.savePARA(scope: scope, group: .init(details: .init(id: UUID(), category: .project,
+            name: "写作"), members: [.note(card.noteID), .note(target.noteID)]), expected: nil)
+        let part = ReaderAssembly.Part(noteID: card.noteID, revision: card.id, block: 1, heading: "第一节")
+        var draft = ReaderAssembly(project: group, title: "文章", target: target.noteID, parts: [part])
+        let stale = try await library.previewAssembly(scope: scope, draft: draft)
+        let changed = try await library.savePersonalNote(noteID: target.noteID, revisionID: UUID(), baseID: target.id,
+            title: target.title, source: Data("另一端".utf8))
+        do {
+            _ = try await library.saveAssembly(scope: scope, preview: stale)
+            preconditionFailure("Overwrote newer target")
+        } catch is ReaderKnowledgeError {}
+        let append = try await library.previewAssembly(scope: scope, draft: draft)
+        let appended = try await library.saveAssembly(scope: scope, preview: append)
+        precondition(appended.source.starts(with: changed.source) && appended.parents == [changed.id])
+        draft.target = nil
+        draft.parts.append(.init(noteID: target.noteID, revision: appended.id, block: 0, heading: "第二节"))
+        let preview = try await library.previewAssembly(scope: scope, draft: draft)
+        _ = try await library.savePersonalNote(noteID: card.noteID, revisionID: UUID(), baseID: card.id,
+            title: card.title, source: Data("更新".utf8))
+        do {
+            _ = try await library.saveAssembly(scope: scope, preview: preview)
+            preconditionFailure("Silent source change")
+        } catch is ReaderAssembly.Changed {}
+        let saved = try await library.saveAssembly(scope: scope, preview: preview, acceptHistorical: true)
+        let reopened = ReaderLibrary(root: root)
+        let newScope = try await reopened.researchLocation().scope
+        let replay = try await reopened.saveAssembly(scope: newScope, preview: preview)
+        precondition(replay.source == saved.source && replay.assemblySources == saved.assemblySources)
+        let refs = saved.assemblySources!
+        let historical = try await reopened.citedNote(for: refs[0].citation.target)
+        precondition(historical.revision.id == card.id && historical.sourceBytes.lowerBound == card.blocks[1].start)
+        let checks = try await reopened.assemblyChecklist(saved)
+        precondition(checks.count == 2 && checks[0].hasPrefix("有新版本") && checks[1].hasPrefix("可核对"))
+        let moved = try await reopened.savePersonalNote(noteID: saved.noteID, revisionID: UUID(), baseID: saved.id,
+            title: saved.title, source: Data("说明🙂\n\n".utf8) + saved.source)
+        precondition(moved.assemblySources![0].bytes != refs[0].bytes && !moved.hasUnmappedAssembly)
+        let copy = Data(refs[0].passage(in: saved.source)!)
+        let duplicate = try await reopened.savePersonalNote(noteID: saved.noteID, revisionID: UUID(), baseID: moved.id,
+            title: saved.title, source: moved.source + Data("\n\n".utf8) + copy)
+        precondition(duplicate.hasUnmappedAssembly && duplicate.assemblySources![0].bytes == nil)
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        let records = try [saved, moved].map { try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString) }
+        _ = try await peer.applyCloudCatalogPage(records, account: "assembly", checkpoint: Data([1]))
+        let synced = try await peer.personalNotes().first!.current
+        let missing = try await peer.assemblyChecklist(synced)
+        precondition(synced.assemblySources == moved.assemblySources && missing.first!.hasPrefix("不可访问"))
+        let exported = try await reopened.prepareNoteExport(saved)
+        precondition(exported.source == saved.source && saved.markdown.contains("出处 · 同名"))
+        let stripped = try ReaderNoteRevision(id: UUID(), noteID: UUID(), parents: [], title: "导入", source: exported.source)
+        precondition(stripped.hasUnmappedAssembly && stripped.assemblySources == nil)
+        let extended = saved.source + Data("改写了出处".utf8)
+        precondition(refs[1].passage(in: extended) == nil && refs[1].relocated(from: saved.source, to: extended).bytes == nil)
+        let prefixed = saved.source.prefix(refs[0].bytes!.lowerBound) + Data("前缀".utf8) + saved.source.suffix(from: refs[0].bytes!.lowerBound)
+        precondition(refs[0].relocated(from: saved.source, to: Data(prefixed)).bytes == nil)
+        var altered = saved.source
+        altered[refs[0].bytes!.lowerBound] = 32
+        precondition(refs[0].passage(in: altered) == nil && refs[1].passage(in: altered) != nil)
+        var project = try await reopened.paraCatalog(scope: newScope).groups.first!
+        let fence = try await reopened.savePersonalNote(noteID: target.noteID, revisionID: UUID(), baseID: appended.id,
+            title: appended.title, source: appended.source + Data("\n\n~~~swift\n".utf8))
+        let frozen = ReaderAssembly.Part(noteID: fence.noteID, revision: fence.id, block: 0)
+        do {
+            _ = try await reopened.previewAssembly(scope: newScope, draft: .init(project: project, target: fence.noteID, parts: [frozen]))
+            preconditionFailure("Appended to an open fence")
+        } catch is ReaderAIAnswer.InsertionError {}
+        let pending = try await reopened.previewAssembly(scope: newScope, draft: .init(project: project, title: "未提交", parts: [frozen]))
+        project.details.archived = true
+        _ = try await reopened.savePARA(scope: newScope, group: project, expected: project.details.version)
+        do {
+            _ = try await reopened.saveAssembly(scope: newScope, preview: pending)
+            preconditionFailure("Saved to archived project")
+        } catch is ReaderKnowledgeError {}
+        let archived = try await reopened.citedNote(for: refs[0].citation.target)
+        precondition(archived.sourceBytes == historical.sourceBytes && archived.revision.id == card.id)
+        print("PASS assembly missing mapping, changed bytes, fence, archive and historical navigation")
+        print("PASS assembly append, stale target, frozen source, replay, relocation, duplicate, sync and export")
+    }
+
     private static func checkComparison(in root: URL, pdf: URL, epub: URL) async throws {
         let library = ReaderLibrary(root: root)
         let scope = try await library.researchLocation().scope
@@ -7353,6 +7438,7 @@ struct ReaderLibraryTests {
         let ebookDraft = ReaderNoteExcerptDraft(book: ebook, revision: nil, target: content.citation!, quote: content.text,
                                                annotationID: "fixture-ebook-annotation")
         try await checkNoteInbox(in: root, pdf: draft, ebook: ebookDraft, document: native, chapter: chapter)
+        try await checkAssembly(in: root.appending(path: "Assembly"))
         try await checkComparison(in: root.appending(path: "Comparison"), pdf: url, epub: epub)
         let joined = try await library.saveExcerpt(ebookDraft, comment: "", to: note.noteID, title: "", operation: UUID())
         precondition(joined.source.starts(with: note.source) && joined.excerpts?.map(\.draft) == [draft, ebookDraft])

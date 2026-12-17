@@ -5781,6 +5781,128 @@ extension ReaderLibrary {
         }
     }
 
+    func assemblyNotes(scope: UUID, project: ReaderPARA.Group) throws -> [ReaderPersonalNote] {
+        let db = try knowledgeDatabase(scope)
+        guard project.details.category == .project, !project.details.archived,
+              try db.paraGroups().contains(project) else { throw ReaderKnowledgeError("项目已改变，请重新打开。") }
+        let notes = Dictionary(uniqueKeysWithValues: try personalNotes().map { ($0.id, $0) })
+        return project.members.compactMap { member in
+            guard case .note(let id) = member, let note = notes[id], note.versions.count == 1,
+                  !note.current.isPrivate else { return nil }
+            return note
+        }
+    }
+
+    func previewAssembly(scope: UUID, draft: ReaderAssembly) throws -> ReaderAssembly.Preview {
+        let notes = try assemblyNotes(scope: scope, project: draft.project)
+        let parent = notes.first { $0.id == draft.target }?.current
+        guard draft.target == parent?.noteID else { throw ReaderNoteError.versionsChanged }
+        let title = parent?.title ?? draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (parent != nil || !title.isEmpty), (1...64).contains(draft.parts.count) else {
+            throw ReaderKnowledgeError("请填写草稿标题并选择 1 至 64 个段落。")
+        }
+        if let parent, let line = ReaderAIAnswer.unclosedCodeFence(in: parent.markdown) {
+            throw ReaderAIAnswer.InsertionError.openCodeFence(line: line)
+        }
+        func literal(_ text: String) -> String {
+            text.split(whereSeparator: \.isNewline).joined(separator: " ").reduce(into: "") { result, c in
+                if c.isASCII, c.isPunctuation || c.isSymbol { result.append("\\") }
+                result.append(c)
+            }
+        }
+        var data = parent?.source ?? Data("---\nsynomancer-kind: draft\nproject-id: \(draft.project.id)\n---\n\n# \(literal(title))".utf8)
+        var added = [ReaderAssembly.Source]()
+        for part in draft.parts {
+            try Task.checkCancellation()
+            guard let note = notes.first(where: { $0.id == part.noteID }), note.current.id == part.revision,
+                  note.current.blocks.indices.contains(part.block) else { throw ReaderNoteError.versionsChanged }
+            let evidence = try noteEvidence(note, index: part.block)
+            let label = "\(literal(note.displayTitle)) · \(evidence.citation.target.label) · 修订 \(part.revision.uuidString.prefix(12)) · \(part.id.uuidString.prefix(8))"
+            let body = evidence.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                .map { "> " + literal(String($0)) }.joined(separator: "\n")
+            data.append(Data("\n\n".utf8))
+            if !part.heading.isEmpty { data.append(Data("## \(literal(part.heading))\n\n".utf8)) }
+            let start = data.count
+            data.append(Data("\(body)\n\n\(ReaderAssembly.Source.marker)\(label)".utf8))
+            guard data.count <= ReaderNoteRevision.maximumBodyBytes else { throw ReaderNoteError.bodyTooLarge(data.count) }
+            let range = start..<data.count
+            let digest = try ReaderAssembly.Source.checksum(data[range], id: part.id, citation: evidence.citation, label: label)
+            added.append(.init(id: part.id, label: label, citation: evidence.citation, bytes: range, digest: digest))
+        }
+        let operation = UUID()
+        let revision = try ReaderNoteRevision(id: operation, noteID: draft.target ?? operation, parents: parent.map { [$0] } ?? [],
+                                               title: title, source: data, assembly: added)
+        _ = try revision.encodedForStorage()
+        for source in added { _ = try checkAssemblySource(source, in: revision) }
+        return .init(project: draft.project, revision: revision, added: added)
+    }
+
+    private func checkAssemblySource(_ source: ReaderAssembly.Source, in revision: ReaderNoteRevision) throws -> ReaderCitedNote {
+        guard source.passage(in: revision.source) != nil else { throw ReaderNoteError.invalidExcerpt }
+        let cited = try citedNote(for: source.citation.target)
+        guard !cited.revision.isPrivate else { throw ReaderNoteError.unavailable }
+        for excerpt in cited.revision.excerpts ?? [] where excerpt.noteBytes.overlaps(cited.sourceBytes) {
+            try validateExcerptSource(excerpt.draft)
+        }
+        return cited
+    }
+
+    func assemblyChecklist(_ revision: ReaderNoteRevision) throws -> [String] {
+        let notes = try personalNotes()
+        var lines = [String]()
+        for source in revision.assemblySources ?? [] {
+            guard source.passage(in: revision.source) != nil else {
+                lines.append("待核对 · " + source.label)
+                continue
+            }
+            do {
+                let old = try checkAssemblySource(source, in: revision).revision
+                guard let note = notes.first(where: { $0.id == old.noteID }), !note.current.isPrivate else {
+                    throw ReaderNoteError.unavailable
+                }
+                lines.append((note.current.id == old.id ? "可核对 · " : "有新版本 · ") + source.label)
+            } catch { lines.append("不可访问 · \(source.label) · \(error.localizedDescription)") }
+        }
+        if revision.hasUnmappedAssembly { lines.append("待核对 · 正文中的出处缺少唯一映射。") }
+        return lines
+    }
+
+    func saveAssembly(scope: UUID, preview: ReaderAssembly.Preview, acceptHistorical: Bool = false) throws -> ReaderNoteRevision {
+        let db = try knowledgeDatabase(scope)
+        let revision = preview.revision
+        return try db.transaction {
+            try Task.checkCancellation()
+            if let saved = try db.read(.noteRevision, id: revision.id.uuidString, as: ReaderNoteRevision.self) {
+                guard saved.noteID == revision.noteID, saved.source == revision.source, saved.parents == revision.parents,
+                      saved.assemblySources == revision.assemblySources, try db.notePhase(saved.noteID) == .active
+                else { throw ReaderNoteError.versionsChanged }
+                return saved
+            }
+            let notes = try assemblyNotes(scope: scope, project: preview.project)
+            guard try !db.hasRecordHistory(.noteRevision, id: revision.id.uuidString),
+                  try db.notePhase(revision.noteID) == .active else { throw ReaderNoteError.versionsChanged }
+            if !revision.parents.isEmpty {
+                guard let parent = notes.first(where: { $0.id == revision.noteID }), [parent.current.id] == revision.parents
+                else { throw ReaderKnowledgeError("目标已改变，请返回重新预览或另存为新草稿。") }
+            }
+            for source in preview.added {
+                let old = try checkAssemblySource(source, in: revision).revision
+                guard let note = notes.first(where: { $0.id == old.noteID }) else { throw ReaderNoteError.unavailable }
+                if note.current.id != old.id && !acceptHistorical { throw ReaderAssembly.Changed() }
+            }
+            try saveNoteRevision(revision, in: db)
+            if revision.parents.isEmpty {
+                var project = preview.project
+                project.members.append(.note(revision.noteID))
+                project.details.version = UUID()
+                project.details.updated = .now
+                try db.writePARA(project)
+            }
+            try Task.checkCancellation()
+            return revision
+        }
+    }
+
     func comparisonMaterials(scope: UUID, project: ReaderPARA.Group) throws -> [ReaderComparison.Material] {
         let db = try knowledgeDatabase(scope)
         guard !project.details.archived, project.details.category == .project,
@@ -5815,6 +5937,18 @@ extension ReaderLibrary {
         return try comparisonPassage(row)
     }
 
+    private func noteEvidence(_ note: ReaderPersonalNote, index: Int) throws -> ReaderComparison.Evidence {
+        let id = note.id
+        let revision = note.current
+        let block = revision.blocks[index]
+        let text = String(decoding: revision.source[block.start..<block.end], as: UTF8.self)
+        let anchor = ReaderAINoteAnchor(noteID: id, revisionID: revision.id, revisionDigest: revision.sourceDigest,
+                                        blockID: block.id, blockBytes: 0..<(block.end - block.start))
+        let target = ReaderAICitationTarget(label: "段落 \(index + 1)", anchor: .note(anchor), text: text)
+        guard target.isValid else { throw ReaderNoteError.unavailable }
+        return .init(citation: .init(source: .note(id), target: target), revision: revision.id.uuidString, text: text)
+    }
+
     private func comparisonPassage(_ row: ReaderComparison.Row) throws -> ReaderComparison.Evidence {
         let unavailable = ReaderKnowledgeError("无法核验此位置。请检查页码、章节、段落或复制权限。")
         guard row.unit > 0, row.paragraph > 0 else { throw unavailable }
@@ -5824,14 +5958,7 @@ extension ReaderLibrary {
             guard let note = try personalNotes().first(where: { $0.id == id }),
                   note.versions.count == 1, !note.current.isPrivate,
                   note.current.blocks.indices.contains(index) else { throw unavailable }
-            let revision = note.current
-            let block = revision.blocks[index]
-            let text = String(decoding: revision.source[block.start..<block.end], as: UTF8.self)
-            let anchor = ReaderAINoteAnchor(noteID: id, revisionID: revision.id, revisionDigest: revision.sourceDigest,
-                                            blockID: block.id, blockBytes: 0..<(block.end - block.start))
-            let target = ReaderAICitationTarget(label: "段落 \(row.unit)", anchor: .note(anchor), text: text)
-            guard target.isValid else { throw unavailable }
-            return .init(citation: .init(source: .note(id), target: target), revision: revision.id.uuidString, text: text)
+            return try noteEvidence(note, index: index)
         case .book(let generation):
             let file = try readableDocument(generation.bookID, generation: generation.number)
             try validateFolderEdition(file.book)
