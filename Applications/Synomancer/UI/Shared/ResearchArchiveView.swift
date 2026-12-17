@@ -3,6 +3,10 @@ import UniformTypeIdentifiers
 
 struct ResearchArchiveDetail: View {
     let archive: ResearchArchive
+    var scope: UUID? = nil
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var excerpt: String?
+    @State private var selection: UUID?
 
     var body: some View {
         ScrollView {
@@ -36,11 +40,38 @@ struct ResearchArchiveDetail: View {
                         Text(verbatim: "\(claim.text) \(claim.citations) · \(claim.kind.rawValue) → \(verdict)")
                     }
                 }
+                if let links = archive.state.locators {
+                    Text("受限正文未导出。每次查看均在本设备核对权限和原修订。")
+                    ForEach(links, id: \.number) { item in
+                        Button("核对原文 [\(item.number)] · 偏移 \(item.offset)") {
+                            guard let scope else { return }
+                            let token = UUID()
+                            selection = token
+                            Task {
+                                let text = try? await ReaderLibrary.shared.archivedQuote(scope: scope, reference: item.reference,
+                                    offset: item.offset, length: item.length, digest: item.digest)
+                                guard selection == token, scenePhase == .active else { return }
+                                excerpt = text ?? "来源未授权、原修订缺失或摘要不匹配。"
+                            }
+                        }.disabled(scope == nil)
+                    }
+                }
                 if let data = archive.files["evidence.jsonl"] {
                     DisclosureGroup("证据记录") { Text(verbatim: String(decoding: data, as: UTF8.self)) }
                 }
-                DisclosureGroup("运行轨迹") { Text(verbatim: archive.state.events.joined(separator: "\n")) }
+                DisclosureGroup("运行轨迹") {
+                    if let trace = archive.files["events.jsonl"] {
+                        Text(verbatim: String(decoding: trace, as: UTF8.self)).font(.caption.monospaced())
+                    } else { Text(verbatim: archive.state.events.joined(separator: "\n")) }
+                }
             }.frame(maxWidth: .infinity, alignment: .leading).padding().textSelection(.enabled)
+        }
+        .onChange(of: scenePhase) { _, _ in excerpt = nil; selection = nil }
+        .onChange(of: scope) { _, _ in excerpt = nil; selection = nil }
+        .alert("原修订核对", isPresented: Binding(get: { excerpt != nil }, set: { if !$0 { excerpt = nil } })) {
+            Button("关闭") { excerpt = nil }
+        } message: {
+            Text(verbatim: excerpt ?? "")
         }
     }
 }
@@ -72,7 +103,7 @@ struct ResearchArchiveView: View {
                 Button("关闭") { dismiss() }
             }.padding()
             if let error { Text(verbatim: error).foregroundStyle(.orange) }
-            if let archive { ResearchArchiveDetail(archive: archive) }
+            if let archive { ResearchArchiveDetail(archive: archive, scope: scope) }
             else {
                 List(snapshots) { item in
                     HStack {

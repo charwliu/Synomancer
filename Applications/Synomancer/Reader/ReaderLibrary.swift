@@ -222,6 +222,10 @@ actor ReaderLibrary {
     func saveResearchNote(scope: UUID, note: UUID, revision: UUID, title: String, body: Data,
                           target: ReaderNoteRevision? = nil) throws {
         guard partitionRevision == scope else { throw ReaderFailure.cloudAccountChanged }
+        if body.count > ReaderNoteRevision.maximumBodyBytes, target == nil {
+            try saveLongReport(note: note, revision: revision, title: title, body: body)
+            return
+        }
         if let target {
             guard target.noteID == note, target.title == title, !target.isPrivate,
                   body.starts(with: target.source + Data("\n\n".utf8)),
@@ -230,6 +234,48 @@ actor ReaderLibrary {
         }
         _ = try savePersonalNote(noteID: note, revisionID: revision, baseID: target?.id, title: title, source: body,
                                  resolving: target.map { Set([$0.id]) }, confirmedResult: true)
+    }
+
+    private func saveLongReport(note: UUID, revision: UUID, title: String, body: Data) throws {
+        guard String(data: body, encoding: .utf8) != nil else { throw ReaderFailure.invalidCloudData }
+        let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        let report = ReaderNoteAttachment(id: revision, noteID: note, filename: "research.md",
+            file: .init(fingerprint: digest, bytes: Int64(body.count)), isImage: false,
+            name: "研究报告全文.md", revision: try .advancing())
+        guard report.isValid else { throw ReaderNoteAttachmentError.invalidFile }
+        let excerpt = String(decoding: body.prefix(4096), as: UTF8.self).split(separator: "\n")
+            .prefix(12).map { "    " + $0 }.joined(separator: "\n")
+        let summary = Data("## 研究报告节选\n\n\(excerpt)\n\n全文 \(body.count) 字节 · SHA-256 \(digest)\n\n\(report.markdown)\n".utf8)
+        let db = try store()
+        var created: URL?
+        do {
+            try db.transaction {
+                guard try db.notePhase(note) == .active else { throw ReaderNoteError.unavailable }
+                if let saved = try db.read(.noteRevision, id: revision.uuidString, as: ReaderNoteRevision.self) {
+                    guard saved.noteID == note, saved.title == title, saved.source == summary,
+                          let prior = try noteAttachment(revision), prior.sameFile(as: report) else {
+                        throw ReaderFailure.invalidCloudData
+                    }
+                    _ = try file(for: prior)
+                    return
+                }
+                guard try noteAttachment(revision) == nil else { throw ReaderFailure.invalidCloudData }
+                let destination = try noteAttachmentURL(id: revision, filename: report.filename)
+                // Reuse a verified file left by an interruption before SQLite committed.
+                if !FileManager.default.fileExists(atPath: destination.path) {
+                    try body.write(to: destination, options: .atomic)
+                    created = destination
+                }
+                try Self.verifyNoteAttachment(report, at: destination)
+                let saved = try ReaderNoteRevision(id: revision, noteID: note, parents: [], title: title, source: summary)
+                try db.save(report, kind: .noteAttachment, id: revision.uuidString)
+                try saveNoteRevision(saved, in: db)
+                try db.registerResult(revision)
+            }
+        } catch {
+            if let created { try? FileManager.default.removeItem(at: created) }
+            throw error
+        }
     }
 
     func activeCloudPartition() -> String? { partition }
@@ -6773,6 +6819,26 @@ extension ReaderLibrary {
         return newer
     }
 
+    // Archives contain no linked quote text. Re-read the frozen passage
+    // under the receiving account before revealing even a single excerpt.
+    func archivedQuote(scope: UUID, reference: ReaderKnowledgeReference,
+                       offset: Int, length: Int, digest: String) throws -> String {
+        let invalid = ReaderKnowledgeError("此设备未获授权，或无法核对原修订。")
+        guard (0..<24000).contains(offset), (1...1500).contains(length),
+              reference.start >= 0, reference.start <= Int.max - offset else { throw invalid }
+        var result: String?
+        _ = try resolveKnowledge(scope: scope, selections: [(reference, "")], opening: nil,
+            historical: {}, archive: { data in
+                let start = reference.start + offset
+                guard start <= data.count, length <= data.count - start else { throw invalid }
+                let bytes = data.subdata(in: start..<(start + length))
+                guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == digest else { throw invalid }
+                result = String(data: bytes, encoding: .utf8)
+            })
+        guard let result else { throw invalid }
+        return result
+    }
+
     enum KnowledgeLocation: Sendable {
         case note(ReaderCitedNote)
         case web(ReaderWebSnapshot, NSRange)
@@ -6786,7 +6852,8 @@ extension ReaderLibrary {
     }
 
     private func resolveKnowledge(scope: UUID, selections: [(ReaderKnowledgeReference, String)],
-                                  opening: ReaderKnowledgeHit?, historical: (() -> Void)? = nil) throws -> KnowledgeLocation? {
+                                  opening: ReaderKnowledgeHit?, historical: (() -> Void)? = nil,
+                                  archive: ((Data) throws -> Void)? = nil) throws -> KnowledgeLocation? {
         let db = try knowledgeDatabase(scope)
         guard !selections.isEmpty else { return nil }
         let bases = try db.knowledgeBases()
@@ -6797,7 +6864,7 @@ extension ReaderLibrary {
             guard try retainsReference(ref, in: bases, db: db) else {
                 throw ReaderKnowledgeError("知识库成员或原授权已撤销，请重新选取资料。")
             }
-            guard !text.isEmpty, ref.start >= 0 else { throw invalid }
+            guard archive != nil || !text.isEmpty, ref.start >= 0 else { throw invalid }
             let body: Data
             var snapshot: ReaderWebSnapshot?
             var revision: ReaderNoteRevision?
@@ -6850,6 +6917,7 @@ extension ReaderLibrary {
                     body = Data(passages[ref.passage].text.utf8)
                 }
             }
+            if let archive { try archive(body); continue }
             guard body.dropFirst(ref.start).starts(with: text.utf8) else { throw invalid }
             guard let hit = opening else { continue }
             try Task.checkCancellation()

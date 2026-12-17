@@ -218,8 +218,71 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         let context: Int
         let seconds: Int
         let searchBases: [UUID]
+        var toolLimit: Int? = nil
     }
     let limits: Limits?
+    struct ToolBatch: Codable, Sendable {
+        let id: UUID
+        let process: UUID
+        let started: Date
+        let queries: [String] // Digests only, one per authorized search.
+        let web: Bool
+    }
+
+    // The batch and its shared quota must already be committed. Do not
+    // release the parent while an interrupted child is still unwinding.
+    func collectResults(_ jobs: [@Sendable () async throws -> [Source]]) async throws -> [Source] {
+        guard let tools, tools.process == Self.process, jobs.count == tools.queries.count, !jobs.isEmpty else {
+            throw ResearchFailure("检索尝试与预留不匹配。")
+        }
+        let timeout = min(30, remainingTime) - max(0, Date().timeIntervalSince(tools.started))
+        guard timeout > 0 else { throw ResearchFailure("检索已超时。") }
+        return try await withThrowingTaskGroup(of: (Int, [Source]).self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw ResearchFailure("取材超时，已保留原有证据。")
+            }
+            for (index, job) in jobs.enumerated() {
+                group.addTask {
+                    try Task.checkCancellation()
+                    return (index, try await job())
+                }
+            }
+            var batches = Array(repeating: [Source](), count: jobs.count)
+            for _ in jobs.indices {
+                guard let (index, batch) = try await group.next() else { throw CancellationError() }
+                batches[index] = batch
+            }
+            try Task.checkCancellation()
+            var hits = [Source]()
+            for rank in 0..<(batches.map(\.count).max() ?? 0) {
+                for batch in batches where batch.indices.contains(rank) { hits.append(batch[rank]) }
+            }
+            return hits
+        }
+    }
+
+    struct Audit: Codable, Sendable {
+        let sequence: Int
+        let phase: Phase
+        let operation: String
+        let attempt: UUID?
+        let input: String?
+        let seconds: Double
+        let rounds, tokens, reserved, tools: Int
+        let failure: String?
+    }
+
+    private(set) var audit: [Audit]?
+    private(set) var tools: ToolBatch?
+    private(set) var toolCount: Int?
+    private(set) var toolExtension: Int?
+    private(set) var failures: Int?
+    private var lastFailure: String?
+    var tripped: Bool { (failures ?? 0) >= 3 }
+    var toolLimit: Int { (limits?.toolLimit ?? 24) + (toolExtension ?? 0) }
+    var toolsLeft: Int { max(0, toolLimit - (toolCount ?? 0)) }
     private(set) var timeExtension: Int?
     private(set) var blocked: Bool?
     private(set) var waitingForBudget: Bool?
@@ -229,7 +292,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
     var waitingApproval: Bool { runnable && remote != nil }
     func preflight() throws {
         guard let limits else { return }
-        guard (4096...2_000_000).contains(limits.context), (60...86400).contains(limits.seconds) else {
+        guard (1...200).contains(toolLimit), (4096...2_000_000).contains(limits.context), (60...86400).contains(limits.seconds) else {
             throw ResearchFailure("请核对模型上下文、时间上限和授权知识库。")
         }
         guard try estimate() <= limits.context else {
@@ -299,7 +362,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
-    var runnable: Bool { [.research, .plan, .verify].contains(phase) && attempt == nil }
+    var runnable: Bool { !tripped && [.research, .plan, .verify].contains(phase) && attempt == nil }
     var terminal: Bool { phase == .done || phase == .cancelled }
 
     func prompt() throws -> String {
@@ -398,6 +461,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
 
     enum Action: Sendable {
         case start, approve(String)
+        case reserveTools([String], web: Bool), stopTools(UUID), recoverTools, extendTools, resetFailures
         case rewrite(Int, String), collect(Selection), confirm
         case block(String), blockBudget, extendTime, replan, removeClaim(Int)
         case finish(UUID, String, Int, Bool)
@@ -408,9 +472,41 @@ struct ResearchRun: Codable, Sendable, Identifiable {
     }
 
     mutating func apply(_ action: Action, receipt: Action? = nil) throws {
+        try transition(action, receipt: receipt, replaying: false)
+    }
+
+    private mutating func transition(_ action: Action, receipt: Action?, replaying: Bool) throws {
         let stale = ResearchFailure("任务状态已变化，请刷新后重试。")
         guard !terminal else { throw stale }
         let previous = attempt
+        let batch = tools
+        let before = activeSeconds
+        var operation: String
+        switch action {
+        case .answer: operation = "input.answer"
+        case .replan: operation = "report.replan"
+        case .rewrite: operation = "report.rewrite"
+        case .removeClaim: operation = "report.remove"
+        case .confirm: operation = "report.confirm"
+        case .deliver: operation = "report.deliver"
+        case .downgrade: operation = "report.downgrade"
+        case .revise: operation = "source.revise"
+        case .pause: operation = "pause"
+        case .cancel: operation = "cancel"
+        case .recover: operation = "recover"
+        case .resume: operation = "resume"
+        case .block: operation = "blocked"
+        case .blockBudget: operation = "budget.blocked"
+        case .discard: operation = "model.discard"
+        default: operation = "state"
+        }
+        var errorKey: String?
+        if tools != nil {
+            switch action {
+            case .collect, .stopTools, .recoverTools, .invalidate, .cancel: break
+            default: throw stale
+            }
+        }
         // Account for returned usage even when the content must be discarded.
         switch (action, receipt) {
         case (.pause, .notSent(let key)), (.cancel, .notSent(let key)):
@@ -424,6 +520,38 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         default: break
         }
         switch action {
+        case .reserveTools(let queries, let web):
+            guard phase == .paused, searchQuery != nil, !tripped, needsValidation != true, remainingTime > 0,
+                  !queries.isEmpty, queries.count <= toolsLeft, queries.allSatisfy(pendingQueries.contains),
+                  web ? queries.count == 1 : !(limits?.searchBases.isEmpty ?? true) else {
+                throw ResearchFailure("检索预算或授权不足，请检查剩余额度及资料范围。")
+            }
+            operation = web ? "web.search" : "library.search"
+            tools = ToolBatch(id: UUID(), process: Self.process, started: Date(),
+                              queries: queries.map { Self.digest(Data($0.utf8)) }, web: web)
+            toolCount = (toolCount ?? 0) + queries.count
+            events.append("已登记 \(queries.count) 项检索，共用剩余 \(toolsLeft) 次")
+        case .stopTools(let id):
+            guard id == batch?.id else { throw stale }
+            operation = "search.stop"
+            reason = "取材已中断，保留当前证据，可重新检索。"
+            errorKey = operation
+        case .recoverTools:
+            guard let batch, batch.process != Self.process else { throw stale }
+            operation = "search.interrupted"
+            reason = "上次检索已中断，未自动重发。"
+        case .extendTools:
+            guard phase == .paused, toolLimit <= 176 else { throw stale }
+            toolExtension = (toolExtension ?? 0) + 24
+            operation = "budget.tools"
+            events.append("检索额度增加 24 次，当前上限 \(toolLimit)")
+        case .resetFailures:
+            guard phase == .paused, tripped else { throw stale }
+            lastFailure = nil
+            failures = nil
+            operation = "breaker.reset"
+            reason = "已解除连续失败暂停，请检查输入后继续。"
+            events.append("已解除连续失败暂停")
         case .blockBudget:
             guard runnable, let remote, try estimate() > remote.limit - tokens - reserved else { throw stale }
             waitingForBudget = true
@@ -434,10 +562,16 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             blocked = true
             pause(reason)
         case .extendTime:
+            operation = "budget.time"
             guard phase == .paused, limits != nil, (timeExtension ?? 0) < 86400 else { throw stale }
             timeExtension = (timeExtension ?? 0) + 300
             events.append("增加 5 分钟执行时间")
         case .collect(let selection):
+            guard let batch, batch.process == Self.process, selection.additions.allSatisfy({
+                batch.web ? $0.web != nil : $0.reference != nil
+            }) else { throw stale }
+            operation = "search.result"
+            if selection.additions.isEmpty { errorKey = "search.empty" }
             guard phase == .paused, searchQuery != nil, needsValidation != true,
                   selection.runID == id, selection.revision == revision else { throw stale }
             if let last = searches?.indices.last, searches?[last].round == rounds {
@@ -456,7 +590,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             events.append("已确认修订简报，需独立重验")
             if rounds >= budget { pause("请增加预算后核验。") }
         case .rewrite(let index, let text):
-            guard attempt == nil, !awaitingConfirmation, [.paused, .deliver].contains(phase), claims.indices.contains(index),
+            guard !tripped, attempt == nil, !awaitingConfirmation, [.paused, .deliver].contains(phase), claims.indices.contains(index),
                   Self.valid(text, 2048), claims[index].text != text else { throw stale }
             try verifyEvidence()
             let old = claims[index]
@@ -470,7 +604,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             events.append("已确认改写第 \(index + 1) 项，保留引文并重新核验")
             if rounds >= budget { pause("请增加预算后核验。") }
         case .replan:
-            guard attempt == nil, [.paused, .deliver, .verify].contains(phase), !claims.isEmpty else { throw stale }
+            guard !tripped, attempt == nil, [.paused, .deliver, .verify].contains(phase), !claims.isEmpty else { throw stale }
             try verifyEvidence()
             resetReport()
             searchQuery = nil
@@ -480,7 +614,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             events.append("退回计划 · 保留证据，撤回旧报告与核验")
             if rounds >= budget { pause("请增加预算后重拟简报。") }
         case .removeClaim(let index):
-            guard attempt == nil, !awaitingConfirmation, [.paused, .deliver].contains(phase), claims.indices.contains(index),
+            guard !tripped, attempt == nil, !awaitingConfirmation, [.paused, .deliver].contains(phase), claims.indices.contains(index),
                   claims.count > 1 else { throw stale }
             var next = claims
             next.remove(at: index)
@@ -496,7 +630,8 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             events.append("已删除论断 \(index + 1)，重新冻结并核验")
             if rounds >= budget { pause("请增加预算后核验。") }
         case .start, .approve:
-            guard runnable else { throw stale }
+            guard runnable, !tripped else { throw stale }
+            operation = remote == nil ? "model.local" : "model.approved"
             blocked = nil
             guard remainingTime > 0 else { pause("已达到执行时间上限。"); break }
             do { try preflight() }
@@ -540,17 +675,26 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             do {
                 guard !truncated else { throw ResearchFailure("模型输出被截断，未派发动作。") }
                 try accept(output, active)
-            } catch { pause(error.localizedDescription) }
+            } catch {
+                errorKey = error.localizedDescription
+                pause(error.localizedDescription)
+            }
+            operation = replaying ? "model.recovered" : "model.result"
         case let .notSent(key):
+            operation = "model.unsent"
+            errorKey = operation
             guard remote != nil, attempt?.id == key, reservations?.removeValue(forKey: key.uuidString) != nil else { throw stale }
             pause("调用前检查失败，未发送，已释放预留。请检查服务设置和密钥。")
         case let .failed(key, message):
             guard attempt?.id == key else { throw stale }
+            errorKey = message
+            operation = "model.failed"
             pause(message)
         case let .discard(key, used):
             try settle(key, used)
             pause("本轮结果已丢弃，用量已记录。")
         case .invalidate:
+            operation = "source.invalidated"
             guard needsValidation != true else { throw stale }
             searchQuery = nil
             inquiries = nil
@@ -570,13 +714,14 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             guard let attempt, attempt.process != Self.process else { throw stale }
             pause("上次运行中断，已保留消耗的轮次。")
         case .resume:
-            guard phase == .paused, !awaitingConfirmation, needsValidation != true, rounds < budget else { throw stale }
+            guard phase == .paused, !tripped, !awaitingConfirmation, needsValidation != true, rounds < budget else { throw stale }
             phase = resumePhase
             blocked = nil
             searchQuery = nil
             reason = nil
             events.append("恢复 \(phase.rawValue)")
         case .extend:
+            operation = "budget.rounds"
             guard phase == .paused, budget < 100 else { throw stale }
             budget = min(100, budget + 5)
             events.append("预算调整至 \(budget) 轮")
@@ -595,7 +740,7 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             reason = nil
             events.append("已取消")
         case .downgrade:
-            guard phase == .paused, let review, review.attempt == verificationAttempt, review.round == rounds, review.run == id, review.input == (try inputDigest()),
+            guard !tripped, phase == .paused, let review, review.attempt == verificationAttempt, review.round == rounds, review.run == id, review.input == (try inputDigest()),
                   review.verdicts.count == claims.count else { throw stale }
             for i in claims.indices where claims[i].kind.rawValue != review.verdicts[i] {
                 claims[i].kind = .unknown
@@ -621,20 +766,44 @@ struct ResearchRun: Codable, Sendable, Identifiable {
             interrupted = nil
             interruptedUsage = nil
         }
-        if let previous, previous.process == Self.process, attempt == nil {
+        if let previous, previous.process == Self.process, attempt == nil, !replaying {
             activeSeconds += max(0, Date().timeIntervalSince(previous.started))
         }
+        if let batch {
+            if batch.process == Self.process {
+                // All child searches join at one barrier. Charge their shared
+                // interval once, never once per overlapping child.
+                activeSeconds += max(0, Date().timeIntervalSince(batch.started))
+            }
+            tools = nil
+        }
+        let signature = errorKey.map { Self.digest(Data($0.utf8)) }
+        if let signature {
+            failures = lastFailure == signature ? min(3, (failures ?? 0) + 1) : 1
+            lastFailure = signature
+            if tripped { reason = "连续三次出现相同错误或检索无进展，已暂停。请检查资料和环境。" }
+        } else if operation == "model.result" || operation == "search.result" {
+            lastFailure = nil
+            failures = nil
+        }
         revision += 1
+        if audit == nil { audit = [] }
+        let entry = Audit(sequence: revision, phase: phase, operation: operation,
+                            attempt: previous?.id ?? attempt?.id ?? batch?.id ?? tools?.id,
+                            input: previous?.input ?? attempt?.input ?? tools.map { Self.digest(Data($0.queries.joined().utf8)) },
+                            seconds: max(0, activeSeconds - before), rounds: rounds, tokens: tokens,
+                            reserved: reserved, tools: toolCount ?? 0, failure: signature)
+        audit?.append(entry)
     }
 
-    // A late receipt may settle a superseded attempt. Only an unchanged pause
-    // may accept its content. Never change the sequence of a frozen delivery.
     private func resumedPromptDigest() throws -> String {
         var resumed = self
         resumed.phase = resumePhase
         return Self.digest(Data(try resumed.prompt().utf8))
     }
 
+    // A late receipt may settle a superseded attempt. Only an unchanged pause
+    // may accept its content. Never change the sequence of a frozen delivery.
     fileprivate mutating func reconcile(_ key: UUID, output: String?, used: Int, truncated: Bool) throws {
         let alreadyPaid = interrupted?.id == key && interruptedUsage == used
         guard reservations?[key.uuidString] != nil || alreadyPaid, (1...65536).contains(used) else {
@@ -644,11 +813,11 @@ struct ResearchRun: Codable, Sendable, Identifiable {
            needsValidation != true, pending.phase == resumePhase, let output,
            pending.input == (try? resumedPromptDigest()) {
             phase = resumePhase
+            lastFailure = nil
+            failures = nil
             reason = nil
-            let elapsed = activeSeconds
             attempt = pending
-            try apply(.finish(key, output, used, truncated))
-            activeSeconds = elapsed
+            try transition(.finish(key, output, used, truncated), receipt: nil, replaying: true)
             return
         }
         if !alreadyPaid {
@@ -693,6 +862,8 @@ struct ResearchRun: Codable, Sendable, Identifiable {
         }
         if !claims.isEmpty { confirmPlan = true }
         if searchQuery == nil { inquiries = nil; searches = nil }
+        lastFailure = nil
+        failures = nil
         evidence = retained
         sources = updated
         resetReport()
@@ -844,9 +1015,13 @@ struct ResearchRun: Codable, Sendable, Identifiable {
     func validateCheckpoint() throws {
         try checkPassages()
         let invalid = ResearchFailure("研究记录与证据或交付清单不匹配。")
-        guard Set(sources.map(\.id)).count == sources.count,
+        guard (1...200).contains(toolLimit), (0...toolLimit).contains(toolCount ?? 0),
+              tools == nil || (phase == .paused && searchQuery != nil && attempt == nil),
+              Set(sources.map(\.id)).count == sources.count,
               interrupted == nil || (phase == .paused && attempt == nil && remote != nil),
               interruptedUsage == nil || (interrupted != nil && (1...65536).contains(interruptedUsage ?? 0)),
+              (0...3).contains(failures ?? 0),
+              !tripped || phase == .paused || phase == .cancelled,
               (0...86400).contains(timeExtension ?? 0),
               (0...2).contains(hops ?? 0), (inquiries?.count ?? 0) <= 3,
               (0...3).contains(searchCount ?? 0),
@@ -916,9 +1091,55 @@ actor ResearchStore {
     let recovery: AgentReceiptRecovery
     // Each account owns a separate SQLite file. Never use the volatile UI scope as a restart key.
     private static let account = "offline-research"
+    let workspace: URL
+    private(set) var workspaceError: String?
+
+    // The database is authoritative. A failed projection must never cause
+    // callers to retry an already committed model dispatch.
+    private func mirror(_ id: UUID) {
+        do {
+            try database.transaction {
+                let fm = FileManager.default
+                try ResearchArchive.directory(workspace)
+                let folder = workspace.appendingPathComponent(id.uuidString, isDirectory: true)
+                guard let run = try load(id) else {
+                    if fm.fileExists(atPath: folder.path) { try fm.removeItem(at: folder) }
+                    try database.write("DELETE FROM research_cleanup WHERE run=?", [.text(id.uuidString)])
+                    return
+                }
+                guard run.id == id else { throw AgentRunStore.Failure.attemptMismatch }
+                try ResearchArchive.directory(folder)
+                let archive = try ResearchArchive.prepare(run, includeTrace: true)
+                var files = archive.files
+                files["events.jsonl"] = try ResearchArchive.trace(run)
+                // Publish the manifest last. A crash leaves an invalid snapshot
+                // until the next rebuild, never a valid mixed checkpoint.
+                for name in ["research_brief.md", "evidence.jsonl", "research_verify.json", "delivery.json",
+                             "events.jsonl", "state.json", "manifest.json"] {
+                    let target = folder.appendingPathComponent(name)
+                    if let data = files[name] {
+                        try data.write(to: target, options: .atomic)
+                    } else if fm.fileExists(atPath: target.path) {
+                        try fm.removeItem(at: target)
+                    }
+                }
+            }
+        } catch { workspaceError = "运行目录未完全同步，检查点已保留。请刷新后重试。" }
+    }
+
+    func rebuildWorkspace() throws -> String? {
+        workspaceError = nil
+        let keys = try database.read("SELECT id FROM offline_research UNION SELECT run FROM research_cleanup", []) {
+            $0.text(0).flatMap(UUID.init(uuidString:))
+        }
+        for case let id? in keys { mirror(id) }
+        return workspaceError
+    }
 
     init(url: URL) throws {
+        workspace = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".runs", isDirectory: true)
         database = try AgentRunDatabase(url: url)
+        try database.write("CREATE TABLE IF NOT EXISTS research_cleanup(run TEXT PRIMARY KEY)", [])
         recovery = AgentReceiptRecovery(store: try AgentRunStore(url: url))
         try database.write("CREATE TABLE IF NOT EXISTS research_profiles(model TEXT PRIMARY KEY, context INTEGER NOT NULL, native INTEGER NOT NULL)", [])
         try database.write("""
@@ -935,6 +1156,7 @@ actor ResearchStore {
 
     struct Usage: Sendable {
         let bytes: Int
+        let workspaceBytes: Int
         let pending: Int
         let terminal: Int
     }
@@ -947,13 +1169,21 @@ actor ResearchStore {
         let pending = try database.read("SELECT COALESCE(SUM(reserved),0) FROM research_deleted_holds WHERE used IS NULL", []) {
             Int($0.integer(0))
         }.first ?? 0
-        return Usage(bytes: bytes, pending: pending, terminal: records.filter(\.terminal).count)
+        var size = 0
+        if let entries = FileManager.default.enumerator(at: workspace, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
+            for case let url as URL in entries {
+                let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                if info.isRegularFile == true { size += info.fileSize ?? 0 }
+            }
+        }
+        return Usage(bytes: bytes, workspaceBytes: size, pending: pending, terminal: records.filter(\.terminal).count)
     }
 
     func clean(_ snapshots: [ResearchRun]) throws {
         try database.transaction {
             for snapshot in snapshots { try remove(snapshot) }
         }
+        for snapshot in snapshots { mirror(snapshot.id) }
     }
 
     // Retain only billing keys. A late receipt can never recreate a deleted report.
@@ -977,6 +1207,7 @@ actor ResearchStore {
             }
             try prepare(run)
         }
+        mirror(run.id)
     }
 
     private static func profileKey(_ model: String, _ remote: ResearchRun.Remote?) -> String {
@@ -1045,6 +1276,7 @@ actor ResearchStore {
         try database.write("UPDATE agent_runs SET phase='DELETED' WHERE id=?", [key])
         try database.write("UPDATE agent_attempts SET result=NULL,pending_result=NULL WHERE run=?", [key])
         try database.write("DELETE FROM agent_actions WHERE run=?", [key])
+        try database.write("INSERT OR IGNORE INTO research_cleanup VALUES(?)", [key])
         try database.write("DELETE FROM offline_research WHERE id = ?", [key])
     }
 
@@ -1220,6 +1452,7 @@ actor ResearchStore {
             }
             result = run
         }
+        if let result { mirror(result.id) }
         return result
     }
 
@@ -1278,6 +1511,7 @@ actor ResearchStore {
             try persist(run)
             result = run
         }
+        mirror(result.id)
         return result
     }
 }

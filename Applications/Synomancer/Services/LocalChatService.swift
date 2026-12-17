@@ -66,6 +66,16 @@ actor LocalChatService {
     private var imageGeneration = 0
     var researchGate: (Int, Bool) { (imageGeneration, waitingImageTasks > 0 || generating || foregroundWaiters > 0) }
 
+    // Queue outside the metered model attempt. A new image request changes
+    // the generation even if it finishes between two polls.
+    func waitForResearchSlot(generation: Int) async throws -> Bool {
+        while imageGeneration == generation && researchGate.1 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try Task.checkCancellation()
+        return generation == imageGeneration
+    }
+
     func clearPromptCache() { engine = nil }
 
     /// Reserve the same gate used by chat until image work (including GPU

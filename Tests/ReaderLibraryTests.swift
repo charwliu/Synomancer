@@ -179,6 +179,23 @@ struct ReaderLibraryTests {
             } catch ReaderNoteError.versionsChanged {}
             let after = try await reopened.personalNotes()
             precondition(after[0].current.source == appended && after[0].versions.count == 1)
+            let longID = UUID(), longVersion = UUID()
+            let large = Data(String(repeating: "证据与结论\n", count: 11000).utf8)
+            precondition(large.count > ReaderNoteRevision.maximumBodyBytes)
+            for _ in 0..<2 {
+                try await reopened.saveResearchNote(scope: next, note: longID, revision: longVersion, title: "长报告", body: large)
+            }
+            let restored = ReaderLibrary(root: root)
+            let attachments = try await restored.noteAttachments(longID)
+            let summary = try await restored.personalNotes().first { $0.id == longID }!.current
+            precondition(attachments.count == 1 && ReaderNoteAttachmentReference.read(summary.markdown).count == 1)
+            let bytes = try Data(contentsOf: await restored.file(for: attachments[0]))
+            precondition(bytes == large)
+            do {
+                try await reopened.saveResearchNote(scope: next, note: longID, revision: longVersion, title: "长报告", body: large + data)
+                fatalError("Overwrote original report")
+            } catch ReaderFailure.invalidCloudData {}
+            print("PASS long report attachment, restart, exact bytes and idempotent save")
             print("PASS research note idempotence, revision persistence and stale scope")
             return
         }
@@ -38418,6 +38435,15 @@ extension ReaderLibraryTests {
             fatalError()
         } catch is ReaderKnowledgeError {}
         let frozen = noteHits.hits.map { ($0.reference, $0.text) }
+        let archivedPassage = frozen[0]
+        let archivedDigest = SHA256.hash(data: Data(archivedPassage.1.utf8)).map { String(format: "%02x", $0) }.joined()
+        let archivedText = try await reopened.archivedQuote(scope: newScope, reference: archivedPassage.0, offset: 0,
+                                                   length: archivedPassage.1.utf8.count, digest: archivedDigest)
+        precondition(archivedText == archivedPassage.1)
+        do {
+            _ = try await reopened.archivedQuote(scope: newScope, reference: archivedPassage.0, offset: Int.max, length: 8, digest: archivedDigest)
+            fatalError("Accepted out-of-bounds archive locator")
+        } catch is ReaderKnowledgeError {}
         let newer = try await reopened.validateResearchSources(scope: newScope, selections: frozen)
         precondition(newer)
         do {

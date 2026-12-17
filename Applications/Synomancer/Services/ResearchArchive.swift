@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// Version 1 uses sorted, compact JSON. Only the four named research artifacts can accompany state.
+/// Version 2 adds a redacted trace and optional device-local citation locators.
 struct ResearchArchive: Identifiable, Sendable {
     struct Item: Codable, Sendable {
         let name, type: String
@@ -25,6 +25,16 @@ struct ResearchArchive: Identifiable, Sendable {
         let rounds, tokens: Int
         let events: [String]
         let omission: String?
+        var locators: [Locator]? = nil
+    }
+
+    // A device receives only the coordinates and digest of a restricted
+    // quotation. Text is resolved against its own authorized original.
+    struct Locator: Codable, Sendable {
+        let number: Int
+        let reference: ReaderKnowledgeReference
+        let offset, length: Int
+        let digest: String
     }
     struct Binding: Codable, Sendable, Equatable {
         let run_id: UUID
@@ -58,7 +68,7 @@ struct ResearchArchive: Identifiable, Sendable {
     var verified: Bool { manifest.checkpoint_kind == "delivery" && pairingError == nil }
     var brief: String? { files["research_brief.md"].flatMap { String(data: $0, encoding: .utf8) } }
     var verification: Verification? { try? Self.decode(files["research_verify.json"]) }
-    private static let types = ["state.json": "state", "research_brief.md": "brief", "evidence.jsonl": "evidence",
+    private static let types = ["state.json": "state", "events.jsonl": "events", "research_brief.md": "brief", "evidence.jsonl": "evidence",
                                 "research_verify.json": "verification", "delivery.json": "delivery"]
     private static let invalid = ResearchFailure("运行归档格式不支持，或清单、文件和检查点不一致。")
     static func encode<T: Encodable>(_ value: T) throws -> Data { Data(try ResearchRun.json(value).utf8) }
@@ -99,6 +109,16 @@ struct ResearchArchive: Identifiable, Sendable {
         return [text, text.removingPercentEncoding ?? text].contains { $0.range(of: pattern, options: .regularExpression) != nil }
     }
 
+    static func trace(_ run: ResearchRun) throws -> Data {
+        guard let audit = run.audit, !audit.isEmpty else { return try journal(run) }
+        var data = Data()
+        for entry in audit {
+            data += try encode(entry)
+            data.append(10)
+        }
+        return data
+    }
+
     static func journal(_ run: ResearchRun) throws -> Data {
         let snapshot = try prepare(run, stateOnly: true)
         struct Entry: Encodable {
@@ -114,18 +134,35 @@ struct ResearchArchive: Identifiable, Sendable {
         return result
     }
 
-    static func prepare(_ run: ResearchRun, stateOnly: Bool = false) throws -> Self {
+    static func prepare(_ run: ResearchRun, stateOnly: Bool = false, shareLocators: Bool = false, includeTrace: Bool = false) throws -> Self {
         try run.validateCheckpoint()
         let restricted = run.sources.contains { $0.reference != nil } || run.needsValidation == true
         let fields = [run.goal, run.acceptance, run.markdown] + run.sources.map(\.title)
             + run.evidence.map(\.quote) + run.claims.map(\.text)
         let unsafe = fields.contains(where: sensitive)
         var files = [String: Data]()
+        var locators = [Locator]()
         let omission: String?
         if restricted || unsafe || stateOnly {
             let excluded = run.sources.indices.filter { run.sources[$0].reference != nil }.map { String($0 + 1) }
-            omission = restricted ? "知识库来源不跨设备导出，仅保留状态。受限来源编号 " + excluded.joined(separator: "、") :
+            omission = restricted ? "省略简报、核验和受限正文。受限来源编号 " + excluded.joined(separator: "、") :
                 unsafe ? "检测到疑似凭据或本机路径，仅保留状态。" : "用户选择仅导出状态。"
+            if restricted && !stateOnly && !unsafe && run.needsValidation != true {
+                var lines = Data()
+                for (i, item) in run.evidence.enumerated() {
+                    guard let source = run.source(for: item) else { throw invalid }
+                    if let ref = source.reference {
+                        if shareLocators, !sensitive(try ResearchRun.json(ref)) {
+                            locators.append(.init(number: i + 1, reference: ref, offset: item.offset,
+                                length: item.quote.utf8.count, digest: ResearchRun.digest(Data(item.quote.utf8))))
+                        }
+                    } else {
+                        lines += try encode(Citation(number: i + 1, title: source.title, evidence: item))
+                        lines.append(10)
+                    }
+                }
+                if !lines.isEmpty { files["evidence.jsonl"] = lines }
+            }
         } else if let frozen = run.delivery {
             let result = try artifacts(run, sequence: run.revision)
             guard result.delivery == frozen else { throw invalid }
@@ -141,14 +178,19 @@ struct ResearchArchive: Identifiable, Sendable {
         }
         let state = State(run_id: run.id, checkpoint_seq: run.revision, status: run.phase,
                           title: unsafe || restricted || stateOnly ? "研究任务" : run.goal,
-                          rounds: run.rounds, tokens: run.tokens, events: events, omission: omission)
+                          rounds: run.rounds, tokens: run.tokens, events: events, omission: omission,
+                          locators: locators.isEmpty ? nil : locators)
         files["state.json"] = try encode(state)
+        if includeTrace, run.audit?.isEmpty == false {
+            let log = try trace(run)
+            if log.count <= 524288 { files["events.jsonl"] = log }
+        }
         let items = files.keys.sorted().map { name in
             Item(name: name, type: types[name]!, size: files[name]!.count, sha256: ResearchRun.digest(files[name]!))
         }
         let clock = ISO8601DateFormatter()
         clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let manifest = Manifest(version: 1, run_id: run.id, exported_at: clock.string(from: Date()),
+        let manifest = Manifest(version: includeTrace || !locators.isEmpty ? 2 : 1, run_id: run.id, exported_at: clock.string(from: Date()),
                                 status: run.phase, checkpoint_kind: omission == nil ? "delivery" : "partial",
                                 checkpoint_seq: run.revision, files: items)
         files["manifest.json"] = try encode(manifest)
@@ -159,7 +201,7 @@ struct ResearchArchive: Identifiable, Sendable {
         let manifest: Manifest = try decode(data)
         let clock = ISO8601DateFormatter()
         clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard manifest.version == 1, clock.date(from: manifest.exported_at) != nil, ["partial","delivery"].contains(manifest.checkpoint_kind),
+        guard [1, 2].contains(manifest.version), clock.date(from: manifest.exported_at) != nil, ["partial","delivery"].contains(manifest.checkpoint_kind),
               manifest.checkpoint_seq >= 0, manifest.files.count <= types.count,
               Set(manifest.files.map(\.name)).count == manifest.files.count,
               manifest.files.allSatisfy({ types[$0.name] == $0.type && (1...524288).contains($0.size) }),
@@ -178,6 +220,13 @@ struct ResearchArchive: Identifiable, Sendable {
         guard state.run_id == manifest.run_id, state.status == manifest.status,
               state.checkpoint_seq == manifest.checkpoint_seq, (0...100).contains(state.rounds),
               (0...state.rounds * 65536).contains(state.tokens) else { throw invalid }
+        if manifest.version == 1 && (state.locators != nil || files["events.jsonl"] != nil) { throw invalid }
+        if let locators = state.locators {
+            guard manifest.checkpoint_kind == "partial", locators.count <= 24,
+                  Set(locators.map(\.number)).count == locators.count,
+                  locators.allSatisfy({ (1...24).contains($0.number) && (0..<24000).contains($0.offset)
+                    && (1...1500).contains($0.length) && $0.digest.utf8.count == 64 }) else { throw invalid }
+        }
         var error: String?
         if manifest.checkpoint_kind == "delivery" {
             guard manifest.status == .done, state.omission == nil else { throw invalid }
@@ -224,6 +273,22 @@ struct ResearchArchive: Identifiable, Sendable {
                     && (claim.kind != .conflict || Set(claim.citations.map { citations[$0 - 1].evidence.source }).count >= 2)
             }) else { return "证据编号或逐条判定不完整。" }
         return nil
+    }
+
+    func exportWorkspace(to parent: URL) throws -> URL {
+        let root = parent.appendingPathComponent(".agent_workspace", isDirectory: true)
+        try Self.directory(root)
+        return try export(to: root)
+    }
+
+    static func directory(_ url: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            try fm.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        let fd = open(url.path, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw invalid }
+        close(fd)
     }
 
     func export(to parent: URL) throws -> URL {

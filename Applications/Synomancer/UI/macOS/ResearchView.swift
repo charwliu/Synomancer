@@ -37,6 +37,7 @@ struct ResearchView: View {
     @State private var contextLimit = 32768
     @State private var minutes = 30
     @State private var autoSearch = false
+    @State private var toolBudget = 24
     @State private var answer = ""
     @State private var work: Task<Void, Never>?
     @State private var cancelRequested = false
@@ -117,7 +118,7 @@ struct ResearchView: View {
                 }
             }
         } message: { usage in
-            Text("研究记录共 \(usage.bytes) 字节，已结束 \(usage.terminal) 项。历史删除任务待核对 \(usage.pending) 个词元。已保存笔记、导出文件和未结算记录保留。")
+            Text("检查点 \(usage.bytes) 字节，运行目录 \(usage.workspaceBytes) 字节，已结束 \(usage.terminal) 项。历史删除任务待核对 \(usage.pending) 个词元。已保存笔记、导出文件和未结算记录保留。")
         }
         .sheet(isPresented: $translations) { BookTranslationView(initial: nil) }
         .confirmationDialog("保存网页片段到知识库", isPresented: Binding(get: { evidencePage != nil },
@@ -137,7 +138,7 @@ struct ResearchView: View {
         .sheet(item: $citedPage) { ReaderSnapshotView(page: $0, scope: scope) }
         .sheet(item: $archive) { snapshot in
             VStack {
-                ResearchArchiveDetail(archive: snapshot)
+                ResearchArchiveDetail(archive: snapshot, scope: scope)
                 HStack {
                     Button("取消") { archive = nil }
                     Spacer()
@@ -312,6 +313,7 @@ struct ResearchView: View {
                 Stepper("最长执行 \(minutes) 分钟", value: $minutes, in: 5...1440, step: 5)
                 Stepper("声明上下文 \(contextLimit) 词元", value: $contextLimit, in: 4096...1048576, step: 4096)
                 Text("模型须支持按指令返回单个 JSON 对象。按输入字节和输出上限估算，实际容量由模型决定。").font(.caption)
+                Stepper("共享检索预算 \(toolBudget) 次 · 每库每词或每次网页取材计一次", value: $toolBudget, in: 1...96)
                 Toggle("允许补证时自动检索本次已选片段所属的知识库", isOn: $autoSearch)
                 Text("仅取不同来源的正文，每次最多追加两段。网页和远程发送仍单独批准。").font(.caption)
             }
@@ -325,7 +327,7 @@ struct ResearchView: View {
                         let run = try ResearchRun(goal: goal, acceptance: acceptance, sources: sources,
                                                   model: option?.model ?? model, budget: budget, remote: target,
                                                   limits: .init(context: contextLimit, seconds: minutes * 60,
-                                                      searchBases: autoSearch ? sources.compactMap { $0.reference?.base } : []))
+                                                      searchBases: autoSearch ? sources.compactMap { $0.reference?.base } : [], toolLimit: toolBudget))
                         try await validate(run)
                         if let remote = run.remote {
                             try ResearchRemote.check(run)
@@ -386,6 +388,8 @@ struct ResearchView: View {
         if run.limits != nil {
             Text("剩余 \(Int(run.remainingTime)) 秒 · 补证 \(run.searchCount ?? 0)/3").font(.caption)
         }
+        Text("共享检索额度 \(run.toolCount ?? 0)/\(run.toolLimit) · 并发检索共用执行时间").font(.caption)
+        if let tools = run.tools { ProgressView("正在取材 · \(tools.queries.count) 个子任务") }
         if let reason = run.reason { Text(reason).foregroundStyle(.orange) }
         if let question = run.question {
             Text(question.text).bold()
@@ -412,13 +416,18 @@ struct ResearchView: View {
         controls(run)
         Menu("导出运行归档") {
             Button("预览允许导出的产物") { previewArchive(run, stateOnly: false) }
-            Button("另存脱敏轮次日志…") {
+            if run.sources.contains(where: { $0.reference != nil }) && run.needsValidation != true {
+                Button("预览并附带受限来源定位信息（不含正文）…") {
+                    previewArchive(run, stateOnly: false, shareLocators: true)
+                }
+            }
+            Button("另存脱敏运行日志…") {
                 launch {
                     let panel = NSSavePanel()
                     panel.nameFieldStringValue = "events.jsonl"
                     guard await panel.begin() == .OK, let url = panel.url else { return }
                     let current = try await checkedStore().current(run)
-                    let journal = try ResearchArchive.journal(current)
+                    let journal = try ResearchArchive.trace(current)
                     try journal.write(to: url, options: .atomic)
                 }
             }
@@ -478,7 +487,7 @@ struct ResearchView: View {
                 }
             }
         }
-        if !run.claims.isEmpty && !run.awaitingConfirmation && [.deliver, .paused].contains(run.phase) && work == nil {
+        if !run.claims.isEmpty && !run.tripped && !run.awaitingConfirmation && [.deliver, .paused].contains(run.phase) && work == nil {
             Menu("修订简报并重新核验") {
                 Button("保留证据，重新组稿") { change(run, .replan) }
                 ForEach(run.claims.indices, id: \.self) { index in
@@ -522,16 +531,13 @@ struct ResearchView: View {
                         savingReport = current
                     }
                 }
-                Button("保存为普通笔记") {
+                Button(run.markdown.utf8.count > ReaderNoteRevision.maximumBodyBytes ? "保存节选笔记和 Markdown 全文附件" : "保存为普通笔记") {
                     launch {
                         let db = try await checkedStore()
                         let run = try await db.current(run)
                         try await validate(run)
                         guard let scope else { throw ReaderFailure.cloudAccountChanged }
                         let data = Data(run.markdown.utf8)
-                        guard data.count <= ReaderNoteRevision.maximumBodyBytes else {
-                            throw ResearchFailure("正文超过 128 KiB。请导出完整 Markdown 后精简，原简报已保留。")
-                        }
                         try await ReaderLibrary.shared.saveResearchNote(scope: scope, note: run.noteID,
                             revision: run.revisionID, title: run.goal, body: data)
                         feedback = "简报已保存。重复保存不会创建副本。"
@@ -540,18 +546,34 @@ struct ResearchView: View {
             }.disabled(work != nil)
         } else if !run.terminal {
             HStack {
-                if work != nil && run.attempt != nil {
+                if work != nil && (run.tools != nil || !gateMessage.isEmpty) {
+                    Button("停止等待或取材") { work?.cancel() }
+                } else if work != nil && run.attempt != nil {
                     Button("暂停") { work?.cancel() }
                     Button("取消任务", role: .destructive) { cancelRequested = true; work?.cancel() }
                 } else if work == nil {
                     if run.phase == .paused {
-                        if run.review != nil {
+                        if run.tripped {
+                            Button("确认检查并解除暂停") { change(run, .resetFailures) }
+                        }
+                        if run.searchQuery != nil && !run.tripped {
+                            Button("重试授权库检索") {
+                                launch {
+                                    let next = try await supplement(run)
+                                    if next.runnable { try await drive(next) }
+                                }
+                            }.disabled(run.limits?.searchBases.isEmpty != false)
+                        }
+                        if run.toolLimit <= 176 {
+                            Button("增加 24 次检索") { change(run, .extendTools) }
+                        }
+                        if run.review != nil && !run.tripped {
                             Button("将不符项降为待核实并重验") { change(run, .downgrade) }
                         }
                         if run.awaitingConfirmation {
                             Button("确认修订简报并重新核验") { change(run, .confirm) }
                         } else {
-                            Button("继续") { change(run, .resume) }.disabled(run.rounds >= run.budget || run.needsValidation == true)
+                            Button("继续") { change(run, .resume) }.disabled(run.tripped || run.rounds >= run.budget || run.needsValidation == true)
                         }
                         if run.limits != nil {
                             Button("增加 5 分钟") { change(run, .extendTime) }
@@ -591,11 +613,15 @@ struct ResearchView: View {
         let db = try ResearchStore(url: location.url)
         scope = location.scope
         store = db
+        if let warning = try await db.rebuildWorkspace() { feedback = warning }
         try await db.restoreReceipts()
         let history = try await db.history()
         var latest = history.runs
         if history.damaged > 0 { feedback = "有 \(history.damaged) 条研究记录未通过完整性检查，已保留原记录。" }
         for i in latest.indices {
+            if let tools = latest[i].tools, tools.process != ResearchRun.process {
+                latest[i] = try await db.update(latest[i], .recoverTools)
+            }
             if let attempt = latest[i].attempt, attempt.process != ResearchRun.process {
                 latest[i] = try await db.recoverInterrupted(latest[i])
             }
@@ -648,7 +674,7 @@ struct ResearchView: View {
             var candidate = run
             try candidate.apply(action)
             try await validate(candidate)
-        case .start, .approve, .finish, .deliver, .resume, .answer, .downgrade, .replan, .removeClaim, .rewrite, .confirm:
+        case .reserveTools, .start, .approve, .finish, .deliver, .resume, .answer, .downgrade, .replan, .removeClaim, .rewrite, .confirm:
             do { try await validate(run) }
             catch is ReaderKnowledgeError {
                 accepted = .invalidate
@@ -662,6 +688,7 @@ struct ResearchView: View {
             binding = approvalAction
         } else { binding = nil }
         let next = try await db.update(run, accepted, receipt: action, approvalAction: binding)
+        if let warning = await db.workspaceError { feedback = warning }
         if let index = runs.firstIndex(where: { $0.id == next.id }) { runs[index] = next }
         return next
     }
@@ -712,12 +739,14 @@ struct ResearchView: View {
         defer { gateMessage = "" }
         while run.runnable {
             if run.remote == nil {
-                let gate = await LocalChatService.shared.researchGate
-                if gate.0 != initialGate.0 {
+                if await LocalChatService.shared.researchGate.1 {
+                    gateMessage = "排队中，等待前台任务释放本机模型 · 不计轮次和执行时间"
+                }
+                guard try await LocalChatService.shared.waitForResearchSlot(generation: initialGate.0) else {
                     _ = try await update(run, .block("图像任务已请求显存，研究在已提交步骤暂停。可在图像任务结束后继续。"))
                     return
                 }
-                gateMessage = gate.1 ? "等待前台任务释放本机模型" : ""
+                gateMessage = ""
             }
             try Task.checkCancellation()
             let db = try await checkedStore()
@@ -787,40 +816,46 @@ struct ResearchView: View {
         let allowed = Set(limits.searchBases).intersection(run.sources.compactMap { $0.reference?.base })
         guard !allowed.isEmpty else { return run }
         let bases = try await ReaderLibrary.shared.knowledgeCatalog(scope: scope).0
-        var batches = [[ReaderKnowledgeHit]]()
+        var queries = [String]()
+        var jobs = [@Sendable () async throws -> [ResearchRun.Source]]()
         for query in run.pendingQueries {
             for base in bases where allowed.contains(base.id) {
-                try Task.checkCancellation()
-                let found = try await ReaderLibrary.shared.searchKnowledge(scope: scope, base: base, query: query)
-                if !found.hits.isEmpty { batches.append(found.hits) }
+                queries.append(query)
+                jobs.append {
+                    let result = try await ReaderLibrary.shared.searchKnowledge(scope: scope, base: base, query: query)
+                    return result.hits.map { .init(title: $0.title, text: $0.text, reference: $0.reference) }
+                }
             }
         }
-        // Interleave ranks so one query or library cannot consume both slots
-        // before the first hit from another scope has been considered.
-        var hits = [ResearchRun.Source]()
-        for rank in 0..<(batches.map(\.count).max() ?? 0) {
-            for batch in batches where batch.indices.contains(rank) {
-                let hit = batch[rank]
-                hits.append(.init(title: hit.title, text: hit.text, reference: hit.reference))
-            }
+        guard !queries.isEmpty else { return run }
+        return try await collect(run, queries: queries, web: false, jobs: jobs)
+    }
+
+    private func collect(_ run: ResearchRun, queries: [String], web: Bool,
+                         jobs: [@Sendable () async throws -> [ResearchRun.Source]]) async throws -> ResearchRun {
+        let db = try await checkedStore()
+        let active = try await update(run, .reserveTools(queries, web: web))
+        guard let batch = active.tools else { return active }
+        do {
+            let hits = try await active.collectResults(jobs)
+            return try await update(active, .collect(.init(active, hits: hits, approvedWeb: web)))
+        } catch {
+            let stopped = try await db.update(active, .stopTools(batch.id))
+            if let index = runs.firstIndex(where: { $0.id == run.id }) { runs[index] = stopped }
+            throw error
         }
-        return try await update(run, .collect(.init(run, hits: hits)))
     }
 
     private func collectWeb(_ run: ResearchRun, query: String) async throws {
-        guard run.pendingQueries.contains(query) else { throw ResearchFailure("检索词已变化") }
-        let db = try await checkedStore()
-        _ = try await db.current(run)
-        try await validate(run)
-        let hits = try await ResearchWeb.supplement(query)
-        let next = try await update(run, .collect(.init(run, hits: hits, approvedWeb: true)))
+        let next = try await collect(run, queries: [query], web: true, jobs: [{ try await ResearchWeb.supplement(query) }])
         if next.runnable { try await drive(next) }
     }
 
-    private func previewArchive(_ run: ResearchRun, stateOnly: Bool) {
+    private func previewArchive(_ run: ResearchRun, stateOnly: Bool, shareLocators: Bool = false) {
         launch {
             let current = try await checkedStore().current(run)
-            archive = try ResearchArchive.prepare(current, stateOnly: stateOnly)
+            if shareLocators { try await validate(current) }
+            archive = try ResearchArchive.prepare(current, stateOnly: stateOnly, shareLocators: shareLocators, includeTrace: !stateOnly)
         }
     }
 
@@ -833,10 +868,11 @@ struct ResearchView: View {
         let db = try await checkedStore()
         guard let run = runs.first(where: { $0.id == snapshot.state.run_id }),
               run.revision == snapshot.state.checkpoint_seq else { throw ResearchFailure("检查点已变化，请重新预览。") }
-        _ = try await db.current(run)
+        let current = try await db.current(run)
+        if snapshot.state.locators != nil { try await validate(current) }
         try Task.checkCancellation()
-        let url = try snapshot.export(to: folder)
-        feedback = "已导出运行归档 " + url.lastPathComponent
+        let url = try snapshot.exportWorkspace(to: folder)
+        feedback = "已导出 .agent_workspace/" + url.lastPathComponent + "（访达按 ⇧⌘. 显示隐藏目录）"
     }
 
     private func export(_ run: ResearchRun) async throws {
@@ -898,7 +934,7 @@ private struct ResearchNotePreview: View {
             }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
             if content.utf8.count > ReaderNoteRevision.maximumBodyBytes {
-                Text("超过笔记长度限制，请减少证据或导出完整 Markdown。").foregroundStyle(.orange)
+                Text("超出笔记长度限制。可减少证据，或在简报页保存节选笔记和全文附件。").foregroundStyle(.orange)
             }
             HStack {
                 Button("取消") { dismiss() }

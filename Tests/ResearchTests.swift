@@ -61,6 +61,7 @@ struct ResearchTests {
         let second = sample.sources[1]
         let other = ResearchRun.Source(title: "不同库", text: "越权", reference: .init(base: UUID(), entry: first.reference!.entry,
                                      revision: "rev", unit: 0, passage: 1, start: 0, label: "段落"))
+        try run.apply(.reserveTools(run.pendingQueries, web: false))
         let selection = ResearchRun.Selection(run, hits: [first, other, second, second])
         precondition(selection.additions == [second] && selection.duplicates == 2 && selection.excluded == 1)
         try run.apply(.collect(selection))
@@ -70,6 +71,16 @@ struct ResearchTests {
         let report = #"{"action":"report","claims":[{"kind":"conflict","text":"方向相反","citations":[1,2,3]}]}"#
         try step(report)
         let beforeSearch = run
+        for index in 0..<3 {
+            if index > 0 { try run.apply(.resume) }
+            try step(#"{"action":"verify","verdicts":["unknown"]}"#)
+        }
+        precondition(run.tripped && run.phase == .paused)
+        do { try run.apply(.downgrade); fatalError("Bypassed verifier breaker") } catch is ResearchFailure {}
+        try run.apply(.resetFailures)
+        try run.apply(.downgrade)
+        precondition(run.runnable && run.phase == .verify)
+        run = beforeSearch
         let capped = try ResearchRun(goal: "限额", acceptance: "重验", sources: [first], model: "fixture", budget: 20)
         run = capped
         try step(quotes)
@@ -107,6 +118,86 @@ struct ResearchTests {
         print("PASS multi-passage provenance, scoped inquiries, hop limits, stale verifier and plan confirmation")
     }
 
+    private static func checkSharedBudget(_ sample: ResearchRun, url: URL, base: UUID) async throws {
+        let first = try ResearchStore(url: url)
+        let second = try ResearchStore(url: url)
+        var run = try ResearchRun(goal: "private goal", acceptance: "private rule", sources: [sample.sources[0]],
+                                  model: "fixture", budget: 16,
+                                  limits: .init(context: 32000, seconds: 60, searchBases: [base], toolLimit: 2))
+        try await first.create(run)
+        for json in [#"{"action":"source.fetch","quote":"减少了 20%"}"#,
+                     #"{"action":"source.search","questions":[{"question":"地点","query":"甲区"},{"question":"人数","query":"乙区"}]}"#] {
+            run = try await first.update(run, .start)
+            run = try await first.update(run, .finish(run.attempt!.id, json, 7, false))
+        }
+        let pending = run
+        let request = ResearchRun.Action.reserveTools(run.pendingQueries, web: false)
+        async let left = try? first.update(pending, request)
+        async let right = try? second.update(pending, request)
+        let winners = await [left, right].compactMap { $0 }
+        precondition(winners.count == 1 && winners[0].toolsLeft == 0)
+        let active = winners[0]
+        let hits = try await active.collectResults([
+            { try await Task.sleep(for: .milliseconds(60)); return [sample.sources[0]] },
+            { try await Task.sleep(for: .milliseconds(20)); return [sample.sources[1]] }
+        ])
+        precondition(hits == sample.sources)
+        let elapsed = Date().timeIntervalSince(active.tools!.started)
+        let finished = try await first.update(active, .collect(.init(active, hits: [])))
+        let charged = finished.activeSeconds - pending.activeSeconds
+        precondition(charged >= 0.05 && charged <= elapsed + 0.5 && finished.tools == nil)
+        do { _ = try await second.update(finished, request); fatalError("Exceeded shared quota") } catch is ResearchFailure {}
+        var retry = try await first.update(finished, .extendTools)
+        for _ in 0..<2 {
+            retry = try await first.update(retry, request)
+            retry = try await first.update(retry, .collect(.init(retry, hits: [])))
+        }
+        precondition(retry.tripped)
+        do { _ = try await first.update(retry, .resume); fatalError("Bypassed breaker") } catch is ResearchFailure {}
+        retry = try await second.update(retry, .resetFailures)
+        precondition(!retry.tripped)
+        let directory = first.workspace.appending(path: retry.id.uuidString)
+        let journal = directory.appending(path: "events.jsonl")
+        let bytes = try Data(contentsOf: journal)
+        let text = String(decoding: bytes, as: UTF8.self)
+        precondition(text.contains("library.search") && !text.contains("private goal") && !text.contains("甲区"))
+        try Data("bad".utf8).write(to: journal)
+        let warning = try await second.rebuildWorkspace()
+        let rebuilt = try Data(contentsOf: journal)
+        precondition(warning == nil && bytes == rebuilt)
+        let usage = try await first.usage()
+        precondition(usage.workspaceBytes > 0)
+        let cancelled = try await first.update(retry, .cancel)
+        try await first.delete(cancelled)
+        precondition(!FileManager.default.fileExists(atPath: directory.path))
+        // Simulate termination between committing deletion and unlinking a mirror.
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let fixture = try AgentRunDatabase(url: url)
+        try fixture.write("INSERT INTO research_cleanup VALUES(?)", [.text(retry.id.uuidString)])
+        _ = try await second.rebuildWorkspace()
+        precondition(!FileManager.default.fileExists(atPath: directory.path))
+        print("PASS shared quota race, parallel results, time, breaker, redacted trace replay and deferred cleanup")
+    }
+
+    private static func checkScheduling() async throws {
+        let service = LocalChatService.shared
+        let previous = await service.researchGate.0
+        try await service.withUnloadedChat {
+            let current = await service.researchGate
+            precondition(current.1 && current.0 != previous)
+            let allowed = try await service.waitForResearchSlot(generation: previous)
+            precondition(!allowed)
+            let queued = Task { try await service.waitForResearchSlot(generation: current.0) }
+            try await Task.sleep(for: .milliseconds(60))
+            queued.cancel()
+            do { _ = try await queued.value; fatalError("Admitted while image worker was active") }
+            catch is CancellationError {}
+        }
+        let allowed = try await service.waitForResearchSlot(generation: await service.researchGate.0)
+        precondition(allowed)
+        print("PASS image preemption, unmetered queue cancellation and release")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let path = URL(fileURLWithPath: args[1])
@@ -122,6 +213,8 @@ struct ResearchTests {
                                   sources: [.init(title: "北区", text: a, reference: ref), .init(title: "南区", text: b, reference: book)],
                                   model: args.count > 3 ? args[3] : "fixture", budget: 6)
         if args[2] == "prepare" {
+            try await checkScheduling()
+            try await checkSharedBudget(run, url: path.appendingPathExtension("shared"), base: base)
             try checkAutonomy(run, base: base)
             try checkLimitsAndCorrections(run, base: base)
             try await store.create(run)
