@@ -95,6 +95,7 @@ struct ReaderKnowledgeView: View {
     @State private var page: ReaderWebSnapshot?
     @State private var para: ReaderPARAView.Request?
     @State private var query = ""
+    @State private var choosingCollection = false
     @State private var exporting = false
     @State private var asking = false
     @State private var citation: ReaderKnowledgeHit?
@@ -168,6 +169,14 @@ struct ReaderKnowledgeView: View {
         .onChange(of: cloud.libraryRevision) { indexTask?.cancel(); dismiss() }
         .onChange(of: query) { results = nil }
         .onChange(of: searchFilter) { results = nil }
+        .sheet(isPresented: $choosingCollection) {
+            if let base, let scope {
+                ReaderKnowledgeCollectionView(account: account, scope: scope, base: base) { updated in
+                    select(updated)
+                    run { try await reload() }
+                }
+            }
+        }
         .sheet(isPresented: $exporting) {
             if let base, let scope {
                 ReaderKnowledgeExportView(account: account, scope: scope, base: base)
@@ -245,6 +254,7 @@ struct ReaderKnowledgeView: View {
         VStack {
             HStack {
                 Button("编辑成员和名称") { edit() }
+                Button("从收藏加入…") { choosingCollection = true }
                 Button("加入 PARA 分组") { para = .init(member: .knowledge(value.id), scope: scope) }
                 Button("导出目录…") { exporting = true }
                 Spacer()

@@ -6806,3 +6806,127 @@ extension ReaderLibrary {
         }
     }
 }
+
+extension ReaderLibrary {
+    struct KnowledgeCollectionPreview: Equatable, Sendable {
+        struct Row: Identifiable, Equatable, Sendable {
+            enum Status: String, Sendable {
+                case add = "将加入"
+                case existing = "已有成员"
+                case restricted = "跳过 · 加密或需要密码"
+                case missing = "跳过 · 书籍已移除或尚未同步"
+                case changed = "跳过 · 书籍代次已变化"
+                case unavailable = "跳过 · 文件不可用、已变化或复制受限"
+            }
+
+            let membership: ReaderCollectionEntry
+            let title: String
+            let status: Status
+            var revision: String?
+            var id: String { membership.id }
+            var member: ReaderKnowledgeBase.Member {
+                .book(membership.bookID, membership.libraryGeneration ?? 0)
+            }
+        }
+
+        let scope: UUID
+        let base: ReaderKnowledgeBase
+        let collection: ReaderCollection
+        let rows: [Row]
+        var additions: [Row] { rows.filter { $0.status == .add } }
+        var existing: Int { rows.filter { $0.status == .existing }.count }
+        var skipped: Int { rows.count - additions.count - existing }
+    }
+
+    func knowledgeCollections(scope: UUID) throws -> [ReaderCollection] {
+        try knowledgeDatabase(scope).read(.collection, as: ReaderCollection.self).sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
+    private func knowledgeMemberships(_ db: ReaderDatabase, collection: ReaderCollection,
+                                      base: ReaderKnowledgeBase) throws -> [ReaderCollectionEntry] {
+        guard try db.knowledgeBases().contains(base),
+              try db.read(.collection, id: collection.id, as: ReaderCollection.self) == collection else {
+            throw ReaderKnowledgeError("收藏或知识库已变化，请刷新后重新选择。")
+        }
+        return try db.read(.membership, as: ReaderCollectionEntry.self)
+            .filter { $0.collectionID == collection.id }
+            .sorted(by: ReaderCollectionEntry.comesBefore)
+    }
+
+    private struct VerifiedCollectionBook {
+        let book: ReaderBook
+        let url: URL
+        let identity: ReaderFileIdentity
+        let stamp: VerifiedFile
+        let lease: ReaderReadingLease
+    }
+
+    private func prepareKnowledgeCollection(scope: UUID, collection: ReaderCollection, base: ReaderKnowledgeBase)
+        throws -> (preview: KnowledgeCollectionPreview, verified: [VerifiedCollectionBook]) {
+        let db = try knowledgeDatabase(scope)
+        let memberships = try knowledgeMemberships(db, collection: collection, base: base)
+        let members = Set(base.entries.map(\.member))
+        var verified = [VerifiedCollectionBook]()
+        let rows = try memberships.map { entry -> KnowledgeCollectionPreview.Row in
+            try Task.checkCancellation()
+            let generation = entry.libraryGeneration ?? 0
+            guard let book = try db.read(.book, id: entry.bookID, as: ReaderBook.self), book.removedAt == nil else {
+                return .init(membership: entry, title: "书目 " + entry.bookID.prefix(12), status: .missing)
+            }
+            guard book.generation.number == generation else {
+                return .init(membership: entry, title: book.title, status: .changed)
+            }
+            if members.contains(.book(book.id, generation)) {
+                return .init(membership: entry, title: book.title, status: .existing)
+            }
+            guard !book.requiresPassword, book.pdfEncrypted != true else {
+                return .init(membership: entry, title: book.title, status: .restricted)
+            }
+            do {
+                let lease = try acquireReadingLease(for: book.generation)
+                let source = try readableDocument(book.id, generation: generation)
+                try validateFolderEdition(source.book)
+                verified.append(.init(book: source.book, url: source.url, identity: source.identity,
+                                      stamp: source.stamp, lease: lease))
+                return .init(membership: entry, title: source.book.title, status: .add, revision: source.document.key)
+            } catch is CancellationError { throw CancellationError() }
+            catch { return .init(membership: entry, title: book.title, status: .unavailable) }
+        }
+        try Task.checkCancellation()
+        return (.init(scope: scope, base: base, collection: collection, rows: rows), verified)
+    }
+
+    func previewKnowledgeCollection(scope: UUID, collection: ReaderCollection, base: ReaderKnowledgeBase)
+        throws -> KnowledgeCollectionPreview {
+        try prepareKnowledgeCollection(scope: scope, collection: collection, base: base).preview
+    }
+
+    func addKnowledgeCollection(scope: UUID, preview: KnowledgeCollectionPreview) throws -> ReaderKnowledgeBase {
+        guard scope == preview.scope else { throw ReaderFailure.cloudAccountChanged }
+        let db = try knowledgeDatabase(scope)
+        let stale = ReaderKnowledgeError("收藏顺序、书籍版本或访问权限已变化，请重新预览。")
+        // Verify content outside the SQLite write lock, then recheck metadata and file identities at commit.
+        let current = try prepareKnowledgeCollection(scope: scope, collection: preview.collection, base: preview.base)
+        guard current.preview == preview else { throw stale }
+        let additions = current.preview.additions
+        guard !additions.isEmpty else { return preview.base }
+        return try db.transaction {
+            let rows = try knowledgeMemberships(db, collection: preview.collection, base: preview.base)
+            guard rows == preview.rows.map(\.membership) else { throw stale }
+            for source in current.verified {
+                try Task.checkCancellation()
+                try checkTranslationSource(source.book, scope: scope)
+                guard try VerifiedFile(source.url, source.identity) == source.stamp else { throw stale }
+            }
+            var updated = preview.base
+            updated.entries += additions.map { .init(id: UUID(), member: $0.member) }
+            updated.revision += 1
+            try db.writeKnowledge(updated, id: updated.id)
+            try Task.checkCancellation()
+            return updated
+        }
+    }
+}

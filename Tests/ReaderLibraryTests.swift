@@ -38135,7 +38135,79 @@ extension ReaderLibraryTests {
         print("PASS knowledge directory export, hashes, private redaction, restricted attachment, missing file, scope and drift")
     }
 
+    private static func checkKnowledgeCollection() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let source = try makeSourcePDF(in: root, "first.pdf", text: "First")
+        let first = try await library.importBook(from: source)
+        let second = try await library.importBook(from: makeSourcePDF(in: root, "second.pdf", text: "Second"))
+        let third = try await library.importBook(from: makeSourcePDF(in: root, "third.pdf", text: "Third"))
+        let absent = try await library.importBook(from: makeSourcePDF(in: root, "missing.pdf", text: "Missing"))
+        let lockedURL = root.appending(path: "encrypted.pdf")
+        guard PDFDocument(url: source)!.write(to: lockedURL, withOptions: [
+            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
+        ]) else { fatalError() }
+        let locked = try await library.importBook(from: lockedURL)
+        let group = try await library.addCollection(name: "研究资料")
+        let empty = try await library.addCollection(name: "空收藏")
+        let collections = try await library.knowledgeCollections(scope: scope)
+        precondition(Set(collections.map(\.id)) == [group.id, empty.id])
+        try await library.addBooks([first.id, second.id, locked.id, absent.id, third.id, first.id], to: group.id)
+        let note = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "保留", source: Data("正文".utf8))
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "资料库",
+            members: [.book(first.id, 0), .note(note.noteID)])
+        let blank = try await library.previewKnowledgeCollection(scope: scope, collection: empty, base: base)
+        let same = try await library.addKnowledgeCollection(scope: scope, preview: blank)
+        precondition(blank.rows.isEmpty && same == base)
+        let initial = try await library.previewKnowledgeCollection(scope: scope, collection: group, base: base)
+        precondition(initial.additions.count == 3 && initial.existing == 1 && initial.skipped == 1)
+        let absentURL = try await library.file(for: absent)
+        try FileManager.default.removeItem(at: absentURL)
+        do {
+            _ = try await library.addKnowledgeCollection(scope: scope, preview: initial)
+            fatalError("Accepted stale preview after loss of a file")
+        } catch is ReaderKnowledgeError {}
+        let beforeMove = try await library.previewKnowledgeCollection(scope: scope, collection: group, base: base)
+        precondition(beforeMove.rows.map(\.status) == [.existing, .add, .restricted, .unavailable, .add])
+        try await library.moveBook(third.id, to: .before(second.id), in: group.id)
+        do {
+            _ = try await library.addKnowledgeCollection(scope: scope, preview: beforeMove)
+            fatalError("Accepted reordered collection")
+        } catch is ReaderKnowledgeError {}
+        let latest = try await library.previewKnowledgeCollection(scope: scope, collection: group, base: base)
+        precondition(latest.additions.map(\.member) == [.book(third.id, 0), .book(second.id, 0)])
+        do {
+            _ = try await library.addKnowledgeCollection(scope: UUID(), preview: latest)
+            fatalError("Accepted another account")
+        } catch ReaderFailure.cloudAccountChanged {}
+        let updated = try await library.addKnowledgeCollection(scope: scope, preview: latest)
+        precondition(updated.revision == base.revision + 1 && updated.entries.starts(with: base.entries))
+        precondition(updated.entries.dropFirst(base.entries.count).map(\.member) == latest.additions.map(\.member))
+        do {
+            _ = try await library.addKnowledgeCollection(scope: scope, preview: latest)
+            fatalError("Accepted an obsolete base")
+        } catch is ReaderKnowledgeError {}
+        let repeated = try await library.previewKnowledgeCollection(scope: scope, collection: group, base: updated)
+        let unchanged = try await library.addKnowledgeCollection(scope: scope, preview: repeated)
+        precondition(repeated.existing == 3 && repeated.skipped == 2 && unchanged == updated)
+        try await library.deleteCollection(group.id)
+        do {
+            _ = try await library.addKnowledgeCollection(scope: scope, preview: repeated)
+            fatalError("Accepted a deleted collection")
+        } catch is ReaderKnowledgeError {}
+        let reopened = ReaderLibrary(root: root)
+        let key = try await reopened.researchLocation().scope
+        let catalog = try await reopened.knowledgeCatalog(scope: key)
+        precondition(catalog.0 == [updated])
+        print("PASS knowledge collection order, skip reasons, stale previews, account, stable identity and independent membership")
+    }
+
     private static func checkKnowledge() async throws {
+        try await checkKnowledgeCollection()
         try await checkKnowledgeExport()
         checkAIAnswerCitations()
         try await checkKnowledgeQuestion()
