@@ -6180,6 +6180,26 @@ extension ReaderLibrary {
         }
     }
 
+    func saveWebEvidence(scope: UUID, base: ReaderKnowledgeBase, page: ReaderWebSnapshot) throws -> ReaderKnowledgeBase {
+        let db = try knowledgeDatabase(scope)
+        return try db.transaction {
+            guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
+            try Task.checkCancellation()
+            for entry in base.entries {
+                guard case .web(let id) = entry.member, let old = try? db.snapshot(id) else { continue }
+                if old.url == page.url && old.text.utf8.elementsEqual(page.text.utf8) &&
+                    abs(old.captured.timeIntervalSince(page.captured)) < 0.001 { return base }
+            }
+            try db.insertSnapshot(page)
+            var updated = base
+            updated.entries.append(.init(id: UUID(), member: .web(page.id)))
+            updated.revision += 1
+            try db.writeKnowledge(updated, id: updated.id)
+            try Task.checkCancellation()
+            return updated
+        }
+    }
+
     func registerWebSnapshot(scope: UUID, page: ReaderWebSnapshot) throws {
         let db = try knowledgeDatabase(scope)
         try db.transaction {
@@ -6577,6 +6597,11 @@ extension ReaderLibrary {
         var result = ReaderKnowledgeResults()
         for entry in entries {
             try Task.checkCancellation()
+            func checkName(_ title: String) {
+                if !filter.ocrOnly && ReaderSearchText.normalize(title).contains(normalized) {
+                    result.names.append(.init(id: entry.member, title: title))
+                }
+            }
             func add(_ source: String, _ title: String, _ revision: String, _ unit: Int, _ passage: Int,
                      _ anchor: String, _ match: NSRange) {
                 guard let range = Range(match, in: source) else { return }
@@ -6604,9 +6629,10 @@ extension ReaderLibrary {
                     continue
                 }
                 guard filter.accepts(.ready) else { continue }
+                checkName(page.title)
                 let version = snapshotVersion(page)
                 result.coverage.append("\(page.title) · 已检索静态正文")
-                for hit in ReaderSearchText.hits(in: page.text, normalizedQuery: normalized, unit: 0, passage: 0, limit: 12) {
+                for hit in try db.webHits(page, revision: version, query: normalized) {
                     add(page.text, page.title, version, 0, 0, page.url.absoluteString, hit.range)
                 }
             case .note(let id):
@@ -6622,6 +6648,7 @@ extension ReaderLibrary {
                     continue
                 }
                 guard filter.accepts(.ready) else { continue }
+                checkName(note.displayTitle)
                 result.coverage.append("\(note.displayTitle) · 正文已检索")
                 let firstHit = result.hits.count
                 for hit in hits where hit.noteID == id {
@@ -6641,6 +6668,7 @@ extension ReaderLibrary {
                     let ocr = try knowledgeOCR(source)
                     let coverage = try bookCoverage(source, ocr: ocr, db: db)
                     guard filter.accepts(coverage.state) else { continue }
+                    checkName(title)
                     let gap = filter.ocrOnly && !ocr.unavailable && ocr.passages.isEmpty ? " · 无 OCR 文字" : ""
                     result.coverage.append("\(title) · \(coverage.summary)\(gap)")
                     guard coverage.searchable > 0 else { continue }

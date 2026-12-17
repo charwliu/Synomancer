@@ -28,6 +28,8 @@ struct ResearchView: View {
     @State private var translations = false
     @State private var archive: ResearchArchive?
     @State private var citedPage: ReaderWebSnapshot?
+    @State private var evidencePage: ReaderWebSnapshot?
+    @State private var evidenceBases = [ReaderKnowledgeBase]()
     @State private var deleting: ResearchRun?
     @State private var feedback: String?
 
@@ -65,6 +67,20 @@ struct ResearchView: View {
         }
         .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
         .sheet(isPresented: $translations) { BookTranslationView(initial: nil) }
+        .confirmationDialog("保存网页片段到知识库", isPresented: Binding(get: { evidencePage != nil },
+            set: { if !$0 { evidencePage = nil } }), titleVisibility: .visible, presenting: evidencePage) { page in
+            ForEach(evidenceBases) { base in
+                Button(base.name) {
+                    launch {
+                        guard let scope else { throw ReaderFailure.cloudAccountChanged }
+                        let updated = try await ReaderLibrary.shared.saveWebEvidence(scope: scope, base: base, page: page)
+                        feedback = updated == base ? "已包含此网页片段。" : "已保存至「\(base.name)」。"
+                    }
+                }
+            }
+        } message: { page in
+            Text(verbatim: page.url.absoluteString + " · 只保存此片段，不重新联网。")
+        }
         .sheet(item: $citedPage) { ReaderSnapshotView(page: $0, scope: scope) }
         .sheet(item: $archive) { snapshot in
             VStack {
@@ -112,6 +128,8 @@ struct ResearchView: View {
         .onReceive(NotificationCenter.default.publisher(for: ReaderLibrary.partitionChanged).receive(on: RunLoop.main)) { _ in
             work?.cancel()
             citedPage = nil
+            evidencePage = nil
+            evidenceBases = []
             runs = []
             editing = nil
             archive = nil
@@ -240,6 +258,19 @@ struct ResearchView: View {
                 else {
                     DisclosureGroup(source.title) {
                         Text(verbatim: source.text).textSelection(.enabled)
+                        if let origin = source.web {
+                            Button("保存此网页片段到知识库…") {
+                                launch {
+                                    guard let scope else { throw ReaderFailure.cloudAccountChanged }
+                                    let bases = try await ReaderLibrary.shared.knowledgeCatalog(scope: scope).0
+                                    try Task.checkCancellation()
+                                    guard !bases.isEmpty else { throw ResearchFailure("请先创建知识库。") }
+                                    evidenceBases = bases
+                                    evidencePage = try ReaderWebSnapshot(address: origin.url.absoluteString,
+                                        title: source.title, text: source.text, captured: origin.fetched, fetched: true)
+                                }
+                            }.disabled(work != nil)
+                        }
                         if let ref = source.reference, case .web = ref.entry.member {
                             Button("打开引用时的网页快照") {
                                 launch {

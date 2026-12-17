@@ -1081,8 +1081,10 @@ struct ReaderLibraryView: View {
     private var libraryRows: some View {
         shelf("All Books", icon: "books.vertical", tag: .all)
         shelf("书籍目录", icon: "folder", tag: .bookFolder)
-        Button("知识库", systemImage: "books.vertical") { knowledgeAccount = cloud.libraryRevision }
-            .buttonStyle(.plain)
+        if ReaderKnowledgeView.supported {
+            Button("知识库", systemImage: "books.vertical") { knowledgeAccount = cloud.libraryRevision }
+                .buttonStyle(.plain)
+        }
         Button("PARA 分组", systemImage: "square.grid.2x2") { paraRequest = .init(member: nil) }
             .buttonStyle(.plain)
         shelf("Continue Reading", icon: "book", tag: .reading)

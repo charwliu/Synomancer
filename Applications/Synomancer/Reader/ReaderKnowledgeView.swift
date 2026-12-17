@@ -78,6 +78,13 @@ struct ReaderKnowledgeFilters: View {
 }
 
 struct ReaderKnowledgeView: View {
+    static var supported: Bool {
+        #if os(macOS)
+        true
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad
+        #endif
+    }
     let account: UUID
     let open: (ReaderPARA.Destination) -> Void
     private let library = ReaderLibrary.shared
@@ -85,6 +92,7 @@ struct ReaderKnowledgeView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var scope: UUID?
     @State private var bases = [ReaderKnowledgeBase]()
+    @State private var baseQuery = ""
     @State private var items = [ReaderKnowledgeItem]()
     @State private var base: ReaderKnowledgeBase?
     @State private var editing = false
@@ -146,7 +154,8 @@ struct ReaderKnowledgeView: View {
                     Button("新建知识库") { edit() }.disabled(scope == nil)
                     Button("刷新") { run { try await reload() } }
                 }
-                List(bases) { value in
+                TextField("按名称查找知识库", text: $baseQuery).textFieldStyle(.roundedBorder)
+                List(bases.filter { baseQuery.isEmpty || $0.name.localizedStandardContains(baseQuery) }) { value in
                     Button { select(value) } label: {
                         HStack {
                             Text(verbatim: value.name)
@@ -280,7 +289,9 @@ struct ReaderKnowledgeView: View {
                 }
             } else if results == nil {
                 HStack {
-                    Text("包含已有 OCR 缓存，局部识别可能遗漏文字。").font(.caption)
+                    let ready = coverage.values.filter { $0.state == .ready || $0.state == .partial }.count
+                    let missing = coverage.values.filter { $0.state == .unavailable }.count
+                    Text("可检索 \(ready) · 待处理或未覆盖 \(value.entries.count - ready - missing) · 不可访问 \(missing) · OCR 可能不完整").font(.caption)
                     Spacer()
                     Button("刷新状态") { refresh = UUID() }
                 }
@@ -304,6 +315,13 @@ struct ReaderKnowledgeView: View {
             }
             List {
                 if let results {
+                    if !results.names.isEmpty {
+                        Section("名称匹配 · 不作为正文证据") {
+                            ForEach(results.names) { item in
+                                Button { show(item.id) } label: { Text(verbatim: item.title) }
+                            }
+                        }
+                    }
                     Section("覆盖范围") {
                         ForEach(results.coverage.indices, id: \.self) { Text(verbatim: results.coverage[$0]) }
                     }

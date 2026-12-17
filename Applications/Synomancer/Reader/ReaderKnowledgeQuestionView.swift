@@ -19,6 +19,8 @@ struct ReaderKnowledgeQuestionView: View {
     @State private var models = [Model]()
     @State private var destination: Destination?
     @State private var question = ""
+    @State private var followUp = ""
+    @State private var saving = false
     @State private var selection = Set<UUID>()
     @State private var preview: ReaderKnowledgeQuestion?
     @State private var answer: ReaderKnowledgeQuestion.Answer?
@@ -67,6 +69,11 @@ struct ReaderKnowledgeQuestionView: View {
         .frame(minWidth: 560, idealWidth: 680, minHeight: 520, idealHeight: 650)
         #endif
         .interactiveDismissDisabled(work != nil)
+        .sheet(isPresented: $saving) {
+            if let preview, let answer {
+                KnowledgeAnswerSaveView(request: preview, answer: answer)
+            }
+        }
         .task { await discover() }
         .onDisappear { work?.cancel() }
         .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
@@ -135,6 +142,13 @@ struct ReaderKnowledgeQuestionView: View {
             List {
                 coverage
                 Section("问题") { Text(verbatim: request.question) }
+                if !request.history.isEmpty {
+                    Section("将一并发送的历史对话") {
+                        ForEach(request.history.indices, id: \.self) { index in
+                            Text(verbatim: request.history[index].question + "\n" + request.history[index].answer)
+                        }
+                    }
+                }
                 Section("所选原文 · \(request.hits.count) 个片段") {
                     ForEach(request.hits.indices, id: \.self) { index in
                         passage(request.hits[index], number: index + 1)
@@ -170,7 +184,31 @@ struct ReaderKnowledgeQuestionView: View {
 
     private func reply(_ response: ReaderKnowledgeQuestion.Answer, request: ReaderKnowledgeQuestion) -> some View {
         List {
+            if !request.history.isEmpty {
+                DisclosureGroup("本次对话 · 前 \(request.history.count) 轮") {
+                    ForEach(request.history.indices, id: \.self) { index in
+                        Text(verbatim: request.history[index].question).bold()
+                        Text(verbatim: request.history[index].answer).textSelection(.enabled)
+                    }
+                }
+            }
             Section("问题") { Text(verbatim: request.question) }
+            Section("继续使用相同片段与模型") {
+                TextField("追问", text: $followUp, axis: .vertical)
+                Button("预览追问和历史消息") {
+                    do {
+                        let next = try ReaderKnowledgeQuestion(scope: scope, base: base, query: query, filter: filter,
+                            hits: request.hits, coverage: request.coverage, destination: request.destination,
+                            question: followUp, history: request.history + [.init(question: request.question, answer: response.markdown)])
+                        preview = next
+                        answer = nil
+                        expanded = nil
+                        followUp = ""
+                        issue = nil
+                    } catch { issue = error.localizedDescription }
+                }.disabled(work != nil || followUp.isEmpty)
+                Button("预览保存到笔记…") { saving = true }.disabled(work != nil)
+            }
             Section("回答") {
                 Text(verbatim: response.markdown).textSelection(.enabled)
                 if response.review.mismatched { Text("引文与原文不符，相关出处已停用。").foregroundStyle(.orange) }
@@ -263,6 +301,54 @@ struct ReaderKnowledgeQuestionView: View {
             defer { work = nil }
             do { try await action() }
             catch is CancellationError {}
+            catch { issue = error.localizedDescription }
+        }
+    }
+}
+
+private struct KnowledgeAnswerSaveView: View {
+    let request: ReaderKnowledgeQuestion
+    let answer: ReaderKnowledgeQuestion.Answer
+    @Environment(\.dismiss) private var dismiss
+    @State private var notes = [ReaderNoteRevision]()
+    @State private var selected: UUID?
+    @State private var note = UUID()
+    @State private var revision = UUID()
+    @State private var busy = false
+    @State private var issue: String?
+    private var target: ReaderNoteRevision? { notes.first { $0.id == selected } }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Picker("保存到", selection: $selected) {
+                Text("新建普通笔记").tag(nil as UUID?)
+                ForEach(notes) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+            }
+            Text("普通笔记可能同步。回答按纯文本保存，保留来源清单。").foregroundStyle(.secondary)
+            ScrollView { Text(verbatim: request.noteText(answer, target: target)).textSelection(.enabled) }
+            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+            HStack {
+                Button("取消") { dismiss() }
+                Spacer()
+                Button("确认保存") {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            try await ReaderLibrary.shared.saveKnowledgeAnswer(request, answer: answer, target: target,
+                                                                               note: note, revision: revision)
+                            dismiss()
+                        } catch { issue = error.localizedDescription }
+                    }
+                }
+            }
+        }
+        .disabled(busy).interactiveDismissDisabled(busy).padding()
+        #if os(macOS)
+        .frame(minWidth: 500, minHeight: 420)
+        #endif
+        .task {
+            do { notes = try await ReaderLibrary.shared.answerTargets(scope: request.scope) }
             catch { issue = error.localizedDescription }
         }
     }

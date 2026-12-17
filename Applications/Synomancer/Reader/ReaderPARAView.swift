@@ -65,6 +65,8 @@ struct ReaderPARAView: View {
     @State private var work: Task<Void, Never>?
     @State private var snapshot: ReaderWebSnapshot?
     @State private var jump: ReaderKnowledgeJump?
+    @State private var asking = false
+    @State private var citedHit: ReaderKnowledgeHit?
     @State private var knowledge: ReaderKnowledgeBase?
     @State private var searchFilter = ReaderKnowledgeFilter()
     @State private var results: ReaderKnowledgeResults?
@@ -124,6 +126,22 @@ struct ReaderPARAView: View {
         .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 600)
         #endif
         .sheet(item: $jump) { $0 }
+        .sheet(isPresented: $asking, onDismiss: {
+            if let hit = citedHit {
+                citedHit = nil
+                run {
+                    guard let scope = catalog?.scope else { return }
+                    let location = try await library.knowledgeLocation(scope: scope, hit: hit)
+                    guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                    jump = .init(location: location, scope: scope, account: account)
+                }
+            }
+        }) {
+            if let scope = catalog?.scope, let knowledge, let results {
+                ReaderKnowledgeQuestionView(account: account, scope: scope, base: knowledge, query: query,
+                    filter: searchFilter, results: results) { citedHit = $0 }
+            }
+        }
         .sheet(item: $snapshot) { ReaderSnapshotView(page: $0, scope: catalog?.scope) }
         .sheet(item: $comparing, onDismiss: {
             if let comparisonNote, account == cloud.libraryRevision {
@@ -370,6 +388,9 @@ struct ReaderPARAView: View {
                         results = try await library.searchKnowledge(scope: scope, base: base, query: query, filter: searchFilter)
                     }
                 }.disabled(query.isEmpty)
+                if results?.hits.isEmpty == false {
+                    Button("选片段提问…") { asking = true }
+                }
                 #if os(macOS)
                 if request.scope != nil {
                     Button("在知识库中查看") { dismiss(); open(.knowledge(base)) }
@@ -378,6 +399,9 @@ struct ReaderPARAView: View {
             }
             List {
                 if let results {
+                    ForEach(results.names) { item in
+                        Text("名称匹配 · \(item.title)（非正文证据）")
+                    }
                     ForEach(results.hits) { hit in
                         VStack(alignment: .leading) {
                             Button {
@@ -426,6 +450,7 @@ struct ReaderPARAView: View {
             let destination = try await library.paraDestination(scope: scope, member: member)
             guard account == cloud.libraryRevision, !Task.isCancelled else { return }
             if case .knowledge(let base) = destination {
+                guard ReaderKnowledgeView.supported else { throw ReaderKnowledgeError("请在 Mac 或 iPad 上打开知识库。") }
                 knowledge = base
                 searchFilter = .init()
                 query = ""

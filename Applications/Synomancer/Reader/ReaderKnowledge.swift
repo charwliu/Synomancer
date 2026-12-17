@@ -44,6 +44,7 @@ struct ReaderKnowledgeHit: Identifiable, Sendable {
 }
 
 struct ReaderKnowledgeResults: Sendable {
+    var names: [ReaderKnowledgeItem] = []
     var hits: [ReaderKnowledgeHit] = []
     var coverage: [String] = []
 }

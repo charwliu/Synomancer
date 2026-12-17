@@ -38019,6 +38019,12 @@ extension ReaderLibraryTests {
         for invalid in [[], [note, note], [note, repeated], Array(repeating: note, count: 9)] {
             do { _ = try request(invalid); fatalError() } catch is ReaderKnowledgeError {}
         }
+        let named = try await library.searchKnowledge(scope: scope, base: base, query: "不发送的标题")
+        precondition(named.hits.isEmpty && named.names.map(\.id) == [.note(id)])
+        let followup = try ReaderKnowledgeQuestion(scope: scope, base: base, query: "区", filter: .init(),
+            hits: [note], coverage: search.coverage, destination: target, question: "再说一次",
+            history: [.init(question: "前问", answer: "前答")])
+        precondition(followup.payload.contains("前答"))
         let single = try request([note])
         precondition(!single.payload.contains("南区") && !single.payload.contains("不发送的标题"))
         let both = try request([note, web])
@@ -38027,6 +38033,17 @@ extension ReaderLibraryTests {
             return "<think>hidden</think>\n\n“北区下降 20%” [[S1]]\n\n“南区上升 10%” [[S2]]"
         }
         precondition(!valid.markdown.contains("hidden") && valid.review.numbers == [1, 2])
+        let savedID = UUID(), savedRevision = UUID()
+        for _ in 0..<2 {
+            try await library.saveKnowledgeAnswer(both, answer: valid, target: nil, note: savedID, revision: savedRevision)
+        }
+        let saved = try await library.answerTargets(scope: scope).filter { $0.noteID == savedID }
+        precondition(saved.count == 1 && saved[0].markdown.contains("AI 回答") && !saved[0].markdown.contains("hidden"))
+        let empty = try await library.saveKnowledge(scope: scope, previous: nil, name: "证据", members: [])
+        let received = try await library.saveWebEvidence(scope: scope, base: empty,
+            page: ReaderWebSnapshot(address: page.url.absoluteString, title: page.title, text: page.text, captured: page.captured))
+        let identical = try await library.saveWebEvidence(scope: scope, base: received, page: page)
+        precondition(identical == received && received.entries.count == 1)
         #if KNOWLEDGE_MODEL_TEST
         let cache = SpeechCacheAccess.Configuration(path: CommandLine.arguments[2], bookmark: nil)
         let model = CommandLine.arguments[3]

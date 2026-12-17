@@ -3120,6 +3120,20 @@ extension ReaderDatabase {
         }
     }
 
+    func webHits(_ page: ReaderWebSnapshot, revision: String, query: String) throws -> [ReaderSearchHit] {
+        try prepareSearchSchema()
+        let key = "web:" + revision
+        try transaction {
+            try writeSearchUnit(0, passages: [.init(text: page.text)], corpus: key)
+        }
+        var hits = [ReaderSearchHit]()
+        try scanSearchPassages(query, corpus: key, unit: 0) { _, _, source in
+            hits = ReaderSearchText.hits(in: source.text, normalizedQuery: query, unit: 0, passage: 0, limit: 12)
+            return false
+        }
+        return hits
+    }
+
     func snapshotItems() throws -> [ReaderKnowledgeItem] {
         try prepareKnowledgeSources()
         return try withStatement("SELECT id,title,captured FROM reader_web_snapshots") { statement in
