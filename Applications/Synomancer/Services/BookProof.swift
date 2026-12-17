@@ -1,4 +1,4 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import Foundation
 
 /// One approved batch contains exactly one numbered paragraph and the frozen glossary.

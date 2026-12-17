@@ -76,6 +76,8 @@ struct BookTranslationView: View {
     @State private var models = [String]()
     @State private var model = ""
     @State private var glossary = ""
+    @State private var changingTerms: BookTranslation?
+    @State private var nextTerms = ""
     @State private var busy = false
     @State private var message: String?
     @State private var subscription: UUID?
@@ -97,6 +99,7 @@ struct BookTranslationView: View {
         let config: BookTranslation.Configuration
         let blocks: [BookTranslation.Block]
         let fromPad: Bool
+        var affected: [Int]? = nil
     }
 
     var body: some View {
@@ -179,6 +182,20 @@ struct BookTranslationView: View {
             }
         }
         .padding(onClose == nil ? 20 : 10).frame(width: onClose == nil ? 660 : nil, height: onClose == nil && chat == nil ? 570 : nil)
+        .sheet(item: $changingTerms) { job in
+            VStack(alignment: .leading) {
+                Text("术语新版本").font(.headline)
+                Text("旧任务和人工修订保留。新版本按新术语表重译全书。相同配置会定位已有版本。")
+                TextEditor(text: $nextTerms)
+                HStack {
+                    Button("取消") { changingTerms = nil }
+                    Button("预览受影响段落") {
+                        changingTerms = nil
+                        previewTerms(job, nextTerms)
+                    }.disabled(nextTerms == job.config.glossary || nextTerms.utf8.count > 4096)
+                }
+            }.padding().frame(width: 520, height: 360)
+        }
         .sheet(item: $proof, onDismiss: { rows = [] }) { job in
             if let scope { BookProofView(job: job, blocks: rows, scope: scope) }
         }
@@ -225,7 +242,14 @@ struct BookTranslationView: View {
                 ScrollView { Text(verbatim: item.config.glossary.isEmpty ? "无术语表" : item.config.glossary) }
                     .frame(maxHeight: 100)
             }
-            Text(verbatim: item.config.model + " · 简体中文")
+            Text(verbatim: item.config.model + " · 简体中文 · " + item.config.template)
+            if let affected = item.affected {
+                Text("变更术语命中 \(affected.count) 段，列出前 30 个段号")
+                Text(verbatim: affected.prefix(30).map(String.init).joined(separator: "、"))
+            }
+            if !item.fromPad, !item.config.glossary.isEmpty {
+                ScrollView { Text(verbatim: item.config.glossary) }.frame(maxHeight: 90)
+            }
             Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。")
             Text(verbatim: workspace.map { "Markdown 工作目录 " + $0.path } ?? "将保存在当前账户的本机数据库。")
             Text("仅生成未校对稿。完成后选择目录导出 A4 LaTeX 工程，PDF 待编译。相同配置将定位已有任务，暂停或取消的任务需手动恢复。")
@@ -243,6 +267,12 @@ struct BookTranslationView: View {
             Text(verbatim: "\(job.id) · \(job.config.model)").font(.caption).textSelection(.enabled)
             ProgressView(value: Double(job.completed), total: Double(max(1, job.total)))
             Text("\(job.phase.rawValue) · 已处理 \(job.completed)/\(job.total) 段 · 逐段提示 \(job.issues) 项")
+            if chat == nil {
+                Button("修改术语并另建版本…") {
+                    nextTerms = job.config.glossary
+                    changingTerms = job
+                }
+            }
             if let execution = job.execution { LiveTranslationStatus(execution: execution).id(execution) }
             if job.completed > 0 && job.phase != .cancelled {
                 Button("另存 iPad 接力文件（含译文和术语表）…") { sendToPad(job) }
@@ -387,6 +417,26 @@ struct BookTranslationView: View {
             let template = source.document.format == .pdf ? "pdf-layout-v1" : (source.document.format == .epub ? "epub-v5" : "tables-v4")
             message = try await checked().reextract(job, blocks: blocks, catalog: catalog, template: template, action: UUID())
             refreshed = UUID()
+        }
+    }
+
+    private func previewTerms(_ job: BookTranslation, _ terms: String) {
+        guard let scope else { return }
+        perform {
+            let old = job.config
+            let source = try await TranslationSource.open(old.book, generation: old.generation, scope: scope)
+            guard source.document.key == old.revision else { throw ReaderFailure.externalBookChanged }
+            let blocks = try await source.blocks()
+            let changed = Set(old.glossary.components(separatedBy: .newlines))
+                .symmetricDifference(terms.components(separatedBy: .newlines))
+                .map { $0.components(separatedBy: "=")[0].trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let affected = blocks.filter { block in
+                changed.contains { block.source.localizedStandardContains($0) }
+            }.map { $0.id + 1 }
+            let config = BookTranslation.Configuration(book: old.book, generation: old.generation,
+                revision: old.revision, model: old.model, glossary: terms, target: old.target, template: old.template)
+            preview = TranslationPreview(source: source, config: config, blocks: blocks, fromPad: false, affected: affected)
         }
     }
 

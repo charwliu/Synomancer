@@ -1,5 +1,6 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BookProofView: View {
     let job: BookTranslation
@@ -26,7 +27,28 @@ struct BookProofView: View {
     private var row: BookProof.Row { rows[index] ?? .init(id: index) }
     private var option: ResearchRemote.Option? { choices.first { $0.id == selected } }
 
+    @State private var choosingFolder = false
+    @State private var requests = [BookProof.Preview]()
+    @State private var showingBatch = false
+    @State private var batch: Task<Void, Never>?
+
     var body: some View {
+        #if os(iOS)
+        ScrollView([.horizontal, .vertical]) { panel }
+            .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+                perform {
+                    let folder = try result.get()
+                    let access = folder.startAccessingSecurityScopedResource()
+                    defer { if access { folder.stopAccessingSecurityScopedResource() } }
+                    try await publish(folder)
+                }
+            }
+        #else
+        panel
+        #endif
+    }
+
+    private var panel: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("校对与修订").font(.title2.bold())
@@ -37,6 +59,11 @@ struct BookProofView: View {
                     .sheet(isPresented: $reviewing) {
                         TranslationCoverageView(job: job, blocks: blocks, scope: scope, revisions: rows, edit: { index = $0 })
                     }
+                if batch != nil {
+                    Button("停止后续发送") { batch?.cancel() }
+                } else if let option {
+                    Button("预览最多 5 段…") { prepareBatch(option) }.disabled(sending)
+                }
                 Button("刷新") { perform { try await refresh() } }
                 Button("关闭") { dismiss() }
             }
@@ -49,7 +76,7 @@ struct BookProofView: View {
                 }
                 Stepper("全书上限 \(cap) 词元", value: $cap, in: 5000...1000000, step: 5000)
             }
-            Text("已使用 \(budget.used) · 在途及待确认 \(budget.reserved) · 仅在批准本段时应用上限。每次只发送一段及术语表。")
+            Text("已使用 \(budget.used) · 在途及待确认 \(budget.reserved) · 批准时应用上限。每次只发送一段及术语表。")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button("上一段") { index -= 1 }.disabled(index == 0)
@@ -74,6 +101,7 @@ struct BookProofView: View {
             HStack(alignment: .top, spacing: 12) {
                 column("原文", block.originalText)
                 column("本机译稿", block.draftText)
+                #if os(macOS)
                 if let bytes = block.structure?.png, let image = NSImage(data: bytes) {
                     Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 220)
                         .accessibilityLabel(Text(verbatim: block.originalText))
@@ -81,6 +109,13 @@ struct BookProofView: View {
                     column("校对建议", block.fixed ? "不发送至远程模型。" :
                         (row.phase == .pending ? "已暂存，继续后可审核。" : row.suggestion ?? "暂无建议"))
                 }
+                #else
+                if let bytes = block.structure?.png, let image = UIImage(data: bytes) {
+                    Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 220)
+                } else {
+                    column("校对建议", row.phase == .pending ? "已暂存，继续后可审核。" : row.suggestion ?? "暂无建议")
+                }
+                #endif
             }
             if let edited = row.edited {
                 Text("当前修订稿").bold()
@@ -102,6 +137,8 @@ struct BookProofView: View {
         .disabled(busy)
         .onChange(of: index) { message = nil }
         .task { await setup() }
+        .onDisappear { batch?.cancel() }
+        .sheet(isPresented: $showingBatch) { batchPreview }
         .sheet(item: $approval) { preview in approvalSheet(preview) }
         .sheet(item: $editing) { snapshot in
             VStack(alignment: .leading) {
@@ -205,7 +242,11 @@ struct BookProofView: View {
                 let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
                 return try await source.cloudPackage(job, blocks: edition.blocks, edition: edition.label, digest: edition.digest)
             }
+            #if os(macOS)
             Button("另存修订稿") { perform { try await export() } }
+            #else
+            Button("另存修订稿") { choosingFolder = true }
+            #endif
         }.disabled(store == nil)
     }
 
@@ -309,12 +350,86 @@ struct BookProofView: View {
         }
     }
 
+    private func prepareBatch(_ option: ResearchRemote.Option) {
+        guard let store else { return }
+        let target = BookProofRemote.target(option)
+        let start = index
+        perform {
+            try await validate()
+            try BookProofRemote.check(target)
+            try await refresh()
+            var pending = [BookProof.Preview]()
+            for n in start..<min(blocks.count, start + 5) {
+                guard !blocks[n].fixed, blocks[n].translation != nil,
+                      (rows[n]?.phase ?? .ready) == .ready else { continue }
+                let item = try await store.preview(n, target: target, limit: cap)
+                guard item.retry == nil else { throw TranslationFailure("存在待确认用量，请单段处理。") }
+                pending.append(item)
+            }
+            guard !pending.isEmpty else { throw TranslationFailure("当前范围没有未校对段落。") }
+            requests = pending
+            showingBatch = true
+        }
+    }
+
+    @ViewBuilder private var batchPreview: some View {
+        if let first = requests.first {
+            let estimate = requests.reduce(0) { $0 + $1.estimate }
+            VStack(alignment: .leading) {
+                Text(verbatim: first.target.model + " · " + first.target.endpoint.absoluteString)
+                Text("仅按顺序发送以下 \(requests.count) 段。预留合计 \(estimate)，剩余 \(first.budget.remaining)。不自动重试，停止前已发送的请求仍可能计费。")
+                ScrollView {
+                    Text(verbatim: BookProof.instruction)
+                    ForEach(requests) { item in
+                        Text("第 \(item.block + 1) 段").bold()
+                        Text(verbatim: item.prompt).textSelection(.enabled)
+                    }
+                }
+                HStack {
+                    Button("取消") { showingBatch = false }
+                    Button("批准本次范围") { showingBatch = false; sendBatch(requests) }
+                        .disabled(estimate > first.budget.remaining)
+                }
+            }.padding()
+        }
+    }
+
+    private func sendBatch(_ approved: [BookProof.Preview]) {
+        guard let store, !sending else { return }
+        sending = true
+        batch = Task {
+            defer { sending = false; batch = nil }
+            do {
+                for (offset, item) in approved.enumerated() {
+                    try Task.checkCancellation()
+                    let fresh = try await store.preview(item.block, target: item.target, limit: item.budget.limit)
+                    let state = try await store.snapshot()
+                    guard (state.rows[item.block]?.phase ?? .ready) == .ready,
+                          fresh.retry == nil, fresh.prompt == item.prompt,
+                          offset == 0 ? fresh.id == item.id : state.budget.limit == item.budget.limit else {
+                        throw TranslationFailure("内容或预算已变化，请重新预览。")
+                    }
+                    index = item.block
+                    try await BookProofRemote.send(fresh, retry: nil, store: store, validate: validate)
+                    try await refresh()
+                    guard rows[item.block]?.phase == .review else { break }
+                }
+            } catch { message = error.localizedDescription; try? await refresh() }
+        }
+    }
+
+    #if os(macOS)
     private func export() async throws {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         guard await panel.begin() == .OK, let folder = panel.url else { return }
+        try await publish(folder)
+    }
+    #endif
+
+    private func publish(_ folder: URL) async throws {
         try await validate()
         try await refresh()
         let edition = try BookProof.edition(blocks, rows: rows)

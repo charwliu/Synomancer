@@ -17,6 +17,7 @@ struct PadTranslationView: View {
     @State private var filePicker = false
     @State private var preview: Preview?
     @State private var cancelling: BookTranslation?
+    @State private var proof: BookTranslation?
     @State private var reading: BookTranslation?
     @State private var rows = [BookTranslation.Block]()
 
@@ -85,6 +86,9 @@ struct PadTranslationView: View {
             dismiss()
         }
         .sheet(item: $preview) { item in confirmation(item) }
+        .fullScreenCover(item: $proof, onDismiss: { rows = [] }) { job in
+            if let scope, !rows.isEmpty { BookProofView(job: job, blocks: rows, scope: scope) }
+        }
         .sheet(item: $reading, onDismiss: { rows = [] }) { job in
             if let scope { TranslationCoverageView(job: job, blocks: rows, scope: scope) }
         }
@@ -125,6 +129,15 @@ struct PadTranslationView: View {
                         try await input.validate()
                         rows = draft
                         reading = job
+                    }
+                }
+                Button("OpenAI 校对、人工修订与导出…") {
+                    perform {
+                        let input = try await source(job)
+                        let draft = try await checked().draft(job)
+                        try await input.validate()
+                        rows = draft
+                        proof = job
                     }
                 }
                 Button("另存未校对 LaTeX 工程…") { selection = job; folderPicker = true }

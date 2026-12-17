@@ -23,9 +23,7 @@ struct TranslationCoverageView: View {
     let job: BookTranslation
     let blocks: [BookTranslation.Block]
     let scope: UUID
-    #if os(macOS)
     var revisions: [Int: BookProof.Row]?
-    #endif
     var edit: ((Int) -> Void)?
 
     private struct Result: Sendable {
@@ -147,7 +145,7 @@ struct TranslationCoverageView: View {
     }
 
     private func analyze(_ contents: BookTranslation.Catalog) async throws -> Result {
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         if let revisions {
             let rows = try BookProof.edition(blocks, rows: revisions).blocks
             return try await Self.check(job, rows, contents)
