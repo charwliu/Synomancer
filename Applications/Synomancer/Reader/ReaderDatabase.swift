@@ -604,7 +604,7 @@ final class ReaderDatabase {
 
     func inboxPaths(pending: Bool) throws -> [String: String] {
         let sql = pending ? "SELECT target, fingerprint FROM reader_inbox_imports WHERE target IS NOT NULL" :
-            "SELECT relative_path, book_id FROM reader_book_folder_files WHERE relative_path LIKE 'Inbox/%'"
+            "SELECT relative_path, book_id FROM reader_book_folder_files"
         return try withStatement(sql) { statement in
             var result = [String: String]()
             while true {

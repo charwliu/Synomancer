@@ -143,7 +143,7 @@ enum ReaderBookFolder {
         var registered = false
         var fingerprint: String?
         var identity: FileIdentity?
-        var inInbox: Bool { relativePath.hasPrefix("Inbox/") }
+        var inInbox: Bool { location.isEmpty && relativePath.hasPrefix("Inbox/") }
 
         var id: String { relativePath }
         var filename: String { (relativePath as NSString).lastPathComponent }

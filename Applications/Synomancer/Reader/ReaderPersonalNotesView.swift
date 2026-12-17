@@ -2446,6 +2446,10 @@ private struct ReaderNoteEditor: View {
                 HStack {
                     Button("返回笔记") { exportReview = nil }
                     Spacer()
+                    Button("含组稿引用清单导出") {
+                        exportReview = nil
+                        exportNote(approved: review, includeCitations: true)
+                    }
                     Button("继续导出") {
                         exportReview = nil
                         exportNote(approved: review)
@@ -2677,7 +2681,7 @@ private struct ReaderNoteEditor: View {
         }
     }
 
-    private func exportNote(approved: ExportReview? = nil) {
+    private func exportNote(approved: ExportReview? = nil, includeCitations: Bool = false) {
         guard !preparingExport else { return }
         let cloud = ReaderCloudController.shared
         let account = cloud.libraryRevision
@@ -2696,7 +2700,7 @@ private struct ReaderNoteEditor: View {
                         return
                     }
                 }
-                let package = try await library.prepareNoteExport(revision) { attachment in
+                let package = try await library.prepareNoteExport(revision, includeCitations: includeCitations) { attachment in
                     guard await cloud.libraryRevision == account else { throw ReaderFailure.cloudAccountChanged }
                     _ = try await cloud.file(for: attachment, library: library)
                 }

@@ -12,6 +12,7 @@ struct ReaderBookFolderView: View {
         let category: ReaderBookFolder.Location
     }
 
+    @State private var location = ""
     @State private var categories = [ReaderBookFolder.Location]()
     @State private var stopping: ReaderBookFolder.MoveIssue?
     @State private var moveRequest: MoveRequest?
@@ -41,6 +42,7 @@ struct ReaderBookFolderView: View {
             if let listing {
                 VStack(spacing: 0) {
                     HStack {
+                        if !categories.isEmpty || !location.isEmpty { locationMenu }
                         Label(listing.name, systemImage: "folder")
                             .font(.headline)
                             .lineLimit(1)
@@ -62,13 +64,14 @@ struct ReaderBookFolderView: View {
                                 }
                             }
                         }
+                        .disabled(!location.isEmpty)
                         .labelStyle(.iconOnly)
                     }
                     .padding()
                     .disabled(work != nil)
                     if listing.writable {
                         HStack {
-                            Toggle("只看 Inbox", isOn: $inboxOnly)
+                            if location.isEmpty { Toggle("只看 Inbox", isOn: $inboxOnly) }
                             Spacer()
                             Button("登记所选（\(selection.count)）") { registerSelected() }
                                 .disabled(selection.isEmpty)
@@ -93,7 +96,7 @@ struct ReaderBookFolderView: View {
                     } else {
                         List(entries) { entry in
                             HStack {
-                                if listing.writable && entry.inInbox && !entry.registered {
+                                if listing.writable && !entry.registered {
                                     Button {
                                         if !selection.insert(entry.id).inserted { selection.remove(entry.id) }
                                     } label: {
@@ -122,7 +125,7 @@ struct ReaderBookFolderView: View {
                                             }
                                         }
                                         Spacer()
-                                        if listing.writable && entry.inInbox {
+                                        if listing.writable {
                                             Text(entry.registered ? "已登记" : "待登记").font(.caption)
                                         }
                                         if opening == entry.id {
@@ -157,13 +160,14 @@ struct ReaderBookFolderView: View {
                 } description: {
                     Text("设置可写目录收书，或选择只读目录原地阅读。")
                 } actions: {
+                    if !categories.isEmpty || !location.isEmpty { locationMenu }
                     if readOnlyShelf {
                         Button("核验并重新授权书架…") { renewingShelf = true }.disabled(work != nil)
                     } else {
                         Button("设置收书目录…") { explainInbox = true }.disabled(work != nil)
                         Button("选择只读目录…") { writable = false; choosingFolder = true }.disabled(work != nil)
                     }
-                    if unavailable {
+                    if unavailable && location.isEmpty {
                         Button("断开不可用目录") {
                             run {
                                 try await library.unlinkBookFolder()
@@ -241,8 +245,27 @@ struct ReaderBookFolderView: View {
         }
     }
 
+    private var locationMenu: some View {
+        Menu("切换目录") {
+            Button("主目录") { switchFolder("") }
+            ForEach(categories) { category in
+                Button(category.name) { switchFolder(category.id) }
+            }
+        }.disabled(work != nil)
+    }
+
+    private func switchFolder(_ id: String) {
+        run {
+            location = id
+            selection.removeAll()
+            inboxOnly = false
+            listing = nil
+            try await refresh()
+        }
+    }
+
     private func registerSelected() {
-        let chosen = entries.filter { selection.contains($0.id) && $0.inInbox && !$0.registered }
+        let chosen = entries.filter { selection.contains($0.id) && !$0.registered }
         run {
             var failures = [String]()
             for entry in chosen {
@@ -261,14 +284,13 @@ struct ReaderBookFolderView: View {
     private func refresh() async throws {
         let updated: ReaderBookFolder.Listing?
         readOnlyShelf = try await library.hasReadOnlyShelf()
-        do { updated = try await library.bookFolderListing() }
+        categories = try await library.importLocations().filter { !$0.id.isEmpty }
+        do { updated = try await library.bookFolderListing(location: location) }
         catch {
             if !Task.isCancelled { listing = nil; unavailable = true }
             throw error
         }
-        let locations = try await library.importLocations()
         try Task.checkCancellation()
-        categories = locations.filter { !$0.id.isEmpty }
         unavailable = false
         selection.removeAll()
         if updated?.writable != true { inboxOnly = false }

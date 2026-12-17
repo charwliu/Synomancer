@@ -8,6 +8,8 @@ struct ReaderComparisonView: View {
     private let cloud = ReaderCloudController.shared
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ReaderComparison
+    @State private var query = ""
+    @State private var hits = [ReaderComparison.Row]()
     @State private var materials = [ReaderComparison.Material]()
     @State private var work: Task<Void, Never>?
     @State private var issue: String?
@@ -69,6 +71,24 @@ struct ReaderComparisonView: View {
                 TextField("输入需要比较的问题", text: $draft.question, axis: .vertical)
                 Text("可以先保存待查问题。选择项目材料或知识库成员后，核验原文再记录结论。")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("按原文查找项目及知识库笔记") {
+                TextField("查找正文段落", text: $query).onChange(of: query) { hits = [] }
+                Button("检索前 30 个匹配段落") {
+                    let text = query
+                    run {
+                        let result = try await library.comparisonMatches(scope: scope, project: draft.project, query: text)
+                        if text == query { hits = result }
+                    }
+                }.disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                ForEach(hits) { hit in
+                    Button {
+                        draft.rows.append(hit)
+                        hits.removeAll { $0.id == hit.id }
+                    } label: {
+                        Text(verbatim: hit.material.title + " · \(hit.unit) · " + (hit.evidence?.text ?? "")).lineLimit(3)
+                    }.disabled(draft.rows.count >= 64)
+                }
             }
             ForEach($draft.rows) { row in
                 Section { fields(row) } header: {

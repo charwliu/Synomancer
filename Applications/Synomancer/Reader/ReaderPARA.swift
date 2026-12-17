@@ -281,10 +281,12 @@ struct ReaderAssembly: Sendable {
     var title = ""
     var target: UUID?
     var parts = [Part]()
+    var includeArchives = false
 
     struct Preview: Sendable {
         let project: ReaderPARA.Group
         let revision: ReaderNoteRevision
         let added: [Source]
+        var includeArchives = false
     }
 }

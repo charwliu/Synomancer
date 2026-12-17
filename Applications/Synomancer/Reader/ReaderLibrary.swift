@@ -3602,11 +3602,11 @@ actor ReaderLibrary {
         try validateWritingSources(saved)
     }
 
-    func prepareNoteExport(_ revision: ReaderNoteRevision,
+    func prepareNoteExport(_ revision: ReaderNoteRevision, includeCitations: Bool = false,
                            download: (@Sendable (ReaderNoteAttachment) async throws -> Void)? = nil) async throws -> ReaderNoteExport {
         try validatePublicNote(revision)
         let references = ReaderNoteAttachmentReference.read(revision.markdown)
-        guard !references.isEmpty else { return .init(source: revision.source, workspace: nil) }
+        guard includeCitations || !references.isEmpty else { return .init(source: revision.source, workspace: nil) }
         let account = partitionRevision
         let workspace = try ReaderBackupWorkspace()
         let catalog = try Dictionary(uniqueKeysWithValues: noteAttachments(revision.noteID, including: references).map { ($0.id, $0) })
@@ -3649,6 +3649,22 @@ actor ReaderLibrary {
         }
         guard unavailable.isEmpty else { throw ReaderNoteAttachmentError.missing(unavailable.sorted()) }
         try validatePublicNote(revision)
+        if includeCitations {
+            guard !revision.hasUnmappedAssembly, let sources = revision.assemblySources, !sources.isEmpty else {
+                throw ReaderNoteError.invalidExcerpt
+            }
+            let notes = try personalNotes()
+            for source in sources {
+                let cited = try checkAssemblySource(source, in: revision).revision
+                guard let note = notes.first(where: { $0.id == cited.noteID }),
+                      note.versions.count == 1, !note.current.isPrivate, !cited.isPrivate else {
+                    throw ReaderNoteError.unavailable
+                }
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(sources).write(to: workspace.directory.appending(path: "citations.json"), options: .atomic)
+        }
         try revision.source.write(to: workspace.directory.appending(path: "Note.md"), options: .atomic)
         return .init(source: revision.source, workspace: workspace)
     }
@@ -5478,7 +5494,7 @@ actor ReaderLibrary {
         }
     }
 
-    func bookFolderListing() async throws -> ReaderBookFolder.Listing? {
+    func bookFolderListing(location: String = "") async throws -> ReaderBookFolder.Listing? {
         let partition = partitionRevision
         let database = try store()
         var moveIssues = [ReaderBookFolder.MoveIssue]()
@@ -5500,8 +5516,8 @@ actor ReaderLibrary {
             try Task.checkCancellation()
             guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         }
-        guard let folder = try linkedBookFolder() else { return nil }
-        let writable = try database.inboxEnabled()
+        guard let folder = try linkedBookFolder(location) else { return nil }
+        let writable = try location.isEmpty ? database.inboxEnabled() : database.categoryLocations().contains { $0.id == location && $0.writable }
         let paths = writable ? try database.inboxPaths(pending: false) : [:]
         var listing = try await folder.access.coordinatedRead { url, checkCancellation in
             var result = try ReaderBookFolder.list(in: url, checkCancellation: checkCancellation)
@@ -5510,7 +5526,8 @@ actor ReaderLibrary {
                 try checkCancellation()
                 let entry = result.entries[index]
                 result.entries[index].bookmark = folder.bookmark
-                if entry.inInbox, let id = paths[entry.relativePath],
+                result.entries[index].location = location
+                if let id = paths[ReaderBookFolder.Reference(location, entry.relativePath).key],
                    let file = try? ReaderBookFolder.file(entry.relativePath, in: url) {
                     if let identity = try? ReaderBookFolder.FileIdentity(file),
                        (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == id,
@@ -5525,7 +5542,7 @@ actor ReaderLibrary {
         }
         try Task.checkCancellation()
         guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
-        guard try database.bookFolderBookmark() == folder.bookmark else { throw ReaderBookFolder.Failure.unavailable }
+        guard try database.bookFolderBookmark(location) == folder.bookmark else { throw ReaderBookFolder.Failure.unavailable }
         listing.moveIssues = moveIssues
         // Only resume publications that reached the journaled target. Other external files wait for the user.
         for index in listing.entries.indices {
@@ -5876,12 +5893,19 @@ extension ReaderLibrary {
         }
     }
 
-    func assemblyNotes(scope: UUID, project: ReaderPARA.Group) throws -> [ReaderPersonalNote] {
+    func assemblyNotes(scope: UUID, project: ReaderPARA.Group, includeArchives: Bool = false) throws -> [ReaderPersonalNote] {
         let db = try knowledgeDatabase(scope)
         guard project.details.category == .project, !project.details.archived,
               try db.paraGroups().contains(project) else { throw ReaderKnowledgeError("项目已改变，请重新打开。") }
         let notes = Dictionary(uniqueKeysWithValues: try personalNotes().map { ($0.id, $0) })
-        return project.members.compactMap { member in
+        var members = project.members
+        if includeArchives {
+            var seen = Set(members)
+            for group in try db.paraGroups() where group.details.archived {
+                for member in group.members where seen.insert(member).inserted { members.append(member) }
+            }
+        }
+        return members.compactMap { member in
             guard case .note(let id) = member, let note = notes[id], note.versions.count == 1,
                   !note.current.isPrivate else { return nil }
             return note
@@ -5907,9 +5931,10 @@ extension ReaderLibrary {
         }
         var data = parent?.source ?? Data("---\nsynomancer-kind: draft\nproject-id: \(draft.project.id)\n---\n\n# \(literal(title))".utf8)
         var added = [ReaderAssembly.Source]()
+        let sources = draft.includeArchives ? try assemblyNotes(scope: scope, project: draft.project, includeArchives: true) : notes
         for part in draft.parts {
             try Task.checkCancellation()
-            guard let note = notes.first(where: { $0.id == part.noteID }), note.current.id == part.revision,
+            guard let note = sources.first(where: { $0.id == part.noteID }), note.current.id == part.revision,
                   note.current.blocks.indices.contains(part.block) else { throw ReaderNoteError.versionsChanged }
             let evidence = try noteEvidence(note, index: part.block)
             let label = "\(literal(note.displayTitle)) · \(evidence.citation.target.label) · 修订 \(part.revision.uuidString.prefix(12)) · \(part.id.uuidString.prefix(8))"
@@ -5929,7 +5954,7 @@ extension ReaderLibrary {
                                                title: title, source: data, assembly: added)
         _ = try revision.encodedForStorage()
         for source in added { _ = try checkAssemblySource(source, in: revision) }
-        return .init(project: draft.project, revision: revision, added: added)
+        return .init(project: draft.project, revision: revision, added: added, includeArchives: draft.includeArchives)
     }
 
     private func checkAssemblySource(_ source: ReaderAssembly.Source, in revision: ReaderNoteRevision) throws -> ReaderCitedNote {
@@ -6032,9 +6057,10 @@ extension ReaderLibrary {
                 guard let parent = notes.first(where: { $0.id == revision.noteID }), [parent.current.id] == revision.parents
                 else { throw ReaderKnowledgeError("目标已改变，请返回重新预览或另存为新草稿。") }
             }
+            let sources = preview.includeArchives ? try assemblyNotes(scope: scope, project: preview.project, includeArchives: true) : notes
             for source in preview.added {
                 let old = try checkAssemblySource(source, in: revision).revision
-                guard let note = notes.first(where: { $0.id == old.noteID }) else { throw ReaderNoteError.unavailable }
+                guard let note = sources.first(where: { $0.id == old.noteID }) else { throw ReaderNoteError.unavailable }
                 if note.current.id != old.id && !acceptHistorical { throw ReaderAssembly.Changed() }
             }
             try saveNoteRevision(revision, in: db)
@@ -6077,6 +6103,27 @@ extension ReaderLibrary {
             }
         }
         return choices
+    }
+
+    func comparisonMatches(scope: UUID, project: ReaderPARA.Group, query: String) throws -> [ReaderComparison.Row] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+        let materials = try comparisonMaterials(scope: scope, project: project)
+        let notes = Dictionary(uniqueKeysWithValues: try personalNotes().map { ($0.id, $0) })
+        var matches = [ReaderComparison.Row]()
+        for material in materials {
+            guard case .note(let id) = material.member, let note = notes[id],
+                  note.versions.count == 1, !note.current.isPrivate else { continue }
+            for index in note.current.blocks.indices {
+                try Task.checkCancellation()
+                let block = note.current.blocks[index]
+                guard String(decoding: note.current.source[block.start..<block.end], as: UTF8.self).localizedStandardContains(text),
+                      let evidence = try? noteEvidence(note, index: index), evidence.text.localizedStandardContains(text) else { continue }
+                matches.append(.init(material: material, unit: index + 1, evidence: evidence))
+                if matches.count == 30 { return matches }
+            }
+        }
+        return matches
     }
 
     func comparisonEvidence(scope: UUID, project: ReaderPARA.Group,

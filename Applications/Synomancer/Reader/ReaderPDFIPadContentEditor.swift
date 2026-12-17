@@ -46,7 +46,14 @@ struct ReaderPDFIPadContentEditor: View {
     @State private var resizeImage = false
     @State private var selectingLine = false
     @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
-    @State private var redactionRegions: [ReaderPDFPageContent.Region] = []
+    @State private var manualMarks: [ReaderPDFPageContent.Region] = []
+    @State private var query = ""
+    @State private var matches = [[ReaderPDFPageContent.Region]]()
+    @State private var marked = Set<[ReaderPDFPageContent.Region]>()
+    @State private var cursor = 0
+    private var redactionRegions: [ReaderPDFPageContent.Region] {
+        Array(Set(manualMarks).union(marked.flatMap { $0 }))
+    }
     @State private var drag: CGRect?
 
     private struct TextDraft: Identifiable {
@@ -82,6 +89,13 @@ struct ReaderPDFIPadContentEditor: View {
                     if let region = imageTarget?.region, let rect = screenBounds(region) {
                         context.stroke(Path(rect), with: .color(.accentColor), lineWidth: 1.5)
                     }
+                    if matches.indices.contains(cursor) {
+                        for region in matches[cursor] {
+                            if let rect = screenBounds(region) {
+                                context.stroke(Path(rect), with: .color(.blue), lineWidth: 2)
+                            }
+                        }
+                    }
                     for region in redactionRegions {
                         if let rect = screenBounds(region) {
                             context.fill(Path(rect), with: .color(.red.opacity(0.22)))
@@ -116,7 +130,9 @@ struct ReaderPDFIPadContentEditor: View {
         .onChange(of: ObjectIdentifier(document)) {
             imageTarget = nil
             imageRegion = nil
-            redactionRegions = []
+            manualMarks = []
+            matches = []
+            marked = []
             drag = nil
         }
     }
@@ -164,8 +180,9 @@ struct ReaderPDFIPadContentEditor: View {
                     }
                     .pickerStyle(.segmented)
                     Text("Drag over sensitive content. The exported copy contains flattened pages.")
+                    findControls
                     if !redactionRegions.isEmpty {
-                        Button("Clear Marks") { redactionRegions.removeAll() }
+                        Button("Clear Marks") { manualMarks = []; marked = [] }
                         Button("Export Redacted Copy…") { redact(redactionRegions, redactionStyle, false) }
                         Button("Export Searchable Redacted Copy…") { redact(redactionRegions, redactionStyle, true) }
                     }
@@ -174,6 +191,52 @@ struct ReaderPDFIPadContentEditor: View {
             .font(.subheadline)
             .disabled(!canEdit)
         }
+    }
+
+    @ViewBuilder private var findControls: some View {
+        HStack {
+            TextField("Find Text", text: $query)
+                .onChange(of: query) { matches = []; cursor = 0 }
+            Button("查找") {
+                let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                matches = document.findString(text, withOptions: .caseInsensitive).map { selection in
+                    selection.selectionsByLine().flatMap { line in
+                        line.pages.compactMap { page -> ReaderPDFPageContent.Region? in
+                            let index = document.index(for: page)
+                            let bounds = line.bounds(for: page).intersection(page.bounds(for: .cropBox))
+                            guard pageIDs.indices.contains(index), !bounds.isEmpty else { return nil }
+                            return .init(pageID: pageIDs[index], bounds: bounds)
+                        }
+                    }
+                }.filter { !$0.isEmpty }
+                if matches.isEmpty { error("未找到匹配文字。") } else { reveal(0) }
+            }
+        }
+        if matches.indices.contains(cursor) {
+            let match = matches[cursor]
+            HStack {
+                Button("上一处") { reveal(cursor - 1) }.disabled(cursor == 0)
+                Text("\(cursor + 1)/\(matches.count)")
+                Button("下一处") { reveal(cursor + 1) }.disabled(cursor + 1 >= matches.count)
+                Button(marked.contains(match) ? "取消标记" : "标记") {
+                    if marked.remove(match) == nil {
+                        guard Set(redactionRegions).union(match).count <= 10_000 else {
+                            error("一次最多标记 10000 个区域。")
+                            return
+                        }
+                        marked.insert(match)
+                    }
+                }
+            }
+        }
+    }
+
+    private func reveal(_ index: Int) {
+        guard matches.indices.contains(index), let region = matches[index].first,
+              let page = page(for: region) else { return }
+        cursor = index
+        pdfView.go(to: region.bounds, on: page)
     }
 
     private func page(for region: ReaderPDFPageContent.Region) -> PDFPage? {
@@ -288,7 +351,7 @@ struct ReaderPDFIPadContentEditor: View {
         let region = ReaderPDFPageContent.Region(pageID: pageIDs[target.pageIndex], bounds: target.bounds)
         if tool == .link { linkDraft = .init(region: region) }
         if tool == .redact, redactionRegions.count < 10_000, !redactionRegions.contains(region) {
-            redactionRegions.append(region)
+            manualMarks.append(region)
         }
     }
 

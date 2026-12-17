@@ -20,6 +20,7 @@ struct ReaderExcerptSaveView: View {
     @State private var notebooks = [ReaderNotebook.defaultNotebook]
     @State private var notebookID = ReaderNotebook.defaultID
     @State private var existing = false
+    @State private var sameBook = false
     @State private var selection: UUID?
     @State private var title = ""
     private enum ReadingMode: String, CaseIterable {
@@ -95,7 +96,10 @@ struct ReaderExcerptSaveView: View {
                 .pickerStyle(.segmented)
             }
             if existing {
-                ReaderNoteDestinationPicker(notes: notes, selection: $selection)
+                Toggle("只看本书当前版本的阅读记录", isOn: $sameBook).onChange(of: sameBook) { selection = nil }
+                ReaderNoteDestinationPicker(notes: sameBook ? notes.filter { note in
+                    note.current.excerpts?.contains { $0.draft.source == request.draft.source } == true
+                } : notes, selection: $selection)
             } else {
                 TextField("Note Title", text: $title).textFieldStyle(.roundedBorder)
                 ReaderNotebookPicker(notebooks: notebooks, selection: $notebookID).disabled(saving)
@@ -114,6 +118,10 @@ struct ReaderExcerptSaveView: View {
                 } else {
                     Text(verbatim: readingMode.prompts.joined()).font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            Menu("插入阅读记录提纲") {
+                Button("阅读目的与问题") { comment += "\n\n阅读目的：\n关键章节：\n待解问题：" }
+                Button("提炼与用途") { comment += "\n\n重点：\n个人摘要：\n适用条件：\n用途标签：" }
             }
             TextField("Comment", text: $comment, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
@@ -199,7 +207,8 @@ struct ReaderNoteDestinationPicker: View {
     private var matches: [ReaderPersonalNote] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return notes.filter {
-            search.isEmpty || title(for: $0).localizedCaseInsensitiveContains(search)
+            search.isEmpty || title(for: $0).localizedCaseInsensitiveContains(search) ||
+                (!$0.current.isPrivate && $0.current.markdown.localizedStandardContains(search))
         }
     }
 

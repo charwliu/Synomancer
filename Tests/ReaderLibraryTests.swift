@@ -7258,6 +7258,10 @@ struct ReaderLibraryTests {
         let append = try await library.previewAssembly(scope: scope, draft: draft)
         let appended = try await library.saveAssembly(scope: scope, preview: append)
         precondition(appended.source.starts(with: changed.source) && appended.parents == [changed.id])
+        let package = try await library.prepareNoteExport(appended, includeCitations: true)
+        let manifest = try Data(contentsOf: package.directory!.appending(path: "citations.json"))
+        let citations = try JSONDecoder().decode([ReaderAssembly.Source].self, from: manifest)
+        precondition(citations == appended.assemblySources && !citations.isEmpty)
         draft.target = nil
         draft.parts.append(.init(noteID: target.noteID, revision: appended.id, block: 0, heading: "第二节"))
         let preview = try await library.previewAssembly(scope: scope, draft: draft)
@@ -7800,6 +7804,22 @@ struct ReaderLibraryTests {
             details: .init(id: UUID(), category: .project, name: "复用"), members: archive.members + archive.members),
             expected: nil, origins: origins)
         precondition(reused.members == archive.members)
+        let comparisonHits = try await reopened.comparisonMatches(scope: next, project: reused, query: "Fixed samples")
+        guard let hit = comparisonHits.first else { preconditionFailure("Missing evidence search result") }
+        let verified = try await reopened.comparisonEvidence(scope: next, project: reused, row: hit)
+        precondition(verified == hit.evidence)
+        let freshProject = try await reopened.savePARA(scope: next, group: .init(
+            details: .init(id: UUID(), category: .project, name: "独立组稿"), members: []), expected: nil)
+        let direct = try await reopened.assemblyNotes(scope: next, project: freshProject)
+        let available = try await reopened.assemblyNotes(scope: next, project: freshProject, includeArchives: true)
+        precondition(direct.isEmpty && available.contains { $0.current.id == written.id })
+        var cross = ReaderAssembly(project: freshProject, title: "跨项目", parts: [
+            .init(noteID: written.noteID, revision: written.id, block: 0)
+        ])
+        do { _ = try await reopened.previewAssembly(scope: next, draft: cross); preconditionFailure() } catch {}
+        cross.includeArchives = true
+        let permitted = try await reopened.previewAssembly(scope: next, draft: cross)
+        precondition(permitted.added.count == 1)
         let manifest = try await reopened.projectManifest(scope: next, project: reused)
         let json = try await reopened.exportProjectManifest(scope: next, project: reused, preview: manifest)
         precondition(manifest.missing == 0 && manifest.members.compactMap(\.key) == archive.members.map(\.key))
@@ -36707,7 +36727,13 @@ struct ReaderLibraryTests {
         let input = category.appending(path: "Source.pdf")
         try makePDF(input, pages: 2)
         let bytes = try Data(contentsOf: input)
-        let book = try await library.importBook(from: input)
+        let pdfLocation = try await library.importLocations().first { $0.name == "PDF" }!.id
+        let listing = try await library.bookFolderListing(location: pdfLocation)
+        let entry = listing!.entries.first { $0.filename == "Source.pdf" }!
+        precondition(!entry.inInbox && !entry.registered && entry.location == pdfLocation)
+        let book = try await library.openBookFolderEntry(entry)
+        let refreshed = try await library.bookFolderListing(location: pdfLocation)
+        precondition(refreshed?.entries.first { $0.filename == "Source.pdf" }?.registered == true)
         let pages = ReaderPDFAnchor.originalPages(count: 2)
         let edit = try await library.queuePDFEdit(.rotate([pages[0]], 90), input: input, inserted: nil,
                                                    scope: book.generation, expectedParent: nil, pages: pages)

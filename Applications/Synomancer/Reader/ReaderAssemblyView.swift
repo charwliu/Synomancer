@@ -9,6 +9,8 @@ struct ReaderAssemblyView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ReaderAssembly
     @State private var notes = [ReaderPersonalNote]()
+    @State private var sources = [ReaderPersonalNote]()
+    @State private var query = ""
     @State private var selection: UUID?
     @State private var preview: ReaderAssembly.Preview?
     @State private var work: Task<Void, Never>?
@@ -92,14 +94,21 @@ struct ReaderAssemblyView: View {
                 }
             }
             Section("从项目笔记选取段落") {
+                Toggle("同时列出归档材料", isOn: $draft.includeArchives)
+                    .onChange(of: draft.includeArchives) { refresh() }
+                TextField("检索标题或正文", text: $query)
+                let matches = sources.filter {
+                    query.isEmpty || $0.displayTitle.localizedStandardContains(query) || $0.current.markdown.localizedStandardContains(query)
+                }
                 Button("刷新材料") { refresh() }
-                if notes.isEmpty {
+                if matches.isEmpty {
                     Text("请先向项目添加普通笔记、卡片或主题对照。").foregroundStyle(.secondary)
                 } else {
                     Picker("来源", selection: $selection) {
-                        ForEach(notes) { note in Text(verbatim: name(note)).tag(Optional(note.id)) }
+                        Text("请选择").tag(UUID?.none)
+                        ForEach(matches) { note in Text(verbatim: name(note)).tag(Optional(note.id)) }
                     }
-                    if let note = notes.first(where: { $0.id == selection }) {
+                    if let note = matches.first(where: { $0.id == selection }) {
                         ForEach(note.current.blocks.indices, id: \.self) { index in
                             Button {
                                 draft.parts.append(.init(noteID: note.id, revision: note.current.id, block: index))
@@ -141,7 +150,8 @@ struct ReaderAssemblyView: View {
     private func refresh() {
         run {
             notes = try await library.assemblyNotes(scope: scope, project: draft.project)
-            selection = notes.first?.id
+            sources = try await library.assemblyNotes(scope: scope, project: draft.project, includeArchives: draft.includeArchives)
+            selection = sources.first?.id
         }
     }
 
