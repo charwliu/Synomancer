@@ -7216,6 +7216,98 @@ struct ReaderLibraryTests {
         print("PASS inbox processing rollback, stable links, excerpt anchors, replay after undo and stale destination")
     }
 
+    private static func checkComparison(in root: URL, pdf: URL, epub: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let book = try await library.importBook(from: pdf)
+        let ebook = try await library.importBook(from: epub)
+        let note = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                       title: "作者甲 | 条件", source: Data("条件甲：固定规模".utf8))
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "来源库", members: [.note(note.noteID)])
+        let project = try await library.savePARA(scope: scope, group: .init(details: .init(id: UUID(), category: .project,
+            name: "主题测试"), members: [.book(book.generation), .book(ebook.generation), .knowledge(base.id)]), expected: nil)
+        let sources = try await library.comparisonMaterials(scope: scope, project: project)
+        precondition(sources.count == 3 && sources[2].base == base.id)
+        var draft = ReaderComparison(project: project, question: "相同条件下是否成立？")
+        for (index, source) in sources.enumerated() {
+            var row = ReaderComparison.Row(material: source)
+            row.evidence = try await library.comparisonEvidence(scope: scope, project: project, row: row)
+            row.status = index == 0 ? .disagreement : .answered
+            row.wording = "原词 | 甲"
+            row.term = "共通术语"
+            row.conditions = "条件 \(index)"
+            draft.rows.append(row)
+        }
+        draft.rows.append(.init(material: sources[1], status: .absent))
+        draft.judgment = "尚缺证据。"
+        var db: OpaquePointer?
+        precondition(sqlite3_open(root.appending(path: "Library.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let trigger = "CREATE TRIGGER interrupt_comparison BEFORE INSERT ON reader_workflow_members BEGIN SELECT RAISE(ABORT,'fail'); END"
+        precondition(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+        do {
+            _ = try await library.saveComparison(scope: scope, draft: draft)
+            preconditionFailure("Partial comparison committed")
+        } catch {}
+        let before = try await library.personalNotes()
+        precondition(!before.contains { $0.id == draft.operation })
+        precondition(sqlite3_exec(db, "DROP TRIGGER interrupt_comparison", nil, nil, nil) == SQLITE_OK)
+        let saved = try await library.saveComparison(scope: scope, draft: draft)
+        let reopened = ReaderLibrary(root: root)
+        let newScope = try await reopened.researchLocation().scope
+        let replay = try await reopened.saveComparison(scope: newScope, draft: draft)
+        precondition(replay == saved && saved.markdown.contains("未涉及") && saved.markdown.contains("原词 \\| 甲"))
+        let current = try await reopened.paraCatalog(scope: newScope).groups.first!
+        precondition(current.members.filter { $0 == .note(saved.noteID) }.count == 1)
+        let tables = ReaderMarkdownDocument(saved.markdown, inlineTables: true).blocks.compactMap(\.table)
+        precondition(tables.first?.columns == 8 && tables.first?.rows.count == 5)
+        let refs = replay.comparisonSources!
+        precondition(refs.count == 3 && refs.allSatisfy { $0.matches(replay.markdown) })
+        precondition(!refs[0].matches(replay.markdown + "\n" + refs[0].prefix))
+        let pdfSource = try await reopened.citedBookEdition(for: refs[0].citation)
+        let epubSource = try await reopened.citedBookEdition(for: refs[1].citation)
+        let document = PDFDocument(url: pdf)!
+        precondition(ReaderAIPDFCitation.resolve(refs[0].citation.target, in: document, fingerprint: pdfSource.file.fingerprint,
+                                                 pageIDs: ReaderPDFAnchor.originalPages(count: 1)) != nil)
+        let chapter = try ReaderEPUBPackage(file: epub).chapter(at: 0)
+        precondition(refs[1].citation.target.reflowRange(in: chapter, revision: epubSource.file.fingerprint) != nil)
+        var stale = ReaderComparison(project: current, question: "待核对", rows: [draft.rows[2]])
+        _ = try await reopened.savePersonalNote(noteID: note.noteID, revisionID: UUID(), baseID: note.id,
+                                                title: note.title, source: Data("改写".utf8))
+        let old = try await reopened.citedNote(for: refs[2].citation.target)
+        precondition(old.revision.id == note.id)
+        do {
+            _ = try await reopened.saveComparison(scope: newScope, draft: stale)
+            preconditionFailure("Stale passage accepted")
+        } catch ReaderNoteError.versionsChanged {}
+        stale.rows[0].evidence = try await reopened.comparisonEvidence(scope: newScope, project: current, row: stale.rows[0])
+        try await reopened.deleteKnowledge(scope: newScope, base: base)
+        do {
+            _ = try await reopened.saveComparison(scope: newScope, draft: stale)
+            preconditionFailure("Removed knowledge scope still accepted")
+        } catch is ReaderKnowledgeError {}
+        stale.rows = [.init(material: sources[0], answer: "未经核验")]
+        do {
+            _ = try await reopened.saveComparison(scope: newScope, draft: stale)
+            preconditionFailure("Missed unverified answer")
+        } catch is ReaderKnowledgeError {}
+        stale.rows = []
+        _ = try await reopened.saveComparison(scope: newScope, draft: stale)
+        let changes = saved.markdown.replacingOccurrences(of: "共通术语", with: "调整后术语")
+        let edit = try await reopened.savePersonalNote(noteID: saved.noteID, revisionID: UUID(), baseID: saved.id,
+                                                       title: saved.title, source: Data(changes.utf8))
+        precondition(edit.comparisonSources == refs && refs.allSatisfy { $0.matches(edit.markdown) })
+        let changedOrigin = edit.markdown.replacingOccurrences(of: refs[0].prefix, with: "| 不明来源 | — | — |")
+        precondition(!refs[0].matches(changedOrigin) && refs[1].matches(changedOrigin))
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        let records = try [saved, edit].map { try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString) }
+        _ = try await peer.applyCloudCatalogPage(records, account: "comparison", checkpoint: Data([1]))
+        let copy = try await peer.personalNotes().first!.current
+        precondition(copy.comparisonSources == refs && copy.source == edit.source)
+        print("PASS comparison eight-column table, scope revocation, edited row checks and simulated sync")
+        print("PASS comparison Markdown, gap, rollback, replay, PDF/EPUB anchors, historical note, stale source and pending question")
+    }
+
     private static func checkBookExcerpts(in root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Excerpt Library"))
         func makeSourcePDF(_ name: String, text: String, more: [String] = [],
@@ -7261,6 +7353,7 @@ struct ReaderLibraryTests {
         let ebookDraft = ReaderNoteExcerptDraft(book: ebook, revision: nil, target: content.citation!, quote: content.text,
                                                annotationID: "fixture-ebook-annotation")
         try await checkNoteInbox(in: root, pdf: draft, ebook: ebookDraft, document: native, chapter: chapter)
+        try await checkComparison(in: root.appending(path: "Comparison"), pdf: url, epub: epub)
         let joined = try await library.saveExcerpt(ebookDraft, comment: "", to: note.noteID, title: "", operation: UUID())
         precondition(joined.source.starts(with: note.source) && joined.excerpts?.map(\.draft) == [draft, ebookDraft])
         let answer = ReaderAIAnswer(formalMarkdown: "The selection is documented [[S1]]. Compare the same passage [[S1]].",

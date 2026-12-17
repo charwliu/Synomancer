@@ -46,6 +46,8 @@ struct ReaderPARAView: View {
     @State private var work: Task<Void, Never>?
     @State private var knowledge: ReaderKnowledgeBase?
     @State private var results: ReaderKnowledgeResults?
+    @State private var comparing: ReaderPARA.Group?
+    @State private var comparisonNote: UUID?
 
     private var groups: [ReaderPARA.Group] { catalog?.groups ?? [] }
     private var group: ReaderPARA.Group? { groups.first { $0.id == selected } }
@@ -92,6 +94,16 @@ struct ReaderPARAView: View {
         #if os(macOS)
         .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 600)
         #endif
+        .sheet(item: $comparing, onDismiss: {
+            if let comparisonNote, account == cloud.libraryRevision {
+                dismiss()
+                open(.note(comparisonNote))
+            }
+        }) { project in
+            if let scope = catalog?.scope {
+                ReaderComparisonView(scope: scope, project: project, account: account) { comparisonNote = $0 }
+            }
+        }
         .onAppear { run { try await load() } }
         .onDisappear { work?.cancel() }
         .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
@@ -161,6 +173,9 @@ struct ReaderPARAView: View {
                 Text("\(group.details.category.label) · \(group.members.count) 项").foregroundStyle(.secondary)
                 Spacer()
                 if !group.details.archived {
+                    if group.details.category == .project {
+                        Button("主题对照…") { comparing = group }
+                    }
                     Button("编辑分组与材料") { edit(group) }
                 }
                 Button(group.details.archived ? "恢复分组" : "归档") {

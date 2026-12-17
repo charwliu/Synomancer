@@ -5781,6 +5781,128 @@ extension ReaderLibrary {
         }
     }
 
+    func comparisonMaterials(scope: UUID, project: ReaderPARA.Group) throws -> [ReaderComparison.Material] {
+        let db = try knowledgeDatabase(scope)
+        guard !project.details.archived, project.details.category == .project,
+              try db.paraGroups().contains(project) else { throw ReaderKnowledgeError("项目已变化，请刷新后重新选择。") }
+        let titles = try paraTitles(db)
+        let bases = try db.knowledgeBases()
+        var choices = [ReaderComparison.Material]()
+        for member in project.members {
+            guard let title = titles[member] else { continue }
+            if case .knowledge(let id) = member {
+                guard let base = bases.first(where: { $0.id == id }) else { continue }
+                for entry in base.entries {
+                    let source: ReaderPARA.Member = switch entry.member {
+                    case .book(let key, let generation): .book(.init(bookID: key, number: generation))
+                    case .note(let id): .note(id)
+                    }
+                    if let label = titles[source] {
+                        choices.append(.init(member: source, title: "\(title) / \(label)", base: id, baseRevision: base.revision))
+                    }
+                }
+            } else {
+                choices.append(.init(member: member, title: title))
+            }
+        }
+        return choices
+    }
+
+    func comparisonEvidence(scope: UUID, project: ReaderPARA.Group,
+                            row: ReaderComparison.Row) throws -> ReaderComparison.Evidence {
+        guard try comparisonMaterials(scope: scope, project: project).contains(row.material)
+        else { throw ReaderKnowledgeError("材料或知识库范围已变化。") }
+        return try comparisonPassage(row)
+    }
+
+    private func comparisonPassage(_ row: ReaderComparison.Row) throws -> ReaderComparison.Evidence {
+        let unavailable = ReaderKnowledgeError("无法核验此位置。请检查页码、章节、段落或复制权限。")
+        guard row.unit > 0, row.paragraph > 0 else { throw unavailable }
+        let index = row.unit - 1
+        switch row.material.member {
+        case .note(let id):
+            guard let note = try personalNotes().first(where: { $0.id == id }),
+                  note.versions.count == 1, !note.current.isPrivate,
+                  note.current.blocks.indices.contains(index) else { throw unavailable }
+            let revision = note.current
+            let block = revision.blocks[index]
+            let text = String(decoding: revision.source[block.start..<block.end], as: UTF8.self)
+            let anchor = ReaderAINoteAnchor(noteID: id, revisionID: revision.id, revisionDigest: revision.sourceDigest,
+                                            blockID: block.id, blockBytes: 0..<(block.end - block.start))
+            let target = ReaderAICitationTarget(label: "段落 \(row.unit)", anchor: .note(anchor), text: text)
+            guard target.isValid else { throw unavailable }
+            return .init(citation: .init(source: .note(id), target: target), revision: revision.id.uuidString, text: text)
+        case .book(let generation):
+            let file = try readableDocument(generation.bookID, generation: generation.number)
+            try validateFolderEdition(file.book)
+            let fingerprint = file.document.fingerprint
+            let passage: ReaderAICurrentText?
+            switch file.document.format {
+            case .pdf:
+                guard let pdf = PDFDocument(url: file.url) else { throw unavailable }
+                let pages = file.pages ?? ReaderPDFAnchor.originalPages(count: pdf.pageCount)
+                passage = ReaderAIPDFCitation.currentPage(in: pdf, index: index, fingerprint: fingerprint, pageIDs: pages)
+            case .epub:
+                let package = try ReaderEPUBPackage(file: file.url)
+                guard package.spine.indices.contains(index) else { throw unavailable }
+                let chapter = try package.chapter(at: index)
+                guard chapter.text.paragraphs.indices.contains(row.paragraph - 1) else { throw unavailable }
+                let range = chapter.text.paragraphs[row.paragraph - 1]
+                passage = ReaderAICurrentText.reflow(in: chapter, within: range, at: range.lowerBound,
+                    revision: fingerprint, spineID: package.spine[index].resource.id, sectionCount: package.spine.count,
+                    label: "章节 \(row.unit) · 段落 \(row.paragraph)")
+            default: throw ReaderKnowledgeError("请使用 PDF、EPUB 或已保存的摘录笔记。")
+            }
+            guard let passage, let target = passage.passage.citation, target.isValid else { throw unavailable }
+            let revision = file.book.pdfRevisionID ?? file.book.epubRevisionID
+            let source = ReaderAIConversationSource.book(generation, revision: revision?.lowercased())
+            return .init(citation: .init(source: source, target: target), revision: revision ?? fingerprint,
+                         text: passage.passage.text, partial: passage.scope.isPartial)
+        case .knowledge: throw unavailable
+        }
+    }
+
+    func saveComparison(scope: UUID, draft: ReaderComparison) throws -> ReaderNoteRevision {
+        let db = try knowledgeDatabase(scope)
+        let title = draft.question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, draft.rows.count <= 64 else { throw ReaderKnowledgeError("请填写问题，每篇最多 64 行。") }
+        let rendered = draft.render()
+        if let line = ReaderAIAnswer.unclosedCodeFence(in: draft.judgment) {
+            throw ReaderAIAnswer.InsertionError.openCodeFence(line: line)
+        }
+        return try db.transaction {
+            let id = draft.operation
+            if let saved = try db.read(.noteRevision, id: id.uuidString, as: ReaderNoteRevision.self) {
+                guard saved.noteID == id, saved.title == title, saved.source == rendered.source,
+                      saved.comparisonSources == rendered.references, try db.notePhase(id) == .active
+                else { throw ReaderNoteError.versionsChanged }
+                return saved
+            }
+            let allowed = Set(try comparisonMaterials(scope: scope, project: draft.project))
+            for row in draft.rows {
+                try Task.checkCancellation()
+                guard allowed.contains(row.material) else { throw ReaderKnowledgeError("来源或知识库成员已变化，请重新选择。") }
+                if let evidence = row.evidence {
+                    guard try comparisonPassage(row) == evidence else { throw ReaderNoteError.versionsChanged }
+                } else if row.status.needsEvidence || !row.wording.isEmpty || !row.answer.isEmpty {
+                    throw ReaderKnowledgeError("请先核验原文，再填写作者原词、回答或分歧。")
+                }
+            }
+            guard try !db.hasRecordHistory(.noteRevision, id: id.uuidString), try db.notePhase(id) == .active else { throw ReaderNoteError.versionsChanged }
+            let embeds = try automaticNoteEmbeds(in: rendered.source, noteID: id, privateNote: false, database: db)
+            let revision = try ReaderNoteRevision(id: id, noteID: id, parents: [], title: title, source: rendered.source,
+                                                  embedding: embeds, comparison: rendered.references)
+            try saveNoteRevision(revision, in: db)
+            var project = draft.project
+            project.members.append(.note(id))
+            project.details.version = UUID()
+            project.details.updated = .now
+            try db.writePARA(project)
+            try Task.checkCancellation()
+            return revision
+        }
+    }
+
     func knowledgeCatalog(scope: UUID) throws -> ([ReaderKnowledgeBase], [ReaderKnowledgeItem]) {
         let db = try knowledgeDatabase(scope)
         let notes = try personalNotes().filter { $0.versions.count == 1 && !$0.current.isPrivate }

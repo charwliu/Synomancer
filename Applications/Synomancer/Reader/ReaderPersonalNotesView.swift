@@ -2220,6 +2220,7 @@ private struct ReaderNoteEditor: View {
             .background(.bar)
             Divider()
             if versions.count > 1 { versionPicker }
+            comparisonSources
             excerptSources
             aiSources
             attachmentRows
@@ -2648,6 +2649,31 @@ private struct ReaderNoteEditor: View {
             } catch {
                 if cloud.libraryRevision == account { exportError = error.localizedDescription }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var comparisonSources: some View {
+        if let sources = editing.base.comparisonSources, !sources.isEmpty {
+            DisclosureGroup("主题对照原文（\(sources.count)）") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(sources) { reference in
+                            let valid = reference.matches(editing.markdown)
+                            Button {
+                                openAnswerCitation(reference.citation)
+                            } label: {
+                                Label((valid ? "" : "待核对 · ") + reference.label, systemImage: "text.magnifyingglass")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!valid || openSourceCitation == nil)
+                        }
+                    }
+                }.frame(maxHeight: 150)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
         }
     }
 

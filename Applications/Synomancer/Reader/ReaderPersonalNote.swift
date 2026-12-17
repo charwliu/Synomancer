@@ -38,6 +38,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     let blocks: [Block]
     let aiAnswerBlocks: [ReaderAINoteAnswerBlock]?
     let aiSourceBindings: [ReaderAINoteSourceBinding]?
+    let comparisonSources: [ReaderComparison.Reference]?
     let excerpts: [ReaderNoteExcerpt]?
     let wikiLinkBindings: [ReaderNoteLinkBinding]?
     let embedBindings: [ReaderNoteEmbedBinding]?
@@ -54,7 +55,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
          appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil,
          confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
          restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = [],
-         updatingExcerpt: ReaderNoteExcerpt? = nil, bindingAISource: ReaderAINoteSourceBinding? = nil) throws {
+         updatingExcerpt: ReaderNoteExcerpt? = nil, bindingAISource: ReaderAINoteSourceBinding? = nil,
+         comparison: [ReaderComparison.Reference]? = nil) throws {
         guard source.count <= Self.maximumBodyBytes else { throw ReaderNoteError.bodyTooLarge(source.count) }
         let titleBytes = title.utf8.count
         guard titleBytes <= Self.maximumTitleBytes else {
@@ -130,6 +132,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
             kept[index] = updatingExcerpt
         }
         if let excerpt { kept.append(excerpt) }
+        comparisonSources = comparison ?? (snapshot ?? parents.first)?.comparisonSources
         excerpts = kept.isEmpty ? nil : kept
         try validate()
     }
@@ -156,6 +159,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         aiAnswerBlocks = answers
         aiSourceBindings = base.aiSourceBindings
         // The same merge ID can also be computed by a client using first-page OCR anchors.
+        comparisonSources = base.comparisonSources
         excerpts = base.excerpts?.map(\.withoutOCRContinuation)
         appendHistory = .merge(base: base.id, operations: operations)
         gitCommit = nil
@@ -183,6 +187,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         blocks = original.blocks
         aiAnswerBlocks = original.aiAnswerBlocks
         aiSourceBindings = original.aiSourceBindings
+        comparisonSources = original.comparisonSources
         excerpts = original.excerpts
         wikiLinkBindings = original.wikiLinkBindings
         embedBindings = original.embedBindings
@@ -221,6 +226,13 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         guard ranges.count == blocks.count,
               zip(ranges, blocks).allSatisfy({ $0.lowerBound == $1.start && $0.upperBound == $1.end })
         else { throw ReaderFailure.invalidCloudData }
+        if let references = comparisonSources {
+            guard references.count <= 64, Set(references.map(\.id)).count == references.count,
+                  references.allSatisfy({ !$0.label.isEmpty && $0.label.utf8.count <= 8192 &&
+                      $0.prefix.hasPrefix("| ") && $0.prefix.hasSuffix(" |") && $0.prefix.utf8.count <= 16384 &&
+                      $0.citation.source.isValid && $0.citation.target.isValid &&
+                      $0.citation.target.belongs(to: $0.citation.source) }) else { throw ReaderFailure.invalidCloudData }
+        }
         let answers = aiAnswerBlocks ?? []
         guard answers.count <= Self.maximumBlocks, Set(answers.map(\.operation)).count == answers.count else {
             throw ReaderFailure.invalidCloudData

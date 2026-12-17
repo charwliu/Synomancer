@@ -74,3 +74,90 @@ enum ReaderPARA {
         case knowledge(ReaderKnowledgeBase)
     }
 }
+
+struct ReaderComparison: Sendable {
+    struct Material: Hashable, Identifiable, Sendable {
+        let member: ReaderPARA.Member
+        let title: String
+        var base: UUID?
+        var baseRevision: Int?
+        var id: String { (base?.uuidString ?? "project") + ":" + member.key }
+    }
+
+    struct Evidence: Equatable, Sendable {
+        let citation: ReaderSourceCitation
+        let revision: String
+        let text: String
+        var partial = false
+    }
+
+    enum Status: String, CaseIterable, Sendable {
+        case pending = "待查"
+        case answered = "有回答"
+        case disagreement = "分歧"
+        case absent = "未涉及"
+        case insufficient = "证据不足"
+
+        var needsEvidence: Bool { self == .answered || self == .disagreement }
+    }
+
+    struct Row: Identifiable, Sendable {
+        let id = UUID()
+        let material: Material
+        var unit = 1
+        var paragraph = 1
+        var evidence: Evidence?
+        var wording = ""
+        var term = ""
+        var answer = ""
+        var conditions = ""
+        var status = Status.pending
+    }
+
+    struct Reference: Codable, Equatable, Identifiable, Sendable {
+        let id: UUID
+        let label: String
+        let prefix: String
+        let citation: ReaderSourceCitation
+
+        func matches(_ markdown: String) -> Bool {
+            markdown.split(whereSeparator: \.isNewline).lazy.filter { $0.hasPrefix(prefix) }.prefix(2).count == 1
+        }
+    }
+
+    let operation = UUID()
+    let project: ReaderPARA.Group
+    var question = ""
+    var rows: [Row] = []
+    var judgment = ""
+
+    private func cell(_ input: String) -> String {
+        let line = input.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return line.reduce(into: "") { result, character in
+            if character.isASCII, character.isPunctuation || character.isSymbol { result.append("\\") }
+            result.append(character)
+        }
+    }
+
+    func render() -> (source: Data, references: [Reference]) {
+        var markdown = "---\nsynomancer-kind: literature\nproject-id: \(project.id.uuidString)\n---\n\n# \(cell(question))\n\n"
+        markdown += "| 来源 | 修订 | 原文位置 | 作者原词 | 共同术语 | 回答 | 适用条件 | 状态 |\n"
+        markdown += "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        var references = [Reference]()
+        for (index, row) in rows.enumerated() {
+            let evidence = row.evidence
+            let revision = evidence.map { String($0.revision.prefix(12)) } ?? "—"
+            let label = "\(index + 1). \(row.material.title)"
+            let position = evidence?.citation.target.label ?? "待核对"
+            let prefix = "| \(cell(label)) | \(cell(revision)) | \(cell(position)) |"
+            if let evidence {
+                references.append(.init(id: row.id, label: "\(label) · \(position) · \(revision)",
+                                        prefix: prefix, citation: evidence.citation))
+            }
+            markdown += prefix + " " + [row.wording, row.term, row.answer, row.conditions, row.status.rawValue]
+                .map(cell).joined(separator: " | ") + " |\n"
+        }
+        markdown += "\n## 综合判断\n\n" + judgment
+        return (Data(markdown.utf8), references)
+    }
+}
