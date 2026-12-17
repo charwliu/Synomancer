@@ -38047,7 +38047,96 @@ extension ReaderLibraryTests {
         print("PASS knowledge QA preview, conflicting sources, quote checks, tag revocation and stale response")
     }
 
+    private static func checkKnowledgeExport() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let parent = root.appending(path: "Exports")
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let note = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "../笔记", source: Data("保留 Markdown **正文**".utf8))
+        let secret = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+            title: "不导出的标题", source: Data("PRIVATE".utf8), privateNote: true)
+        let asset = root.appending(path: "图 1.txt")
+        try Data("attachment".utf8).write(to: asset)
+        let linked = try await library.appendNoteAttachment(ReaderImportSource(asset), to: note)
+        let records = try await library.noteAttachments(note.noteID)
+        let source = try await library.file(for: records[0])
+        let pdf = try makeSourcePDF(in: root, "book.pdf", text: "Only metadata")
+        let book = try await library.importBook(from: pdf)
+        let locked = root.appending(path: "encrypted.pdf")
+        guard PDFDocument(url: pdf)!.write(to: locked, withOptions: [
+            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user"
+        ]) else { fatalError() }
+        let disguised = root.appending(path: "restricted.bin")
+        try fm.moveItem(at: locked, to: disguised)
+        let stale = "[old](attachments/\(records[0].id.uuidString)/old.txt)"
+        let combined = try await library.savePersonalNote(noteID: note.noteID, revisionID: UUID(), baseID: linked.id,
+            title: linked.title, source: Data((stale + "\n\n" + linked.markdown + "\n\n" + records[0].markdown).utf8))
+        let final = try await library.appendNoteAttachment(ReaderImportSource(disguised), to: combined)
+        let web = try ReaderWebSnapshot(address: "https://example.org/report", title: "网页", text: "静态内容")
+        try await library.registerWebSnapshot(scope: scope, page: web)
+        let report = UUID()
+        try await library.saveResearchNote(scope: scope, note: report, revision: UUID(), title: "报告", body: Data("成果".utf8))
+        let current = try await library.saveKnowledge(scope: scope, previous: nil, name: "../../测试",
+            members: [.note(note.noteID), .note(report), .book(book.id, book.generation.number), .web(web.id)])
+        // Simulate an old member whose content must now be redacted.
+        var base = current
+        base.entries.append(.init(id: UUID(), member: .note(secret.noteID)))
+        try ReaderDatabase(url: root.appending(path: "Library.sqlite")).writeKnowledge(base, id: base.id)
+        let preview = try await library.knowledgeExportPreview(scope: scope, base: base)
+        precondition(preview.entries.count == 5 && preview.fileCount == 4 && preview.omissionCount == 3)
+        precondition(preview.entries.contains { $0.kind == "已确认成果" && $0.sourceID == report.uuidString })
+        precondition(preview.entries.contains { $0.kind == "书籍" && $0.files.isEmpty && $0.revision == book.id })
+        let json = try preview.json()
+        let text = String(decoding: json, as: UTF8.self)
+        precondition(!text.contains(secret.noteID.uuidString) && !text.contains("不导出的标题") && !text.contains(root.path))
+        let url = try await library.publishKnowledge(scope: scope, base: base, preview: preview, parent: parent)
+        let manifest = try Data(contentsOf: url.appending(path: "manifest.json"))
+        precondition(manifest == json)
+        let files = preview.entries.flatMap(\.files)
+        let expected = Set(files.map(\.path) + ["manifest.json"])
+        var observed = Set<String>()
+        for path in try fm.subpathsOfDirectory(atPath: url.path) {
+            let values = try url.appending(path: path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            precondition(values.isSymbolicLink != true)
+            if values.isRegularFile == true { observed.insert(path) }
+        }
+        precondition(observed == expected)
+        for file in files {
+            let data = try Data(contentsOf: url.appending(path: file.path))
+            precondition(ReaderKnowledgeExport.digest(data) == file.sha256 && data.count == file.bytes)
+            if file.path.hasSuffix("图 1.txt") { precondition(data == Data("attachment".utf8)) }
+            if file.path.hasPrefix("web/") { precondition(data == Data(web.text.utf8)) }
+            if file.path == "notes/\(note.noteID.uuidString)/Note.md" { precondition(data == final.source) }
+        }
+        let again = try await library.publishKnowledge(scope: scope, base: base, preview: preview, parent: parent)
+        precondition(again != url)
+        do {
+            _ = try await library.publishKnowledge(scope: UUID(), base: base, preview: preview, parent: parent)
+            fatalError()
+        } catch ReaderFailure.cloudAccountChanged {}
+        try fm.removeItem(at: source)
+        do {
+            _ = try await library.publishKnowledge(scope: scope, base: base, preview: preview, parent: parent)
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        let missing = try await library.knowledgeExportPreview(scope: scope, base: base)
+        precondition(missing.omissionCount == 4 && missing.fileCount == 3)
+        try await library.trashPersonalNote(report)
+        do {
+            _ = try await library.publishKnowledge(scope: scope, base: base, preview: missing, parent: parent)
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        let remaining = try fm.contentsOfDirectory(atPath: parent.path)
+        precondition(remaining.count == 2)
+        print("PASS knowledge directory export, hashes, private redaction, restricted attachment, missing file, scope and drift")
+    }
+
     private static func checkKnowledge() async throws {
+        try await checkKnowledgeExport()
         checkAIAnswerCitations()
         try await checkKnowledgeQuestion()
         try await checkKnowledgeIndex()

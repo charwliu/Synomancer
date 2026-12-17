@@ -6669,3 +6669,140 @@ extension ReaderLibrary {
         }
     }
 }
+
+extension ReaderLibrary {
+    func knowledgeExportPreview(scope: UUID, base: ReaderKnowledgeBase) throws -> ReaderKnowledgeExport {
+        try knowledgeExport(scope: scope, base: base, writingTo: nil)
+    }
+
+    func publishKnowledge(scope: UUID, base: ReaderKnowledgeBase, preview: ReaderKnowledgeExport,
+                          parent: URL) throws -> URL {
+        guard try knowledgeExportPreview(scope: scope, base: base) == preview else { throw ReaderKnowledgeExport.changed }
+        return try ReaderKnowledgeExport.publish(in: parent) { stage in
+            // Only regenerated paths reach the filesystem, never paths from the caller's preview.
+            let written = try knowledgeExport(scope: scope, base: base, writingTo: stage)
+            guard written == preview else { throw ReaderKnowledgeExport.changed }
+            try written.json().write(to: stage.appending(path: "manifest.json"), options: .withoutOverwriting)
+            guard try knowledgeExportPreview(scope: scope, base: base) == written else { throw ReaderKnowledgeExport.changed }
+        }
+    }
+
+    private func knowledgeExport(scope: UUID, base: ReaderKnowledgeBase, writingTo stage: URL?) throws -> ReaderKnowledgeExport {
+        let db = try knowledgeDatabase(scope)
+        guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeExport.changed }
+        let notes = try personalNotes().filter { $0.versions.count == 1 && !$0.current.isPrivate }
+        let byID = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.current) })
+        let confirmed = try db.confirmedResults()
+        var entries: [ReaderKnowledgeExport.Entry] = []
+
+        func document(_ path: String, bytes: Data) throws -> ReaderKnowledgeExport.File {
+            if let stage {
+                let target = stage.appending(path: path)
+                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try bytes.write(to: target, options: .withoutOverwriting)
+            }
+            return .init(path: path, bytes: Int64(bytes.count), sha256: ReaderKnowledgeExport.digest(bytes))
+        }
+
+        for entry in base.entries {
+            try Task.checkCancellation()
+            var item = ReaderKnowledgeExport.Entry(id: entry.id)
+            defer { entries.append(item) }
+            switch entry.member {
+            case .book(let id, let generation):
+                do {
+                    let source = try readableDocument(id, generation: generation)
+                    try validateFolderEdition(source.book)
+                    item.kind = "书籍"
+                    item.title = source.book.title
+                    item.author = source.book.author
+                    item.format = source.document.format.rawValue
+                    item.sourceID = id
+                    item.generation = generation
+                    item.revision = source.document.fingerprint
+                } catch is CancellationError { throw CancellationError() }
+                catch { item.omissions.append("书籍缺失、版本变化或复制受限") }
+            case .web(let id):
+                guard let page = try? db.snapshot(id) else {
+                    item.omissions.append("网页快照不可用")
+                    continue
+                }
+                item.kind = "网页快照"
+                item.title = page.title
+                item.address = page.url.absoluteString
+                item.captured = page.captured
+                item.fetched = page.fetched
+                item.sourceID = id.uuidString
+                item.revision = snapshotVersion(page)
+                item.files = [try document("web/\(id.uuidString).txt", bytes: Data(page.text.utf8))]
+            case .note(let id):
+                guard let note = byID[id] else {
+                    item.omissions.append("笔记不可用、私密或有冲突版本")
+                    continue
+                }
+                do { try validatePublicNote(note) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    item.omissions.append("笔记出处未通过核验")
+                    continue
+                }
+                item.kind = confirmed.contains(note.id) ? "已确认成果" : "笔记"
+                item.title = note.title
+                item.sourceID = id.uuidString
+                item.revision = note.id.uuidString
+                let directory = "notes/\(id.uuidString)"
+                item.files = [try document(directory + "/Note.md", bytes: note.source)]
+                var seen = Set<UUID>()
+                var missing = Set<String>()
+                for ref in ReaderNoteAttachmentReference.read(note.markdown) {
+                    try Task.checkCancellation()
+                    let attachment: ReaderNoteAttachment
+                    let url: URL
+                    do {
+                        guard let record = try noteAttachment(ref.id), record.isValid, ref.matches(record),
+                              let owner = byID[record.noteID] else { throw ReaderNoteError.unavailable }
+                        // A stale link with the same UUID must not suppress a later valid filename.
+                        if seen.contains(record.id) { continue }
+                        if record.noteID != id { try validatePublicNote(owner) }
+                        attachment = record
+                        url = try file(for: record)
+                        try Self.checkKnowledgeAttachment(url)
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        if missing.insert(ref.id.uuidString + "/" + ref.filename).inserted {
+                            item.omissions.append("附件 \(ref.filename) 缺失、受限或未通过核验")
+                        }
+                        continue
+                    }
+                    seen.insert(attachment.id)
+                    let path = "\(directory)/attachments/\(attachment.id.uuidString)/\(attachment.filename)"
+                    if let stage {
+                        let target = stage.appending(path: path)
+                        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        let (hash, count) = try Self.copyAndHash(source: url, destination: target)
+                        guard hash == attachment.file.fingerprint, count == attachment.file.bytes else {
+                            throw ReaderKnowledgeExport.changed
+                        }
+                    }
+                    item.files.append(.init(path: path, bytes: attachment.file.bytes, sha256: attachment.file.fingerprint))
+                }
+            }
+        }
+        try Task.checkCancellation()
+        guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeExport.changed }
+        return .init(schema: 1, id: base.id, name: base.name, revision: base.revision, entries: entries)
+    }
+
+    private static func checkKnowledgeAttachment(_ url: URL) throws {
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true else { throw ReaderNoteAttachmentError.invalidFile }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let header = try handle.read(upToCount: 1024) ?? Data()
+        if url.pathExtension.lowercased() == "pdf" || header.range(of: Data("%PDF-".utf8)) != nil {
+            guard let pdf = PDFDocument(url: url), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying else {
+                throw ReaderNoteAttachmentError.invalidFile
+            }
+        }
+    }
+}

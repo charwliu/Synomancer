@@ -95,6 +95,7 @@ struct ReaderKnowledgeView: View {
     @State private var page: ReaderWebSnapshot?
     @State private var para: ReaderPARAView.Request?
     @State private var query = ""
+    @State private var exporting = false
     @State private var asking = false
     @State private var citation: ReaderKnowledgeHit?
     @State private var searchFilter = ReaderKnowledgeFilter()
@@ -167,6 +168,11 @@ struct ReaderKnowledgeView: View {
         .onChange(of: cloud.libraryRevision) { indexTask?.cancel(); dismiss() }
         .onChange(of: query) { results = nil }
         .onChange(of: searchFilter) { results = nil }
+        .sheet(isPresented: $exporting) {
+            if let base, let scope {
+                ReaderKnowledgeExportView(account: account, scope: scope, base: base)
+            }
+        }
         .sheet(isPresented: $asking, onDismiss: {
             if let hit = citation {
                 citation = nil
@@ -240,6 +246,7 @@ struct ReaderKnowledgeView: View {
             HStack {
                 Button("编辑成员和名称") { edit() }
                 Button("加入 PARA 分组") { para = .init(member: .knowledge(value.id), scope: scope) }
+                Button("导出目录…") { exporting = true }
                 Spacer()
                 Button("删除", role: .destructive) { deleting = true }
             }.disabled(indexTask != nil)
