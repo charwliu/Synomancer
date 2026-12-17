@@ -4423,12 +4423,153 @@ struct ReaderLibraryTests {
         let reopened = PDFDocument(data: rotated)!
         precondition(reopened.page(at: 0)!.annotations.count == 1 && reopened.outlineRoot?.child(at: 0)?.destination != nil)
         precondition(reopened.outlineRoot?.child(at: 0)?.label != "SENSITIVE" && !reopened.string!.contains("SENSITIVE"))
-        do {
-            _ = try ReaderPDFPageContent.preciseCopy(of: original, pages: pages,
-                regions: [.init(pageID: pages[0], bounds: .init(x: 21, y: 21, width: 6, height: 6))], style: .erase)
-            preconditionFailure("Uncertain vector overlap must block export")
-        } catch {}
+        let split = try ReaderPDFPageContent.preciseCopy(of: original, pages: pages,
+            regions: [.init(pageID: pages[0], bounds: .init(x: 21, y: 21, width: 6, height: 6))], style: .erase)
+        precondition(PDFDocument(data: split)?.string?.contains("PUBLIC") == true)
+        try checkMixedPDFObjects(in: root)
         print("PASS grouped native PDF move, single revision undo, overlapping redactions and native text")
+    }
+
+    @MainActor
+    private static func checkMixedPDFObjects(in root: URL) throws {
+        typealias Content = ReaderPDFPageContent
+        let url = root.appending(path: "Mixed.pdf")
+        let drawing = """
+        q 2 0 0 2 10 10 cm
+        BT /F 9 Tf 20 135 Td (ANCHOR) Tj 0 -22 TD (PRIVATE PUBLIC) Tj T* (FIXED) Tj (LAST) ' ET
+        Q
+        q 80 0 0 40 20 20 cm /Photo Do Q
+        q 0 80 -40 0 250 20 cm /Photo Do Q
+        300 20 40 15 re f
+        """
+        func fixture(_ drawing: String, image: String = "/Length 24 >>\nstream\nABCDEFGHIJKLMNOPQRSTUVWX") -> Data {
+            makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(private.txt) 7 0 R] >> >> >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 320] /Resources << /Font << /F 5 0 R >> /XObject << /Photo 6 0 R >> >> /Contents 4 0 R /Annots [9 0 R] >>",
+                "<< /Length \(drawing.utf8.count) >>\nstream\n\(drawing)\nendstream",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 \(image)\nendstream",
+                "<< /Type /Filespec /F (private.txt) /EF << /F 8 0 R >> >>",
+                "<< /Type /EmbeddedFile /Length 11 >>\nstream\nATTACH_ONLY\nendstream",
+                "<< /Type /Annot /Subtype /Text /Rect [320 240 342 262] /Contents (ANNO_ONLY) >>"
+            ])
+        }
+        let source = fixture(drawing)
+        try source.write(to: url)
+        let doc = PDFDocument(data: source)!
+        let page = doc.page(at: 0)!
+        let items = Content.objects(on: page)
+        let selected = items.filter { $0.text == "PRIVATE PUBLIC" || $0.text == "LAST" || $0.image?.occurrence == 1 }
+        precondition(items.count == 6 && selected.count == 3)
+        try Content.translate(.init(pageID: "p", items: selected, dx: 12, dy: 8), on: 0, into: url)
+        let result = try Data(contentsOf: url)
+        let updated = PDFDocument(data: result)!
+        let revised = Content.objects(on: updated.page(at: 0)!)
+        precondition(items[0] == revised[0] && items[2] == revised[2] && items[4] == revised[4])
+        precondition(abs(revised[5].bounds.minX - 222) < 0.1 && abs(revised[1].bounds.minY - items[1].bounds.minY - 8) < 0.1)
+        do {
+            try Content.translate(.init(pageID: "p", items: selected, dx: 12, dy: 8), on: 0, into: url)
+            preconditionFailure("Stale selection accepted")
+        } catch {}
+        let unchanged = try Data(contentsOf: url)
+        precondition(unchanged == result)
+        precondition(result.range(of: Data("/Prev".utf8)) != nil && page.annotations.count == 1)
+        let movedWord = updated.findString("PRIVATE", withOptions: []).first!.bounds(for: updated.page(at: 0)!)
+        let rebuilt = try Content.preciseCopy(of: result, pages: ["p"],
+            regions: [.init(pageID: "p", bounds: movedWord)], style: .erase)
+        let rebuiltPDF = PDFDocument(data: rebuilt)!
+        precondition(rebuiltPDF.page(at: 0)!.annotations.isEmpty && rebuiltPDF.string?.contains("PRIVATE") == false)
+        for marker in ["/Prev", "/EmbeddedFiles", "ATTACH_ONLY", "ANNO_ONLY"] {
+            precondition(rebuilt.range(of: Data(marker.utf8)) == nil)
+        }
+        if let target = ProcessInfo.processInfo.environment["READER_REDACTION_FIXTURE"] {
+            try rebuilt.write(to: URL(fileURLWithPath: target + ".history.pdf"), options: .atomic)
+        }
+        let word = doc.findString("PRIVATE", withOptions: []).first!.bounds(for: page)
+        do {
+            _ = try Content.preciseCopy(of: fixture(drawing + "\nBT /F 12 Tf 3 Tr 40 30 Td (HIDDEN) Tj ET"),
+                pages: ["p"], regions: [.init(pageID: "p", bounds: word)], style: .erase)
+            preconditionFailure("Invisible text must block export")
+        } catch {}
+        let masks = [word, CGRect(x: 21, y: 41, width: 38, height: 18), items[5].bounds,
+                     CGRect(x: 299, y: 19, width: 42, height: 17)]
+        let redacted = try Content.preciseCopy(of: source, pages: ["p"],
+            regions: masks.map { .init(pageID: "p", bounds: $0) }, style: .blackout)
+        let clean = PDFDocument(data: redacted)!
+        let text = clean.string ?? ""
+        precondition(text.contains("PUBLIC") && !text.contains("PRIVATE") && text.contains("FIXED"), text)
+        precondition(Content.placedImages(on: clean.page(at: 0)!).count == 1)
+        if let target = ProcessInfo.processInfo.environment["READER_REDACTION_FIXTURE"] {
+            try redacted.write(to: URL(fileURLWithPath: target + ".mixed.pdf"), options: .atomic)
+        }
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 2, bitsPerSample: 8,
+                                      samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+                                      bytesPerRow: 12, bitsPerPixel: 24)!
+        for pixel in 0..<8 {
+            bitmap.bitmapData![3 * pixel] = 255
+            bitmap.bitmapData![3 * pixel + 1] = 0
+            bitmap.bitmapData![3 * pixel + 2] = 0
+        }
+        let jpeg = bitmap.representation(using: .jpeg, properties: [:])!
+        let hex = jpeg.map { String(format: "%02x", $0) }.joined() + ">"
+        let photo = fixture(drawing, image: "/Filter [/ASCIIHexDecode /DCTDecode] /Length \(hex.count) >>\nstream\n\(hex)")
+        let sanitized = try Content.preciseCopy(of: photo, pages: ["p"],
+            regions: masks.map { .init(pageID: "p", bounds: $0) }, style: .erase)
+        precondition(sanitized.range(of: jpeg) == nil)
+        func extracted(_ data: Data) -> Data {
+            let pdf = PDFDocument(data: data)!
+            let content = CGPDFContentStreamCreateWithPage(pdf.page(at: 0)!.pageRef!)
+            defer { CGPDFContentStreamRelease(content) }
+            let images = Content.placedImages(on: pdf.page(at: 0)!)
+            precondition(images.count == 1)
+            let resource = CGPDFContentStreamGetResource(content, "XObject", images[0].id.name)!
+            var stream: CGPDFStreamRef?
+            precondition(CGPDFObjectGetValue(resource, .stream, &stream))
+            var format = CGPDFDataFormat.raw
+            let samples = CGPDFStreamCopyData(stream!, &format)! as Data
+            precondition(format == .raw && samples.count == 24)
+            return samples
+        }
+        precondition(extracted(redacted) == Data(repeating: 0, count: 6) + Data("GHIJKLMNOPQRSTUVWX".utf8))
+        let rotated = try Content.preciseCopy(of: source, pages: ["p"],
+            regions: [.init(pageID: "p", bounds: items[4].bounds),
+                      .init(pageID: "p", bounds: CGRect(x: 211, y: 21, width: 18, height: 38))], style: .blackout)
+        precondition(extracted(rotated) == extracted(redacted))
+        let photoPixels = extracted(sanitized)
+        precondition(photoPixels.prefix(6).allSatisfy { $0 == 255 })
+        precondition(stride(from: 6, to: 24, by: 3).allSatisfy { photoPixels[$0] > 230 })
+        if let target = ProcessInfo.processInfo.environment["READER_REDACTION_FIXTURE"] {
+            try sanitized.write(to: URL(fileURLWithPath: target + ".jpeg.pdf"), options: .atomic)
+        }
+        do {
+            _ = try Content.preciseCopy(of: fixture(drawing + "\n10 40 m 120 70 l S"), pages: ["p"],
+                regions: masks.map { .init(pageID: "p", bounds: $0) }, style: .erase)
+            preconditionFailure("Ambiguous stroke overlap must block export")
+        } catch {}
+        do {
+            let skew = drawing.replacingOccurrences(of: "80 0 0 40 20 20", with: "80 0 10 40 20 20")
+            _ = try Content.preciseCopy(of: fixture(skew), pages: ["p"],
+                regions: masks.map { .init(pageID: "p", bounds: $0) }, style: .erase)
+            preconditionFailure("Skewed partial image must block export")
+        } catch {}
+        let columns = fixture(drawing + "\nBT /F 16 Tf 260 270 Td (EAST) Tj 0 -44 TD (WEST) Tj ET")
+        try columns.write(to: url)
+        let two = PDFDocument(data: columns)!
+        let before = Content.objects(on: two.page(at: 0)!)
+        let chosen = before.filter { $0.text == "ANCHOR" || $0.text == "FIXED" }
+        precondition(chosen.count == 2)
+        try Content.translate(.init(pageID: "p", items: chosen, dx: 14, dy: -3), on: 0, into: url)
+        let moved = PDFDocument(url: url)!
+        let after = Content.objects(on: moved.page(at: 0)!)
+        for item in before where !chosen.contains(item) { precondition(after.contains(item)) }
+        for item in chosen {
+            let range = moved.findString(item.text!, withOptions: [])
+            precondition(range.count == 1)
+            let frame = range[0].bounds(for: moved.page(at: 0)!)
+            precondition(abs(frame.minX - item.bounds.minX - 14) < 0.1 && abs(frame.minY - item.bounds.minY + 3) < 0.1)
+        }
+        print("PASS two columns, relative text lines, shared image placements, stale selection and mixed redaction")
     }
 
     @MainActor

@@ -6974,7 +6974,7 @@ struct ReaderPDFView: View {
                 }
                 Button("Export Redacted Copy…", systemImage: "square.and.arrow.up", action: exportRedactedCopy)
                     .disabled(!canEditBodyText || !canStartPDFExport)
-                Text("精确模式重排保留字形，移除批注和外链，目录改用页码。请核对导出结果。").font(.caption)
+                Text("精确模式重排保留字形，移除批注和外链，目录改用页码。图片按每次绘制单独删改，其他位置的同图仍会保留。请核对导出结果。").font(.caption)
                 Button("精确删改副本…") {
                     prepareRedactedExport(redactionRegions, redactionStyle, precise: true)
                 }.disabled(!canEditBodyText || !canStartPDFExport)
