@@ -1081,6 +1081,62 @@ private struct PDFInlineImage {
 }
 
 private struct PDFScanner {
+    // JPEG APP/COM payloads may contain both EOI and PDF operator bytes.
+    // Walk length-delimited markers and byte-stuffed scan data, never search for EI.
+    private mutating func inlineJPEG(width: Int, height: Int, channels: Int) throws -> Data {
+        let failure = ReaderFailure.unsupportedPDFEdit
+        let start = cursor
+        guard consume([255, 216]) else { throw failure }
+        var scanning = false
+        var frame = false
+        var scans = 0
+        while cursor < bytes.count {
+            if scanning {
+                guard let next = bytes[cursor...].firstIndex(of: 255) else { throw failure }
+                cursor = next
+            }
+            guard consume([255]) else { throw failure }
+            while consume([255]) {}
+            guard cursor < bytes.count else { throw failure }
+            let marker = bytes[cursor]
+            cursor += 1
+            if scanning && (marker == 0 || (208...215).contains(marker)) { continue }
+            if marker == 217 {
+                guard frame, scans > 0 else { throw failure }
+                let input = bytes.subdata(in: start..<cursor)
+                guard let provider = CGDataProvider(data: input as CFData),
+                      let image = CGImage(jpegDataProviderSource: provider, decode: nil,
+                                          shouldInterpolate: false, intent: .defaultIntent),
+                      image.width == width, image.height == height, image.colorSpace?.numberOfComponents == channels,
+                      let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                      let pixels = ctx.data else { throw failure }
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return Data(bytes: pixels, count: width * height * 4)
+            }
+            guard cursor + 2 <= bytes.count else { throw failure }
+            func word(_ offset: Int) -> Int { Int(bytes[offset]) * 256 + Int(bytes[offset + 1]) }
+            let length = word(cursor)
+            guard length >= 2, length <= bytes.count - cursor else { throw failure }
+            scanning = false
+            switch marker {
+            case 192, 193, 194:
+                guard !frame, length == 8 + 3 * channels, bytes[cursor + 2] == 8,
+                      word(cursor + 3) == height, word(cursor + 5) == width, bytes[cursor + 7] == channels else { throw failure }
+                frame = true
+            case 218:
+                guard frame, length >= 8, scans < 128 else { throw failure }
+                scans += 1
+                scanning = true
+            case 196, 219, 221, 224...239, 254: break
+            default: throw failure
+            }
+            cursor += length
+        }
+        throw failure
+    }
+
     // Verify the sample count and the filter terminator before resuming tokenization.
     // Never search arbitrary binary data for the two bytes "EI".
     mutating func inlineImage() throws -> PDFInlineImage {
@@ -1108,7 +1164,11 @@ private struct PDFScanner {
         if !consume([13, 10]) { cursor += 1 }
         let count = w * h * channels
         var samples = Data()
-        if case .name(let filter) = fields["F"], ["Fl", "FlateDecode"].contains(filter) {
+        var decodedChannels = channels
+        if case .name(let filter) = fields["F"], ["DCT", "DCTDecode"].contains(filter) {
+            samples = try inlineJPEG(width: w, height: h, channels: channels)
+            decodedChannels = 4
+        } else if case .name(let filter) = fields["F"], ["Fl", "FlateDecode"].contains(filter) {
             guard let result = try ReaderDeflate.prefix(bytes[cursor...], size: count, zlibHeader: true) else { throw failure }
             samples = result.data
             cursor += result.consumed
@@ -1139,7 +1199,7 @@ private struct PDFScanner {
             cursor += count
         }
         guard cursor < bytes.count, Self.whitespace(bytes[cursor]), try token() == "EI" else { throw failure }
-        return PDFInlineImage(width: w, height: h, channels: channels, samples: samples)
+        return PDFInlineImage(width: w, height: h, channels: decodedChannels, samples: samples)
     }
 
     let bytes: Data
@@ -1597,14 +1657,14 @@ extension ReaderPDFPageContent {
         var caller: CGAffineTransform? = nil
     }
 
-    private static func imageResources(on page: CGPDFPage) -> CGPDFDictionaryRef? {
+    private static func imageResources(on page: CGPDFPage, key: String = "XObject") -> CGPDFDictionaryRef? {
         var dictionary = page.dictionary
         for _ in 0..<64 {
             guard let current = dictionary else { break }
             var resources: CGPDFDictionaryRef?
             if CGPDFDictionaryGetDictionary(current, "Resources", &resources), let resources {
                 var xObjects: CGPDFDictionaryRef?
-                CGPDFDictionaryGetDictionary(resources, "XObject", &xObjects)
+                CGPDFDictionaryGetDictionary(resources, key, &xObjects)
                 return xObjects
             }
             dictionary = nil
@@ -1858,6 +1918,12 @@ extension ReaderPDFPageContent {
     }
 }
 
+private struct FormInvocation {
+    let name: String
+    let range: Range<Int>
+    let content: Data
+}
+
 private struct IncrementalPDF {
     struct Page {
         let reference: PDFObjectReference
@@ -2067,6 +2133,57 @@ private struct IncrementalPDF {
             }
         }
         writePageContent(updated, entries: entries, on: page)
+    }
+
+    // Copy only the selected chain of Do invocations. Neither the original
+    // shared Form nor the caller's other references are overwritten.
+    mutating func moveChild(on index: Int, pageContent: Data, chain: [FormInvocation], leaf: Data) throws {
+        let all = try pages()
+        guard all.indices.contains(index), !chain.isEmpty, let root = all[index].resources else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var tables = [[String: PDFValue]]()
+        var forms = [[String: PDFValue]]()
+        var current = root
+        for (i, invocation) in chain.enumerated() {
+            let table = try dictionary(current)
+            guard let objects = table["XObject"], let item = try dictionary(objects)[invocation.name] else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            let fields = try dictionary(item)
+            guard case .name("Form") = fields["Subtype"]?.kind, fields["F"] == nil else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            tables.append(table)
+            forms.append(fields)
+            if i + 1 < chain.count {
+                guard let next = fields["Resources"] else { throw ReaderFailure.unsupportedPDFEdit }
+                current = next
+            }
+        }
+        var body = leaf
+        var childResources: Data?
+        for i in chain.indices.reversed() {
+            var fields = forms[i].mapValues(raw)
+            fields.removeValue(forKey: "Filter")
+            fields.removeValue(forKey: "DecodeParms")
+            fields.removeValue(forKey: "DL")
+            if let childResources { fields["Resources"] = childResources }
+            fields["Length"] = Data(String(body.count).utf8)
+            let copy = append(serialize(fields) + Data("\nstream\n".utf8) + body + Data("\nendstream".utf8))
+            var table = tables[i].mapValues(raw)
+            guard let original = tables[i]["XObject"] else { throw ReaderFailure.unsupportedPDFEdit }
+            var objects = try dictionary(original).mapValues(raw)
+            let name = "SynForm" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            objects[name] = Data(copy.token.utf8)
+            table["XObject"] = serialize(objects)
+            childResources = serialize(table)
+            body = i == 0 ? pageContent : chain[i - 1].content
+            body.replaceSubrange(chain[i].range, with: Data(" /\(name) Do ".utf8))
+        }
+        var entries = all[index].entries.mapValues(raw)
+        entries["Resources"] = childResources
+        writePageContent(body, entries: entries, on: all[index])
     }
 
     mutating func writeImageContent(_ content: Data, resource: (CGPDFDictionaryRef, String, String),
@@ -2987,9 +3104,11 @@ extension ReaderPDFPageContent {
         let image: ImageID?
 
         var isForm: Bool { image?.name.hasPrefix("/form/") == true }
+        var isChild: Bool { image?.name.hasPrefix("/child/") == true }
         var label: String {
             if let text { return text }
             if isForm { return "Form 组合对象" }
+            if isChild { return "Form 内图片 · 单独移动" }
             return image?.name == "/inline" ? "内联图片" : "图片"
         }
     }
@@ -2999,6 +3118,67 @@ extension ReaderPDFPageContent {
         let items: [Object]
         let dx: CGFloat
         let dy: CGFloat
+    }
+
+    private struct ChildDraw {
+        let object: Object
+        let chain: [FormInvocation]
+        let range: Range<Int>
+        let placement: CGAffineTransform
+        let clip: CGRect
+    }
+
+    private static func children(on page: PDFPage) throws -> [ChildDraw] {
+        let failure = ReaderFailure.unsupportedPDFEdit
+        guard let ref = page.pageRef else { throw failure }
+        var remaining = 32 * 1024 * 1024
+        var forms = 512
+        var result = [ChildDraw]()
+        func visit(_ data: Data, objects: CGPDFDictionaryRef?, transform: CGAffineTransform, clip: CGRect,
+                   chain: [FormInvocation], path: String) throws {
+            guard data.count <= remaining, chain.count <= 12 else { throw failure }
+            remaining -= data.count
+            var scanner = PDFScanner(bytes: data, cursor: 0)
+            while let token = try scanner.contentValue() {
+                if token.keyword == "BI" { _ = try scanner.inlineImage() }
+                if token.keyword == "W" || token.keyword == "W*" { return }
+            }
+            let draws = try imageDraws(in: data, resources: objects, grouped: true)
+            for (slot, draw) in draws.enumerated() {
+                try Task.checkCancellation()
+                let key = path + "/" + String(slot)
+                let placement = (draw.caller ?? draw.image.transform).concatenating(transform)
+                if draw.image.id.name.hasPrefix("/form/") {
+                    let name = String(draw.image.id.name.dropFirst(6))
+                    var stream: CGPDFStreamRef?
+                    var resources: CGPDFDictionaryRef?
+                    var nested: CGPDFDictionaryRef?
+                    guard let objects, !name.contains("#"), CGPDFDictionaryGetStream(objects, name, &stream),
+                          let stream, let dict = CGPDFStreamGetDictionary(stream),
+                          CGPDFDictionaryGetDictionary(dict, "Resources", &resources), let resources else { continue }
+                    CGPDFDictionaryGetDictionary(resources, "XObject", &nested)
+                    let (matrix, box) = try formGeometry(dict, failure: failure)
+                    let next = matrix.concatenating(placement)
+                    let limit = clip.intersection(box.applying(next))
+                    guard !limit.isEmpty, (next.a == 0 && next.d == 0) || (next.b == 0 && next.c == 0) else { continue }
+                    guard forms > 0 else { throw failure }
+                    forms -= 1
+                    var format = CGPDFDataFormat.raw
+                    guard let bytes = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw else { throw failure }
+                    let step = FormInvocation(name: name, range: draw.range, content: bytes)
+                    try visit(bytes, objects: nested, transform: next, clip: limit, chain: chain + [step], path: key)
+                } else if !chain.isEmpty {
+                    let bounds = PlacedImage.unitSquare.applying(placement)
+                    guard clip.contains(bounds) else { continue }
+                    guard result.count < 4096 else { throw failure }
+                    let item = Object(bounds: bounds, text: nil, image: .init(name: key, occurrence: 0))
+                    result.append(.init(object: item, chain: chain, range: draw.range, placement: placement, clip: clip))
+                }
+            }
+        }
+        try visit(ReaderPDFBodyText.pageContent(ref), objects: imageResources(on: ref), transform: .identity,
+                  clip: page.bounds(for: .cropBox), chain: [], path: "/child")
+        return result
     }
 
     static func objects(on page: PDFPage) -> [Object] {
@@ -3012,12 +3192,13 @@ extension ReaderPDFPageContent {
             guard let text = line.string, !ReaderPDFBodyText.comparable(text).isEmpty else { return nil }
             return Object(bounds: line.bounds(for: page), text: text, image: nil)
         } + images.map { Object(bounds: $0.image.bounds, text: nil, image: $0.image.id) }
+            + (images.contains { $0.image.id.name.hasPrefix("/form/") } ? ((try? children(on: page).map(\.object)) ?? []) : [])
     }
 
     static func translate(_ edit: Translation, on index: Int, into file: URL) throws {
         let failure = ReaderFailure.unsupportedPDFEdit
         let source = try Data(contentsOf: file)
-        guard (2...256).contains(edit.items.count), edit.dx.isFinite, edit.dy.isFinite,
+        guard ((2...256).contains(edit.items.count) || (edit.items.count == 1 && edit.items[0].isChild)), edit.dx.isFinite, edit.dy.isFinite,
               edit.dx != 0 || edit.dy != 0, let doc = PDFDocument(data: source),
               !ReaderPDFEditing.isProtected(doc), doc.allowsDocumentChanges,
               let page = doc.page(at: index), let raw = page.pageRef else { throw failure }
@@ -3037,6 +3218,32 @@ extension ReaderPDFPageContent {
         }
         func numbers(_ values: [CGFloat]) -> String {
             values.map { String(format: "%.9f", locale: Locale(identifier: "en_US_POSIX"), Double($0)) }.joined(separator: " ")
+        }
+        if let item = edit.items.first(where: \.isChild) {
+            guard edit.items.count == 1, let child = try children(on: page).first(where: { $0.object == item }),
+                  var body = child.chain.last?.content else { throw failure }
+            let target = item.bounds.offsetBy(dx: edit.dx, dy: edit.dy)
+            guard child.clip.contains(target) else { throw failure }
+            let delta = try local(child.placement)
+            let prefix = Data("q 1 0 0 1 \(numbers([delta.x, delta.y])) cm ".utf8)
+            let replacement = prefix + body[child.range] + Data(" Q".utf8)
+            body.replaceSubrange(child.range, with: replacement)
+            var writer = try IncrementalPDF(source: source)
+            try writer.moveChild(on: index, pageContent: content, chain: child.chain, leaf: body)
+            let result = try writer.finish()
+            guard let check = PDFDocument(data: result), let updated = check.page(at: index),
+                  updated.string == page.string, check.pageCount == doc.pageCount else { throw failure }
+            let before = original.filter(\.isChild)
+            let after = try children(on: updated).map(\.object)
+            guard before.count == after.count else { throw failure }
+            for (old, new) in zip(before, after) {
+                let expected = old == item ? target : old.bounds
+                guard old.image == new.image, abs(new.bounds.minX - expected.minX) < 0.1,
+                      abs(new.bounds.minY - expected.minY) < 0.1, abs(new.bounds.width - expected.width) < 0.1,
+                      abs(new.bounds.height - expected.height) < 0.1 else { throw failure }
+            }
+            try result.write(to: file, options: .atomic)
+            return
         }
         func setMatrix(_ position: PDFBodyTextShows.Position, delta: CGPoint) throws {
             let m = position.matrix
@@ -3090,7 +3297,7 @@ extension ReaderPDFPageContent {
         for (id, item) in original.enumerated() {
             // Move the outer invocation once. PDFKit also enumerates its text
             // as page lines, so account for these when checking the result.
-            let insideForm = item.text != nil && forms.contains { $0.bounds.contains(item.bounds) }
+            let insideForm = (item.text != nil || item.isChild) && forms.contains { $0.bounds.contains(item.bounds) }
             let target = selected.contains(id) || insideForm ? item.bounds.offsetBy(dx: edit.dx, dy: edit.dy) : item.bounds
             guard let match = remaining.firstIndex(where: {
                 $0.text == item.text && $0.image == item.image && abs($0.bounds.minX - target.minX) < 0.1 &&
@@ -3134,9 +3341,8 @@ extension ReaderPDFPageContent {
             out.concatenate(transform)
             let content = try ReaderPDFBodyText.pageContent(ref)
             var expansion = ArtworkExpansion()
-            try replayArtwork(content, resources: imageResources(on: ref), into: out, initial: out.ctm,
-                              crop: crop, masks: masks, style: style, level: 0, expansion: &expansion,
-                              pixelBudget: &pixelBudget, failure: failure)
+            try rebuildArtwork(content, page: ref, into: out, crop: crop, masks: masks, style: style,
+                               expansion: &expansion, pixelBudget: &pixelBudget, failure: failure)
             let shows = try PDFBodyTextShows(expansion.text, page: ref)
             var used = Set<Range<Int>>()
             var retained = ""
@@ -3299,13 +3505,14 @@ extension ReaderPDFPageContent {
             samples = Data(bytes: buffer, count: w * h * channels)
         } else if format != .raw { throw failure }
         guard samples.count == w * h * channels else { throw failure }
-        let alpha = try opacity(dict, width: w, height: h, channels: channels, samples: samples, failure: failure)
+        let alpha = try opacity(dict, width: &w, height: &h, channels: channels, samples: &samples,
+                                pixelBudget: &pixelBudget, failure: failure)
         try drawSamples(samples, alpha: alpha, width: w, height: h, channels: channels, into: out,
                         placement: placement, masks: masks, style: style, failure: failure)
     }
 
-    private static func opacity(_ dict: CGPDFDictionaryRef, width w: Int, height h: Int,
-                                channels: Int, samples: Data, failure: Error) throws -> Data? {
+    private static func opacity(_ dict: CGPDFDictionaryRef, width w: inout Int, height h: inout Int,
+                                channels: Int, samples: inout Data, pixelBudget: inout Int, failure: Error) throws -> Data? {
         var soft: CGPDFObjectRef?
         var hard: CGPDFObjectRef?
         CGPDFDictionaryGetObject(dict, "SMask", &soft)
@@ -3333,8 +3540,42 @@ extension ReaderPDFPageContent {
         var subtype: UnsafePointer<CChar>?
         guard CGPDFObjectGetValue(mask, .stream, &source), let source, let keys = CGPDFStreamGetDictionary(source),
               CGPDFDictionaryGetName(keys, "Subtype", &subtype), let subtype, String(cString: subtype) == "Image",
-              CGPDFDictionaryGetInteger(keys, "Width", &width), width == w,
-              CGPDFDictionaryGetInteger(keys, "Height", &height), height == h else { throw failure }
+              CGPDFDictionaryGetInteger(keys, "Width", &width), (1...16384).contains(width),
+              CGPDFDictionaryGetInteger(keys, "Height", &height), (1...16384).contains(height) else { throw failure }
+        // Use an exact common grid. Downsampling a high-resolution mask could reveal
+        // samples that were originally hidden, even away from the redaction.
+        func common(_ a: Int, _ b: Int) -> Int {
+            var x = a, y = b
+            while y != 0 { (x, y) = (y, x % y) }
+            return a / x * b
+        }
+        let columns = common(w, width), rows = common(h, height)
+        guard columns <= 16384, rows <= 16384, columns * rows <= 16_000_000,
+              columns * rows - w * h <= pixelBudget else { throw failure }
+        var interpolated: CGPDFBoolean = 0
+        if columns != w || rows != h || columns != width || rows != height {
+            for dictionary in [dict, keys] {
+                guard !CGPDFDictionaryGetBoolean(dictionary, "Interpolate", &interpolated) || interpolated == 0 else { throw failure }
+            }
+        }
+        pixelBudget -= columns * rows - w * h
+        func expand(_ input: Data, _ sourceWidth: Int, _ sourceHeight: Int, _ components: Int) throws -> Data {
+            if sourceWidth == columns && sourceHeight == rows { return input }
+            var output = Data(count: columns * rows * components)
+            try output.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                try input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                    for y in 0..<rows {
+                        try Task.checkCancellation()
+                        for x in 0..<columns {
+                            let index = (y * sourceHeight / rows * sourceWidth + x * sourceWidth / columns) * components
+                            let target = (y * columns + x) * components
+                            for c in 0..<components { dst[target + c] = src[index + c] }
+                        }
+                    }
+                }
+            }
+            return output
+        }
         for key in ["Matte", "SMask", "Mask", "Decode", "SMaskInData", "OC"] {
             var value: CGPDFObjectRef?
             guard !CGPDFDictionaryGetObject(keys, key, &value) else { throw failure }
@@ -3343,21 +3584,27 @@ extension ReaderPDFPageContent {
         guard let data = CGPDFStreamCopyData(source, &format) as Data?, format == .raw else { throw failure }
         var stencil: CGPDFBoolean = 0
         CGPDFDictionaryGetBoolean(keys, "ImageMask", &stencil)
+        let opacity: Data
         if soft != nil {
             var space: UnsafePointer<CChar>?
             guard stencil == 0, CGPDFDictionaryGetName(keys, "ColorSpace", &space), let space,
                   String(cString: space) == "DeviceGray", CGPDFDictionaryGetInteger(keys, "BitsPerComponent", &bits),
-                  bits == 8, data.count == w * h else { throw failure }
-            return data
+                  bits == 8, data.count == width * height else { throw failure }
+            opacity = data
+        } else {
+            let stride = (width + 7) / 8
+            guard stencil != 0, data.count == stride * height,
+                  !CGPDFDictionaryGetInteger(keys, "BitsPerComponent", &bits) || bits == 1 else { throw failure }
+            var result = Data(repeating: 0, count: width * height)
+            for y in 0..<height {
+                for x in 0..<width where data[y * stride + x / 8] & (128 >> (x % 8)) == 0 { result[y * width + x] = 255 }
+            }
+            opacity = result
         }
-        let stride = (w + 7) / 8
-        guard stencil != 0, data.count == stride * h,
-              !CGPDFDictionaryGetInteger(keys, "BitsPerComponent", &bits) || bits == 1 else { throw failure }
-        var result = Data(repeating: 0, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w where data[y * stride + x / 8] & (128 >> (x % 8)) == 0 { result[y * w + x] = 255 }
-        }
-        return result
+        samples = try expand(samples, w, h, channels)
+        w = columns
+        h = rows
+        return try expand(opacity, width, height, 1)
     }
 
     private static func drawSamples(_ input: Data, alpha: Data?, width w: Int, height h: Int, channels count: Int,
@@ -3439,7 +3686,7 @@ extension ReaderPDFPageContent {
             }
         }
         var entry: CGPDFObjectRef?
-        for key in ["Group", "OC", "Ref", "OPI"] {
+        for key in ["OC", "Ref", "OPI"] {
             guard !CGPDFDictionaryGetObject(dict, key, &entry) else { throw failure }
         }
         let v = try values("BBox", count: 4)
@@ -3450,7 +3697,91 @@ extension ReaderPDFPageContent {
         return (CGAffineTransform(a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5]), box)
     }
 
-    private static func replayArtwork(_ content: Data, resources: CGPDFDictionaryRef?, into out: CGContext,
+    // A clip in a PDF output stream would leave the complete source object extractable.
+    // Composite only the non-text layer of affected pages and scrub the final pixels.
+    private static func rebuildArtwork(_ content: Data, page: CGPDFPage, into out: CGContext, crop: CGRect,
+                                       masks: [CGRect], style: Redaction, expansion: inout ArtworkExpansion,
+                                       pixelBudget: inout Int, failure: Error) throws {
+        let resources = imageResources(on: page)
+        var remaining = 32 * 1024 * 1024
+        var forms = 512
+        func needsBitmap(_ data: Data, _ objects: CGPDFDictionaryRef?, _ level: Int) throws -> Bool {
+            guard level <= 12, data.count <= remaining else { throw failure }
+            remaining -= data.count
+            var scanner = PDFScanner(bytes: data, cursor: 0)
+            var args = [PDFValue]()
+            var fullCrop = false
+            var transformed = false
+            while let token = try scanner.contentValue() {
+                guard let op = token.keyword else {
+                    guard args.count < 512 else { throw failure }
+                    args.append(token.value)
+                    continue
+                }
+                defer { args.removeAll(keepingCapacity: true) }
+                if op == "gs" || (["W", "W*"].contains(op) && !fullCrop) { return true }
+                fullCrop = false
+                if op == "cm" { transformed = true }
+                if op == "re", !transformed, level == 0 {
+                    let v = args.compactMap { Double(String(decoding: data[$0.range], as: UTF8.self)) }
+                    fullCrop = v == [Double(crop.minX), Double(crop.minY), Double(crop.width), Double(crop.height)]
+                }
+                if op == "BI" { _ = try scanner.inlineImage() }
+                if op == "Do", let objects, case .name(let name) = args.last?.kind {
+                    var stream: CGPDFStreamRef?
+                    var type: UnsafePointer<CChar>?
+                    guard CGPDFDictionaryGetStream(objects, name, &stream), let stream,
+                          let dict = CGPDFStreamGetDictionary(stream),
+                          CGPDFDictionaryGetName(dict, "Subtype", &type), let type else { throw failure }
+                    if String(cString: type) == "Form" {
+                        guard forms > 0 else { throw failure }
+                        forms -= 1
+                        var entry: CGPDFObjectRef?
+                        if CGPDFDictionaryGetObject(dict, "Group", &entry) { return true }
+                        var local: CGPDFDictionaryRef?
+                        var children: CGPDFDictionaryRef? = objects
+                        if CGPDFDictionaryGetDictionary(dict, "Resources", &local), let local {
+                            children = nil
+                            CGPDFDictionaryGetDictionary(local, "XObject", &children)
+                        }
+                        var format = CGPDFDataFormat.raw
+                        guard let body = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw else { throw failure }
+                        if try needsBitmap(body, children, level + 1) { return true }
+                    }
+                }
+            }
+            return false
+        }
+        let composite = try needsBitmap(content, resources, 0)
+        let target: CGContext
+        if composite {
+            let w = Int(ceil(crop.width * 2)), h = Int(ceil(crop.height * 2))
+            guard w > 0, h > 0, w * h <= min(16_000_000, pixelBudget),
+                  let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw failure }
+            pixelBudget -= w * h
+            bitmap.scaleBy(x: CGFloat(w) / crop.width, y: CGFloat(h) / crop.height)
+            bitmap.translateBy(x: -crop.minX, y: -crop.minY)
+            bitmap.interpolationQuality = .none
+            target = bitmap
+        } else { target = out }
+        try replayArtwork(content, resources: resources, states: imageResources(on: page, key: "ExtGState"),
+                          composite: composite, restricted: false, into: target, initial: target.ctm,
+                          crop: crop, masks: masks, style: style, level: 0, expansion: &expansion,
+                          pixelBudget: &pixelBudget, failure: failure)
+        if composite {
+            let matrix = target.ctm
+            target.concatenate(matrix.inverted())
+            target.setShouldAntialias(false)
+            for region in masks { target.clear(region.applying(matrix).integral) }
+            guard let image = target.makeImage() else { throw failure }
+            out.draw(image, in: crop)
+        }
+    }
+
+    private static func replayArtwork(_ content: Data, resources: CGPDFDictionaryRef?, states: CGPDFDictionaryRef?,
+                                      composite: Bool, restricted: Bool, into out: CGContext,
                                       initial: CGAffineTransform, crop: CGRect, masks: [CGRect], style: Redaction,
                                       level: Int, expansion: inout ArtworkExpansion,
                                       pixelBudget: inout Int, failure: Error) throws {
@@ -3461,6 +3792,8 @@ extension ReaderPDFPageContent {
         var operands = [PDFValue]()
         var depth = 0
         var inText = false
+        var restrictedAt: Int? = restricted ? 0 : nil
+        var clipping = false
         out.saveGState()
         defer {
             for _ in 0...depth { out.restoreGState() }
@@ -3472,6 +3805,7 @@ extension ReaderPDFPageContent {
                 operands.append(token.value)
                 continue
             }
+            if clipping && op != "n" { throw failure }
             if level > 0, ["Tj", "TJ", "'", "\""].contains(op), let last = operands.last {
                 expansion.textClips[expansion.text.count + last.range.lowerBound - copied] = crop
             }
@@ -3484,12 +3818,35 @@ extension ReaderPDFPageContent {
                 }
             }
             switch op {
-            case "BT": guard !inText else { throw failure }; inText = true
+            case "BT": guard !inText, restrictedAt == nil else { throw failure }; inText = true
             case "ET": guard inText else { throw failure }; inText = false
             case "Tm","Td","TD","T*","Tj","TJ","'","\"","Tf","TL","Tw","Tc","Tz": break
             case "Tr","Ts": guard try args(1)[0] == 0 else { throw failure }
             case "q": guard depth < 64 else { throw failure }; depth += 1; out.saveGState()
-            case "Q": guard depth > 0 else { throw failure }; depth -= 1; out.restoreGState()
+            case "Q":
+                guard depth > 0 else { throw failure }
+                if restrictedAt == depth { restrictedAt = nil }
+                depth -= 1
+                out.restoreGState()
+            case "gs":
+                var state: CGPDFDictionaryRef?
+                guard composite, !inText, operands.count == 1, case .name(let name) = operands[0].kind, let states,
+                      CGPDFDictionaryGetDictionary(states, name, &state), let state else { throw failure }
+                var supported = true
+                CGPDFDictionaryApplyBlock(state, { key, _, _ in
+                    supported = supported && ["Type", "ca", "CA", "BM"].contains(String(cString: key))
+                    return supported
+                }, nil)
+                var alpha: CGPDFReal = 1, stroke: CGPDFReal = 1
+                var blend: UnsafePointer<CChar>?
+                var value: CGPDFObjectRef?
+                guard supported, CGPDFDictionaryGetNumber(state, "ca", &alpha), (0...1).contains(alpha),
+                      CGPDFDictionaryGetNumber(state, "CA", &stroke), stroke == alpha else { throw failure }
+                if CGPDFDictionaryGetObject(state, "BM", &value) {
+                    guard CGPDFDictionaryGetName(state, "BM", &blend), let blend, String(cString: blend) == "Normal" else { throw failure }
+                }
+                out.setAlpha(alpha)
+                restrictedAt = restrictedAt ?? depth
             case "cm":
                 let v = try args(6)
                 out.concatenate(.init(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5]))
@@ -3531,12 +3888,37 @@ extension ReaderPDFPageContent {
                     let clip = crop.intersection(bbox.applying(transform))
                     guard !clip.isEmpty else { throw failure }
                     var local: CGPDFDictionaryRef? = resources
+                    var localStates = states
                     var entry: CGPDFObjectRef?
+                    var isolated = false
+                    if CGPDFDictionaryGetObject(dict, "Group", &entry) {
+                        var group: CGPDFDictionaryRef?
+                        var type: UnsafePointer<CChar>?
+                        guard composite, CGPDFDictionaryGetDictionary(dict, "Group", &group), let group,
+                              CGPDFDictionaryGetName(group, "S", &type), let type, String(cString: type) == "Transparency"
+                        else { throw failure }
+                        var flag: CGPDFBoolean = 0
+                        if CGPDFDictionaryGetObject(group, "K", &entry) {
+                            guard CGPDFDictionaryGetBoolean(group, "K", &flag), flag == 0 else { throw failure }
+                        }
+                        if CGPDFDictionaryGetObject(group, "I", &entry) {
+                            guard CGPDFDictionaryGetBoolean(group, "I", &flag) else { throw failure }
+                            isolated = flag != 0
+                        }
+                        if CGPDFDictionaryGetObject(group, "CS", &entry) {
+                            var color: UnsafePointer<CChar>?
+                            guard CGPDFDictionaryGetName(group, "CS", &color), let color, String(cString: color) == "DeviceRGB"
+                            else { throw failure }
+                        }
+                        guard isolated || restrictedAt == nil else { throw failure }
+                    }
                     if CGPDFDictionaryGetObject(dict, "Resources", &entry) {
                         var dictionary: CGPDFDictionaryRef?
                         guard CGPDFDictionaryGetDictionary(dict, "Resources", &dictionary), let dictionary else { throw failure }
                         local = nil
+                        localStates = nil
                         CGPDFDictionaryGetDictionary(dictionary, "XObject", &local)
+                        CGPDFDictionaryGetDictionary(dictionary, "ExtGState", &localStates)
                     }
                     var format = CGPDFDataFormat.raw
                     guard let body = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw else { throw failure }
@@ -3550,7 +3932,10 @@ extension ReaderPDFPageContent {
                     out.saveGState()
                     defer { out.restoreGState() }
                     out.concatenate(matrix)
-                    try replayArtwork(body, resources: local, into: out, initial: initial, crop: clip,
+                    if isolated { out.beginTransparencyLayer(auxiliaryInfo: nil) }
+                    defer { if isolated { out.endTransparencyLayer() } }
+                    try replayArtwork(body, resources: local, states: localStates, composite: composite,
+                                      restricted: restrictedAt != nil, into: out, initial: initial, crop: clip,
                                       masks: masks, style: style, level: level + 1, expansion: &expansion,
                                       pixelBudget: &pixelBudget, failure: failure)
                     expansion.text.append(Data("\nQ\n".utf8))
@@ -3593,8 +3978,16 @@ extension ReaderPDFPageContent {
             case "h": out.closePath()
             case "W", "W*":
                 var rect = CGRect.zero
-                guard out.ctm == initial, out.path?.isRect(&rect) == true, rect.contains(crop) else { throw failure }
-            case "n": out.beginPath()
+                guard !inText, !out.isPathEmpty else { throw failure }
+                if !(out.ctm == initial && out.path?.isRect(&rect) == true && rect.contains(crop)) {
+                    guard composite else { throw failure }
+                    out.clip(using: op == "W*" ? .evenOdd : .winding)
+                    restrictedAt = restrictedAt ?? depth
+                }
+                clipping = true
+            case "n":
+                clipping = false
+                out.beginPath()
             case "f","F","f*","S","B","B*","s","b","b*":
                 guard !inText else { throw failure }
                 if ["s","b","b*"].contains(op) { out.closePath() }
@@ -3612,7 +4005,7 @@ extension ReaderPDFPageContent {
                     out.beginPath()
                     continue
                 }
-                if masks.contains(where: { $0.intersects(bounds) }) {
+                if !composite && masks.contains(where: { $0.intersects(bounds) }) {
                     // Rebuild plain rectangular backgrounds as disjoint strips. A clip
                     // would retain the complete path in the exported content stream.
                     var rect = CGRect.zero
@@ -3650,7 +4043,7 @@ extension ReaderPDFPageContent {
             default: throw failure
             }
         }
-        guard depth == 0, !inText, out.isPathEmpty, operands.isEmpty else { throw failure }
+        guard depth == 0, !inText, !clipping, out.isPathEmpty, operands.isEmpty else { throw failure }
         expansion.text.append(content[copied...])
     }
 }

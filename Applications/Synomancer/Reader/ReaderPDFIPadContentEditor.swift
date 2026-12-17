@@ -185,7 +185,7 @@ struct ReaderPDFIPadContentEditor: View {
                         Button("Clear Marks") { manualMarks = []; marked = [] }
                         Button("Export Redacted Copy…") { redact(redactionRegions, redactionStyle, false, false) }
                         Button("Export Searchable Redacted Copy…") { redact(redactionRegions, redactionStyle, true, false) }
-                        Text("精确模式重排字形，移除批注和外链，目录改用页码。图片和 Form 按每次绘制单独删改，其他位置的副本仍会保留。").font(.caption)
+                        Text("精确模式重排字形，移除批注和外链，目录改用页码。复杂裁切与透明组所在页的图形会转成位图。图片和 Form 按每次绘制单独删改，其他位置的副本仍会保留。").font(.caption)
                         Button("精确删改副本…") { redact(redactionRegions, redactionStyle, false, true) }
                     }
                 }

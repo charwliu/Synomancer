@@ -6974,7 +6974,7 @@ struct ReaderPDFView: View {
                 }
                 Button("Export Redacted Copy…", systemImage: "square.and.arrow.up", action: exportRedactedCopy)
                     .disabled(!canEditBodyText || !canStartPDFExport)
-                Text("精确模式重排保留字形，移除批注和外链，目录改用页码。图片和 Form 按每次绘制单独删改，其他位置的副本仍会保留。请核对导出结果。").font(.caption)
+                Text("精确模式重排保留字形，移除批注和外链，目录改用页码。复杂裁切与透明组所在页的图形会转成位图。图片和 Form 按每次绘制单独删改，其他位置的副本仍会保留。请核对导出结果。").font(.caption)
                 Button("精确删改副本…") {
                     prepareRedactedExport(redactionRegions, redactionStyle, precise: true)
                 }.disabled(!canEditBodyText || !canStartPDFExport)
@@ -12889,14 +12889,24 @@ private struct ReaderPDFGroupMove: View {
     @State private var dx = 0.0
     @State private var dy = 0.0
 
+    private var singleChild: Bool {
+        guard selection.count == 1, let n = selection.first, objects.indices.contains(n) else { return false }
+        return objects[n].isChild
+    }
+
     var body: some View {
         VStack(alignment: .leading) {
             Text("整体移动 · 同一页").font(.headline)
-            Text("选择正文行、图片或 Form 组合对象。Form 内的文字随组合移动。保存为一个可撤销的修订。")
+            Text("选择正文行、图片或 Form 组合对象。Form 内图片可单独移动。选择组合时内部内容一起移动。")
             List(objects.indices, id: \.self) { n in
                 let item = objects[n]
                 Toggle(isOn: Binding(get: { selection.contains(n) }, set: {
                     if $0 {
+                        if item.isChild {
+                            selection = [n]
+                            return
+                        }
+                        selection = selection.filter { objects.indices.contains($0) && !objects[$0].isChild }
                         if item.isForm {
                             selection = selection.filter { index in
                                 objects.indices.contains(index) &&
@@ -12924,7 +12934,7 @@ private struct ReaderPDFGroupMove: View {
                 Button("移动所选 \(selection.count) 项") {
                     guard selection.allSatisfy(objects.indices.contains) else { return }
                     apply(.init(pageID: pageID, items: selection.sorted().map { objects[$0] }, dx: dx, dy: dy))
-                }.disabled(!(2...256).contains(selection.count) || (dx == 0 && dy == 0))
+                }.disabled((!(2...256).contains(selection.count) && !singleChild) || (dx == 0 && dy == 0))
             }
         }.padding()
         #if os(macOS)

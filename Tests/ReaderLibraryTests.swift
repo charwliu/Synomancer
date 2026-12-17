@@ -4438,7 +4438,7 @@ struct ReaderLibraryTests {
             "<< \(keys) /Length \(bytes.utf8.count) >>\nstream\n\(bytes)\nendstream"
         }
         func fixture(_ content: String, mask: String = "/SMask 9 0 R", alphaWidth: Int = 4,
-                     box: Int = 140, inner: String? = nil) -> Data {
+                     box: Int = 140, inner: String? = nil, group: String = "", alpha: String = "\u{00}B\u{00}~\u{7F}XYZ") -> Data {
             let text = "BT /F 12 Tf 10 55 Td (PRIVATE PUBLIC) Tj ET"
             let draw = "q 80 0 0 40 10 5 cm /Photo Do Q"
             return makeClassicPDF([
@@ -4448,14 +4448,14 @@ struct ReaderLibraryTests {
                 stream("", content),
                 stream("/Type /XObject /Subtype /Form /BBox [0 0 160 100] /Matrix [1 0 0 1 5 8] /Resources << /XObject << /Inner 6 0 R >> >>",
                        "q 1 0 0 1 5 2 cm /Inner Do Q"),
-                stream("/Type /XObject /Subtype /Form /BBox [0 0 \(box) 80] /Resources << /XObject << /Photo 7 0 R >> /Font << /F 10 0 R >> >>",
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 \(box) 80] \(group) /Resources << /ExtGState << /Half << /ca 0.5 /CA 0.5 >> >> /XObject << /Photo 7 0 R >> /Font << /F 10 0 R >> >>",
                        inner ?? "\(text)\n\(draw)\n100 5 10 10 re f"),
                 stream("/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 \(mask)",
                        "ABCDEFGHIJKLMNOPQRSTUVWX"),
                 stream("/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
                        "WRONGWRONGWRONGWRONGABCD"),
                 stream("/Type /XObject /Subtype /Image /Width \(alphaWidth) /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
-                       "\u{00}B\u{00}~\u{7F}XYZ"),
+                       alpha),
                 "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
                 stream("/Type /XObject /Subtype /Image /Width 4 /Height 2 /ImageMask true /BitsPerComponent 1", "@ ")
             ])
@@ -4535,7 +4535,63 @@ struct ReaderLibraryTests {
         let after = PDFDocument(url: url)!
         let positions = after.findString("PRIVATE", withOptions: []).map { $0.bounds(for: after.page(at: 0)!).minX }.sorted()
         precondition(positions.count == 2 && abs(positions[1] - positions[0] - 30) < 0.1)
-        print("PASS nested Forms, local resources, inline group movement, masks and rejected ambiguous inputs")
+        let leaves = Content.objects(on: after.page(at: 0)!).filter(\.isChild)
+        precondition(leaves.count == 2)
+        let move = Content.Translation(pageID: "p", items: [leaves[0]], dx: 6, dy: 3)
+        try Content.translate(move, on: 0, into: url)
+        let revised = try Data(contentsOf: url)
+        let copy = PDFDocument(data: revised)!
+        let shifted = Content.objects(on: copy.page(at: 0)!).filter(\.isChild)
+        precondition(shifted.count == 2 && shifted[1] == leaves[1] && copy.string == after.string)
+        precondition(abs(shifted[0].bounds.minX - leaves[0].bounds.minX - 6) < 0.1)
+        for invalid in [move, .init(pageID: "p", items: [shifted[0]], dx: 200, dy: 0)] {
+            do {
+                try Content.translate(invalid, on: 0, into: url)
+                preconditionFailure("Stale or out-of-Form child edit accepted")
+            } catch {}
+        }
+        let unchanged = try Data(contentsOf: url)
+        precondition(unchanged == revised)
+        try save(revised, "child")
+        let low = fixture(form, alphaWidth: 2, alpha: "\0\0~~")
+        let high = fixture(form, alphaWidth: 8, alpha: "~~\0\0~~~~~~\0\0~~~~")
+        for (name, data) in [("low", low), ("high", high)] {
+            try save(redact(data, [first]), name)
+        }
+        let clip = "q 10 5 80 40 re 50 15 20 20 re W* n 1 0 0 rg 10 5 80 40 re f Q"
+        let text = "BT /F 12 Tf 10 55 Td (PUBLIC) Tj ET"
+        let group = "/Group << /S /Transparency /I true /K false /CS /DeviceRGB >>"
+        let transparent = fixture(form, inner: "\(text) q /Half gs 0 0 1 rg 10 5 80 40 re f Q", group: group)
+        try save(redact(transparent, [first]), "group")
+        try save(redact(fixture(form, inner: "\(text) \(clip)"), [first]), "clip")
+        for bad in [fixture(form, group: "/Group << /S /Transparency /K true >>"),
+                    fixture(form, inner: "q 10 5 80 40 re W n \(text) Q")] {
+            do {
+                _ = try redact(bad, [first])
+                preconditionFailure("Unsupported group or clipped text was accepted")
+            } catch {}
+        }
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 2, bitsPerSample: 8,
+                                      samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+                                      bytesPerRow: 12, bitsPerPixel: 24)!
+        for j in 0..<24 { bitmap.bitmapData![j] = j % 3 == 0 ? 255 : 0 }
+        var jpeg = bitmap.representation(using: .jpeg, properties: [:])!
+        // Fake EOI and EI inside a JPEG comment must not terminate the image.
+        jpeg.insert(contentsOf: [255, 254, 0, 8, 255, 217, 32, 69, 73, 32], at: 2)
+        let token = String(repeating: "x", count: jpeg.count)
+        let dct = "BI /W 4 /H 2 /BPC 8 /CS /RGB /F /DCT ID \(token) EI"
+        var encodedJPEG = fixture(inline.replacingOccurrences(of: raw, with: dct))
+        let location = encodedJPEG.range(of: Data(token.utf8))!
+        encodedJPEG.replaceSubrange(location, with: jpeg)
+        let sanitized = try redact(encodedJPEG, [first])
+        precondition(sanitized.range(of: jpeg) == nil)
+        try save(sanitized, "dct")
+        encodedJPEG[location.upperBound - 1] = 0
+        do {
+            _ = try redact(encodedJPEG, [first])
+            preconditionFailure("Truncated JPEG accepted")
+        } catch {}
+        print("PASS nested Forms, isolated child move, compound clip, transparency, inline JPEG and resampled masks")
     }
 
     @MainActor

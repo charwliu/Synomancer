@@ -75,7 +75,54 @@ def check_artwork(base, work):
         print(f"PASS {kind} content and extracted samples")
 
 
+def check_composites(base, work):
+    for kind in ("child", "clip", "group", "dct", "low", "high"):
+        source = Path(f"{base}.{kind}.pdf")
+        run("qpdf", "--check", source)
+        text = run("pdftotext", source, "-").split()
+        if kind == "child":
+            require(text == [b"PRIVATE", b"PUBLIC"] * 2, "Shared Form text moved or lost")
+            print("PASS child edit keeps two searchable Form instances")
+            continue
+        stream = run("qpdf", "--qdf", "--object-streams=disable", source, "-")
+        for key in (b"/Prev", b"/Subtype /Form", b"/EmbeddedFiles", b"/DCTDecode", b"WRONGWRONG"):
+            require(key not in stream, f"{kind} retained {key}")
+        run("pdfimages", source, work / kind)
+        images = sorted(work.glob(f"{kind}-*"))
+        require(len(images) == 2, f"{kind} unexpected image count")
+        if kind == "dct":
+            rgb = ppm(images[0], b"4 2")
+            require(not text and rgb[:3] == bytes(3), "Inline JPEG not scrubbed")
+            require(all(rgb[i] > 225 and max(rgb[i+1:i+3]) < 30 for i in range(3, 24, 3)),
+                    "Inline JPEG retained pixels damaged")
+            require(ppm(images[1], b"2 1") == b"AAABBB", "JPEG consumed following inline image")
+        elif kind in ("low", "high"):
+            require(text == [b"PRIVATE", b"PUBLIC"], "Unmarked text changed")
+            size = b"4 2" if kind == "low" else b"8 2"
+            rgb, alpha = [ppm(image, size) for image in images]
+            levels = [255, 0, 0, 0, 126, 126, 126, 126] if kind == "low" else [255, 255, 0, 0, 126, 126, 126, 126, 126, 126, 0, 0, 126, 126, 126, 126]
+            require(alpha == b"".join(bytes([a]) * 3 for a in levels), f"{kind} alpha alignment")
+            for i, a in enumerate(levels):
+                if a != 126:
+                    require(rgb[3*i:3*i+3] == bytes(3), f"{kind} hidden samples survived")
+        else:
+            require(text == [b"PUBLIC"], "Unclipped native text lost")
+            rgb, alpha = [ppm(image, b"800 640") for image in images]
+            def sample(data, x, y):
+                start = 3 * (2 * y * 800 + 2 * x)
+                return data[start:start+3]
+            require(sample(rgb, 50, 75) == sample(alpha, 50, 75) == bytes(3), "Extractable masked artwork")
+            if kind == "clip":
+                require(sample(alpha, 90, 85) == bytes(3), "Even-odd hole lost")
+                require(sample(rgb, 70, 85) == b"\xff\0\0", "Retained red fill lost")
+            else:
+                require(sample(rgb, 70, 85) == b"\0\0\xff" and sample(alpha, 70, 85)[0] in (127, 128),
+                        "Isolated group opacity lost")
+        print(f"PASS {kind} decoded image and text")
+
+
 def check(base, work):
+    check_composites(base, work)
     check_artwork(base, work)
     for kind in ("plain", "mixed", "jpeg", "history"):
         source = base if kind == "plain" else Path(f"{base}.{kind}.pdf")
