@@ -36508,9 +36508,13 @@ struct ReaderLibraryTests {
         let copied = try await main.file(for: result.revision)
         precondition(PDFDocument(url: copied)?.page(at: 0)?.rotation == 90)
         let fresh = ReaderLibrary(root: root.appending(path: "Fresh"))
-        try await fresh.linkBookFolder(shelf, writable: true)
         let entries = try await fresh.directHistories(storage: storage)
         let entry = entries.first { $0.book.id == imported.id }!
+        do {
+            _ = try await fresh.previewDirectMerge(entry, source: ReaderImportSource(moved))
+            preconditionFailure("First admission must require a writable folder")
+        } catch ReaderFailure.storage {}
+        try await fresh.linkBookFolder(shelf, writable: true)
         let first = try await fresh.previewDirectMerge(entry, source: ReaderImportSource(moved))
         precondition(!first.existingBook && first.inPlace == "Moved.pdf")
         try makePDF(moved, pages: 3)
@@ -36852,6 +36856,23 @@ struct ReaderLibraryTests {
         try revisionBytes.write(to: url, options: .atomic)
         let rechecked = try await recovered.monitoredFileState(active, relocate: false)
         precondition(rechecked == .verified)
+        let latestInput = root.appending(path: "Newest.pdf")
+        try makePDF(latestInput, pages: 3)
+        let latest = try await recovered.savePDFRevision(from: latestInput, bookID: book.id,
+            expectedParent: result.revision.id, pages: ReaderPDFAnchor.originalPages(count: 3))
+        let latestURL = try await recovered.file(for: latest)
+        try fm.removeItem(at: latestURL)
+        let unavailable = try await recovered.fileAvailability(active.generation)
+        precondition(!unavailable.ready && unavailable.book.pdfRevisionID == latest.id,
+                     "Unexpected target \(String(describing: unavailable.revision))")
+        precondition(unavailable.revision?.state == .missing, "Missing edition reported as \(String(describing: unavailable.revision?.state))")
+        let fallback = try await recovered.offlineEditions(unavailable).first { $0.id == result.revision.id }!
+        let opened = try await recovered.openOfflineEdition(fallback, report: unavailable)
+        let preserved = try await recovered.readingState(for: book.id)!
+        precondition(opened.book.id == result.revision.file.fingerprint && preserved.book.pdfRevisionID == latest.id &&
+                     preserved.book.location == unavailable.book.location)
+        try await recovered.choosePDFRevision(result.revision.id, for: book.id, expected: latest.id)
+        print("PASS independent offline edition preserves missing target and reading position")
         let next = try await recovered.queuePDFEdit(.rotate([pages[1]], 90), input: url, inserted: nil,
                                                      scope: book.generation, expectedParent: result.revision.id, pages: pages)
         let location = try await recovered.importLocations().first { $0.name == "PDF" }!
@@ -36922,6 +36943,17 @@ struct ReaderLibraryTests {
         let complete = try await restarted.fileAvailability(book.generation)
         let linked = try await restarted.file(for: revision)
         precondition(complete.ready && linked.deletingLastPathComponent().lastPathComponent == ReaderBookFolder.revisionFolder)
+        try await peer.choosePDFRevision(nil, for: book.id, expected: revision.id)
+        let baseReport = try await peer.fileAvailability(book.generation)
+        let older = try await peer.offlineEditions(baseReport).first { $0.id == revision.id }!
+        let separate = try await peer.openOfflineEdition(older, report: baseReport)
+        let unchanged = try await peer.readingState(for: book.id)!
+        precondition(separate.book.id == older.identity.fingerprint && unchanged.book.pdfRevisionID == nil)
+        try await peer.choosePDFRevision(revision.id, for: book.id, expected: nil)
+        do {
+            _ = try await peer.openOfflineEdition(older, report: baseReport)
+            preconditionFailure("Accepted a stale edition preview")
+        } catch ReaderFailure.pdfRevisionChanged {}
         try Data("changed".utf8).write(to: linked)
         let broken = try await restarted.fileAvailability(book.generation)
         precondition(!broken.ready && broken.revision?.state == .changed)
@@ -37424,6 +37456,37 @@ struct ReaderLibraryTests {
         let actualTarget = try await active.originalForReading(a)
         precondition(actualTarget.standardizedFileURL == reusedTarget.standardizedFileURL)
         precondition(!manager.fileExists(atPath: originalPath.path))
+        let duplicateURL = outside.appending(path: "Again.pdf")
+        try manager.copyItem(at: nestedBook, to: duplicateURL)
+        let repeatPlan = try await active.previewImports([ReaderImportSource(duplicateURL)])!
+        let repeatItem = repeatPlan.items[0]
+        precondition(repeatItem.existing?.fingerprint == inPlace.id && repeatItem.registeredURL?.standardizedFileURL == nestedBook.standardizedFileURL)
+        _ = try await active.confirmImport(repeatPlan, item: repeatItem, category: artID)
+        precondition(manager.fileExists(atPath: nestedBook.path))
+        _ = try await active.confirmImport(repeatPlan, item: repeatItem, category: artID, moveExisting: true)
+        precondition(!manager.fileExists(atPath: nestedBook.path) && manager.fileExists(atPath: duplicateURL.path))
+        let relocated = try await active.bookFolderListing(location: artID)!.entries.first { $0.fingerprint == inPlace.id }!
+        try await active.moveInboxBook(relocated, to: plan.locations.first { $0.id.isEmpty }!)
+        let restoredPath = try await active.originalForReading(inPlace)
+        let inboxCopy = inbox.appending(path: restoredPath.lastPathComponent)
+        let actualIdentity = try ReaderBookFolder.FileIdentity(restoredPath)
+        let inboxIdentity = try ReaderBookFolder.FileIdentity(inboxCopy)
+        precondition(actualIdentity == inboxIdentity, "\(restoredPath) outside \(inbox)")
+        var stagedFiles = [URL]()
+        for i in 0..<3 {
+            let name = ".import-\(UUID())-\(UUID())"
+            let file = inbox.appending(path: name)
+            try manager.copyItem(at: actualTarget, to: file)
+            stagedFiles.append(file)
+            if i == 2 { continue }
+            _ = try ReaderBookFolder.Publication(folder: plan.locations.first { $0.id.isEmpty }!.url!.standardizedFileURL.path, prefix: "Inbox/",
+                name: name, identity: .init(file), fingerprint: a.id, bytes: a.bytes)
+                .save(in: local.appending(path: "PublicationReceipts"))
+            if i == 1 { try Data(contentsOf: file).write(to: file, options: .atomic) }
+        }
+        _ = try await ReaderLibrary(root: local).recoverPublications()
+        precondition(stagedFiles.map { manager.fileExists(atPath: $0.path) } == [false, true, true])
+        print("PASS category relocation, explicit reuse and safe recovery of interrupted publications")
         print("PASS Inbox move, collision, registration rollback, restart, reading position and replacement protection")
         try await active.removeBookCategory(UUID(uuidString: artID)!)
         do {

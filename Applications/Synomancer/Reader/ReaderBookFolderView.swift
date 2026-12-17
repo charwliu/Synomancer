@@ -42,7 +42,7 @@ struct ReaderBookFolderView: View {
             if let listing {
                 VStack(spacing: 0) {
                     HStack {
-                        if !categories.isEmpty || !location.isEmpty { locationMenu }
+                        if categories.contains(where: { !$0.id.isEmpty }) || !location.isEmpty { locationMenu }
                         Label(listing.name, systemImage: "folder")
                             .font(.headline)
                             .lineLimit(1)
@@ -60,6 +60,7 @@ struct ReaderBookFolderView: View {
                             Button("Disconnect Folder", systemImage: "link.badge.minus") {
                                 run {
                                     try await library.unlinkBookFolder()
+                                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
                                     try await refresh()
                                 }
                             }
@@ -77,9 +78,12 @@ struct ReaderBookFolderView: View {
                                 .disabled(selection.isEmpty)
                         }
                         .padding(.horizontal).disabled(work != nil)
-                        Text(categories.isEmpty ? "打开待登记书籍即可登记。在书库设置中添加分类目录后，可移动已登记的书。"
-                             : "打开待登记书籍即可登记。用已登记书籍旁的文件夹按钮将其移至分类目录。")
+                        Text(!categories.contains(where: { !$0.id.isEmpty }) ? "打开待登记书籍即可登记。在书库设置中添加分类目录后，可移动已登记的书。"
+                             : "打开待登记书籍即可登记。用已登记书籍旁的文件夹按钮移动到其他分类或 Inbox。")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
+                    }
+                    if listing.unresolved > 0 {
+                        Text("有 \(listing.unresolved) 个临时文件无法确认归属或仍被占用，已保留。").foregroundStyle(.orange)
                     }
                     if let issue = listing.moveIssues.first {
                         HStack {
@@ -120,7 +124,10 @@ struct ReaderBookFolderView: View {
                                             .foregroundStyle(.secondary)
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(entry.title).lineLimit(2)
-                                            if !entry.parent.isEmpty {
+                                            if let root = listing.root {
+                                                Text(verbatim: root.appending(path: entry.relativePath).path)
+                                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                            } else if !entry.parent.isEmpty {
                                                 Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                             }
                                         }
@@ -139,9 +146,10 @@ struct ReaderBookFolderView: View {
                                     .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
-                                if listing.writable && entry.inInbox && entry.registered && !categories.isEmpty {
-                                    Menu("移动到分类存储位置", systemImage: "folder.badge.plus") {
-                                        ForEach(categories) { category in
+                                let targets = categories.filter { entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox) }
+                                if listing.writable && entry.registered && !targets.isEmpty {
+                                    Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
+                                        ForEach(targets) { category in
                                             Button(category.name) {
                                                 moveRequest = MoveRequest(entry: entry, category: category)
                                             }.disabled(category.url == nil)
@@ -149,7 +157,7 @@ struct ReaderBookFolderView: View {
                                     }
                                     .labelStyle(.iconOnly)
                                     .fixedSize()
-                                    .help("移动到分类存储位置")
+                                    .help("移动到其他存储位置")
                                 }
                             }
                             .disabled(work != nil)
@@ -164,7 +172,7 @@ struct ReaderBookFolderView: View {
                          ? "选择可写主目录后，新书将收进 Inbox。只想原地阅读可选只读目录。分类目录不会另建 Inbox。"
                          : "分类目录暂不可用。请检查文件提供方或切换到主目录。")
                 } actions: {
-                    if !categories.isEmpty || !location.isEmpty { locationMenu }
+                    if categories.contains(where: { !$0.id.isEmpty }) || !location.isEmpty { locationMenu }
                     if location.isEmpty && readOnlyShelf {
                         Button("核验并重新授权书架…") { renewingShelf = true }.disabled(work != nil)
                     } else if location.isEmpty {
@@ -175,6 +183,7 @@ struct ReaderBookFolderView: View {
                         Button("断开不可用目录") {
                             run {
                                 try await library.unlinkBookFolder()
+                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
                                 try await refresh()
                             }
                         }.disabled(work != nil)
@@ -198,7 +207,7 @@ struct ReaderBookFolderView: View {
         } message: { issue in
             Text("\(issue.message)\n将保留现有文件和当前书目关联，只清除此项移动的恢复记录。")
         }
-        .confirmationDialog("移动到分类存储位置？", isPresented: Binding(
+        .confirmationDialog("移动到其他存储位置？", isPresented: Binding(
             get: { moveRequest != nil }, set: { if !$0 { moveRequest = nil } }
         ), titleVisibility: .visible, presenting: moveRequest) { request in
             Button("移动到「\(request.category.name)」") {
@@ -212,7 +221,7 @@ struct ReaderBookFolderView: View {
             }
             Button("取消", role: .cancel) {}
         } message: { request in
-            Text("将「\(request.entry.filename)」移至 \(request.category.url?.path ?? "")。核验成功后移除 Inbox 中的文件，保留阅读进度和批注。同名异版会自动改名。")
+            Text("将「\(request.entry.filename)」移至 \(request.category.destination?.path ?? "")。核验成功后移除原位置的文件，保留阅读进度和批注。同名异版会自动改名。")
         }
         .confirmationDialog("设置收书目录", isPresented: $explainInbox, titleVisibility: .visible) {
             Button("选择可写目录…") { writable = true; choosingFolder = true }
@@ -225,6 +234,7 @@ struct ReaderBookFolderView: View {
                 run {
                     defer { withExtendedLifetime(access) {} }
                     try await library.linkBookFolder(access.url, writable: writable)
+                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
                     inboxOnly = writable
                     try await refresh()
                 }
@@ -237,6 +247,9 @@ struct ReaderBookFolderView: View {
         .onAppear { run { try await refresh() } }
         .onChange(of: scenePhase) {
             if scenePhase == .active && listing?.writable == true { run { try await refresh() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderBookFolder.changed)) { _ in
+            if scenePhase == .active && selection.isEmpty && moveRequest == nil { run { try await refresh() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             run { try await refresh() }
@@ -252,7 +265,7 @@ struct ReaderBookFolderView: View {
     private var locationMenu: some View {
         Menu("切换目录") {
             Button("主目录") { switchFolder("") }
-            ForEach(categories) { category in
+            ForEach(categories.filter { !$0.id.isEmpty }) { category in
                 Button(category.name) { switchFolder(category.id) }
             }
         }.disabled(work != nil)
@@ -288,7 +301,7 @@ struct ReaderBookFolderView: View {
     private func refresh() async throws {
         let updated: ReaderBookFolder.Listing?
         readOnlyShelf = try await library.hasReadOnlyShelf()
-        categories = try await library.importLocations().filter { !$0.id.isEmpty }
+        categories = try await library.importLocations()
         do { updated = try await library.bookFolderListing(location: location) }
         catch {
             if !Task.isCancelled { listing = nil; unavailable = true }
@@ -408,13 +421,19 @@ struct ReaderShelfRenewalView: View {
 struct ReaderImportPreview: View {
     let plan: ReaderBookFolder.Plan
     let opening: Bool
-    let confirm: ([UUID: String]) -> Void
+    let confirm: ([UUID: String], Set<UUID>) -> Void
+    @State private var moving = Set<UUID>()
     @Environment(\.dismiss) private var dismiss
     @State private var batch = ""
     @State private var overrides = [UUID: String]()
 
     private func destination(_ item: ReaderBookFolder.Plan.Item) -> ReaderBookFolder.Location? {
-        item.inPlace ?? plan.locations.first { $0.id == (overrides[item.id] ?? batch) }
+        let id = overrides[item.id] ?? batch
+        if let entry = item.existing {
+            if !moving.contains(item.id) { return plan.locations.first { $0.id == entry.location } }
+            if id == entry.location && (!id.isEmpty || entry.inInbox) { return nil }
+        } else if let place = item.inPlace { return place }
+        return plan.locations.first { $0.id == id }
     }
 
     @ViewBuilder private var choices: some View {
@@ -430,12 +449,22 @@ struct ReaderImportPreview: View {
             if plan.items.count > 1 {
                 Picker("默认分类", selection: $batch) { choices }
             }
-            Text("保留来源文件。重复书籍复用已登记的原件，同名异版自动改名。")
+            Text("默认保留来源文件。重复书籍复用已登记的原件，同名异版自动改名。")
                 .font(.caption).foregroundStyle(.secondary)
             List(plan.items) { item in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: item.source.url.lastPathComponent).font(.headline)
-                    if item.inPlace != nil {
+                    if let actual = item.registeredURL {
+                        Text("已登记原件").foregroundStyle(.secondary)
+                        Text(verbatim: actual.path).font(.caption).textSelection(.enabled)
+                        Toggle("移动已登记原件，核验成功后移除旧文件", isOn: Binding(
+                            get: { moving.contains(item.id) },
+                            set: { if $0 { moving.insert(item.id) } else { moving.remove(item.id) } }
+                        ))
+                    }
+                    if item.existing != nil && !moving.contains(item.id) {
+                        Text("复用原件，保留当前位置").foregroundStyle(.secondary)
+                    } else if item.inPlace != nil && item.existing == nil {
                         Text("原地登记").foregroundStyle(.secondary)
                         Text(verbatim: item.source.url.path).font(.caption).textSelection(.enabled)
                     } else {
@@ -447,7 +476,7 @@ struct ReaderImportPreview: View {
                         if let path = destination(item)?.destination?.path {
                             Text(verbatim: path).font(.caption).textSelection(.enabled)
                         } else {
-                            Text("请选择可用目录或在设置中恢复授权。").foregroundStyle(.orange)
+                            Text("请选择与原位置不同的可用目录，或在设置中恢复授权。").foregroundStyle(.orange)
                         }
                     }
                 }.padding(.vertical, 5)
@@ -456,7 +485,7 @@ struct ReaderImportPreview: View {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(opening ? "收入并打开" : "确认导入") {
-                    confirm(Dictionary(uniqueKeysWithValues: plan.items.map { ($0.id, overrides[$0.id] ?? batch) }))
+                    confirm(Dictionary(uniqueKeysWithValues: plan.items.map { ($0.id, overrides[$0.id] ?? batch) }), moving)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(plan.items.contains { destination($0)?.url == nil })

@@ -314,7 +314,8 @@ struct ReaderLibraryView: View {
     #if os(iOS)
     @State private var openingFiles = false
     #endif
-    private struct ImportBatch {
+    private struct ImportBatch: Identifiable {
+        let id = UUID()
         let sources: [ReaderImportSource]
         let opening: Bool
         let requiresLocation: Bool
@@ -323,7 +324,9 @@ struct ReaderLibraryView: View {
     @State private var pendingImports = [ImportBatch]()
     @State private var importPreview: ReaderBookFolder.Plan?
     @State private var previewOpening = false
-    @State private var approvedImports: (ReaderBookFolder.Plan, [UUID: String])?
+    @State private var approvedImports: (ReaderBookFolder.Plan, [UUID: String], Set<UUID>)?
+    @State private var setupBatch: ImportBatch?
+    @State private var choosingShelf = false
     @State private var importTask: Task<Void, Never>?
     @State private var directOpenTask: Task<Void, Never>?
     @State private var importFailure: ImportFailure?
@@ -517,9 +520,38 @@ struct ReaderLibraryView: View {
             .onChange(of: presentation.generation, initial: true) { openPendingBooks() }
             .onChange(of: snapshotRevision) { openPendingBooks() }
             .onDisappear { directOpenTask?.cancel() }
+            .sheet(item: $setupBatch, onDismiss: resumeImports) { batch in
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("设置收书目录").font(.headline)
+                    Text("请选择可写主目录。新书将存入其中的 Inbox 文件夹，确认导入前可核对位置。")
+                    Button("选择主目录…") { choosingShelf = true }
+                    Button("取消", role: .cancel) { setupBatch = nil }
+                }
+                .padding()
+                .fileImporter(isPresented: $choosingShelf, allowedContentTypes: [.folder]) { result in
+                    guard setupBatch?.id == batch.id else { return }
+                    let account = cloud.libraryRevision
+                    importTask = Task {
+                        defer { importTask = nil; setupBatch = nil }
+                        do {
+                            try Task.checkCancellation()
+                            guard account == cloud.libraryRevision else { return }
+                            try await ReaderLibrary.shared.linkBookFolder(result.get(), writable: true)
+                            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+                            pendingImports.insert(batch, at: 0)
+                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                        } catch {
+                            if !Task.isCancelled && account == cloud.libraryRevision {
+                                importFailure = .init(messages: [error.localizedDescription], retry: batch.sources,
+                                                      opening: batch.opening, requiresLocation: true)
+                            }
+                        }
+                    }
+                }
+            }
             .sheet(item: $importPreview, onDismiss: resumeImports) { plan in
-                ReaderImportPreview(plan: plan, opening: previewOpening) { choices in
-                    approvedImports = (plan, choices)
+                ReaderImportPreview(plan: plan, opening: previewOpening) { choices, moving in
+                    approvedImports = (plan, choices, moving)
                     importPreview = nil
                 }
             }
@@ -738,6 +770,8 @@ struct ReaderLibraryView: View {
         importTask?.cancel()
         directOpenTask?.cancel()
         pendingImports.removeAll()
+        setupBatch = nil
+        choosingShelf = false
         approvedImports = nil
         importPreview = nil
         shelfDrafts = ReaderShelfDrafts()
@@ -980,6 +1014,19 @@ struct ReaderLibraryView: View {
     #if os(macOS)
     private func importComparison(_ source: ReaderImportSource) async throws -> ReaderBook {
         let revision = cloud.libraryRevision
+        if try await ReaderLibrary.shared.importLocations().isEmpty {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.message = "选择用于保存对照书籍的主目录"
+            guard await panel.begin() == .OK, let folder = panel.url, revision == cloud.libraryRevision else {
+                throw CancellationError()
+            }
+            try await ReaderLibrary.shared.linkBookFolder(folder, writable: true)
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        }
         let book = try await ReaderLibrary.shared.importBook(from: source)
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         defer {
@@ -2081,9 +2128,43 @@ struct ReaderLibraryView: View {
         }
         let scopes = Set(linked.map(\.generation))
         fileStates = fileStates.filter { scopes.contains($0.key) }
-        guard !linked.isEmpty else { return }
+        _ = try? await library.recoverPublications()
+        let accesses = (try? await library.watchedFolders()) ?? []
+        guard !Task.isCancelled else { return }
+        let (events, signal) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observers = accesses.map { access in
+            ReaderBookFolder.Presenter(access.url) { signal.yield(true) }
+        }
+        for observer in observers { NSFileCoordinator.addFilePresenter(observer) }
+        let timer = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                signal.yield(false)
+            }
+        }
+        defer {
+            timer.cancel()
+            signal.finish()
+            for observer in observers { NSFileCoordinator.removeFilePresenter(observer) }
+            withExtendedLifetime(accesses) {}
+        }
         var checked = Set<ReaderBookGeneration>()
-        while !Task.isCancelled {
+        var tick = 0
+        signal.yield(false)
+        for await changed in events {
+            guard !Task.isCancelled, session == monitorSession, account == cloud.libraryRevision else { return }
+            if changed {
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                NotificationCenter.default.post(name: ReaderBookFolder.changed, object: nil)
+            }
+            tick += 1
+            if changed || tick.isMultiple(of: 10),
+               let current = try? await library.watchedFolders(),
+               Set(current.map(\.url)) != Set(accesses.map(\.url)) {
+                guard !Task.isCancelled, session == monitorSession, account == cloud.libraryRevision else { return }
+                monitorSession = UUID()
+                return
+            }
             let open = Set(readingTabs.books.flatMap { [$0.primaryPDFID, $0.comparisonID].compactMap { $0 } })
             let ordered = linked.filter { open.contains($0.id) } + linked.filter { !open.contains($0.id) }
             for book in ordered {
@@ -2091,7 +2172,7 @@ struct ReaderLibraryView: View {
                 let scope = book.generation
                 let previous = fileStates[scope]
                 let initial = checked.insert(scope).inserted
-                let relocate = initial || previous == .verified
+                let relocate = initial || previous == .verified || changed || tick.isMultiple(of: 10)
                 let state: ReaderBookFolder.Availability.State
                 do { state = try await library.monitoredFileState(book, relocate: relocate) }
                 catch is CancellationError { return }
@@ -2116,7 +2197,6 @@ struct ReaderLibraryView: View {
                 }
                 if affected && checkingFiles == nil { checkingFiles = book }
             }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
         }
     }
 
@@ -2232,11 +2312,11 @@ struct ReaderLibraryView: View {
     }
 
     private func resumeImports() {
-        guard importTask == nil, importPreview == nil, importFailure == nil else { return }
-        if let (plan, choices) = approvedImports {
+        guard importTask == nil, setupBatch == nil, importPreview == nil, importFailure == nil else { return }
+        if let (plan, choices, moving) = approvedImports {
             approvedImports = nil
             let batch = ImportBatch(sources: plan.items.map(\.source), opening: previewOpening, requiresLocation: true)
-            importTask = Task { await drainImports(batch, approved: plan, choices: choices) }
+            importTask = Task { await drainImports(batch, approved: plan, choices: choices, moving: moving) }
         } else if !pendingImports.isEmpty {
             let batch = pendingImports.removeFirst()
             importTask = Task { await drainImports(batch) }
@@ -2244,7 +2324,7 @@ struct ReaderLibraryView: View {
     }
 
     private func drainImports(_ batch: ImportBatch, approved: ReaderBookFolder.Plan? = nil,
-                              choices: [UUID: String] = [:]) async {
+                              choices: [UUID: String] = [:], moving: Set<UUID> = []) async {
         defer {
             importTask = nil
             resumeImports()
@@ -2255,12 +2335,12 @@ struct ReaderLibraryView: View {
             do {
                 plan = try await ReaderLibrary.shared.previewImports(batch.sources)
                 guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
-                if let plan, plan.items.contains(where: { $0.inPlace == nil }) {
+                if let plan, plan.items.contains(where: { $0.inPlace == nil || $0.existing != nil }) {
                     previewOpening = batch.opening
                     importPreview = plan
                     return
                 }
-                if batch.requiresLocation && plan == nil { throw ReaderBookFolder.Failure.unavailable }
+                if plan == nil { setupBatch = batch; return }
             } catch {
                 guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
                 importFailure = ImportFailure(messages: [error.localizedDescription], retry: batch.sources, opening: batch.opening,
@@ -2273,13 +2353,10 @@ struct ReaderLibraryView: View {
         for (index, request) in batch.sources.enumerated() {
             guard !Task.isCancelled, revision == cloud.libraryRevision else { break }
             do {
-                let book: ReaderBook
-                if let plan {
-                    let item = plan.items[index]
-                    book = try await ReaderLibrary.shared.confirmImport(plan, item: item, category: choices[item.id] ?? "")
-                } else {
-                    book = try await ReaderLibrary.shared.importBook(from: request)
-                }
+                guard let plan else { throw ReaderBookFolder.Failure.unavailable }
+                let item = plan.items[index]
+                let book = try await ReaderLibrary.shared.confirmImport(plan, item: item, category: choices[item.id] ?? "",
+                                                                        moveExisting: moving.contains(item.id))
                 imported = true
                 if batch.opening, revision == cloud.libraryRevision, !Task.isCancelled {
                     readingTabs.open(book)

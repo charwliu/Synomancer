@@ -2,6 +2,36 @@ import Foundation
 import Darwin
 
 enum ReaderBookFolder {
+    // Providers may omit or coalesce notifications. A change is only a prompt to revalidate.
+    static let changed = Notification.Name("ReaderAuthorizedBookFolderChanged")
+
+    final class Presenter: NSObject, NSFilePresenter, @unchecked Sendable {
+        let presentedItemURL: URL?
+        let presentedItemOperationQueue: OperationQueue
+        private let signal: @Sendable () -> Void
+
+        init(_ url: URL, signal: @escaping @Sendable () -> Void) {
+            presentedItemURL = url
+            presentedItemOperationQueue = OperationQueue()
+            presentedItemOperationQueue.maxConcurrentOperationCount = 1
+            self.signal = signal
+        }
+
+        func presentedItemDidChange() { signal() }
+        func presentedItemDidMove(to newURL: URL) { signal() }
+        func presentedSubitemDidAppear(at url: URL) { signal() }
+        func presentedSubitemDidChange(at url: URL) { signal() }
+        func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { signal() }
+        func accommodatePresentedSubitemDeletion(at url: URL, completionHandler: @escaping @Sendable (Error?) -> Void) {
+            signal()
+            completionHandler(nil)
+        }
+        func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable (Error?) -> Void) {
+            signal()
+            completionHandler(nil)
+        }
+    }
+
     struct Location: Identifiable, Equatable, Sendable {
         let id: String
         let name: String
@@ -37,6 +67,8 @@ enum ReaderBookFolder {
             let source: ReaderImportSource
             let inPlace: Location?
             let version: Version?
+            var existing: Entry?
+            var registeredURL: URL?
 
             struct Version: Equatable, Sendable {
                 let size: Int?
@@ -83,6 +115,58 @@ enum ReaderBookFolder {
         var ready: Bool { original.state == .verified && (revision == nil || revision?.state == .verified) }
     }
 
+    // Only this account's private receipts can authorize cleanup, never a filename alone.
+    struct Publication: Codable {
+        let folder: String
+        let prefix: String
+        let name: String
+        let identity: FileIdentity
+        let fingerprint: String
+        let bytes: Int64
+
+        func save(in directory: URL) throws -> URL {
+            guard name.wholeMatch(of: #/\.import-[0-9A-F-]{36}-[0-9A-F-]{36}/#) != nil,
+                  ["", "Inbox/", ReaderBookFolder.revisionFolder + "/"].contains(prefix) else { throw Failure.fileChanged }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appending(path: UUID().uuidString + ".json")
+            try JSONEncoder().encode(self).write(to: url, options: .atomic)
+            return url
+        }
+
+        func recover(in root: URL, verify: (FileHandle) throws -> (String, Int64)) throws -> Bool {
+            guard folder == root.standardizedFileURL.path,
+                  name.wholeMatch(of: #/\.import-[0-9A-F-]{36}-[0-9A-F-]{36}/#) != nil,
+                  ["", "Inbox/", ReaderBookFolder.revisionFolder + "/"].contains(prefix) else { return false }
+            // Recovery must never create a missing provider directory.
+            let parent = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard parent >= 0 else { return false }
+            defer { close(parent) }
+            let directory = prefix.isEmpty ? dup(parent) :
+                openat(parent, String(prefix.dropLast()), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard directory >= 0 else { return false }
+            defer { close(directory) }
+            let fd = openat(directory, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+            guard fd >= 0 else { return errno == ENOENT }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0, fstat(fd, &info) == 0,
+                  info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+                  info.st_dev == identity.device, info.st_ino == identity.inode,
+                  info.st_birthtimespec.tv_sec == identity.created, info.st_birthtimespec.tv_nsec == identity.nanos,
+                  info.st_flags & UInt32(SF_DATALESS) == 0 else { return false }
+            if info.st_size != 0 {
+                guard info.st_size == bytes, try verify(handle) == (fingerprint, bytes) else { return false }
+            }
+            var current = stat()
+            guard fstatat(directory, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_nlink == 1, current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+                  current.st_size == info.st_size, current.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
+                  current.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec else { return false }
+            return unlinkat(directory, name, 0) == 0
+        }
+    }
+
     struct Migration: Codable, Equatable, Sendable {
         let operation: UUID
         let category: String
@@ -111,6 +195,8 @@ enum ReaderBookFolder {
         let identity: FileIdentity
         let category: String
         let target: String
+        var sourceGrant: Data?
+        var targetGrant: Data?
     }
 
     struct FileIdentity: Codable, Hashable, Sendable {
@@ -160,8 +246,10 @@ enum ReaderBookFolder {
     struct Listing: Sendable {
         let name: String
         var entries: [Entry]
+        var root: URL?
         var writable = false
         var moveIssues = [MoveIssue]()
+        var unresolved = 0
     }
 
     enum Failure: LocalizedError {
@@ -266,6 +354,14 @@ enum ReaderBookFolder {
         return try result.get()
     }
 
+    static func placeholder(_ url: URL) -> Bool {
+        if (try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus) == .notDownloaded {
+            return true
+        }
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
+    }
+
     static func list(in folder: URL, checkCancellation: () throws -> Void) throws -> Listing {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .ubiquitousItemDownloadingStatusKey]
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
@@ -274,7 +370,7 @@ enum ReaderBookFolder {
                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants])
         else { throw Failure.unavailable }
         let prefix = folder.standardizedFileURL.pathComponents
-        var entries: [Entry] = []
+        var entries = [Entry]()
         for case let file as URL in files {
             try checkCancellation()
             guard let format = ReaderFormat(rawValue: file.pathExtension.lowercased()),
@@ -283,22 +379,28 @@ enum ReaderBookFolder {
             let path = file.standardizedFileURL.pathComponents
             guard path.starts(with: prefix), path.count > prefix.count else { continue }
             entries.append(.init(relativePath: path.dropFirst(prefix.count).joined(separator: "/"), format: format,
-                                 requiresDownload: values.ubiquitousItemDownloadingStatus == .notDownloaded))
+                                 requiresDownload: placeholder(file)))
         }
         entries.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
-        return .init(name: folder.lastPathComponent, entries: entries)
+        return .init(name: folder.lastPathComponent, entries: entries, root: folder)
     }
 
     static func file(_ path: String, in folder: URL) throws -> URL {
         let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw Failure.fileUnavailable }
+        guard !path.utf8.contains(0), components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+        else { throw Failure.fileUnavailable }
         var file = folder
+        // Resolving the complete path can leave /var unexpanded when a leaf is missing.
+        // Inspect each existing component below the authorized root, including dangling links.
         for (index, component) in components.enumerated() {
             file.append(component: String(component), directoryHint: index + 1 == components.count ? .notDirectory : .isDirectory)
+            var info = stat()
+            if lstat(file.path, &info) == 0 {
+                guard info.st_mode & S_IFMT != S_IFLNK else { throw Failure.fileUnavailable }
+            } else if errno != ENOENT {
+                throw Failure.fileUnavailable
+            }
         }
-        let root = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        let resolved = file.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        guard resolved == root + components.map(String.init) else { throw Failure.fileUnavailable }
         return file
     }
 

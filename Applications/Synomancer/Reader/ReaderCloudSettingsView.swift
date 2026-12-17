@@ -200,6 +200,8 @@ private struct ReaderDirectHistoryView: View {
     private let cloud = ReaderCloudController.shared
     @Environment(\.dismiss) private var dismiss
     @State private var entries = [ReaderLibrary.DirectHistory]()
+    @State private var needsDirectory = false
+    @State private var choosingDirectory = false
     @State private var selected: ReaderLibrary.DirectHistory?
     @State private var choosing = false
     @State private var plan: ReaderLibrary.DirectMerge?
@@ -211,6 +213,10 @@ private struct ReaderDirectHistoryView: View {
             Text("归并直接打开记录").font(.title2.bold())
             Text("选择原件核验内容。确认后将阅读记录、批注和修订加入当前书库，保留原文件与旧记录。")
                 .font(.callout).foregroundStyle(.secondary)
+            if needsDirectory {
+                Button("首次入库前选择可写主目录…") { choosingDirectory = true }
+                    .disabled(work != nil)
+            }
             List(entries) { item in
                 HStack {
                     VStack(alignment: .leading) {
@@ -271,7 +277,18 @@ private struct ReaderDirectHistoryView: View {
         #if os(macOS)
         .frame(minWidth: 510, idealWidth: 580, minHeight: 460, idealHeight: 560)
         #endif
-        .task { run { entries = try await library.directHistories() } }
+        .task { run {
+            needsDirectory = try await library.importLocations().isEmpty
+            entries = try await library.directHistories()
+        } }
+        .fileImporter(isPresented: $choosingDirectory, allowedContentTypes: [.folder]) { result in
+            run {
+                guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                try await library.linkBookFolder(result.get(), writable: true)
+                needsDirectory = false
+                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            }
+        }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
             guard let selected else { return }
             do {
@@ -483,6 +500,7 @@ struct ReaderFileAvailabilityView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var report: Report?
+    @State private var alternatives = [ReaderLibrary.OfflineEdition]()
     @State private var changedBook: ReaderLibrary.ChangedBookPreview?
     @State private var registeredTitle: String?
     @State private var category = ""
@@ -519,6 +537,17 @@ struct ReaderFileAvailabilityView: View {
                             }
                         }
                         Divider()
+                        ForEach(alternatives) { item in
+                            Button("单独打开 \(item.format.rawValue.uppercased()) 修订 · \(item.date.formatted()) · \(item.id.prefix(8))") {
+                                run {
+                                    let direct = try await ReaderLibrary.shared.openOfflineEdition(item, report: report)
+                                    guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                                    dismiss()
+                                    openOriginal(direct)
+                                }
+                            }
+                            .help("不会更改所选修订或原续读位置")
+                        }
                         if report.locations.isEmpty {
                             Text("请先在设置 → 书库 → 存储位置授权目录。")
                         } else {
@@ -609,6 +638,12 @@ struct ReaderFileAvailabilityView: View {
                     let copy = file.cloudAsset && file.url == nil && report.locations.contains { $0.id == category && $0.writable }
                     Button(copy ? "下载到所选目录并核验" : "下载并核验") {
                         run {
+                            if file.bindingKey != nil {
+                                try await ReaderLibrary.shared.downloadLinkedFile(report, revision: revision)
+                                try await refresh()
+                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                                return
+                            }
                             let fileURL: URL
                             if revision, let id = report.book.pdfRevisionID,
                                let pdf = try await ReaderLibrary.shared.pdfRevision(id, for: scope.bookID) {
@@ -685,8 +720,10 @@ struct ReaderFileAvailabilityView: View {
     private func refresh(search: Bool = false) async throws {
         changedBook = nil
         let latest = try await ReaderLibrary.shared.fileAvailability(scope, search: search)
+        let editions = latest.ready ? [] : try await ReaderLibrary.shared.offlineEditions(latest)
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        alternatives = editions
         report = latest
         if search { NotificationCenter.default.post(name: .readerLibraryChanged, object: nil) }
     }
