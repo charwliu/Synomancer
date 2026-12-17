@@ -21,6 +21,7 @@ struct ResearchView: View {
     @State private var remoteID = ""
     @State private var tokenBudget = 50000
     @State private var intake: ResearchRun?
+    @State private var coding: ResearchRun?
     @State private var savingReport: ResearchRun?
     @State private var approval: ResearchRun?
     @State private var approvalAction: UUID?
@@ -523,6 +524,24 @@ struct ResearchView: View {
     @ViewBuilder private func controls(_ run: ResearchRun) -> some View {
         if run.phase == .done {
             HStack {
+                Button("转为代码任务…") {
+                    launch {
+                        let current = try await checkedStore().current(run)
+                        try await validate(current)
+                        coding = current
+                    }
+                }
+                .sheet(item: $coding) { frozen in
+                    CodeReviewView(initialGoal: frozen.goal,
+                        research: "研究 \(frozen.revisionID) · \(CodeReview.digest(Data(frozen.markdown.utf8)))\n\(frozen.acceptance)\n") {
+                        let current = try await checkedStore().current(frozen)
+                        guard current.revisionID == frozen.revisionID, current.phase == .done,
+                              current.markdown.utf8.elementsEqual(frozen.markdown.utf8) else {
+                            throw CodeReview.Failure("研究记录已变化，请重新交接。")
+                        }
+                        try await validate(current)
+                    }
+                }
                 Button("导出 Markdown") { launch { try await export(run) } }
                 Button("预览追加或选存证据…") {
                     launch {

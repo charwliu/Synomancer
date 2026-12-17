@@ -16,6 +16,7 @@ struct SidebarView: View {
     var onConversationDelete: (_ conversation: ConversationSD) -> ()
     var onDeleteDailyConversations: (_ date: Date) -> ()
     @State private var showArchives = false
+    @State private var showCodeReview = false
     @State private var showResearch = false
     @State var showSettings = false
     @State var showCompletions = false
@@ -51,6 +52,13 @@ struct SidebarView: View {
             SidebarButton(title: "Shortcuts", image: "keyboard.fill", onClick: {showKeyboardShortcutas.toggle()})
 #endif
             
+            #if os(macOS)
+            SidebarButton(title: "代码任务", image: "chevron.left.forwardslash.chevron.right", onClick: { showCodeReview = true })
+                .sheet(isPresented: $showCodeReview) { CodeReviewView() }
+            #else
+            SidebarButton(title: "代码归档", image: "doc.text", onClick: { showCodeReview = true })
+                .sheet(isPresented: $showCodeReview) { CodeReviewView() }
+            #endif
             if ReaderKnowledgeView.supported {
                 SidebarButton(title: "运行归档", image: "archivebox", onClick: { showArchives = true })
                     .sheet(isPresented: $showArchives) { ResearchArchiveView() }

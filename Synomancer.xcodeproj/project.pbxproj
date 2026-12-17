@@ -18,6 +18,10 @@
 		BC0000000000000000000005 /* Tools/BookTeXService/TeXRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */; };
 		BC0000000000000000000006 /* Tools/BookTeXService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */; };
 		BC0000000000000000000008 /* BookTeXService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000007 /* BookTeXService.xpc */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		CD0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */; };
+		CD0000000000000000000005 /* Applications/Synomancer/Services/CodeReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */; };
+		CD0000000000000000000006 /* Tools/CodeCheckService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */; };
+		CD0000000000000000000008 /* CodeCheckService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000007 /* CodeCheckService.xpc */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -27,6 +31,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = BC000000000000000000000B;
 			remoteInfo = BookTeXService;
+		};
+		CD000000000000000000000F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0169ABA02C7C249D00F166DA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CD000000000000000000000B;
+			remoteInfo = CodeCheckService;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -48,6 +59,7 @@
 			dstSubfolderSpec = 16;
 			files = (
 				BC0000000000000000000008 /* BookTeXService.xpc in Embed XPC Services */,
+				CD0000000000000000000008 /* CodeCheckService.xpc in Embed XPC Services */,
 			);
 			name = "Embed XPC Services";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -61,6 +73,9 @@
 		BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/BookTeXService/TeXRunner.swift; sourceTree = SOURCE_ROOT; };
 		BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/BookTeXService/Service.swift; sourceTree = SOURCE_ROOT; };
 		BC0000000000000000000007 /* BookTeXService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; path = BookTeXService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
+		CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Applications/Synomancer/Services/CodeReview.swift; sourceTree = SOURCE_ROOT; };
+		CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/CodeCheckService/Service.swift; sourceTree = SOURCE_ROOT; };
+		CD0000000000000000000007 /* CodeCheckService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; path = CodeCheckService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -132,6 +147,7 @@
 			isa = PBXGroup;
 			children = (
 				BC0000000000000000000011 /* BookTeXService */,
+				CD0000000000000000000011 /* CodeCheckService */,
 				01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */,
 				01C628872C927A3D0009E8A0 /* Applications */,
 				01C627AC2C9279660009E8A0 /* Libraries */,
@@ -145,6 +161,7 @@
 			isa = PBXGroup;
 			children = (
 				BC0000000000000000000007 /* BookTeXService.xpc */,
+				CD0000000000000000000007 /* CodeCheckService.xpc */,
 				01198B852C92A5E600BA8CA3 /* Synomancer.app */,
 			);
 			name = Products;
@@ -174,6 +191,15 @@
 			name = BookTeXService;
 			sourceTree = "<group>";
 		};
+		CD0000000000000000000011 /* CodeCheckService */ = {
+			isa = PBXGroup;
+			children = (
+				CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */,
+				CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */,
+			);
+			name = CodeCheckService;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -192,6 +218,7 @@
 			);
 			dependencies = (
 				BC0000000000000000000010 /* PBXTargetDependency */,
+				CD0000000000000000000010 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				01198B862C92A5E600BA8CA3 /* Synomancer */,
@@ -223,6 +250,21 @@
 			name = BookTeXService;
 			productName = BookTeXService;
 			productReference = BC0000000000000000000007 /* BookTeXService.xpc */;
+			productType = "com.apple.product-type.xpc-service";
+		};
+		CD000000000000000000000B /* CodeCheckService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CD000000000000000000000C /* Build configuration list for PBXNativeTarget "CodeCheckService" */;
+			buildPhases = (
+				CD000000000000000000000A /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CodeCheckService;
+			productName = CodeCheckService;
+			productReference = CD0000000000000000000007 /* CodeCheckService.xpc */;
 			productType = "com.apple.product-type.xpc-service";
 		};
 /* End PBXNativeTarget section */
@@ -276,6 +318,7 @@
 			projectRoot = "";
 			targets = (
 				BC000000000000000000000B /* BookTeXService */,
+				CD000000000000000000000B /* CodeCheckService */,
 				01198B842C92A5E600BA8CA3 /* Synomancer */,
 			);
 		};
@@ -337,6 +380,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CD000000000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CD0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */,
+				CD0000000000000000000005 /* Applications/Synomancer/Services/CodeReview.swift in Sources */,
+				CD0000000000000000000006 /* Tools/CodeCheckService/Service.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -345,6 +398,14 @@
 			platformFilters = (macos, );
 			target = BC000000000000000000000B /* BookTeXService */;
 			targetProxy = BC000000000000000000000F /* PBXContainerItemProxy */;
+		};
+		CD0000000000000000000010 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilters = (
+				macos,
+			);
+			target = CD000000000000000000000B /* CodeCheckService */;
+			targetProxy = CD000000000000000000000F /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -613,6 +674,40 @@
 			};
 			name = Release;
 		};
+		CD000000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Tools/CodeCheckService/Service.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = Tools/CodeCheckService/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 27.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.CodeCheckService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		CD000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Tools/CodeCheckService/Service.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = Tools/CodeCheckService/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 27.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.CodeCheckService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -639,6 +734,15 @@
 			buildConfigurations = (
 				BC000000000000000000000D /* Debug */,
 				BC000000000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CD000000000000000000000C /* Build configuration list for PBXNativeTarget "CodeCheckService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CD000000000000000000000D /* Debug */,
+				CD000000000000000000000E /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
