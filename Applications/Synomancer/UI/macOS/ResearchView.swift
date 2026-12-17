@@ -9,6 +9,12 @@ struct ResearchView: View {
     @State private var runs: [ResearchRun] = []
     @State private var selected: UUID?
     @State private var editing: ResearchRun?
+    @State private var rewriting: ResearchRun?
+    @State private var claimIndex = 0
+    @State private var revisionText = ""
+    @State private var newerNotes = Set<UUID>()
+    @State private var webApproval: ResearchRun?
+    @State private var webQuery = ""
     @State private var editError: String?
     @State private var draft: [ResearchRun.Source] = []
     @State private var remoteOptions: [ResearchRemote.Option] = []
@@ -141,6 +147,30 @@ struct ResearchView: View {
                     }.buttonStyle(.borderedProminent)
                 }.padding()
             }.frame(width: 650, height: 560)
+        }
+        .sheet(item: $rewriting) { run in
+            VStack(alignment: .leading) {
+                Text("改写论断 \(claimIndex + 1)").font(.headline)
+                Text("保留原分类与引用。确认后撤回旧核验，并重新核验全部论断。")
+                TextEditor(text: $revisionText).frame(height: 120)
+                HStack {
+                    Button("取消") { rewriting = nil }
+                    Spacer()
+                    Button("确认改写并重验") {
+                        rewriting = nil
+                        change(run, .rewrite(claimIndex, revisionText))
+                    }.disabled(!ResearchRun.valid(revisionText, 2048) || revisionText == run.claims[claimIndex].text)
+                }
+            }.padding().frame(width: 540)
+        }
+        .confirmationDialog("允许本次公开检索？", isPresented: Binding(get: { webApproval != nil },
+            set: { if !$0 { webApproval = nil } }), titleVisibility: .visible, presenting: webApproval) { run in
+            Button("发送检索词并读取最多两篇文章") {
+                let query = webQuery
+                launch { try await collectWeb(run, query: query) }
+            }
+        } message: { _ in
+            Text(verbatim: "将向 zh.wikipedia.org 发送以下检索词，并读取同站文章。请先检查是否包含私人资料。\n" + webQuery)
         }
         .sheet(item: $editing) { run in
             VStack(alignment: .leading, spacing: 12) {
@@ -363,7 +393,19 @@ struct ResearchView: View {
             Button("回答并继续") { change(run, .answer(question.id, answer)) }
                 .disabled(work != nil || answer.isEmpty)
         }
-        if let query = run.searchQuery { Text(verbatim: "建议检索词：" + query).textSelection(.enabled) }
+        Text("已取证 \(run.covered)/\(run.sources.count) 份 · \(run.evidence.count) 条引文 · 核验回跳 \(run.hops ?? 0)/2").font(.caption)
+        if newerNotes.contains(run.id) {
+            Text("笔记已有新版本，本次仍引用获准的原修订。").foregroundStyle(.orange)
+        }
+        if run.needsValidation != true {
+            ForEach(run.pendingQueries, id: \.self) { query in
+                if let inquiry = run.inquiries?.first(where: { $0.query == query }) {
+                    Text(verbatim: "待查事实：" + inquiry.question)
+                }
+                Text(verbatim: "建议检索词：" + query).textSelection(.enabled)
+                Button("预览中文维基百科取材…") { webQuery = query; webApproval = run }.disabled(work != nil)
+            }
+        }
         if !run.terminal && work == nil && run.attempt == nil {
             Button("补证或调整来源", systemImage: "doc.badge.plus") { editError = nil; draft = run.sources; editing = run }
         }
@@ -436,13 +478,31 @@ struct ResearchView: View {
                 }
             }
         }
-        if !run.claims.isEmpty && [.deliver, .paused].contains(run.phase) && work == nil {
+        if !run.claims.isEmpty && !run.awaitingConfirmation && [.deliver, .paused].contains(run.phase) && work == nil {
             Menu("修订简报并重新核验") {
                 Button("保留证据，重新组稿") { change(run, .replan) }
+                ForEach(run.claims.indices, id: \.self) { index in
+                    Button("改写 · " + String(run.claims[index].text.prefix(40))) {
+                        revisionText = run.claims[index].text
+                        claimIndex = index
+                        rewriting = run
+                    }
+                }
                 if run.claims.count > 1 {
                     ForEach(run.claims.indices, id: \.self) { index in
                         Button("删除并重验 · " + String(run.claims[index].text.prefix(40))) { change(run, .removeClaim(index)) }
                     }
+                }
+            }
+        }
+        if let history = run.searches, run.needsValidation != true {
+            DisclosureGroup("补证与筛选记录") {
+                ForEach(history, id: \.round) { record in
+                    Text("第 \(record.round) 轮").bold()
+                    ForEach(record.inquiries, id: \.query) { inquiry in
+                        Text(verbatim: inquiry.question + " → " + inquiry.query)
+                    }
+                    Text(verbatim: record.decisions.joined(separator: "\n")).font(.caption.monospaced())
                 }
             }
         }
@@ -488,7 +548,11 @@ struct ResearchView: View {
                         if run.review != nil {
                             Button("将不符项降为待核实并重验") { change(run, .downgrade) }
                         }
-                        Button("继续") { change(run, .resume) }.disabled(run.rounds >= run.budget || run.needsValidation == true)
+                        if run.awaitingConfirmation {
+                            Button("确认修订简报并重新核验") { change(run, .confirm) }
+                        } else {
+                            Button("继续") { change(run, .resume) }.disabled(run.rounds >= run.budget || run.needsValidation == true)
+                        }
                         if run.limits != nil {
                             Button("增加 5 分钟") { change(run, .extendTime) }
                         }
@@ -571,7 +635,8 @@ struct ResearchView: View {
         guard let scope else { throw ReaderFailure.cloudAccountChanged }
         let selections = run.sources.compactMap { source in source.reference.map { ($0, source.text) } }
         guard !selections.isEmpty else { return }
-        try await ReaderLibrary.shared.validateKnowledge(scope: scope, selections: selections)
+        let newer = try await ReaderLibrary.shared.validateResearchSources(scope: scope, selections: selections)
+        if newer { newerNotes.insert(run.id) } else { newerNotes.remove(run.id) }
         try Task.checkCancellation()
     }
 
@@ -579,11 +644,11 @@ struct ResearchView: View {
         let db = try await checkedStore()
         var accepted = action
         switch action {
-        case .revise:
+        case .revise, .collect:
             var candidate = run
             try candidate.apply(action)
             try await validate(candidate)
-        case .start, .approve, .finish, .deliver, .resume, .answer, .downgrade, .replan, .removeClaim:
+        case .start, .approve, .finish, .deliver, .resume, .answer, .downgrade, .replan, .removeClaim, .rewrite, .confirm:
             do { try await validate(run) }
             catch is ReaderKnowledgeError {
                 accepted = .invalidate
@@ -712,27 +777,44 @@ struct ResearchView: View {
                 if let i = runs.firstIndex(where: { $0.id == run.id }) { runs[i] = stopped }
                 return
             }
-            if let query = run.searchQuery { run = try await supplement(run, query: query) }
+            if run.searchQuery != nil { run = try await supplement(run) }
             if run.remote != nil { return }
         }
     }
 
-    private func supplement(_ run: ResearchRun, query: String) async throws -> ResearchRun {
+    private func supplement(_ run: ResearchRun) async throws -> ResearchRun {
         guard let scope, let limits = run.limits else { return run }
         let allowed = Set(limits.searchBases).intersection(run.sources.compactMap { $0.reference?.base })
         guard !allowed.isEmpty else { return run }
         let bases = try await ReaderLibrary.shared.knowledgeCatalog(scope: scope).0
-        var items = run.sources
-        for base in bases where allowed.contains(base.id) {
-            let found = try await ReaderLibrary.shared.searchKnowledge(scope: scope, base: base, query: query)
-            for hit in found.hits {
-                guard items.count < min(8, run.sources.count + 2) else { break }
-                guard !items.contains(where: { $0.text == hit.text || $0.reference?.entry.member == hit.reference.entry.member }) else { continue }
-                items.append(.init(title: hit.title, text: hit.text, reference: hit.reference))
+        var batches = [[ReaderKnowledgeHit]]()
+        for query in run.pendingQueries {
+            for base in bases where allowed.contains(base.id) {
+                try Task.checkCancellation()
+                let found = try await ReaderLibrary.shared.searchKnowledge(scope: scope, base: base, query: query)
+                if !found.hits.isEmpty { batches.append(found.hits) }
             }
         }
-        if items.count == run.sources.count { return run }
-        return try await update(run, .revise(items))
+        // Interleave ranks so one query or library cannot consume both slots
+        // before the first hit from another scope has been considered.
+        var hits = [ResearchRun.Source]()
+        for rank in 0..<(batches.map(\.count).max() ?? 0) {
+            for batch in batches where batch.indices.contains(rank) {
+                let hit = batch[rank]
+                hits.append(.init(title: hit.title, text: hit.text, reference: hit.reference))
+            }
+        }
+        return try await update(run, .collect(.init(run, hits: hits)))
+    }
+
+    private func collectWeb(_ run: ResearchRun, query: String) async throws {
+        guard run.pendingQueries.contains(query) else { throw ResearchFailure("检索词已变化") }
+        let db = try await checkedStore()
+        _ = try await db.current(run)
+        try await validate(run)
+        let hits = try await ResearchWeb.supplement(query)
+        let next = try await update(run, .collect(.init(run, hits: hits, approvedWeb: true)))
+        if next.runnable { try await drive(next) }
     }
 
     private func previewArchive(_ run: ResearchRun, stateOnly: Bool) {
@@ -789,8 +871,8 @@ private struct ResearchNotePreview: View {
         var text = prefix + "## 研究证据\n"
         for index in selected.sorted() where run.evidence.indices.contains(index) {
             let item = run.evidence[index]
-            let title = run.sources[index].title
-            let value = "[\(index + 1)] \(title)\n版本 \(item.version) · 偏移 \(item.offset)\n" + item.quote
+            guard let title = run.source(for: item)?.title else { continue }
+            let value = "[\(index + 1)] \(title)\n版本 \(item.version) · 偏移 \(item.offset)\(item.annotation)\n" + item.quote
             text += "\n" + value.components(separatedBy: .newlines).map { "    " + $0 }.joined(separator: "\n") + "\n"
         }
         return text
@@ -804,7 +886,9 @@ private struct ResearchNotePreview: View {
             Toggle("仅保存所选证据", isOn: $evidenceOnly)
             if evidenceOnly {
                 ForEach(run.evidence.indices, id: \.self) { index in
-                    Toggle(run.sources[index].title, isOn: Binding(get: { selected.contains(index) }, set: { value in
+                    let item = run.evidence[index]
+                    let title = run.source(for: item)?.title ?? "来源不可用"
+                    Toggle("[\(index + 1)] \(title) · \(item.quote.prefix(42))", isOn: Binding(get: { selected.contains(index) }, set: { value in
                         if value { selected.insert(index) } else { selected.remove(index) }
                     }))
                 }
@@ -840,7 +924,7 @@ private struct ResearchNotePreview: View {
             do {
                 let current = try await store.current(run)
                 let selections = current.sources.compactMap { source in source.reference.map { ($0, source.text) } }
-                if !selections.isEmpty { try await ReaderLibrary.shared.validateKnowledge(scope: scope, selections: selections) }
+                if !selections.isEmpty { _ = try await ReaderLibrary.shared.validateResearchSources(scope: scope, selections: selections) }
                 let full = destination == nil && !evidenceOnly
                 try await ReaderLibrary.shared.saveResearchNote(scope: scope, note: destination?.noteID ?? (full ? run.noteID : operation),
                     revision: full ? run.revisionID : operation, title: destination?.title ?? run.goal, body: data, target: destination)

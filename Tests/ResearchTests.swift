@@ -36,6 +36,77 @@ struct ResearchTests {
         print("PASS scoped budgets, blocked resume and re-verification after claim removal")
     }
 
+    private static func checkAutonomy(_ sample: ResearchRun, base: UUID) throws {
+        let first = sample.sources[0]
+        var run = try ResearchRun(goal: "对照", acceptance: "核对范围", sources: [first], model: "fixture", budget: 30,
+                                  limits: .init(context: 32768, seconds: 120, searchBases: [base]))
+        func step(_ json: String) throws {
+            try run.apply(.start)
+            try run.apply(.finish(run.attempt!.id, json, 3, false))
+            try run.validateCheckpoint()
+        }
+        let quotes = #"{"action":"source.fetch","quotes":[{"quote":"减少了 20%","period":"2025","scope":"北区","limitation":"样本量未注明"},{"quote":"2025 年","period":"2025","scope":"北区","limitation":"仅本年"}]}"#
+        try step(quotes.replacingOccurrences(of: "2025 年", with: "20%"))
+        precondition(run.phase == .paused && run.evidence.isEmpty)
+        try run.apply(.resume)
+        try step(quotes)
+        precondition(run.covered == 1 && run.evidence.count == 2 && run.evidence[0].offset == 0)
+        try step(#"{"action":"report","claims":[{"kind":"conflict","text":"同一份资料","citations":[1,2]}]}"#)
+        precondition(run.phase == .paused && run.claims.isEmpty)
+        try run.apply(.resume)
+        let search = #"{"action":"source.search","questions":[{"question":"样本多少","query":"试验人数"},{"question":"区域差异","query":"南区"}]}"#
+        try step(search)
+        run = try JSONDecoder().decode(ResearchRun.self, from: JSONEncoder().encode(run))
+        precondition(run.pendingQueries == ["试验人数", "南区"])
+        let second = sample.sources[1]
+        let other = ResearchRun.Source(title: "不同库", text: "越权", reference: .init(base: UUID(), entry: first.reference!.entry,
+                                     revision: "rev", unit: 0, passage: 1, start: 0, label: "段落"))
+        let selection = ResearchRun.Selection(run, hits: [first, other, second, second])
+        precondition(selection.additions == [second] && selection.duplicates == 2 && selection.excluded == 1)
+        try run.apply(.collect(selection))
+        precondition(run.phase == .research && run.evidence.count == 2 && run.covered == 1)
+        precondition(run.searches?.first?.decisions.count == 4)
+        try step(#"{"action":"source.fetch","quote":"增加了 10%"}"#)
+        let report = #"{"action":"report","claims":[{"kind":"conflict","text":"方向相反","citations":[1,2,3]}]}"#
+        try step(report)
+        let beforeSearch = run
+        let capped = try ResearchRun(goal: "限额", acceptance: "重验", sources: [first], model: "fixture", budget: 20)
+        run = capped
+        try step(quotes)
+        try step(#"{"action":"report","claims":[{"kind":"supported","text":"减少","citations":[1,2]}]}"#)
+        for _ in 0..<2 {
+            try step(search)
+            try run.apply(.resume)
+        }
+        try step(search)
+        precondition(run.hops == 2 && run.searchCount == 2 && run.searchQuery == nil && run.phase == .paused)
+        run = beforeSearch
+        for _ in 0..<2 {
+            try step(search)
+            try run.apply(.resume)
+        }
+        precondition(run.hops == 2 && run.phase == .verify)
+        run = beforeSearch
+        let verify = #"{"action":"verify","verdicts":["conflict"]}"#
+        try step(verify)
+        let old = run.review!
+        try run.apply(.rewrite(0, "两地耗时变化方向相反"))
+        precondition(run.review == nil && run.phase == .verify && run.claims[0].citations == [1,2,3])
+        try run.apply(.start)
+        do { try run.apply(.finish(old.attempt, verify, 3, false)); fatalError("Accepted stale review") } catch is ResearchFailure {}
+        try run.apply(.finish(run.attempt!.id, verify, 3, false))
+        try run.apply(.replan)
+        try step(report)
+        precondition(run.awaitingConfirmation && run.review == nil)
+        do { try run.apply(.resume); fatalError("Skipped confirmation") } catch is ResearchFailure {}
+        try run.apply(.confirm)
+        try step(verify)
+        try run.apply(.deliver)
+        try run.validateCheckpoint()
+        precondition(run.markdown.contains("[2] 北区") && run.markdown.contains("[3] 南区") && run.markdown.contains("样本量未注明"))
+        print("PASS multi-passage provenance, scoped inquiries, hop limits, stale verifier and plan confirmation")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         let path = URL(fileURLWithPath: args[1])
@@ -51,6 +122,7 @@ struct ResearchTests {
                                   sources: [.init(title: "北区", text: a, reference: ref), .init(title: "南区", text: b, reference: book)],
                                   model: args.count > 3 ? args[3] : "fixture", budget: 6)
         if args[2] == "prepare" {
+            try checkAutonomy(run, base: base)
             try checkLimitsAndCorrections(run, base: base)
             try await store.create(run)
             _ = try await store.update(run, .start)

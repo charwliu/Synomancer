@@ -38417,6 +38417,13 @@ extension ReaderLibraryTests {
             try await reopened.validateKnowledge(scope: newScope, selections: noteHits.hits.map { ($0.reference, $0.text) })
             fatalError()
         } catch is ReaderKnowledgeError {}
+        let frozen = noteHits.hits.map { ($0.reference, $0.text) }
+        let newer = try await reopened.validateResearchSources(scope: newScope, selections: frozen)
+        precondition(newer)
+        do {
+            _ = try await reopened.validateResearchSources(scope: newScope, selections: [(frozen[0].0, "改为南区")])
+            fatalError("Rebound frozen note to new text")
+        } catch is ReaderKnowledgeError {}
         let none = try await reopened.searchKnowledge(scope: newScope, base: second, query: "北区")
         let current = try await reopened.searchKnowledge(scope: newScope, base: second, query: "南区")
         precondition(none.hits.isEmpty && current.hits.count == 1)

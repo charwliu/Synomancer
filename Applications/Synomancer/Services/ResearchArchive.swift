@@ -72,7 +72,8 @@ struct ResearchArchive: Identifiable, Sendable {
     private static func materials(_ run: ResearchRun) throws -> [String: Data] {
         var lines = Data()
         for (i, item) in run.evidence.enumerated() {
-            lines += try encode(Citation(number: i + 1, title: run.sources[i].title, evidence: item))
+            guard let source = run.source(for: item) else { throw ResearchFailure("证据来源丢失") }
+            lines += try encode(Citation(number: i + 1, title: source.title, evidence: item))
             lines.append(10)
         }
         return ["research_brief.md": Data(run.markdown.utf8), "evidence.jsonl": lines]
@@ -205,7 +206,11 @@ struct ResearchArchive: Identifiable, Sendable {
         guard binding.round == rounds, rounds > 0, validDigest(binding.acceptance), validDigest(binding.input),
               String(data: brief, encoding: .utf8) != nil else { return "核验记录或简报不可用。" }
         let rows = evidence.split(separator: 10)
-        guard (1...8).contains(rows.count), rows.enumerated().allSatisfy({ index, line in
+        let citations = rows.compactMap { try? decode(Data($0)) as Citation }
+        let groups = Dictionary(grouping: citations, by: \.evidence.source)
+        guard (1...24).contains(rows.count), citations.count == rows.count, groups.count <= 8,
+              groups.values.allSatisfy({ $0.count <= 3 && Set($0.map(\.evidence.version)).count == 1 }),
+              rows.enumerated().allSatisfy({ index, line in
             guard let citation: Citation = try? decode(Data(line)) else { return false }
             return citation.number == index + 1 && validDigest(citation.evidence.version)
                 && citation.evidence.offset >= 0 && ResearchRun.valid(citation.evidence.quote, 1500)
@@ -216,6 +221,7 @@ struct ResearchArchive: Identifiable, Sendable {
                     && Set(claim.citations).count == claim.citations.count
                     && ResearchRun.Claim.Kind(rawValue: verdict) != nil && (claim.kind == .unknown || claim.kind.rawValue == verdict)
                     && claim.citations.allSatisfy { (1...rows.count).contains($0) }
+                    && (claim.kind != .conflict || Set(claim.citations.map { citations[$0 - 1].evidence.source }).count >= 2)
             }) else { return "证据编号或逐条判定不完整。" }
         return nil
     }

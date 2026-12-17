@@ -63,6 +63,29 @@ enum ResearchWeb {
         return urls.prefix(8).compactMap { try? publicURL($0) }
     }
 
+    // One explicit approval covers one query and at most two same-site article reads.
+    static func supplement(_ query: String,
+                           load: @Sendable (URL, Bool) async throws -> Page = { try await fetch($0, search: $1) }) async throws -> [ResearchRun.Source] {
+        let results = try await load(searchURL(query), true)
+        var visited = Set<URL>()
+        var items = [ResearchRun.Source]()
+        for url in try searchResults(results.text) {
+            guard url.host == "zh.wikipedia.org", url.path.hasPrefix("/wiki/"),
+                  url.query == nil, url.fragment == nil, visited.insert(url).inserted else { continue }
+            try Task.checkCancellation()
+            guard visited.count <= 2 else { break }
+            let page = try await load(url, false)
+            guard page.url == url, !sensitive(page.text) else { continue }
+            let match = page.text.range(of: query, options: .caseInsensitive)?.lowerBound ?? page.text.startIndex
+            let start = page.text.index(match, offsetBy: -600, limitedBy: page.text.startIndex) ?? page.text.startIndex
+            let snippet = String(page.text[start...].prefix(4000))
+            let origin = ResearchRun.WebOrigin(url: url, fetched: page.fetched,
+                pageDigest: ResearchRun.digest(Data(page.text.utf8)), offset: page.text[..<start].utf8.count)
+            items.append(.init(title: "中文维基百科 · " + url.lastPathComponent, text: snippet, web: origin))
+        }
+        return items
+    }
+
     // Text only. No WebView, scripts, XML entities, images or linked resources.
     static func staticText(_ html: String) -> String {
         var output = "", hidden: String?

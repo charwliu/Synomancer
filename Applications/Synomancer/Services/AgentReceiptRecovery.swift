@@ -34,8 +34,8 @@ enum AgentLoop {
             let valid: Bool
             switch tool {
             case .ask: valid = object["question"] is String
-            case .fetch: valid = object["quote"] is String
-            case .search: valid = object["query"] is String
+            case .fetch: valid = object["quote"] is String || object["quotes"] is [[String: String]]
+            case .search: valid = object["query"] is String || object["questions"] is [[String: String]]
             case .report: valid = object["claims"] is [[String: Any]]
             case .verify: valid = object["verdicts"] is [String]
             case .translation, .local, .remote: valid = false // require a user-created action

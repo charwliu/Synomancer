@@ -27,6 +27,22 @@ struct ResearchArchiveTests {
     }
 
     static func main() async throws {
+        var multiple = try ResearchRun(goal: "样本", acceptance: "证据", sources: [.init(title: "北", text: "甲乙"),
+                                      .init(title: "南", text: "丙")], model: "fixture", budget: 6)
+        for json in [#"{"action":"source.fetch","quotes":[{"quote":"甲","scope":"北","period":"1","limitation":"小"},{"quote":"乙","scope":"北","period":"2","limitation":"小"}]}"#,
+                     #"{"action":"source.fetch","quote":"丙"}"#,
+                     #"{"action":"report","claims":[{"kind":"conflict","text":"不同","citations":[1,2,3]}]}"#,
+                     #"{"action":"verify","verdicts":["conflict"]}"#] {
+            try multiple.apply(.start)
+            try multiple.apply(.finish(multiple.attempt!.id, json, 1, false))
+        }
+        try multiple.apply(.deliver)
+        let multi = try Archive.prepare(multiple)
+        let entries = try multi.files["evidence.jsonl"]!.split(separator: 10).map {
+            try JSONDecoder().decode(Archive.Citation.self, from: Data($0))
+        }
+        precondition(multi.verified && entries.map(\.title) == ["北", "北", "南"] && entries[1].evidence.period == "2")
+        print("PASS multi-passage archive binds titles and metadata by source ID")
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let url = root.appending(path: "test.sqlite")
         let db = try ResearchStore(url: url)

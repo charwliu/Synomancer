@@ -31,6 +31,16 @@ struct ResearchNetworkTests {
             catch is ResearchFailure {}
         }
         let response = #"["q",[],[],["file:///tmp/a","https://127.0.0.1/","https://example.org/a#s"]]"#
+        let articles = try await ResearchWeb.supplement("北区") { url, search in
+            if search {
+                precondition(url.host == "zh.wikipedia.org")
+                return .init(url: url, fetched: Date(), text: #"["",[],[],["https://example.org/wiki/A","https://zh.wikipedia.org/wiki/A","https://zh.wikipedia.org/wiki/A","https://zh.wikipedia.org/other","https://zh.wikipedia.org/wiki/B","https://zh.wikipedia.org/wiki/C"]]"#)
+            }
+            precondition(url.host == "zh.wikipedia.org" && ["/wiki/A", "/wiki/B"].contains(url.path))
+            return .init(url: url, fetched: Date(), text: String(repeating: "例", count: 700) + "北区" + url.path)
+        }
+        precondition(articles.count == 2 && articles[0].web?.offset == 300 && articles[0].text.contains("北区"))
+        print("PASS scoped web search, same-site restriction, deduplication, article cap and Unicode offset")
         let links = try ResearchWeb.searchResults(response)
         precondition(links.map(\.absoluteString) == ["https://example.org/a"])
         let search = try ResearchWeb.searchURL("甲 & 乙")
@@ -136,6 +146,12 @@ struct ResearchNetworkTests {
                 let results = try ResearchWeb.searchResults(page.text)
                 guard !results.isEmpty else { throw ResearchFailure("Empty search") }
                 print("PASS public search")
+                let excerpts = try await ResearchWeb.supplement("Swift")
+                guard (1...2).contains(excerpts.count), excerpts.allSatisfy({
+                    $0.web?.url.host == "zh.wikipedia.org" && $0.web?.pageDigest.count == 64 &&
+                    ResearchRun.valid($0.text, 24000)
+                }) else { throw ResearchFailure("No valid public excerpts") }
+                print("PASS public same-site supplement", excerpts.count)
                 let article = try await ResearchWeb.fetch(ResearchWeb.publicURL("https://www.rfc-editor.org/rfc/rfc2606.txt"), search: false)
                 guard article.text.contains("RFC 2606") else { throw ResearchFailure("Unexpected public document") }
                 print("PASS public text document")
@@ -369,6 +385,17 @@ extension ResearchNetworkTests {
             precondition(replay.revision == result.revision && replay.tokens == result.tokens)
         }
         precondition(DispatchFixture.posts.withLock { $0 } == 0)
+        let fixture = try AgentRunDatabase(url: path)
+        try fixture.write("UPDATE agent_actions SET binding='previous-format' WHERE id=?", [.text(action.uuidString)])
+        let replacement = try await db.pendingApproval(pending)
+        precondition(replacement != action)
+        do {
+            _ = try await db.update(pending, .approve(pending.approvalID()), approvalAction: action)
+            fatalError("Superseded preview authorized a changed prompt")
+        } catch is ResearchFailure {}
+        let same = try await db.pendingApproval(pending)
+        precondition(same == replacement)
+        print("PASS prompt upgrade rotates pending approval and rejects stale ID")
         try await checkOrdering(db, pending)
         print("PASS durable approval, pre-send recovery, GET-only lookup, native action, revoked and deleted settlement, no repeat POST")
     }

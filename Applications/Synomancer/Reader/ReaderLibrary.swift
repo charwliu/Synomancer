@@ -6765,6 +6765,14 @@ extension ReaderLibrary {
         _ = try resolveKnowledge(scope: scope, selections: selections, opening: nil)
     }
 
+    // Research may keep a frozen note revision while its original membership
+    // and the current public note remain accessible. Other callers require latest.
+    func validateResearchSources(scope: UUID, selections: [(ReaderKnowledgeReference, String)]) throws -> Bool {
+        var newer = false
+        _ = try resolveKnowledge(scope: scope, selections: selections, opening: nil, historical: { newer = true })
+        return newer
+    }
+
     enum KnowledgeLocation: Sendable {
         case note(ReaderCitedNote)
         case web(ReaderWebSnapshot, NSRange)
@@ -6778,7 +6786,7 @@ extension ReaderLibrary {
     }
 
     private func resolveKnowledge(scope: UUID, selections: [(ReaderKnowledgeReference, String)],
-                                  opening: ReaderKnowledgeHit?) throws -> KnowledgeLocation? {
+                                  opening: ReaderKnowledgeHit?, historical: (() -> Void)? = nil) throws -> KnowledgeLocation? {
         let db = try knowledgeDatabase(scope)
         guard !selections.isEmpty else { return nil }
         let bases = try db.knowledgeBases()
@@ -6786,8 +6794,10 @@ extension ReaderLibrary {
         var documents: [ReaderKnowledgeBase.Member: KnowledgeSource] = [:]
         var recognition: [ReaderKnowledgeBase.Member: KnowledgeOCR] = [:]
         for (ref, text) in selections {
-            guard try retainsReference(ref, in: bases, db: db),
-                  !text.isEmpty, ref.start >= 0 else { throw invalid }
+            guard try retainsReference(ref, in: bases, db: db) else {
+                throw ReaderKnowledgeError("知识库成员或原授权已撤销，请重新选取资料。")
+            }
+            guard !text.isEmpty, ref.start >= 0 else { throw invalid }
             let body: Data
             var snapshot: ReaderWebSnapshot?
             var revision: ReaderNoteRevision?
@@ -6799,15 +6809,26 @@ extension ReaderLibrary {
                 body = Data(page.text.utf8)
             case .note(let id):
                 guard let note = try personalNotes().first(where: { $0.id == id }), note.versions.count == 1,
-                      !note.current.isPrivate, note.current.id.uuidString == ref.revision,
-                      ref.unit >= 0, ref.unit < ref.passage, ref.passage <= note.current.source.count,
-                      let block = note.current.blocks.firstIndex(where: { $0.start <= ref.unit && $0.end > ref.unit }),
+                      !note.current.isPrivate else { throw invalid }
+                let frozen: ReaderNoteRevision
+                if note.current.id.uuidString == ref.revision {
+                    frozen = note.current
+                } else {
+                    guard let historical,
+                          let saved = try db.read(.noteRevision, id: ref.revision, as: ReaderNoteRevision.self),
+                          saved.noteID == id, saved.id.uuidString == ref.revision, !saved.isPrivate,
+                          (try? saved.validate()) != nil else { throw invalid }
+                    frozen = saved
+                    historical()
+                }
+                guard ref.unit >= 0, ref.unit < ref.passage, ref.passage <= frozen.source.count,
+                      let block = frozen.blocks.firstIndex(where: { $0.start <= ref.unit && $0.end > ref.unit }),
                       ref.label == "段落 \(block + 1)" else { throw invalid }
-                do { try validateWritingSources(note.current) }
+                do { try validateWritingSources(frozen) }
                 catch is CancellationError { throw CancellationError() }
                 catch { throw invalid }
-                revision = note.current
-                body = note.current.source.subdata(in: ref.unit..<ref.passage)
+                revision = frozen
+                body = frozen.source.subdata(in: ref.unit..<ref.passage)
             case .book:
                 let member = ref.entry.member
                 if documents[member] == nil {
