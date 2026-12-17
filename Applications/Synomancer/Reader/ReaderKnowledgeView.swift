@@ -86,10 +86,12 @@ struct ReaderKnowledgeView: View {
         #endif
     }
     let account: UUID
+    let initialBaseID: UUID?
+    let drafts: ReaderShelfDrafts
     let open: (ReaderPARA.Destination) -> Void
     private let library = ReaderLibrary.shared
     private let cloud = ReaderCloudController.shared
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openReaderPARA) private var openPARA
     @State private var scope: UUID?
     @State private var bases = [ReaderKnowledgeBase]()
     @State private var baseQuery = ""
@@ -103,7 +105,6 @@ struct ReaderKnowledgeView: View {
     @State private var page: ReaderWebSnapshot?
     @State private var jump: ReaderKnowledgeJump?
     @State private var revisionTarget: SnapshotRevisionTarget?
-    @State private var para: ReaderPARAView.Request?
     @State private var query = ""
     @State private var choosingCollection = false
     @State private var exporting = false
@@ -140,8 +141,6 @@ struct ReaderKnowledgeView: View {
                             select(value)
                         }
                     }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } else {
-                    Button("完成") { dismiss() }
                 }
             }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
@@ -171,13 +170,30 @@ struct ReaderKnowledgeView: View {
         }
         .padding()
         .disabled(work != nil)
-        .interactiveDismissDisabled(editing || work != nil)
-        #if os(macOS)
-        .frame(minWidth: 560, idealWidth: 680, minHeight: 460, idealHeight: 600)
-        #endif
-        .task { if scope == nil { run { try await reload() } } }
-        .onDisappear { work?.cancel(); indexTask?.cancel() }
-        .onChange(of: cloud.libraryRevision) { indexTask?.cancel(); dismiss() }
+        .task {
+            guard scope == nil else { return }
+            run {
+                try await reload()
+                if let index = drafts.knowledge.lastIndex(where: { initialBaseID == nil || initialBaseID == $0.base?.id }) {
+                    let saved = drafts.knowledge.remove(at: index)
+                    base = saved.base
+                    name = saved.name
+                    members = saved.members
+                    editing = true
+                } else if let initialBaseID {
+                    select(bases.first { $0.id == initialBaseID })
+                }
+            }
+        }
+        .onDisappear {
+            if editing, account == cloud.libraryRevision {
+                drafts.knowledge.removeAll { $0.base?.id == base?.id }
+                drafts.knowledge.append((base, name, members))
+            }
+            work?.cancel()
+            indexTask?.cancel()
+        }
+        .onChange(of: cloud.libraryRevision) { work?.cancel(); indexTask?.cancel() }
         .onChange(of: query) { results = nil }
         .onChange(of: searchFilter) { results = nil }
         .sheet(isPresented: $choosingCollection) {
@@ -212,13 +228,6 @@ struct ReaderKnowledgeView: View {
                     if let updated { select(updated) }
                     run { try await reload() }
                 }
-            }
-        }
-        .sheet(item: $para) { request in
-            ReaderPARAView(request: request, account: account) { destination in
-                guard account == cloud.libraryRevision else { return }
-                if case .knowledge(let value) = destination { select(value) }
-                else { dismiss(); open(destination) }
             }
         }
         .sheet(isPresented: $importing) {
@@ -275,7 +284,7 @@ struct ReaderKnowledgeView: View {
             HStack {
                 Button("编辑成员和名称") { edit() }
                 Button("从收藏加入…") { choosingCollection = true }
-                Button("加入 PARA 分组") { para = .init(member: .knowledge(value.id), scope: scope) }
+                if let openPARA { Button("加入 PARA 分组") { openPARA(.knowledge(value.id)) } }
                 Button("导出目录…") { exporting = true }
                 Spacer()
                 Button("删除", role: .destructive) { deleting = true }
@@ -437,7 +446,6 @@ struct ReaderKnowledgeView: View {
             } else if let source = member.paraMember {
                 let destination = try await library.paraDestination(scope: scope, member: source)
                 guard account == cloud.libraryRevision, !Task.isCancelled else { return }
-                dismiss()
                 open(destination)
             }
         }

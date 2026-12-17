@@ -509,7 +509,9 @@ struct ReaderPersonalNotesView: View {
         scopeLink(.all) { Label(Scope.all.title, systemImage: "note.text") }
             .accessibilityIdentifier("OpenReaderNotes")
         scopeLink(.inbox) { Label(Scope.inbox.title, systemImage: "tray") }
-        if let openPARA { Button("PARA 分组", systemImage: "square.grid.2x2") { openPARA(nil) } }
+        if workspace == nil, let openPARA {
+            Button("PARA 分组", systemImage: "square.grid.2x2") { openPARA(nil) }
+        }
         Button("新建闪念", systemImage: "bolt") { showingThought = true }
             .disabled(library == nil)
         scopeLink(.privateNotes) { Label(Scope.privateNotes.title, systemImage: "lock") }

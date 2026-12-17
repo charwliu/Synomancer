@@ -47,6 +47,9 @@ struct ReaderPARAView: View {
 
     let request: Request
     let account: UUID
+    var drafts: ReaderShelfDrafts?
+    private var embedded: Bool { drafts != nil }
+    var finishAssignment: (() -> Void)?
     let open: (ReaderPARA.Destination) -> Void
     private let library = ReaderLibrary.shared
     private let cloud = ReaderCloudController.shared
@@ -85,6 +88,8 @@ struct ReaderPARAView: View {
             HStack {
                 if draft != nil || knowledge != nil || selected != nil {
                     Button("返回", systemImage: "chevron.left") { back() }
+                } else if request.member != nil, let finishAssignment {
+                    Button("返回", systemImage: "chevron.left", action: finishAssignment)
                 }
                 Text(manifest != nil ? "核对项目清单" : knowledge?.name ?? draft.map { _ in "编辑分组" } ?? group?.details.name ?? "PARA 分组")
                     .font(.title2.bold()).lineLimit(1)
@@ -99,7 +104,7 @@ struct ReaderPARAView: View {
                 } else {
                     Button("刷新", systemImage: "arrow.clockwise") { run { try await load() } }
                         .labelStyle(.iconOnly)
-                    Button("完成") { dismiss() }
+                    if !embedded { Button("完成") { dismiss() } }
                 }
             }
             if let issue { Text(verbatim: issue).font(.callout).foregroundStyle(.orange) }
@@ -121,9 +126,10 @@ struct ReaderPARAView: View {
         }
         .padding()
         .disabled(work != nil)
-        .interactiveDismissDisabled(work != nil || draft != nil)
+        .interactiveDismissDisabled(!embedded && (work != nil || draft != nil))
         #if os(macOS)
-        .frame(minWidth: 540, idealWidth: 640, minHeight: 480, idealHeight: 600)
+        .frame(minWidth: embedded ? nil : 540, idealWidth: embedded ? nil : 640,
+               minHeight: embedded ? nil : 480, idealHeight: embedded ? nil : 600)
         #endif
         .sheet(item: $jump) { $0 }
         .sheet(isPresented: $asking, onDismiss: {
@@ -145,7 +151,7 @@ struct ReaderPARAView: View {
         .sheet(item: $snapshot) { ReaderSnapshotView(page: $0, scope: catalog?.scope) }
         .sheet(item: $comparing, onDismiss: {
             if let comparisonNote, account == cloud.libraryRevision {
-                dismiss()
+                if !embedded { dismiss() }
                 open(.note(comparisonNote))
             }
         }) { project in
@@ -163,14 +169,24 @@ struct ReaderPARAView: View {
             guard account == cloud.libraryRevision else { return }
             if case .failure(let error) = result { issue = error.localizedDescription }
         }
-        .onAppear { run { try await load() } }
-        .onDisappear { work?.cancel() }
+        .onAppear {
+            if let saved = drafts?.groups.removeValue(forKey: request.member) {
+                draft = saved
+                category = saved.group.details.category
+                selected = saved.expectedVersion == nil ? nil : saved.group.id
+            }
+            run { try await load() }
+        }
+        .onDisappear {
+            if let draft, account == cloud.libraryRevision { drafts?.groups[request.member] = draft }
+            work?.cancel()
+        }
         .onChange(of: cloud.libraryRevision) {
             work?.cancel()
             exporting = false
             exportFile = nil
             manifest = nil
-            dismiss()
+            if !embedded { dismiss() }
         }
     }
 
@@ -392,8 +408,11 @@ struct ReaderPARAView: View {
                     Button("选片段提问…") { asking = true }
                 }
                 #if os(macOS)
-                if request.scope != nil {
-                    Button("在知识库中查看") { dismiss(); open(.knowledge(base)) }
+                if embedded || request.scope != nil {
+                    Button("在知识库中查看") {
+                        if !embedded { dismiss() }
+                        open(.knowledge(base))
+                    }
                 }
                 #endif
             }
@@ -456,7 +475,7 @@ struct ReaderPARAView: View {
                 query = ""
                 results = nil
             } else {
-                dismiss()
+                if !embedded { dismiss() }
                 open(destination)
             }
         }

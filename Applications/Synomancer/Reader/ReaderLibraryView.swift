@@ -226,6 +226,15 @@ final class ReaderLibraryPresentation {
     }
 }
 
+// Sidebar navigation removes the detail view. Keep unsaved forms in this
+// window only, with independent drafts for each membership assignment.
+@MainActor
+final class ReaderShelfDrafts {
+    typealias KnowledgeDraft = (base: ReaderKnowledgeBase?, name: String, members: Set<ReaderKnowledgeBase.Member>)
+    var knowledge = [KnowledgeDraft]()
+    var groups: [ReaderPARA.Member?: ReaderPARA.EditSession] = [:]
+}
+
 struct ReaderLibraryView: View {
     private struct ImportFailure {
         var messages: [String]
@@ -328,8 +337,10 @@ struct ReaderLibraryView: View {
     @State private var bookAuthor = ""
     @State private var showingSync = false
     @State private var showingBackup = false
-    @State private var knowledgeAccount: UUID?
-    @State private var paraRequest: ReaderPARAView.Request?
+    @State private var shelfDrafts = ReaderShelfDrafts()
+    @State private var knowledgeID: UUID?
+    @State private var paraRequest = ReaderPARAView.Request(member: nil)
+    @State private var paraOrigin: Shelf?
     @State private var showingRecoveredNotes = false
     @State private var pendingDeletion: PermanentDeletion?
 
@@ -340,7 +351,7 @@ struct ReaderLibraryView: View {
     }
 
     private enum Shelf: Hashable {
-        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, bookFolder, collection(String)
+        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, bookFolder, knowledge, para, collection(String)
     }
 
     private enum BookInspectorSection: Hashable { case details, ai }
@@ -611,6 +622,11 @@ struct ReaderLibraryView: View {
         libraryAlerts
         .onChange(of: filter) { previous, current in
             selectedBooks.removeAll()
+            if current != .para {
+                paraRequest = .init(member: nil)
+                paraOrigin = nil
+            }
+            if current != .knowledge { knowledgeID = nil }
             if current == .notes, let previous, previous != .notes { previousShelf = previous }
         }
         .onChange(of: collections.map(\.id)) { _, ids in
@@ -641,7 +657,7 @@ struct ReaderLibraryView: View {
         titledWorkspace
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { workspaceWidth = $0 }
         .environment(\.openReaderPARA, ReaderAction(owner: noteActionOwner) { member in
-            paraRequest = .init(member: member)
+            showPARA(member)
         })
         .environment(\.readerBookAI, bookAI)
         .environment(\.readerAIAnswerNoteWriter, ReaderAIAnswerNoteWriter(account: cloud.libraryRevision, drafts: noteDrafts,
@@ -724,8 +740,10 @@ struct ReaderLibraryView: View {
         pendingImports.removeAll()
         approvedImports = nil
         importPreview = nil
-        knowledgeAccount = nil
-        paraRequest = nil
+        shelfDrafts = ReaderShelfDrafts()
+        knowledgeID = nil
+        paraRequest = .init(member: nil)
+        paraOrigin = nil
         checkingFiles = nil
         monitorSession = UUID()
         fileStates.removeAll()
@@ -789,26 +807,6 @@ struct ReaderLibraryView: View {
                     guard expected == cloud.libraryRevision else { return }
                     editionSwitch = (book.id, UUID())
                     perform {}
-                }
-            }
-        }
-        .sheet(isPresented: Binding(get: { knowledgeAccount != nil }, set: { if !$0 { knowledgeAccount = nil } })) {
-            if let account = knowledgeAccount {
-                ReaderKnowledgeView(account: account) { destination in
-                    switch destination {
-                    case .book(let book): open(book)
-                    case .note(let id): openSavedNote(id)
-                    case .knowledge: break
-                    }
-                }
-            }
-        }
-        .sheet(item: $paraRequest) { request in
-            ReaderPARAView(request: request, account: cloud.libraryRevision) { destination in
-                switch destination {
-                case .book(let book): open(book)
-                case .note(let id): openSavedNote(id)
-                case .knowledge: break
                 }
             }
         }
@@ -1082,11 +1080,9 @@ struct ReaderLibraryView: View {
         shelf("All Books", icon: "books.vertical", tag: .all)
         shelf("书籍目录", icon: "folder", tag: .bookFolder)
         if ReaderKnowledgeView.supported {
-            Button("知识库", systemImage: "books.vertical") { knowledgeAccount = cloud.libraryRevision }
-                .buttonStyle(.plain)
+            shelf("知识库", icon: "books.vertical", tag: .knowledge)
         }
-        Button("PARA 分组", systemImage: "square.grid.2x2") { paraRequest = .init(member: nil) }
-            .buttonStyle(.plain)
+        shelf("PARA 分组", icon: "square.grid.2x2", tag: .para)
         shelf("Continue Reading", icon: "book", tag: .reading)
         shelf("Ebooks", icon: "book.closed", tag: .ebooks)
         shelf("PDFs", icon: "doc.richtext", tag: .pdf)
@@ -1120,6 +1116,9 @@ struct ReaderLibraryView: View {
         .buttonStyle(.plain)
     }
 
+    private var organizing: Bool { filter == .knowledge || filter == .para }
+
+    @ViewBuilder
     private var libraryDetail: some View {
         #if os(macOS)
         HStack(spacing: 0) {
@@ -1133,11 +1132,14 @@ struct ReaderLibraryView: View {
         .navigationTitle(shelfTitle)
         .toolbar { libraryToolbar }
         #else
-        catalogShelf
+        Group {
+            if organizing {
+                catalogShelf
+            } else {
+                catalogShelf.searchable(text: $query, prompt: filter == .bookFolder ? Text("Book filename") : Text("Title or author"))
+            }
+        }
             .navigationTitle(shelfTitle)
-            #if os(iOS)
-            .searchable(text: $query, prompt: filter == .bookFolder ? Text("Book filename") : Text("Title or author"))
-            #endif
             .toolbar { libraryToolbar }
             .inspector(isPresented: $showsLibraryInspector) {
                 bookInspector(visibleBooks.first { $0.id == inspectedBookID })
@@ -1148,7 +1150,22 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private var catalogShelf: some View {
-        if filter == .bookFolder {
+        if organizing {
+            let account = cloud.libraryRevision
+            Group {
+                if filter == .knowledge {
+                    ReaderKnowledgeView(account: account, initialBaseID: knowledgeID, drafts: shelfDrafts, open: openMember)
+                        .accessibilityIdentifier("LibraryKnowledgeShelf")
+                } else {
+                    ReaderPARAView(request: paraRequest, account: account, drafts: shelfDrafts,
+                                   finishAssignment: finishAssignment, open: openMember)
+                        .id(paraRequest.id)
+                        .accessibilityIdentifier("LibraryPARAShelf")
+                }
+            }
+            .id(account)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else if filter == .bookFolder {
             if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
                 ReaderBookFolderView(library: library, query: query, formatFilter: formatFilter) { book in
                     guard account == cloud.libraryRevision else { return }
@@ -1211,7 +1228,7 @@ struct ReaderLibraryView: View {
                         .foregroundStyle(.secondary)
                         bookProgress(book)
                         if book.removedAt == nil {
-                            Button("加入分组…", systemImage: "square.grid.2x2") { paraRequest = .init(member: .book(book.generation)) }
+                            Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
                             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
                         }
                         HStack {
@@ -1330,7 +1347,7 @@ struct ReaderLibraryView: View {
             Button("Open Book", systemImage: "folder", action: openBooksCommand)
             #endif
             Button("Import Books", systemImage: "plus", action: importBooksCommand)
-            if filter != .bookFolder {
+            if !organizing && filter != .bookFolder {
                 if selectingBooks { selectedBookActions }
                 Button(selectingBooks ? "Done Selecting" : "Select Books",
                        systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
@@ -1348,19 +1365,21 @@ struct ReaderLibraryView: View {
                     }
                 }
             }
-            Menu("Filter", systemImage: "line.3.horizontal.decrease.circle") {
-                Picker("Format", selection: $formatFilter) {
-                    Text("All Formats").tag("")
-                    ForEach(ReaderFormat.allCases, id: \.rawValue) { format in
-                        Text(format.rawValue.uppercased()).tag(format.rawValue)
+            if !organizing {
+                Menu("Filter", systemImage: "line.3.horizontal.decrease.circle") {
+                    Picker("Format", selection: $formatFilter) {
+                        Text("All Formats").tag("")
+                        ForEach(ReaderFormat.allCases, id: \.rawValue) { format in
+                            Text(format.rawValue.uppercased()).tag(format.rawValue)
+                        }
                     }
+                    if filter != .bookFolder { Toggle("Downloaded Only", isOn: $downloadedOnly) }
                 }
-                if filter != .bookFolder { Toggle("Downloaded Only", isOn: $downloadedOnly) }
             }
         }
         #if os(macOS)
         // NSSearchToolbarItem can relayout the window while updating its initial width constraints.
-        ToolbarItem(placement: .primaryAction) { librarySearchField }
+        if !organizing { ToolbarItem(placement: .primaryAction) { librarySearchField } }
         #endif
     }
 
@@ -1694,7 +1713,7 @@ struct ReaderLibraryView: View {
             Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
             Button("Open", systemImage: "book") { open(book) }
-            Button("加入分组…", systemImage: "square.grid.2x2") { paraRequest = .init(member: .book(book.generation)) }
+            Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
 #if os(macOS)
             Button("译成中文书", systemImage: "character.book.closed") {
@@ -1780,7 +1799,39 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private func showPARA(_ member: ReaderPARA.Member?) {
+        let origin = filter
+        showShelf(.para)
+        paraOrigin = origin
+        paraRequest = .init(member: member)
+    }
+
+    private func finishAssignment() {
+        if case .knowledge(let id) = paraRequest.member {
+            openKnowledge(id)
+        } else {
+            showShelf(paraOrigin ?? .all)
+        }
+    }
+
+    private func openKnowledge(_ id: UUID) {
+        knowledgeID = id
+        showShelf(.knowledge)
+    }
+
+    private func openMember(_ destination: ReaderPARA.Destination) {
+        switch destination {
+        case .book(let book): open(book)
+        case .note(let id): openSavedNote(id)
+        case .knowledge(let base): openKnowledge(base.id)
+        }
+    }
+
     private func showShelf(_ shelf: Shelf) {
+        if shelf == .para, paraRequest.member != nil {
+            paraRequest = .init(member: nil)
+            paraOrigin = nil
+        }
         if filter == .notes && shelf != .notes {
             noteDrafts.rememberOpenNote()
             if case .note = selection { readingTabs.select(.library) }
@@ -1810,6 +1861,8 @@ struct ReaderLibraryView: View {
         case .deleted: String(localized: "Trash")
         case .notes: String(localized: "Notes")
         case .bookFolder: String(localized: "书籍目录")
+        case .knowledge: String(localized: "知识库")
+        case .para: String(localized: "PARA 分组")
         case .collection(let id):
             collections.first { $0.id == id }?.name ?? String(localized: "Collection")
         }
@@ -1824,7 +1877,7 @@ struct ReaderLibraryView: View {
             guard formatFilter.isEmpty || book.format.rawValue == formatFilter else { return false }
             guard !downloadedOnly || snapshot.localBooks.contains(book.id) else { return false }
             if filter == .deleted { return book.removedAt != nil }
-            if filter == .bookFolder { return false }
+            if filter == .bookFolder || organizing { return false }
             guard book.removedAt == nil else { return false }
             switch filter {
             case .reading: return book.status == .reading
