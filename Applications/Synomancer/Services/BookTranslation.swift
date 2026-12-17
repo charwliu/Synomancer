@@ -17,6 +17,7 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         let glossary: String
         var target = "zh-Hans"
         var template = "local-draft-v1"
+        var extraction: UUID?
     }
 
     // Persist structure independently of editable text. No TeX source or paths
@@ -287,6 +288,35 @@ actor BookTranslationStore {
         }
         return count
     }
+
+    #if os(macOS)
+    func reextract(_ snapshot: Job, blocks: [Job.Block], catalog: Job.Catalog, template: String, action: UUID) throws -> String {
+        let job = try load(snapshot.id)
+        guard job.revision == snapshot.revision, job.phase != .running, job.config == snapshot.config,
+              !blocks.isEmpty, blocks.enumerated().allSatisfy({ $0.offset == $0.element.id && $0.element.translation == nil }),
+              try workspace() != nil else { throw stale }
+        let hash = try TranslationTransfer.hash(blocks)
+        let files = TranslationWorkspace(db: db, job: job)
+        let expected = try job.sourceHash ?? files.access { directory, _ in
+            let data = try Data(contentsOf: TranslationWorkspace.file(directory, "book.json"))
+            return try JSONDecoder().decode(TranslationWorkspace.Index.self, from: data).sourceHash
+        }
+        if hash != expected {
+            var config = job.config
+            config.template = template
+            config.extraction = action
+            let fresh = try start(config: config, title: job.title, blocks: blocks, action: action, catalog: catalog)
+            return "段落或结构变化，已保留旧任务并新建暂停任务（" + String(fresh.total) + " 段）。请在本机任务中查看。"
+        }
+        var result = ""
+        try db.transaction {
+            let current = try load(job.id)
+            guard current.revision == job.revision, current.phase != .running else { throw stale }
+            result = try files.rebuildOriginal(blocks)
+        }
+        return result + " 译稿、校对稿和翻译进度已保留。"
+    }
+    #endif
 
     func start(config: Job.Configuration, title: String, blocks: [Job.Block], action: UUID,
                subscriber: UUID? = nil, conversation: UUID? = nil, catalog: Job.Catalog? = nil) throws -> Job {

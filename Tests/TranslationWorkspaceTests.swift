@@ -44,6 +44,26 @@ struct TranslationWorkspaceTests {
         let reviewed = folder.appendingPathComponent("reviewed/00-Chapter 0.md")
         let proof = try String(contentsOf: reviewed, encoding: .utf8)
         precondition(proof.contains("校对一"))
+        let catalogForTest = Job.Catalog(units: 2)
+        let sourceDir = folder.appendingPathComponent("original")
+        let sourceFile = sourceDir.appendingPathComponent("00-Chapter 0.md")
+        let savedSource = try Data(contentsOf: sourceFile)
+        let savedTranslation = try Data(contentsOf: file)
+        let savedProof = try Data(contentsOf: reviewed)
+        try Data("外部修改".utf8).write(to: sourceFile)
+        _ = try await reopened.reextract(job, blocks: rows, catalog: catalogForTest, template: config.template, action: UUID())
+        let backupFolder = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix("original-backup-") }!
+        let external = try Data(contentsOf: backupFolder.appendingPathComponent(sourceFile.lastPathComponent))
+        let rebuilt = try Data(contentsOf: sourceFile)
+        precondition(external == Data("外部修改".utf8) && rebuilt == savedSource)
+        try fm.removeItem(at: sourceDir)
+        _ = try await reopened.reextract(job, blocks: rows, catalog: catalogForTest, template: config.template, action: UUID())
+        let afterRestore = try await reopened.draft(job)
+        let translationAfter = try Data(contentsOf: file)
+        let proofAfter = try Data(contentsOf: reviewed)
+        precondition(afterRestore[0].translation == draft[0].translation && translationAfter == savedTranslation && proofAfter == savedProof)
+        print("PASS missing original directory, backup of external edits, untouched translation and proof")
         try Data("损坏".utf8).write(to: file)
         do { _ = try await reopened.transfer(job); fatalError() } catch is TranslationFailure {}
         let backup = try db.read("SELECT block FROM translation_backup ORDER BY n", []) {
@@ -70,9 +90,24 @@ struct TranslationWorkspaceTests {
         try saved.write(to: first)
         let restored = try await reopened.next(active)
         precondition(restored.source == rows[0].source)
+        do {
+            _ = try await reopened.reextract(active, blocks: rows, catalog: catalogForTest, template: variant.template, action: UUID())
+            fatalError("Running job replaced")
+        } catch is TranslationFailure {}
+        let stopped = try await reopened.stop(active)
+        let merged = try Job.Block.split([["First and second"], ["Third"]])
+        let action = UUID()
+        for _ in 0..<2 {
+            _ = try await reopened.reextract(stopped, blocks: merged, catalog: catalogForTest, template: "epub-v5", action: action)
+        }
+        let history = try await reopened.history()
+        precondition(history.count == 3 && history[0].total == 2 && history[0].completed == 0 && history[0].phase == .paused)
+        let unchanged = try Data(contentsOf: first)
+        precondition(unchanged == saved)
+        print("PASS reject running replacement and preserve prior extraction when paragraphs change")
         print("PASS separate legacy backup, metadata-only active index, duplicate titles, symlink refusal and new jobs")
         print("PASS migration, restart, partial chapter, external edits, collision, journal replay and broken marker")
-        guard CommandLine.arguments.count == 2 else { return }
+        guard CommandLine.arguments.count >= 2 else { return }
         let fixture = URL(fileURLWithPath: CommandLine.arguments[1])
         func read<T: Decodable>(_ file: String) throws -> T {
             try JSONDecoder().decode(T.self, from: Data(contentsOf: fixture.appendingPathComponent(file + ".json")))
@@ -116,6 +151,23 @@ struct TranslationWorkspaceTests {
         precondition(lhs == rhs && after[heading.id + 37].translation == outputs[37])
         let original = root.appendingPathComponent("Where the Money Is/original")
         let files = try fm.contentsOfDirectory(atPath: original.path)
+        try fm.removeItem(at: original)
+        _ = try await new.reextract(book, blocks: blocks, catalog: catalog, template: "epub-v5", action: UUID())
+        let restoredBook = try await new.translatedRows(book, from: 0)
+        let restoredData = try encoder.encode(restoredBook)
+        let restoredFiles = try fm.contentsOfDirectory(atPath: original.path)
+        precondition(restoredData == lhs && Set(restoredFiles) == Set(files))
+        if !updated, CommandLine.arguments.count > 2 {
+            let latest = URL(fileURLWithPath: CommandLine.arguments[2])
+            let fresh = try JSONDecoder().decode([Job.Block].self, from: Data(contentsOf: latest))
+            _ = try await new.reextract(book, blocks: fresh, catalog: catalog, template: "epub-v5", action: UUID())
+            let jobs = try await new.history()
+            precondition(jobs.count == 2 && jobs[0].total == 2041 && jobs[0].completed == 0 && jobs[1].id == book.id)
+            let untouched = try await new.translatedRows(book, from: 0)
+            let oldData = try encoder.encode(untouched)
+            precondition(oldData == lhs)
+            print("PASS Where the Money Is 2195 to 2041, original progress and draft preserved")
+        }
         let newJob = try await new.begin(book)
         let next = try await new.nextChapter(newJob, catalog: catalog)
         precondition(next.first?.id == end)

@@ -85,6 +85,8 @@ struct BookTranslationView: View {
     @State private var reading: BookTranslation?
     @State private var rows = [BookTranslation.Block]()
     @State private var confirm: BookTranslation?
+    @State private var rebuild: BookTranslation?
+    @State private var refreshed = UUID()
     @State private var preview: TranslationPreview?
     @State private var compiling = false
     @State private var preparing: Task<Void, Never>?
@@ -192,6 +194,13 @@ struct BookTranslationView: View {
                 perform { try await BookTranslationWorker.shared.stop(job, cancel: true, store: try await checked()) }
             }
         }
+        .confirmationDialog("删除已提取的原文并重新提取？", isPresented: Binding(get: { rebuild != nil },
+                            set: { if !$0 { rebuild = nil } }), titleVisibility: .visible, presenting: rebuild) { job in
+            Button("删除并重新提取", role: .destructive) { reextract(job) }
+            Button("取消", role: .cancel) {}
+        } message: { job in
+            Text("《\(job.title)》· 已处理 \(job.completed)/\(job.total) 段。新原文校验通过后才替换旧原文。若段落或结构变化，将保留旧任务并另建任务。底本、译稿和校对稿不会被删除。")
+        }
         .task { await monitor() }
         .onDisappear { preparing?.cancel(); detach() }
         .onReceive(NotificationCenter.default.publisher(for: ReaderLibrary.partitionChanged).receive(on: RunLoop.main)) { _ in
@@ -217,7 +226,8 @@ struct BookTranslationView: View {
                     .frame(maxHeight: 100)
             }
             Text(verbatim: item.config.model + " · 简体中文")
-            Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。将保存在当前账户的本机数据库。")
+            Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。")
+            Text(verbatim: workspace.map { "Markdown 工作目录 " + $0.path } ?? "将保存在当前账户的本机数据库。")
             Text("仅生成未校对稿。完成后选择目录导出 A4 LaTeX 工程，PDF 待编译。相同配置将定位已有任务，暂停或取消的任务需手动恢复。")
             HStack {
                 Button("返回") { preview = nil }
@@ -237,9 +247,14 @@ struct BookTranslationView: View {
             if job.completed > 0 && job.phase != .cancelled {
                 Button("另存 iPad 接力文件（含译文和术语表）…") { sendToPad(job) }
             }
+            if workspace != nil {
+                Button("删除并重新提取原文…") { rebuild = job }
+                    .disabled(busy || job.phase == .running)
+                    .help(job.phase == .running ? "请先暂停翻译。" : "从书库底本重建当前任务的原文目录。")
+            }
             if let reason = job.reason { Text(verbatim: reason).foregroundStyle(.orange) }
             if job.completed > 0, let store, let scope {
-                TranslationDraftReader(job: job, store: store, scope: scope)
+                TranslationDraftReader(job: job, store: store, scope: scope).id(refreshed)
             }
             let layout = onClose == nil ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment: .leading))
             layout {
@@ -357,6 +372,21 @@ struct BookTranslationView: View {
             try await source.validate()
             let target = try await payload.write(to: folder)
             message = "已导出第 1–" + String(payload.translations.count) + " 段 · " + target.lastPathComponent
+        }
+    }
+
+    private func reextract(_ job: BookTranslation) {
+        perform {
+            guard let scope else { throw ReaderFailure.cloudAccountChanged }
+            let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
+            guard source.document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
+            let blocks = try await source.blocks()
+            let catalog = try await source.catalog()
+            try await source.validate()
+            try Task.checkCancellation()
+            let template = source.document.format == .pdf ? "pdf-layout-v1" : (source.document.format == .epub ? "epub-v5" : "tables-v4")
+            message = try await checked().reextract(job, blocks: blocks, catalog: catalog, template: template, action: UUID())
+            refreshed = UUID()
         }
     }
 

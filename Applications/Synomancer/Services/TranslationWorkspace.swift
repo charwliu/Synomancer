@@ -1,5 +1,8 @@
 import Foundation
 import CryptoKit
+#if os(macOS)
+import Darwin
+#endif
 
 /// Each account has its own bookmark. Active block rows contain layout and
 /// warnings. The pre-migration snapshot stays separate from live Markdown.
@@ -222,6 +225,61 @@ struct TranslationWorkspace {
         }
         try db.write("UPDATE translation_books SET folder=? WHERE job=?", [.text(folder), key])
     }
+
+    #if os(macOS)
+    // Rebuild against the original chapter map, even when one or all Markdown
+    // files are missing. A failed validation never touches the current folder.
+    func rebuildOriginal(_ blocks: [Block]) throws -> String {
+        guard let result = try access({ directory, pages -> String in
+            let fm = FileManager.default
+            let stage = directory.appendingPathComponent("original-backup-" + UUID().uuidString)
+            let original = try Self.file(directory, "original")
+            let index = try JSONDecoder().decode(Index.self, from: Data(contentsOf: Self.file(directory, "book.json")))
+            guard index.id == job.id, index.sourceHash == (try TranslationTransfer.hash(blocks)),
+                  pages.first?.start == 0, pages.last?.end == blocks.count else { throw Self.conflict }
+            try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+            var published = false
+            defer { if !published { try? fm.removeItem(at: stage) } }
+            var start = 0
+            for page in pages {
+                try Task.checkCancellation()
+                guard page.start == start, start < page.end, page.end <= blocks.count else { throw Self.conflict }
+                let values = Dictionary(uniqueKeysWithValues: blocks[start..<page.end].map { ($0.id, $0.source) })
+                let data = Self.render(values, page: page)
+                let file = try Self.file(stage, page.name)
+                try data.write(to: file, options: .withoutOverwriting)
+                guard try Self.digest(Data(contentsOf: file)) == page.checksum else { throw Self.conflict }
+                start = page.end
+            }
+            try Task.checkCancellation()
+            if !fm.fileExists(atPath: original.path) {
+                try fm.moveItem(at: stage, to: original)
+                published = true
+                return "已重新提取并恢复原文目录。"
+            }
+            guard try original.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
+                  renamex_np(stage.path, original.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw TranslationFailure("无法安全替换原文目录，已保留原稿。请检查磁盘权限和文件系统。")
+            }
+            published = true
+            do {
+                // External notes and manually modified originals stay together
+                // in a visible backup, even when the volume supports Trash.
+                let files = try fm.contentsOfDirectory(atPath: stage.path)
+                let known = Dictionary(uniqueKeysWithValues: pages.map { ($0.name, $0.checksum) })
+                for name in files {
+                    guard let checksum = known[name],
+                          try Self.digest(Data(contentsOf: Self.file(stage, name))) == checksum else { throw Self.conflict }
+                }
+                try fm.trashItem(at: stage, resultingItemURL: nil)
+                return "原文已重新提取，旧原文已移至废纸篓。"
+            } catch {
+                return "原文已重新提取。旧目录保留为 " + stage.lastPathComponent
+            }
+        }) else { throw TranslationFailure("请先设置翻译工作目录。") }
+        return result
+    }
+    #endif
 
     func read(_ range: Range<Int>) throws -> [Block] {
         var rows = try db.read("SELECT block FROM translation_blocks WHERE job=? AND n>=? AND n<? ORDER BY n",
