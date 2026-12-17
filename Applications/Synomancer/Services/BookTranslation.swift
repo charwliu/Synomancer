@@ -75,6 +75,8 @@ struct BookTranslation: Codable, Identifiable, Sendable {
         var pdfRegion: CGRect?
         var cell: Cell?
         var paragraph: Int?
+        // Discontinuous EPUB paragraphs navigate to their first physical fragment.
+        var anchorLength: Int?
         var inline = false
         var warning: String?
         var fixed: Bool { kind == .figure || kind == .equation }
@@ -216,6 +218,7 @@ actor BookTranslationStore {
     init(url: URL, process: UUID? = nil) throws {
         self.process = process ?? Self.process
         db = try AgentRunDatabase(url: url)
+        try TranslationWorkspace.setup(db)
         try db.write("CREATE TABLE IF NOT EXISTS translations(id TEXT PRIMARY KEY, config TEXT UNIQUE NOT NULL, job BLOB NOT NULL)", [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_blocks(job TEXT, n INTEGER, block BLOB NOT NULL, PRIMARY KEY(job,n))", [])
         try db.write("CREATE TABLE IF NOT EXISTS translation_starts(action TEXT PRIMARY KEY, job TEXT, subscriber TEXT)", [])
@@ -252,11 +255,44 @@ actor BookTranslationStore {
         }) else { throw TranslationFailure("本次取文与已有任务不同，请核对识别设置和底本。") }
     }
 
+    func workspace() throws -> URL? { try TranslationWorkspace.root(db) }
+
+    func migrate(to folder: URL, bookmark: Data?, catalogs: [UUID: Job.Catalog]) throws -> Int {
+        var count = 0
+        try db.transaction {
+            if let path = try db.read("SELECT path FROM translation_root WHERE id=1", [], map: { $0.text(0) ?? "" }).first {
+                // A stale bookmark may no longer resolve. Explicitly picking the
+                // same directory restores access without re-running migration.
+                let resolved = try? workspace()
+                guard path == folder.path || resolved?.standardizedFileURL.path == folder.standardizedFileURL.path else {
+                    throw TranslationFailure("已有翻译工作目录，请使用原目录。")
+                }
+                try db.write("UPDATE translation_root SET path=?,bookmark=? WHERE id=1", [.text(folder.path), .blob(bookmark)])
+                return
+            }
+            let jobs = try db.read("SELECT job FROM translations ORDER BY rowid", []) {
+                try JSONDecoder().decode(Job.self, from: $0.blob(0) ?? Data())
+            }
+            guard !jobs.contains(where: { $0.phase == .running }) else { throw TranslationFailure("请先暂停正在运行的翻译任务。") }
+            try db.write("INSERT INTO translation_root VALUES(1,?,?)", [.text(folder.path), .blob(bookmark)])
+            for job in jobs {
+                try Task.checkCancellation()
+                let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? ORDER BY n", [key(job.id)]) {
+                    try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
+                }
+                guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id }) else { throw stale }
+                try TranslationWorkspace(db: db, job: job).create(root: folder, rows: rows, catalog: catalogs[job.id], archive: true)
+                count += 1
+            }
+        }
+        return count
+    }
+
     func start(config: Job.Configuration, title: String, blocks: [Job.Block], action: UUID,
-               subscriber: UUID? = nil, conversation: UUID? = nil) throws -> Job {
+               subscriber: UUID? = nil, conversation: UUID? = nil, catalog: Job.Catalog? = nil) throws -> Job {
         // Persistent chat actions use their own unique ID as the subscription token.
         guard conversation == nil || subscriber == action else { throw stale }
-        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3", "pdf-layout-v1", "tables-v4"].contains(config.template) else { throw stale }
+        guard config.target == "zh-Hans", ["local-draft-v1", "structured-v2", "linked-v3", "pdf-layout-v1", "tables-v4", "epub-v5"].contains(config.template) else { throw stale }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let configKey = Value.text(try encoder.encode(config).base64EncodedString())
@@ -289,9 +325,13 @@ actor BookTranslationStore {
                           sourceHash: try TranslationTransfer.hash(blocks))
                 try db.write("INSERT INTO translations VALUES(?,?,?)", [key(job.id), configKey, .blob(try encoder.encode(job))])
                 try record(job)
-                for block in blocks {
-                    try db.write("INSERT INTO translation_blocks VALUES(?,?,?)",
-                                 [key(job.id), .integer(Int64(block.id)), .blob(try encoder.encode(block))])
+                if let root = try workspace() {
+                    try TranslationWorkspace(db: db, job: job).create(root: root, rows: blocks, catalog: catalog, archive: false)
+                } else {
+                    for block in blocks {
+                        try db.write("INSERT INTO translation_blocks VALUES(?,?,?)",
+                                     [key(job.id), .integer(Int64(block.id)), .blob(try encoder.encode(block))])
+                    }
                 }
             }
             try db.write("INSERT INTO translation_starts VALUES(?,?,?)", [key(action), key(job.id), .text(subscriber?.uuidString)])
@@ -371,6 +411,7 @@ actor BookTranslationStore {
             job.revision += 1
             try record(job)
         }
+        if job.completed > snapshot.completed { try TranslationWorkspace(db: db, job: job).flush() }
         return job
     }
 
@@ -395,10 +436,7 @@ actor BookTranslationStore {
     }
 
     private func block(_ job: Job, index: Int) throws -> Job.Block {
-        guard let block = try db.read("SELECT block FROM translation_blocks WHERE job=? AND n=?",
-                                     [key(job.id), .integer(Int64(index))], map: {
-            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
-        }).first, block.id == index else { throw stale }
+        guard let block = try TranslationWorkspace(db: db, job: job).read(index..<(index + 1)).first else { throw stale }
         return block
     }
 
@@ -415,9 +453,9 @@ actor BookTranslationStore {
         var rows = [first]
         var bytes = first.source.utf8.count
         // Bound work for exceptionally long chapters, indexes and books with incomplete TOCs.
-        while rows.count < 256, first.id + rows.count < snapshot.total {
+        let end = min(snapshot.total, first.id + 256)
+        for row in try TranslationWorkspace(db: db, job: snapshot).read((first.id + 1)..<end) {
             try Task.checkCancellation()
-            let row = try block(snapshot, index: first.id + rows.count)
             guard catalog.chapter(of: row) == chapter else { break }
             bytes += row.source.utf8.count
             if bytes > 40_000 { break }
@@ -440,16 +478,18 @@ actor BookTranslationStore {
         try change(snapshot) { job in
             guard job.phase == .running, job.owner == process, firstID == job.completed,
                   !outputs.isEmpty, outputs.count <= job.total - job.completed else { throw stale }
-            for output in outputs {
+            let workspace = TranslationWorkspace(db: db, job: job)
+            let sources = try workspace.read(firstID..<(firstID + outputs.count))
+            var results = [Job.Block]()
+            for (source, output) in zip(sources, outputs) {
                 try Task.checkCancellation()
-                let source = try block(job, index: job.completed)
                 guard singleTruncated != nil || !source.source.isEmpty || output.isEmpty else { throw stale }
                 let result = source.source.isEmpty ? source : try source.accepting(output, truncated: singleTruncated ?? false)
-                try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
-                             [.blob(try JSONEncoder().encode(result)), key(job.id), .integer(Int64(source.id))])
+                results.append(result)
                 job.completed += 1
                 if result.issue != nil { job.issues += 1 }
             }
+            try workspace.append(results)
             if job.completed == job.total { job.phase = .draft; job.owner = nil; job.execution = nil }
         }
     }
@@ -459,10 +499,7 @@ actor BookTranslationStore {
         let job = try load(snapshot.id)
         guard job.config == snapshot.config, start >= 0, start <= snapshot.completed,
               snapshot.completed <= job.completed else { throw stale }
-        let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? AND n>=? AND n<? ORDER BY n",
-                                [key(job.id), .integer(Int64(start)), .integer(Int64(snapshot.completed))]) {
-            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
-        }
+        let rows = try TranslationWorkspace(db: db, job: job).read(start..<snapshot.completed)
         guard rows.count == snapshot.completed - start, rows.enumerated().allSatisfy({
             $0.element.id == start + $0.offset && ($0.element.source.isEmpty || $0.element.translation != nil)
         }) else { throw stale }
@@ -472,9 +509,7 @@ actor BookTranslationStore {
     func draft(_ snapshot: Job) throws -> [Job.Block] {
         let job = try load(snapshot.id)
         guard job.phase == .draft, job.revision == snapshot.revision else { throw stale }
-        let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? ORDER BY n", [key(job.id)]) {
-            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
-        }
+        let rows = try TranslationWorkspace(db: db, job: job).read(0..<job.total)
         guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id &&
             ($0.element.fixed || $0.element.translation != nil || $0.element.issue != nil) }) else { throw stale }
         return rows
@@ -548,9 +583,7 @@ struct TranslationTransfer: Codable, Sendable {
 
 extension BookTranslationStore {
     private func allBlocks(_ job: Job) throws -> [Job.Block] {
-        let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? ORDER BY n", [key(job.id)]) {
-            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
-        }
+        let rows = try TranslationWorkspace(db: db, job: job).read(0..<job.total)
         guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id }) else { throw stale }
         return rows
     }
@@ -582,6 +615,8 @@ extension BookTranslationStore {
                   packet.translations.count <= job.total else { throw TranslationTransfer.mismatch }
             let rows = try allBlocks(job)
             try packet.verify(job.config, rows: rows)
+            let workspace = TranslationWorkspace(db: db, job: job)
+            var results = [Job.Block]()
             for (index, text) in packet.translations.enumerated() {
                 try Task.checkCancellation()
                 var row = rows[index]
@@ -596,13 +631,13 @@ extension BookTranslationStore {
                 } else {
                     guard let text else { throw TranslationTransfer.mismatch }
                     row = try row.accepting(text, truncated: false)
-                    try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
-                                 [.blob(try JSONEncoder().encode(row)), key(job.id), .integer(Int64(index))])
                 }
+                results.append(row)
                 job.completed += 1
                 if row.issue != nil { job.issues += 1 }
             }
             try Task.checkCancellation()
+            try workspace.append(results)
             job.origin = origin
             if job.completed == job.total { job.phase = .draft }
         }

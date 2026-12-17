@@ -28,6 +28,7 @@ struct BookProof: Sendable {
         var suggestion: String?
         var warning: String?
         var edited: String?
+        var editHash: Data?
         var pausedBeforeUnknown: Bool?
         var awaiting: Bool { phase == .sending || phase == .paused }
         var canSend: Bool { !awaiting && phase != .pending && phase != .review && phase != .accepted }
@@ -179,6 +180,7 @@ actor BookProofStore {
         self.job = job
         self.process = process ?? Self.currentProcess
         db = try AgentRunDatabase(url: url)
+        try TranslationWorkspace.setup(db)
         try db.write("CREATE TABLE IF NOT EXISTS proof_rows(job TEXT, n INTEGER, data BLOB NOT NULL, PRIMARY KEY(job,n))", [])
         try db.write("""
             CREATE TABLE IF NOT EXISTS proof_attempts(
@@ -195,11 +197,28 @@ actor BookProofStore {
     }
 
     private func block(_ n: Int) throws -> BookTranslation.Block {
-        guard (0..<job.total).contains(n), let value = try db.read(
-            "SELECT block FROM translation_blocks WHERE job=? AND n=?", [key, .integer(Int64(n))], map: {
-                try JSONDecoder().decode(BookTranslation.Block.self, from: $0.blob(0) ?? Data())
-            }).first, value.id == n else { throw stale }
+        guard (0..<job.total).contains(n),
+              let value = try TranslationWorkspace(db: db, job: job).read(n..<(n + 1)).first else { throw stale }
         return value
+    }
+
+    private func restore(_ rows: [Proof.Row]) throws -> [Proof.Row] {
+        let ids = Set(rows.filter { $0.edited != nil || $0.editHash != nil }.map(\.id))
+        guard let edits = try TranslationWorkspace(db: db, job: job).reviewed(ids: ids) else { return rows }
+        return try rows.map { row in
+            guard let text = edits[row.id] else { return row }
+            guard ResearchRun.valid(text, 16000) else { throw TranslationWorkspace.conflict }
+            var result = row
+            let hash = TranslationWorkspace.digest(Data(text.utf8))
+            let previous = row.editHash ?? row.edited.map { TranslationWorkspace.digest(Data($0.utf8)) }
+            if hash != previous {
+                guard !row.awaiting else { throw TranslationWorkspace.conflict }
+                result.phase = .edited
+                result.warning = "校对稿已在外部修改，请重新核对。"
+            }
+            result.edited = text
+            return result
+        }
     }
 
     private func current(_ n: Int) throws -> Proof.Row {
@@ -207,12 +226,16 @@ actor BookProofStore {
             try JSONDecoder().decode(Proof.Row.self, from: $0.blob(0) ?? Data())
         }.first ?? Proof.Row(id: n)
         guard value.id == n else { throw stale }
-        return value
+        return try restore([value])[0]
     }
 
     private func save(_ row: Proof.Row) throws {
         var next = row
         next.revision += 1
+        if let text = next.edited, try TranslationWorkspace.root(db) != nil {
+            next.editHash = TranslationWorkspace.digest(Data(text.utf8))
+            next.edited = nil
+        }
         try db.write("INSERT OR REPLACE INTO proof_rows VALUES(?,?,?)",
                      [key, .integer(Int64(next.id)), .blob(try JSONEncoder().encode(next))])
     }
@@ -261,7 +284,7 @@ actor BookProofStore {
             let rows = try db.read("SELECT data FROM proof_rows WHERE job=?", [key]) {
                 try JSONDecoder().decode(Proof.Row.self, from: $0.blob(0) ?? Data())
             }
-            for var row in rows {
+            for var row in try restore(rows) {
                 if row.awaiting && row.owner != process {
                     row.pausedBeforeUnknown = row.phase == .paused
                     row.phase = .unknown
@@ -386,7 +409,7 @@ actor BookProofStore {
         try db.transaction {
             var row = try current(snapshot.id)
             let source = try block(row.id)
-            guard row.revision == snapshot.revision, source.translation != nil else { throw stale }
+            guard row.revision == snapshot.revision, row.edited == snapshot.edited, source.translation != nil else { throw stale }
             switch action {
             case .pause:
                 guard row.phase == .sending else { throw stale }
@@ -411,8 +434,12 @@ actor BookProofStore {
                 row.suggestion = nil
                 row.warning = Proof.structuralIssue(source: source.source, candidate: text) ? "人工稿的数字、公式或引用仍需核实。" : nil
             }
+            if let text = row.edited, text != snapshot.edited {
+                try TranslationWorkspace(db: db, job: job).review(row.id, previous: snapshot.edited, text: text)
+            }
             try save(row)
         }
+        try TranslationWorkspace(db: db, job: job).flush()
     }
 }
 #endif

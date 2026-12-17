@@ -15,7 +15,7 @@ elif [[ $# != 0 ]]; then
     echo "Usage: $0 [--simulator BOOTED_UDID]" >&2
     exit 2
 fi
-"${compiler[@]}" Applications/Synomancer/Services/{AgentReceiptRecovery,BookTranslation,BookTranslationCoverage,BookPublication,BookTranslationExport}.swift \
+"${compiler[@]}" Applications/Synomancer/Services/{AgentReceiptRecovery,BookTranslation,TranslationWorkspace,BookTranslationCoverage,BookPublication,BookTranslationExport}.swift \
     Tests/TranslationTransferTests.swift -o "$dir/test"
 for phase in prepare recover; do
     if [[ ${#runner[@]} == 0 ]]; then

@@ -9,6 +9,6 @@ if [[ $# == 0 ]]; then
 else
     fixture=$1
 fi
-swiftc -swift-version 6 Applications/Synomancer/Services/{AgentReceiptRecovery,BookTranslation,BookTranslationCoverage,BookPublication,BookTranslationExport,BookTeX,BookTeXClient}.swift \
+swiftc -swift-version 6 Applications/Synomancer/Services/{AgentReceiptRecovery,BookTranslation,TranslationWorkspace,BookTranslationCoverage,BookPublication,BookTranslationExport,BookTeX,BookTeXClient}.swift \
     Tools/BookTeXService/TeXRunner.swift Tests/TranslationStructureTests.swift -o "$dir/test"
 "$dir/test" "$fixture" "$dir"

@@ -1,0 +1,124 @@
+import Foundation
+
+@main
+struct TranslationWorkspaceTests {
+    typealias Job = BookTranslation
+
+    static func main() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let url = root.appendingPathComponent("db")
+        let store = try BookTranslationStore(url: url)
+        let config = Job.Configuration(book: "fixture", generation: 1, revision: "test", model: "local", glossary: "A=B\n")
+        let rows = try Job.Block.split([["First\n<!-- block:3 -->", "Second"], ["Third"]])
+        var job = try await store.start(config: config, title: "../Test", blocks: rows, action: UUID())
+        job = try await store.begin(job)
+        job = try await store.commit(job, blockID: 0, output: "一\n<!-- block:8 -->", truncated: false)
+        do { _ = try await store.migrate(to: root, bookmark: nil, catalogs: [:]); fatalError() } catch is TranslationFailure {}
+        job = try await store.stop(job)
+        let count = try await store.migrate(to: root, bookmark: nil, catalogs: [:])
+        let reopened = try BookTranslationStore(url: url)
+        let repeated = try await reopened.migrate(to: root, bookmark: nil, catalogs: [:])
+        precondition(count == 1 && repeated == 0)
+        let folder = root.appendingPathComponent("-Test")
+        let file = folder.appendingPathComponent("translated/00-Chapter 0.md")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        try text.replacingOccurrences(of: "一", with: "手改").write(to: file, atomically: true, encoding: .utf8)
+        job = try await reopened.begin(job)
+        job = try await reopened.commit(job, blockID: 1, output: "二", truncated: false)
+        let other = folder.appendingPathComponent("translated/01-Chapter 1.md")
+        try Data("外部文件".utf8).write(to: other)
+        do { _ = try await reopened.commit(job, blockID: 2, output: "三", truncated: false); fatalError() } catch is TranslationFailure {}
+        let protected = try String(contentsOf: other, encoding: .utf8)
+        precondition(protected == "外部文件")
+        try fm.removeItem(at: other)
+        job = try await reopened.commit(job, blockID: 2, output: "三", truncated: false)
+        let draft = try await reopened.draft(job)
+        precondition(draft[0].translation == "手改\n<!-- block:8 -->" && draft[2].translation == "三")
+        let db = try AgentRunDatabase(url: url)
+        let workspace = TranslationWorkspace(db: db, job: job)
+        try db.transaction { try workspace.review(0, previous: nil, text: "校对一") }
+        _ = try await reopened.draft(job)
+        let reviewed = folder.appendingPathComponent("reviewed/00-Chapter 0.md")
+        let proof = try String(contentsOf: reviewed, encoding: .utf8)
+        precondition(proof.contains("校对一"))
+        try Data("损坏".utf8).write(to: file)
+        do { _ = try await reopened.transfer(job); fatalError() } catch is TranslationFailure {}
+        let backup = try db.read("SELECT block FROM translation_backup ORDER BY n", []) {
+            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0)!)
+        }
+        precondition(backup.count == 3 && backup[0].translation == "一\n<!-- block:8 -->")
+        let indexed = try db.read("SELECT block FROM translation_blocks", []) {
+            try JSONDecoder().decode(Job.Block.self, from: $0.blob(0)!)
+        }
+        precondition(indexed.allSatisfy { $0.source.isEmpty && $0.translation == nil && $0.structure?.png == nil })
+
+        let variant = Job.Configuration(book: "other", generation: 1, revision: "test", model: "local", glossary: "")
+        let duplicate = try await reopened.start(config: variant, title: "../Test", blocks: rows, action: UUID())
+        let otherFolder = root.appendingPathComponent("-Test - " + duplicate.id.uuidString)
+        let first = otherFolder.appendingPathComponent("original/00-Chapter 0.md")
+        let saved = try Data(contentsOf: first)
+        let target = root.appendingPathComponent("outside.md")
+        try saved.write(to: target)
+        try fm.removeItem(at: first)
+        try fm.createSymbolicLink(at: first, withDestinationURL: target)
+        let active = try await reopened.begin(duplicate)
+        do { _ = try await reopened.next(active); fatalError() } catch is TranslationFailure {}
+        try fm.removeItem(at: first)
+        try saved.write(to: first)
+        let restored = try await reopened.next(active)
+        precondition(restored.source == rows[0].source)
+        print("PASS separate legacy backup, metadata-only active index, duplicate titles, symlink refusal and new jobs")
+        print("PASS migration, restart, partial chapter, external edits, collision, journal replay and broken marker")
+        guard CommandLine.arguments.count == 2 else { return }
+        let fixture = URL(fileURLWithPath: CommandLine.arguments[1])
+        func read<T: Decodable>(_ file: String) throws -> T {
+            try JSONDecoder().decode(T.self, from: Data(contentsOf: fixture.appendingPathComponent(file + ".json")))
+        }
+        let updated = fm.fileExists(atPath: fixture.appendingPathComponent("final.json").path)
+        let blocks: [Job.Block] = try read(updated ? "final" : "chapter")
+        let starts: [[Int]] = try read(updated ? "newtoc" : "toc")
+        let outputs: [String] = try read(updated ? "translated9" : "translations")
+        let catalog = Job.Catalog(units: 39, starts: starts.map { .init(unit: $0[0], offset: $0[1]) })
+        let heading = blocks.first { $0.source.hasPrefix("CHAPTER 9 ") }!
+        let chapter = blocks.filter { catalog.chapter(of: $0) == catalog.chapter(of: heading) }
+        let end = chapter.last!.id + 1
+        precondition(chapter.first?.id == heading.id && outputs.count == chapter.count)
+        if updated {
+            let old: [Job.Block] = try read("chapter")
+            let input: [Job.Block] = try read("merged9")
+            precondition(input.map(\.source) == chapter.map(\.source))
+            precondition(old.map(\.source).joined() == blocks.map(\.source).joined())
+            precondition(blocks.count == 2041 && chapter.count == 97)
+        } else {
+            precondition(heading.id == 812 && end == 922 && outputs.count == 110)
+        }
+        let realURL = root.appendingPathComponent("real")
+        let old = try BookTranslationStore(url: realURL)
+        var book = try await old.start(config: config, title: "Where the Money Is", blocks: blocks, action: UUID())
+        book = try await old.begin(book)
+        // Synthetic prefix only. Real model output starts with the ninth chapter.
+        for offset in stride(from: 0, to: heading.id, by: 128) {
+            let batch = Array(blocks[offset..<min(offset + 128, heading.id)])
+            book = try await old.commitChapter(book, rows: batch, outputs: batch.map { $0.source.isEmpty ? "" : "Fixture" })
+        }
+        book = try await old.commitChapter(book, rows: chapter, outputs: outputs)
+        book = try await old.stop(book)
+        let before = try await old.translatedRows(book, from: 0)
+        _ = try await old.migrate(to: root, bookmark: nil, catalogs: [book.id: catalog])
+        let new = try BookTranslationStore(url: realURL)
+        let after = try await new.translatedRows(book, from: 0)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let lhs = try encoder.encode(before), rhs = try encoder.encode(after)
+        precondition(lhs == rhs && after[heading.id + 37].translation == outputs[37])
+        let original = root.appendingPathComponent("Where the Money Is/original")
+        let files = try fm.contentsOfDirectory(atPath: original.path)
+        let newJob = try await new.begin(book)
+        let next = try await new.nextChapter(newJob, catalog: catalog)
+        precondition(next.first?.id == end)
+        print("PASS Where the Money Is", blocks.count, "blocks", files.count, "files, exact chapter 9, resume at", end + 1)
+    }
+}

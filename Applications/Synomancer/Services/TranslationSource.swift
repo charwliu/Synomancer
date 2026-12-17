@@ -107,9 +107,9 @@ struct TranslationSource: Sendable {
             let chapter = try package.chapter(at: block.unit)
             let text = chapter.text.string as NSString
             let start = block.structure?.offset ?? 0
-            let length = block.structure == nil ? 0 : block.source.utf16.count
+            let length = block.structure == nil ? 0 : (block.structure?.anchorLength ?? block.source.utf16.count)
             guard (0...text.length).contains(start), length <= text.length - start,
-                  length == 0 || text.substring(with: NSRange(location: start, length: length)) == block.source,
+                  length == 0 || block.source.utf16.prefix(length).elementsEqual(text.substring(with: NSRange(location: start, length: length)).utf16),
                   let anchor = ReaderEPUBAnchor.location(in: chapter, range: start..<(start + length),
                     revision: document.fingerprint, spineID: package.spine[block.unit].resource.id,
                     sectionCount: package.spine.count) else { throw ReaderFailure.externalBookChanged }
@@ -150,9 +150,13 @@ struct TranslationSource: Sendable {
                 do { chapter = try package.chapter(at: index) }
                 catch is CancellationError { throw CancellationError() }
                 catch { extraction.missing(index); continue }
-                try extraction.append(chapter, unit: index, package: package)
+                try extraction.append(chapter, unit: index, package: package, epub: document.format == .epub)
             }
             try extraction.resolve(package)
+            if document.format == .epub, !extraction.breaks.isEmpty {
+                let directory = try await catalog()
+                try extraction.joinPages(catalog: directory)
+            }
             try await validate()
             guard extraction.rows.contains(where: { !$0.source.isEmpty }) else {
                 throw TranslationFailure("全书没有可翻译的文本。")
@@ -170,6 +174,7 @@ struct TranslationSource: Sendable {
 private struct TranslationExtraction {
     typealias Layout = BookTranslation.Structure
     var rows = [BookTranslation.Block]()
+    var breaks = [Int: [Int]]()
     private var remainingBytes = 20 * 1024 * 1024
     private var remainingImages = 512
 
@@ -234,6 +239,52 @@ private struct TranslationExtraction {
         }
     }
 
+    // Resolve links before folding fragments so targets in the second fragment
+    // still point at the joined paragraph. Never infer a break from case alone.
+    mutating func joinPages(catalog: BookTranslation.Catalog) throws {
+        var output = [BookTranslation.Block]()
+        var ids = [Int]()
+        for row in rows {
+            try Task.checkCancellation()
+            let previous = row.id > 0 ? rows[row.id - 1] : nil
+            if let previous, let first = output.last,
+               previous.structure?.kind == .paragraph, row.structure?.kind == .paragraph,
+               previous.issue == nil, row.issue == nil,
+               let a = previous.structure?.offset, let b = row.structure?.offset,
+               let last = previous.source.last, let next = row.source.first,
+               !"。！？.!?…:：”’」』".contains(last),
+               !next.isUppercase || ",，;；—".contains(last),
+               !previous.source.hasPrefix("Source:"), !previous.source.hasPrefix("Sources:"),
+               !previous.source.hasPrefix("来源："), !previous.source.hasPrefix("资料来源："),
+               first.source.utf8.count + row.source.utf8.count < 32_000,
+               previous.unit == row.unit || previous.unit + 1 == row.unit,
+               catalog.starts.isEmpty || catalog.chapter(of: previous) == catalog.chapter(of: row) {
+                let end = a + previous.source.utf16.count
+                let same = previous.unit == row.unit
+                let marked = breaks[row.unit]?.contains { $0 <= b && (!same || $0 >= end) } == true ||
+                    (!same && breaks[previous.unit]?.contains { $0 >= end } == true)
+                if marked {
+                    var layout = first.structure
+                    if layout?.anchorLength == nil { layout?.anchorLength = first.source.utf16.count }
+                    if let refs = row.structure?.references { layout?.references = (first.structure?.references ?? []) + refs }
+                    let space = last.isASCII && next.isASCII && !"-/(".contains(last) && !",.;:!?)]".contains(next)
+                    let text = first.source + (space ? " " : "") + row.source
+                    output[first.id] = .init(id: first.id, unit: first.unit, source: text, structure: layout)
+                    ids.append(first.id)
+                    continue
+                }
+            }
+            ids.append(output.count)
+            output.append(.init(id: output.count, unit: row.unit, source: row.source, issue: row.issue, structure: row.structure))
+        }
+        for i in output.indices {
+            if let refs = output[i].structure?.references {
+                output[i].structure?.references = refs.map { .init(target: ids[$0.target], footnote: $0.footnote) }
+            }
+        }
+        rows = output
+    }
+
     private mutating func warn(_ id: Int, _ message: String) {
         let prior = rows[id].structure?.warning ?? ""
         guard !prior.contains(message) else { return }
@@ -247,7 +298,7 @@ private struct TranslationExtraction {
     }
 
     // Reader offsets and NSString ranges both count UTF-16 code units.
-    mutating func append(_ chapter: ReaderEPUBChapter, unit: Int, package: any ReaderReflowPublication) throws {
+    mutating func append(_ chapter: ReaderEPUBChapter, unit: Int, package: any ReaderReflowPublication, epub: Bool) throws {
         let start = rows.count
         let text = chapter.text.string as NSString
         var boundaries: Set<Int> = [0, text.length]
@@ -260,6 +311,7 @@ private struct TranslationExtraction {
         var targets = [String: Int]()
         var references = [(Int, ReaderEPUBReference, Bool)]()
         var noteRanges = [Range<Int>]()
+        var preformatted = [Range<Int>]()
         for element in chapter.elements {
             try Task.checkCancellation()
             if let key = element.id ?? (element.name == "a" ? element.attributes["name"] : nil) {
@@ -271,6 +323,16 @@ private struct TranslationExtraction {
                 references.append((element.range.lowerBound, ref, types.contains("noteref") || role == "doc-noteref"))
             }
             let offset = element.range.lowerBound
+            if epub, element.name == "pre" { preformatted.append(element.range) }
+            if epub, types.contains("pagebreak") || role == "doc-pagebreak" {
+                breaks[unit, default: []].append(offset)
+                if !element.range.isEmpty, element.range.count <= 12,
+                   text.substring(with: NSRange(element.range)).allSatisfy({ $0.isNumber || $0.isWhitespace }) {
+                    boundaries.insert(offset)
+                    boundaries.insert(element.range.upperBound)
+                    skip[offset] = element.range.upperBound
+                }
+            }
             if element.isFormula { continue }
             if element.name == "img" || element.image != nil {
                 let label = String((element.attributes["alt"] ?? "").prefix(400))
@@ -329,7 +391,15 @@ private struct TranslationExtraction {
             for line in segment.components(separatedBy: CharacterSet.newlines) {
                 defer { position += line.utf16.count + 1 }
                 guard !line.allSatisfy(\.isWhitespace) else { continue }
-                let chunks = try BookTranslation.Block.split([[line]])
+                // Print-page anchors inside one XHTML paragraph do not justify
+                // splitting it at the legacy 700-character prompt boundary.
+                let chunks: [BookTranslation.Block]
+                if epub, kind == .paragraph, line.utf8.count <= 32_000,
+                   !preformatted.contains(where: { $0.contains(position) }) {
+                    chunks = [.init(id: 0, unit: unit, source: line.trimmingCharacters(in: .whitespacesAndNewlines))]
+                } else {
+                    chunks = try BookTranslation.Block.split([[line]])
+                }
                 let original = line as NSString
                 var cursor = 0
                 for (n, chunk) in chunks.enumerated() {

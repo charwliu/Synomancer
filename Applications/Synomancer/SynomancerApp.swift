@@ -34,6 +34,7 @@ struct SynomancerApp: App {
                 .onOpenURL(perform: openBookInReader)
                 .task {
                     ReaderCloudController.shared.restore()
+                    await TranslationFolder.launchIfRequested()
                     await LocalChatAPIServer.shared.restore()
                 }
                 .onChange(of: scenePhase, refreshReaderWhenActive)

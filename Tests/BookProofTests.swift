@@ -342,5 +342,19 @@ struct BookProofTests {
         precondition(finished.lookups.isEmpty && finished.rows[0]?.suggestion == "成功 12")
         precondition(finished.budget.used == final.budget.used + 30 && finished.budget.reserved == final.budget.reserved)
         print("PASS endpoint drift before credential read and direct completion cleanup")
+        let folder = url.deletingLastPathComponent()
+        _ = try await local.migrate(to: folder, bookmark: nil, catalogs: [:])
+        let migrated = try await restarted.snapshot()
+        precondition(migrated.rows[2]?.edited == "用户修订 12")
+        try await restarted.change(migrated.rows[2]!, .edit("再修订 12"))
+        let file = folder.appendingPathComponent("fixture/reviewed/00-Chapter 0.md")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        precondition(text.contains("再修订 12"))
+        let saved = try await restarted.snapshot()
+        try text.replacingOccurrences(of: "再修订 12", with: "外部编辑 12").write(to: file, atomically: true, encoding: .utf8)
+        try await reject { try await restarted.change(saved.rows[2]!, .edit("过期 12")) }
+        let externalEdit = try await restarted.snapshot()
+        precondition(externalEdit.rows[2]?.edited == "外部编辑 12" && externalEdit.rows[2]?.phase == .edited)
+        print("PASS migrated proof, Markdown save, external edit and stale proof rejection")
     }
 }

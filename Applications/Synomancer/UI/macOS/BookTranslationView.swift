@@ -1,6 +1,54 @@
 #if os(macOS)
 import SwiftUI
 
+@MainActor
+enum TranslationFolder {
+    static func choose(store: BookTranslationStore, scope: UUID, initial: URL?) async throws -> (folder: URL, message: String)? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = initial
+        panel.message = "选择翻译工作目录。将当前账户的全部原文、译文和校对稿按章保存为 Markdown，并保留迁移前的数据库备份。"
+        panel.prompt = "选择并迁移"
+        guard await panel.begin() == .OK, let folder = panel.url else { return nil }
+        let access = folder.startAccessingSecurityScopedResource()
+        defer { if access { folder.stopAccessingSecurityScopedResource() } }
+        let bookmark = try ReaderMarkdownWorkspace.makeBookmark(folder)
+        var catalogs = [UUID: BookTranslation.Catalog]()
+        let jobs = try await store.history()
+        for job in jobs {
+            try Task.checkCancellation()
+            if let source = try? await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope),
+               source.document.key == job.config.revision {
+                catalogs[job.id] = try? await source.catalog()
+            }
+        }
+        guard try await ReaderLibrary.shared.researchLocation().scope == scope else { throw ReaderFailure.cloudAccountChanged }
+        let count = try await store.migrate(to: folder, bookmark: bookmark, catalogs: catalogs)
+        return (folder, "已设置翻译工作目录，新增迁移并校验 \(count) 个任务。")
+    }
+
+    static func launchIfRequested() async {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "--choose-translation-workspace"), index + 1 < args.count else { return }
+        let alert = NSAlert()
+        do {
+            let location = try await ReaderLibrary.shared.researchLocation()
+            let store = try BookTranslationStore(url: location.url)
+            let initial = URL(fileURLWithPath: args[index + 1], isDirectory: true)
+            NSApp.activate(ignoringOtherApps: true)
+            guard let result = try await choose(store: store, scope: location.scope, initial: initial) else { return }
+            alert.messageText = result.message
+            alert.informativeText = result.folder.path
+        } catch {
+            alert.messageText = "迁移未完成，原数据已保留。"
+            alert.informativeText = error.localizedDescription
+        }
+        alert.runModal()
+    }
+}
+
 struct BookTranslationView: View {
     struct ChatLaunch {
         let title: String?
@@ -19,6 +67,7 @@ struct BookTranslationView: View {
 
     @State private var candidateNote = ""
     @Environment(\.dismiss) private var dismiss
+    @State private var workspace: URL?
     @State private var store: BookTranslationStore?
     @State private var scope: UUID?
     @State private var books = [ReaderBook]()
@@ -64,6 +113,23 @@ struct BookTranslationView: View {
                 Text("KernStride 在本机按章翻译，长章自动分批。关闭面板后继续运行。可选 OpenAI 校对，每段外发前单独确认。")
                     .foregroundStyle(.secondary)
             }
+            HStack {
+                Button(workspace == nil ? "选择 Markdown 工作目录并迁移…" : "重新授权工作目录…") {
+                    perform {
+                        guard let scope, let result = try await TranslationFolder.choose(store: checked(), scope: scope, initial: workspace) else { return }
+                        workspace = result.folder
+                        message = result.message
+                    }
+                }.disabled(busy || store == nil)
+                if let workspace {
+                    Text(verbatim: workspace.path).lineLimit(1).truncationMode(.middle).help(workspace.path)
+                    Button("打开目录") {
+                        let access = workspace.startAccessingSecurityScopedResource()
+                        defer { if access { workspace.stopAccessingSecurityScopedResource() } }
+                        NSWorkspace.shared.open(workspace)
+                    }
+                }
+            }.font(.callout)
             if let message { Text(verbatim: message).foregroundStyle(.orange).textSelection(.enabled) }
             if let preview, onClose != nil {
                 confirmation(preview)
@@ -226,6 +292,7 @@ struct BookTranslationView: View {
             scope = location.scope
             let db = try BookTranslationStore(url: location.url)
             store = db
+            workspace = try? await db.workspace()
             let snapshot = try await ReaderLibrary.shared.snapshot()
             books = snapshot.books.filter { $0.removedAt == nil && !$0.requiresPassword && $0.pdfEncrypted != true }
             if let chat {
@@ -304,7 +371,7 @@ struct BookTranslationView: View {
             }
             let config = BookTranslation.Configuration(book: book.id, generation: book.generation.number,
                                                        revision: source.document.key, model: model, glossary: packet?.glossary ?? glossary,
-                                                       template: source.document.format == .pdf ? "pdf-layout-v1" : "tables-v4")
+                                                       template: source.document.format == .pdf ? "pdf-layout-v1" : (source.document.format == .epub ? "epub-v5" : "tables-v4"))
             let blocks = try await source.blocks()
             try Task.checkCancellation()
             try packet?.verify(config, rows: blocks)
@@ -320,9 +387,10 @@ struct BookTranslationView: View {
             let db = try await checked()
             try await item.source.validate()
             try Task.checkCancellation()
+            let catalog = try await item.source.catalog()
             let conversation = try chat?.bind()
             let job = try await db.start(config: item.config, title: item.source.book.title, blocks: item.blocks,
-                                         action: item.id, subscriber: subscriber, conversation: conversation)
+                                         action: item.id, subscriber: subscriber, conversation: conversation, catalog: catalog)
             if chat == nil, subscriber != nil { tracking = job.id }
             message = "任务 " + job.id.uuidString
             if job.revision == 0 {
@@ -387,6 +455,7 @@ struct TranslationDraftReader: View {
     let store: BookTranslationStore
     let scope: UUID
     @State private var expanded = false
+    @State private var reload = UUID()
     @State private var rows = [BookTranslation.Block]()
     @State private var error: String?
     @State private var original = false
@@ -399,6 +468,7 @@ struct TranslationDraftReader: View {
                     if let error { Text(verbatim: error).foregroundStyle(.orange) }
                     ScrollViewReader { proxy in
                         HStack {
+                            Button("重新读取") { rows = []; reload = UUID() }
                             Button("开头") { proxy.scrollTo(rows.first?.id ?? 0, anchor: .top) }
                             Button("最新译段") { proxy.scrollTo(rows.last?.id ?? 0, anchor: .bottom) }
                             Spacer()
@@ -420,7 +490,7 @@ struct TranslationDraftReader: View {
                         }.frame(height: 210)
                     }
                 }
-                .task(id: job.completed) {
+                .task(id: "\(job.completed)-\(reload)") {
                     do {
                         let source = try await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope)
                         guard source.document.key == job.config.revision else { throw ReaderFailure.externalBookChanged }
@@ -435,6 +505,7 @@ struct TranslationDraftReader: View {
                         self.error = error.localizedDescription
                     }
                 }
+                .onDisappear { rows = [] }
             }
         }
     }

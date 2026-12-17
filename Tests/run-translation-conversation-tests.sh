@@ -6,7 +6,7 @@ dir=$(mktemp -d "$PWD/.build/translation-conversation.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 app=Applications/Synomancer
 swiftc -swift-version 6 -module-name TranslationConversationRegression -I "$products" \
-    "$app"/Services/{DataService/*.swift,AgentReceiptRecovery.swift,BookTranslation.swift} \
+    "$app"/Services/{DataService/*.swift,AgentReceiptRecovery.swift,BookTranslation.swift,TranslationWorkspace.swift} \
     "$app"/SwiftData/Models/*.swift "$app"/Stores/ConversationStore.swift \
     "$app"/{Extensions/ModelContext+Extension,Utilities/Logging,Models/LanguageModel,Models/ConversationState}.swift \
     "$app"/Services/{ChatGenerationService,OpenAIChatService,OpenAIServices,OpenAIConfiguration,RemoteAPIHTTPError,KernStride,LocalChatModelCache,SpeechCacheAccess,LocalChatService,AssistantMessageContent}.swift \

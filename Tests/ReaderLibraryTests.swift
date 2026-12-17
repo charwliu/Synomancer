@@ -37439,6 +37439,24 @@ extension ReaderLibraryTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let library = ReaderLibrary(root: root)
         let scope = try await library.researchLocation().scope
+        let pageURL = try makeEPUB(in: root, name: "Page joins",
+            chapterMarkup: """
+            <html><body><p>Text continues</p><p><span role="doc-pagebreak" id="p2"/>on another page.</p>
+            <p>Sentence ends.</p><p><span role="doc-pagebreak"/>New paragraph.</p>
+            <p>中文跨<span role="doc-pagebreak">13</span>页正文。</p>
+            <p>Source: FactSet</p><p><span role="doc-pagebreak"/>As the graphic suggests.</p>
+            <p>Before title</p><h2><span role="doc-pagebreak"/>Title</h2>
+            <p>\(String(repeating: "long paragraph ", count: 60))end.</p></body></html>
+            """)
+        let pageBook = try await library.importBook(from: pageURL)
+        let pageSource = try await TranslationSource.open(pageBook.id, generation: pageBook.generation.number, scope: scope, library: library)
+        let joined = try await pageSource.blocks()
+        precondition(joined.dropLast().map(\.source) == ["Text continues on another page.", "Sentence ends.", "New paragraph.",
+            "中文跨页正文。", "Source: FactSet", "As the graphic suggests.", "Before title", "Title"])
+        precondition(joined.last!.source.count > 700)
+        _ = try await pageSource.location(for: joined[0])
+        _ = try await pageSource.location(for: joined[3])
+        print("PASS EPUB page breaks, long paragraphs, source captions and original anchors")
         let url = try makeEPUB(in: root, name: "Translation",
             chapterMarkup: """
             <html><body><h1>Title</h1><p>First line.</p>
