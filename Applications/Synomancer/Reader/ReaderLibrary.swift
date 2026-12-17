@@ -92,6 +92,7 @@ actor ReaderLibrary {
     private let directFingerprint: String?
     private var partition: String?
     static let partitionChanged = Notification.Name("Synomancer.ReaderPartitionChanged")
+    private var indexingKnowledge = Set<String>()
     private var partitionRevision = UUID() {
         didSet {
             bookFolders.removeAll()
@@ -6249,6 +6250,120 @@ extension ReaderLibrary {
         }
     }
 
+    private struct KnowledgeSource {
+        let document: ReaderSearchDocument
+        let book: ReaderBook
+        let url: URL
+        let stamp: VerifiedFile
+        let identity: ReaderFileIdentity
+        let lease: ReaderReadingLease
+        let publication: (any ReaderReflowPublication)?
+        let total: Int
+
+        @concurrent
+        func passages(_ unit: Int, pdf: ReaderPDFSearchPages?) async throws -> [ReaderSearchPassage] {
+            try Task.checkCancellation()
+            if let pdf { return try await pdf.passages(on: unit) }
+            guard let publication else { throw ReaderFailure.missingBook }
+            return try publication.chapter(at: unit).searchPassages().map { ReaderSearchPassage(text: $0) }
+        }
+    }
+
+    private func knowledgeSource(_ member: ReaderKnowledgeBase.Member) throws -> KnowledgeSource {
+        guard case .book(let id, let generation) = member else { throw ReaderFailure.missingBook }
+        let lease = try acquireReadingLease(for: .init(bookID: id, number: generation))
+        let source = try readableDocument(id, generation: generation)
+        try validateFolderEdition(source.book)
+        let publication: (any ReaderReflowPublication)?
+        let total: Int
+        if source.document.format == .pdf {
+            publication = nil
+            guard let pdf = PDFDocument(url: source.url) else { throw ReaderFailure.missingBook }
+            total = pdf.pageCount
+        } else {
+            let package = try ReaderEPUBPackage.openReflow(file: source.url, format: source.document.format)
+            publication = package
+            total = package.spine.count
+        }
+        guard total > 0 else { throw ReaderFailure.missingBook }
+        return .init(document: source.document, book: source.book, url: source.url,
+                     stamp: source.stamp, identity: source.identity, lease: lease, publication: publication, total: total)
+    }
+
+    func knowledgeCoverage(scope: UUID, base: ReaderKnowledgeBase) throws -> [UUID: ReaderKnowledgeCoverage] {
+        let db = try knowledgeDatabase(scope)
+        guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
+        let notes = try personalNotes()
+        var output = [UUID: ReaderKnowledgeCoverage]()
+        for entry in base.entries {
+            try Task.checkCancellation()
+            do {
+                switch entry.member {
+                case .web(let id):
+                    let page = try db.snapshot(id)
+                    output[entry.id] = .init(state: .ready, revision: snapshotVersion(page))
+                case .note(let id):
+                    guard let note = notes.first(where: { $0.id == id }), note.versions.count == 1,
+                          !note.current.isPrivate else { throw ReaderNoteError.unavailable }
+                    try validateWritingSources(note.current)
+                    output[entry.id] = .init(state: .ready, revision: note.current.id.uuidString)
+                case .book:
+                    let source = try knowledgeSource(entry.member)
+                    output[entry.id] = try db.knowledgeCoverage(source.document, total: source.total,
+                        running: indexingKnowledge.contains(source.document.key))
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { output[entry.id] = .init(state: .unavailable) }
+        }
+        return output
+    }
+
+    func indexKnowledge(scope: UUID, base: ReaderKnowledgeBase, entry: ReaderKnowledgeBase.Entry,
+                        revision: String, discard: Bool = false,
+                        progress: @Sendable (Int, Int) async throws -> Void = { _, _ in }) async throws {
+        let db = try knowledgeDatabase(scope)
+        let stale = ReaderKnowledgeError("来源或成员已变化，或已有任务正在处理。请刷新后重试。")
+        guard base.entries.contains(entry), try db.knowledgeBases().contains(base) else { throw stale }
+        let source = try knowledgeSource(entry.member)
+        let doc = source.document
+        guard doc.key == revision, indexingKnowledge.insert(doc.key).inserted else { throw stale }
+        defer { indexingKnowledge.remove(doc.key) }
+        if discard {
+            // Completed units can also belong to the reader or another knowledge base.
+            try db.knowledgeCheckpoint(doc, failed: nil)
+            return
+        }
+        try db.knowledgeCheckpoint(doc, failed: false)
+        do {
+            let pdf = source.publication == nil ? ReaderPDFSearchPages(file: source.url, readingLease: source.lease) : nil
+            let done = try indexedSearchUnits(for: doc)
+            var count = done.filter { (0..<source.total).contains($0) }.count
+            for unit in 0..<source.total where !done.contains(unit) {
+                try Task.checkCancellation()
+                let passages = try await source.passages(unit, pdf: pdf)
+                try Task.checkCancellation()
+                try checkTranslationSource(source.book, scope: scope)
+                guard try db.knowledgeBases().contains(base),
+                      try VerifiedFile(source.url, source.identity) == source.stamp else { throw stale }
+                try indexSearchUnit(unit, mappedPassages: passages, in: doc)
+                count += 1
+                try await progress(count, source.total)
+            }
+            try Task.checkCancellation()
+            try checkTranslationSource(source.book, scope: scope)
+            // The reader may have cleared its shared index during an extraction or progress callback.
+            let indexed = try indexedSearchUnits(for: doc)
+            guard (0..<source.total).allSatisfy(indexed.contains),
+                  try db.knowledgeBases().contains(base),
+                  try VerifiedFile(source.url, source.identity) == source.stamp else { throw stale }
+            try db.knowledgeCheckpoint(doc, failed: nil)
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            if partitionRevision == scope { try db.knowledgeCheckpoint(doc, failed: true) }
+            throw error
+        }
+    }
+
     private func knowledgeDocument(_ id: String, generation: Int) throws -> (ReaderSearchDocument, String) {
         do {
             let source = try readableDocument(id, generation: generation)
@@ -6276,7 +6391,8 @@ extension ReaderLibrary {
     }
 
     private func readableDocument(_ id: String, generation: Int) throws
-        -> (document: ReaderSearchDocument, book: ReaderBook, url: URL, pages: [String]?) {
+        -> (document: ReaderSearchDocument, book: ReaderBook, url: URL, pages: [String]?,
+            stamp: VerifiedFile, identity: ReaderFileIdentity) {
         let db = try store()
         let missing = ReaderKnowledgeError("书籍不可用、已变化或不允许复制。")
         guard let book = try db.read(.book, id: id, as: ReaderBook.self), book.removedAt == nil,
@@ -6299,7 +6415,9 @@ extension ReaderLibrary {
         } else {
             url = try file(for: book)
         }
-        guard try Self.hashBookFile(url).0 == fingerprint else { throw missing }
+        let identity = ReaderFileIdentity(fingerprint: fingerprint, bytes: Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1))
+        let stamp = try VerifiedFile(url, identity)
+        guard try Self.hashBookFile(url).0 == fingerprint, try VerifiedFile(url, identity) == stamp else { throw missing }
         var doc = ReaderSearchDocument(bookID: id, fingerprint: fingerprint, format: format, generation: generation)
         if format == .pdf {
             guard let pdf = PDFDocument(url: url), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying else { throw missing }
@@ -6307,7 +6425,7 @@ extension ReaderLibrary {
             doc.textVersion = ReaderEPUBChapter.searchTextVersion
             doc.languagePreferences = ReaderEPUBChapterBuilder.preferredSVGLanguages
         }
-        return (doc, book, url, pages)
+        return (doc, book, url, pages, stamp, identity)
     }
 
     func searchKnowledge(scope: UUID, base: ReaderKnowledgeBase, query: String) throws -> ReaderKnowledgeResults {
@@ -6377,16 +6495,18 @@ extension ReaderLibrary {
                 }
             case .book(let id, let generation):
                 do {
-                    let (doc, title) = try knowledgeDocument(id, generation: generation)
-                    let count = try indexedSearchUnits(for: doc).count
-                    result.coverage.append("\(title) · 已索引 \(count) 个页面或章节，仅检索已有索引")
-                    for hit in try searchIndexedText(normalized, in: doc, unit: nil, limit: 12, firstInPassage: true) {
+                    let source = try knowledgeSource(.book(id, generation))
+                    let doc = source.document, title = source.book.title
+                    let coverage = try db.knowledgeCoverage(doc, total: source.total, running: indexingKnowledge.contains(doc.key))
+                    result.coverage.append("\(title) · \(coverage.summary)")
+                    guard coverage.searchable > 0 else { continue }
+                    for hit in try searchIndexedText(normalized, in: doc, unit: nil, limit: 12, firstInPassage: true) where (0..<source.total).contains(hit.unit) {
                         guard let text = try db.knowledgePassage(in: doc, unit: hit.unit, passage: hit.passage) else { continue }
                         let location = doc.format == .pdf ? "第 \(hit.unit + 1) 页" : "章节 \(hit.unit + 1)"
                         add(text, title, doc.key, hit.unit, hit.passage, location + " · 段落 \(hit.passage + 1)", hit.range)
                     }
                 } catch is CancellationError { throw CancellationError() }
-                catch { result.coverage.append("书籍不可访问 · " + error.localizedDescription) }
+                catch { result.coverage.append("书籍不可访问 · 请检查文件、版本与复制授权。") }
             }
         }
         return result

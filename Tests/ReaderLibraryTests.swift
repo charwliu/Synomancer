@@ -37829,7 +37829,99 @@ extension ReaderLibraryTests {
         print("PASS PARA stable identity, ordering, duplicate suppression, stale edits, rollback, archive reuse, privacy and generation isolation")
     }
 
+    private static func checkKnowledgeIndex() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let file = try makeSourcePDF(in: root, "index.pdf", text: "First Alpha", more: ["Second Beta", ""])
+        let book = try await library.importBook(from: file)
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "PDF", members: [.book(book.id, 0)])
+        let entry = base.entries[0]
+        let initial = try await library.knowledgeCoverage(scope: scope, base: base)[entry.id]!
+        precondition(initial.state == .pending && initial.total == 3 && initial.canIndex)
+        do {
+            try await library.indexKnowledge(scope: scope, base: base, entry: entry, revision: "obsolete")
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        do {
+            try await library.indexKnowledge(scope: scope, base: base, entry: entry, revision: initial.revision) { count, _ in
+                precondition(count == 1)
+                let current = try await library.knowledgeCoverage(scope: scope, base: base)[entry.id]!
+                precondition(current.state == .running && current.searchable == 1)
+                throw CancellationError()
+            }
+            fatalError()
+        } catch is CancellationError {}
+        let peer = ReaderLibrary(root: root)
+        let key = try await peer.researchLocation().scope
+        let paused = try await peer.knowledgeCoverage(scope: key, base: base)[entry.id]!
+        precondition(paused.state == .paused && paused.processed == 1 && paused.searchable == 1)
+        let partial = try await peer.searchKnowledge(scope: key, base: base, query: "Alpha")
+        precondition(partial.hits.count == 1 && partial.coverage.first?.contains("1/3") == true)
+        try await peer.indexKnowledge(scope: key, base: base, entry: entry, revision: paused.revision, discard: true)
+        let canceled = try await peer.knowledgeCoverage(scope: key, base: base)[entry.id]!
+        precondition(canceled.state == .partial && canceled.processed == 1)
+        do {
+            try await peer.indexKnowledge(scope: key, base: base, entry: entry, revision: paused.revision) { count, _ in
+                precondition(count == 2)
+                throw ReaderKnowledgeError("fixture")
+            }
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        let failed = try await peer.knowledgeCoverage(scope: key, base: base)[entry.id]!
+        precondition(failed.state == .failed && failed.processed == 2)
+        try await peer.indexKnowledge(scope: key, base: base, entry: entry, revision: paused.revision)
+        let completed = try await peer.knowledgeCoverage(scope: key, base: base)[entry.id]!
+        precondition(completed.state == .partial && completed.processed == 3 && completed.searchable == 2 && !completed.canIndex)
+        let second = try await peer.searchKnowledge(scope: key, base: base, query: "beta")
+        precondition(second.hits.count == 1 && second.hits[0].reference.unit == 1)
+        let local = try await peer.file(for: book)
+        let originalBytes = try Data(contentsOf: local)
+        try Data("changed".utf8).write(to: local, options: .atomic)
+        let unavailable = try await peer.knowledgeCoverage(scope: key, base: base)[entry.id]!
+        let revoked = try await peer.searchKnowledge(scope: key, base: base, query: "Alpha")
+        precondition(unavailable.state == .unavailable && revoked.hits.isEmpty)
+        do {
+            try await peer.validateKnowledge(scope: key, selections: partial.hits.map { ($0.reference, $0.text) })
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        try originalBytes.write(to: local, options: .atomic)
+        let restored = try await peer.searchKnowledge(scope: key, base: base, query: "Alpha")
+        precondition(restored.hits.count == 1)
+        let doc = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .pdf)
+        try await peer.clearSearchIndex(for: doc)
+        do {
+            try await peer.indexKnowledge(scope: key, base: base, entry: entry, revision: initial.revision) { count, total in
+                if count == total { try await peer.clearSearchIndex(for: doc) }
+            }
+            fatalError("A cleared shared index cannot be marked complete")
+        } catch is ReaderKnowledgeError {}
+        let interrupted = try await peer.knowledgeCoverage(scope: key, base: base)[entry.id]!
+        precondition(interrupted.state == .failed && interrupted.processed == 0)
+        try await peer.indexKnowledge(scope: key, base: base, entry: entry, revision: initial.revision)
+        let rebuilt = try await peer.searchKnowledge(scope: key, base: base, query: "Alpha")
+        precondition(rebuilt.hits.count == 1)
+        let epubFile = try makeEPUB(in: root, name: "source", chapterMarkup: "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Test</title></head><body><p>中文短词</p></body></html>")
+        let epub = try await peer.importBook(from: epubFile)
+        let other = try await peer.saveKnowledge(scope: key, previous: nil, name: "EPUB", members: [.book(epub.id, 0)])
+        let chapter = other.entries[0]
+        let info = try await peer.knowledgeCoverage(scope: key, base: other)[chapter.id]!
+        try await peer.indexKnowledge(scope: key, base: other, entry: chapter, revision: info.revision)
+        let found = try await peer.searchKnowledge(scope: key, base: other, query: "短")
+        precondition(!found.hits.isEmpty)
+        try await peer.validateKnowledge(scope: key, selections: found.hits.map { ($0.reference, $0.text) })
+        try await peer.deleteKnowledge(scope: key, base: other)
+        do {
+            try await peer.indexKnowledge(scope: key, base: other, entry: chapter, revision: info.revision)
+            fatalError()
+        } catch is ReaderKnowledgeError {}
+        print("PASS knowledge indexing, resume, cancel, retry, PDF text coverage, EPUB short query and stale jobs")
+    }
+
     private static func checkKnowledge() async throws {
+        try await checkKnowledgeIndex()
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = ReaderLibrary(root: root)

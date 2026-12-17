@@ -29,6 +29,11 @@ struct ReaderKnowledgeView: View {
     @State private var para: ReaderPARAView.Request?
     @State private var query = ""
     @State private var results: ReaderKnowledgeResults?
+    @State private var coverage = [UUID: ReaderKnowledgeCoverage]()
+    @State private var refresh = UUID()
+    @State private var indexTask: Task<Void, Never>?
+    @State private var indexing: UUID?
+    @State private var progress = ""
     @State private var issue: String?
     @State private var work: Task<Void, Never>?
 
@@ -88,8 +93,8 @@ struct ReaderKnowledgeView: View {
         .frame(minWidth: 560, idealWidth: 680, minHeight: 460, idealHeight: 600)
         #endif
         .task { if scope == nil { run { try await reload() } } }
-        .onDisappear { work?.cancel() }
-        .onChange(of: cloud.libraryRevision) { dismiss() }
+        .onDisappear { work?.cancel(); indexTask?.cancel() }
+        .onChange(of: cloud.libraryRevision) { indexTask?.cancel(); dismiss() }
         .onChange(of: query) { results = nil }
         .sheet(item: $page) { ReaderSnapshotView(page: $0) }
         .sheet(item: $para) { request in
@@ -155,6 +160,20 @@ struct ReaderKnowledgeView: View {
                 Button("加入 PARA 分组") { para = .init(member: .knowledge(value.id), scope: scope) }
                 Spacer()
                 Button("删除", role: .destructive) { deleting = true }
+            }.disabled(indexTask != nil)
+            if indexTask != nil {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(verbatim: progress)
+                    Spacer()
+                    Button("暂停") { indexTask?.cancel() }
+                }
+            } else if results == nil {
+                HStack {
+                    Text("按当前修订核验，扫描页仅统计已有文字层。").font(.caption)
+                    Spacer()
+                    Button("刷新状态") { refresh = UUID() }
+                }
             }
             HStack {
                 TextField("在本库检索", text: $query)
@@ -184,12 +203,79 @@ struct ReaderKnowledgeView: View {
                     Section("成员 \(value.entries.count) 项") {
                         ForEach(value.entries) { entry in
                             if let item = items.first(where: { $0.id == entry.member }) {
-                                Button { show(item.id) } label: { Text(verbatim: item.title) }
+                                memberRow(value, entry: entry, item: item)
                             } else { Text("来源不可用 · \(entry.id.uuidString.prefix(8))") }
                         }
                     }
                 }
             }
+        }
+        .task(id: refresh) {
+            guard let scope else { return }
+            do {
+                let fresh = try await library.knowledgeCoverage(scope: scope, base: value)
+                guard !Task.isCancelled, account == cloud.libraryRevision, base == value else { return }
+                coverage = fresh
+            } catch is CancellationError {}
+            catch {
+                guard !Task.isCancelled else { return }
+                coverage = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.id, .init(state: .unavailable)) })
+                issue = error.localizedDescription
+            }
+        }
+    }
+
+    private func memberRow(_ value: ReaderKnowledgeBase, entry: ReaderKnowledgeBase.Entry,
+                           item: ReaderKnowledgeItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { show(item.id) } label: { Text(verbatim: item.title) }
+                .disabled(coverage[entry.id]?.state == .unavailable)
+            if indexing == entry.id {
+                Text("正在处理").font(.caption)
+            } else if let info = coverage[entry.id] {
+                Text(verbatim: info.summary).font(.caption).foregroundStyle(.secondary)
+                if !info.revision.isEmpty {
+                    Text("修订 · \(info.revision.suffix(12))").font(.caption2).foregroundStyle(.secondary)
+                        .help(info.revision)
+                }
+                if info.canIndex {
+                    HStack {
+                        Button(info.state == .failed ? "重试" : info.state == .paused ? "继续" : "建立索引") {
+                            start(value, entry, info)
+                        }
+                        if info.state == .paused || info.state == .failed {
+                            Button("取消任务") { start(value, entry, info, discard: true) }
+                        }
+                    }.disabled(indexTask != nil)
+                }
+            } else {
+                Text("正在核验来源…").font(.caption)
+            }
+        }.buttonStyle(.borderless)
+    }
+
+    private func start(_ value: ReaderKnowledgeBase, _ entry: ReaderKnowledgeBase.Entry,
+                       _ info: ReaderKnowledgeCoverage, discard: Bool = false) {
+        guard indexTask == nil, let scope, account == cloud.libraryRevision else { return }
+        issue = nil
+        indexing = entry.id
+        progress = "正在核验来源…"
+        indexTask = Task {
+            defer {
+                indexing = nil
+                indexTask = nil
+                refresh = UUID()
+            }
+            do {
+                try await library.indexKnowledge(scope: scope, base: value, entry: entry,
+                                                 revision: info.revision, discard: discard) { count, total in
+                    try Task.checkCancellation()
+                    await MainActor.run {
+                        if indexing == entry.id { progress = "索引进度 \(count)/\(total)" }
+                    }
+                }
+            } catch is CancellationError {}
+            catch { issue = error.localizedDescription }
         }
     }
 
@@ -216,6 +302,9 @@ struct ReaderKnowledgeView: View {
     }
 
     private func select(_ value: ReaderKnowledgeBase?) {
+        indexTask?.cancel()
+        coverage = [:]
+        refresh = UUID()
         base = value
         editing = false
         query = ""

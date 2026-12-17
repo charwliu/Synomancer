@@ -101,3 +101,22 @@ struct ReaderWebSnapshot: Identifiable, Sendable {
                     options: .regularExpression) != nil
     }
 }
+
+struct ReaderKnowledgeCoverage: Sendable {
+    enum State: String, Sendable {
+        case pending = "待处理", running = "处理中", paused = "已暂停", failed = "失败"
+        case ready = "可检索", partial = "部分可检索", empty = "无可检索文字", unavailable = "来源不可用"
+    }
+
+    let state: State
+    var revision = ""
+    var processed = 0
+    var searchable = 0
+    var total = 0
+
+    var canIndex: Bool { total > processed && state != .running }
+    var summary: String {
+        guard total > 0 else { return state.rawValue }
+        return "\(state.rawValue) · 已处理 \(processed)/\(total) · 有文字 \(searchable)/\(total)"
+    }
+}

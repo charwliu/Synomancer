@@ -3147,6 +3147,58 @@ extension ReaderDatabase {
         }
     }
 
+    // In-flight work is checkpointed as paused. No worker survives process exit.
+    private func prepareKnowledgeJobs() throws {
+        try execute("""
+            CREATE TABLE IF NOT EXISTS reader_knowledge_jobs (
+                corpus TEXT PRIMARY KEY, failed INTEGER NOT NULL
+            )
+            """)
+    }
+
+    func knowledgeCheckpoint(_ doc: ReaderSearchDocument, failed: Bool?) throws {
+        try prepareKnowledgeJobs()
+        let sql = failed == nil ? "DELETE FROM reader_knowledge_jobs WHERE corpus=?" :
+            "INSERT OR REPLACE INTO reader_knowledge_jobs (corpus,failed) VALUES (?,?)"
+        try withStatement(sql) {
+            try bind(doc.key, at: 1, $0)
+            if let failed { try bindSearchInteger(failed ? 1 : 0, at: 2, $0) }
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func knowledgeCoverage(_ doc: ReaderSearchDocument, total: Int, running: Bool) throws -> ReaderKnowledgeCoverage {
+        try prepareKnowledgeJobs()
+        try prepareSearchSchema()
+        let counts = try withStatement("""
+            SELECT count(*), count(DISTINCT p.unit) FROM reader_search_units u
+            LEFT JOIN (SELECT DISTINCT unit FROM reader_search_passages WHERE corpus=?1) p ON p.unit=u.unit
+            WHERE u.corpus=?1 AND u.unit>=0 AND u.unit<?2
+            """) { statement in
+            try bind(doc.key, at: 1, statement)
+            try bindSearchInteger(total, at: 2, statement)
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw failure }
+            return (Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)))
+        }
+        let (processed, searchable) = counts
+        let state: ReaderKnowledgeCoverage.State
+        if processed == total {
+            state = searchable == 0 ? .empty : searchable == total ? .ready : .partial
+        } else if running {
+            state = .running
+        } else {
+            state = try withStatement("SELECT failed FROM reader_knowledge_jobs WHERE corpus=?") {
+                try bind(doc.key, at: 1, $0)
+                switch sqlite3_step($0) {
+                case SQLITE_ROW: return sqlite3_column_int($0, 0) == 1 ? .failed : .paused
+                case SQLITE_DONE: return searchable > 0 ? .partial : .pending
+                default: throw failure
+                }
+            }
+        }
+        return .init(state: state, revision: doc.key, processed: processed, searchable: searchable, total: total)
+    }
+
     func knowledgePassage(in document: ReaderSearchDocument, unit: Int, passage: Int) throws -> String? {
         try prepareSearchSchema()
         return try withStatement("SELECT original FROM reader_search_passages WHERE corpus = ? AND unit = ? AND passage = ?") {
