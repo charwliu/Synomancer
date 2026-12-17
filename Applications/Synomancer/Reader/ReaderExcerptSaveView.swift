@@ -166,7 +166,7 @@ struct ReaderNoteDestinationPicker: View {
             TextField("Search Notes", text: $query).textFieldStyle(.roundedBorder)
             if matches.isEmpty {
                 Text(notes.isEmpty ? "No Notes" : "No Matching Notes").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .frame(maxWidth: .infinity, minHeight: 100, idealHeight: 144, maxHeight: 180, alignment: .topLeading)
             } else {
                 List(matches) { note in
                     Button { selection = note.id } label: {
