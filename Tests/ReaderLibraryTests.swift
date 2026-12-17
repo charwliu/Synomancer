@@ -211,6 +211,12 @@ struct ReaderLibraryTests {
             try await checkGitHubNotes(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--offline-writing" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkOfflineWriting(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--note-inbox" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -6891,6 +6897,7 @@ struct ReaderLibraryTests {
         try await checkHistoricalPDFCitation(in: root)
         try await checkHistoricalNoteCitation(in: root)
         try await checkBookExcerpts(in: root)
+        try await checkOfflineWriting(in: root.appending(path: "Offline Writing"))
         try await checkScannedBookExcerpts(in: root)
         try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
@@ -7393,26 +7400,151 @@ struct ReaderLibraryTests {
         print("PASS comparison Markdown, gap, rollback, replay, PDF/EPUB anchors, historical note, stale source and pending question")
     }
 
+    private static func makeSourcePDF(in root: URL, _ name: String, text: String, more: [String] = [],
+                                      permissions: [CFString: Any]? = nil) throws -> URL {
+        let url = root.appending(path: name)
+        var bounds = CGRect(x: 0, y: 0, width: 380, height: 260)
+        guard let pdf = CGContext(url as CFURL, mediaBox: &bounds, permissions as CFDictionary?) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        for pageText in [text] + more {
+            pdf.beginPDFPage(nil)
+            pdf.textPosition = CGPoint(x: 25, y: 205)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: pageText)), pdf)
+            pdf.endPDFPage()
+        }
+        pdf.closePDF()
+        return url
+    }
+
+    private static func checkOfflineWriting(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let folder = root.appending(path: "Offline Library")
+        let library = ReaderLibrary(root: folder)
+        let scope = try await library.researchLocation().scope
+        let pdf = try makeSourcePDF(in: root, "Conditions.pdf", text: "Fixed samples only.")
+        let epub = try makeEPUB(in: root, name: "Conditions", chapterMarkup:
+            #"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Scope</title></head><body><p>Variable samples allowed.</p></body></html>"#)
+        let books = [try await library.importBook(from: pdf), try await library.importBook(from: epub)]
+        var project = try await library.savePARA(scope: scope, group: .init(
+            details: .init(id: UUID(), category: .project, name: "条件对照"), members: books.map { .book($0.generation) }),
+            expected: nil)
+        let materials = try await library.comparisonMaterials(scope: scope, project: project)
+        var cards = [ReaderNoteRevision]()
+        var rows = [ReaderComparison.Row]()
+        for (i, book) in books.enumerated() {
+            try await library.prepareOfflineReading(book.generation) { _ in
+                preconditionFailure("The local workflow requested a download")
+            }
+            var row = ReaderComparison.Row(material: materials[i])
+            let evidence = try await library.comparisonEvidence(scope: scope, project: project, row: row)
+            let excerpt = ReaderNoteExcerptDraft(book: book, revision: nil, target: evidence.citation.target, quote: evidence.text)
+            let reading = try await library.saveExcerpt(excerpt, comment: i == 0 ? "" : "## 我的判断\n\n条件不同",
+                to: nil, title: "阅读记录", operation: UUID(), inbox: true)
+            let card = try await library.processInbox(.init(operation: UUID(), sourceRevision: reading.id,
+                excerptID: reading.excerpts!.first!.id, kind: i == 0 ? .literature : .permanent,
+                title: "样本条件", body: "", targetRevision: nil))
+            let inbox = try await library.noteInbox()
+            precondition(inbox[reading.noteID]?.latestResult == card.noteID && inbox[reading.noteID]?.processed == true)
+            precondition(card.wikiLinkBindings?.first?.targetNoteID == reading.noteID && card.excerpts?.first?.draft == excerpt)
+            cards.append(card)
+            row.evidence = evidence
+            row.term = "样本"
+            row.answer = i == 0 ? "仅固定" : "允许变化"
+            row.status = .disagreement
+            rows.append(row)
+        }
+        print("PASS offline PDF and EPUB captures, optional comments, inbox processing and stable card links")
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "样本库",
+            members: Set(cards.map { ReaderKnowledgeBase.Member.note($0.noteID) }))
+        project.members += cards.map { .note($0.noteID) } + [.knowledge(base.id)]
+        project = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
+        let comparison = try await library.saveComparison(scope: scope, draft: .init(project: project,
+            question: "允许变化吗？", rows: rows, judgment: "两种样本条件须区分"))
+        project = try await library.paraCatalog(scope: scope).groups.first!
+        var outline = ReaderAssembly(project: project, title: "样本研究")
+        for card in cards {
+            let excerpt = card.excerpts!.first!
+            let index = card.blocks.firstIndex { block in
+                excerpt.noteBytes.overlaps(block.start..<block.end)
+                    && String(decoding: card.source[block.start..<block.end], as: UTF8.self).contains("samples")
+            }!
+            outline.parts.append(.init(noteID: card.noteID, revision: card.id, block: index))
+        }
+        outline.parts.append(.init(noteID: comparison.noteID, revision: comparison.id,
+                                   block: comparison.blocks.count - 1, heading: "综合判断"))
+        let preview = try await library.previewAssembly(scope: scope, draft: outline)
+        let written = try await library.saveAssembly(scope: scope, preview: preview)
+        let markdown = try await library.prepareNoteExport(written)
+        let output = root.appending(path: "Draft.md")
+        try markdown.source.write(to: output, options: .atomic)
+        let raw = try Data(contentsOf: output)
+        let body = String(decoding: raw, as: UTF8.self)
+        guard let fixed = body.range(of: "Fixed samples"), let variable = body.range(of: "Variable samples"),
+              let conclusion = body.range(of: "两种样本条件须区分") else { preconditionFailure("Missing draft material") }
+        precondition(raw == written.source && fixed.upperBound <= variable.lowerBound && variable.upperBound <= conclusion.lowerBound)
+        let imported = try ReaderNoteRevision(id: UUID(), noteID: UUID(), parents: [], title: "外部副本", source: raw)
+        precondition(imported.hasUnmappedAssembly)
+        print("PASS comparison to ordered draft, Markdown file round trip and missing provenance warning")
+
+        project = try await library.paraCatalog(scope: scope).groups.first!
+        project.details.archived = true
+        let archive = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
+        let reopened = ReaderLibrary(root: folder)
+        let next = try await reopened.researchLocation().scope
+        let origins = Dictionary(uniqueKeysWithValues: archive.members.map { ($0, ReaderPARA.ArchiveOrigin(archive)) })
+        let reused = try await reopened.savePARA(scope: next, group: .init(
+            details: .init(id: UUID(), category: .project, name: "复用"), members: archive.members + archive.members),
+            expected: nil, origins: origins)
+        precondition(reused.members == archive.members)
+        let manifest = try await reopened.projectManifest(scope: next, project: reused)
+        let json = try await reopened.exportProjectManifest(scope: next, project: reused, preview: manifest)
+        precondition(manifest.missing == 0 && manifest.members.compactMap(\.key) == archive.members.map(\.key))
+        let manifestFile = root.appending(path: "Project.json")
+        try json.write(to: manifestFile, options: .atomic)
+        let decoded = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestFile)) as! [String: Any]
+        let members = decoded["members"] as! [[String: Any]]
+        precondition(members.compactMap { $0["key"] as? String } == archive.members.map(\.key))
+        let hits = try await reopened.searchKnowledge(scope: next, base: base, query: "samples")
+        precondition(!hits.hits.isEmpty)
+        let first = cards[0]
+        _ = try await reopened.savePersonalNote(noteID: first.noteID, revisionID: UUID(), baseID: first.id,
+                                                title: first.title, source: Data("已修订".utf8))
+        var restored = archive
+        restored.details.archived = false
+        _ = try await reopened.savePARA(scope: next, group: restored, expected: archive.details.version)
+        let saved = try await reopened.personalNotes().first { $0.id == written.noteID }!.current
+        let frozen = saved.assemblySources!
+        let swapped = ReaderAssembly.Source(id: frozen[0].id, label: frozen[0].label, citation: frozen[1].citation,
+                                            bytes: frozen[0].bytes, digest: frozen[0].digest)
+        precondition(swapped.passage(in: saved.source) == nil)
+        let checks = try await reopened.assemblyChecklist(saved)
+        precondition(checks.count == 3 && checks[0].hasPrefix("有新版本") && checks.dropFirst().allSatisfy { $0.hasPrefix("可核对") })
+        for (index, reference) in frozen.enumerated() {
+            let cited = try await reopened.citedNote(for: reference.citation.target)
+            if index < cards.count {
+                precondition(cited.revision.id == cards[index].id)
+                let original = try await reopened.excerptCitation(cited.revision.excerpts!.first!.id, in: cited.revision)
+                precondition(original == rows[index].evidence?.citation)
+                let edition = try await reopened.citedBookEdition(for: original)
+                precondition(edition.file.fingerprint == books[index].id)
+                let local = try await reopened.file(for: edition.book)
+                let text = try await ReaderNoteSourceSearch.originalText(for: original.target, in: edition,
+                                                                          at: local, recognized: [:])
+                guard let text else { preconditionFailure("Lost original passage after archive restoration") }
+                precondition(original.target.matches(text) && text == rows[index].evidence?.text)
+            } else {
+                precondition(cited.revision.id == comparison.id)
+                precondition(cited.revision.comparisonSources?.map(\.citation) == rows.compactMap { $0.evidence?.citation })
+            }
+        }
+        print("PASS archived project reuse, knowledge search, restored project, frozen cards and original book citations")
+    }
+
     private static func checkBookExcerpts(in root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Excerpt Library"))
-        func makeSourcePDF(_ name: String, text: String, more: [String] = [],
-                           permissions: [CFString: Any]? = nil) throws -> URL {
-            let url = root.appending(path: name)
-            var bounds = CGRect(x: 0, y: 0, width: 380, height: 260)
-            guard let pdf = CGContext(url as CFURL, mediaBox: &bounds, permissions as CFDictionary?) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            for pageText in [text] + more {
-                pdf.beginPDFPage(nil)
-                pdf.textPosition = CGPoint(x: 25, y: 205)
-                CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: pageText)), pdf)
-                pdf.endPDFPage()
-            }
-            pdf.closePDF()
-            return url
-        }
         let text = "Literal [link](https://example.invalid) and Café."
-        let url = try makeSourcePDF("Excerpt.pdf", text: text)
+        let url = try makeSourcePDF(in: root, "Excerpt.pdf", text: text)
         let original = try await library.importBook(from: url)
         let pages = ReaderPDFAnchor.originalPages(count: 1)
         let native = PDFDocument(url: url)!
@@ -7466,7 +7598,7 @@ struct ReaderLibraryTests {
 
         let permissions: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",
                                            kCGPDFContextUserPassword: "fixture-reader", kCGPDFContextAccessPermissions: 0]
-        let restricted = try makeSourcePDF("Excerpt Restricted.pdf", text: "Restricted original text.", permissions: permissions)
+        let restricted = try makeSourcePDF(in: root, "Excerpt Restricted.pdf", text: "Restricted original text.", permissions: permissions)
         let protected = try await library.importBook(from: restricted)
         let target = ReaderAICitationTarget(label: "Page 1", anchor: .pdfPosition(fingerprint: protected.id,
                                                                                 pageID: pages[0], rect: nil), text: "")
@@ -7504,7 +7636,7 @@ struct ReaderLibraryTests {
             preconditionFailure("An encrypted PDF opened without a password")
         } catch ReaderAINoteCitationError.protectedPDF {}
 
-        let editionFile = try makeSourcePDF("Current Excerpt.pdf", text: "New introduction.",
+        let editionFile = try makeSourcePDF(in: root, "Current Excerpt.pdf", text: "New introduction.",
                                             more: [text + " First context.", text + " Second context.", text.lowercased()])
         let revisedPages = pages + (0..<3).map { _ in UUID().uuidString }
         let firstEdition = try await library.savePDFRevision(from: editionFile, bookID: original.id,

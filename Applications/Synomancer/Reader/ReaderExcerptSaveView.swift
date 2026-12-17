@@ -22,6 +22,23 @@ struct ReaderExcerptSaveView: View {
     @State private var existing = false
     @State private var selection: UUID?
     @State private var title = ""
+    private enum ReadingMode: String, CaseIterable {
+        case basic = "基础"
+        case inspection = "检视"
+        case analysis = "分析"
+        case thematic = "主题"
+
+        var prompts: [String] {
+            switch self {
+            case .basic: ["这段话说了什么？哪些词还需要弄清？"]
+            case .inspection: ["它在目录中属于哪一部分？哪些段落值得回读？"]
+            case .analysis: ["主题与结构", "主张与论证", "我的判断", "用途"]
+            case .thematic: ["不同作者怎样回答同一问题？可在项目写作中继续主题对照。"]
+            }
+        }
+    }
+
+    @State private var readingMode = ReadingMode.basic
     @State private var comment = ""
     @State private var quoteHeight: CGFloat = 36
     @State private var saving = false
@@ -83,6 +100,21 @@ struct ReaderExcerptSaveView: View {
                 TextField("Note Title", text: $title).textFieldStyle(.roundedBorder)
                 ReaderNotebookPicker(notebooks: notebooks, selection: $notebookID).disabled(saving)
             }
+            if !existing {
+                Picker("读法", selection: $readingMode) {
+                    ForEach(ReadingMode.allCases, id: \.self) { mode in
+                        Text(verbatim: mode.rawValue).tag(mode)
+                    }
+                }.pickerStyle(.segmented)
+                if readingMode == .analysis {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { analysisHeadings }.fixedSize()
+                        Menu("插入分析小标题") { analysisHeadings }
+                    }.controlSize(.small)
+                } else {
+                    Text(verbatim: readingMode.prompts.joined()).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             TextField("Comment", text: $comment, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(3...6)
@@ -102,6 +134,16 @@ struct ReaderExcerptSaveView: View {
             }
         }
         .disabled(saving)
+    }
+
+    private var analysisHeadings: some View {
+        ForEach(readingMode.prompts, id: \.self) { title in
+            Button(title) {
+                if !comment.isEmpty { comment += "\n\n" }
+                comment += "## \(title)\n\n"
+            }
+            .accessibilityLabel("插入小标题：\(title)")
+        }
     }
 
     private func load() async {
