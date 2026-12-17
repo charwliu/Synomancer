@@ -224,10 +224,17 @@ struct ReaderEPUBArchive: Sendable {
     }
 }
 
-/// Inflates a size-checked ZIP entry or a zlib-wrapped Kindle resource.
+/// Inflates size-checked ZIP entries, Kindle resources and inline PDF images.
 enum ReaderDeflate {
     static func inflate(_ input: Data, size: Int, zlibHeader: Bool) throws -> Data? {
-        guard !input.isEmpty else { return nil }
+        guard let result = try prefix(input, size: size, zlibHeader: zlibHeader),
+              result.consumed == input.count else { return nil }
+        return result.data
+    }
+
+    // PDF inline data can be followed by more content operators in the same stream.
+    static func prefix(_ input: Data, size: Int, zlibHeader: Bool) throws -> (data: Data, consumed: Int)? {
+        guard !input.isEmpty, input.count <= UInt32.max, size >= 0, size < Int.max else { return nil }
         var stream = z_stream()
         let windowBits = zlibHeader ? MAX_WBITS : -MAX_WBITS
         guard inflateInit2_(&stream, windowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
@@ -245,7 +252,7 @@ enum ReaderDeflate {
                     stream.next_out = bytes.baseAddress?.advanced(by: offset)
                     stream.avail_out = UInt32(min(256 * 1024, bytes.count - offset))
                     let status = zlib.inflate(&stream, Z_NO_FLUSH)
-                    if status == Z_STREAM_END { return stream.total_out == size && stream.avail_in == 0 }
+                    if status == Z_STREAM_END { return stream.total_out == size }
                     guard status == Z_OK else { break }
                 }
                 return false
@@ -253,7 +260,7 @@ enum ReaderDeflate {
         }
         guard complete else { return nil }
         output.removeLast()
-        return output
+        return (output, Int(stream.total_in))
     }
 }
 

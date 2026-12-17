@@ -4427,7 +4427,115 @@ struct ReaderLibraryTests {
             regions: [.init(pageID: pages[0], bounds: .init(x: 21, y: 21, width: 6, height: 6))], style: .erase)
         precondition(PDFDocument(data: split)?.string?.contains("PUBLIC") == true)
         try checkMixedPDFObjects(in: root)
+        try checkPDFArtwork(in: root)
         print("PASS grouped native PDF move, single revision undo, overlapping redactions and native text")
+    }
+
+    @MainActor
+    private static func checkPDFArtwork(in root: URL) throws {
+        typealias Content = ReaderPDFPageContent
+        func stream(_ keys: String, _ bytes: String) -> String {
+            "<< \(keys) /Length \(bytes.utf8.count) >>\nstream\n\(bytes)\nendstream"
+        }
+        func fixture(_ content: String, mask: String = "/SMask 9 0 R", alphaWidth: Int = 4,
+                     box: Int = 140, inner: String? = nil) -> Data {
+            let text = "BT /F 12 Tf 10 55 Td (PRIVATE PUBLIC) Tj ET"
+            let draw = "q 80 0 0 40 10 5 cm /Photo Do Q"
+            return makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 320] /Resources << /XObject << /Outer 5 0 R /Photo 8 0 R >> >> /Contents 4 0 R >>",
+                stream("", content),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 160 100] /Matrix [1 0 0 1 5 8] /Resources << /XObject << /Inner 6 0 R >> >>",
+                       "q 1 0 0 1 5 2 cm /Inner Do Q"),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 \(box) 80] /Resources << /XObject << /Photo 7 0 R >> /Font << /F 10 0 R >> >>",
+                       inner ?? "\(text)\n\(draw)\n100 5 10 10 re f"),
+                stream("/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 \(mask)",
+                       "ABCDEFGHIJKLMNOPQRSTUVWX"),
+                stream("/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                       "WRONGWRONGWRONGWRONGABCD"),
+                stream("/Type /XObject /Subtype /Image /Width \(alphaWidth) /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+                       "\u{00}B\u{00}~\u{7F}XYZ"),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                stream("/Type /XObject /Subtype /Image /Width 4 /Height 2 /ImageMask true /BitsPerComponent 1", "@ ")
+            ])
+        }
+        func save(_ data: Data, _ name: String) throws {
+            if let target = ProcessInfo.processInfo.environment["READER_REDACTION_FIXTURE"] {
+                try data.write(to: URL(fileURLWithPath: target + "." + name + ".pdf"), options: .atomic)
+            }
+        }
+        let form = "q 1 0 0 1 20 200 cm /Outer Do Q"
+        let first = CGRect(x: 41, y: 236, width: 18, height: 18)
+        func redact(_ data: Data, _ rects: [CGRect]) throws -> Data {
+            try Content.preciseCopy(of: data, pages: ["p"],
+                regions: rects.map { .init(pageID: "p", bounds: $0) }, style: .blackout)
+        }
+        for (kind, mask) in [("soft", "/SMask 9 0 R"), ("hard", "/Mask 11 0 R"),
+                             ("key", "/Mask [68 68 69 69 70 70]")] {
+            let src = fixture(form, mask: mask)
+            let doc = PDFDocument(data: src)!
+            let word = doc.findString("PRIVATE", withOptions: []).first!.bounds(for: doc.page(at: 0)!)
+            let copy = try redact(src, [word, first])
+            let clean = PDFDocument(data: copy)!
+            precondition(clean.string?.trimmingCharacters(in: .whitespacesAndNewlines) == "PUBLIC")
+            try save(copy, kind)
+        }
+        let twice = fixture(form + "\nq 1 0 0 1 20 50 cm /Outer Do Q", mask: "")
+        let repeated = try redact(twice, [CGRect(x: 30, y: 209, width: 140, height: 80)])
+        precondition(PDFDocument(data: repeated)!.findString("PRIVATE", withOptions: []).count == 1)
+        try save(repeated, "repeat")
+        let raw = "BI /W 4 /H 2 /BPC 8 /CS /RGB ID A EI BCDEFGHIJKLMNOPQRST EI"
+        let hex = "BI /W 2 /H 1 /BPC 8 /CS /G /F /AHx ID 4142> EI"
+        let inline = "q 80 0 0 40 40 215 cm \(raw) Q\nq 40 0 0 20 180 60 cm \(hex) Q"
+        let src = fixture(inline)
+        let clean = try redact(src, [first])
+        try save(clean, "inline")
+        // zlib stream for the same raw samples, followed by another inline image.
+        let compressed = Data([120, 156, 115, 84, 112, 245, 84, 112, 114, 118, 113, 117, 115, 247, 240, 244,
+                               242, 246, 241, 245, 243, 15, 8, 12, 10, 14, 1, 0, 76, 235, 6, 161])
+        let placeholder = String(repeating: "x", count: compressed.count)
+        let encoded = "BI /Width 4 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode ID \(placeholder) EI"
+        var flate = fixture(inline.replacingOccurrences(of: raw, with: encoded))
+        let slot = flate.range(of: Data(placeholder.utf8))!
+        flate.replaceSubrange(slot, with: compressed)
+        try save(redact(flate, [first]), "flate")
+        let trailing = try ReaderDeflate.inflate(compressed + Data([1]), size: 24, zlibHeader: true)
+        precondition(trailing == nil)
+        flate[slot.upperBound - 1] ^= 1
+        do {
+            _ = try redact(flate, [first])
+            preconditionFailure("Invalid inline zlib checksum accepted")
+        } catch {}
+        for bad in [fixture(form, alphaWidth: 3), fixture(form, box: 25),
+                    fixture(form, mask: "/Mask 11 0 R /SMask 9 0 R"),
+                    fixture(inline.replacingOccurrences(of: "W 4", with: "W 3")),
+                    fixture(inline.replacingOccurrences(of: "/AHx", with: "/Fl"))] {
+            do {
+                _ = try redact(bad, [first])
+                preconditionFailure("Ambiguous image, mask or Form was accepted")
+            } catch {}
+        }
+        let url = root.appending(path: "Inline.pdf")
+        try src.write(to: url)
+        let doc = PDFDocument(data: src)!
+        let items = Content.objects(on: doc.page(at: 0)!)
+        precondition(items.count == 2)
+        try Content.translate(.init(pageID: "p", items: items, dx: 8, dy: 6), on: 0, into: url)
+        let output = PDFDocument(url: url)!
+        let moved = Content.objects(on: output.page(at: 0)!)
+        precondition(moved.count == 2 && abs(moved[0].bounds.minX - 48) < 0.1 && abs(moved[1].bounds.minY - 66) < 0.1)
+        let combo = fixture(form + "\nq 1 0 0 1 20 50 cm /Outer Do Q\nq 40 0 0 20 250 40 cm \(hex) Q")
+        try combo.write(to: url)
+        let before = PDFDocument(data: combo)!
+        let objects = Content.objects(on: before.page(at: 0)!)
+        let selected = objects.filter { ($0.isForm && $0.bounds.minY > 200) || $0.image?.name == "/inline" }
+        precondition(selected.count == 2)
+        try Content.translate(.init(pageID: "p", items: selected, dx: 30, dy: 4), on: 0, into: url)
+        let after = PDFDocument(url: url)!
+        let positions = after.findString("PRIVATE", withOptions: []).map { $0.bounds(for: after.page(at: 0)!).minX }.sorted()
+        precondition(positions.count == 2 && abs(positions[1] - positions[0] - 30) < 0.1)
+        print("PASS nested Forms, local resources, inline group movement, masks and rejected ambiguous inputs")
     }
 
     @MainActor
