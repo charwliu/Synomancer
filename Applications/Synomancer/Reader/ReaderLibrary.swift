@@ -4439,7 +4439,8 @@ actor ReaderLibrary {
                           resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
                           aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil,
                           tagID: UUID? = nil, editingBase: ReaderNoteRevision? = nil,
-                          fleeting: Bool = false, confirmedResult: Bool = false) throws -> ReaderNoteRevision {
+                          fleeting: Bool = false, confirmedResult: Bool = false,
+                          knowledgeSources: ReaderKnowledgeQuestion.NoteSources? = nil) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
             if fleeting {
@@ -4488,6 +4489,12 @@ actor ReaderLibrary {
                                                   embedding: associations)
             try saveNoteRevision(revision, in: database)
             if confirmedResult { try database.registerResult(revisionID) }
+            if let knowledgeSources, !knowledgeSources.links.isEmpty {
+                let key = "citations." + noteID.uuidString
+                var sets = try database.knowledgeState(key, as: [ReaderKnowledgeQuestion.NoteSources].self) ?? []
+                sets.append(knowledgeSources)
+                try database.putKnowledgeState(key, sets)
+            }
             if fleeting { try database.registerCapture(revisionID, note: noteID, origin: .fleeting) }
             if parents.isEmpty {
                 if let notebookID { try setNotePlacement(noteID, notebookID: notebookID, in: database) }
@@ -5832,7 +5839,7 @@ extension Notification.Name {
 }
 
 extension ReaderLibrary {
-    private func knowledgeDatabase(_ scope: UUID) throws -> ReaderDatabase {
+    func knowledgeDatabase(_ scope: UUID) throws -> ReaderDatabase {
         guard scope == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         return try store()
     }
@@ -6306,6 +6313,25 @@ extension ReaderLibrary {
         }
     }
 
+    func captureWeb(scope: UUID, pages: [ReaderWebSnapshot], keepCopies: Bool) throws -> [ReaderWebSnapshot] {
+        guard (1...32).contains(pages.count) else { throw ReaderKnowledgeError("请检查采集数量。") }
+        let db = try knowledgeDatabase(scope)
+        return try db.transaction {
+            var output = [ReaderWebSnapshot]()
+            for page in pages {
+                try Task.checkCancellation()
+                if !keepCopies {
+                    if output.contains(where: { $0.url == page.url && $0.extract == page.extract && $0.text.utf8.elementsEqual(page.text.utf8) }) { continue }
+                    let found = try db.matchingSnapshot(page)
+                    if let found { output.append(found); continue }
+                }
+                try db.insertSnapshot(page)
+                output.append(page)
+            }
+            return output
+        }
+    }
+
     func registerWebSnapshot(scope: UUID, page: ReaderWebSnapshot) throws {
         let db = try knowledgeDatabase(scope)
         try db.transaction {
@@ -6427,6 +6453,8 @@ extension ReaderLibrary {
         try db.transaction {
             guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
             try db.writeKnowledge(nil, id: base.id)
+            try db.putKnowledgeState("answers." + base.id.uuidString, [ReaderKnowledgeQuestion.Saved]())
+            try db.putKnowledgeState("search." + base.id.uuidString, ReaderKnowledgeQuestion.Search(query: "", filter: .init()))
         }
     }
 
@@ -6562,6 +6590,63 @@ extension ReaderLibrary {
             catch { output[entry.id] = .init(state: .unavailable) }
         }
         return output
+    }
+
+    struct IndexWork: Sendable {
+        let entry: ReaderKnowledgeBase.Entry
+        let revision: String
+    }
+
+    func pendingKnowledge(scope: UUID, base: ReaderKnowledgeBase,
+                          coverage: [UUID: ReaderKnowledgeCoverage]) throws -> [IndexWork] {
+        let db = try knowledgeDatabase(scope)
+        guard try db.knowledgeBases().contains(base) else { throw ReaderKnowledgeError("请刷新知识库。") }
+        return try base.entries.compactMap { entry in
+            guard let info = coverage[entry.id], !info.revision.isEmpty, info.state != .unavailable else { return nil }
+            switch entry.member {
+            case .book: guard info.canIndex else { return nil }
+            case .note, .web:
+                let key = "indexed." + entry.id.uuidString
+                guard try db.knowledgeState(key, as: String.self) != info.revision else { return nil }
+            }
+            return .init(entry: entry, revision: info.revision)
+        }
+    }
+
+    func runKnowledgeIndex(scope: UUID, base: ReaderKnowledgeBase, work: [IndexWork],
+                           progress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> Int {
+        var failures = 0
+        for (index, job) in work.enumerated() {
+            try Task.checkCancellation()
+            await progress(index + 1, work.count)
+            let db = try knowledgeDatabase(scope)
+            guard try db.knowledgeBases().contains(base), base.entries.contains(job.entry) else {
+                throw ReaderKnowledgeError("成员已变化，请重新检查索引队列。")
+            }
+            do {
+                switch job.entry.member {
+                case .book:
+                    try await indexKnowledge(scope: scope, base: base, entry: job.entry, revision: job.revision)
+                    continue
+                case .web(let id):
+                    let page = try db.snapshot(id)
+                    guard snapshotVersion(page) == job.revision else { throw ReaderKnowledgeError("网页已换版") }
+                    try db.indexWeb(page, revision: job.revision)
+                case .note(let id):
+                    guard let note = try personalNotes().first(where: { $0.id == id }), note.versions.count == 1,
+                          !note.current.isPrivate, note.current.id.uuidString == job.revision else {
+                        throw ReaderKnowledgeError("笔记已换版或不可访问")
+                    }
+                    try validateWritingSources(note.current)
+                    _ = try db.searchPersonalNotes("", revisions: personalNoteShelf().notes.flatMap(\.versions),
+                                                   visible: [note.current.id])
+                }
+                try Task.checkCancellation()
+                try db.putKnowledgeState("indexed." + job.entry.id.uuidString, job.revision)
+            } catch is CancellationError { throw CancellationError() }
+            catch { failures += 1 }
+        }
+        return failures
     }
 
     func indexKnowledge(scope: UUID, base: ReaderKnowledgeBase, entry: ReaderKnowledgeBase.Entry,
@@ -6824,7 +6909,7 @@ extension ReaderLibrary {
     func archivedQuote(scope: UUID, reference: ReaderKnowledgeReference,
                        offset: Int, length: Int, digest: String) throws -> String {
         let invalid = ReaderKnowledgeError("此设备未获授权，或无法核对原修订。")
-        guard (0..<24000).contains(offset), (1...1500).contains(length),
+        guard (0..<24000).contains(offset), (1...24000).contains(length),
               reference.start >= 0, reference.start <= Int.max - offset else { throw invalid }
         var result: String?
         _ = try resolveKnowledge(scope: scope, selections: [(reference, "")], opening: nil,
@@ -6845,8 +6930,9 @@ extension ReaderLibrary {
         case book(ReaderPreparedBookCitation, ReaderSourceCitation)
     }
 
-    func knowledgeLocation(scope: UUID, hit: ReaderKnowledgeHit) throws -> KnowledgeLocation {
-        guard let location = try resolveKnowledge(scope: scope, selections: [(hit.reference, hit.text)], opening: hit)
+    func knowledgeLocation(scope: UUID, hit: ReaderKnowledgeHit, allowHistorical: Bool = false) throws -> KnowledgeLocation {
+        guard let location = try resolveKnowledge(scope: scope, selections: [(hit.reference, hit.text)], opening: hit,
+                                                  historical: allowHistorical ? {} : nil)
         else { throw ReaderAINoteCitationError.passageUnavailable }
         return location
     }

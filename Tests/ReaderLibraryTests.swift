@@ -37998,6 +37998,17 @@ extension ReaderLibraryTests {
         guard case .book(_, let linked) = try await peer.knowledgeLocation(scope: key, hit: second.hits[0]),
               case .pdf(_, let pages) = linked.target.anchor, pages.first?.ranges == [7..<11],
               linked.target.matches("Beta") else { fatalError("Lost PDF match") }
+        let pdfRequest = try ReaderKnowledgeQuestion(scope: key, base: base, query: "beta", filter: .init(),
+            hits: second.hits, coverage: second.coverage, destination: .init(model: "fixture", serviceID: nil, endpoint: nil),
+            question: "Which word?")
+        let pdfNote = UUID()
+        try await peer.saveKnowledgeAnswer(pdfRequest, answer: pdfRequest.reviewed("Beta [[S1]]"), target: nil,
+                                           note: pdfNote, revision: UUID())
+        let markdown = try await peer.answerTargets(scope: key).first { $0.noteID == pdfNote }!.markdown
+        let links = try await peer.knowledgeNoteSources(scope: key, note: pdfNote, markdown: markdown)
+        guard let link = links.first?.links.first,
+              case .book(_, let savedPDF) = try await peer.knowledgeNoteLocation(scope: key, link: link),
+              savedPDF.target.matches("Beta") else { fatalError("Saved PDF lost match") }
         let local = try await peer.file(for: book)
         let originalBytes = try Data(contentsOf: local)
         try Data("changed".utf8).write(to: local, options: .atomic)
@@ -38065,6 +38076,22 @@ extension ReaderLibraryTests {
         try await library.registerWebSnapshot(scope: scope, page: page)
         let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "对比",
                                                     members: [.note(id), .web(page.id)])
+        let capture = try ReaderWebSnapshot(address: "https://example.org/article", title: "静态资料",
+            text: "北区🧭\n  试验\n\n南区\n试验", fetched: true)
+        let fragments = try capture.fragments([0, 1])
+        precondition(fragments.count == 2 && fragments[1].extract?.offset == "北区🧭\n  ".utf8.count)
+        let batch = try await library.captureWeb(scope: scope, pages: fragments, keepCopies: false)
+        let duplicate = try await library.captureWeb(scope: scope, pages: capture.fragments([0, 1]), keepCopies: false)
+        let repeatedLine = try await library.captureWeb(scope: scope, pages: capture.fragments([1, 3]), keepCopies: false)
+        precondition(repeatedLine.count == 2 && repeatedLine.first?.id == batch.last?.id && repeatedLine.last?.id != batch.last?.id)
+        let copy = try await library.captureWeb(scope: scope, pages: capture.fragments([1]), keepCopies: true)
+        precondition(batch.map(\.id) == duplicate.map(\.id) && copy.first?.id != batch.last?.id)
+        let coverage = try await library.knowledgeCoverage(scope: scope, base: base)
+        let queue = try await library.pendingKnowledge(scope: scope, base: base, coverage: coverage)
+        let failures = try await library.runKnowledgeIndex(scope: scope, base: base, work: queue)
+        let remaining = try await library.pendingKnowledge(scope: scope, base: base, coverage: coverage)
+        precondition(queue.count == 2 && failures == 0 && remaining.isEmpty)
+        print("PASS snapshot fragments, duplicate reuse, explicit copies and incremental queue")
         let target = ReaderKnowledgeQuestion.Destination(model: "fixture", serviceID: nil, endpoint: nil)
         let search = try await library.searchKnowledge(scope: scope, base: base, query: "区")
         let note = search.hits.first { $0.reference.entry.member == .note(id) }!
@@ -38091,12 +38118,24 @@ extension ReaderLibraryTests {
             return "<think>hidden</think>\n\n“北区下降 20%” [[S1]]\n\n“南区上升 10%” [[S2]]"
         }
         precondition(!valid.markdown.contains("hidden") && valid.review.numbers == [1, 2])
+        let continued = try await followup.answer(in: library) { _ in "北区下降 [[S1]]" }
+        try await library.rememberKnowledgeAnswer(followup, answer: continued)
+        try await library.rememberKnowledgeSearch(scope: scope, base: base, query: "区", filter: .init(kind: .web))
+        let restarted = ReaderLibrary(root: root)
+        let live = try await restarted.researchLocation().scope
+        let stored = try await restarted.restoreKnowledgeAnswer(scope: live, base: base.id, id: followup.id)
+        let priorSearch = try await restarted.knowledgeSearch(scope: live, base: base)
+        precondition(stored.0.history.count == 1 && stored.0.payload == followup.payload && stored.1.markdown == continued.markdown)
+        precondition(priorSearch?.filter.kind == .web && priorSearch?.query == "区")
         let savedID = UUID(), savedRevision = UUID()
         for _ in 0..<2 {
             try await library.saveKnowledgeAnswer(both, answer: valid, target: nil, note: savedID, revision: savedRevision)
         }
         let saved = try await library.answerTargets(scope: scope).filter { $0.noteID == savedID }
         precondition(saved.count == 1 && saved[0].markdown.contains("AI 回答") && !saved[0].markdown.contains("hidden"))
+        let mapped = try await restarted.knowledgeNoteSources(scope: live, note: savedID, markdown: saved[0].markdown)
+        precondition(mapped.count == 1 && mapped[0].links.count == 2)
+        guard case .web = try await restarted.knowledgeNoteLocation(scope: live, link: mapped[0].links[1]) else { fatalError() }
         let empty = try await library.saveKnowledge(scope: scope, previous: nil, name: "证据", members: [])
         let received = try await library.saveWebEvidence(scope: scope, base: empty,
             page: ReaderWebSnapshot(address: page.url.absoluteString, title: page.title, text: page.text, captured: page.captured))
@@ -38145,6 +38184,16 @@ extension ReaderLibraryTests {
             }
             fatalError("Accepted a late answer after revision change")
         } catch is ReaderKnowledgeError {}
+        do {
+            _ = try await restarted.restoreKnowledgeAnswer(scope: live, base: base.id, id: followup.id)
+            fatalError("Replayed stale history")
+        } catch is ReaderKnowledgeError {}
+        guard case .note(let prior) = try await restarted.knowledgeNoteLocation(scope: live, link: mapped[0].links[0]),
+              prior.revision.id == original.id else { fatalError("Rebound note source") }
+        let changedCoverage = try await library.knowledgeCoverage(scope: scope, base: base)
+        let changed = try await library.pendingKnowledge(scope: scope, base: base, coverage: changedCoverage)
+        precondition(changed.count == 1 && changed[0].entry.member == .note(id))
+        print("PASS restored multi-turn history, revision invalidation and saved source jumps")
         print("PASS knowledge QA preview, conflicting sources, quote checks, tag revocation and stale response")
     }
 

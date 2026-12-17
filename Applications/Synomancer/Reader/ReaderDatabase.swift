@@ -2840,7 +2840,7 @@ extension ReaderDatabase {
 
     func searchPersonalNotes(_ query: String, revisions: [ReaderNoteRevision],
                              visible: Set<UUID>) throws -> [ReaderNoteSearchHit] {
-        guard !query.isEmpty, !visible.isEmpty else { return [] }
+        guard !visible.isEmpty else { return [] }
         try prepareSearchSchema()
         return try transaction {
             try execute("CREATE TEMP TABLE IF NOT EXISTS reader_note_search_scope (unit INTEGER PRIMARY KEY)")
@@ -2869,6 +2869,7 @@ extension ReaderDatabase {
                     guard sqlite3_step(scope) == SQLITE_DONE, sqlite3_reset(scope) == SQLITE_OK else { throw failure }
                 }
             }
+            guard !query.isEmpty else { return [] } // Index-only pass.
             var results: [ReaderNoteSearchHit] = []
             var included = Set<ReaderNoteSearchHit.ID>()
             try scanSearchPassages(query, corpus: Self.noteSearchCorpus, unit: nil, visibleNotesOnly: true) { unit, passage, source in
@@ -3039,6 +3040,31 @@ extension ReaderDatabase {
         }
     }
 
+    // Local to the account database. These entries never become sync records.
+    private func prepareKnowledgeState() throws {
+        try execute("CREATE TABLE IF NOT EXISTS reader_knowledge_state (key TEXT PRIMARY KEY, payload BLOB NOT NULL)")
+    }
+
+    func knowledgeState<T: Decodable>(_ key: String, as type: T.Type) throws -> T? {
+        try prepareKnowledgeState()
+        return try withStatement("SELECT payload FROM reader_knowledge_state WHERE key=?") { statement in
+            try bind(key, at: 1, statement)
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { return nil }
+            guard status == SQLITE_ROW, let bytes = data(statement, 0) else { throw failure }
+            return try JSONDecoder().decode(type, from: bytes)
+        }
+    }
+
+    func putKnowledgeState<T: Encodable>(_ key: String, _ value: T) throws {
+        try prepareKnowledgeState()
+        try withStatement("INSERT OR REPLACE INTO reader_knowledge_state VALUES (?,?)") {
+            try bind(key, at: 1, $0)
+            try bind(try JSONEncoder().encode(value), at: 2, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
     private func prepareKnowledgeSources() throws {
         try execute("""
             CREATE TABLE IF NOT EXISTS reader_web_snapshots (
@@ -3109,6 +3135,7 @@ extension ReaderDatabase {
 
     func insertSnapshot(_ page: ReaderWebSnapshot) throws {
         try prepareKnowledgeSources()
+        if let extract = page.extract { try putKnowledgeState("extract." + page.id.uuidString, extract) }
         try withStatement("INSERT INTO reader_web_snapshots (id,title,address,body,captured,fetched) VALUES (?,?,?,?,?,?)") {
             try bind(page.id.uuidString, at: 1, $0)
             try bind(page.title, at: 2, $0)
@@ -3120,18 +3147,41 @@ extension ReaderDatabase {
         }
     }
 
-    func webHits(_ page: ReaderWebSnapshot, revision: String, query: String) throws -> [ReaderSearchHit] {
+    func indexWeb(_ page: ReaderWebSnapshot, revision: String) throws {
         try prepareSearchSchema()
         let key = "web:" + revision
         try transaction {
             try writeSearchUnit(0, passages: [.init(text: page.text)], corpus: key)
         }
+    }
+
+    func webHits(_ page: ReaderWebSnapshot, revision: String, query: String) throws -> [ReaderSearchHit] {
+        try indexWeb(page, revision: revision)
+        let key = "web:" + revision
         var hits = [ReaderSearchHit]()
         try scanSearchPassages(query, corpus: key, unit: 0) { _, _, source in
             hits = ReaderSearchText.hits(in: source.text, normalizedQuery: query, unit: 0, passage: 0, limit: 12)
             return false
         }
         return hits
+    }
+
+    func matchingSnapshot(_ page: ReaderWebSnapshot) throws -> ReaderWebSnapshot? {
+        try prepareKnowledgeSources()
+        return try withStatement("SELECT id FROM reader_web_snapshots WHERE address=? AND body=? ORDER BY captured DESC") {
+            try bind(page.url.absoluteString, at: 1, $0)
+            try bind(Data(page.text.utf8), at: 2, $0)
+            while true {
+                switch sqlite3_step($0) {
+                case SQLITE_ROW:
+                    guard let id = UUID(uuidString: text($0, 0) ?? "") else { throw failure }
+                    let old = try snapshot(id)
+                    if old.extract == page.extract { return old }
+                case SQLITE_DONE: return nil
+                default: throw failure
+                }
+            }
+        }
     }
 
     func snapshotItems() throws -> [ReaderKnowledgeItem] {
@@ -3144,7 +3194,9 @@ extension ReaderDatabase {
                 case SQLITE_ROW:
                     guard let id = UUID(uuidString: text(statement, 0) ?? ""), let title = text(statement, 1) else { throw failure }
                     let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
-                    items.append(.init(id: .web(id), title: "网页 · \(title) · \(date.formatted())"))
+                    let extract = try knowledgeState("extract." + id.uuidString, as: ReaderWebSnapshot.Extract.self)
+                    let kind = extract.map { "段落 · 偏移 \($0.offset)" } ?? "网页"
+                    items.append(.init(id: .web(id), title: "\(kind) · \(title) · \(date.formatted())"))
                 default: throw failure
                 }
             }
@@ -3153,12 +3205,15 @@ extension ReaderDatabase {
 
     func snapshot(_ id: UUID) throws -> ReaderWebSnapshot {
         try prepareKnowledgeSources()
+        let extract = try knowledgeState("extract." + id.uuidString, as: ReaderWebSnapshot.Extract.self)
         return try withStatement("SELECT address,title,body,captured,fetched FROM reader_web_snapshots WHERE id=?") {
             try bind(id.uuidString, at: 1, $0)
             guard sqlite3_step($0) == SQLITE_ROW, let address = text($0, 0), let title = text($0, 1),
                   let bytes = data($0, 2), let body = String(data: bytes, encoding: .utf8) else { throw failure }
-            return try ReaderWebSnapshot(id: id, address: address, title: title, text: body,
+            var page = try ReaderWebSnapshot(id: id, address: address, title: title, text: body,
                 captured: Date(timeIntervalSince1970: sqlite3_column_double($0, 3)), fetched: sqlite3_column_int($0, 4) == 1)
+            page.extract = extract
+            return page
         }
     }
 

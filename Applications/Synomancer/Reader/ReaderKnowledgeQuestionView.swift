@@ -17,6 +17,8 @@ struct ReaderKnowledgeQuestionView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var models = [Model]()
+    @State private var historyIDs = [UUID]()
+    @State private var clearing = false
     @State private var destination: Destination?
     @State private var question = ""
     @State private var followUp = ""
@@ -50,7 +52,19 @@ struct ReaderKnowledgeQuestionView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            Text(verbatim: "\(base.name) · 检索词「\(query)」· \(results.coverage.count) 项资料")
+            if !historyIDs.isEmpty {
+                HStack {
+                    Menu("本机历史（\(historyIDs.count)）") {
+                        ForEach(historyIDs.indices, id: \.self) { i in
+                            Button(i == 0 ? "最近一轮" : "此前第 \(i) 轮") { restore(historyIDs[i]) }
+                        }
+                        Divider()
+                        Button("清空本库问答历史", role: .destructive) { clearing = true }
+                    }.disabled(work != nil)
+                    Text("最近 30 轮 · 打开时复核权限和原文").font(.caption)
+                }
+            }
+            Text(verbatim: "\(base.name) · 检索词「\(preview?.query ?? query)」· \(preview?.coverage.count ?? results.coverage.count) 项资料")
                 .font(.callout).lineLimit(2)
             if let issue { Text(verbatim: issue).foregroundStyle(.orange).textSelection(.enabled) }
             if let preview {
@@ -74,9 +88,34 @@ struct ReaderKnowledgeQuestionView: View {
                 KnowledgeAnswerSaveView(request: preview, answer: answer)
             }
         }
-        .task { await discover() }
+        .confirmationDialog("清空本机此库的问答历史？已保存的笔记保留。", isPresented: $clearing) {
+            Button("清空历史", role: .destructive) {
+                run {
+                    try await ReaderLibrary.shared.clearKnowledgeHistory(scope: scope, base: base.id)
+                    historyIDs = []
+                    preview = nil
+                    answer = nil
+                }
+            }
+        }
+        .task {
+            historyIDs = (try? await ReaderLibrary.shared.knowledgeHistory(scope: scope, base: base.id)) ?? []
+            await discover()
+        }
         .onDisappear { work?.cancel() }
         .onChange(of: cloud.libraryRevision) { work?.cancel(); dismiss() }
+    }
+
+    private func restore(_ id: UUID) {
+        run {
+            preview = nil
+            answer = nil
+            followUp = ""
+            let saved = try await ReaderLibrary.shared.restoreKnowledgeAnswer(scope: scope, base: base.id, id: id)
+            guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+            preview = saved.0
+            answer = saved.1
+        }
     }
 
     private var editor: some View {
@@ -90,6 +129,16 @@ struct ReaderKnowledgeQuestionView: View {
                     ForEach(models) { model in Text(verbatim: model.title).tag(Optional(model.id)) }
                 }
                 if let destination { endpoint(destination) }
+            }
+            if results.hits.isEmpty {
+                Text("本页面可恢复本库历史。请返回检索并选择片段以开始新对话。").font(.callout)
+            } else {
+                Menu("从所选资料生成建议…") {
+                    Button("段落草稿") { question = "根据材料写一段可供修订的正文，区分事实与推断，逐段注明出处。" }
+                    Button("术语与分歧") { question = "提取术语，逐一对照各来源的定义、适用条件和分歧，分别标注出处。" }
+                    Button("卡片候选") { question = "每张卡片只写一个观点，给出标题、论据、限制及原文出处，作为待确认候选。" }
+                    Button("写作大纲") { question = "按论点、证据、反例和待查问题组织写作大纲，每个要点标注出处。" }
+                }
             }
             TextField("根据所选片段提问", text: $question, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(2...5)
@@ -124,7 +173,8 @@ struct ReaderKnowledgeQuestionView: View {
 
     private var coverage: some View {
         DisclosureGroup("检索覆盖与缺口") {
-            ForEach(results.coverage.indices, id: \.self) { Text(verbatim: results.coverage[$0]) }
+            let lines = preview?.coverage ?? results.coverage
+            ForEach(lines.indices, id: \.self) { Text(verbatim: lines[$0]) }
         }
     }
 
@@ -166,6 +216,8 @@ struct ReaderKnowledgeQuestionView: View {
                     }
                     guard account == cloud.libraryRevision else { return }
                     answer = response
+                    try await ReaderLibrary.shared.rememberKnowledgeAnswer(request, answer: response)
+                    historyIDs = try await ReaderLibrary.shared.knowledgeHistory(scope: scope, base: base.id)
                 }
             }.disabled(work != nil).buttonStyle(.borderedProminent)
         }
@@ -193,11 +245,19 @@ struct ReaderKnowledgeQuestionView: View {
                 }
             }
             Section("问题") { Text(verbatim: request.question) }
+            DisclosureGroup("本轮范围与原修订") {
+                Text(request.filter.kind?.rawValue ?? "全部来源")
+                if request.filter.ocrOnly { Text("仅 OCR") }
+                if let tag = request.filter.tag { Text(verbatim: "标签 " + tag.uuidString) }
+                if let state = request.filter.state { Text(state.rawValue) }
+                coverage
+                ForEach(request.hits.indices, id: \.self) { i in passage(request.hits[i], number: i + 1) }
+            }
             Section("继续使用相同片段与模型") {
                 TextField("追问", text: $followUp, axis: .vertical)
                 Button("预览追问和历史消息") {
                     do {
-                        let next = try ReaderKnowledgeQuestion(scope: scope, base: base, query: query, filter: filter,
+                        let next = try ReaderKnowledgeQuestion(scope: scope, base: request.base, query: request.query, filter: request.filter,
                             hits: request.hits, coverage: request.coverage, destination: request.destination,
                             question: followUp, history: request.history + [.init(question: request.question, answer: response.markdown)])
                         preview = next
@@ -206,7 +266,10 @@ struct ReaderKnowledgeQuestionView: View {
                         followUp = ""
                         issue = nil
                     } catch { issue = error.localizedDescription }
-                }.disabled(work != nil || followUp.isEmpty)
+                }.disabled(work != nil || followUp.isEmpty || !models.contains(where: { $0.id == request.destination }))
+                if !loading && !models.contains(where: { $0.id == request.destination }) {
+                    Text("原模型或端点不可用。请重新提问并预览新范围。").foregroundStyle(.orange)
+                }
                 Button("预览保存到笔记…") { saving = true }.disabled(work != nil)
             }
             Section("回答") {
@@ -324,7 +387,7 @@ private struct KnowledgeAnswerSaveView: View {
                 Text("新建普通笔记").tag(nil as UUID?)
                 ForEach(notes) { Text(verbatim: $0.title).tag(Optional($0.id)) }
             }
-            Text("普通笔记可能同步。回答按纯文本保存，保留来源清单。").foregroundStyle(.secondary)
+            Text("普通笔记可能同步。回答按纯文本保存，保留来源清单。本机可重新核对出处。").foregroundStyle(.secondary)
             ScrollView { Text(verbatim: request.noteText(answer, target: target)).textSelection(.enabled) }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
             HStack {
@@ -351,5 +414,52 @@ private struct KnowledgeAnswerSaveView: View {
             do { notes = try await ReaderLibrary.shared.answerTargets(scope: request.scope) }
             catch { issue = error.localizedDescription }
         }
+    }
+}
+
+struct KnowledgeNoteSourcesView: View {
+    let library: ReaderLibrary
+    let revision: ReaderNoteRevision
+    @State private var sources = [ReaderKnowledgeQuestion.NoteSources]()
+    @State private var jump: ReaderKnowledgeJump?
+    @State private var error: String?
+    @State private var scope: UUID?
+    private let cloud = ReaderCloudController.shared
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if !sources.isEmpty {
+                Menu("核对知识库回答出处") {
+                    ForEach(sources.indices, id: \.self) { i in
+                        ForEach(sources[i].links, id: \.number) { link in
+                            Button("回答 \(i + 1) · S\(link.number) · 原修订 \(link.reference.revision.prefix(10))") {
+                                guard let scope else { return }
+                                let account = cloud.libraryRevision
+                                Task {
+                                    do {
+                                        let value = try await library.knowledgeNoteLocation(scope: scope, link: link)
+                                        guard account == cloud.libraryRevision else { return }
+                                        jump = .init(location: value, scope: scope, account: account)
+                                    } catch { self.error = "原文不可用或授权已变化。" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: cloud.libraryRevision) {
+            jump = nil
+            sources = []
+            guard let key = try? await library.researchLocation().scope,
+                  let found = try? await library.knowledgeNoteSources(scope: key, note: revision.noteID, markdown: revision.markdown),
+                  !Task.isCancelled else { return }
+            scope = key
+            sources = found
+        }
+        .sheet(item: $jump) { $0 }
+        .alert("无法定位出处", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("关闭") { error = nil }
+        } message: { Text(error ?? "") }
     }
 }

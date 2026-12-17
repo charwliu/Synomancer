@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 struct ReaderKnowledgeBase: Codable, Identifiable, Equatable, Sendable {
     enum Member: Hashable, Codable, Sendable {
@@ -61,6 +62,36 @@ struct ReaderWebSnapshot: Identifiable, Sendable {
     let text: String
     let captured: Date
     let fetched: Bool
+    struct Extract: Codable, Equatable, Sendable {
+        let pageDigest: String
+        let offset: Int
+    }
+    var extract: Extract?
+    var digest: String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+
+    // Paragraphs are selected from the already previewed static text.
+    func passages() -> [Range<String.Index>] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            line.allSatisfy(\.isWhitespace) ? nil : line.startIndex..<line.endIndex
+        }
+    }
+
+    func fragments(_ selection: Set<Int>) throws -> [Self] {
+        let ranges = passages()
+        guard !selection.isEmpty, selection.count <= 32, selection.allSatisfy(ranges.indices.contains) else {
+            throw ReaderKnowledgeError("请选择 1 至 32 个段落。")
+        }
+        let hash = digest
+        return try selection.sorted().map { index in
+            let range = ranges[index]
+            let raw = String(text[range])
+            let value = try Self(address: url.absoluteString, title: title, text: raw, captured: captured, fetched: fetched)
+            var result = value
+            let leading = raw.utf8.count - raw.drop(while: { $0.isWhitespace }).utf8.count
+            result.extract = .init(pageDigest: hash, offset: text[..<range.lowerBound].utf8.count + leading)
+            return result
+        }
+    }
 
     init(id: UUID = UUID(), address: String, title: String, text: String, captured: Date = .now, fetched: Bool = false) throws {
         self.id = id
@@ -107,7 +138,7 @@ struct ReaderWebSnapshot: Identifiable, Sendable {
 }
 
 struct ReaderKnowledgeCoverage: Sendable {
-    enum State: String, Sendable, CaseIterable {
+    enum State: String, Codable, Sendable, CaseIterable {
         case pending = "待处理", running = "处理中", paused = "已暂停", failed = "失败"
         case ready = "可检索", partial = "部分可检索", empty = "无可检索文字", unavailable = "来源不可用"
     }
@@ -131,8 +162,8 @@ struct ReaderKnowledgeCoverage: Sendable {
     }
 }
 
-struct ReaderKnowledgeFilter: Equatable, Sendable {
-    enum Kind: String, Sendable, CaseIterable {
+struct ReaderKnowledgeFilter: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable, CaseIterable {
         case book = "书籍", note = "普通笔记", result = "已确认成果", web = "网页快照"
     }
 

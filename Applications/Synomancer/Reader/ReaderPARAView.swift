@@ -401,7 +401,11 @@ struct ReaderPARAView: View {
                 Button("检索") {
                     run {
                         guard let scope = catalog?.scope else { return }
-                        results = try await library.searchKnowledge(scope: scope, base: base, query: query, filter: searchFilter)
+                        let term = query, filter = searchFilter
+                        let found = try await library.searchKnowledge(scope: scope, base: base, query: term, filter: filter)
+                        try await library.rememberKnowledgeSearch(scope: scope, base: base, query: term, filter: filter)
+                        guard !Task.isCancelled, account == cloud.libraryRevision, term == query, filter == searchFilter else { return }
+                        results = found
                     }
                 }.disabled(query.isEmpty)
                 if results?.hits.isEmpty == false {
@@ -470,9 +474,11 @@ struct ReaderPARAView: View {
             guard account == cloud.libraryRevision, !Task.isCancelled else { return }
             if case .knowledge(let base) = destination {
                 guard ReaderKnowledgeView.supported else { throw ReaderKnowledgeError("请在 Mac 或 iPad 上打开知识库。") }
+                let prior = try await library.knowledgeSearch(scope: scope, base: base)
+                guard account == cloud.libraryRevision, !Task.isCancelled else { return }
                 knowledge = base
-                searchFilter = .init()
-                query = ""
+                searchFilter = prior?.filter ?? .init()
+                query = prior?.query ?? ""
                 results = nil
             } else {
                 if !embedded { dismiss() }

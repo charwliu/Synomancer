@@ -51,8 +51,10 @@ struct SidebarView: View {
             SidebarButton(title: "Shortcuts", image: "keyboard.fill", onClick: {showKeyboardShortcutas.toggle()})
 #endif
             
-            SidebarButton(title: "运行归档", image: "archivebox", onClick: { showArchives = true })
-                .sheet(isPresented: $showArchives) { ResearchArchiveView() }
+            if ReaderKnowledgeView.supported {
+                SidebarButton(title: "运行归档", image: "archivebox", onClick: { showArchives = true })
+                    .sheet(isPresented: $showArchives) { ResearchArchiveView() }
+            }
             SidebarButton(title: "Settings", image: "gearshape.fill", onClick: onSettingsTap)
             
         }

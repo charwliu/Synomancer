@@ -2244,6 +2244,10 @@ private struct ReaderNoteEditor: View {
             comparisonSources
             excerptSources
             aiSources
+            if ReaderKnowledgeView.supported && !editing.base.isPrivate && !editing.hasEdits {
+                KnowledgeNoteSourcesView(library: editing.library, revision: editing.base)
+                    .id(editing.base.id)
+            }
             attachmentRows
             VStack(alignment: .leading, spacing: 12) {
                 TextField("Untitled Note", text: Binding(get: { editing.title }, set: editing.changeTitle))

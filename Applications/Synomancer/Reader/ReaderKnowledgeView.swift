@@ -114,6 +114,7 @@ struct ReaderKnowledgeView: View {
     @State private var results: ReaderKnowledgeResults?
     @State private var coverage = [UUID: ReaderKnowledgeCoverage]()
     @State private var refresh = UUID()
+    @State private var queue = [ReaderLibrary.IndexWork]()
     @State private var indexTask: Task<Void, Never>?
     @State private var indexing: UUID?
     @State private var progress = ""
@@ -215,9 +216,9 @@ struct ReaderKnowledgeView: View {
                 show(hit.reference.entry.member, hit: hit)
             }
         }) {
-            if let base, let scope, let results {
+            if let base, let scope {
                 ReaderKnowledgeQuestionView(account: account, scope: scope, base: base, query: query,
-                                            filter: searchFilter, results: results) { citation = $0 }
+                                            filter: searchFilter, results: results ?? .init()) { citation = $0 }
             }
         }
         .sheet(item: $jump) { $0 }
@@ -232,8 +233,8 @@ struct ReaderKnowledgeView: View {
         }
         .sheet(isPresented: $importing) {
             if let scope {
-                ReaderSnapshotImport(scope: scope, account: account) { snapshot, _ in
-                    members.insert(.web(snapshot.id))
+                ReaderSnapshotImport(scope: scope, account: account) { snapshots, _ in
+                    for snapshot in snapshots { members.insert(.web(snapshot.id)) }
                     run { try await reload() }
                 }
             }
@@ -283,6 +284,7 @@ struct ReaderKnowledgeView: View {
         VStack {
             HStack {
                 Button("编辑成员和名称") { edit() }
+                Button("问答历史") { asking = true }
                 Button("从收藏加入…") { choosingCollection = true }
                 if let openPARA { Button("加入 PARA 分组") { openPARA(.knowledge(value.id)) } }
                 Button("导出目录…") { exporting = true }
@@ -302,6 +304,9 @@ struct ReaderKnowledgeView: View {
                     let missing = coverage.values.filter { $0.state == .unavailable }.count
                     Text("可检索 \(ready) · 待处理或未覆盖 \(value.entries.count - ready - missing) · 不可访问 \(missing) · OCR 可能不完整").font(.caption)
                     Spacer()
+                    if !queue.isEmpty {
+                        Button("续建索引（\(queue.count)）") { startQueue(value) }
+                    }
                     Button("刷新状态") { refresh = UUID() }
                 }
             }
@@ -314,7 +319,11 @@ struct ReaderKnowledgeView: View {
                     run {
                         guard let scope else { return }
                         results = nil
-                        results = try await library.searchKnowledge(scope: scope, base: value, query: query, filter: searchFilter)
+                        let term = query, filter = searchFilter
+                        let found = try await library.searchKnowledge(scope: scope, base: value, query: term, filter: filter)
+                        try await library.rememberKnowledgeSearch(scope: scope, base: value, query: term, filter: filter)
+                        guard !Task.isCancelled, account == cloud.libraryRevision, term == query, filter == searchFilter else { return }
+                        results = found
                     }
                 }.disabled(query.isEmpty)
                 if let results, !results.hits.isEmpty {
@@ -358,7 +367,10 @@ struct ReaderKnowledgeView: View {
             do {
                 let fresh = try await library.knowledgeCoverage(scope: scope, base: value)
                 guard !Task.isCancelled, account == cloud.libraryRevision, base == value else { return }
+                let pending = try await library.pendingKnowledge(scope: scope, base: value, coverage: fresh)
+                guard !Task.isCancelled, base == value else { return }
                 coverage = fresh
+                queue = pending
             } catch is CancellationError {}
             catch {
                 guard !Task.isCancelled else { return }
@@ -405,6 +417,23 @@ struct ReaderKnowledgeView: View {
                 Text("正在核验来源…").font(.caption)
             }
         }.buttonStyle(.borderless)
+    }
+
+    private func startQueue(_ value: ReaderKnowledgeBase) {
+        guard let scope, indexTask == nil, account == cloud.libraryRevision else { return }
+        let jobs = queue
+        progress = "核对索引队列…"
+        issue = nil
+        indexTask = Task {
+            defer { indexTask = nil; refresh = UUID() }
+            do {
+                let failed = try await library.runKnowledgeIndex(scope: scope, base: value, work: jobs) { i, total in
+                    await MainActor.run { progress = "索引成员 \(i)/\(total)" }
+                }
+                if failed > 0 { issue = "\(failed) 项未完成或已换版，请刷新后重试。" }
+            } catch is CancellationError {}
+            catch { issue = error.localizedDescription }
+        }
     }
 
     private func start(_ value: ReaderKnowledgeBase, _ entry: ReaderKnowledgeBase.Entry,
@@ -462,7 +491,16 @@ struct ReaderKnowledgeView: View {
         indexTask?.cancel()
         coverage = [:]
         refresh = UUID()
+        queue = []
         base = value
+        if let value, let scope {
+            Task {
+                guard let prior = try? await library.knowledgeSearch(scope: scope, base: value),
+                      base == value, query.isEmpty, searchFilter == .init(), account == cloud.libraryRevision else { return }
+                query = prior.query
+                searchFilter = prior.filter
+            }
+        }
         searchFilter = .init()
         editing = false
         query = ""
@@ -528,7 +566,10 @@ struct ReaderSnapshotView: View {
                 Button("完成") { dismiss() }
             }
             HStack {
-                Text("快照 · \(displayed.id.uuidString.prefix(8))").font(.caption)
+                Text(displayed.extract == nil ? "整页或粘贴快照" : "段落快照").font(.caption)
+                if let extract = displayed.extract {
+                    Text("原页 \(extract.pageDigest.prefix(12)) · UTF-8 偏移 \(extract.offset)").font(.caption)
+                }
                 if let previous {
                     Button("上一修订") { historical = previous; self.previous = nil }
                 }
@@ -622,7 +663,10 @@ private struct ReaderSnapshotImport: View {
     let scope: UUID
     let account: UUID
     var target: SnapshotRevisionTarget? = nil
-    let saved: (ReaderWebSnapshot, ReaderKnowledgeBase?) -> Void
+    let saved: ([ReaderWebSnapshot], ReaderKnowledgeBase?) -> Void
+    @State private var excerpts = false
+    @State private var selected = Set<Int>()
+    @State private var copies = false
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var title = ""
@@ -649,22 +693,38 @@ private struct ReaderSnapshotImport: View {
                 if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
                 if let preview {
                     Text(verbatim: preview.title).font(.headline)
-                    ReaderSnapshotBody(page: preview)
+                    Text(verbatim: preview.url.absoluteString + " · " + preview.captured.formatted()).font(.caption)
+                    if target == nil {
+                        Toggle("只保存勾选段落（\(selected.count)/32）", isOn: $excerpts)
+                        Toggle("保留同址相同内容的独立副本", isOn: $copies)
+                    }
+                    if excerpts {
+                        let ranges = preview.passages()
+                        List(ranges.indices, id: \.self) { index in
+                            Toggle(isOn: Binding(get: { selected.contains(index) }, set: { enabled in
+                                if enabled { selected.insert(index) } else { selected.remove(index) }
+                            })) { Text(verbatim: String(preview.text[ranges[index]])) }
+                            .disabled(selected.count >= 32 && !selected.contains(index))
+                        }
+                    } else { ReaderSnapshotBody(page: preview) }
                     HStack {
-                        Button("返回") { self.preview = nil; issue = nil }
+                        Button("返回") { self.preview = nil; issue = nil; selected = []; excerpts = false }
                         Spacer()
-                        Button(target == nil ? "确认保存快照" : "确认新修订") {
+                        Button(target == nil ? (excerpts ? "保存所选段落" : "确认保存整页") : "确认新修订") {
                             run {
                                 let updated: ReaderKnowledgeBase?
+                                let pages: [ReaderWebSnapshot]
                                 if let target {
+                                    pages = [preview]
                                     updated = try await ReaderLibrary.shared.reviseWebSnapshot(
                                         scope: scope, base: target.base, entry: target.entry, page: preview)
                                 } else {
-                                    try await ReaderLibrary.shared.registerWebSnapshot(scope: scope, page: preview)
+                                    let batch = try excerpts ? preview.fragments(selected) : [preview]
+                                    pages = try await ReaderLibrary.shared.captureWeb(scope: scope, pages: batch, keepCopies: copies)
                                     updated = nil
                                 }
                                 guard account == ReaderCloudController.shared.libraryRevision, !Task.isCancelled else { return }
-                                saved(preview, updated)
+                                saved(pages, updated)
                                 dismiss()
                             }
                         }
