@@ -2255,8 +2255,17 @@ final class ReaderPDFNavigationView: PDFView {
 
     func go(toAdjacentReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
         #if os(macOS)
-        // PDFKit can report a large neighboring page as current even when the requested short page is visible.
-        if displayMode.readerIsContinuous { steppedContinuousPage = page }
+        if displayMode.readerIsContinuous {
+            // Keep the current zoom and let PDFKit update its visible-page state.
+            steppedContinuousPage = page
+            prepareNavigation {
+                go(to: page)
+                if fitMode == .width, fitWidthBeforeSidebarResize == nil {
+                    alignRestoredPage(page, at: nil)
+                }
+            }
+            return
+        }
         #endif
         go(toReaderPage: page, viewport: viewport)
     }
@@ -2536,7 +2545,8 @@ final class ReaderPDFNavigationView: PDFView {
             #endif
             NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
             #if os(macOS)
-            if fitMode == .width, pendingRestore == nil, !isFitting, let page = readingFocusPage {
+            if fitMode == .width, pendingRestore == nil, !isFitting,
+               steppedContinuousPage == nil, let page = readingFocusPage {
                 if page !== currentFitReference { fitWidthIfNeeded(on: page) }
                 if fitWidthBeforeSidebarResize == nil { alignRestoredPage(page, at: nil) }
             }

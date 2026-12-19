@@ -134,6 +134,7 @@ struct ReaderLibraryTests {
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-vertical-paging" {
             try await checkPDFVerticalPaging()
+            try await checkPDFContinuousPageSteps()
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-label-selection" {
@@ -3664,15 +3665,25 @@ struct ReaderLibraryTests {
             view.configureReadingLayout(.singlePageContinuous)
         }
 
+        view.observePositionScroll(true)
+        defer { view.observePositionScroll(false) }
         for fit in [ReaderPDFFitMode.width, .page] {
             view.go(toReaderPage: document.page(at: 0)!)
             view.fit(fit)
             try await Task.sleep(for: .milliseconds(90))
+            let scale = view.scaleFactor
             for index in [1, 2, 3, 2, 1, 0] {
                 let page = document.page(at: index)!
                 view.go(toAdjacentReaderPage: page, viewport: nil)
                 view.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(60))
+                let viewport = view.convert(page.bounds(for: .cropBox), from: page)
+                precondition(abs(view.scaleFactor - scale) < 0.001, "A page step changed the reading zoom")
+                try await Task.sleep(for: .milliseconds(90))
+                let settledViewport = view.convert(page.bounds(for: .cropBox), from: page)
+                precondition(abs(view.scaleFactor - scale) < 0.001, "The scroll observer refitted a page step")
+                precondition(abs(viewport.minX - settledViewport.minX) < 0.5 &&
+                             abs(viewport.minY - settledViewport.minY) < 0.5,
+                             "The page moved after the first layout")
                 precondition(view.isReadingPageVisible(page), "The stepped-to PDF page must be visible")
                 precondition(view.readingCurrentPage === page && view.readingFocusPage === page,
                              "A neighboring page stole the discrete step to page \(index + 1) with \(fit) fit")
@@ -3685,7 +3696,7 @@ struct ReaderLibraryTests {
             precondition(view.readingFocusPage === document.page(at: 0),
                          "Scrolling after a discrete step must track the visible PDF page")
         }
-        print("Continuous PDF steps retained each short page and released the focus for scrolling")
+        print("Continuous PDF steps preserved zoom and viewport geometry across short, wide, and rotated pages")
 
     }
 
@@ -3843,9 +3854,13 @@ struct ReaderLibraryTests {
         let landscape = view.document!.page(at: 1)!
         view.go(toAdjacentReaderPage: landscape, viewport: nil)
         try await Task.sleep(for: .milliseconds(120))
-        let wide = view.scaleFactor
-        precondition(abs(portrait * 200 - wide * 260) < 2 && portrait > wide)
+        precondition(abs(view.scaleFactor - portrait) < 0.01, "A keyboard step must preserve Fit Width zoom")
         view.clearContinuousReadingStep()
+        view.panReadingViewport(by: CGSize(width: 0, height: -20))
+        try await Task.sleep(for: .milliseconds(120))
+        let wide = view.scaleFactor
+        precondition(abs(portrait * 200 - wide * 260) < 2 && portrait > wide,
+                     "Manual scrolling must refit the visible row")
         view.scrollToPositionFraction(0)
         try await Task.sleep(for: .milliseconds(120))
         precondition(abs(view.scaleFactor - portrait) < 0.01 && abs(view.sidebarPageBounds!.minX) < 2)
