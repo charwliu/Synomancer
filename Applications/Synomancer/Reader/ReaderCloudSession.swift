@@ -33,7 +33,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private static let aiHistoryRecordType = "ReaderAIHistoryV1"
 
     private let library: ReaderLibrary
-    private let account: String
+    nonisolated let account: String
     // Replay once on upgrade to fetch organization records a legacy client skipped.
     private var catalogCheckpoint: String { "\(account):catalog-v6" }
     private let assets: ReaderCloudAssets

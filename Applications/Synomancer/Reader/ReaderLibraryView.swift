@@ -107,6 +107,15 @@ private struct ReaderLibraryDrops: ViewModifier {
 }
 
 private extension View {
+    func readerPresentationBoundary() -> some View {
+        #if os(iOS)
+        // Avoid deeply nested SwiftUI metadata when composing the reader's conditional views.
+        AnyView(self)
+        #else
+        self
+        #endif
+    }
+
     func collectionDropTarget(for bookID: String, drop: @escaping ([ReaderLibraryDrop]) -> Bool) -> some View {
         #if os(macOS)
         anchorPreference(key: ReaderCollectionDropFrames.self, value: .bounds) { [bookID: $0] }
@@ -632,14 +641,15 @@ struct ReaderLibraryView: View {
                         if isReadingWindow {
                             Color.clear
                         } else if usesSeparateReadingPage || filter == .notes {
-                            notesWorkspace
+                            notesWorkspace.readerPresentationBoundary()
                         } else {
-                            libraryPane
+                            libraryPane.readerPresentationBoundary()
                         }
                     }
                     ForEach(readingTabs.books) { book in
                         let isActive = selection == .book(book.id)
                         readingPane(book)
+                            .readerPresentationBoundary()
                             .environment(\.readerTabIsActive, isActive)
                             .environment(\.readerTabBar, isActive ? tabBar : nil)
                             .environment(\.readerNavigationToggle, usesWideReadingLayout ? ReaderNavigationToggle(
@@ -851,7 +861,7 @@ struct ReaderLibraryView: View {
     }
 
     private var librarySheets: some View {
-        readerContent
+        readerContent.readerPresentationBoundary()
 #if os(iOS)
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif

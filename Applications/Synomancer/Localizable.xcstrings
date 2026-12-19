@@ -1,6 +1,36 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Turn on iCloud Drive for Synomancer to sync book files." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请为 Synomancer 开启 iCloud 云盘以同步书籍文件。"
+          }
+        }
+      }
+    },
+    "The work folder stores Notes and Translations. Books and Inbox are in Synomancer’s iCloud Drive folder." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作目录保存 Notes 和 Translations。Books 和 Inbox 位于 iCloud 云盘中的 Synomancer 资料库。"
+          }
+        }
+      }
+    },
+    "Synomancer syncs books and reading progress across devices signed in to the same Apple Account. The sync library uses Synomancer’s folder in iCloud Drive automatically." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在登录同一 Apple 账户的设备间同步书籍和阅读进度。同步书库会自动使用 iCloud 云盘中的 Synomancer 资料库。"
+          }
+        }
+      }
+    },
     "" : {
       "shouldTranslate" : false
     },

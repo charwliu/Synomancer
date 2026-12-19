@@ -1157,7 +1157,7 @@ actor ReaderLibrary {
         return try result.map { value in
             var location = value
             location.url = try? ReaderMarkdownWorkspace.resolve(value.bookmark)
-            if value.id.isEmpty, location.url != nil, try database.workDirectoryBookmark() != nil {
+            if value.id.isEmpty, location.url != nil {
                 location.siblingInbox = try linkedBookFolder()?.siblingInbox
             }
             return location
@@ -1201,7 +1201,7 @@ actor ReaderLibrary {
         }
         if let bookmark = try database.bookFolderBookmark(), let primary = try? ReaderMarkdownWorkspace.resolve(bookmark),
            ReaderBookFolder.conflictsWithInbox(
-            folder, primary: primary, siblingInbox: try storedWorkDirectory()?.appending(path: "Inbox")
+            folder, primary: primary, siblingInbox: try bookWorkspace()?.appending(path: "Inbox")
         ) {
             throw ReaderFailure.storage(String(appLocalized: "此目录已用作分类存储位置。"))
         }
@@ -5006,14 +5006,55 @@ actor ReaderLibrary {
 
     func workDirectory() throws -> URL? {
         guard let root = try storedWorkDirectory() else { return nil }
-        let access = ReaderImportSource(root)
-        defer { withExtendedLifetime(access) {} }
-        _ = try Self.prepareSiblingInbox(in: root)
+        if try store().iCloudBookDirectoryBookmark() == nil {
+            let access = ReaderImportSource(root)
+            defer { withExtendedLifetime(access) {} }
+            _ = try Self.prepareSiblingInbox(in: root)
+        }
         return root
     }
 
     private func storedWorkDirectory() throws -> URL? {
         try store().workDirectoryBookmark().map(ReaderMarkdownWorkspace.resolve)
+    }
+
+    func iCloudBookDirectory() throws -> URL? {
+        try store().iCloudBookDirectoryBookmark().map(ReaderMarkdownWorkspace.resolve)
+    }
+
+    private func bookWorkspace() throws -> URL? {
+        try iCloudBookDirectory() ?? storedWorkDirectory()
+    }
+
+    func useICloudBookDirectory(in container: URL, account: String? = nil) throws {
+        try Task.checkCancellation()
+        guard customRoot != nil || (account != nil && account == partition) else { throw ReaderFailure.cloudAccountChanged }
+        guard !changingWorkDirectory else { throw ReaderBookFolder.Failure.unavailable }
+        let directory = try Self.workSubdirectory("Documents", in: container)
+        let books = try Self.workSubdirectory("Books", in: directory)
+        let inbox = try Self.workSubdirectory("Inbox", in: directory)
+        let database = try store()
+        let previousBooks = try database.bookFolderBookmark()
+        if (try? iCloudBookDirectory()?.standardizedFileURL) == directory,
+           (try? previousBooks.map(ReaderMarkdownWorkspace.resolve)?.standardizedFileURL) == books { return }
+
+        try checkPrimaryLocation(books, siblingInbox: inbox)
+        guard try database.pendingMoves().isEmpty else {
+            throw ReaderFailure.storage(String(appLocalized: "请先完成书籍移动，再切换工作目录。"))
+        }
+        // Only copy cataloged originals and revisions from the primary book folder.
+        let paths = try database.workBookPaths(at: "")
+        if !paths.isEmpty {
+            let previousWorkspace = try bookWorkspace().map(ReaderImportSource.init)
+            defer { withExtendedLifetime(previousWorkspace) {} }
+            let previousInbox = try previousWorkspace.map { try Self.prepareSiblingInbox(in: $0.url) }
+            try copyWorkBooks(from: previousBooks, to: books, paths: paths, includeInbox: false,
+                              sourceInbox: previousInbox, destinationInbox: inbox)
+        }
+        try Task.checkCancellation()
+        try database.setICloudBookDirectory(ReaderMarkdownWorkspace.makeBookmark(directory),
+                                           books: ReaderBookFolder.bookmark(for: books, writable: true))
+        bookFolders.removeAll()
     }
 
     func setWorkDirectory(_ root: URL) async throws {
@@ -5032,11 +5073,12 @@ actor ReaderLibrary {
         let partition = partitionRevision
         let database = try store()
         let rootBookmark = try ReaderMarkdownWorkspace.makeBookmark(root)
-        let books = try Self.workSubdirectory("Books", in: directory)
+        let cloudBooks = try database.iCloudBookDirectoryBookmark()
+        let books = cloudBooks == nil ? try Self.workSubdirectory("Books", in: directory) : nil
         let notes = try Self.workSubdirectory("Notes", in: directory)
         let translations = try Self.workSubdirectory("Translations", in: directory)
-        let siblingInbox = try Self.prepareSiblingInbox(in: directory)
-        try checkPrimaryLocation(books, siblingInbox: siblingInbox)
+        let siblingInbox = books == nil ? nil : try Self.prepareSiblingInbox(in: directory)
+        if let books { try checkPrimaryLocation(books, siblingInbox: siblingInbox) }
 
         let previousBooks = try database.bookFolderBookmark()
         let previousNotes = try database.markdownFolderBookmark()
@@ -5057,18 +5099,22 @@ actor ReaderLibrary {
         guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
 
         let categories = try database.categoryLocations()
-        let paths = try database.workBookPaths(at: "")
-        guard try database.pendingMoves().isEmpty else {
-            throw ReaderFailure.storage(String(appLocalized: "请先完成书籍移动，再切换工作目录。"))
+        var primaryPaths: Set<String>?
+        if let books {
+            let paths = try database.workBookPaths(at: "")
+            guard try database.pendingMoves().isEmpty else {
+                throw ReaderFailure.storage(String(appLocalized: "请先完成书籍移动，再切换工作目录。"))
+            }
+            let previousWorkspace = try storedWorkDirectory().map(ReaderImportSource.init)
+            defer { withExtendedLifetime(previousWorkspace) {} }
+            let previousInbox = try previousWorkspace.map { try Self.prepareSiblingInbox(in: $0.url) }
+            try copyWorkBooks(from: previousBooks, to: books, paths: paths, includeInbox: database.inboxEnabled(),
+                              sourceInbox: previousInbox, destinationInbox: siblingInbox)
+            primaryPaths = paths
         }
-        let previousWorkspace = try storedWorkDirectory().map(ReaderImportSource.init)
-        defer { withExtendedLifetime(previousWorkspace) {} }
-        let previousInbox = try previousWorkspace.map { try Self.prepareSiblingInbox(in: $0.url) }
-        try copyWorkBooks(from: previousBooks, to: books, paths: paths, includeInbox: database.inboxEnabled(),
-                          sourceInbox: previousInbox, destinationInbox: siblingInbox)
         var categoryBookmarks = [String: Data]()
         var categoryPaths = [String: Set<String>]()
-        let writableCategories = categories.filter { $0.writable && !$0.isExternalSource }
+        let writableCategories = books == nil ? [] : categories.filter { $0.writable && !$0.isExternalSource }
         if !writableCategories.isEmpty {
             let categoryRoot = try Self.workSubdirectory("Book Categories", in: directory)
             for category in writableCategories {
@@ -5092,8 +5138,10 @@ actor ReaderLibrary {
                 }
             }
         }
-        try ReaderBookFolder.withInbox(in: books, siblingInbox: siblingInbox) { _ in }
-        let booksBookmark = try ReaderBookFolder.bookmark(for: books, writable: true)
+        let booksBookmark = try books.map { books in
+            try ReaderBookFolder.withInbox(in: books, siblingInbox: siblingInbox) { _ in }
+            return try ReaderBookFolder.bookmark(for: books, writable: true)
+        }
         let notesBookmark = try ReaderMarkdownWorkspace.makeBookmark(notes)
         let translationsBookmark = try ReaderMarkdownWorkspace.makeBookmark(translations)
         let translationDatabase = try AgentRunDatabase(url: translationLocation.url)
@@ -5103,9 +5151,9 @@ actor ReaderLibrary {
                                           categories: categoryBookmarks, preserveNoteFiles: previousNotes != nil) {
                 guard try database.bookFolderBookmark() == previousBooks,
                       try database.markdownFolderBookmark() == previousNotes,
-                      try database.workBookPaths(at: "") == paths,
+                      try database.iCloudBookDirectoryBookmark() == cloudBooks,
+                      try primaryPaths.map({ try database.workBookPaths(at: "") == $0 && database.pendingMoves().isEmpty }) ?? true,
                       try database.categoryLocations() == categories,
-                      try database.pendingMoves().isEmpty,
                       try categoryPaths.allSatisfy({ try database.workBookPaths(at: $0.key) == $0.value }) else {
                     throw ReaderFailure.storage(String(appLocalized: "工作目录内容在切换期间发生变化，请重试。"))
                 }
@@ -5497,11 +5545,11 @@ actor ReaderLibrary {
         bookFolders[""] = nil
     }
 
-    func bookFolderLocation() throws -> String? {
+    func bookFolderLocation() throws -> URL? {
         guard let folder = try linkedBookFolder() else { return nil }
-        if let inbox = folder.siblingInbox { return inbox.path }
-        let suffix = try store().inboxEnabled() ? "/Inbox" : "（只读）"
-        return folder.access.url.path + suffix
+        if let inbox = folder.siblingInbox { return inbox }
+        if try store().inboxEnabled() { return folder.access.url.appending(path: "Inbox") }
+        return folder.access.url
     }
 
     func unlinkBookFolder() throws {
@@ -6404,12 +6452,12 @@ actor ReaderLibrary {
         // A bookmark can follow a category moved into the primary Inbox after setup.
         if !location.isEmpty, let primary = try store().bookFolderBookmark(),
            let root = try? ReaderMarkdownWorkspace.resolve(primary),
-           ReaderBookFolder.conflictsWithInbox(url, primary: root, siblingInbox: try storedWorkDirectory()?.appending(path: "Inbox")) {
+           ReaderBookFolder.conflictsWithInbox(url, primary: root, siblingInbox: try bookWorkspace()?.appending(path: "Inbox")) {
             bookFolders[location] = nil
             throw ReaderBookFolder.Failure.unavailable
         }
         if let cached = bookFolders[location], cached.bookmark == bookmark, cached.access.url == url { return cached }
-        let workspace = location.isEmpty ? try storedWorkDirectory().map(ReaderImportSource.init) : nil
+        let workspace = location.isEmpty ? try bookWorkspace().map(ReaderImportSource.init) : nil
         let inbox = try workspace.map { try Self.prepareSiblingInbox(in: $0.url) }
         let folder = FolderAccess(bookmark: bookmark, access: ReaderImportSource(url, folderAccess: workspace),
                                   location: location, siblingInbox: inbox)

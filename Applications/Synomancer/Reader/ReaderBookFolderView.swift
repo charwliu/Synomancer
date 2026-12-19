@@ -112,7 +112,7 @@ struct ReaderBookFolderView: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(entry.title).lineLimit(2)
                                             if let url = listing.url(for: entry) {
-                                                Text(verbatim: url.path)
+                                                Text(verbatim: url.userVisiblePath)
                                                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                             } else if !entry.parent.isEmpty {
                                                 Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -201,7 +201,7 @@ struct ReaderBookFolderView: View {
             }
             Button("取消", role: .cancel) {}
         } message: { request in
-            Text("将「\(request.entry.filename)」移至 \(request.category.destination?.path ?? "")。核验成功后移除原位置的文件，保留阅读进度和批注。同名异版会自动改名。")
+            Text("将「\(request.entry.filename)」移至 \(request.category.destination?.userVisiblePath ?? "")。核验成功后移除原位置的文件，保留阅读进度和批注。同名异版会自动改名。")
         }
         .onChange(of: query) { selection.removeAll() }
         .onChange(of: formatFilter) { selection.removeAll() }
@@ -303,7 +303,7 @@ struct ReaderShelfRenewalView: View {
                 .font(.callout).foregroundStyle(.secondary)
             Button("选择原书架目录…") { choosing = true }.disabled(work != nil)
             if let review {
-                Text(verbatim: review.root.path).font(.caption).textSelection(.enabled)
+                Text(verbatim: review.root.userVisiblePath).font(.caption).textSelection(.enabled)
                 Text("已核验 \(review.verified) / \(review.entries.count) 本原件").font(.headline)
                 List(review.entries) { item in
                     HStack {
@@ -413,7 +413,7 @@ struct ReaderImportPreview: View {
                     Text(verbatim: item.source.url.lastPathComponent).font(.headline)
                     if let actual = item.registeredURL {
                         Text("已登记原件").foregroundStyle(.secondary)
-                        Text(verbatim: actual.path).font(.caption).textSelection(.enabled)
+                        Text(verbatim: actual.userVisiblePath).font(.caption).textSelection(.enabled)
                         Toggle("移动已登记原件，核验成功后移除旧文件", isOn: Binding(
                             get: { moving.contains(item.id) },
                             set: { if $0 { moving.insert(item.id) } else { moving.remove(item.id) } }
@@ -423,14 +423,14 @@ struct ReaderImportPreview: View {
                         Text("复用原件，保留当前位置").foregroundStyle(.secondary)
                     } else if item.inPlace != nil && item.existing == nil {
                         Text("原地登记").foregroundStyle(.secondary)
-                        Text(verbatim: item.source.url.path).font(.caption).textSelection(.enabled)
+                        Text(verbatim: item.source.url.userVisiblePath).font(.caption).textSelection(.enabled)
                     } else {
                         Picker("存储位置", selection: Binding(get: { overrides[item.id] ?? (plan.items.count > 1 ? "default" : batch) },
                                                            set: { overrides[item.id] = $0 == "default" ? nil : $0 })) {
                             if plan.items.count > 1 { Text("跟随默认分类").tag("default") }
                             choices
                         }
-                        if let path = destination(item)?.destination?.path {
+                        if let path = destination(item)?.destination?.userVisiblePath {
                             Text(verbatim: path).font(.caption).textSelection(.enabled)
                         } else {
                             Text("请选择与原位置不同的可用目录，或在设置中恢复授权。").foregroundStyle(.orange)

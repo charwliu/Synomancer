@@ -104,9 +104,9 @@ struct ReaderBackupView: View {
             }
             if let folder = destination(preview), let root = folder.url, let originals = folder.destination {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("原件 · \(originals.path)")
+                    Text("原件 · \(originals.userVisiblePath)")
                     if !preview.restoredCatalog.revisions.isEmpty || !preview.restoredCatalog.editions.isEmpty {
-                        Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).path)")
+                        Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).userVisiblePath)")
                     }
                     Text("同名且内容一致时复用，否则另存。恢复成功后，备份中的书籍改为从此目录读取，原位置的文件会保留。")
                     Text("冲突选项只影响书库记录。中断后可重新打开同一备份，选择相同目录重试。")

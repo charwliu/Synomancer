@@ -23,9 +23,11 @@ struct SettingsView: View {
     var localModels: [LanguageModelSD]
     var voices: [AVSpeechSynthesisVoice]
     
+    #if os(macOS)
     @AppStorage(LocalChatPreferences.enabledKey) private var mtpEnabled = LocalChatPreferences.defaultMTP
     @AppStorage(LocalChatPreferences.temperatureKey) private var localTemperature = LocalChatPreferences.defaultTemperature
     @AppStorage(LocalChatOutputLimit.key) private var localChatOutputLimit = LocalChatOutputLimit.defaultValue
+    #endif
     @AppStorage("appleIntelligenceEffectEnabled") private var intelligenceEffectEnabled = true
     private let interfaceLanguage = AppInterfaceLanguageSettings.shared
     @State private var deleteConversationsDialog = false
@@ -33,7 +35,7 @@ struct SettingsView: View {
     @State private var selectedTab = SettingsTab.general
 
     private enum SettingsTab: Hashable {
-        case general, library, models, openAI, speech, localAPI
+        case general, library, models, speech, localAPI
     }
 
     var body: some View {
@@ -62,9 +64,6 @@ struct SettingsView: View {
                     .tabItem { Label("Library", systemImage: "books.vertical") }.tag(SettingsTab.library)
                 modelSettings
                     .tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsTab.models)
-                Form { OpenAISettings(refreshModels: refreshModels, state: openAISettings) }
-                    .formStyle(.grouped)
-                    .tabItem { Label("OpenAI", systemImage: "network") }.tag(SettingsTab.openAI)
                 speechSettings
                     .tabItem { Label("Speech", systemImage: "waveform") }.tag(SettingsTab.speech)
                 Form { LocalChatAPISettings() }
@@ -114,6 +113,8 @@ struct SettingsView: View {
 
     private var modelSettings: some View {
         Form {
+            OpenAISettings(refreshModels: refreshModels, state: openAISettings)
+            #if os(macOS)
             HuggingFaceSettings(onDownloadComplete: refreshModels)
             Section("Chat Models") {
                 Button("Refresh Models", action: refreshModels)
@@ -154,6 +155,7 @@ struct SettingsView: View {
                 Text("MTP 需要温度为 0 且模型带有草稿权重。每条本地回答下方会显示实际状态和草稿接受数。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            #endif
             Section("System prompt") {
                 TextEditor(text: $systemPrompt).font(.system(size: 13))
                     .frame(minHeight: 120).multilineTextAlignment(.leading)

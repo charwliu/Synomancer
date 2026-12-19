@@ -197,6 +197,10 @@ final class ReaderDatabase {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 bookmark BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reader_icloud_book_directory (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                bookmark BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_markdown_files (
                 note_id TEXT PRIMARY KEY NOT NULL,
                 revision_id TEXT,
@@ -432,12 +436,35 @@ final class ReaderDatabase {
         }
     }
 
-    func setWorkDirectory(_ root: Data, books: Data, notes: Data, categories: [String: Data],
+    func iCloudBookDirectoryBookmark() throws -> Data? {
+        try withStatement("SELECT bookmark FROM reader_icloud_book_directory WHERE id = 1") {
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return data($0, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+    }
+
+    func setICloudBookDirectory(_ directory: Data, books: Data) throws {
+        try transaction {
+            for (table, bookmark) in [("reader_icloud_book_directory", directory), ("reader_book_folder", books)] {
+                try withStatement("INSERT OR REPLACE INTO \(table) (id, bookmark) VALUES (1, ?)") {
+                    try bind(bookmark, at: 1, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+            }
+            try execute("INSERT OR IGNORE INTO reader_inbox_config VALUES (1)")
+        }
+    }
+
+    func setWorkDirectory(_ root: Data, books: Data?, notes: Data, categories: [String: Data],
                           preserveNoteFiles: Bool, validate: () throws -> Void) throws {
         try transaction {
             try validate()
-            for (table, bookmark) in [("reader_work_directory", root), ("reader_book_folder", books),
-                                      ("reader_markdown_folder", notes)] {
+            var bookmarks = [("reader_work_directory", root), ("reader_markdown_folder", notes)]
+            if let books { bookmarks.append(("reader_book_folder", books)) }
+            for (table, bookmark) in bookmarks {
                 try withStatement("INSERT OR REPLACE INTO \(table) (id, bookmark) VALUES (1, ?)") {
                     try bind(bookmark, at: 1, $0)
                     guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
@@ -450,7 +477,7 @@ final class ReaderDatabase {
                     guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
                 }
             }
-            try execute("INSERT OR IGNORE INTO reader_inbox_config VALUES (1)")
+            if books != nil { try execute("INSERT OR IGNORE INTO reader_inbox_config VALUES (1)") }
             if !preserveNoteFiles { try execute("DELETE FROM reader_markdown_files") }
         }
     }
@@ -757,6 +784,7 @@ final class ReaderDatabase {
 
     func setBookFolderBookmark(_ bookmark: Data?, keepFiles: Bool, writable: Bool = false) throws {
         try transaction {
+            try execute("DELETE FROM reader_icloud_book_directory")
             try execute("DELETE FROM reader_inbox_config")
             if writable && bookmark != nil { try execute("INSERT INTO reader_inbox_config VALUES (1)") }
             if !keepFiles { try execute("DELETE FROM reader_located_revisions WHERE location=''") }

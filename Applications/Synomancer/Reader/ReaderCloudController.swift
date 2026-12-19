@@ -16,9 +16,12 @@ final class ReaderCloudController {
     static let containerIdentifier = "iCloud.com.synomancer.notebook"
     private static let enabledKey = "readerCloudSyncEnabled"
 
-    private(set) var enabled = UserDefaults.standard.bool(forKey: enabledKey)
+    private(set) var enabled = UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
     private(set) var isSyncing = false
     private(set) var status: String?
+    private(set) var bookStorageError: String?
+    private(set) var bookStorageRevision = UUID()
+    private var bookStorageReady = false
     private(set) var libraryRevision = UUID()
     private(set) var progressRevision = UUID()
     var downloading: Set<String> {
@@ -119,6 +122,8 @@ final class ReaderCloudController {
             var nextLegacyAssetAttempt: Date?
             do {
                 let session = try await sessionForAccount(token)
+                await prepareBookStorage(account: session.account, token: token)
+                guard generation == token else { return }
                 let result = try await session.synchronize()
                 guard generation == token else { return }
                 if retryNotBefore.map({ $0 <= .now }) ?? true { resetRetry() }
@@ -147,6 +152,29 @@ final class ReaderCloudController {
                 let wait = max(0.7, nextLegacyAssetAttempt.timeIntervalSinceNow)
                 scheduleSync(at: .now + .seconds(wait))
             }
+        }
+    }
+
+    private func prepareBookStorage(account: String, token: UUID) async {
+        guard generation == token, !bookStorageReady else { return }
+        let identifier = Self.containerIdentifier
+        let container = await Task.detached(priority: .utility) {
+            FileManager.default.url(forUbiquityContainerIdentifier: identifier)
+        }.value
+        guard generation == token, !Task.isCancelled else { return }
+        do {
+            guard let container else {
+                throw ReaderFailure.storage(String(appLocalized: "Turn on iCloud Drive for Synomancer to sync book files."))
+            }
+            try await ReaderLibrary.shared.useICloudBookDirectory(in: container, account: account)
+            guard generation == token else { return }
+            bookStorageReady = true
+            bookStorageError = nil
+            bookStorageRevision = UUID()
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        } catch {
+            guard generation == token else { return }
+            bookStorageError = error.localizedDescription
         }
     }
 
@@ -438,6 +466,8 @@ final class ReaderCloudController {
 
     private func disconnect() {
         generation = UUID()
+        bookStorageReady = false
+        bookStorageError = nil
         scheduled?.cancel()
         scheduled = nil
         connectionTask?.cancel()

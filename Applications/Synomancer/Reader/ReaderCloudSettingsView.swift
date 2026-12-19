@@ -8,7 +8,8 @@ struct ReaderCloudSettingsView: View {
     @State private var loadedLibraryRevision: UUID?
     var showsWorkDirectory = true
     @State private var workDirectory: URL?
-    @State private var oldBookLocation: String?
+    @State private var usesICloudBookDirectory = false
+    @State private var oldBookLocation: URL?
     @State private var updatingDirectory = false
     @State private var choosingFolder = false
     @State private var choosingBookSource = false
@@ -37,8 +38,11 @@ struct ReaderCloudSettingsView: View {
                 Divider()
             }
             Toggle("Sync Library with iCloud", isOn: Binding(get: { cloud.enabled }, set: cloud.setEnabled))
-            Text("Access this library on your Mac and iPad when both use the same Apple Account.")
+            Text("Synomancer syncs books and reading progress across devices signed in to the same Apple Account. The sync library uses Synomancer’s folder in iCloud Drive automatically.")
                 .font(.caption).foregroundStyle(.secondary)
+            if cloud.enabled, let issue = cloud.bookStorageError {
+                Text(verbatim: issue).font(.caption).foregroundStyle(.orange)
+            }
             if loadedLibraryRevision == cloud.libraryRevision, let progress {
                 LabeledContent("Pending Records", value: progress.pendingRecords.formatted())
                 LabeledContent("Pending File Transfers", value: progress.pendingFiles.formatted())
@@ -64,6 +68,7 @@ struct ReaderCloudSettingsView: View {
         .task(id: cloud.libraryRevision) {
             guard showsWorkDirectory else { return }
             workDirectory = nil
+            usesICloudBookDirectory = false
             oldBookLocation = nil
             bookSources = []
             choosingBookSource = false
@@ -74,6 +79,11 @@ struct ReaderCloudSettingsView: View {
             renewingShelf = false
             readOnlyShelf = false
             await refreshLocation(cloud.libraryRevision)
+        }
+        .onChange(of: cloud.bookStorageRevision) {
+            guard showsWorkDirectory else { return }
+            let revision = cloud.libraryRevision
+            Task { await refreshLocation(revision) }
         }
         .task(id: cloud.progressRevision) {
             let revision = cloud.libraryRevision
@@ -108,7 +118,7 @@ struct ReaderCloudSettingsView: View {
                 } label: {
                     Text(verbatim: source.name)
                     if let url = source.url {
-                        Text(verbatim: url.path(percentEncoded: false)).textSelection(.enabled)
+                        Text(verbatim: url.userVisiblePath).textSelection(.enabled)
                     }
                 }
             }
@@ -161,10 +171,8 @@ struct ReaderCloudSettingsView: View {
     private var workDirectorySettings: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("工作目录").font(.headline)
-            Text("Choose the same Synomancer folder in iCloud Drive on each device to sync book files.")
-                .font(.caption).foregroundStyle(.secondary)
             if let workDirectory {
-                Text(verbatim: workDirectory.path(percentEncoded: false))
+                Text(verbatim: workDirectory.userVisiblePath)
                     .font(.caption).textSelection(.enabled)
                 #if os(macOS)
                 Button("Show in Finder") {
@@ -172,11 +180,16 @@ struct ReaderCloudSettingsView: View {
                 }
                 #endif
             } else if let oldBookLocation {
-                LabeledContent("原书库目录", value: oldBookLocation)
+                LabeledContent("原书库目录", value: oldBookLocation.userVisiblePath + (readOnlyShelf ? "（只读）" : ""))
                     .font(.caption).textSelection(.enabled)
             }
-            Text("新书收进 Inbox，和 Books 同级。普通笔记和翻译稿分别使用 Notes 和 Translations。切换时保留原文件。")
-                .font(.caption).foregroundStyle(.secondary)
+            if usesICloudBookDirectory {
+                Text("The work folder stores Notes and Translations. Books and Inbox are in Synomancer’s iCloud Drive folder.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("新书收进 Inbox，和 Books 同级。普通笔记和翻译稿分别使用 Notes 和 Translations。切换时保留原文件。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Button(workDirectory == nil ? "选择工作目录…" : "更换工作目录…") { choosingFolder = true }
                 .disabled(updatingDirectory)
             if readOnlyShelf {
@@ -226,11 +239,13 @@ struct ReaderCloudSettingsView: View {
     private func refreshLocation(_ revision: UUID) async {
         do {
             let directory = try await ReaderLibrary.shared.workDirectory()
-            let old = directory == nil ? try? await ReaderLibrary.shared.bookFolderLocation() : nil
+            let managed = try await ReaderLibrary.shared.iCloudBookDirectory() != nil
+            let old = directory == nil && !managed ? try? await ReaderLibrary.shared.bookFolderLocation() : nil
             let legacy = try await ReaderLibrary.shared.hasReadOnlyShelf()
             let sources = try await ReaderLibrary.shared.bookFolderLocations().filter(\.isExternalSource)
             guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
             workDirectory = directory
+            usesICloudBookDirectory = managed
             oldBookLocation = old
             readOnlyShelf = legacy
             bookSources = sources
@@ -296,11 +311,11 @@ private struct ReaderDirectHistoryView: View {
                 Text("历史修订 \(catalog.revisions.count + catalog.editions.count) 份，书签与批注 \(marks(catalog)) 条")
                 if !plan.existingBook {
                     let original = plan.inPlace != nil ? plan.source.url : plan.destination?.destination
-                    Text("原件位置  \(original?.path ?? String(appLocalized: "本机书库"))").font(.caption).textSelection(.enabled)
+                    Text("原件位置  \(original?.userVisiblePath ?? String(appLocalized: "本机书库"))").font(.caption).textSelection(.enabled)
                 }
                 if !catalog.revisions.isEmpty || !catalog.editions.isEmpty {
                     let directory = plan.destination?.url?.appending(path: ReaderBookFolder.revisionFolder)
-                    Text("新增修订位置  \(directory?.path ?? String(appLocalized: "本机书库"))").font(.caption).textSelection(.enabled)
+                    Text("新增修订位置  \(directory?.userVisiblePath ?? String(appLocalized: "本机书库"))").font(.caption).textSelection(.enabled)
                 }
                 if plan.completed { Text("这批记录已归并。").foregroundStyle(.secondary) }
             }
@@ -467,17 +482,17 @@ private struct ReaderMigrationView: View {
                 }
             }
             if let folder = destination(item)?.destination {
-                Text(verbatim: folder.path).font(.caption).textSelection(.enabled)
+                Text(verbatim: folder.userVisiblePath).font(.caption).textSelection(.enabled)
             }
             DisclosureGroup("查看来源和修订") {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: item.cloudFiles.contains(item.book.id) ? String(appLocalized: "原件 · 等待从 iCloud 下载") : item.original.path)
+                    Text(verbatim: item.cloudFiles.contains(item.book.id) ? String(appLocalized: "原件 · 等待从 iCloud 下载") : item.original.userVisiblePath)
                     if !item.revisions.isEmpty, let root = destination(item)?.url {
-                        Text("修订目标 · \(root.appending(path: ReaderBookFolder.revisionFolder).path)")
+                        Text("修订目标 · \(root.appending(path: ReaderBookFolder.revisionFolder).userVisiblePath)")
                     }
                     ForEach(item.revisions.keys.sorted(), id: \.self) { id in
                         Text("修订 · \(id)")
-                        Text(verbatim: item.cloudFiles.contains(id) ? String(appLocalized: "等待从 iCloud 下载") : (item.revisionPaths[id]?.path ?? ""))
+                        Text(verbatim: item.cloudFiles.contains(id) ? String(appLocalized: "等待从 iCloud 下载") : (item.revisionPaths[id]?.userVisiblePath ?? ""))
                             .foregroundStyle(.secondary)
                     }
                 }.font(.caption).textSelection(.enabled)
@@ -602,9 +617,9 @@ struct ReaderFileAvailabilityView: View {
                                     }
                                 }
                                 if let target = destinations.first(where: { $0.id == category }), let root = target.url {
-                                    Text("原件 · \(target.destination?.path ?? "")")
+                                    Text("原件 · \(target.destination?.userVisiblePath ?? "")")
                                     if report.revision != nil {
-                                        Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).path)")
+                                        Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).userVisiblePath)")
                                     }
                                 }
                             }
@@ -659,7 +674,7 @@ struct ReaderFileAvailabilityView: View {
                 Text(verbatim: !revision && file.state == .missing ? String(appLocalized: "找不到原件") : file.state.displayName)
                     .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
             }
-            if let path = file.url?.path { Text(verbatim: path).font(.caption).textSelection(.enabled) }
+            if let path = file.url?.userVisiblePath { Text(verbatim: path).font(.caption).textSelection(.enabled) }
             HStack {
                 if file.state != .pending {
                     Button(revision ? "定位修订…" : "定位原件…") {

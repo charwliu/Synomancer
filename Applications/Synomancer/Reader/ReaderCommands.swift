@@ -129,7 +129,9 @@ final class ReaderRecentBooks {
     }
 
     func title(for entry: Entry) -> String {
-        entries.contains { $0.id != entry.id && $0.name == entry.name } ? "\(entry.name) — \(entry.folder)" : entry.name
+        guard entries.contains(where: { $0.id != entry.id && $0.name == entry.name }) else { return entry.name }
+        let folder = URL(fileURLWithPath: entry.folder, isDirectory: false).userVisiblePath
+        return "\(entry.name) — \(folder)"
     }
 }
 

@@ -550,6 +550,17 @@ struct ReaderLibraryTests {
     }
 
     private static func checkWorkInbox(in root: URL) async throws {
+        let cloudRootLabel = String(appLocalized: "iCloud Drive")
+        let macCloudRoot = URL(fileURLWithPath: "/Users/test/Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        let padCloudFolder = URL(fileURLWithPath: "/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/共享书库")
+        let appCloudInbox = URL(fileURLWithPath: "/private/var/mobile/Library/Mobile Documents/iCloud~com~synomancer~notebook/Documents/Inbox")
+        let localFolder = URL(fileURLWithPath: "/Volumes/Local/Synomancer/Books")
+        precondition(macCloudRoot.userVisiblePath == cloudRootLabel)
+        precondition(macCloudRoot.appending(path: "My Books/a #1.pdf").userVisiblePath == cloudRootLabel + "/My Books/a #1.pdf")
+        precondition(padCloudFolder.userVisiblePath == cloudRootLabel + "/共享书库")
+        precondition(appCloudInbox.userVisiblePath == cloudRootLabel + "/Synomancer/Inbox")
+        precondition(localFolder.userVisiblePath == localFolder.path)
+
         let manager = FileManager.default
         let workspace = root.appending(path: "Workspace", directoryHint: .isDirectory)
         let localLibrary = root.appending(path: "Library", directoryHint: .isDirectory)
@@ -670,6 +681,45 @@ struct ReaderLibraryTests {
         precondition(categoryAfterMove == categoryFile)
         precondition(!manager.fileExists(atPath: finalWorkspace.appending(path: "Book Categories").path))
         print("PASS writable external source keeps its ID and files, and two local catalogs find books and revisions in a shared workspace")
+
+        let container = root.appending(path: "Synomancer iCloud Container", directoryHint: .isDirectory)
+        try manager.createDirectory(at: container, withIntermediateDirectories: true)
+        try await reopened.useICloudBookDirectory(in: container)
+        let managedOriginal = try await reopened.originalForReading(sharedBook)
+        let managedRevision = try await reopened.file(for: revision)
+        let managedInbox = container.appending(path: "Documents/Inbox")
+        precondition(managedOriginal.deletingLastPathComponent().standardizedFileURL.path == managedInbox.standardizedFileURL.path)
+        let oldOriginal = finalWorkspace.appending(path: "Inbox/Across Devices.pdf")
+        precondition(manager.fileExists(atPath: oldOriginal.path))
+        let externalAfterAdoption = try await reopened.originalForReading(categoryBook)
+        precondition(externalAfterAdoption == categoryFile)
+        let newWorkDirectory = root.appending(path: "Notes and Translations", directoryHint: .isDirectory)
+        try manager.createDirectory(at: newWorkDirectory, withIntermediateDirectories: true)
+        try await reopened.setWorkDirectory(newWorkDirectory)
+        let afterMovingNotes = try await reopened.originalForReading(sharedBook)
+        precondition(afterMovingNotes == managedOriginal)
+
+        let resumed = ReaderLocation(pageIndex: 3)
+        try await reopened.savePosition(resumed, for: sharedBook.id, reachedEnd: false, readingEditionID: revision.id)
+        let newDeviceRoot = root.appending(path: "New Device Catalog", directoryHint: .isDirectory)
+        try manager.createDirectory(at: newDeviceRoot, withIntermediateDirectories: true)
+        let newDeviceDatabase = try ReaderDatabase(url: newDeviceRoot.appending(path: "Library.sqlite"))
+        try newDeviceDatabase.setBookFolderBookmark(Data([1]), keepFiles: true, writable: true)
+        let newDevice = ReaderLibrary(root: newDeviceRoot)
+        try await newDevice.useICloudBookDirectory(in: container)
+        try await newDevice.useICloudBookDirectory(in: container)
+        let freshWorkspace = try await newDevice.workDirectory()
+        precondition(freshWorkspace == nil)
+        let cloudRecords = try await reopened.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data([1])) }
+        _ = try await newDevice.applyCloudCatalogPage(cloudRecords, account: "shared-container", checkpoint: Data([1]))
+        guard let onNewDevice = try await newDevice.readingState(for: sharedBook.id)?.book else {
+            preconditionFailure("A new device could not read the synchronized catalog")
+        }
+        let openedOriginal = try await newDevice.originalForReading(onNewDevice)
+        let openedRevision = try await newDevice.synchronizedFolderRevision(revision.id, for: onNewDevice.generation)
+        precondition(openedOriginal == managedOriginal && openedRevision == managedRevision)
+        precondition(onNewDevice.primaryPosition?.location.pageIndex == resumed.pageIndex)
+        print("PASS a device with an expired empty shelf attaches the app container and opens the original and revision at the synced page")
     }
 
     private static func checkClosedBookGeneration(root: URL, first: URL, second: URL) async throws {

@@ -4,7 +4,7 @@
 
 ## App 调用 OpenAI 及兼容接口
 
-设置 → **OpenAI** 标签 → **OpenAI-compatible Services** 支持同时保存多个服务，每项独立设置。服务名称、Base URL 和密钥使用独立的带边框输入框；全局保存失败时，原因会显示在设置窗口顶部：
+在「设置 → 模型 → OpenAI 兼容服务」可以保存多个服务，每项独立设置。Mac 的同一页面还提供本地模型配置。服务名称、Base URL 和密钥各有独立输入框。全局保存失败时，设置窗口顶部会显示原因。
 
 1. 选择已有服务，或用 **Add Service** 新增；填写互不重复的 **Service name**，
    开启 **Enable this service**。同一服务的名称、地址、密钥、模型和 API 模式均独立保存。
