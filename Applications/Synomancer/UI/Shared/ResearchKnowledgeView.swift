@@ -1,4 +1,3 @@
-#if os(macOS)
 import SwiftUI
 
 struct ResearchKnowledgeView: View {
@@ -20,8 +19,10 @@ struct ResearchKnowledgeView: View {
     @State private var error: String?
     @State private var busy = false
     @State private var deleting = false
+    #if os(macOS)
     @State private var paraRequest: ReaderPARAView.Request?
     @Environment(\.openWindow) private var openWindow
+    #endif
 
     private var base: ReaderKnowledgeBase? { bases.first { $0.id == selected } }
     private var unavailable: [ReaderKnowledgeBase.Entry] {
@@ -35,12 +36,14 @@ struct ResearchKnowledgeView: View {
                 Label("本机知识库", systemImage: "books.vertical").font(.title2.bold())
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                #if os(macOS)
                 Menu("PARA 分组") {
                     Button("查看全部分组") { paraRequest = .init(member: nil, scope: scope) }
                     if let base {
                         Button("将当前知识库加入分组…") { paraRequest = .init(member: .knowledge(base.id), scope: scope) }
                     }
                 }.fixedSize().disabled(editing)
+                #endif
                 Button("完成") { dismiss() }.disabled(editing)
             }
             if let error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
@@ -52,7 +55,9 @@ struct ResearchKnowledgeView: View {
         }
         .disabled(busy)
         .padding(20)
+        #if os(macOS)
         .frame(width: 700, height: 550)
+        #endif
         .interactiveDismissDisabled(busy || editing)
         .task { await reload(preferred: nil) }
         .confirmationDialog("删除知识库和成员关系？原书和笔记将保留，关联任务将无法继续使用这些来源。",
@@ -67,6 +72,7 @@ struct ResearchKnowledgeView: View {
             }
         }
         .sheet(item: $jump) { $0 }
+        #if os(macOS)
         .sheet(item: $paraRequest) { request in
             ReaderPARAView(request: request, account: ReaderCloudController.shared.libraryRevision) { destination in
                 let account = ReaderCloudController.shared.libraryRevision
@@ -80,6 +86,7 @@ struct ResearchKnowledgeView: View {
                 }
             }
         }
+        #endif
         .onAppear { query = suggestion }
     }
 
@@ -161,7 +168,15 @@ struct ResearchKnowledgeView: View {
                                 }
                             } label: {
                                 Text(verbatim: hit.title).bold()
-                            }.buttonStyle(.link)
+                                #if os(iOS)
+                                    .foregroundStyle(.tint)
+                                #endif
+                            }
+                            #if os(macOS)
+                            .buttonStyle(.link)
+                            #else
+                            .buttonStyle(.plain)
+                            #endif
                             Spacer()
                             let added = sources.contains { $0.text == hit.text }
                             Button(added ? "已加入" : "加入研究") {
@@ -215,4 +230,3 @@ struct ResearchKnowledgeView: View {
         } catch { self.error = error.localizedDescription }
     }
 }
-#endif

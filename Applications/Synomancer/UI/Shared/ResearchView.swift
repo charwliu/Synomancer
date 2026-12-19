@@ -1,4 +1,3 @@
-#if os(macOS)
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -43,7 +42,15 @@ struct ResearchView: View {
     @State private var work: Task<Void, Never>?
     @State private var cancelRequested = false
     @State private var gateMessage = ""
+    #if os(macOS)
     @State private var translations = false
+    #else
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var archiveToExport: ResearchArchive?
+    @State private var choosingArchiveFolder = false
+    @State private var exportFile: ResearchExportFile?
+    @State private var exportingFile = false
+    #endif
     @State private var archive: ResearchArchive?
     @State private var citedPage: ReaderWebSnapshot?
     @State private var evidencePage: ReaderWebSnapshot?
@@ -54,188 +61,7 @@ struct ResearchView: View {
     @State private var feedback: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("研究与译书", systemImage: "doc.text.magnifyingglass").font(.headline)
-                Spacer()
-                Button("译书任务", systemImage: "character.book.closed") { translations = true }.disabled(work != nil)
-                if !lookups.isEmpty {
-                    Menu("补查已存储回执（\(lookups.count)）") {
-                        ForEach(lookups) { item in
-                            let label = runs.first { $0.id == item.run }?.goal ?? "已删除 · 仅对账"
-                            Button(String(label.prefix(20)) + " · " + String(item.id.uuidString.prefix(8))) {
-                                launch {
-                                    let db = try await checkedStore()
-                                    try await ResearchRemote.lookup(item, store: db)
-                                    try await reload()
-                                    feedback = "已核对用量。仅有效且获准的暂停步骤可采纳原结果。"
-                                }
-                            }
-                        }
-                    }.disabled(work != nil).help("只查询已有 OpenAI 响应，不会重新发送原文。")
-                }
-                Button("存储与清理") {
-                    launch {
-                        let db = try await checkedStore()
-                        usage = try await db.usage()
-                        cleaning = true
-                    }
-                }.disabled(work != nil)
-                Button("刷新", systemImage: "arrow.clockwise") { launch { try await reload() } }.disabled(work != nil)
-                Button("关闭") { dismiss() }.disabled(work != nil)
-            }.padding()
-            Divider()
-            HStack(spacing: 0) {
-                VStack {
-                    Button("新建研究", systemImage: "plus") { selected = nil }.padding(.top)
-                    List(runs, selection: $selected) { run in
-                        VStack(alignment: .leading) {
-                            Text(run.goal).lineLimit(2)
-                            Text(run.waitingApproval ? "等待审批" : run.phase.rawValue).font(.caption).foregroundStyle(.secondary)
-                        }.padding(.vertical, 4).tag(run.id)
-                    }
-                }.frame(width: 205).disabled(work != nil)
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let run = runs.first(where: { $0.id == selected }) {
-                            detail(run)
-                        } else {
-                            creation
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
-                }
-            }
-        }
-        .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
-        .confirmationDialog("清理已结束的研究任务？", isPresented: $cleaning, presenting: usage) { _ in
-            Button("删除列表中已完成和已取消的任务", role: .destructive) {
-                let snapshots = runs.filter(\.terminal)
-                launch {
-                    let db = try await checkedStore()
-                    try await db.clean(snapshots)
-                    selected = nil
-                    try await reload()
-                }
-            }
-        } message: { usage in
-            Text("检查点 \(usage.bytes) 字节，运行目录 \(usage.workspaceBytes) 字节，已结束 \(usage.terminal) 项。历史删除任务待核对 \(usage.pending) 个词元。已保存笔记、导出文件和未结算记录保留。")
-        }
-        .sheet(isPresented: $translations) { BookTranslationView(initial: nil) }
-        .confirmationDialog("保存网页片段到知识库", isPresented: Binding(get: { evidencePage != nil },
-            set: { if !$0 { evidencePage = nil } }), titleVisibility: .visible, presenting: evidencePage) { page in
-            ForEach(evidenceBases) { base in
-                Button(base.name) {
-                    launch {
-                        guard let scope else { throw ReaderFailure.cloudAccountChanged }
-                        let updated = try await ReaderLibrary.shared.saveWebEvidence(scope: scope, base: base, page: page)
-                        feedback = updated == base ? "已包含此网页片段。" : "已保存至「\(base.name)」。"
-                    }
-                }
-            }
-        } message: { page in
-            Text(verbatim: page.url.absoluteString + " · 只保存此片段，不重新联网。")
-        }
-        .sheet(item: $citedPage) { ReaderSnapshotView(page: $0, scope: scope) }
-        .sheet(item: $archive) { snapshot in
-            VStack {
-                ResearchArchiveDetail(archive: snapshot, scope: scope)
-                HStack {
-                    Button("取消") { archive = nil }
-                    Spacer()
-                    Button("选择保存目录") {
-                        archive = nil
-                        launch { try await exportArchive(snapshot) }
-                    }.buttonStyle(.borderedProminent)
-                }.padding()
-            }.frame(width: 650, height: 560)
-        }
-        .sheet(item: $rewriting) { run in
-            VStack(alignment: .leading) {
-                Text("改写论断 \(claimIndex + 1)").font(.headline)
-                Text("保留原分类与引用。确认后撤回旧核验，并重新核验全部论断。")
-                TextEditor(text: $revisionText).frame(height: 120)
-                HStack {
-                    Button("取消") { rewriting = nil }
-                    Spacer()
-                    Button("确认改写并重验") {
-                        rewriting = nil
-                        change(run, .rewrite(claimIndex, revisionText))
-                    }.disabled(!ResearchRun.valid(revisionText, 2048) || revisionText == run.claims[claimIndex].text)
-                }
-            }.padding().frame(width: 540)
-        }
-        .confirmationDialog("允许本次公开检索？", isPresented: Binding(get: { webApproval != nil },
-            set: { if !$0 { webApproval = nil } }), titleVisibility: .visible, presenting: webApproval) { run in
-            Button("发送检索词并读取最多两篇文章") {
-                let query = webQuery
-                launch { try await collectWeb(run, query: query) }
-            }
-        } message: { _ in
-            Text(verbatim: "将向 zh.wikipedia.org 发送以下检索词，并读取同站文章。请先检查是否包含私人资料。\n" + webQuery)
-        }
-        .sheet(item: $editing) { run in
-            VStack(alignment: .leading, spacing: 12) {
-                Text("调整来源").font(.headline)
-                if let query = run.searchQuery { Text(verbatim: "建议检索词：" + query) }
-                Text("将保留已有用量和未变的前缀引文，重新组稿和核验。保存后手动开始。")
-                ScrollView {
-                    ResearchSources(scope: scope, sources: $draft, suggestion: run.searchQuery ?? "",
-                                    hideLinked: run.needsValidation == true)
-                }
-                if let editError { Text(editError).foregroundStyle(.orange) }
-                HStack {
-                    Button("取消") { editing = nil }
-                    Spacer()
-                    Button("验证并保存") {
-                        let updated = draft
-                        launch {
-                            do {
-                                _ = try await update(run, .revise(updated))
-                                editing = nil
-                            } catch { editError = error.localizedDescription }
-                        }
-                    }.disabled(run.needsValidation != true && draft == run.sources)
-                }
-            }.padding().frame(width: 620, height: 540).disabled(work != nil).interactiveDismissDisabled(work != nil)
-        }
-        .sheet(item: $intake) { run in
-            VStack(alignment: .leading, spacing: 12) {
-                Text("确认研究任务").font(.title2.bold())
-                Text(verbatim: run.goal).bold()
-                Text(verbatim: "验收条件 · " + run.acceptance)
-                Text(verbatim: run.model + " · " + (run.remote?.endpoint.absoluteString ?? "本机 KernStride"))
-                Text("最多 \(run.budget) 轮 · \(run.limits?.seconds ?? 0) 秒 · 上下文 \(run.limits?.context ?? 0) 词元")
-                if let remote = run.remote {
-                    Text("总预算 \(remote.limit) 词元，每轮发送前单独批准。")
-                    if remote.storeResponses == true { Text("已选择由 OpenAI 存储请求与响应以便手动补查。").foregroundStyle(.orange) }
-                }
-                Text("仅可自动检索已授权的 \(Set(run.limits?.searchBases ?? []).count) 个知识库。网页取材另行确认。")
-                ScrollView {
-                    ForEach(run.sources) { source in
-                        DisclosureGroup(source.title + " · " + String(source.version.prefix(12))) {
-                            Text(verbatim: source.text).textSelection(.enabled)
-                        }
-                    }
-                }
-                HStack {
-                    Button("返回修改") { intake = nil }
-                    Spacer()
-                    Button(run.remote == nil ? "确认并在本机开始" : "确认并预览首轮") {
-                        intake = nil
-                        launch { try await start(run) }
-                    }.disabled(work != nil).buttonStyle(.borderedProminent)
-                }
-            }.padding().frame(width: 600, height: 520)
-        }
-        .sheet(item: $savingReport) { report in
-            if let scope, let store {
-                ResearchNotePreview(run: report, scope: scope, store: store) {
-                    feedback = "已保存笔记。"
-                }
-            }
-        }
-        .sheet(item: $approval) { run in approvalView(run) }
+        editorSheets
         .interactiveDismissDisabled(work != nil)
         .onChange(of: selected) { answer = "" }
         .onAppear { launch { try await reload() } }
@@ -273,6 +99,272 @@ struct ResearchView: View {
         } message: { Text(feedback ?? "") }
     }
 
+    private var researchContent: some View {
+        VStack(spacing: 0) {
+            researchToolbar
+            Divider()
+            researchWorkspace
+        }
+        #if os(macOS)
+        .frame(minWidth: 800, idealWidth: 900, minHeight: 560, idealHeight: 660)
+        #endif
+    }
+
+    private var managementSheets: some View {
+        researchContent
+        .confirmationDialog("清理已结束的研究任务？", isPresented: $cleaning, presenting: usage) { _ in
+            Button("删除列表中已完成和已取消的任务", role: .destructive) {
+                let snapshots = runs.filter(\.terminal)
+                launch {
+                    let db = try await checkedStore()
+                    try await db.clean(snapshots)
+                    selected = nil
+                    try await reload()
+                }
+            }
+        } message: { usage in
+            Text("检查点 \(usage.bytes) 字节，运行目录 \(usage.workspaceBytes) 字节，已结束 \(usage.terminal) 项。历史删除任务待核对 \(usage.pending) 个词元。已保存笔记、导出文件和未结算记录保留。")
+        }
+        #if os(macOS)
+        .sheet(isPresented: $translations) { BookTranslationView(initial: nil) }
+        #else
+        .fileImporter(isPresented: $choosingArchiveFolder, allowedContentTypes: [.folder]) { result in
+            guard let snapshot = archiveToExport else { return }
+            archiveToExport = nil
+            launch {
+                let folder = try result.get()
+                let accessing = folder.startAccessingSecurityScopedResource()
+                defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+                try await exportArchive(snapshot, to: folder)
+            }
+        }
+        .fileExporter(isPresented: $exportingFile, document: exportFile,
+                      contentTypes: [exportFile?.type ?? .data], defaultFilename: exportFile?.name) { result in
+            exportFile = nil
+            if case .failure(let error) = result { feedback = error.localizedDescription }
+        } onCancellation: {
+            exportFile = nil
+        }
+        #endif
+        .confirmationDialog("保存网页片段到知识库", isPresented: Binding(get: { evidencePage != nil },
+            set: { if !$0 { evidencePage = nil } }), titleVisibility: .visible, presenting: evidencePage) { page in
+            ForEach(evidenceBases) { base in
+                Button(base.name) {
+                    launch {
+                        guard let scope else { throw ReaderFailure.cloudAccountChanged }
+                        let updated = try await ReaderLibrary.shared.saveWebEvidence(scope: scope, base: base, page: page)
+                        feedback = updated == base ? "已包含此网页片段。" : "已保存至「\(base.name)」。"
+                    }
+                }
+            }
+        } message: { page in
+            Text(verbatim: page.url.absoluteString + " · 只保存此片段，不重新联网。")
+        }
+        .sheet(item: $citedPage) { ReaderSnapshotView(page: $0, scope: scope) }
+        .sheet(item: $archive, onDismiss: {
+            #if os(iOS)
+            if archiveToExport != nil { choosingArchiveFolder = true }
+            #endif
+        }) { snapshot in
+            VStack {
+                ResearchArchiveDetail(archive: snapshot, scope: scope)
+                HStack {
+                    Button("取消") { archive = nil }
+                    Spacer()
+                    Button("选择保存目录") {
+                        archive = nil
+                        #if os(macOS)
+                        launch { try await exportArchive(snapshot) }
+                        #else
+                        archiveToExport = snapshot
+                        #endif
+                    }.buttonStyle(.borderedProminent)
+                }.padding()
+            }.researchPanelSize(width: 650, height: 560)
+        }
+    }
+
+    private var editorSheets: some View {
+        managementSheets
+        .sheet(item: $rewriting) { run in
+            VStack(alignment: .leading) {
+                Text("改写论断 \(claimIndex + 1)").font(.headline)
+                Text("保留原分类与引用。确认后撤回旧核验，并重新核验全部论断。")
+                TextEditor(text: $revisionText).frame(height: 120)
+                HStack {
+                    Button("取消") { rewriting = nil }
+                    Spacer()
+                    Button("确认改写并重验") {
+                        rewriting = nil
+                        change(run, .rewrite(claimIndex, revisionText))
+                    }.disabled(!ResearchRun.valid(revisionText, 2048) || revisionText == run.claims[claimIndex].text)
+                }
+            }.padding().researchPanelSize(width: 540)
+        }
+        .confirmationDialog("允许本次公开检索？", isPresented: Binding(get: { webApproval != nil },
+            set: { if !$0 { webApproval = nil } }), titleVisibility: .visible, presenting: webApproval) { run in
+            Button("发送检索词并读取最多两篇文章") {
+                let query = webQuery
+                launch { try await collectWeb(run, query: query) }
+            }
+        } message: { _ in
+            Text(verbatim: "将向 zh.wikipedia.org 发送以下检索词，并读取同站文章。请先检查是否包含私人资料。\n" + webQuery)
+        }
+        .sheet(item: $editing) { run in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("调整来源").font(.headline)
+                if let query = run.searchQuery { Text(verbatim: "建议检索词：" + query) }
+                Text("将保留已有用量和未变的前缀引文，重新组稿和核验。保存后手动开始。")
+                ScrollView {
+                    ResearchSources(scope: scope, sources: $draft, suggestion: run.searchQuery ?? "",
+                                    hideLinked: run.needsValidation == true)
+                }
+                if let editError { Text(editError).foregroundStyle(.orange) }
+                HStack {
+                    Button("取消") { editing = nil }
+                    Spacer()
+                    Button("验证并保存") {
+                        let updated = draft
+                        launch {
+                            do {
+                                _ = try await update(run, .revise(updated))
+                                editing = nil
+                            } catch { editError = error.localizedDescription }
+                        }
+                    }.disabled(run.needsValidation != true && draft == run.sources)
+                }
+            }.padding().researchPanelSize(width: 620, height: 540).disabled(work != nil).interactiveDismissDisabled(work != nil)
+        }
+        .sheet(item: $intake) { intakeSheet($0) }
+        .sheet(item: $savingReport) { report in
+            if let scope, let store {
+                ResearchNotePreview(run: report, scope: scope, store: store) {
+                    feedback = "已保存笔记。"
+                }
+            }
+        }
+        .sheet(item: $approval) { run in approvalView(run) }
+    }
+
+    private func intakeSheet(_ run: ResearchRun) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("确认研究任务").font(.title2.bold())
+            Text(verbatim: run.goal).bold()
+            Text(verbatim: "验收条件 · " + run.acceptance)
+            Text(verbatim: run.model + " · " + (run.remote?.endpoint.absoluteString ?? "本机 KernStride"))
+            Text("最多 \(run.budget) 轮 · \(run.limits?.seconds ?? 0) 秒 · 上下文 \(run.limits?.context ?? 0) 词元")
+            if let remote = run.remote {
+                Text("总预算 \(remote.limit) 词元，每轮发送前单独批准。")
+                if remote.storeResponses == true { Text("已选择由 OpenAI 存储请求与响应以便手动补查。").foregroundStyle(.orange) }
+            }
+            Text("仅可自动检索已授权的 \(Set(run.limits?.searchBases ?? []).count) 个知识库。网页取材另行确认。")
+            ScrollView {
+                ForEach(run.sources) { source in
+                    let title = source.title + " · " + String(source.version.prefix(12))
+                    DisclosureGroup(title) {
+                        Text(verbatim: source.text).textSelection(.enabled)
+                    }
+                }
+            }
+            HStack {
+                Button("返回修改") { intake = nil }
+                Spacer()
+                Button(run.remote == nil ? "确认并在本机开始" : "确认并预览首轮") {
+                    intake = nil
+                    launch { try await start(run) }
+                }.disabled(work != nil).buttonStyle(.borderedProminent)
+            }
+        }.padding().researchPanelSize(width: 600, height: 520)
+    }
+
+    private var researchToolbar: some View {
+        HStack {
+            #if os(macOS)
+            Label("研究与译书", systemImage: "doc.text.magnifyingglass").font(.headline)
+            Spacer()
+            Button("译书任务", systemImage: "character.book.closed") { translations = true }.disabled(work != nil)
+            #else
+            Text("研究").font(.headline)
+            Spacer()
+            #endif
+            if !lookups.isEmpty { lookupMenu }
+            Button("存储与清理") {
+                launch {
+                    let db = try await checkedStore()
+                    usage = try await db.usage()
+                    cleaning = true
+                }
+            }.disabled(work != nil)
+            Button("刷新", systemImage: "arrow.clockwise") { launch { try await reload() } }.disabled(work != nil)
+            Button("关闭") { dismiss() }.disabled(work != nil)
+        }.padding()
+    }
+
+    private var lookupMenu: some View {
+        Menu("补查已存储回执（\(lookups.count)）") {
+            ForEach(lookups) { item in
+                let label = runs.first { $0.id == item.run }?.goal ?? "已删除 · 仅对账"
+                let title = String(label.prefix(20)) + " · " + String(item.id.uuidString.prefix(8))
+                Button(title) { lookup(item) }
+            }
+        }.disabled(work != nil).help("只查询已有 OpenAI 响应，不会重新发送原文。")
+    }
+
+    private func lookup(_ item: ResearchStore.Lookup) {
+        launch {
+            let db = try await checkedStore()
+            try await ResearchRemote.lookup(item, store: db)
+            try await reload()
+            feedback = "已核对用量。仅有效且获准的暂停步骤可采纳原结果。"
+        }
+    }
+
+    @ViewBuilder private var researchWorkspace: some View {
+        #if os(iOS)
+        if horizontalSizeClass == .compact {
+            VStack(spacing: 0) {
+                Picker("研究任务", selection: $selected) {
+                    Text("新建研究").tag(nil as UUID?)
+                    ForEach(runs) { run in
+                        Text(run.goal).tag(Optional(run.id))
+                    }
+                }.disabled(work != nil)
+                researchDetail
+            }
+        } else {
+            researchColumns
+        }
+        #else
+        researchColumns
+        #endif
+    }
+
+    private var researchColumns: some View {
+        HStack(spacing: 0) {
+            VStack {
+                Button("新建研究", systemImage: "plus") { selected = nil }.padding(.top)
+                List(runs, selection: $selected) { run in
+                    VStack(alignment: .leading) {
+                        Text(run.goal).lineLimit(2)
+                        Text(run.waitingApproval ? "等待审批" : run.phase.rawValue)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 4).tag(run.id)
+                }
+            }.frame(width: 205).disabled(work != nil)
+            Divider()
+            researchDetail
+        }
+    }
+
+    private var researchDetail: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let run = runs.first(where: { $0.id == selected }) { detail(run) }
+                else { creation }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
+        }
+    }
+
     private var chosenRemote: ResearchRun.Remote? {
         option.map { item in
             ResearchRun.Remote(service: item.service.id, endpoint: item.endpoint, limit: tokenBudget,
@@ -284,12 +376,21 @@ struct ResearchView: View {
     private var creation: some View {
         Group {
             Text("新建研究").font(.title2.bold())
+            #if os(macOS)
             Text("默认使用本机 KernStride。网页访问和远程模型分别授权。任务和资料快照保存在本机当前账户。请仅粘贴获准留存的普通文本，不要包含私密笔记或受限文档。")
                 .foregroundStyle(.secondary)
+            #else
+            Text("使用在设置中配置的 OpenAI 服务。每轮远程推理和网页访问分别确认。")
+                .foregroundStyle(.secondary)
+            #endif
             TextField("研究目标", text: $goal, axis: .vertical)
             TextField("验收条件，例如比较结论并列出证据缺口", text: $acceptance, axis: .vertical)
             Picker("推理服务", selection: $remoteID) {
+                #if os(macOS)
                 Text("本机 KernStride").tag("")
+                #else
+                if remoteOptions.isEmpty { Text("请先在设置中配置 OpenAI").tag("") }
+                #endif
                 ForEach(remoteOptions) { item in
                     Text("OpenAI · " + item.service.name + " · " + item.model).tag(item.id)
                 }
@@ -408,7 +509,9 @@ struct ResearchView: View {
                     Text(verbatim: "待查事实：" + inquiry.question)
                 }
                 Text(verbatim: "建议检索词：" + query).textSelection(.enabled)
+                #if os(macOS)
                 Button("预览中文维基百科取材…") { webQuery = query; webApproval = run }.disabled(work != nil)
+                #endif
             }
         }
         if !run.terminal && work == nil && run.attempt == nil {
@@ -424,12 +527,18 @@ struct ResearchView: View {
             }
             Button("另存脱敏运行日志…") {
                 launch {
+                    #if os(macOS)
                     let panel = NSSavePanel()
                     panel.nameFieldStringValue = "events.jsonl"
                     guard await panel.begin() == .OK, let url = panel.url else { return }
+                    #endif
                     let current = try await checkedStore().current(run)
                     let journal = try ResearchArchive.trace(current)
+                    #if os(macOS)
                     try journal.write(to: url, options: .atomic)
+                    #else
+                    showExport(journal, name: "events.jsonl")
+                    #endif
                 }
             }
             Button("仅导出状态和轨迹") { previewArchive(run, stateOnly: true) }
@@ -524,6 +633,7 @@ struct ResearchView: View {
     @ViewBuilder private func controls(_ run: ResearchRun) -> some View {
         if run.phase == .done {
             HStack {
+                #if os(macOS)
                 Button("转为代码任务…") {
                     launch {
                         let current = try await checkedStore().current(run)
@@ -542,6 +652,7 @@ struct ResearchView: View {
                         try await validate(current)
                     }
                 }
+                #endif
                 Button("导出 Markdown") { launch { try await export(run) } }
                 Button("预览追加或选存证据…") {
                     launch {
@@ -662,9 +773,13 @@ struct ResearchView: View {
         lookups = pending
         runs = latest
         remoteOptions = (try? ResearchRemote.choices()) ?? []
+        #if os(macOS)
         if option == nil { remoteID = "" }
         models = (try? await LocalChatService.shared.models(cache: SpeechCacheAccess.configuration()).map(\.id)) ?? []
         if !models.contains(model) { model = models.first ?? "" }
+        #else
+        if option == nil { remoteID = remoteOptions.first?.id ?? "" }
+        #endif
     }
 
     private func checkedStore() async throws -> ResearchStore {
@@ -747,7 +862,7 @@ struct ResearchView: View {
                         launch { try await drive(run, approvalID: digest) }
                     }.buttonStyle(.borderedProminent).disabled(estimate > remote.limit - run.tokens - run.reserved)
                 }
-            }.padding().frame(width: 650, height: 520)
+            }.padding().researchPanelSize(width: 650, height: 520)
         }
     }
 
@@ -874,35 +989,64 @@ struct ResearchView: View {
         launch {
             let current = try await checkedStore().current(run)
             if shareLocators { try await validate(current) }
+            #if os(iOS)
+            archiveToExport = nil
+            #endif
             archive = try ResearchArchive.prepare(current, stateOnly: stateOnly, shareLocators: shareLocators, includeTrace: !stateOnly)
         }
     }
 
+    #if os(macOS)
     private func exportArchive(_ snapshot: ResearchArchive) async throws {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         guard await panel.begin() == .OK, let folder = panel.url else { return }
+        try await exportArchive(snapshot, to: folder)
+    }
+    #endif
+
+    private func exportArchive(_ snapshot: ResearchArchive, to folder: URL) async throws {
         let db = try await checkedStore()
         guard let run = runs.first(where: { $0.id == snapshot.state.run_id }),
               run.revision == snapshot.state.checkpoint_seq else { throw ResearchFailure("检查点已变化，请重新预览。") }
         let current = try await db.current(run)
         if snapshot.state.locators != nil { try await validate(current) }
         try Task.checkCancellation()
+        #if os(macOS)
         let url = try snapshot.exportWorkspace(to: folder)
         feedback = "已导出 .agent_workspace/" + url.lastPathComponent + "（访达按 ⇧⌘. 显示隐藏目录）"
+        #else
+        let url = try snapshot.export(to: folder)
+        feedback = "已导出归档目录 " + url.lastPathComponent
+        #endif
     }
 
     private func export(_ run: ResearchRun) async throws {
+        let name = "Research-\(run.id.uuidString).md"
+        #if os(macOS)
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Research-\(run.id.uuidString).md"
+        panel.nameFieldStringValue = name
         guard await panel.begin() == .OK, let url = panel.url else { return }
+        #endif
         let db = try await checkedStore()
         let current = try await db.current(run)
         try await validate(current)
-        try Data(current.markdown.utf8).write(to: url, options: .atomic)
+        let data = Data(current.markdown.utf8)
+        #if os(macOS)
+        try data.write(to: url, options: .atomic)
+        #else
+        showExport(data, name: name)
+        #endif
     }
+
+    #if os(iOS)
+    private func showExport(_ data: Data, name: String) {
+        exportFile = ResearchExportFile(data: data, name: name)
+        exportingFile = true
+    }
+    #endif
 }
 
 private struct ResearchNotePreview: View {
@@ -961,7 +1105,7 @@ private struct ResearchNotePreview: View {
                 Button("保存预览内容") { save() }
                     .disabled((evidenceOnly && selected.isEmpty) || content.utf8.count > ReaderNoteRevision.maximumBodyBytes)
             }
-        }.padding().frame(width: 600, height: 550).disabled(busy)
+        }.padding().researchPanelSize(width: 600, height: 550).disabled(busy)
         .interactiveDismissDisabled(busy)
         .task {
             do { notes = try await ReaderLibrary.shared.answerTargets(scope: scope) }
@@ -1035,6 +1179,39 @@ private struct ResearchSources: View {
         .sheet(isPresented: $browsing) {
             if let scope { ResearchKnowledgeView(scope: scope, sources: $sources, suggestion: suggestion) }
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func researchPanelSize(width: CGFloat, height: CGFloat? = nil) -> some View {
+        #if os(macOS)
+        frame(width: width, height: height)
+        #else
+        frame(maxWidth: width)
+        #endif
+    }
+}
+
+#if os(iOS)
+private struct ResearchExportFile: FileDocument {
+    static let readableContentTypes: [UTType] = [.data]
+    var data: Data
+    var name: String
+    var type: UTType { UTType(filenameExtension: (name as NSString).pathExtension) ?? .data }
+
+    init(data: Data, name: String) {
+        self.data = data
+        self.name = name
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.init(data: data, name: configuration.file.preferredFilename ?? "Research")
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }
 #endif

@@ -18,6 +18,7 @@ struct SidebarView: View {
     @State private var showArchives = false
     @State private var showCodeReview = false
     @State private var showResearch = false
+    @State private var showMacTasks = false
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #else
@@ -52,10 +53,15 @@ struct SidebarView: View {
             
 #if os(macOS)
             SidebarButton(title: "研究与译书", image: "doc.text.magnifyingglass", onClick: { showResearch = true })
-                .sheet(isPresented: $showResearch) { ResearchView() }
+            macTasksButton
             SidebarButton(title: "Completions", image: "textformat.abc", onClick: {showCompletions.toggle()})
             
             SidebarButton(title: "Shortcuts", image: "keyboard.fill", onClick: {showKeyboardShortcutas.toggle()})
+#elseif os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                SidebarButton(title: "研究", image: "doc.text.magnifyingglass", onClick: { showResearch = true })
+                macTasksButton
+            }
 #endif
             
             #if os(macOS)
@@ -73,6 +79,10 @@ struct SidebarView: View {
             
         }
         .padding()
+        #if os(macOS) || os(iOS)
+        .sheet(isPresented: $showResearch) { ResearchView() }
+        .sheet(isPresented: $showMacTasks) { MacTaskTransferView() }
+        #endif
         #if !os(macOS)
         .sheet(isPresented: $showSettings) {
             Settings()
@@ -88,6 +98,11 @@ struct SidebarView: View {
 #endif
         
     }
+    #if os(macOS) || os(iOS)
+    private var macTasksButton: some View {
+        SidebarButton(title: "Mac 任务接力", image: "macbook.and.ipad", onClick: { showMacTasks = true })
+    }
+    #endif
 }
 
 #Preview {

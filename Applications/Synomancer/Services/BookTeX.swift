@@ -1,6 +1,6 @@
-#if os(macOS)
 import Foundation
 import CryptoKit
+#if os(macOS)
 import Security
 
 @objc(BookTeXProtocol)
@@ -10,6 +10,8 @@ protocol BookTeXProtocol {
     func progress(_ id: String, reply: @escaping (Int) -> Void)
     func cancel(_ id: String)
 }
+
+#endif
 
 struct TeXFailure: LocalizedError {
     let errorDescription: String?
@@ -26,6 +28,7 @@ enum BookTeX {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    #if os(macOS)
     static func requirePeer(_ connection: NSXPCConnection, identifier: String) throws {
         var code: SecCode?
         var staticCode: SecStaticCode?
@@ -45,6 +48,8 @@ enum BookTeX {
         let engineHash: String
         let driverHash: String
     }
+
+    #endif
 
     struct Input: Codable, Sendable {
         let files: [String: Data]
@@ -136,6 +141,7 @@ enum BookTeX {
         }
     }
 
+    #if os(macOS)
     struct Request: Codable, Sendable {
         let id: UUID
         let compiler: Compiler
@@ -150,5 +156,5 @@ enum BookTeX {
         var pdf: Data?
         var log = ""
     }
+    #endif
 }
-#endif

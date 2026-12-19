@@ -8,7 +8,6 @@ import UIKit
 import AppKit
 #endif
 
-#if os(macOS)
 private struct ReaderPDFMergeRequest: Identifiable {
     let id = UUID()
     let books: [ReaderBook]
@@ -45,7 +44,11 @@ private struct ReaderPDFMergeOrder: View {
             }
         }
         .padding(18)
+        #if os(macOS)
         .frame(width: 460, height: 330)
+        #else
+        .frame(maxWidth: 460, idealHeight: 330)
+        #endif
     }
 
     private func move(_ id: String, by offset: Int) {
@@ -53,7 +56,6 @@ private struct ReaderPDFMergeOrder: View {
         books.swapAt(index, index + offset)
     }
 }
-#endif
 
 private struct ReaderCollectionDrag: Codable, Transferable {
     let collectionID: String
@@ -285,12 +287,12 @@ struct ReaderLibraryView: View {
     @State private var windowWidth: CGFloat = 0
     private var chatWidth = ReaderChatSidebarWidth()
     @FocusState private var librarySearchFocused: Bool
+    #endif
     @State private var pdfMergeRequest: ReaderPDFMergeRequest?
     @State private var orderedPDFsToMerge: [ReaderBook] = []
     @State private var pdfMergeTask: Task<Void, Never>?
     @State private var mergedPDF: ReaderPDFExport?
     @State private var exportingMergedPDF = false
-    #endif
     @State private var bookCommands: ReaderCommandActions?
     @State private var positionWriter = ReaderReadingPositionWriter()
     @State private var revisionWrites = ReaderPDFRevisionWrites()
@@ -491,7 +493,6 @@ struct ReaderLibraryView: View {
 
     var body: some View {
         libraryContent
-            #if os(macOS)
             .sheet(item: $pdfMergeRequest, onDismiss: beginPDFMerge) { request in
                 ReaderPDFMergeOrder(books: request.books) { ordered in
                     orderedPDFsToMerge = ordered
@@ -506,7 +507,6 @@ struct ReaderLibraryView: View {
                 mergedPDF = nil
             }
             .onDisappear { pdfMergeTask?.cancel() }
-            #endif
             .sheet(item: $pdfScriptRequest) { ReaderPDFScriptView(request: $0) }
             .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
             .focusedSceneValue(\.readerBookCommands, bookCommands)
@@ -818,13 +818,11 @@ struct ReaderLibraryView: View {
         monitorSession = UUID()
         fileStates.removeAll()
         importFailure = nil
-        #if os(macOS)
         pdfMergeTask?.cancel()
         pdfMergeRequest = nil
         orderedPDFsToMerge.removeAll()
         exportingMergedPDF = false
         mergedPDF = nil
-        #endif
         positionWriter.cancelPending()
         revisionWrites = ReaderPDFRevisionWrites()
         noteDrafts.stopReading()
@@ -1540,14 +1538,12 @@ struct ReaderLibraryView: View {
                         #endif
                     }
                 }
-                #if os(macOS)
                 if pdfs.count >= 2, pdfs.count == ids.count {
                     Button("Merge PDFs", systemImage: "doc.on.doc") {
                         pdfMergeRequest = ReaderPDFMergeRequest(books: pdfs)
                     }
                     .disabled(pdfMergeTask != nil || exportingMergedPDF)
                 }
-                #endif
                 if !collections.isEmpty {
                     Menu("Add to Collection") {
                         ForEach(collections) { collection in
@@ -1575,7 +1571,6 @@ struct ReaderLibraryView: View {
         pdfScriptRequest = ReaderPDFScriptRequest(books: books, library: library, account: account)
     }
 
-    #if os(macOS)
     private func beginPDFMerge() {
         let scopes = orderedPDFsToMerge.map(\.generation)
         orderedPDFsToMerge.removeAll()
@@ -1601,7 +1596,6 @@ struct ReaderLibraryView: View {
             }
         }
     }
-    #endif
 
     @ViewBuilder
     private var booksView: some View {

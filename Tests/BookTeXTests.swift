@@ -6,6 +6,36 @@ struct BookTeXTests {
         do { _ = try action(); fatalError("unexpected success", line: line) } catch {}
     }
 
+    private static func checkTaskTransfer(_ input: BookTeX.Input, in directory: URL) async throws {
+        let url = directory.appending(path: "handoff.json")
+        let id = UUID()
+        let packets: [MacTaskTransfer] = [
+            .init(id: id, kind: .completion, text: "原文", instruction: "润色"),
+            .init(id: id, kind: .completionResult, text: "补全结果"),
+            .init(id: id, kind: .codeReview, text: "检查输入验证"),
+            .init(id: id, kind: .bookTeX, project: input)
+        ]
+        for packet in packets {
+            try packet.encoded().write(to: url)
+            let received = try await MacTaskTransfer.read(url)
+            precondition(received.id == id && received.kind == packet.kind)
+            precondition(received.text == packet.text && received.instruction == packet.instruction)
+            precondition(received.project?.files == packet.project?.files)
+        }
+        let tampered = String(decoding: try packets[3].encoded(), as: UTF8.self)
+            .replacingOccurrences(of: input.digest, with: "changed")
+        try Data(tampered.utf8).write(to: url)
+        do {
+            _ = try await MacTaskTransfer.read(url)
+            fatalError("Accepted a TeX request with an invalid digest")
+        } catch {}
+        reject { try MacTaskTransfer(id: id, kind: .completion, text: "原文").encoded() }
+        let oversize = String(repeating: "x", count: MacTaskTransfer.textLimit + 1)
+        reject { try MacTaskTransfer(id: id, kind: .codeReview, text: oversize).encoded() }
+        try FileManager.default.removeItem(at: url)
+        print("PASS Mac task files round trip and reject altered or oversized requests")
+    }
+
     static func main() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -22,7 +52,9 @@ struct BookTeXTests {
         reject { try BookTeX.Input(files: ["main.tex": Data([1]), "../unit-1.tex": Data()]) }
         reject { try TeXRunner.register("/bin/echo") }
         let compiler = try TeXRunner.register("/Library/TeX/texbin/xelatex")
-        let job = BookTeX.Request(id: UUID(), compiler: compiler, input: try .load(root))
+        let input = try BookTeX.Input.load(root)
+        try await checkTaskTransfer(input, in: root)
+        let job = BookTeX.Request(id: UUID(), compiler: compiler, input: input)
         let fake = BookTeX.Compiler(executable: compiler.executable, engineHash: "", driverHash: compiler.driverHash)
         reject { try TeXRunner().compile(.init(id: job.id, compiler: fake, input: job.input)) }
         let tampered = String(decoding: try JSONEncoder().encode(job.input), as: UTF8.self)
@@ -44,6 +76,16 @@ struct BookTeXTests {
         let saved = try Data(contentsOf: duplicate)
         precondition(duplicate != url && saved == original)
         try fm.removeItem(at: duplicate.deletingLastPathComponent())
+
+        let delivery = root.appending(path: "ipad-delivery")
+        try fm.createDirectory(at: delivery, withIntermediateDirectories: false)
+        reject { try BookTeXPublication.publish(result, job: job, directory: delivery) { true } }
+        reject { try BookTeXPublication.publish(result, job: job, directory: delivery, checkDirectorySource: false) { false } }
+        let received = try BookTeXPublication.publish(result, job: job, directory: delivery, checkDirectorySource: false) { true }
+        let receivedPDF = try Data(contentsOf: received)
+        precondition(receivedPDF == original)
+        try fm.removeItem(at: delivery)
+        print("PASS iPad project delivery verifies PDF and authorization without a local source directory")
 
         let package = try BookTeXPublication.prepare(result, job: job)
         let confirmation = try BookTeXPublication.prepare(result, job: job)

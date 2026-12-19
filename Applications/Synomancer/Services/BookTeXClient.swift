@@ -74,10 +74,10 @@ enum BookTeXPublication {
     }
 
     static func publish(_ result: BookTeX.Response, job: BookTeX.Request, directory: URL,
-                        authorized: () throws -> Bool) throws -> URL {
+                        checkDirectorySource: Bool = true, authorized: () throws -> Bool) throws -> URL {
         func checkAccess() throws {
             try Task.checkCancellation()
-            guard try authorized(), try BookTeX.Input.load(directory).digest == job.input.digest else {
+            guard try authorized(), try (!checkDirectorySource || BookTeX.Input.load(directory).digest == job.input.digest) else {
                 throw TeXFailure("源文件或编译授权已变化，请重新选择工程。")
             }
         }

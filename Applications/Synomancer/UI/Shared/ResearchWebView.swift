@@ -1,4 +1,3 @@
-#if os(macOS)
 import SwiftUI
 
 struct ResearchWebView: View {
@@ -31,6 +30,7 @@ struct ResearchWebView: View {
                 }
                 Button("完成") { dismiss() }
             }
+            #if os(macOS)
             Text("每次访问单独确认。只发送下方的检索词或地址，不发送研究目标、知识库和对话。不会跟随重定向。")
                 .foregroundStyle(.secondary)
             HStack {
@@ -42,6 +42,10 @@ struct ResearchWebView: View {
                     Button(url.lastPathComponent) { address = url.absoluteString; page = nil; links = [] }
                 }.frame(height: 130)
             }
+            #else
+            Text("每次访问单独确认。只发送下方的网址。")
+                .foregroundStyle(.secondary)
+            #endif
             HStack {
                 TextField("https://…", text: $address)
                 Button("预览网页请求") { prepare(false) }
@@ -53,7 +57,10 @@ struct ResearchWebView: View {
                 Spacer()
             }
         }
-        .padding(20).frame(width: 680, height: 540)
+        .padding(20)
+        #if os(macOS)
+        .frame(width: 680, height: 540)
+        #endif
         .onDisappear { work?.cancel() }
         .sheet(item: $request) { item in
             VStack(alignment: .leading, spacing: 14) {
@@ -65,7 +72,10 @@ struct ResearchWebView: View {
                     Button("取消") { request = nil }
                     Button("仅允许这一次") { request = nil; load(item) }.buttonStyle(.borderedProminent)
                 }
-            }.padding().frame(width: 540, height: 280)
+            }.padding()
+            #if os(macOS)
+            .frame(width: 540, height: 280)
+            #endif
         }
         .onAppear { query = suggestion }
     }
@@ -120,4 +130,3 @@ struct ResearchWebView: View {
         }
     }
 }
-#endif
