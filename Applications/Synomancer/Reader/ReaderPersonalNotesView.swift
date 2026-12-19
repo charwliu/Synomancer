@@ -3862,7 +3862,8 @@ private struct ReaderNoteEditor: View {
             return editing.replaceMarkdown(edit.markdown, expecting: edit.original,
                                            selection: [NSRange(location: edit.caret, length: 0)])
         }, noteViewport: previewViewport, viewportRestoration: viewportRestoration,
-                                  focusChanged: { if preview { editorFocusChanged($0) } })
+                                  focusChanged: { if preview { editorFocusChanged($0) } },
+                                  publishesReadingCommands: true)
         // The passage can become stale on the first edit. Only a new navigation request should remount the editor.
         .id(searchFocus?.id)
     }

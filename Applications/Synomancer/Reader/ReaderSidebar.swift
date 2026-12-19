@@ -159,18 +159,17 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.layoutDirection) private var layoutDirection
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
+    @Environment(\.readerPDFToolbarVisible) private var pdfToolbarVisible
     @Environment(\.readerPDFUsesSharedToolbar) private var usesSharedPDFToolbar
     @Environment(\.readerPDFSidebarInsets) private var pdfSidebarInsets
-    @Environment(\.readerPDFModeToolbarHeight) private var sharedModeToolbarHeight
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
     private var pdfSidebarInsetsChanged: ((ReaderPDFSidebarInsets) -> Void)?
-    private var pdfModeToolbarHeight: Binding<CGFloat>?
+    private var toolbarPosition: ReaderPDFToolbarPosition = .top
     #endif
     @State private var size = CGSize.zero
     @State private var preferredWidth: CGFloat?
     #if os(macOS)
-    @State private var localModeToolbarHeight: CGFloat = 0
     private var chatWidth = ReaderChatSidebarWidth()
     #endif
     #if os(macOS)
@@ -243,17 +242,15 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     #if os(macOS)
     func reportingPDFSidebarInsets(to report: @escaping (ReaderPDFSidebarInsets) -> Void,
-                                   toolbarHeight: Binding<CGFloat>) -> Self {
+                                   toolbarPosition: ReaderPDFToolbarPosition) -> Self {
         var layout = self
         layout.pdfSidebarInsetsChanged = report
-        layout.pdfModeToolbarHeight = toolbarHeight
+        layout.toolbarPosition = toolbarPosition
         return layout
     }
 
-    private var modeToolbarHeight: CGFloat { usesSharedPDFToolbar ? sharedModeToolbarHeight : localModeToolbarHeight }
-
     private var pdfReaderColumn: some View {
-        let top = modeToolbarHeight
+        let modeTools = isActive && publishesSplitToolbar ? documentToolOptions : nil
         let localSection = showsLocalPanel && isVisible && width > 0 ? section : nil
         let leadingSection = usesLeadingDocumentPanel ? localSection : nil
         let trailingSection = usesLeadingDocumentPanel ? nil : localSection
@@ -265,12 +262,18 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
         return readerColumn
             .environment(\.layoutDirection, layoutDirection)
+            // Reserve space in the document only. Panels continue to the main toolbar.
+            .padding(toolbarPosition.edge, modeTools == nil ? 0 : ReaderPDFToolbarPosition.thickness)
+            .overlay(alignment: toolbarPosition.alignment) {
+                modeTools
+                    .padding(.leading, insets.leading)
+                    .padding(.trailing, insets.trailing)
+            }
             .onChange(of: insets, initial: true) { _, insets in pdfSidebarInsetsChanged?(insets) }
             .overlay(alignment: .leading) {
                 if let leadingSection {
                     panelColumn(leadingSection, leading: true)
                         .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
-                        .padding(.top, top)
                 }
             }
             .overlay(alignment: .trailing) {
@@ -283,7 +286,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     if let trailingSection { panelColumn(trailingSection, leading: false) }
                 }
                 .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
-                .padding(.top, top)
             }
     }
     #endif
@@ -301,21 +303,15 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             #if os(macOS)
             if placesDocumentToolbarAboveColumns && isActive && !usesSharedPDFToolbar {
                 documentToolbar(statusBarInset: 0)
+                    .frame(height: pdfToolbarVisible ? nil : 0)
+                    .clipped()
+                    .allowsHitTesting(pdfToolbarVisible)
+                    .accessibilityHidden(!pdfToolbarVisible)
             }
             #endif
             #if os(macOS)
             if placesDocumentToolbarAboveColumns {
                 pdfReaderColumn
-                    .onChange(of: modeToolbarHeight, initial: true) { _, height in
-                        pdfModeToolbarHeight?.wrappedValue = height
-                    }
-                    .overlay(alignment: .top) {
-                        if isActive, !usesSharedPDFToolbar, let documentToolOptions {
-                            documentToolOptions
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { localModeToolbarHeight = $0 }
-                                .onDisappear { localModeToolbarHeight = 0 }
-                        }
-                    }
             } else {
                 readerAndPanels
             }
@@ -330,9 +326,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .preference(key: ReaderPDFSplitToolbar.self, value: publishesSplitToolbar && usesSharedPDFToolbar
                     && placesDocumentToolbarAboveColumns && isVisible
                     ? [(pane?.side ?? .primary): AnyView(documentToolbar(statusBarInset: 0))] : [:])
-        .preference(key: ReaderPDFSplitModeToolbar.self,
-                    value: publishesSplitToolbar && usesSharedPDFToolbar && isVisible
-                        ? documentToolOptions.map { [(pane?.side ?? .primary): $0] } ?? [:] : [:])
         .preference(key: ReaderPDFSplitNavigation.self, value: splitNavigation)
         #endif
         .overlay {
@@ -887,21 +880,23 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             set: { if let value = $0 { section = value } }
         )
         return VStack(spacing: 0) {
-            if placesDocumentToolbarAboveColumns && (current.isPublicationNavigation || current == .pages) {
-                documentSidebarHeader(current, selection: selected)
-            } else {
-                sidebarHeader(current, compact: compact, showsSections: showsSections, close: close)
-                if !compact && showsSections {
-                    Picker("Reader Sections", selection: selected) {
-                        ForEach(sections) { item in
-                            Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(Optional(item))
+            if !placesDocumentToolbarAboveColumns || current != .search {
+                if placesDocumentToolbarAboveColumns && (current.isPublicationNavigation || current == .pages) {
+                    documentSidebarHeader(current, selection: selected)
+                } else {
+                    sidebarHeader(current, compact: compact, showsSections: showsSections, close: close)
+                    if !compact && showsSections {
+                        Picker("Reader Sections", selection: selected) {
+                            ForEach(sections) { item in
+                                Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(Optional(item))
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .padding(10)
                     }
-                    .pickerStyle(.segmented)
-                    .padding(10)
                 }
+                Divider()
             }
-            Divider()
             panel(current) {}
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1536,7 +1531,7 @@ struct ReaderBookmarkPanel {
                 }) { bookmark in
                     Group {
                         if interactive, let editingBookmark, editingBookmark.wrappedValue == bookmark.id, let rename {
-                            ReaderBookmarkTitleEditor(title: displayTitle(bookmark, chapter: publicationDetails?(bookmark.location).chapter),
+                            ReaderSidebarTitleEditor(title: displayTitle(bookmark, chapter: publicationDetails?(bookmark.location).chapter),
                                                       isSelected: selectedBookmark?.wrappedValue == bookmark.id,
                                                       save: { rename(bookmark.id, $0) }, close: {
                                 if editingBookmark.wrappedValue == bookmark.id { editingBookmark.wrappedValue = nil }
@@ -1649,29 +1644,38 @@ struct ReaderPageBookmarkButton: View {
 }
 #endif
 
-private struct ReaderBookmarkTitleEditor: View {
+struct ReaderSidebarTitleEditor: View {
+    let prompt: LocalizedStringKey
+    let identifier: String
     @State private var title: String
-    private let originalTitle: String
+    private let originalTitle: String?
     @State private var finished = false
     @FocusState private var focused: Bool
     let isSelected: Bool
     let save: (String) -> Void
     let close: () -> Void
 
-    init(title: String, isSelected: Bool, save: @escaping (String) -> Void, close: @escaping () -> Void) {
+    init(title: String, isSelected: Bool, isNew: Bool = false, prompt: LocalizedStringKey = "Bookmark Name",
+         identifier: String = "ReaderBookmarkName", save: @escaping (String) -> Void, close: @escaping () -> Void) {
+        self.prompt = prompt
+        self.identifier = identifier
         _title = State(initialValue: title)
-        originalTitle = title
+        originalTitle = isNew ? nil : title
         self.isSelected = isSelected
         self.save = save
         self.close = close
     }
 
     var body: some View {
-        TextField("Bookmark Name", text: $title)
+        TextField(prompt, text: $title)
             .textFieldStyle(.roundedBorder)
             .focused($focused)
-            .accessibilityIdentifier("ReaderBookmarkName")
-            .task { focused = true }
+            .accessibilityIdentifier(identifier)
+            .task {
+                // Let the list finish inserting the row before requesting its field editor.
+                await Task.yield()
+                if !Task.isCancelled { focused = true }
+            }
             .onSubmit(commit)
             .onChange(of: focused) { wasFocused, isFocused in
                 if wasFocused && !isFocused { commit() }

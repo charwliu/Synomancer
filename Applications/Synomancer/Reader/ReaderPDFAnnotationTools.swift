@@ -275,6 +275,22 @@ enum ReaderPDFToolCursor: String, CaseIterable {
 
     var cursor: NSCursor { Self.cursors[self] ?? .crosshair }
 
+    static let outlineDestination: NSCursor = {
+        let style = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+            .applying(.init(paletteColors: [.white]))
+        guard let scope = NSImage(systemSymbolName: "scope", accessibilityDescription: nil)?
+            .withSymbolConfiguration(style) else { return .crosshair }
+        let size = scope.size
+        let image = NSImage(size: size, flipped: true) { bounds in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            // Keep the white reticle visible on light PDF pages.
+            context.setShadow(offset: .zero, blur: 1.5, color: NSColor.black.withAlphaComponent(0.85).cgColor)
+            scope.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            return true
+        }
+        return NSCursor(image: image, hotSpot: CGPoint(x: size.width / 2, y: size.height / 2))
+    }()
+
     static func eraser(diameter: CGFloat) -> NSCursor {
         if diameter <= 1 { return .crosshair }
         if let cursor = eraserCursors[diameter] { return cursor }

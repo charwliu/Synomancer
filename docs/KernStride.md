@@ -8,7 +8,7 @@
 | 图片理解 | 使用含视觉塔和预处理配置的 Qwen4 快照。每次请求最多 8 张图片。 |
 | 生图、参考图编辑 | Qwen-Image 2.1。可选 `Synomancer/Qwen-Image-2.1-KS-Q4`。尺寸为 256–2048 的 32 倍数。保留 Apple VideoToolbox 超分。 |
 | 语音输入 | KernStride 使用 macOS 已安装的离线识别资源，语言按系统首选语言和地区选择。 |
-| 朗读 | macOS 已安装的音色，或聊天设置中的 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` BF16 快照，需包含 speech_tokenizer。按文本段合成后播放。 |
+| 朗读 | 书籍和聊天共用设置 → Speech → Read Aloud，默认使用 Native 系统音色。选用 KernStride 时，Speech Model 默认是 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` BF16 快照，需包含 speech_tokenizer。也可选择 KernStride 的系统音色。 |
 | 远程文本 | [OpenAI Responses 和 Chat Completions](ChatAPI.md)，各服务保留独立地址和凭据。 |
 
 聊天用的 Safetensors 快照需要 `model.safetensors.index.json`，索引中的分片必须位于快照根目录。GGUF 文本模型需要 v3 格式和 `qwen4exp` 架构。扫描时在文件头的前 64 KiB 内查找架构信息，同一目录按文件名选择首个匹配的文件。完整权重由引擎在加载时校验。
@@ -20,6 +20,9 @@
 本地聊天默认温度为 0，默认开启 MTP。已有的温度和开关设置会保留，可在设置的 Models 页恢复默认值。主模型接受至少一个草稿词元后，回答下方显示“MTP · 已生效”。完成后显示接受数和提议数。已验证但未接受、未产生草稿、手动关闭、温度非零和缺少权重分别标明。旧消息和 OpenAI 回答不补写状态。
 
 生成图片前先释放聊天会话。图像和语音通过应用内的 Helpers/kernstride 和 ks_speech_worker 执行，不要求启动 HTTP 服务。任务临时文件位于独立目录，结束时清理。用户另行启用的 Local API 只提供回环文本对话。
+
+一次 KernStride 朗读复用一个语音会话。Qwen3-TTS 保留已加载模型的工作进程，系统音色复用语音助手。
+播放端按块接收 PCM，书籍朗读在当前段播放时提前准备下一段。
 
 旧 mlx 提供方标识映射到本地入口，但仅列出 KernStride 支持的模型。旧 Gemini 和 Ollama 会话可读取，生成时提示重新选择。未配置本地模型时仍可使用已配置的 OpenAI 服务。历史模型库、旧测试和转换工具不参与 App 构建。
 

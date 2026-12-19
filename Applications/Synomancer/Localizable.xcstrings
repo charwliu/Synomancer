@@ -544,6 +544,16 @@
         }
       }
     },
+    "All pages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部页面"
+          }
+        }
+      }
+    },
     "All Tags" : {
 
     },
@@ -589,11 +599,31 @@
     "Append to This Note" : {
 
     },
+    "Apply" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用"
+          }
+        }
+      }
+    },
     "Apply Gemini Settings" : {
 
     },
     "Apply OpenAI Services" : {
 
+    },
+    "Apply to Pages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用范围"
+          }
+        }
+      }
     },
     "Are you sure you want to delete '%@'?" : {
       "extractionState" : "stale",
@@ -2010,6 +2040,16 @@
     "Current Page or Section" : {
 
     },
+    "Custom" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义"
+          }
+        }
+      }
+    },
     "Custom Endpoint" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2488,6 +2528,22 @@
         }
       }
     },
+    "Drag to the top, left, or right edge of the PDF" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖到 PDF 正文的顶部、左侧或右侧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖到 PDF 本文的頂部、左側或右側"
+          }
+        }
+      }
+    },
     "Draw with Apple Pencil" : {
 
     },
@@ -2740,6 +2796,16 @@
     },
     "Enter a valid page label or a number from 1 to %lld." : {
 
+    },
+    "Enter a valid page range." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的页码范围。"
+          }
+        }
+      }
     },
     "Enter API key" : {
 
@@ -3088,6 +3154,16 @@
     "Freehand" : {
 
     },
+    "From:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从："
+          }
+        }
+      }
+    },
     "Gemini" : {
 
     },
@@ -3366,6 +3442,16 @@
     "Handwritten Signature" : {
 
     },
+    "Height (mm)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高度（毫米）"
+          }
+        }
+      }
+    },
     "hello" : {
 
     },
@@ -3386,6 +3472,16 @@
     },
     "Hidden" : {
 
+    },
+    "Hide Page Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏页面尺寸"
+          }
+        }
+      }
     },
     "Hide Reader Sidebar" : {
 
@@ -3747,6 +3843,22 @@
     },
     "Layout" : {
 
+    },
+    "Left" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左侧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左側"
+          }
+        }
+      }
     },
     "Left pane, %@" : {
 
@@ -4493,6 +4605,16 @@
     },
     "New Notebook" : {
 
+    },
+    "New Page Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新页面尺寸"
+          }
+        }
+      }
     },
     "New Records" : {
       "localizations" : {
@@ -5296,6 +5418,16 @@
     "Page Removed · %@" : {
 
     },
+    "Page Resize" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整页面尺寸"
+          }
+        }
+      }
+    },
     "Page Thumbnails" : {
 
     },
@@ -5547,6 +5679,22 @@
     },
     "Place Signature" : {
 
+    },
+    "Playback Speed (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "播放速度（%@）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "播放速度（%@）"
+          }
+        }
+      }
     },
     "Please enter Hugging Face Repo ID" : {
       "extractionState" : "manual",
@@ -5867,6 +6015,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "閱讀版本"
+          }
+        }
+      }
+    },
+    "Reading Engine" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗读引擎"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗讀引擎"
           }
         }
       }
@@ -6431,6 +6595,22 @@
     "Revisions" : {
 
     },
+    "Right" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右侧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右側"
+          }
+        }
+      }
+    },
     "Right pane, %@" : {
 
     },
@@ -6755,6 +6935,26 @@
     "Select text models supported by this service and API mode." : {
 
     },
+    "Selected page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选中页面"
+          }
+        }
+      }
+    },
+    "Selected pages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选中页面"
+          }
+        }
+      }
+    },
     "Selecting a Gemini model sends conversation text to Google Gemini. Local MLX remains available." : {
 
     },
@@ -6920,6 +7120,16 @@
     },
     "Show or Hide Reading Controls" : {
 
+    },
+    "Show Page Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示页面尺寸"
+          }
+        }
+      }
     },
     "Show Previous Reader Tools" : {
       "localizations" : {
@@ -7119,6 +7329,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "附頁"
+          }
+        }
+      }
+    },
+    "Swap Width and Height" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "交换宽高"
           }
         }
       }
@@ -7759,6 +7979,16 @@
     "to switch" : {
 
     },
+    "To:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "到："
+          }
+        }
+      }
+    },
     "Today" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7806,6 +8036,38 @@
     },
     "Token 仅保留在本次 App 会话中。受限仓库还需在 Hugging Face 网页接受访问条款。" : {
 
+    },
+    "Toolbar Position" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具栏位置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具列位置"
+          }
+        }
+      }
+    },
+    "Top" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顶部"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "頂部"
+          }
+        }
+      }
     },
     "Top P" : {
       "extractionState" : "stale",
@@ -8320,6 +8582,16 @@
     },
     "Wide" : {
 
+    },
+    "Width (mm)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "宽度（毫米）"
+          }
+        }
+      }
     },
     "Window Appearance" : {
       "extractionState" : "stale",

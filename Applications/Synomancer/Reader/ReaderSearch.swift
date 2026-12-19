@@ -57,10 +57,38 @@ struct ReaderSearchHit: Identifiable, Sendable {
     let range: NSRange
     let match: String
     let excerpt: String
+    var excerptRange: NSRange? = nil
     var normalizedMatch: String? = nil
     var pdfFragments: [ReaderPDFSearchFragment] = []
 
     var id: ID { .init(unit: unit, passage: passage, offset: range.location) }
+}
+
+// Keep one jump target per page even after the preview list reaches its limit.
+struct ReaderPDFMatchSummary<Key: Hashable & Sendable, Hit: Sendable>: Sendable {
+    private(set) var counts: [Key: Int] = [:]
+    private(set) var first: [Key: Hit] = [:]
+
+    mutating func record(_ hit: Hit, on page: Key) {
+        counts[page, default: 0] += 1
+        if first[page] == nil { first[page] = hit }
+    }
+}
+
+struct ReaderSearchOptions: Sendable {
+    var caseSensitiveQuery: String?
+    var wholeWords = false
+
+    // Tokenize the entire passage. Restricting enumeration to the match would
+    // turn a prefix (such as "book" in "bookcase") into a standalone word.
+    static func wordInteriors(in text: NSString) -> IndexSet {
+        var interiors = IndexSet()
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length),
+                                 options: [.byWords, .substringNotRequired]) { _, word, _, _ in
+            if word.length > 1 { interiors.insert(integersIn: (word.location + 1)..<NSMaxRange(word)) }
+        }
+        return interiors
+    }
 }
 
 enum ReaderSearchText {
@@ -77,16 +105,23 @@ enum ReaderSearchText {
     static func hits(in original: String, normalizedQuery: String, unit: Int, passage: Int,
                      limit: Int, removingLayout layout: [Range<Int>] = [],
                      pdfGeometry: ReaderPDFSearchGeometry? = nil,
+                     options: ReaderSearchOptions = .init(),
                      including: (ReaderSearchHit) -> Bool = { _ in true }) -> [ReaderSearchHit] {
         guard !normalizedQuery.isEmpty, limit > 0 else { return [] }
-        let index = transform(original, removingLayout: layout, recordingOffsets: true)
+        let needle = options.caseSensitiveQuery.map {
+            transform($0, removingLayout: [], recordingOffsets: false, matchCase: true).text
+        } ?? normalizedQuery
+        guard !needle.isEmpty else { return [] }
+        let index = transform(original, removingLayout: layout, recordingOffsets: true,
+                              matchCase: options.caseSensitiveQuery != nil)
         let text = index.text as NSString
         let original = original as NSString
         var cursor = 0
         var hits: [ReaderSearchHit] = []
+        let interiors = options.wholeWords ? ReaderSearchOptions.wordInteriors(in: text) : IndexSet()
         var previous: NSRange?
         while cursor < text.length && hits.count < limit {
-            let next = text.range(of: normalizedQuery, options: .literal,
+            let next = text.range(of: needle, options: .literal,
                                   range: NSRange(location: cursor, length: text.length - cursor))
             guard next.location != NSNotFound else { break }
             let start = index.offsets[next.location].location
@@ -94,6 +129,7 @@ enum ReaderSearchText {
             let sourceRange = NSRange(location: start, length: end - start)
             defer { cursor = NSMaxRange(next) }
             guard sourceRange != previous else { continue }
+            if interiors.contains(next.location) || interiors.contains(NSMaxRange(next)) { continue }
             previous = sourceRange
             if pdfGeometry?.breaks.contains(where: { start < $0 && $0 < end }) == true { continue }
             let fragments: [ReaderPDFSearchFragment]
@@ -110,9 +146,10 @@ enum ReaderSearchText {
             } else {
                 fragments = []
             }
+            let snippet = preview(original, around: sourceRange, removingLayout: layout)
             let hit = ReaderSearchHit(unit: unit, passage: passage, range: sourceRange,
                                       match: original.substring(with: sourceRange),
-                                      excerpt: preview(original, around: sourceRange, removingLayout: layout),
+                                      excerpt: snippet.text, excerptRange: snippet.range,
                                       normalizedMatch: layout.contains { $0.overlaps(start..<end) } ? normalizedQuery : nil,
                                       pdfFragments: fragments)
             if including(hit) { hits.append(hit) }
@@ -124,23 +161,33 @@ enum ReaderSearchText {
         "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    private static func preview(_ text: NSString, around match: NSRange, removingLayout layout: [Range<Int>]) -> String {
+    static func preview(_ text: NSString, around match: NSRange,
+                        removingLayout layout: [Range<Int>] = []) -> (text: String, range: NSRange) {
         let start = max(0, match.location - 46)
         let end = min(text.length, NSMaxRange(match) + 62)
         let range = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
         let snippet = NSMutableString(string: text.substring(with: range))
+        var local = NSRange(location: match.location - range.location, length: match.length)
         for removed in layout.reversed() {
             let clipped = NSIntersectionRange(range, NSRange(removed))
             if clipped.length > 0 {
+                local.location -= NSIntersectionRange(NSRange(location: 0, length: match.location), clipped).length
+                local.length -= NSIntersectionRange(match, clipped).length
                 snippet.deleteCharacters(in: NSRange(location: clipped.location - range.location, length: clipped.length))
             }
         }
-        let body = (snippet as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return (range.location > 0 ? "…" : "") + body + (NSMaxRange(range) < text.length ? "…" : "")
+        func compact(_ value: String) -> String {
+            value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let prefix = range.location > 0 ? "…" : ""
+        let body = prefix + compact(snippet as String) + (NSMaxRange(range) < text.length ? "…" : "")
+        let endOffset = prefix.utf16.count + compact(snippet.substring(to: NSMaxRange(local))).utf16.count
+        let length = compact(snippet.substring(with: local)).utf16.count
+        return (body, NSRange(location: endOffset - length, length: length))
     }
 
     private static func transform(_ value: String, removingLayout layout: [Range<Int>],
-                                  recordingOffsets: Bool) -> (text: String, offsets: [NSRange]) {
+                                  recordingOffsets: Bool, matchCase: Bool = false) -> (text: String, offsets: [NSRange]) {
         var result = ""
         result.reserveCapacity(value.utf8.count)
         var offsets: [NSRange] = []
@@ -166,11 +213,11 @@ enum ReaderSearchText {
             }
             whitespace = nil
             if let ascii = character.asciiValue {
-                let lowered = (65...90).contains(ascii) ? ascii + 32 : ascii
+                let lowered = !matchCase && (65...90).contains(ascii) ? ascii + 32 : ascii
                 result.unicodeScalars.append(Unicode.Scalar(lowered))
                 if recordingOffsets { offsets.append(source) }
             } else {
-                let piece = String(character).folding(options: [.caseInsensitive, .diacriticInsensitive],
+                let piece = String(character).folding(options: matchCase ? [.diacriticInsensitive] : [.caseInsensitive, .diacriticInsensitive],
                                                       locale: foldingLocale).precomposedStringWithCanonicalMapping
                 result.append(piece)
                 if recordingOffsets {
@@ -319,8 +366,10 @@ final class ReaderSearchSession {
     private(set) var unitCount = 0
     private(set) var isWorking = false
     private(set) var wasLimited = false
+    private(set) var pdfPages = ReaderPDFMatchSummary<Int, ReaderSearchHit>()
     private(set) var error: String?
     private var query = ""
+    private var searchOptions = ReaderSearchOptions()
     private var source: Source?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
@@ -332,8 +381,9 @@ final class ReaderSearchSession {
         run()
     }
 
-    func search(_ query: String) {
+    func search(_ query: String, options: ReaderSearchOptions = .init()) {
         self.query = query
+        searchOptions = options
         run()
     }
 
@@ -346,6 +396,7 @@ final class ReaderSearchSession {
         query = ""
         matches = []
         wasLimited = false
+        pdfPages = .init()
     }
 
     func cancel() {
@@ -363,6 +414,7 @@ final class ReaderSearchSession {
         unitCount = 0
         matches = []
         wasLimited = false
+        pdfPages = .init()
         error = nil
     }
 
@@ -390,9 +442,11 @@ final class ReaderSearchSession {
         guard let source else { return }
         let generation = generation
         let query = ReaderSearchText.normalize(query)
+        let options = searchOptions
         matches = []
         error = nil
         wasLimited = false
+        pdfPages = .init()
         isWorking = true
         task = Task { [weak self] in
             defer {
@@ -412,7 +466,7 @@ final class ReaderSearchSession {
                 guard resume else { return }
                 if !query.isEmpty {
                     let found = try await library.searchIndexedText(query, in: document, unit: nil,
-                                                                    limit: Self.resultLimit + 1)
+                                                                    limit: Self.resultLimit + 1, options: options)
                     try Task.checkCancellation()
                     self?.include(found)
                 }
@@ -428,7 +482,7 @@ final class ReaderSearchSession {
                     self?.indexedUnits += 1
                     if !query.isEmpty {
                         let found = try await library.searchIndexedText(query, in: document, unit: unit,
-                                                                        limit: Self.resultLimit + 1)
+                                                                        limit: Self.resultLimit + 1, options: options)
                         try Task.checkCancellation()
                         self?.include(found)
                     }
@@ -436,6 +490,12 @@ final class ReaderSearchSession {
                 let finished = try await library.indexedSearchUnits(for: document)
                 try Task.checkCancellation()
                 self?.indexedUnits = finished.count
+                if document.format == .pdf, self?.wasLimited == true {
+                    let pages = try await library.pdfSearchPages(query, in: document, options: options)
+                    try Task.checkCancellation()
+                    guard self?.generation == generation else { return }
+                    self?.pdfPages = pages
+                }
             } catch is CancellationError {
                 return
             } catch {

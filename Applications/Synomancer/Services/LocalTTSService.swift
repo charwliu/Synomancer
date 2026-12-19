@@ -1,5 +1,38 @@
 import AVFoundation
 import Foundation
+#if os(macOS)
+import Darwin
+#endif
+
+enum SpeechEngine: String {
+    case native
+    case kernStride
+
+    static let preferenceKey = "readerSpeechEngine"
+}
+
+enum KernStrideSpeechModel: String {
+    case system
+    case qwen3TTS = "local"
+
+    static let preferenceKey = "speechBackend"
+    static let defaultSelection: Self = .qwen3TTS
+}
+
+enum SpeechVoiceBackend: Equatable {
+    case native, kernStrideSystem, kernStrideQwen
+
+    static func selection(in preferences: UserDefaults) -> Self {
+        #if os(macOS)
+        if preferences.string(forKey: SpeechEngine.preferenceKey) == SpeechEngine.kernStride.rawValue {
+            let model = preferences.string(forKey: KernStrideSpeechModel.preferenceKey)
+                .flatMap(KernStrideSpeechModel.init(rawValue:)) ?? KernStrideSpeechModel.defaultSelection
+            return model == .qwen3TTS ? .kernStrideQwen : .kernStrideSystem
+        }
+        #endif
+        return .native
+    }
+}
 
 struct AudioChunk: Sendable {
     let samples: [Float]
@@ -8,6 +41,17 @@ struct AudioChunk: Sendable {
 
 actor LocalTTSService {
     static let shared = LocalTTSService()
+
+    nonisolated static func profile(text: String, voiceLanguage: String? = nil,
+                                    in preferences: UserDefaults) -> (language: String, speaker: String) {
+        let preferred = preferences.string(forKey: "localTTSLanguage") ?? "auto"
+        let code = voiceLanguage.flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
+        let names = ["zh": "chinese", "en": "english", "ja": "japanese", "ko": "korean", "fr": "french",
+                     "de": "german", "es": "spanish", "it": "italian", "ru": "russian", "pt": "portuguese"]
+        let detected = code.flatMap { names[$0] }
+            ?? (text.unicodeScalars.contains { $0.properties.isIdeographic } ? "chinese" : "english")
+        return (preferred == "auto" ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
+    }
 
     private func snapshot(_ root: URL) -> URL? {
         let repo = "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
@@ -23,36 +67,30 @@ actor LocalTTSService {
         }
     }
 
+    func openSession(cache: SpeechCacheAccess.Configuration) throws -> KernStrideSpeechSession {
+        let root = try cache.resolve()
+        let accessing = root.startAccessingSecurityScopedResource()
+        do {
+            guard let model = snapshot(root) else { throw TTSError.cacheMissing(root.path) }
+            return try KernStrideSpeechSession(model: model, scopedRoot: accessing ? root : nil)
+        } catch {
+            if accessing { root.stopAccessingSecurityScopedResource() }
+            throw error
+        }
+    }
+
     func stream(text: String, language: String, speaker: String, cache: SpeechCacheAccess.Configuration,
                 progress: @escaping @Sendable (Double) -> Void,
                 consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
-        let root = try cache.resolve()
-        let access = root.startAccessingSecurityScopedResource()
-        defer { if access { root.stopAccessingSecurityScopedResource() } }
-        guard let model = snapshot(root) else { throw TTSError.cacheMissing(root.path) }
-        let folder = try KernStride.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("speech.wav")
-        let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
-        let locales = ["chinese":"zh-CN", "english":"en-US", "japanese":"ja-JP", "korean":"ko-KR",
-                       "french":"fr-FR", "german":"de-DE", "spanish":"es-ES", "italian":"it-IT",
-                       "russian":"ru-RU", "portuguese":"pt-PT"]
-        progress(0.1)
-        _ = try KernStride.media(["speech", "synthesize", "--model", model.path, "--voice", voice,
-            "--locale", locales[language] ?? language, "--text", text, "--output", file.path], in: folder)
-        let audio = try AVAudioFile(forReading: file)
-        guard audio.processingFormat.sampleRate == 24000, audio.length > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 8192) else {
-            throw TTSError.invalidAudio
-        }
-        progress(1)
-        while audio.framePosition < audio.length {
-            try Task.checkCancellation()
-            try audio.read(into: buffer)
-            guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { throw TTSError.invalidAudio }
-            let samples = Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength)))
-            guard samples.allSatisfy(\.isFinite) else { throw TTSError.invalidAudio }
-            try await consume(AudioChunk(samples: samples, sampleRate: 24000))
+        let session = try openSession(cache: cache)
+        do {
+            progress(0.1)
+            try await session.speak(text: text, language: language, speaker: speaker, consume: consume)
+            progress(1)
+            await session.close()
+        } catch {
+            await session.close()
+            throw error
         }
     }
 
@@ -65,4 +103,189 @@ actor LocalTTSService {
             }
         }
     }
+}
+
+/// One helper per playback, with one ordered request at a time and PCM arriving before EOS.
+actor KernStrideSpeechSession {
+#if os(macOS)
+    private struct Request: Encodable {
+        let task: String?
+        let text: String
+        let locale: String
+        let voice: String
+    }
+
+    private struct Event: Decodable {
+        let type: String
+        let frames: Int?
+        let sample_rate: Int?
+        let channels: Int?
+        let start_frame: Int?
+        let format: String?
+        let audio: String?
+        let message: String?
+    }
+
+    private let process: Process
+    private let input: FileHandle
+    private let output: FileHandle
+    private let errors: FileHandle
+    private let folder: URL
+    private let scopedRoot: URL?
+    private var buffered = Data()
+    private var closed = false
+    private var busy = false
+
+    init(model: URL? = nil, scopedRoot: URL? = nil) throws {
+        let folder = try KernStride.temporaryDirectory()
+        do {
+            let process = Process()
+            let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
+            if let model {
+                process.executableURL = helpers.appendingPathComponent("kernstride")
+                process.arguments = ["speech", "stream", "--model", model.path]
+            } else {
+                process.executableURL = helpers.appendingPathComponent("ks_speech_worker")
+                process.arguments = ["--synthesis-stream"]
+            }
+            let stdin = Pipe()
+            let stdout = Pipe()
+            let errorPath = folder.appendingPathComponent("stderr")
+            try Data().write(to: errorPath)
+            let errors = try FileHandle(forWritingTo: errorPath)
+            process.standardInput = stdin
+            process.standardOutput = stdout
+            process.standardError = errors
+            guard fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw LocalTTSService.TTSError.invalidAudio
+            }
+            try Task.checkCancellation()
+            try process.run()
+            self.process = process
+            self.input = stdin.fileHandleForWriting
+            self.output = stdout.fileHandleForReading
+            self.errors = errors
+            self.folder = folder
+            self.scopedRoot = scopedRoot
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    func speak(text: String, language: String, speaker: String,
+               consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        let locales = ["chinese": "zh-CN", "english": "en-US", "japanese": "ja-JP", "korean": "ko-KR",
+                       "french": "fr-FR", "german": "de-DE", "spanish": "es-ES", "italian": "it-IT",
+                       "russian": "ru-RU", "portuguese": "pt-PT"]
+        let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
+        try await speak(.init(task: nil, text: text, locale: locales[language] ?? language, voice: voice), consume: consume)
+    }
+
+    func speakSystem(text: String, locale: String, voice: String,
+                     consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        try await speak(.init(task: "synthesize", text: text, locale: locale, voice: voice), consume: consume)
+    }
+
+    private func speak(_ request: Request, consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        while busy {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        busy = true
+        defer { busy = false }
+        do {
+            var line = try JSONEncoder().encode(request)
+            line.append(10)
+            try input.write(contentsOf: line)
+            let decoder = JSONDecoder()
+            var frames = 0
+            var rate: Int?
+            while true {
+                let event = try decoder.decode(Event.self, from: nextLine())
+                if event.type == "speech.error" {
+                    throw KernStrideError(event.message ?? "KernStride speech synthesis failed.")
+                }
+                guard let count = event.frames, let sampleRate = event.sample_rate, event.channels == 1,
+                      (8000...96000).contains(sampleRate), rate == nil || rate == sampleRate,
+                      request.task != nil || sampleRate == 24000 else { throw LocalTTSService.TTSError.invalidAudio }
+                rate = sampleRate
+                if event.type == "speech.completed" {
+                    guard frames > 0, count == frames else { throw LocalTTSService.TTSError.invalidAudio }
+                    return
+                }
+                guard event.type == "speech.audio", event.format == "pcm_s16le", event.start_frame == frames,
+                      (1...4096).contains(count), let audio = event.audio,
+                      let pcm = Data(base64Encoded: audio), pcm.count == count * 2 else {
+                    throw LocalTTSService.TTSError.invalidAudio
+                }
+                let samples = pcm.withUnsafeBytes { bytes in
+                    (0..<count).map { index in
+                        Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32768
+                    }
+                }
+                frames += count
+                try await consume(.init(samples: samples, sampleRate: sampleRate))
+                try Task.checkCancellation()
+            }
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    private func nextLine() throws -> Data {
+        while true {
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            if let newline = buffered.firstIndex(of: 10) {
+                let line = Data(buffered[..<newline])
+                buffered.removeFirst(buffered.distance(from: buffered.startIndex, to: newline) + 1)
+                return line
+            }
+            guard buffered.count <= 64 * 1024 else { throw LocalTTSService.TTSError.invalidAudio }
+            var descriptor = pollfd(fd: output.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&descriptor, 1, 50)
+            if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+            var bytes = [UInt8](repeating: 0, count: 8192)
+            let count = ready > 0 ? read(output.fileDescriptor, &bytes, bytes.count) : -1
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else {
+                let diagnostics = (try? Data(contentsOf: folder.appendingPathComponent("stderr"))) ?? Data()
+                let message = String(decoding: diagnostics.suffix(2048), as: UTF8.self)
+                throw KernStrideError(message.isEmpty ? "KernStride speech stream ended." : message)
+            }
+            buffered.append(contentsOf: bytes.prefix(count))
+        }
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        try? input.close()
+        try? output.close()
+        if process.isRunning { process.terminate() }
+        process.waitUntilExit()
+        try? errors.close()
+        try? FileManager.default.removeItem(at: folder)
+        scopedRoot?.stopAccessingSecurityScopedResource()
+    }
+#else
+    init(model: URL? = nil, scopedRoot: URL? = nil) throws {
+        throw KernStrideError("KernStride requires Apple Silicon macOS 27.2+")
+    }
+
+    func speak(text: String, language: String, speaker: String,
+               consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        throw KernStrideError("KernStride requires Apple Silicon macOS 27.2+")
+    }
+
+    func speakSystem(text: String, locale: String, voice: String,
+                     consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        throw KernStrideError("KernStride requires Apple Silicon macOS 27.2+")
+    }
+
+    func close() {}
+#endif
 }

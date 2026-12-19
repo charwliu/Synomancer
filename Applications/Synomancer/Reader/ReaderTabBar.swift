@@ -4,7 +4,12 @@ import UIKit
 #endif
 
 enum ReaderPresentation {
+    static let editingToolsHeight: CGFloat = 40
+    #if os(macOS)
+    static let toolbarHeight = editingToolsHeight
+    #else
     static let toolbarHeight: CGFloat = 54
+    #endif
 
     @MainActor static var usesFullReader: Bool {
         #if os(iOS)

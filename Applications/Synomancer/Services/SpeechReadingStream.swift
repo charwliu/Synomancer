@@ -23,6 +23,12 @@ struct SpeechReadingStream {
     private(set) var position: Position
     private(set) var state = State.idle
     private(set) var hasCompletedSegment = false
+    private var lookahead = State.idle
+
+    var nextSegment: Segment? {
+        if case .ready(let segment) = lookahead { return segment }
+        return nil
+    }
 
     init(start: Position, load: @escaping @MainActor (Position) async throws -> Segment?) {
         self.position = start
@@ -36,18 +42,37 @@ struct SpeechReadingStream {
         return id
     }
 
+    mutating func prefetch() -> (UUID, Position)? {
+        guard case .speaking(let current) = state, case .idle = lookahead else { return nil }
+        let id = UUID()
+        lookahead = .loading(id)
+        return (id, current.end)
+    }
+
     @discardableResult
     mutating func receive(_ segment: Segment?, for id: UUID) -> Bool {
-        guard case .loading(let request) = state, request == id else { return false }
-        state = .ready(segment)
-        return true
+        if case .loading(let request) = state, request == id {
+            state = .ready(segment)
+            return true
+        }
+        if case .loading(let request) = lookahead, request == id {
+            lookahead = .ready(segment)
+            return true
+        }
+        return false
     }
 
     @discardableResult
     mutating func fail(_ id: UUID) -> Bool {
-        guard case .loading(let request) = state, request == id else { return false }
-        state = .failed
-        return true
+        if case .loading(let request) = state, request == id {
+            state = .failed
+            return true
+        }
+        if case .loading(let request) = lookahead, request == id {
+            lookahead = .failed
+            return true
+        }
+        return false
     }
 
     mutating func retry() -> Bool {
@@ -66,6 +91,7 @@ struct SpeechReadingStream {
         guard case .speaking(let segment) = state else { return }
         position = segment.end
         hasCompletedSegment = true
-        state = .idle
+        state = lookahead
+        lookahead = .idle
     }
 }

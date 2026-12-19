@@ -16,7 +16,11 @@ struct ReaderEbookFooterPosition {
 }
 
 struct ReaderRoundButtonLabel: View {
+    #if os(macOS)
+    static let diameter: CGFloat = 40
+    #else
     static let diameter: CGFloat = 44
+    #endif
 
     let symbol: String
     var dark = false

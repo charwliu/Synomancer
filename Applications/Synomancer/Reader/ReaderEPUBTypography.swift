@@ -160,6 +160,7 @@ struct ReaderEPUBTypography {
         var wordSpacing: CGFloat = 0
         var lineHeight: CGFloat?
         var alignment: CTTextAlignment = .natural
+        var listInset: CGFloat = 0
         var firstLineIndent: CGFloat = 0
         var direction: CTWritingDirection = .natural
         var mode = ReaderEPUBWritingMode.horizontal
@@ -881,6 +882,15 @@ struct ReaderEPUBTypography {
             style.underline = inherited.underline
         }
         apply(values, to: &style, inherited: inherited, baseSize: baseSize)
+        // Reflow flattens nested lists into paragraphs. Carry the list boxes' leading
+        // padding so a hanging first line stays inside the column.
+        if !fixed, style.mode == .horizontal, ["ol", "ul", "li"].contains(element.name) {
+            let edge = style.direction == .rightToLeft ? "padding-right" : "padding-left"
+            if let value = values[edge], let padding = spacingLength(value, em: style.size, rem: baseSize),
+               padding.isFinite, padding > 0 {
+                style.listInset = min(inherited.listInset + padding, baseSize * 6)
+            }
+        }
         if fixed {
             let xmlSpace = element.attributes["xml:space"] ?? element.attributes["{http://www.w3.org/XML/1998/namespace}space"]
             style.svgWhitespace = .resolve(css: values["white-space"], xml: xmlSpace, inherited: inherited.svgWhitespace)
@@ -1322,21 +1332,25 @@ struct ReaderEPUBTypography {
         var alignment = style.alignment
         var direction = style.direction
         var gap = 6.0 * textScale
-        let indent = style.firstLineIndent * textScale
+        let head = style.listInset * textScale
+        let indent = head + style.firstLineIndent * textScale
         var leading = appearance.lineSpacing.additionalLeading(at: style.size, publicationLineHeight: style.lineHeight) * textScale
         return withUnsafePointer(to: &alignment) { alignment in
             withUnsafePointer(to: &direction) { direction in
                 withUnsafePointer(to: &gap) { gap in
                     withUnsafePointer(to: &leading) { leading in
                         withUnsafePointer(to: indent) { indent in
-                            let settings = [
-                                CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignment),
-                                CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction),
-                                CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: gap),
-                                CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: leading),
-                                CTParagraphStyleSetting(spec: .firstLineHeadIndent, valueSize: MemoryLayout<CGFloat>.size, value: indent)
-                            ]
-                            return CTParagraphStyleCreate(settings, settings.count)
+                            withUnsafePointer(to: head) { head in
+                                let settings = [
+                                    CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignment),
+                                    CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction),
+                                    CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: gap),
+                                    CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: leading),
+                                    CTParagraphStyleSetting(spec: .headIndent, valueSize: MemoryLayout<CGFloat>.size, value: head),
+                                    CTParagraphStyleSetting(spec: .firstLineHeadIndent, valueSize: MemoryLayout<CGFloat>.size, value: indent)
+                                ]
+                                return CTParagraphStyleCreate(settings, settings.count)
+                            }
                         }
                     }
                 }

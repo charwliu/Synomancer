@@ -1,8 +1,5 @@
 import CoreText
 import PDFKit
-#if os(macOS)
-import ObjectiveC
-#endif
 
 #if os(macOS)
 private typealias AnnotationColor = NSColor
@@ -741,24 +738,7 @@ enum ReaderPDFAnnotations {
         }
     }
 
-    static func usesPDFReaderAppearance(_ mark: ReaderPDFMark) -> Bool {
-        mark.kind == .textBox || mark.isInlineNote || mark.kind == .squiggly || mark.kind == .ink
-            || mark.kind == .stamp || mark.signatureAppearance != nil || mark.kind.isShape
-    }
-
-    static func isAuthoredStampRenderer(_ annotation: PDFAnnotation) -> Bool {
-        (annotation as? ReaderPDFRubberStamp)?.authored != nil
-    }
-
-    #if os(macOS)
-    nonisolated(unsafe) private static let geometryAssociation = NSObject()
-    #endif
-
     static func geometryProperties(for annotation: PDFAnnotation) -> [String: String]? {
-        #if os(macOS)
-        let key = Unmanaged.passUnretained(geometryAssociation).toOpaque()
-        if let stored = objc_getAssociatedObject(annotation, key) as? [String: String] { return stored }
-        #endif
         func number(_ value: CGFloat) -> String {
             String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
         }
@@ -809,46 +789,6 @@ enum ReaderPDFAnnotations {
     }
 
     #if os(macOS)
-    struct ReaderAppearance {
-        let annotation: PDFAnnotation
-        let source: PDFDocument?
-    }
-
-    static func readerAppearances(for annotations: [PDFAnnotation], on page: PDFPage) -> [ReaderAppearance] {
-        guard !annotations.isEmpty else { return [] }
-        // Round-trip only this page's changed annotation appearances, without rewriting the source book.
-        let document = PDFDocument()
-        let workingPage = PDFPage()
-        workingPage.setBounds(page.bounds(for: .mediaBox), for: .mediaBox)
-        workingPage.setBounds(page.bounds(for: .cropBox), for: .cropBox)
-        workingPage.rotation = page.rotation
-        document.insert(workingPage, at: 0)
-        for annotation in annotations { workingPage.addAnnotation(annotation) }
-        guard let raw = document.dataRepresentation(),
-              let bytes = try? ReaderPDFExportData.restoringAnnotationProperties(in: raw, from: document),
-              let copy = PDFDocument(data: bytes),
-              let copiedPage = copy.page(at: 0) else {
-            for annotation in annotations { workingPage.removeAnnotation(annotation) }
-            return annotations.map { ReaderAppearance(annotation: $0, source: nil) }
-        }
-        let rendered = copiedPage.annotations.filter { $0.type != "Popup" }
-        guard rendered.count == annotations.count, zip(rendered, annotations).allSatisfy(sameAnnotation) else {
-            for annotation in annotations { workingPage.removeAnnotation(annotation) }
-            return annotations.map { ReaderAppearance(annotation: $0, source: nil) }
-        }
-        for (appearance, original) in zip(rendered, annotations) {
-            copiedPage.removeAnnotation(appearance)
-            if let geometry = geometryProperties(for: original) {
-                let key = Unmanaged.passUnretained(geometryAssociation).toOpaque()
-                objc_setAssociatedObject(appearance, key, geometry, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            }
-            if let id = original.value(forAnnotationKey: .name) {
-                _ = appearance.setValue(id, forAnnotationKey: .name)
-            }
-        }
-        return rendered.map { ReaderAppearance(annotation: $0, source: copy) }
-    }
-
     static func stampPreview(for mark: ReaderPDFMark, on page: PDFPage, authored: AuthoredStamp?,
                              maximumSide: CGFloat = 460) -> CGImage? {
         annotationPreview(for: mark, on: page, authored: authored, maximumSide: maximumSide)
@@ -1397,9 +1337,11 @@ enum ReaderPDFAnnotations {
         return result
     }
 
+    @discardableResult
     static func removeOriginals(from document: PDFDocument, pages: [String], scope: ReaderBookGeneration,
                                 original: PDFDocument? = nil, includesDrawingAnnotations: Bool = true, drawingsOnly: Bool = false,
-                                recoversInkOutsideBounds: Bool = true, includesShapeGeometry: Bool = true) {
+                                recoversInkOutsideBounds: Bool = true, includesShapeGeometry: Bool = true) -> Bool {
+        var changed = false
         for (index, pageID) in pages.enumerated() {
             guard let originalIndex = ReaderPDFAnchor.originalIndex(of: pageID),
                   let page = document.page(at: index) else { continue }
@@ -1435,6 +1377,7 @@ enum ReaderPDFAnnotations {
                 if let popup = annotation.popup { page.removeAnnotation(popup) }
                 if let offset = originalAnnotations.firstIndex(where: { $0 === annotation }) { removed.insert(offset) }
                 page.removeAnnotation(annotation)
+                changed = true
             }
             if !removed.isEmpty {
                 for (index, parent) in replies where removed.contains(parent) && originalAnnotations.indices.contains(index) {
@@ -1444,6 +1387,7 @@ enum ReaderPDFAnnotations {
                 }
             }
         }
+        return changed
     }
 
     private static func originalMark(_ annotation: PDFAnnotation, pageID: String, index: Int,

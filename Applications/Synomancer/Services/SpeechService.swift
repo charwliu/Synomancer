@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import OSLog
 import SwiftUI
 
 @MainActor
@@ -13,71 +14,321 @@ protocol SystemSpeechSynthesizing: AnyObject {
     @discardableResult func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool
 }
 
-/// KernStride renders the selected installed voice. Playback stays in the app
-/// so the reader retains pause, resume, interruption and chapter transitions.
+extension AVSpeechSynthesizer: SystemSpeechSynthesizing {}
+
+enum ReaderPlaybackSpeed: Double, CaseIterable {
+    static let preferenceKey = "readerPlaybackSpeed"
+
+    case slow = 0.75
+    case normal = 1
+    case fast = 1.25
+    case faster = 1.5
+    case double = 2
+
+    var title: String { rawValue.formatted(.number.precision(.fractionLength(0...2))) + "×" }
+}
+
 @MainActor
-final class KernStrideVoice: NSObject, SystemSpeechSynthesizing, AVAudioPlayerDelegate {
+protocol ReaderSpeechPlaying: SystemSpeechSynthesizing {
+    var playbackSpeed: Float { get set }
+}
+
+@MainActor
+private protocol SpeechPreparing: ReaderSpeechPlaying {
+    func prepare(_ utterance: AVSpeechUtterance)
+}
+
+@MainActor
+private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegate {
     weak var delegate: AVSpeechSynthesizerDelegate?
-    private var rendering: Task<Void, Never>?
+    private let backend: SpeechVoiceBackend
+    private let preferences: UserDefaults
+    private lazy var nativeRenderer = AVSpeechSynthesizer()
+    @MainActor private final class Preparation {
+        let utterance: AVSpeechUtterance
+        var nativeAudio: NativeSpeechAudio?
+        var rendering: Task<Void, Never>?
+        var result: Result<AVAudioPlayer?, any Error>?
+        var buffered: [AudioChunk] = []
+        var bufferedFrames = 0
+        var streamFinished = false
+        var streamError: (any Error)?
+
+        init(_ utterance: AVSpeechUtterance) { self.utterance = utterance }
+    }
+
+    private var preparation: Preparation?
+    private var streaming: Preparation?
+    private var streamSession: KernStrideSpeechSession?
+    private var pcmPlayback: ReaderPCMPlayback?
+    private var playingFile: NativeSpeechAudio?
     private var player: AVAudioPlayer?
     private var current: AVSpeechUtterance?
     private(set) var isPaused = false
     var isSpeaking: Bool { current != nil }
-    var failed: ((String) -> Void)?
+    var playbackSpeed: Float = 1 {
+        didSet {
+            player?.rate = playbackSpeed
+            pcmPlayback?.rate = playbackSpeed
+        }
+    }
+    private static let logger = Logger(subsystem: "com.synomancer.notebook", category: "ReaderSpeech")
 
-    @concurrent private static func synthesize(_ text: String, locale: String, voice: String?) async throws -> Data {
-        let folder = try KernStride.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("voice.wav")
-        var args = ["speech", "synthesize", "--locale", locale, "--text", text, "--output", file.path]
-        if let voice { args += ["--voice", voice] }
-        _ = try KernStride.media(args, in: folder)
-        return try Data(contentsOf: file)
+    init(backend: SpeechVoiceBackend, preferences: UserDefaults) {
+        self.backend = backend
+        self.preferences = preferences
+    }
+
+    // Bound the audio prepared per passage and respect the KernStride CLI limit.
+    static func passages(_ text: String, maximumBytes: Int = 8192) -> [String] {
+        var slices: [String] = []
+        let scalars = text.unicodeScalars
+        var start = scalars.startIndex
+        while start < scalars.endIndex {
+            var end = start
+            var bytes = 0
+            var boundary = start
+            while end < scalars.endIndex {
+                let scalar = scalars[end]
+                guard bytes + scalar.utf8.count <= maximumBytes else { break }
+                bytes += scalar.utf8.count
+                scalars.formIndex(after: &end)
+                if bytes >= maximumBytes / 2, scalar.properties.isWhitespace || ".!?。！？；;".unicodeScalars.contains(scalar) {
+                    boundary = end
+                }
+            }
+            if end < scalars.endIndex, boundary != start { end = boundary }
+            slices.append(String(scalars[start..<end]))
+            start = end
+        }
+        return slices.compactMap {
+            let text = $0.replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
     }
 
     func speak(_ utterance: AVSpeechUtterance) {
-        stopSpeaking(at: .immediate)
+        clearPlayback()
         current = utterance
-        rendering = Task { [weak self] in
+        prepare(utterance)
+        if backend != .native {
+            startStreaming()
+        } else {
+            playPrepared()
+        }
+    }
+
+    func prepare(_ utterance: AVSpeechUtterance) {
+        guard preparation?.utterance !== utterance else { return }
+        cancelPreparation()
+        let pending = Preparation(utterance)
+        preparation = pending
+        switch backend {
+        case .native: renderNative(pending)
+        case .kernStrideSystem, .kernStrideQwen: prepareStream(pending)
+        }
+    }
+
+    private func renderNative(_ pending: Preparation) {
+        let source = AVSpeechUtterance(string: pending.utterance.speechString)
+        source.voice = pending.utterance.voice
+        do {
+            let render = try NativeSpeechAudio(utterance: source) { [weak self, weak pending] result in
+                guard let self, let pending, preparation === pending else { return }
+                pending.result = Result { try result.get().map { try AVAudioPlayer(contentsOf: $0) } }
+                playPrepared()
+            }
+            pending.nativeAudio = render
+            nativeRenderer.delegate = render
+            nativeRenderer.write(source) { @Sendable [weak render] buffer in render?.receive(buffer) }
+        } catch {
+            pending.result = .failure(error)
+        }
+    }
+
+    private func prepareStream(_ pending: Preparation) {
+        let utterance = pending.utterance
+        pending.rendering = Task { [weak self, weak pending] in
+            guard let self, let pending else { return }
             do {
-                let data = try await Self.synthesize(utterance.speechString,
-                    locale: utterance.voice?.language ?? "zh-CN", voice: utterance.voice?.identifier)
-                try Task.checkCancellation()
-                guard let self, current === utterance else { return }
-                let audio = try AVAudioPlayer(data: data)
-                audio.volume = utterance.volume
-                audio.delegate = self
-                player = audio
-                guard audio.play() else { throw LocalTTSService.TTSError.invalidAudio }
-                notify(.started)
+                let session = try await speechSession(for: pending)
+                let consume: @Sendable (AudioChunk) async throws -> Void = { [weak self, weak pending] chunk in
+                    guard let self, let pending else { throw CancellationError() }
+                    try await self.acceptStream(chunk, for: pending)
+                }
+                if backend == .kernStrideQwen {
+                    let profile = LocalTTSService.profile(text: utterance.speechString,
+                        voiceLanguage: utterance.voice?.language, in: preferences)
+                    try await session.speak(text: utterance.speechString, language: profile.language,
+                                            speaker: profile.speaker, consume: consume)
+                } else {
+                    let voice = utterance.voice ?? AVSpeechSynthesisVoice(language: nil)
+                    try await session.speakSystem(text: utterance.speechString, locale: voice?.language ?? "en-US",
+                                                  voice: voice?.identifier ?? "", consume: consume)
+                }
+                guard !Task.isCancelled else { return }
+                pending.streamFinished = true
+                if streaming === pending { pcmPlayback?.finishInput() }
             } catch {
-                guard let self, current === utterance else { return }
-                failed?(error.localizedDescription)
-                notify(.cancelled)
+                guard !Task.isCancelled else { return }
+                pending.streamError = error
+                if streaming === pending { reportFailure(error) }
             }
         }
     }
 
+    private func speechSession(for pending: Preparation) async throws -> KernStrideSpeechSession {
+        if let streamSession { return streamSession }
+        let opened: KernStrideSpeechSession
+        if backend == .kernStrideQwen {
+            let cache = try await SpeechCacheAccess.authorizedConfiguration(in: preferences)
+            opened = try await LocalTTSService.shared.openSession(cache: cache)
+        } else {
+            opened = try KernStrideSpeechSession()
+        }
+        guard !Task.isCancelled, preparation === pending || streaming === pending else {
+            await opened.close()
+            throw CancellationError()
+        }
+        streamSession = opened
+        return opened
+    }
+
+    private func acceptStream(_ chunk: AudioChunk, for pending: Preparation) async throws {
+        while true {
+            try Task.checkCancellation()
+            if streaming === pending {
+                if (pcmPlayback?.queuedFrames ?? 0) < 3 * chunk.sampleRate {
+                    try enqueueStream(chunk, for: pending)
+                    return
+                }
+            } else if preparation === pending {
+                if pending.bufferedFrames < 3 * chunk.sampleRate / 2 {
+                    pending.buffered.append(chunk)
+                    pending.bufferedFrames += chunk.samples.count
+                    return
+                }
+            } else {
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func startStreaming() {
+        guard let pending = preparation, pending.utterance === current else { return }
+        preparation = nil
+        streaming = pending
+        do {
+            if let error = pending.streamError { throw error }
+            for chunk in pending.buffered { try enqueueStream(chunk, for: pending) }
+            pending.buffered.removeAll()
+            pending.bufferedFrames = 0
+            if pending.streamFinished { pcmPlayback?.finishInput() }
+        } catch {
+            reportFailure(error)
+        }
+    }
+
+    private func enqueueStream(_ chunk: AudioChunk, for pending: Preparation) throws {
+        let playback: ReaderPCMPlayback
+        if let pcmPlayback, pcmPlayback.sampleRate == chunk.sampleRate {
+            playback = pcmPlayback
+        } else {
+            pcmPlayback?.stop()
+            playback = try ReaderPCMPlayback(sampleRate: chunk.sampleRate)
+            pcmPlayback = playback
+        }
+        if !playback.hasPassage {
+            playback.rate = playbackSpeed
+            playback.begin(volume: pending.utterance.volume, onStart: { [weak self] in
+                self?.notify(.started)
+            }, onFinish: { [weak self] in
+                self?.notify(.finished)
+            }, onFailure: { [weak self] error in
+                self?.reportFailure(error)
+            })
+        }
+        try playback.enqueue(chunk)
+    }
+
+    private func playPrepared() {
+        guard let preparation, preparation.utterance === current, let result = preparation.result else { return }
+        playingFile = preparation.nativeAudio
+        self.preparation = nil
+        do {
+            if let audio = try result.get() {
+                try play(audio, volume: preparation.utterance.volume)
+            } else {
+                notify(.finished)
+            }
+        } catch {
+            reportFailure(error)
+        }
+    }
+
+    private func play(_ audio: AVAudioPlayer, volume: Float) throws {
+        audio.volume = volume
+        audio.delegate = self
+        audio.enableRate = true
+        audio.rate = playbackSpeed
+        player = audio
+        guard audio.play() else { throw LocalTTSService.TTSError.invalidAudio }
+        notify(.started)
+    }
+
+    private func reportFailure(_ error: any Error) {
+        Self.logger.error("Reader narration failed: \(error.localizedDescription)")
+        notify(.failed(error.localizedDescription))
+    }
+
     @discardableResult func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool {
-        rendering?.cancel()
-        rendering = nil
-        player?.stop()
-        player = nil
-        current = nil
-        isPaused = false
+        clearPlayback()
+        cancelPreparation()
+        pcmPlayback?.stop()
+        pcmPlayback = nil
+        if let streamSession {
+            self.streamSession = nil
+            Task { await streamSession.close() }
+        }
         return true
     }
 
+    private func clearPlayback() {
+        current = nil
+        streaming?.rendering?.cancel()
+        streaming = nil
+        pcmPlayback?.clear()
+        player?.stop()
+        player = nil
+        playingFile = nil
+        isPaused = false
+    }
+
+    private func cancelPreparation() {
+        guard let pending = preparation else { return }
+        preparation = nil
+        pending.rendering?.cancel()
+        if pending.nativeAudio != nil {
+            nativeRenderer.delegate = nil
+            nativeRenderer.stopSpeaking(at: .immediate)
+        }
+    }
+
     func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool {
-        guard let player else { return false }
-        player.pause()
+        if let pcmPlayback {
+            guard pcmPlayback.pause() else { return false }
+        } else {
+            guard let player else { return false }
+            player.pause()
+        }
         isPaused = true
         notify(.paused)
         return true
     }
 
     func continueSpeaking() -> Bool {
-        guard player?.play() == true else { return false }
+        guard pcmPlayback?.resume() ?? (player?.play() == true) else { return false }
         isPaused = false
         return true
     }
@@ -92,14 +343,206 @@ final class KernStrideVoice: NSObject, SystemSpeechSynthesizing, AVAudioPlayerDe
 
     private func notify(_ kind: SpeechEventsDelegate.Kind) {
         guard let current else { return }
-        if kind == .finished || kind == .cancelled { stopSpeaking(at: .immediate) }
+        switch kind {
+        case .finished: clearPlayback()
+        case .cancelled, .failed: stopSpeaking(at: .immediate)
+        case .started, .paused: break
+        }
         (delegate as? SpeechEventsDelegate)?.onEvent?(ObjectIdentifier(current), kind)
+    }
+}
+
+/// Playback drains the PCM stream independently of the resident synthesis worker.
+@MainActor
+private final class ReaderPCMPlayback {
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let pitch = AVAudioUnitTimePitch()
+    let sampleRate: Int
+    private let format: AVAudioFormat
+    private var passage = UUID()
+    private var started = false
+    private var inputFinished = false
+    private var onStart: (() -> Void)?
+    private var onFinish: (() -> Void)?
+    private var onFailure: ((any Error) -> Void)?
+    private(set) var queuedFrames = 0
+
+    var rate: Float {
+        get { pitch.rate }
+        set { pitch.rate = newValue }
+    }
+
+    var hasPassage: Bool { onFinish != nil }
+
+    init(sampleRate: Int) throws {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 1) else {
+            throw LocalTTSService.TTSError.invalidAudio
+        }
+        self.sampleRate = sampleRate
+        self.format = format
+        engine.attach(player)
+        engine.attach(pitch)
+        if #available(macOS 27, iOS 27, visionOS 27, *) {
+            try engine.connectNode(player, to: pitch, format: format)
+            try engine.connectNode(pitch, to: engine.mainMixerNode, format: format)
+        } else {
+            engine.connect(player, to: pitch, format: format)
+            engine.connect(pitch, to: engine.mainMixerNode, format: format)
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
+    func begin(volume: Float, onStart: @escaping () -> Void, onFinish: @escaping () -> Void,
+               onFailure: @escaping (any Error) -> Void) {
+        player.volume = volume
+        self.onStart = onStart
+        self.onFinish = onFinish
+        self.onFailure = onFailure
+    }
+
+    func enqueue(_ chunk: AudioChunk) throws {
+        let frames = chunk.samples.count
+        guard frames > 0, chunk.sampleRate == sampleRate,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let samples = buffer.floatChannelData?[0] else { throw LocalTTSService.TTSError.invalidAudio }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        chunk.samples.withUnsafeBufferPointer { samples.update(from: $0.baseAddress!, count: frames) }
+        queuedFrames += frames
+        let id = passage
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.passage == id else { return }
+                self.queuedFrames -= frames
+                if self.inputFinished && self.queuedFrames == 0 { self.onFinish?() }
+            }
+        }
+        startIfReady()
+    }
+
+    func finishInput() {
+        inputFinished = true
+        if queuedFrames == 0 { onFinish?() }
+        else { startIfReady() }
+    }
+
+    private func startIfReady() {
+        guard !started, inputFinished || queuedFrames >= sampleRate * 3 / 20 else { return }
+        do {
+            try play()
+            started = true
+            onStart?()
+        } catch {
+            onFailure?(error)
+        }
+    }
+
+    func pause() -> Bool {
+        guard started else { return false }
+        player.pause()
+        return true
+    }
+
+    func resume() -> Bool {
+        guard started else { return false }
+        do {
+            try play()
+            return true
+        } catch {
+            onFailure?(error)
+            return false
+        }
+    }
+
+    private func play() throws {
+        if #available(macOS 27, iOS 27, visionOS 27, *) { try player.playAudio() }
+        else { player.play() }
+    }
+
+    func clear() {
+        passage = UUID()
+        player.stop()
+        queuedFrames = 0
+        started = false
+        inputFinished = false
+        onStart = nil
+        onFinish = nil
+        onFailure = nil
+    }
+
+    func stop() {
+        clear()
+        engine.stop()
+    }
+}
+
+/// The system supplies PCM off the main actor. Serialize file writes and settle once,
+/// including voices that report completion through the delegate instead of an empty buffer.
+private final class NativeSpeechAudio: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let folder: URL
+    private let utteranceID: ObjectIdentifier
+    private var output: AVAudioFile?
+    private var completion: (@MainActor @Sendable (Result<URL?, any Error>) -> Void)?
+
+    init(utterance: AVSpeechUtterance,
+         completion: @escaping @MainActor @Sendable (Result<URL?, any Error>) -> Void) throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        utteranceID = ObjectIdentifier(utterance)
+        self.completion = completion
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    nonisolated func receive(_ buffer: AVAudioBuffer) {
+        lock.withLock {
+            guard completion != nil else { return }
+            guard let pcm = buffer as? AVAudioPCMBuffer else {
+                finish(.failure(LocalTTSService.TTSError.invalidAudio))
+                return
+            }
+            if pcm.frameLength == 0 {
+                finish(.success(output?.url))
+                return
+            }
+            do {
+                if output == nil {
+                    output = try AVAudioFile(forWriting: folder.appendingPathComponent("speech.caf"),
+                                             settings: pcm.format.settings, commonFormat: pcm.format.commonFormat,
+                                             interleaved: pcm.format.isInterleaved)
+                }
+                try output?.write(from: pcm)
+            } catch {
+                finish(.failure(error))
+            }
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        guard ObjectIdentifier(utterance) == utteranceID else { return }
+        lock.withLock { finish(.success(output?.url)) }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        guard ObjectIdentifier(utterance) == utteranceID else { return }
+        lock.withLock { finish(.failure(CancellationError())) }
+    }
+
+    // Call with the lock held. Release the writer to finalize the audio file before playback opens it.
+    private func finish(_ result: Result<URL?, any Error>) {
+        guard let completion else { return }
+        self.completion = nil
+        output = nil
+        Task { @MainActor in completion(result) }
     }
 }
 
 @MainActor
 private final class SpeechEventsDelegate: NSObject, AVSpeechSynthesizerDelegate {
-    enum Kind: Sendable { case started, paused, finished, cancelled }
+    enum Kind: Sendable { case started, paused, finished, cancelled, failed(String) }
 
     private struct Event: @unchecked Sendable {
         let utterance: AVSpeechUtterance
@@ -145,7 +588,13 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     static let shared = SpeechSynthesizer()
     private let preferences: UserDefaults
     private let playbackVolume: Float
-    private let synthesizer: any SystemSpeechSynthesizing
+    private let nativeSynthesizer: any SystemSpeechSynthesizing
+    private let nativeReader: any ReaderSpeechPlaying
+    private var renderedVoice: (any ReaderSpeechPlaying)?
+    private var playbackBackend: SpeechVoiceBackend = .native
+    private var synthesizer: any SystemSpeechSynthesizing { renderedVoice ?? nativeSynthesizer }
+    private lazy var kernStrideSystem = ReaderVoice(backend: .kernStrideSystem, preferences: preferences)
+    private lazy var kernStrideQwen = ReaderVoice(backend: .kernStrideQwen, preferences: preferences)
     private let speechDelegate = SpeechEventsDelegate()
     private let audioTeardownQueue = DispatchQueue(label: "SpeechSynthesizer.audioTeardown", qos: .userInteractive)
     private var audioEngine: AVAudioEngine?
@@ -173,10 +622,13 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var completion: (() -> Void)?
     private var readingSegments: IndexingIterator<[ReadingSegment]>?
     private var readingStream: SpeechReadingStream?
+    private var pendingUtterances: ArraySlice<AVSpeechUtterance> = []
+    private var prefetchedUtterances: ArraySlice<AVSpeechUtterance>?
+    private var prefetchedReadingFailure: String?
     private var readingTask: Task<Void, Never>?
     private var readingTimeout: Task<Void, Never>?
     private var onEmptyReading: (() -> Void)?
-    private var onInterruptedReading: (() -> Void)?
+    private var onInterruptedReading: ((String?) -> Void)?
     private var onReadingSegmentStarted: ((SpeechReadingStream.Position) -> Void)?
     private var reportedReadingSegment: SpeechReadingStream.Position?
     private var utteranceStarted = false
@@ -185,6 +637,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     @Published private var owner: PlaybackOwner?
     @Published private var readingFailure: String?
     @Published private(set) var isReaderPaused = false
+    @Published private(set) var readingSpeed: ReaderPlaybackSpeed
     @Published private(set) var isSpeaking = false
     @Published private(set) var isGenerating = false
     @Published private(set) var generatedAudioChunks = 0
@@ -200,13 +653,15 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     init(preferences: UserDefaults, playbackVolume: Float = 1,
-         synthesizer: any SystemSpeechSynthesizing = KernStrideVoice()) {
+         synthesizer: any SystemSpeechSynthesizing = AVSpeechSynthesizer(),
+         reader: (any ReaderSpeechPlaying)? = nil) {
         self.preferences = preferences
         self.playbackVolume = playbackVolume
-        self.synthesizer = synthesizer
+        self.nativeSynthesizer = synthesizer
+        self.nativeReader = reader ?? ReaderVoice(backend: .native, preferences: preferences)
+        self.readingSpeed = ReaderPlaybackSpeed(rawValue: preferences.double(forKey: ReaderPlaybackSpeed.preferenceKey)) ?? .normal
         super.init()
         synthesizer.delegate = speechDelegate
-        (synthesizer as? KernStrideVoice)?.failed = { [weak self] in self?.errorMessage = $0 }
         speechDelegate.onEvent = { [weak self] identity, event in
             guard let self, self.utteranceID == identity else { return }
             switch event {
@@ -215,16 +670,30 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 self.utteranceStarted = true
                 if self.pauseRequested { self.pauseCurrentUtterance() }
                 self.reportReadingSegmentStart()
+                self.prepareFollowingUtterance()
             case .paused:
                 if self.pauseRequested, self.synthesizer.isPaused { self.isReaderPaused = true }
             case .finished:
                 self.utteranceID = nil
                 self.utteranceStarted = false
-                self.readingStream?.completeSegment()
-                if self.owner?.isReader == true { self.speakNextReadingSegment() }
-                else { self.finish() }
+                if self.owner?.isReader == true {
+                    if self.pendingUtterances.isEmpty {
+                        self.readingStream?.completeSegment()
+                        if let message = self.prefetchedReadingFailure {
+                            self.readingFailure = message
+                            self.prefetchedReadingFailure = nil
+                        }
+                    }
+                    self.speakNextReadingSegment()
+                } else if let utterance = self.pendingUtterances.popFirst() {
+                    self.speakUtterance(utterance)
+                } else {
+                    self.finish()
+                }
             case .cancelled:
                 self.finishInterruptedReading()
+            case .failed(let message):
+                self.finishInterruptedReading(message)
             }
         }
         fetchVoices()
@@ -251,7 +720,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         underruns = 0
         maximumBufferedSeconds = 0
         lastPlaybackMetrics = nil
-        if preferences.string(forKey: "speechBackend") == "local" {
+        let backend = SpeechVoiceBackend.selection(in: preferences)
+        playbackBackend = backend
+        if backend == .kernStrideQwen {
             isGenerating = true
             generationFinished = false
             generationStatus = "Preparing Local Speech…"
@@ -268,34 +739,24 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 }
             }
             let settings = preferences
-            let preferredLanguage = settings.string(forKey: "localTTSLanguage") ?? "auto"
-            let language = preferredLanguage == "auto"
-                ? (text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } ? "chinese" : "english")
-                : preferredLanguage
-            let speaker = settings.string(forKey: "localTTSSpeaker") ?? "auto"
+            let profile = LocalTTSService.profile(text: text, in: settings)
             generationTask = Task { [weak self] in
                 do {
                     let cache = try await SpeechCacheAccess.authorizedConfiguration(in: settings)
                     try Task.checkCancellation()
                     let chunks = SpeechTextChunks.split(text, firstLimit: 256, limit: 256)
                     guard !chunks.isEmpty else { self?.finish(); return }
+                    let session = try await LocalTTSService.shared.openSession(cache: cache)
+                    defer { Task { await session.close() } }
                     self?.segmentCount = chunks.count
                     for (index, chunk) in chunks.enumerated() {
                         try Task.checkCancellation()
                         guard let self, self.requestID == request else { return }
                         self.generationStatus = "Generating Speech \(index + 1) / \(chunks.count)…"
                         self.lastActivity = Date()
-                        try await LocalTTSService.shared.stream(
-                            text: chunk, language: language, speaker: speaker, cache: cache,
-                            progress: { [weak self] value in
-                                Task { @MainActor in
-                                    guard let self, self.requestID == request else { return }
-                                    self.lastActivity = Date()
-                                    self.generationStatus = value < 1
-                                        ? "Loading Speech Model \(Int(value * 100))%…"
-                                        : "Generating Speech \(index + 1) / \(chunks.count)…"
-                                }
-                            }, consume: { [weak self] chunk in
+                        try await session.speak(
+                            text: chunk, language: profile.language, speaker: profile.speaker,
+                            consume: { [weak self] chunk in
                                 try await self?.enqueue(chunk, request: request)
                             })
                         try Task.checkCancellation()
@@ -334,11 +795,25 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 finish()
                 return
             }
-            let utterance = AVSpeechUtterance(string: text)
-            utterance.voice = AVSpeechSynthesisVoice(identifier: identifier)
-            utterance.rate = 0.5
-            utteranceID = ObjectIdentifier(utterance)
-            synthesizer.speak(utterance)
+            let voice = AVSpeechSynthesisVoice(identifier: identifier)
+            if backend == .kernStrideSystem {
+                kernStrideSystem.delegate = speechDelegate
+                kernStrideSystem.playbackSpeed = 1
+                renderedVoice = kernStrideSystem
+                pendingUtterances = ReaderVoice.passages(text).map { passage in
+                    let utterance = AVSpeechUtterance(string: passage)
+                    utterance.voice = voice
+                    utterance.volume = playbackVolume
+                    return utterance
+                }[...]
+                if let utterance = pendingUtterances.popFirst() { speakUtterance(utterance) }
+                else { finish() }
+            } else {
+                let utterance = AVSpeechUtterance(string: text)
+                utterance.voice = voice
+                utterance.rate = 0.5
+                speakUtterance(utterance)
+            }
         }
     }
 
@@ -357,7 +832,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         isReading(for: sessionID) ? readingFailure : nil
     }
 
-    func read(_ segments: [ReadingSegment], for sessionID: UUID, onInterrupted: (() -> Void)? = nil) throws {
+    func read(_ segments: [ReadingSegment], for sessionID: UUID, onInterrupted: ((String?) -> Void)? = nil) throws {
         guard !segments.isEmpty else { return }
         try startReading(for: sessionID)
         readingSegments = segments.makeIterator()
@@ -367,7 +842,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
 
     func read(_ stream: SpeechReadingStream, for sessionID: UUID,
               onSegmentStarted: ((SpeechReadingStream.Position) -> Void)? = nil, onEmpty: @escaping () -> Void,
-              onInterrupted: @escaping () -> Void) throws {
+              onInterrupted: @escaping (String?) -> Void) throws {
         try startReading(for: sessionID)
         readingStream = stream
         onReadingSegmentStarted = onSegmentStarted
@@ -379,6 +854,16 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private func startReading(for sessionID: UUID) throws {
         stopCurrentPlayback()
         try activateAudioSession()
+        let reader: any ReaderSpeechPlaying
+        playbackBackend = SpeechVoiceBackend.selection(in: preferences)
+        switch playbackBackend {
+        case .native: reader = nativeReader
+        case .kernStrideSystem: reader = kernStrideSystem
+        case .kernStrideQwen: reader = kernStrideQwen
+        }
+        reader.delegate = speechDelegate
+        reader.playbackSpeed = Float(readingSpeed.rawValue)
+        renderedVoice = reader
         owner = .reader(sessionID)
         isSpeaking = true
     }
@@ -434,10 +919,19 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         if isReading(for: sessionID) { stopCurrentPlayback() }
     }
 
+    func setReadingSpeed(_ speed: ReaderPlaybackSpeed) {
+        guard readingSpeed != speed else { return }
+        readingSpeed = speed
+        preferences.set(speed.rawValue, forKey: ReaderPlaybackSpeed.preferenceKey)
+        if owner?.isReader == true { renderedVoice?.playbackSpeed = Float(speed.rawValue) }
+    }
+
     private func speakNextReadingSegment() {
         guard utteranceID == nil else { return }
         if pauseRequested { isReaderPaused = true; return }
-        if let stream = readingStream {
+        if let utterance = pendingUtterances.popFirst() {
+            speakUtterance(utterance)
+        } else if let stream = readingStream {
             switch stream.state {
             case .idle: loadNextReadingSegment()
             case .ready(nil):
@@ -446,27 +940,55 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 onEmpty?()
             case .ready:
                 if let segment = readingStream?.startSegment() {
-                    speakReadingSegment(.init(text: segment.text, language: segment.language))
+                    startReadingUtterances(prefetchedUtterances
+                        ?? makeReadingUtterances(.init(text: segment.text, language: segment.language)))
                 }
             case .loading, .speaking, .failed: break
             }
+        } else if prefetchedUtterances != nil {
+            startReadingUtterances(prefetchedUtterances ?? [])
         } else if let segment = readingSegments?.next() {
-            speakReadingSegment(segment)
+            startReadingUtterances(makeReadingUtterances(segment))
         } else {
             finish()
         }
     }
 
+    private func prepareFollowingUtterance() {
+        guard let renderer = renderedVoice as? any SpeechPreparing else { return }
+        if owner?.isReader == true {
+            if let (request, position) = readingStream?.prefetch() {
+                loadReadingSegment(at: position, request: request)
+            }
+            if prefetchedUtterances == nil {
+                if let segment = readingStream?.nextSegment {
+                    prefetchedUtterances = makeReadingUtterances(.init(text: segment.text, language: segment.language))
+                } else if readingStream == nil, let segment = readingSegments?.next() {
+                    prefetchedUtterances = makeReadingUtterances(segment)
+                }
+            }
+        }
+        if let next = pendingUtterances.first ?? prefetchedUtterances?.first {
+            renderer.prepare(next)
+        }
+    }
+
     private func loadNextReadingSegment() {
-        guard let stream = readingStream, let request = readingStream?.request() else { return }
+        guard let position = readingStream?.position, let request = readingStream?.request() else { return }
+        loadReadingSegment(at: position, request: request)
+    }
+
+    private func loadReadingSegment(at position: SpeechReadingStream.Position, request: UUID) {
+        guard let stream = readingStream else { return }
         readingTask = Task { [weak self] in
             do {
-                let segment = try await stream.load(stream.position)
+                let segment = try await stream.load(position)
                 guard !Task.isCancelled, let self, self.readingStream?.receive(segment, for: request) == true else { return }
                 self.readingTask = nil
                 self.readingTimeout?.cancel()
                 self.readingTimeout = nil
-                self.speakNextReadingSegment()
+                if self.utteranceID == nil { self.speakNextReadingSegment() }
+                else if self.utteranceStarted { self.prepareFollowingUtterance() }
             } catch {
                 if !Task.isCancelled { self?.failReadingRequest(request, message: error.localizedDescription) }
             }
@@ -484,21 +1006,44 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         readingTask = nil
         readingTimeout?.cancel()
         readingTimeout = nil
-        readingFailure = message
+        if case .speaking = readingStream?.state { prefetchedReadingFailure = message }
+        else { readingFailure = message }
     }
 
-    private func finishInterruptedReading() {
-        let interrupted = owner?.isReader == true ? onInterruptedReading : nil
+    private func finishInterruptedReading(_ message: String? = nil) {
+        let reading = owner?.isReader == true
+        let interrupted = reading ? onInterruptedReading : nil
+        if !reading { errorMessage = message }
         finish()
-        interrupted?()
+        interrupted?(message)
     }
 
-    private func speakReadingSegment(_ segment: ReadingSegment) {
-        let utterance = AVSpeechUtterance(string: segment.text)
-        if let language = segment.language {
-            utterance.voice = SpeechReadingVoice.resolve(language, available: voices)
+    private func makeReadingUtterances(_ segment: ReadingSegment) -> ArraySlice<AVSpeechUtterance> {
+        let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: voices)
+        let preferred = preferences.string(forKey: "voiceIdentifier").flatMap(AVSpeechSynthesisVoice.init(identifier:))
+        return runs.flatMap { run in
+            let passages = ReaderVoice.passages(run.text, maximumBytes: playbackBackend == .kernStrideQwen ? 768 : 8192)
+            return passages.map { text in
+                let utterance = AVSpeechUtterance(string: text)
+                utterance.voice = SpeechReadingVoice.preferred(preferred, for: run.voice)
+                utterance.volume = playbackVolume
+                return utterance
+            }
+        }[...]
+    }
+
+    private func startReadingUtterances(_ utterances: ArraySlice<AVSpeechUtterance>) {
+        pendingUtterances = utterances
+        prefetchedUtterances = nil
+        if let utterance = pendingUtterances.popFirst() {
+            speakUtterance(utterance)
+        } else {
+            readingStream?.completeSegment()
+            speakNextReadingSegment()
         }
-        utterance.volume = playbackVolume
+    }
+
+    private func speakUtterance(_ utterance: AVSpeechUtterance) {
         utteranceID = ObjectIdentifier(utterance)
         synthesizer.speak(utterance)
     }
@@ -613,6 +1158,11 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         utteranceID = nil
         utteranceStarted = false
         pauseRequested = false
+        renderedVoice?.stopSpeaking(at: .immediate)
+        renderedVoice = nil
+        pendingUtterances = []
+        prefetchedUtterances = nil
+        prefetchedReadingFailure = nil
         readingSegments = nil
         readingStream = nil
         readingTask?.cancel()
@@ -621,9 +1171,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         readingTimeout = nil
         readingFailure = nil
         onEmptyReading = nil
+        onInterruptedReading = nil
         onReadingSegmentStarted = nil
         reportedReadingSegment = nil
-        onInterruptedReading = nil
         generationTask = nil
         isSpeaking = false
         isGenerating = false

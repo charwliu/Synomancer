@@ -33,7 +33,7 @@ struct Menus: Commands {
        }
        CommandGroup(after: .windowArrangement) {
            Button("Library") { openWindow(id: "reader-library") }
-               .keyboardShortcut("l", modifiers: [.command, .shift])
+               .keyboardShortcut("l", modifiers: [.command, .option])
        }
   }
 }

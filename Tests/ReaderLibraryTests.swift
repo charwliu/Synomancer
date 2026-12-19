@@ -40,7 +40,7 @@ final class SpeechSynthesizer {
 
     func read(_ stream: SpeechReadingStream, for owner: UUID,
               onSegmentStarted: ((SpeechReadingStream.Position) -> Void)? = nil,
-              onEmpty: @escaping () -> Void, onInterrupted: @escaping () -> Void) throws {
+              onEmpty: @escaping () -> Void, onInterrupted: @escaping (String?) -> Void) throws {
         guard let onRead else { preconditionFailure("Unexpected narration request") }
         onRead(stream, owner, onSegmentStarted)
     }
@@ -94,6 +94,35 @@ struct ReaderLibraryTests {
             try await checkDirectOpen(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--epub-chapters" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try checkEPUBListInsets(in: root, sample: CommandLine.arguments.dropFirst(2).first)
+            try await checkNativeEPUBChapterJumps(in: root)
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-grid-library" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFGridLibrary(in: root.appending(path: "Fixture"))
+            try await checkPDFUnspecifiedDestinations(in: root.appending(path: "XYZ"))
+            for (index, path) in CommandLine.arguments.dropFirst(2).enumerated() {
+                try await checkPDFGridLibrary(in: root.appending(path: "Sample \(index)"), sample: URL(fileURLWithPath: path))
+            }
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-search-document", CommandLine.arguments.count == 4 {
+            try await checkPDFSearchDocument(URL(fileURLWithPath: CommandLine.arguments[2]), query: CommandLine.arguments[3])
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-search-pages" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkSearchIndex(root: root)
+            try await checkPDFOCRRanges()
+            try await checkPDFSearchWrap(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-calculated-form" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -116,12 +145,16 @@ struct ReaderLibraryTests {
         if CommandLine.arguments.dropFirst().first == "--pdf-annotation-extras" {
             try checkPDFAnnotationExtras()
             try checkPDFAnnotationGeometry()
+            try await checkPDFAnnotationReopen()
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-outline" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkPDFOutlinePersistence(in: root)
+            for (index, path) in CommandLine.arguments.dropFirst(2).enumerated() {
+                try await checkPDFOutlineAddition(in: root.appending(path: "Sample \(index)"), sample: URL(fileURLWithPath: path))
+            }
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-narration" {
@@ -142,6 +175,7 @@ struct ReaderLibraryTests {
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-zoom-viewport" {
             checkPDFSidebarPlacement()
+            try await checkPDFPanReopen()
             try await checkPDFZoomAndSidebarViewport()
             try await checkPDFFitPreservesReadingPoint()
             return
@@ -494,6 +528,7 @@ struct ReaderLibraryTests {
         try await checkPDFRevisions(reopened, book: one, original: first, inserting: second, in: temporary)
         try await checkEditedPDFDestinations(in: temporary.appending(path: "PDF Navigation Edits"), host: first)
         try await checkInsertedPDFFitDestinations(in: temporary.appending(path: "PDF Fit Navigation"), host: first)
+        try await checkPDFGridLibrary(in: temporary.appending(path: "PDF Grid Library"))
         try await checkPDFNamedDestinations(in: temporary.appending(path: "PDF Named Navigation"), host: first)
         try await checkPDFUnspecifiedDestinations(in: temporary.appending(path: "PDF Unspecified Navigation"))
         try await checkPDFRectangleNavigation()
@@ -1203,6 +1238,12 @@ struct ReaderLibraryTests {
         let repeatedPage = ReaderPDFOCRSearchResult.Page(id: "0", rotation: 0, bounds: crop, lines: [repeated])
         let occurrences = try await ReaderPDFOCRSearchResult.find("English", on: [repeatedPage])
         let limited = try await ReaderPDFOCRSearchResult.find("English", on: [repeatedPage], limit: 1)
+        let counted = try await ReaderPDFOCRSearchResult.search("English", on: [repeatedPage], limit: 1)
+        precondition(counted.matches.count == 1 && counted.pages.counts == ["0": 2])
+        let strict = try await ReaderPDFOCRSearchResult.search("english", on: [repeatedPage],
+                                                               options: .init(caseSensitiveQuery: "english", wholeWords: true))
+        precondition(strict.matches.isEmpty)
+        precondition(occurrences.map { $0.hit.excerptRange?.location } == [0, 8])
         precondition(occurrences.count == 2 && occurrences[0].id != occurrences[1].id
                      && occurrences[0].regions[0].maxX < occurrences[1].regions[0].minX
                      && limited.map(\.id) == [occurrences[0].id])
@@ -1481,6 +1522,31 @@ struct ReaderLibraryTests {
         }
         precondition(!pdfSearch.isWorking && pdfSearch.matches.count == 1 && pdfSearch.error == nil)
         pdfSearch.stop()
+
+        let filtered = ReaderSearchDocument(bookID: "words", fingerprint: "first", format: .pdf)
+        try await migrated.indexSearchUnit(0, passages: ["notebook bookcase book Book BOOK"], in: filtered)
+        let whole = try await migrated.searchIndexedText("book", in: filtered, unit: nil, limit: 10,
+                                                        options: .init(wholeWords: true))
+        let strict = try await migrated.searchIndexedText("book", in: filtered, unit: nil, limit: 1,
+                                                         options: .init(caseSensitiveQuery: "Book", wholeWords: true))
+        precondition(whole.map(\.match) == ["book", "Book", "BOOK"] && strict.map(\.match) == ["Book"])
+
+        let many = ReaderSearchDocument(bookID: "many", fingerprint: "first", format: .pdf)
+        pdfSearch.open(.init(document: many, unitCount: 3, library: migrated) { index in
+            [String(repeating: "说得通 ", count: [501, 0, 2][index])]
+        })
+        pdfSearch.search("说得通")
+        for _ in 0..<500 where pdfSearch.isWorking {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(!pdfSearch.isWorking && pdfSearch.error == nil && pdfSearch.wasLimited)
+        precondition(pdfSearch.matches.count == ReaderSearchSession.resultLimit)
+        precondition(pdfSearch.pdfPages.counts == [0: 501, 2: 2])
+        precondition(pdfSearch.pdfPages.first[2]?.unit == 2)
+        pdfSearch.clearMatches()
+        precondition(pdfSearch.pdfPages.counts.isEmpty && pdfSearch.pdfPages.first.isEmpty)
+        pdfSearch.stop()
+        print("PDF search counted 503 matches across two pages and retained the last page beyond the preview limit")
         let reloaded = ReaderLibrary(root: root)
         for query in ["火车", "火车站", "赤脚鸟", "high-quality"] {
             let exact = try await reloaded.searchIndexedText(query, in: wrappedPDF, unit: nil, limit: 8)
@@ -2955,6 +3021,98 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFSearchDocument(_ url: URL, query: String) async throws {
+        _ = NSApplication.shared
+        guard let pdf = PDFDocument(url: url) else { throw CocoaError(.fileReadCorruptFile) }
+        let index = ReaderPDFSearchPages(file: url)
+        var results: [Int: [ReaderSearchHit]] = [:]
+        for i in 0..<pdf.pageCount {
+            for (passage, text) in try await index.passages(on: i).enumerated() {
+                let hits = ReaderSearchText.hits(in: text.text, normalizedQuery: ReaderSearchText.normalize(query),
+                                                 unit: i, passage: passage, limit: 500,
+                                                 removingLayout: text.layoutRemovals, pdfGeometry: text.pdfGeometry)
+                if !hits.isEmpty { results[i, default: []] += hits }
+            }
+        }
+        let pages = results.keys.sorted()
+        print("Indexed hits", pages.map { ($0 + 1, results[$0]!.count) })
+        guard let first = pages.first, let last = pages.last, first != last else {
+            throw ReaderFailure.storage("The search fixture needs at least two matching pages")
+        }
+        let frame = CGRect(x: 0, y: 0, width: 780, height: 520)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        for mode: PDFDisplayMode in [.singlePageContinuous, .twoUpContinuous, .singlePage, .twoUp] {
+            for scale in [1.65, 1.0, 0.45] {
+                view.prepareNavigation {
+                    view.applyReaderPageLayout(mode)
+                    view.displayBox = .cropBox
+                    view.document = pdf
+                    view.autoScales = false
+                    view.scaleFactor = scale
+                }
+                var selected: Int?
+                // The viewport may still report the preceding page when the last hit is visible.
+                for (forward, expected) in [(true, last), (true, first), (false, last), (true, first), (true, pages[1])] {
+                    guard let target = ReaderPDFMatchNavigation.next(in: pages, selected: selected, visible: last - 1, forward: forward),
+                          target == expected, let page = pdf.page(at: target),
+                          let hit = results[target]?.first, let selection = ReaderPDFNativeSearch.selection(for: hit, on: page) else {
+                        throw ReaderFailure.storage("Could not resolve the indexed PDF selection")
+                    }
+                    let native = ReaderPDFMatchNavigation.region(for: selection, on: page, displayBox: view.displayBox)
+                    guard let region = native ?? ReaderPDFMatchNavigation.recoveredRegion(for: selection, on: page, displayBox: view.displayBox) else {
+                        throw ReaderFailure.storage("No visible selection on page \(target + 1)")
+                    }
+                    view.clearPassageHighlights()
+                    view.setCurrentSelection(nil, animate: false)
+                    var result: ReaderPDFNavigationView.ReadingRestoreResult?
+                    view.restoreReadingPage(page, region: region) { result = $0 }
+                    for _ in 0..<150 where result == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    guard result == .visible, view.isReadingPageVisible(page, region: region) else {
+                        throw ReaderFailure.storage("Restore failed in layout \(mode.rawValue), page \(target + 1), region \(region)")
+                    }
+                    if native == nil {
+                        view.showOCRHighlights([.init(page: page, regions: [region])])
+                    } else {
+                        view.setCurrentSelection(selection, animate: false)
+                        precondition(view.currentSelection?.pages.first === page)
+                    }
+                    try await Task.sleep(for: .milliseconds(80))
+                    precondition(view.isReadingPageVisible(page, region: region))
+                    selected = target
+                }
+                print("PASS layout", mode.rawValue, "scale", scale, "wrapped", last + 1, "to", first + 1, "and back")
+            }
+        }
+    }
+
+    @MainActor
+    private static func checkPDFSearchWrap(in root: URL) async throws {
+        _ = NSApplication.shared
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appending(path: "Search Wrap.pdf")
+        var paper = CGRect(x: 0, y: 0, width: 600, height: 800)
+        guard let context = CGContext(url as CFURL, mediaBox: &paper, nil) else { throw CocoaError(.fileWriteUnknown) }
+        let pages = [0, 98, 168, 199]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "search result",
+            attributes: [.font: NSFont.systemFont(ofSize: 18)]))
+        for index in 0...199 {
+            context.beginPDFPage(nil)
+            if pages.contains(index) {
+                context.textPosition = index == 0 ? CGPoint(x: 32, y: 755) : CGPoint(x: 430, y: 36)
+                CTLineDraw(line, context)
+            }
+            context.endPDFPage()
+        }
+        context.closePDF()
+        try await checkPDFSearchDocument(url, query: "search result")
+    }
+
+    @MainActor
     private static func checkPDFSearchRegionNavigation(in temporary: URL) async throws {
         let url = temporary.appending(path: "Search Regions.pdf")
         var paper = CGRect(x: 0, y: 0, width: 720, height: 1_100)
@@ -3131,6 +3289,26 @@ struct ReaderLibraryTests {
         view.document = document
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
+        view.configureReadingLayout(.singlePageContinuous)
+        view.layoutSubtreeIfNeeded()
+        view.scrollToPositionFraction(0.5)
+        let middle = try expect(view.positionScrollMetrics).fraction
+        var moves = 0
+        view.scrollReadingLine(down: false) { moves += 1 }
+        let above = try expect(view.positionScrollMetrics).fraction
+        view.scrollReadingLine(down: true) { moves += 1 }
+        let back = try expect(view.positionScrollMetrics).fraction
+        precondition(moves == 2 && above < middle && back > above)
+        let field = NSTextField(string: "Outline Title")
+        view.addSubview(field)
+        field.selectText(nil)
+        precondition(window.firstResponder is NSTextView)
+        view.scrollReadingLine(down: false) { moves += 1 }
+        view.scrollReadingLine(down: true) { moves += 1 }
+        precondition(moves == 2 && view.positionScrollMetrics?.fraction == back)
+        window.makeFirstResponder(view)
+        field.removeFromSuperview()
+        print("Go Up and Down scroll the PDF and leave an active title editor in control")
         let first = document.page(at: 0)!
         let target = document.page(at: 2)!
         for (requested, native): (PDFDisplayMode, PDFDisplayMode) in [
@@ -3321,6 +3499,98 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFPanReopen() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Pan.pdf")
+        try makePDF(url, pages: 5)
+        let mixed = PDFDocument(url: url)!
+        mixed.page(at: 1)!.rotation = 90
+        try mixed.dataRepresentation()!.write(to: url, options: .atomic)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: url)
+        let ids = ReaderPDFAnchor.originalPages(count: 5)
+        let last = ReaderLocation(pageIndex: 4, pdfPageID: ids[4], progression: 1)
+        _ = try await library.savePosition(last, for: book.id, reachedEnd: true)
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 320)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        view.applyReaderPageLayout(.singlePageContinuous)
+        view.document = PDFDocument(url: url)
+        view.autoScales = false
+        view.scaleFactor = 2.45
+        view.layoutSubtreeIfNeeded()
+        view.scrollToPositionFraction(1)
+        precondition(view.readingFocusPage === view.document?.page(at: 4))
+        let input = ReaderPDFNavigationInput()
+        view.panReadingViewport(by: CGSize(width: 0, height: 750)) {
+            input.begin(at: view.readingScrollPosition(fingerprint: book.id))
+        }
+        guard let location = input.captureScroll(in: view, pageIDs: ids, fingerprint: book.id, allowingMomentum: false),
+              location.pageIndex != 4, location.pdfPagePoint != nil else {
+            preconditionFailure("Dragging back from the last page must record a new reading point")
+        }
+        let writer = ReaderReadingPositionWriter()
+        writer.schedule(bookID: book.id, location: location) {
+            _ = try? await library.savePosition(location, for: book.id, reachedEnd: false)
+        }
+        await writer.flush(bookID: book.id)
+        let reopened = try await library.readingState(for: book.id)?.book.location
+        precondition(reopened == location)
+        view.scrollToPositionFraction(0)
+        let page = view.document!.page(at: 0)!
+        view.panReadingViewport(by: CGSize(width: 1000, height: 0))
+        let before = view.sidebarPageBounds!
+        precondition(before.minX > 10, "The narrower page must expose the wide row's gutter")
+        view.alignRestoredPage(page, at: nil)
+        let aligned = view.sidebarPageBounds!
+        precondition(abs(aligned.minX) < 1 && abs(aligned.minY - before.minY) < 1)
+        view.alignRestoredPage(page, at: view.readingPagePoint(on: page))
+        let row = view.sidebarPageBounds!
+        precondition(row.minX <= 1 && row.maxX >= view.bounds.width - 1)
+        view.observePositionScroll(true)
+        defer { view.observePositionScroll(false) }
+        view.fit(.width)
+        try await Task.sleep(for: .milliseconds(120))
+        let portrait = view.scaleFactor
+        let landscape = view.document!.page(at: 1)!
+        view.go(toAdjacentReaderPage: landscape, viewport: nil)
+        try await Task.sleep(for: .milliseconds(120))
+        let wide = view.scaleFactor
+        precondition(abs(portrait * 200 - wide * 260) < 2 && portrait > wide)
+        view.clearContinuousReadingStep()
+        view.scrollToPositionFraction(0)
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(abs(view.scaleFactor - portrait) < 0.01 && abs(view.sidebarPageBounds!.minX) < 2)
+        view.setReadingZoom(2.5)
+        view.go(toAdjacentReaderPage: landscape, viewport: nil)
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(abs(view.scaleFactor - 2.5) < 0.01)
+        let suite = "ReaderZoomTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        view.saveReadingZoom(for: book.generation, defaults: defaults)
+        let other = ReaderBookGeneration(bookID: String(repeating: "a", count: 64), number: 0)
+        view.restoreReadingZoom(for: other, defaults: defaults)
+        precondition(view.fitMode == .width)
+        view.restoreReadingZoom(for: book.generation, defaults: defaults)
+        precondition(view.fitMode == nil && abs(view.scaleFactor - 2.5) < 0.01)
+        for mode in [ReaderPDFFitMode.page, .width] {
+            view.fit(mode)
+            view.saveReadingZoom(for: book.generation, defaults: defaults)
+            view.setReadingZoom(1.2)
+            view.restoreReadingZoom(for: book.generation, defaults: defaults)
+            precondition(view.fitMode == mode)
+        }
+        print("Mixed PDF restored its point, fit the visible row and remembered manual zoom and fit modes per book")
+    }
+
+    @MainActor
     private static func checkPDFZoomAndSidebarViewport() async throws {
         let document = PDFDocument()
         let page = PDFPage()
@@ -3395,10 +3665,23 @@ struct ReaderLibraryTests {
         precondition(view.screenAnnotations(on: page).contains(ink))
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
+        // Native scroller suppression is dispatched to the main actor.
+        for _ in 0..<20 where hostDocument.enclosingScrollView?.hasHorizontalScroller == true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         precondition(hostDocument.enclosingScrollView?.hasHorizontalScroller == false)
         let surfaceFrame = surface.frame
         let inkOrigin = view.convert(ink.bounds.origin, from: page)
         let surfaceOrigin = surface.convert(CGPoint.zero, to: view)
+        for drag in [CGSize(width: 80, height: -40), CGSize(width: -55, height: 65)] {
+            let local = view.annotationSurfaceOffset(for: drag)
+            let moved = surface.convert(CGPoint(x: local.width, y: local.height), to: view)
+            let dy = view.isFlipped ? drag.height : -drag.height
+            precondition(abs(moved.x - surfaceOrigin.x - drag.width) < 0.01 &&
+                         abs(moved.y - surfaceOrigin.y - dy) < 0.01,
+                         "Zoomed annotation previews must follow the dashed outline")
+            print("Annotation drag at", view.scaleFactor, drag, "surface", local)
+        }
         for _ in 0..<8 {
             view.panReadingViewport(by: CGSize(width: -4, height: -3))
             let newInkOrigin = view.convert(ink.bounds.origin, from: page)
@@ -5456,6 +5739,40 @@ struct ReaderLibraryTests {
         return value
     }
 
+    @MainActor
+    private static func checkPDFAnnotationReopen() async throws {
+        _ = NSApplication.shared
+        let source = PDFDocument()
+        for index in 0..<5 { source.insert(PDFPage(), at: index) }
+        let data = try expect(source.dataRepresentation())
+        let view = ReaderPDFNavigationView(frame: CGRect(x: 0, y: 0, width: 480, height: 600))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        for iteration in 0..<20 {
+            let document = try expect(PDFDocument(data: data))
+            view.document = document
+            for index in 0..<document.pageCount {
+                let page = try expect(document.page(at: index))
+                let mark = ReaderPDFMark(bookID: String(repeating: "a", count: 64), pageIndex: index,
+                                         bounds: CGRect(x: 60, y: 300, width: 200, height: 42), kind: .textBox,
+                                         contents: "批注 \(iteration)", textStyle: .init(fontName: "Helvetica", size: 14))
+                let annotation = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
+                page.addAnnotation(annotation)
+                precondition(annotation.page?.document === document)
+                _ = page.thumbnail(of: CGSize(width: 120, height: 160), for: .cropBox)
+            }
+            view.go(toReaderPage: try expect(document.page(at: 2)))
+            try await Task.sleep(for: .milliseconds(60))
+            view.document = nil
+        }
+        try await Task.sleep(for: .seconds(1))
+        print("Repeatedly opened and released 20 five-page documents with free-text annotations")
+    }
+
+    @MainActor
     private static func checkPDFAnnotationGeometry() throws {
         let scope = ReaderBookGeneration(bookID: String(repeating: "a", count: 64), number: 0)
         let document = PDFDocument()
@@ -5542,12 +5859,12 @@ struct ReaderLibraryTests {
         let rectangle = ReaderPDFMark(bookID: scope.bookID, pageIndex: 0, bounds: CGRect(x: 270, y: 260, width: 100, height: 83),
                                       kind: .rectangle, contents: "",
                                       shapeStyle: .init(line: .scalloped, pattern: .diagonal, opacity: 0.7, cloud: .init()))
-        let authored = try [text, polyline, cloud, rectangle].map {
-            try expect(ReaderPDFAnnotations.annotation(for: $0, on: page))
+        for mark in [text, polyline, cloud, rectangle] {
+            let annotation = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
+            precondition(annotation.page == nil)
+            page.addAnnotation(annotation)
+            precondition(annotation.page?.document === document)
         }
-        let appearances = ReaderPDFAnnotations.readerAppearances(for: authored, on: page)
-        precondition(appearances.allSatisfy { $0.source != nil })
-        for appearance in appearances { page.addAnnotation(appearance.annotation) }
         let data = try ReaderPDFExportData.representation(of: document)
         let reopened = try expect(PDFDocument(data: data))
         let reopenedPage = try expect(reopened.page(at: 0))
@@ -5581,7 +5898,111 @@ struct ReaderLibraryTests {
         print("Callout text exports as vector glyphs, with editable leader, polyline and cloud geometry after reopen")
     }
 
+    private static func checkPDFOutlineAddition(in root: URL, sample: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appending(path: "Source.pdf")
+        try FileManager.default.copyItem(at: sample, to: file)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: file)
+        let source = try await library.file(for: book)
+        guard let pdf = PDFDocument(url: source), pdf.pageCount > 0 else { throw ReaderFailure.unsupportedPDFEdit }
+        let ids = ReaderPDFAnchor.originalPages(count: pdf.pageCount)
+        let input = root.appending(path: "Snapshot.pdf")
+        let title = "目录测试 (A)"
+        let index = min(3, ids.count - 1)
+        let count = pdf.outlineRoot?.numberOfChildren ?? 0
+        print("Testing outline addition on \(ids.count) pages with \(count) top-level entries")
+        try ReaderPDFAnnotations.writeSnapshot(pdf, to: input, pages: ids, manifest: [], formSource: source)
+        let edit = try await library.queuePDFEdit(.outline(.add(label: title, pageID: ids[index])), input: input,
+                                                  inserted: nil, scope: book.generation, expectedParent: nil, pages: ids)
+        print("Queued outline addition")
+        let pending = try await library.pendingPDFEdits(for: book.id)
+        guard let resumed = pending.first, resumed.id == edit.id else { throw ReaderFailure.pdfEditPending }
+        let saved = try await library.commitPDFEdit(resumed)
+        let revision = try await library.file(for: saved.revision)
+        guard saved.selected, let output = PDFDocument(url: revision), output.pageCount == ids.count,
+              let outline = output.outlineRoot, outline.numberOfChildren == count + 1,
+              let added = outline.child(at: count), added.label == title, added.destination?.page === output.page(at: index),
+              try await library.pendingPDFEdits(for: book.id).isEmpty,
+              try Data(contentsOf: source) == Data(contentsOf: file) else { throw ReaderFailure.unsupportedPDFEdit }
+        print("Reopened outline addition, cleared pending edit and verified unchanged original")
+    }
+
+    @MainActor
+    private static func checkPDFOutlineTracking() async throws {
+        let source = PDFDocument()
+        let paper = CGRect(x: 0, y: 0, width: 400, height: 600)
+        for index in 0..<4 {
+            let page = PDFPage()
+            page.setBounds(paper, for: .mediaBox)
+            page.setBounds(paper, for: .cropBox)
+            source.insert(page, at: index)
+        }
+        let document = try expect(PDFDocument(data: try expect(source.dataRepresentation())))
+        let root = PDFOutline()
+        document.outlineRoot = root
+        @discardableResult
+        func add(_ parent: PDFOutline, _ title: String, _ index: Int, _ y: CGFloat) -> PDFOutline {
+            let entry = PDFOutline()
+            entry.label = title
+            entry.destination = PDFDestination(page: document.page(at: index)!, at: CGPoint(x: 0, y: y))
+            parent.insertChild(entry, at: parent.numberOfChildren)
+            return entry
+        }
+        let chapter = add(root, "Chapter", 1, 580)
+        add(chapter, "Section", 1, 400)
+        add(chapter, "Section", 1, 180)
+        add(root, "Next", 3, 580)
+        let titles = ReaderPDFChapterTitles(document: document)
+        func path(_ index: Int, _ y: Double) -> [Int]? {
+            titles.outlinePath(at: index, on: document.page(at: index)!,
+                               point: .init(x: 100, y: y, displayBox: PDFDisplayBox.cropBox.rawValue))
+        }
+        precondition(path(0, 300) == nil)
+        precondition(path(1, 450) == [0] && path(1, 400) == [0, 0])
+        precondition(path(1, 120) == [0, 1] && path(2, 500) == [0, 1])
+        precondition(path(3, 300) == [1] && path(1, 300) == [0, 0])
+        precondition(titles.title(at: 1, on: document.page(at: 1)!, point: nil) == "Chapter")
+
+        #if os(macOS)
+        _ = NSApplication.shared
+        let frame = CGRect(x: 0, y: 0, width: 300, height: 180)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        let host = NSView(frame: frame)
+        window.contentView = host
+        host.addSubview(view)
+        window.orderFrontRegardless()
+        defer { window.close() }
+        view.document = document
+        view.configureReadingLayout(.singlePageContinuous)
+        view.go(to: document.page(at: 1)!)
+        view.autoScales = false
+        view.scaleFactor = 1
+        view.layoutSubtreeIfNeeded()
+        func currentPath() async throws -> [Int]? {
+            // Allow PDFKit to publish its visible pages after the clip view moves.
+            try await Task.sleep(for: .milliseconds(80))
+            view.layoutSubtreeIfNeeded()
+            let page = try expect(view.readingFocusPage)
+            let point = try expect(view.readingPagePoint(on: page))
+            return titles.outlinePath(at: document.index(for: page), on: page, point: point)
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        view.setPanZoomViewport(center: CGPoint(x: 0.5, y: 0.5), scale: 1, on: document.page(at: 1)!)
+        let middle = try await currentPath()
+        view.panReadingViewport(by: CGSize(width: 0, height: -170))
+        let lower = try await currentPath()
+        view.panReadingViewport(by: CGSize(width: 0, height: 170))
+        let back = try await currentPath()
+        precondition(middle == [0, 0] && lower == [0, 1] && back == middle)
+        #endif
+        print("Verified outline tracking across pages and same-page sections")
+    }
+
     private static func checkPDFOutlinePersistence(in root: URL) async throws {
+        try await checkPDFOutlineTracking()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let input = root.appending(path: "Outline.pdf")
         let pages = ["original-0", "original-1"]
@@ -5612,6 +6033,28 @@ struct ReaderLibraryTests {
             }
             return document.outlineRoot.map { walk($0, at: []) } ?? []
         }
+        let heading = "2.2 **级别名称：K 线级别与线段递归层数**"
+        let pageText = String(repeating: "正文段落。\n", count: 120) + heading + "\n2.3 下一个标题"
+        let longSelection = String(repeating: "级", count: 400)
+        let chapter = "3. 基础区间与记号"
+        let section = "3.1 为什么统一使用区间语言"
+        let chapterPage = "缠浪分析\n\(chapter)\n把一个 K 线或走势段的价格范围记为闭区间。\n\(section)"
+        let opener = "CHAPTER 18\n\nAttachment.tiff\n\nMany Hands\nMake Light Work\nOnce the Doppelganger reached the next island,"
+        guard ReaderPDFChapterTitles.suggestedOutlineTitle(at: 1, selectedText: nil, pageText: opener)
+                == "CHAPTER 18 Many Hands Make Light Work",
+              ReaderPDFChapterTitles.numberedHeading(in: "Chapter 1\n\u{FFFC}\nA Hidden Ally\nThe story begins.")
+                == "Chapter 1 A Hidden Ally",
+              ReaderPDFChapterTitles.numberedHeading(in: "CHAPTEr 2\nSense and\nSensibleness\nLaurie and Xor soon reached")
+                == "CHAPTER 2 Sense and Sensibleness",
+              ReaderPDFChapterTitles.suggestedOutlineTitle(at: 4, selectedText: nil, pageText: chapterPage) == chapter,
+              ReaderPDFChapterTitles.suggestedOutlineTitle(at: 4, selectedText: section, pageText: chapterPage) == section,
+              ReaderPDFChapterTitles.numberedHeading(in: "3. 这是一个完整句子。\n" + section) == section,
+              ReaderPDFChapterTitles.suggestedOutlineTitle(at: 1, selectedText: " 选中\n文字 ", pageText: pageText) == "选中 文字",
+              ReaderPDFChapterTitles.suggestedOutlineTitle(at: 1, selectedText: " \n ", pageText: pageText) == heading,
+              ReaderPDFChapterTitles.suggestedOutlineTitle(at: 1, selectedText: nil, pageText: "普通正文。") == "Page 2",
+              ReaderPDFChapterTitles.suggestedOutlineTitle(at: 4, selectedText: nil, pageText: nil) == "Page 5",
+              ReaderPDFChapterTitles.suggestedOutlineTitle(at: 0, selectedText: longSelection, pageText: nil).utf8.count == 1023
+        else { throw ReaderFailure.storage("Incorrect suggested outline title.") }
         let north = Entry([0], "North", 0)
         let steps: [(String, ReaderPDFEditing.Command, [Entry])] = [
             ("add first item", .outline(.add(label: "North", pageID: pages[0])), [north]),
@@ -5620,27 +6063,87 @@ struct ReaderLibraryTests {
              [north, .init([0, 0], "South", 1)]),
             ("rename nested item", .outline(.rename(path: [0, 0], expected: "South", label: "East")),
              [north, .init([0, 0], "East", 1)]),
+            ("drag child before parent", .outline(.relocate(.init(path: [0, 0], expected: "East", parent: [], index: 0))),
+             [.init([0], "East", 1), .init([1], "North", 0)]),
+            ("drag into later sibling", .outline(.relocate(.init(path: [0], expected: "East", parent: [1], index: 0))),
+             [north, .init([0, 0], "East", 1)]),
+            ("add sibling", .outline(.add(label: "West", pageID: pages[1])),
+             [north, .init([0, 0], "East", 1), .init([1], "West", 1)]),
+            ("insert after expanded parent", .outline(.add(label: "Mid", pageID: pages[1], after: [0])),
+             [north, .init([0, 0], "East", 1), .init([1], "Mid", 1), .init([2], "West", 1)]),
+            ("remove middle", .outline(.delete(path: [1], expected: "Mid")),
+             [north, .init([0, 0], "East", 1), .init([1], "West", 1)]),
+            ("insert nested sibling", .outline(.add(label: "End", pageID: pages[1], after: [0, 0])),
+             [north, .init([0, 0], "East", 1), .init([0, 1], "End", 1), .init([1], "West", 1)]),
+            ("insert between nested siblings", .outline(.add(label: heading, pageID: pages[1], after: [0, 0])),
+             [north, .init([0, 0], "East", 1), .init([0, 1], heading, 1), .init([0, 2], "End", 1), .init([1], "West", 1)]),
+            ("remove nested middle", .outline(.delete(path: [0, 1], expected: heading)),
+             [north, .init([0, 0], "East", 1), .init([0, 1], "End", 1), .init([1], "West", 1)]),
+            ("remove nested end", .outline(.delete(path: [0, 1], expected: "End")),
+             [north, .init([0, 0], "East", 1), .init([1], "West", 1)]),
+            ("drag subtree", .outline(.relocate(.init(path: [0], expected: "North", parent: [], index: 2))),
+             [.init([0], "West", 1), .init([1], "North", 0), .init([1, 0], "East", 1)]),
+            ("remove sibling", .outline(.delete(path: [0], expected: "West")), [north, .init([0, 0], "East", 1)]),
             ("retarget nested item", .outline(.retarget(path: [0, 0], expected: "East", pageID: pages[0])),
+             [north, .init([0, 0], "East", 0)]),
+            ("pick destination point", .outline(.retarget(path: [0, 0], expected: "East", pageID: pages[0],
+                                                       point: CGPoint(x: 42, y: 137))),
              [north, .init([0, 0], "East", 0)]),
             ("outdent nested item", .outline(.move(path: [0, 0], expected: "East", direction: .outdent)),
              [north, .init([1], "East", 0)]),
             ("remove first item", .outline(.delete(path: [0], expected: "North")), [.init([0], "East", 0)]),
             ("reorder pages", .reorder([pages[1], pages[0]]), [.init([0], "East", 1)])
         ]
+        var identity = ReaderFileIdentity(fingerprint: book.id, bytes: book.bytes)
+        do {
+            _ = try await library.queuePDFEdit(.outline(.add(label: "Stale", pageID: pages[0])), input: input,
+                                               inserted: nil, scope: book.generation, expectedParent: nil,
+                                               pages: pages, expectedInput: .init(fingerprint: book.id, bytes: book.bytes + 1))
+            throw ReaderFailure.storage("An outdated outline source was accepted.")
+        } catch ReaderFailure.externalBookChanged {}
         for (name, command, expected) in steps {
             do {
                 let pending = try await library.queuePDFEdit(command, input: current, inserted: nil, scope: book.generation,
-                                                             expectedParent: parent, pages: pages, fallback: [])
+                                                             expectedParent: parent, pages: pages, fallback: [],
+                                                             expectedInput: identity)
                 let result = try await library.commitPDFEdit(pending)
+                identity = result.revision.file
                 parent = result.revision.id
                 current = try await library.file(for: result.revision)
                 guard result.selected, let reopened = PDFDocument(url: current), entries(in: reopened) == expected else {
                     throw ReaderFailure.storage("The reopened PDF has an unexpected outline.")
                 }
+                if name == "pick destination point" || name == "reorder pages" {
+                    let root = reopened.outlineRoot?.child(at: 0)
+                    let entry = name == "reorder pages" ? root : root?.child(at: 0)
+                    guard let point = entry?.destination?.point, abs(point.x - 42) < 0.01, abs(point.y - 137) < 0.01 else {
+                        throw ReaderFailure.storage("The picked outline destination changed after reopening.")
+                    }
+                }
             } catch {
                 throw ReaderFailure.storage("PDF edit regression failed at \(name): \(error.localizedDescription)")
             }
         }
+        let invalid = try await library.queuePDFEdit(.outline(.add(label: "Invalid", pageID: "missing")), input: current,
+                                                     inserted: nil, scope: book.generation, expectedParent: parent,
+                                                     pages: [pages[1], pages[0]])
+        do {
+            _ = try await library.commitPDFEdit(invalid)
+            throw ReaderFailure.storage("Unexpected success saving an invalid outline destination.")
+        } catch ReaderFailure.unsupportedPDFEdit {}
+        let reopenedLibrary = ReaderLibrary(root: root.appending(path: "Library"))
+        guard try await reopenedLibrary.pendingPDFEdits(for: book.id).isEmpty,
+              let unchanged = PDFDocument(url: current), entries(in: unchanged) == [.init([0], "East", 1)] else {
+            throw ReaderFailure.storage("An unsupported outline edit was retained or changed the previous revision.")
+        }
+        let next = try await reopenedLibrary.queuePDFEdit(.outline(.add(label: "West", pageID: pages[1])), input: current,
+                                                         inserted: nil, scope: book.generation, expectedParent: parent,
+                                                         pages: [pages[1], pages[0]])
+        let recovered = try await reopenedLibrary.commitPDFEdit(next)
+        guard recovered.selected, try await reopenedLibrary.pendingPDFEdits(for: book.id).isEmpty else {
+            throw ReaderFailure.storage("A failed outline edit blocked the next addition.")
+        }
+        print("Unsupported outline edit cancelled, library reopened and next addition saved")
         print("PDF outline saves both entries, retains nesting after indent and outdent, and follows reordered pages")
     }
 
@@ -10772,6 +11275,8 @@ struct ReaderLibraryTests {
         try await checkNativeLegacyFixedMOBI(in: root)
         try checkNativeEPUBAnchors(in: root)
         try await checkAuthoredEPUBCFIAssertions(in: root)
+        try await checkEPUBListInsets(in: root)
+        try await checkNativeEPUBChapterJumps(in: root)
         try await checkNativeEPUBChapterPath(in: root)
         try await checkNativeEPUBEditionScope(in: root)
         try await checkNativeEPUBApproximateResume(in: root)
@@ -13169,6 +13674,92 @@ struct ReaderLibraryTests {
         let after = try await library.readingState(for: book.id)
         precondition(after?.book.primaryPosition == saved)
         print("Native approximate EPUB opening and active resume shared progress recovery, preserved the candidate and canceled stale layouts")
+    }
+
+    @MainActor
+    private static func checkEPUBListInsets(in root: URL, sample: String? = nil) throws {
+        let file = try sample.map { URL(fileURLWithPath: $0) } ?? makeEPUB(
+            in: root, name: "Hanging index",
+            chapterMarkup: """
+            <html><body><p>Introduction</p>
+            <ul style="padding-left:0.01em"><li id="idx1_1" style="padding-left:0.8em;text-indent:-0.8em">Alpha</li>
+            <li id="idx1_2" style="padding-left:0.8em;text-indent:-0.8em">Beta
+            <ul style="padding-left:1em"><li id="idx2_1" style="padding-left:0.8em;text-indent:-0.8em">Nested</li></ul>
+            </li></ul></body></html>
+            """)
+        let book = try ReaderEPUBPackage(file: file)
+        let index = book.spine.firstIndex { $0.resource.reference?.path.hasSuffix("/index.xhtml") == true } ?? 0
+        let chapter = try book.chapter(at: index)
+        for scale in [100, 145] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 470, height: 760), appearance: .init(textSize: scale)))
+            func left(_ offset: Int) throws -> CGFloat {
+                guard let page = layout.pageIndex(forLogicalOffset: offset),
+                      let rect = layout.selectionRects(for: offset..<(offset + 1), onPage: page).first else {
+                    throw ReaderFailure.storage("Missing first index character")
+                }
+                return rect.minX
+            }
+            let positions = try ["idx1_1", "idx1_2", "idx2_1"].map { id in
+                guard let element = chapter.element(withFragment: id) else { throw ReaderFailure.storage("Missing index entry") }
+                return try left(element.range.lowerBound)
+            }
+            let body = try left((chapter.text.string as NSString).range(of: sample == nil ? "Introduction" : "A note about the index").location)
+            if sample != nil { print("Index", scale, body, positions) }
+            precondition(abs(positions[0] - body) < 2 && abs(positions[1] - body) < 2 && positions[2] > body + 5)
+        }
+    }
+
+    @MainActor
+    private static func checkNativeEPUBChapterJumps(in root: URL) async throws {
+        let navigation = """
+        <nav epub:type="toc"><ol>
+          <li><a href="chapter.xhtml">One</a></li>
+          <li><a href="chapter.xhtml#two">Two</a></li>
+          <li><a href="chapter-3.xhtml">Three</a></li>
+        </ol></nav>
+        """
+        let file = try makeEPUB(in: root, name: "Chapter jumps",
+                                chapterMarkup: #"<html><body><p>One!</p><p id="two">Two</p></body></html>"#,
+                                additionalChapters: ["<html><body><p>Continued.</p></body></html>",
+                                                     "<html><body><p>Three?</p></body></html>"],
+                                navigationLists: navigation)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        var writes = 0
+        session.setViewport(.init(width: 620, height: 540))
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, reading in if reading { writes += 1 } },
+                           restored: {}, external: { _ in })
+        func expose() {
+            guard let layout = session.layout else { return }
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+        }
+        expose()
+        precondition(session.chapterNavigation?.hasPrevious == false)
+        func jump(_ direction: ReaderEPUBSession.ChapterJump, section: Int, text: String) async throws {
+            let before = writes
+            session.jumpChapter(direction)
+            for _ in 0..<200 where writes == before {
+                try await Task.sleep(for: .milliseconds(10))
+                expose()
+            }
+            guard writes > before, let chapter = session.layout?.chapter, chapter.spineIndex == section,
+                  session.readingOffset == (chapter.text.string as NSString).range(of: text).location else {
+                throw ReaderFailure.storage("Unexpected chapter destination for \(direction), expected \(text).")
+            }
+        }
+        try await jump(.end, section: 0, text: "!")
+        try await jump(.next, section: 0, text: "Two")
+        try await jump(.end, section: 1, text: ".")
+        try await jump(.beginning, section: 0, text: "Two")
+        try await jump(.next, section: 2, text: "Three")
+        precondition(session.chapterNavigation?.hasNext == false)
+        try await jump(.end, section: 2, text: "?")
+        try await jump(.previous, section: 0, text: "Two")
+        try await jump(.previous, section: 0, text: "One")
     }
 
     @MainActor
@@ -34925,6 +35516,123 @@ struct ReaderLibraryTests {
         let original = try Data(contentsOf: inserted)
         precondition(original == sourceBytes)
         print("Inserted and merged PDF pages kept all seven authored fit destinations and their original coordinates")
+    }
+
+    @MainActor
+    private static func checkPDFGridLibrary(in root: URL, sample: URL? = nil) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appending(path: "Chapters.pdf")
+        if let sample {
+            try FileManager.default.copyItem(at: sample, to: file)
+        } else {
+            try makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names [(chapter*.1) [5 0 R /XYZ 20 160 null]] >> >> >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << >> /MediaBox [0 0 250 350] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Type /Annot /Subtype /Link /Rect [20 50 100 100] /A << /S /GoTo /D (chapter*.1) >> >>"
+            ]).write(to: file)
+        }
+        let original = try Data(contentsOf: file)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: file)
+        let source = try await library.file(for: book)
+        let pdf = PDFDocument(url: source)!
+        let ids = ReaderPDFAnchor.originalPages(count: pdf.pageCount)
+        func link(in document: PDFDocument, from index: Int) -> Int? {
+            for annotation in document.page(at: index)?.annotations ?? [] where annotation.type == "Link" {
+                guard let target = annotation.destination?.page, target.document === document else { continue }
+                let destination = document.index(for: target)
+                if destination != index { return destination }
+            }
+            return nil
+        }
+        guard let from = ids.indices.first(where: { link(in: pdf, from: $0) != nil }),
+              let to = link(in: pdf, from: from) else { preconditionFailure("Expected a chapter link") }
+        let bytes = try ReaderPDFAnnotations.committedRepresentation(of: pdf, pages: ids, provisional: [],
+                                                                     replacingWith: [], formSource: source)
+        guard case .extracted(let copy) = try await ReaderPDFEditing.exportPages(
+            .extract([ids[from], ids[to]]), source: bytes, pageIDs: ids
+        ), let pair = PDFDocument(data: copy) else { preconditionFailure("Page Grid copy failed") }
+        let first = from < to ? 0 : 1
+        precondition(pair.pageCount == 2 && link(in: pair, from: first) == 1 - first)
+
+        let input = root.appending(path: "Input.pdf")
+        let insertion = root.appending(path: "Append.pdf")
+        try ReaderPDFAnnotations.writeSnapshot(pdf, to: input, pages: ids, manifest: [], formSource: source)
+        try ReaderPDFExportData.writeSnapshot(of: pair, to: insertion)
+        let edit = try await library.queuePDFEdit(.insert(after: ids.last!), input: input, inserted: insertion,
+                                                  scope: book.generation, expectedParent: nil, pages: ids)
+        let saved = try await library.commitPDFEdit(edit)
+        let revision = try await library.file(for: saved.revision)
+        let output = PDFDocument(url: revision)!
+        precondition(saved.selected && output.pageCount == ids.count + 2)
+        precondition(link(in: output, from: from) == to)
+        precondition(link(in: output, from: ids.count + first) == ids.count + 1 - first)
+        let target = CGSize(width: 720, height: 540)
+        let resize = try await library.queuePDFEdit(.resize([ids[from]], target), input: revision, inserted: nil,
+                                                    scope: book.generation, expectedParent: saved.revision.id,
+                                                    pages: saved.revision.pages)
+        let resized = try await library.commitPDFEdit(resize)
+        let resizedURL = try await library.file(for: resized.revision)
+        let result = PDFDocument(url: resizedURL)!
+        let page = result.page(at: from)!
+        let box = page.bounds(for: .cropBox)
+        let expected = page.rotation % 180 == 0 ? target : CGSize(width: target.height, height: target.width)
+        precondition(box.size == expected && page.bounds(for: .mediaBox).size == expected)
+        precondition(result.page(at: to)!.bounds(for: .cropBox) == output.page(at: to)!.bounds(for: .cropBox))
+        precondition(link(in: result, from: from) == to && result.pageCount == output.pageCount)
+        let before = output.page(at: from)!
+        let crop = before.bounds(for: .cropBox)
+        let scale = min(box.width / crop.width, box.height / crop.height)
+        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                          tx: box.midX - scale * crop.midX, ty: box.midY - scale * crop.midY)
+        let originalLink = before.annotations.first { $0.type == "Link" }!
+        let moved = page.annotations.first { $0.type == "Link" }!.bounds
+        let predicted = originalLink.bounds.applying(transform)
+        precondition(abs(predicted.midX - moved.midX) < 0.01 && abs(predicted.midY - moved.midY) < 0.01)
+        if let text = before.string, !text.isEmpty {
+            precondition(page.string == text)
+        }
+        if sample == nil {
+            let mixed = root.appending(path: "Rotated.pdf")
+            let content = "0 0 0 rg 10 20 200 100 re f"
+            let fixture = makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << >> /MediaBox [0 0 250 350] >>",
+                "<< /Type /Page /Parent 2 0 R /CropBox [10 20 210 120] /Contents [5 0 R] >>",
+                "<< /Type /Page /Parent 2 0 R /Rotate 90 >>",
+                "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"
+            ])
+            try fixture.write(to: mixed)
+            do {
+                try ReaderPDFExportData.resizePages(["a"], in: ["a", "b"], to: .zero, file: mixed)
+                preconditionFailure("Accepted empty paper")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+            let intact = try Data(contentsOf: mixed)
+            precondition(intact == fixture)
+            try ReaderPDFExportData.resizePages(["a", "b"], in: ["a", "b"], to: target, file: mixed)
+            let changed = PDFDocument(url: mixed)!
+            precondition(changed.page(at: 0)!.bounds(for: .cropBox).size == target)
+            precondition(changed.page(at: 1)!.bounds(for: .cropBox).size == CGSize(width: 540, height: 720))
+            let context = CGContext(data: nil, width: 720, height: 540, bitsPerComponent: 8, bytesPerRow: 720,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(origin: .zero, size: target))
+            context.drawPDFPage(changed.page(at: 0)!.pageRef!)
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            // 200 × 100 becomes 720 × 360, with 90 points of white above and below.
+            for y in [10, 89, 90, 270, 449, 450, 530] {
+                for x in [1, 360, 718] {
+                    precondition(pixels[y * 720 + x] == ((90..<450).contains(y) ? 0 : 255))
+                }
+            }
+        }
+        print("Page Resize preserved linked pages, text and unselected page dimensions")
+        let unchanged = try Data(contentsOf: source) == original
+        precondition(unchanged)
+        print("Page Grid copied and appended linked pages in a \(ids.count)-page library PDF, preserving links and original bytes")
     }
 
     @MainActor

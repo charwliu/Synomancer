@@ -13,6 +13,18 @@
 Automatic 语言根据文字选择中文或英文；自动音色分别使用 Vivian / Ryan。
 可指定中文、英文或预设音色。系统语音可通过 Speech Model 切换回来。
 
+## 书籍朗读
+
+macOS 上的书籍和聊天朗读共用「设置 → 语音 → Read Aloud」。
+默认使用 Native。切到 KernStride 后，可在 Speech Model 中选择 Qwen3-TTS 或系统音色，默认选用 Qwen3-TTS。
+引擎和模型的选择从下一次朗读开始生效。
+没有语言标签的中文段落也会自动选用中文音色。
+同一段中遇到中文和英文时，朗读会按原文顺序切换音色。
+编辑菜单和阅读工具栏中的「朗读」使用同一个会话和播放速度。
+调整速度会立即作用于正在播放的段落。
+
+构建签名 macOS Release 后，运行 `Tests/run-reader-speech-tests.sh` 可在 App Sandbox 中用静音输出验证两种引擎。
+
 ## 自动朗读模式
 
 聊天工具栏的 **自动朗读** 开关，或设置 → Speech → Read Aloud → **自动朗读**，

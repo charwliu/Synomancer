@@ -1,6 +1,5 @@
 import Foundation
 import AVFoundation
-import AudioCommon
 
 @main
 @MainActor
@@ -8,11 +7,17 @@ struct SpeechPlaybackTests {
     static func main() async throws {
         setbuf(stdout, nil)
         try await checkReaderInterruption()
+        try await checkMixedReadingSequence()
         if CommandLine.arguments.contains("--reader-speech-control") { return }
+        if CommandLine.arguments.contains("--reader-engines") {
+            try await checkReaderEngines()
+            return
+        }
         let domain = "Synomancer.PlaybackTests.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: domain)!
         defer { preferences.removePersistentDomain(forName: domain) }
-        preferences.set("local", forKey: "speechBackend")
+        preferences.set(SpeechEngine.kernStride.rawValue, forKey: SpeechEngine.preferenceKey)
+        preferences.set(KernStrideSpeechModel.qwen3TTS.rawValue, forKey: KernStrideSpeechModel.preferenceKey)
         preferences.set("english", forKey: "localTTSLanguage")
         preferences.set("ryan", forKey: "localTTSSpeaker")
         preferences.set(CommandLine.arguments[1], forKey: SpeechCacheAccess.homeKey)
@@ -127,6 +132,186 @@ struct SpeechPlaybackTests {
         print("PASS: muted system reading pauses and resumes without chat or another book taking its playback")
     }
 
+    private static func checkReaderEngines() async throws {
+        let domain = "Synomancer.ReaderPlaybackTests.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: domain)!
+        defer { preferences.removePersistentDomain(forName: domain) }
+
+        let native = SpeechSynthesizer(preferences: preferences, playbackVolume: 0)
+        preferences.set(FileManager.default.temporaryDirectory.path, forKey: SpeechCacheAccess.homeKey)
+        precondition(SpeechVoiceBackend.selection(in: preferences) == .native)
+        preferences.set(SpeechEngine.kernStride.rawValue, forKey: SpeechEngine.preferenceKey)
+        precondition(preferences.object(forKey: KernStrideSpeechModel.preferenceKey) == nil)
+        await native.speak(text: "Check the default KernStride speech model.")
+        precondition(native.isGenerating, "An unset KernStride model must route chat to Qwen3-TTS")
+        await native.stopSpeaking()
+
+        let book = UUID()
+        var failure: String?
+        try native.read([.init(text: "测试书籍朗读模型。", language: "zh-Hans")], for: book,
+                        onInterrupted: { failure = $0 })
+        for _ in 0..<250 where native.isReading(for: book) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(failure?.contains("Qwen3-TTS") == true && !native.isReading(for: book),
+                     "Book reading must use the same Qwen3-TTS model as chat")
+
+        preferences.set(KernStrideSpeechModel.system.rawValue, forKey: KernStrideSpeechModel.preferenceKey)
+        precondition(SpeechVoiceBackend.selection(in: preferences) == .kernStrideSystem)
+        preferences.set(SpeechEngine.native.rawValue, forKey: SpeechEngine.preferenceKey)
+        print("PASS: one engine and model setting routes both chat and books; KernStride defaults to Qwen3-TTS")
+
+        precondition(native.readingSpeed == .normal)
+        try await checkLiveNativeSpeed(native)
+        native.setReadingSpeed(.fast)
+        try await checkReaderAudioFocus(native)
+        try await checkChineseReaderPlayback(native, verifyNativeAudio: true)
+        try await checkStreamingReaderAudio(native)
+        print("PASS: real Native reader playback")
+
+        preferences.set(SpeechEngine.kernStride.rawValue, forKey: SpeechEngine.preferenceKey)
+        let nativeProbe = ReaderVoiceProbe()
+        let kernStride = SpeechSynthesizer(preferences: preferences, playbackVolume: 0, synthesizer: nativeProbe)
+        precondition(kernStride.readingSpeed == .fast)
+        try await checkReaderAudioFocus(kernStride)
+        try await checkChineseReaderPlayback(kernStride)
+        try await checkStreamingReaderAudio(kernStride)
+        precondition(nativeProbe.utterances.isEmpty, "KernStride chat must use the shared KernStride engine")
+        print("PASS: real KernStride System Voice for books and shared engine selection for chat")
+        print("PASS: reader engines")
+    }
+
+    private static func checkChineseReaderPlayback(_ speech: SpeechSynthesizer, verifyNativeAudio: Bool = false) async throws {
+        let session = UUID()
+        let text = "今天天气很好。我们坐在窗边读书，听见树叶在风中摇动。"
+        for sample in [text, "今天天氣很好，我們一起讀書。", "中文朗读 Native 和 KernStride 的测试。"] {
+            let voice = SpeechReadingVoice.resolve(text: sample, language: nil, available: [])
+            precondition(voice?.language.hasPrefix("zh-") == true, "Untagged Chinese must select a Chinese voice")
+        }
+        let samples = [
+            SpeechSynthesizer.ReadingSegment(text: text, language: nil),
+            .init(text: text, language: "zh-Hans"),
+            .init(text: "先读中文，再读 the English phrase，然后继续用中文朗读。", language: nil)
+        ]
+        func renderedNativeFiles() throws -> Set<URL> {
+            let folders = try FileManager.default.contentsOfDirectory(at: FileManager.default.temporaryDirectory,
+                                                                       includingPropertiesForKeys: nil)
+            return Set(folders.map { $0.appendingPathComponent("speech.caf") }
+                .filter { FileManager.default.fileExists(atPath: $0.path) })
+        }
+        for sample in samples {
+            let checkPCM = verifyNativeAudio && sample.text == text
+            let existing = checkPCM ? try renderedNativeFiles() : []
+            try speech.read([sample], for: session,
+                            onInterrupted: { _ in preconditionFailure("Chinese reading was interrupted") })
+            speech.pauseReading(for: session)
+            for _ in 0..<250 where !speech.isReaderPaused && speech.isReading(for: session) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            precondition(speech.isReaderPaused, "Chinese and mixed text must produce playable audio")
+            if checkPCM {
+                let generated = try renderedNativeFiles().subtracting(existing)
+                precondition(generated.count == 1)
+                let file = try AVAudioFile(forReading: generated.first!)
+                let rate = file.processingFormat.sampleRate
+                precondition(Double(file.length) / rate > 0.6, "Native Chinese rendered only a short buffer")
+                let pcm = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                           frameCapacity: AVAudioFrameCount(min(Double(file.length), rate * 2)))!
+                try file.read(into: pcm)
+                let samples = UnsafeBufferPointer(start: pcm.floatChannelData![0], count: Int(pcm.frameLength))
+                precondition(samples.contains { abs($0) > 0.005 }, "Native Chinese synthesis produced silence")
+            }
+            speech.continueReading(for: session)
+            for _ in 0..<500 where speech.isReading(for: session) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            precondition(!speech.isReading(for: session), "Chinese reading did not complete")
+        }
+        if verifyNativeAudio { print("PASS: Native Chinese speech contains non-silent PCM") }
+        print("PASS: tagged and untagged Chinese and mixed Chinese/English text produce playable audio")
+    }
+
+    private static func checkMixedReadingSequence() async throws {
+        let text = "先读中文，再读 English in 2026，然后继续中文。"
+        let runs = SpeechReadingVoice.runs(text: text, language: "en-GB", available: [])
+        precondition(runs.map(\.text).joined() == text, "Splitting for narration must preserve the text")
+        precondition(runs.count == 3 && runs[1].voice?.language == "en-GB")
+        let japan = SpeechReadingVoice.runs(text: "日本語の朗読 sample", language: "ja", available: [])
+        precondition(japan.count == 1 && japan[0].voice?.language == "ja-JP")
+
+        let domain = "Synomancer.MixedReadingTests.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: domain)!
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let probe = ReaderVoiceProbe()
+        let speech = SpeechSynthesizer(preferences: preferences, playbackVolume: 0, reader: probe)
+        let session = UUID()
+        let start = SpeechReadingStream.Position(section: 0, offset: 0)
+        let end = SpeechReadingStream.Position(section: 0, offset: text.utf16.count)
+        var requests: [SpeechReadingStream.Position] = []
+        var playbackStarts: [SpeechReadingStream.Position] = []
+        try speech.read(.init(start: start) { position in
+            requests.append(position)
+            return position == start ? .init(text: text, language: nil, start: start, end: end) : nil
+        }, for: session, onSegmentStarted: { playbackStarts.append($0) },
+        onEmpty: { preconditionFailure("The fixture has text") },
+        onInterrupted: { _ in preconditionFailure("Mixed reading was interrupted") })
+
+        for (index, language) in ["zh-", "en-", "zh-"].enumerated() {
+            for _ in 0..<250 where probe.utterances.count == index {
+                try await Task.sleep(for: .milliseconds(4))
+            }
+            let utterance = probe.utterances[index]
+            precondition(utterance.voice?.language.hasPrefix(language) == true)
+            precondition(requests == [start], "The source must stay on the original segment during voice changes")
+            probe.emit(.started, utterance)
+            for _ in 0..<250 where playbackStarts.isEmpty {
+                try await Task.sleep(for: .milliseconds(4))
+            }
+            probe.emit(.finished, utterance)
+        }
+        for _ in 0..<250 where speech.isReading(for: session) {
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        precondition(requests == [start, end] && playbackStarts == [start] && !speech.isReading(for: session))
+        print("PASS: Chinese–English–Chinese voices preserve source order and advance the reading position once")
+    }
+
+    private static func checkLiveNativeSpeed(_ speech: SpeechSynthesizer) async throws {
+        let session = UUID()
+        let text = "This paragraph has a single utterance. It plays at normal speed first, and then it plays twice as fast."
+        let clock = ContinuousClock()
+
+        func duration(changeSpeed: Bool) async throws -> Duration {
+            speech.setReadingSpeed(.normal)
+            try speech.read([.init(text: text, language: "en-US")], for: session,
+                            onInterrupted: { _ in preconditionFailure("Native playback was interrupted") })
+            speech.pauseReading(for: session)
+            for _ in 0..<250 where !speech.isReaderPaused && speech.isReading(for: session) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            precondition(speech.isReaderPaused, "Native audio must be ready before measuring playback")
+
+            let started = clock.now
+            speech.continueReading(for: session)
+            if changeSpeed {
+                try await Task.sleep(for: .milliseconds(400))
+                precondition(speech.isReading(for: session) && !speech.isReaderPaused)
+                speech.setReadingSpeed(.double)
+            }
+            for _ in 0..<1000 where speech.isReading(for: session) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            precondition(!speech.isReading(for: session), "The single Native utterance did not finish")
+            return started.duration(to: clock.now)
+        }
+
+        let normal = try await duration(changeSpeed: false)
+        let accelerated = try await duration(changeSpeed: true)
+        precondition(accelerated < normal * 0.8,
+                     "Changing speed during one utterance must shorten its playback: \(normal) vs \(accelerated)")
+        print("PASS: Native speed changes during the same utterance (\(normal) at 1×, \(accelerated) with a live switch to 2×)")
+    }
+
     private static func checkStreamingReaderAudio(_ speech: SpeechSynthesizer) async throws {
         typealias Position = SpeechReadingStream.Position
         typealias Segment = SpeechReadingStream.Segment
@@ -151,35 +336,37 @@ struct SpeechPlaybackTests {
         let firstEnd = Position(section: 0, offset: 4)
         let secondStart = Position(section: 1, offset: 0)
         let secondEnd = Position(section: 1, offset: 3)
-        let first = Segment(text: "Yes.", language: "en-US", start: start, end: firstEnd)
+        let first = Segment(text: "你好呀。", language: "zh-CN", start: start, end: firstEnd)
         let second = Segment(text: "Go.", language: "en-US", start: secondStart, end: secondEnd)
         let source = Source()
+        var playbackStarts: [Position] = []
         func play(from position: Position) throws {
             try speech.read(.init(start: position, load: source.load), for: owner,
+                            onSegmentStarted: { playbackStarts.append($0) },
                             onEmpty: { preconditionFailure("The reader has text") },
-                            onInterrupted: { preconditionFailure("The system voice was interrupted") })
+                            onInterrupted: { _ in preconditionFailure("The system voice was interrupted") })
         }
 
         try play(from: start)
         try await wait("the first source request") { source.requests.count == 1 }
         precondition(source.requests[0].0 == start)
         source.requests[0].1.resume(returning: first)
-        try await wait("the first utterance to finish") { source.requests.count == 2 }
-        precondition(source.requests[1].0 == firstEnd)
-        speech.pauseReading(for: owner)
+        try await wait("the next passage to be requested while the first plays") { source.requests.count == 2 }
+        precondition(source.requests[1].0 == firstEnd && playbackStarts == [start])
         source.requests[1].1.resume(throwing: ReadError.unavailable)
         try await wait("a retryable text error") { speech.readingError(for: owner) != nil }
+        speech.pauseReading(for: owner)
         speech.retryReading(for: owner)
         speech.retryReading(for: owner)
         try await wait("a single retry") { source.requests.count == 3 }
         precondition(source.requests[2].0 == firstEnd)
         source.requests[2].1.resume(returning: second)
         try await Task.sleep(for: .seconds(1))
-        precondition(source.requests.count == 3 && speech.isReaderPaused)
+        precondition(source.requests.count == 3 && speech.isReaderPaused && playbackStarts == [start])
         speech.continueReading(for: owner)
         speech.continueReading(for: owner)
         try await wait("the second utterance to finish exactly once") { source.requests.count == 4 }
-        precondition(source.requests[3].0 == secondEnd)
+        precondition(source.requests[3].0 == secondEnd && playbackStarts == [start, secondStart])
         source.requests[3].1.resume(returning: nil)
         try await wait("natural end of book") { !speech.isReading(for: owner) }
 
@@ -191,6 +378,7 @@ struct SpeechPlaybackTests {
         source.requests[4].1.resume(returning: first)
         try await Task.sleep(for: .milliseconds(700))
         precondition(source.requests.count == 6 && speech.isReading(for: owner) && speech.readingError(for: owner) == nil)
+        precondition(playbackStarts == [start, secondStart], "A stopped load must not notify page following")
         source.requests[5].1.resume(returning: second)
         try await wait("only the new utterance to finish") { source.requests.count == 7 }
         precondition(source.requests[6].0 == secondEnd)
@@ -203,7 +391,10 @@ struct SpeechPlaybackTests {
         typealias Position = SpeechReadingStream.Position
         typealias Segment = SpeechReadingStream.Segment
         let voice = ReaderVoiceProbe()
-        let speech = SpeechSynthesizer(preferences: .standard, playbackVolume: 0, synthesizer: voice)
+        let domain = "Synomancer.ReaderControlTests.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: domain)!
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let speech = SpeechSynthesizer(preferences: preferences, playbackVolume: 0, reader: voice)
         let owner = UUID()
         let firstText = "晨钟一响，河水向东，晚船靠岸。"
         let secondText = "灯亮，船停。"
@@ -230,7 +421,7 @@ struct SpeechPlaybackTests {
                 }
             }
             try speech.read(source, for: owner, onSegmentStarted: { playbackStarts.append($0) }, onEmpty: { preconditionFailure("The fixture has readable text") },
-                            onInterrupted: { interruptions += 1 })
+                            onInterrupted: { _ in interruptions += 1 })
         }
 
         func wait(_ message: String, until condition: () -> Bool) async throws {
@@ -254,6 +445,10 @@ struct SpeechPlaybackTests {
         try play(from: start, through: documentEnd)
         try await wait("The initial passage was not submitted") { voice.utterances.count == 1 }
         let first = voice.utterances[0]
+        precondition(first.voice?.language.hasPrefix("zh-") == true, "Untagged Chinese must reach the reader with a Chinese voice")
+        precondition(voice.playbackSpeed == 1)
+        speech.setReadingSpeed(.fast)
+        precondition(voice.playbackSpeed == 1.25 && voice.utterances.count == 1)
         try await confirmPause(first)
         precondition(playbackStarts.isEmpty)
         speech.continueReading(for: owner)
@@ -335,7 +530,7 @@ struct SpeechPlaybackTests {
         precondition(interruptions == 2 && !speech.isReading(for: owner) && loads == [start, chapterEnd])
 
         try speech.read([.init(text: "只朗读这个 OCR 选区。", language: nil)], for: owner,
-                        onInterrupted: { interruptions += 1 })
+                        onInterrupted: { _ in interruptions += 1 })
         let recognized = voice.utterances.last!
         try await confirmPause(recognized)
         voice.emit(.cancelled, recognized)
@@ -347,12 +542,13 @@ struct SpeechPlaybackTests {
 }
 
 @MainActor
-private final class ReaderVoiceProbe: SystemSpeechSynthesizing {
+private final class ReaderVoiceProbe: ReaderSpeechPlaying {
     enum Event { case started, paused, finished, cancelled }
 
     weak var delegate: AVSpeechSynthesizerDelegate?
     var isSpeaking = false
     var isPaused = false
+    var playbackSpeed: Float = 1
     var rejectPause = false
     private(set) var pauses = 0
     private(set) var resumes = 0

@@ -23,7 +23,6 @@ struct SettingsView: View {
     var localModels: [LanguageModelSD]
     var voices: [AVSpeechSynthesisVoice]
     
-    @AppStorage("speechBackend") private var speechBackend = "system"
     @AppStorage(LocalChatPreferences.enabledKey) private var mtpEnabled = LocalChatPreferences.defaultMTP
     @AppStorage(LocalChatPreferences.temperatureKey) private var localTemperature = LocalChatPreferences.defaultTemperature
     @AppStorage(LocalChatOutputLimit.key) private var localChatOutputLimit = LocalChatOutputLimit.defaultValue
@@ -157,24 +156,7 @@ struct SettingsView: View {
     private var speechSettings: some View {
         Form {
             LocalSpeechSettings()
-            LocalTTSSettings()
-            if speechBackend == "system" {
-                Section("System Voice") {
-                    Picker("Voice", selection: $voiceIdentifier) {
-                        ForEach(voices, id: \.identifier) { voice in
-                            Text(voice.prettyName).tag(voice.identifier)
-                        }
-                    }
-                    #if os(macOS)
-                    Text("Download voices by going to Settings > Accessibility > Spoken Content > System Voice > Manage Voices.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    #else
-                    Text("Download voices by going to Settings > Accessibility > Spoken Content > Voices.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    #endif
-                    Button("Open Settings", action: openVoiceSettings)
-                }
-            }
+            LocalTTSSettings(voiceIdentifier: $voiceIdentifier, voices: voices, openVoiceSettings: openVoiceSettings)
         }.formStyle(.grouped)
     }
 

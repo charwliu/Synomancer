@@ -73,6 +73,49 @@ struct ReaderReflowBookView: View {
     private var bookCommands: ReaderCommandActions? {
         guard isTabActive, session.ready, session.error == nil else { return nil }
         var actions = ReaderCommandActions(owner: commandOwner, exportTitle: "Export Notes as Markdown")
+        actions.reading = session.readingActions
+        #if os(macOS)
+        if session.canGoToPreviousPage {
+            actions.desktop[.previous] = { session.navigate("previous") }
+            actions.desktop[.up] = actions.desktop[.previous]
+        }
+        if session.canGoToNextPage {
+            actions.desktop[.next] = { session.navigate("next") }
+            actions.desktop[.down] = actions.desktop[.next]
+        }
+        if let navigation = session.chapterNavigation {
+            actions.desktop[.chapterStart] = { session.jumpChapter(.beginning) }
+            actions.desktop[.chapterEnd] = { session.jumpChapter(.end) }
+            if navigation.hasPrevious { actions.desktop[.previousChapter] = { session.jumpChapter(.previous) } }
+            if navigation.hasNext { actions.desktop[.nextChapter] = { session.jumpChapter(.next) } }
+        }
+        actions.desktop[.first] = { session.seekEbookPosition(0) }
+        actions.desktop[.last] = { session.seekEbookPosition(1) }
+        let panels: [(ReaderMenuActions.Item, ReaderSidebarSection)] = [
+            (.bookmarks, .bookmarks), (.outline, .contents), (.summary, .annotations)
+        ]
+        for (item, panel) in panels {
+            actions.desktop.toggle(item, sidebarSection == panel) {
+                controls?.show()
+                sidebarSection = sidebarSection == panel ? nil : panel
+            }
+        }
+        if sidebarSection != nil { actions.desktop[.hidePanel] = { sidebarSection = nil } }
+        let themes: [(ReaderMenuActions.Item, ReaderWebAppearance.Theme)] = [
+            (.light, .light), (.paper, .paper), (.dark, .dark)
+        ]
+        for (item, theme) in themes {
+            actions.desktop.toggle(item, appearance.theme == theme) {
+                appearance.theme = theme
+                session.applyAppearance(appearance)
+            }
+        }
+        actions.desktop[.appearance] = { controls?.show(); showingAppearance.toggle() }
+        if canOpenAI { actions.desktop[.ai] = { sidebarSection = sidebarSection == .ai ? nil : .ai } }
+        if let bookToolbar, bookToolbar.canBookmark && !bookToolbar.isBookmarked {
+            actions.desktop[.bookmark] = { bookToolbar.addBookmark() }
+        }
+        #endif
         actions.find = showSearch
         if session.canGoBack { actions.back = { session.navigate("back") } }
         if session.canGoForward { actions.forward = { session.navigate("forward") } }

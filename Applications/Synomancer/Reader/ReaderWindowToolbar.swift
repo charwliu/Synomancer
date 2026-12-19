@@ -3,9 +3,52 @@ import AppKit
 import SwiftUI
 
 extension EnvironmentValues {
+    @Entry var readerPDFToolbarVisible = true
     @Entry var readerWindowWidth: CGFloat = 0
     @Entry var readerWindowTitlebarHeight: CGFloat = 0
     @Entry var readerUsesNativeEbookTitlebar = false
+}
+
+struct ReaderPDFToolbarHeld: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = nextValue() || value
+    }
+}
+
+struct ReaderPDFWindowAppearance: ViewModifier {
+    let active: Bool
+    @AppStorage("reader.pdf.pinsToolbar") private var pinned = true
+    @AppStorage("reader.pdf.theme") private var theme = "system"
+    @State private var hovering = false
+    @State private var held = false
+
+    private var colorScheme: ColorScheme? {
+        guard active else { return nil }
+        switch theme {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .preferredColorScheme(colorScheme)
+            .environment(\.readerPDFToolbarVisible, !active || pinned || hovering || held)
+            .onPreferenceChange(ReaderPDFToolbarHeld.self) { held = $0 }
+            .onContinuousHover { phase in
+                guard active && !pinned else { return }
+                if case .active(let point) = phase {
+                    hovering = point.y <= (hovering || held ? ReaderPresentation.toolbarHeight + 12 : 8)
+                } else {
+                    hovering = false
+                }
+            }
+            .onChange(of: pinned) { hovering = false }
+            .onChange(of: active) { hovering = false }
+    }
 }
 
 struct ReaderEbookToolbarTheme: PreferenceKey {
@@ -57,7 +100,8 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
             .environment(\.readerWindowTitlebarHeight, titlebarHeight)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
             .background {
-                ReaderWindowButtons(hidden: immersive, supportsTitlebarMouseActions: !immersive,
+                ReaderWindowButtons(hidden: immersive, compactTitlebar: showsTabs,
+                                    supportsTitlebarMouseActions: !immersive,
                                     titlebarHeightChanged: { titlebarHeight = $0 }, revealControls: revealControls)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
@@ -90,6 +134,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
 
 struct ReaderWindowButtons: NSViewRepresentable {
     let hidden: Bool
+    let compactTitlebar: Bool
     var supportsTitlebarMouseActions = false
     var titlebarHeightChanged: ((CGFloat) -> Void)?
     var revealControls: (() -> Void)?
@@ -97,6 +142,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
     func makeNSView(context: Context) -> Attachment { Attachment() }
 
     func updateNSView(_ view: Attachment, context: Context) {
+        view.configureToolbar(compact: compactTitlebar)
         view.setButtonsHidden(hidden)
         view.setTitlebarMouseActions(supportsTitlebarMouseActions)
         view.setImmersionReveal(hidden ? revealControls : nil)
@@ -105,6 +151,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: Attachment, coordinator: ()) {
+        view.restoreToolbarStyle()
         view.titlebarHeightChanged = nil
         view.setTitlebarMouseActions(false)
         view.setImmersionReveal(nil)
@@ -115,6 +162,8 @@ struct ReaderWindowButtons: NSViewRepresentable {
         var titlebarHeightChanged: ((CGFloat) -> Void)?
         private var contentLayoutObservation: NSKeyValueObservation?
         private var titlebarHeight: CGFloat?
+        private var compactTitlebar = false
+        private var originalToolbarStyle: NSWindow.ToolbarStyle?
         private var hidesButtons = false
         private var originalVisibility: [NSWindow.ButtonType: Bool] = [:]
         private var enablesTitlebarMouseActions = false
@@ -127,6 +176,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if window !== newWindow {
                 contentLayoutObservation = nil
+                restoreToolbarStyle()
                 titlebarHeight = nil
                 removeTitlebarMouseMonitor()
                 removeImmersionMonitor()
@@ -138,6 +188,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            configureToolbar(compact: compactTitlebar)
             setButtonsHidden(hidesButtons)
             setTitlebarMouseActions(enablesTitlebarMouseActions)
             setImmersionReveal(revealControls)
@@ -145,6 +196,25 @@ struct ReaderWindowButtons: NSViewRepresentable {
                 Task { @MainActor in self?.updateTitlebarHeight() }
             }
             updateTitlebarHeight()
+        }
+
+        func restoreToolbarStyle() {
+            if let originalToolbarStyle { window?.toolbarStyle = originalToolbarStyle }
+            originalToolbarStyle = nil
+        }
+
+        func configureToolbar(compact: Bool) {
+            compactTitlebar = compact
+            guard let window else { return }
+            if compact {
+                if originalToolbarStyle == nil { originalToolbarStyle = window.toolbarStyle }
+                if window.toolbarStyle != .unifiedCompact { window.toolbarStyle = .unifiedCompact }
+            } else {
+                restoreToolbarStyle()
+            }
+            guard let toolbar = window.toolbar else { return }
+            toolbar.allowsDisplayModeCustomization = false
+            if toolbar.displayMode != .iconOnly { toolbar.displayMode = .iconOnly }
         }
 
         func updateTitlebarHeight() {

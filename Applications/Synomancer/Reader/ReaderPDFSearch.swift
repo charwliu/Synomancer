@@ -1,6 +1,52 @@
 import Foundation
 import PDFKit
 
+enum ReaderPDFMatchNavigation {
+    // A continuous or two-page viewport can report a different page from the selected hit.
+    static func next(in pages: [Int], selected: Int?, visible: Int, forward: Bool) -> Int? {
+        guard !pages.isEmpty else { return nil }
+        if let selected, let index = pages.firstIndex(of: selected) {
+            let offset = forward ? 1 : pages.count - 1
+            return pages[(index + offset) % pages.count]
+        }
+        return forward ? (pages.first { $0 > visible } ?? pages.first)
+                       : (pages.last { $0 < visible } ?? pages.last)
+    }
+
+    // PDFKit sometimes gives an offscreen page a valid text range but empty bounds.
+    // Resolve the same range on a fresh page, never using that copy as the jump target.
+    static func recoveredRegion(for selection: PDFSelection, on page: PDFPage, displayBox: PDFDisplayBox) -> CGRect? {
+        guard selection.numberOfTextRanges(on: page) > 0, let document = page.document else { return nil }
+        let range = selection.range(at: 0, on: page)
+        guard range.location != NSNotFound, range.length > 0, let original = page.string,
+              let sourceRange = Range(range, in: original) else { return nil }
+        let copy: PDFDocument
+        let index: Int
+        if let url = document.documentURL, url.isFileURL, let reopened = PDFDocument(url: url), !reopened.isLocked {
+            copy = reopened
+            index = document.index(for: page)
+        } else if let data = page.dataRepresentation, let single = PDFDocument(data: data) {
+            copy = single
+            index = 0
+        } else {
+            return nil
+        }
+        guard let fresh = copy.page(at: index), fresh.bounds(for: displayBox) == page.bounds(for: displayBox),
+              let match = fresh.selection(for: range), match.string == String(original[sourceRange]) else { return nil }
+        return region(for: match, on: fresh, displayBox: displayBox)
+    }
+
+    static func region(for selection: PDFSelection, on page: PDFPage, displayBox: PDFDisplayBox) -> CGRect? {
+        let paper = page.bounds(for: displayBox)
+        for line in selection.selectionsByLine() {
+            let region = line.bounds(for: page).intersection(paper)
+            if !region.isEmpty { return region }
+        }
+        let bounds = selection.bounds(for: page).intersection(paper)
+        return bounds.isEmpty ? nil : bounds
+    }
+}
+
 struct ReaderPDFOCRSearchResult: Identifiable, Sendable {
     struct Page: Sendable {
         let id: String
@@ -18,9 +64,20 @@ struct ReaderPDFOCRSearchResult: Identifiable, Sendable {
 
     @concurrent
     static func find(_ query: String, on pages: [Page], limit: Int = 500) async throws -> [Self] {
+        try await search(query, on: pages, limit: limit, countAll: false).matches
+    }
+
+    struct Results: Sendable {
+        var matches: [ReaderPDFOCRSearchResult] = []
+        var pages = ReaderPDFMatchSummary<String, ReaderPDFOCRSearchResult>()
+    }
+
+    @concurrent
+    static func search(_ query: String, on pages: [Page], limit: Int = 500, countAll: Bool = true,
+                       options: ReaderSearchOptions = .init()) async throws -> Results {
         let needle = ReaderSearchText.normalize(query)
-        guard !needle.isEmpty, limit > 0 else { return [] }
-        var results: [Self] = []
+        var results = Results()
+        guard !needle.isEmpty, limit > 0 else { return results }
         for (unit, page) in pages.enumerated() {
             try Task.checkCancellation()
             let lines = page.lines.filter { $0.pageID == page.id && !$0.bounds.isEmpty && page.bounds.contains($0.bounds) }
@@ -29,7 +86,7 @@ struct ReaderPDFOCRSearchResult: Identifiable, Sendable {
                 try Task.checkCancellation()
                 let mapped = mappedParagraph(paragraph)
                 let hits = ReaderSearchText.hits(in: mapped.text, normalizedQuery: needle, unit: unit, passage: passage,
-                                                 limit: limit - results.count)
+                                                 limit: countAll ? .max : limit - results.matches.count, options: options)
                 for hit in hits {
                     let range = hit.range.location..<NSMaxRange(hit.range)
                     var regions: [CGRect] = []
@@ -49,10 +106,12 @@ struct ReaderPDFOCRSearchResult: Identifiable, Sendable {
                         }
                     }
                     if !regions.isEmpty {
-                        results.append(.init(pageID: page.id, hit: hit, regions: regions, hasExactRegions: exact))
+                        let result = Self(pageID: page.id, hit: hit, regions: regions, hasExactRegions: exact)
+                        if countAll { results.pages.record(result, on: page.id) }
+                        if results.matches.count < limit { results.matches.append(result) }
                     }
                 }
-                if results.count == limit { return results }
+                if !countAll && results.matches.count == limit { return results }
             }
         }
         return results

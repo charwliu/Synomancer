@@ -52,7 +52,7 @@ struct ReaderPDFChapterTitles {
     private struct Entry {
         let page: Int
         let offset: CGFloat
-        let depth: Int
+        let path: [Int]
         let title: String
     }
 
@@ -60,32 +60,112 @@ struct ReaderPDFChapterTitles {
 
     init(document: PDFDocument) {
         guard let root = document.outlineRoot else { entries = []; return }
-        var pending = [(item: root, depth: 0)]
+        var pending = [(item: root, path: [Int]())]
         var visited: Set<PDFOutline> = []
         var entries: [Entry] = []
-        while let (item, depth) = pending.popLast() {
+        while let (item, path) = pending.popLast() {
             guard visited.insert(item).inserted else { continue }
             for index in (0..<item.numberOfChildren).reversed() {
-                if let child = item.child(at: index) { pending.append((child, depth + 1)) }
+                if let child = item.child(at: index) { pending.append((child, path + [index])) }
             }
-            guard depth > 0, let title = item.label?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+            guard !path.isEmpty, let title = item.label?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
                   let destination = item.destination, let page = destination.page, page.document === document else { continue }
             let index = document.index(for: page)
             guard (0..<document.pageCount).contains(index) else { continue }
             entries.append(Entry(page: index, offset: Self.offset(of: destination.point, on: page) ?? 0,
-                                 depth: depth, title: title))
+                                 path: path, title: title))
         }
-        self.entries = entries.sorted { ($0.page, $0.offset, $0.depth) < ($1.page, $1.offset, $1.depth) }
+        self.entries = entries.sorted { ($0.page, $0.offset, $0.path.count) < ($1.page, $1.offset, $1.path.count) }
     }
 
     func title(at index: Int, on page: PDFPage, point: ReaderPDFPagePoint?) -> String? {
-        if let point, let offset = Self.offset(of: CGPoint(x: point.x, y: point.y), on: page) {
-            return entries.last { $0.page < index || ($0.page == index && $0.offset <= offset) }?.title
+        entry(at: index, on: page, point: point)?.title
+    }
+
+    func outlinePath(at index: Int, on page: PDFPage, point: ReaderPDFPagePoint?) -> [Int]? {
+        entry(at: index, on: page, point: point)?.path
+    }
+
+    private func entry(at index: Int, on page: PDFPage, point: ReaderPDFPagePoint?) -> Entry? {
+        // Find the last heading at or before the reading point. Equal destinations
+        // are sorted by depth so the most specific chapter wins.
+        let offset = point.flatMap { Self.offset(of: CGPoint(x: $0.x, y: $0.y), on: page) }
+        var lower = 0
+        var upper = entries.count
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            let candidate = entries[mid]
+            if candidate.page < index || (candidate.page == index && candidate.offset <= (offset ?? -1)) {
+                lower = mid + 1
+            } else {
+                upper = mid
+            }
         }
-        // Older bookmarks may identify only the page. Use the first heading on that page.
-        return entries.first { $0.page == index }.flatMap { first in
-            entries.last { $0.page == index && $0.offset == first.offset }
-        }?.title ?? entries.last { $0.page < index }?.title
+        // Page-only bookmarks use the first heading on the page.
+        if offset == nil, lower < entries.count, entries[lower].page == index {
+            let first = entries[lower].offset
+            while lower < entries.count, entries[lower].page == index, entries[lower].offset == first {
+                lower += 1
+            }
+        }
+        return lower == 0 ? nil : entries[lower - 1]
+    }
+
+    static func suggestedOutlineTitle(at index: Int, selectedText: String?, pageText: @autoclosure () -> String?) -> String {
+        if let selectedText {
+            // Respect the PDF writer's byte limit without splitting a character.
+            var title = ""
+            var bytes = 0
+            var space = false
+            for character in selectedText {
+                if character.isWhitespace || character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+                    space = !title.isEmpty
+                    continue
+                }
+                bytes += character.utf8.count + (space ? 1 : 0)
+                guard bytes <= 1024 else { break }
+                if space { title.append(" ") }
+                title.append(character)
+                space = false
+            }
+            if !title.isEmpty { return title }
+        }
+        return pageText().flatMap(numberedHeading) ?? "Page \(index + 1)"
+    }
+
+    static func numberedHeading(in text: String) -> String? {
+        let lines = text.split(whereSeparator: \.isNewline)
+        for (index, line) in lines.enumerated() {
+            let title = line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if title.range(of: #"^Chapter [0-9]{1,4}$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                // Normalise mixed-case small caps extracted by PDFKit.
+                let label = title.hasPrefix("Chapter ") ? title : title.uppercased()
+                let connectors: Set<Substring> = ["a", "an", "and", "as", "at", "by", "for", "from",
+                                                  "in", "of", "on", "or", "the", "to", "with"]
+                var heading = label
+                // A chapter opener may contain an illustration before a wrapped title.
+                for next in lines.dropFirst(index + 1).prefix(6) {
+                    let part = next.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    if part.isEmpty || part == "\u{FFFC}" || part.lowercased() == "attachment.tiff" { continue }
+                    guard part.count <= 48, heading.count + part.count < 100,
+                          part.contains(where: \.isUppercase),
+                          part.range(of: #"^[\p{L}\p{M}\d’' -]+$"#, options: .regularExpression) != nil,
+                          part.split(separator: " ").allSatisfy({ word in
+                              word.first?.isUppercase == true || word.first?.isNumber == true || connectors.contains(word)
+                          }) else { break }
+                    heading += " " + part
+                }
+                if heading != label { return heading }
+            }
+            guard title.count <= 100, title.utf8.count <= 1024,
+                  !title.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  title.range(of: #"^(?:\d{1,3}(?:\.|(?:\.\d{1,3})+) |第[一二三四五六七八九十百零〇\d]+[章节篇] *|Chapter \d+[:. ]+)\S"#,
+                              options: [.regularExpression, .caseInsensitive]) != nil,
+                  title.rangeOfCharacter(from: .letters) != nil,
+                  title.range(of: #"[。！？；.!?;]$|\.{3,}|…{2,}"#, options: .regularExpression) == nil else { continue }
+            return title
+        }
+        return nil
     }
 
     private static func offset(of point: CGPoint, on page: PDFPage) -> CGFloat? {
@@ -486,8 +566,17 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
+    // SwiftUI reports a top-down viewport delta. The flipped document surface
+    // scrolls and scales with PDFKit, so convert a vector, not a position.
+    func annotationSurfaceOffset(for offset: CGSize) -> CGSize {
+        let origin = annotationSurface.convert(CGPoint.zero, from: self)
+        let end = annotationSurface.convert(CGPoint(x: offset.width, y: isFlipped ? offset.height : -offset.height),
+                                            from: self)
+        return CGSize(width: end.x - origin.x, height: end.y - origin.y)
+    }
+
     func previewAnnotationMove(_ annotation: PDFAnnotation?, offset: CGSize = .zero) {
-        annotationSurface.annotationMove = annotation.map { ($0, offset) }
+        annotationSurface.annotationMove = annotation.map { ($0, annotationSurfaceOffset(for: offset)) }
     }
 
     func previewDrawing(_ original: PDFAnnotation, as replacement: PDFAnnotation?) {
@@ -714,7 +803,7 @@ final class ReaderPDFNavigationView: PDFView {
     private var lastLayout: (viewport: CGRect, windowWidth: CGFloat)?
     private var sidebarResize: (anchor: ViewportAnchor?, windowPoint: CGPoint, scale: CGFloat)?
     private var fitWidthBeforeSidebarResize: CGFloat?
-    // Crossing a page boundary keeps the fit chosen for this page until the user requests another fit.
+    // Fit Page stays stable while scrolling. Fit Width follows the visible row.
     private weak var fitReferencePage: PDFPage?
     private var currentFitReference: PDFPage? {
         fitReferencePage.flatMap { $0.document === document ? $0 : nil }
@@ -1768,6 +1857,12 @@ final class ReaderPDFNavigationView: PDFView {
                 self.layoutReadingViewport()
                 if attempt == 0 || !self.isReadingTargetVisible(restore.target) {
                     self.revealReadingTarget(restore.target)
+                    #if os(macOS)
+                    if attempt > 0, case .page(let page, let region?) = restore.target,
+                       !self.isReadingPageVisible(page, region: region) {
+                        self.centerReadingRegion(region, on: page)
+                    }
+                    #endif
                 }
                 // PDFKit can leave visiblePages empty for several layout passes after a document swap.
                 do { try await Task.sleep(for: .milliseconds(delay)) }
@@ -1791,6 +1886,9 @@ final class ReaderPDFNavigationView: PDFView {
         let page = target.page
         switch target {
         case .page(_, let region):
+            #if os(macOS)
+            fitWidthIfNeeded(on: page)
+            #endif
             if let region {
                 if !isReadingPageVisible(page) { go(toReaderPage: page) }
                 if usesStablePageTurns { refreshFit(preservingReadingPoint: false) }
@@ -1832,6 +1930,27 @@ final class ReaderPDFNavigationView: PDFView {
             }
         }
     }
+
+    #if os(macOS)
+    // A long jump can leave PDFKit's go(to:on:) using the previous page's layout.
+    // On retry, resolve the target in the laid-out clip view and verify it as usual.
+    private func centerReadingRegion(_ region: CGRect, on page: PDFPage) {
+        guard let scrollView else { return }
+        let clipped = region.intersection(page.bounds(for: displayBox))
+        guard !clipped.isEmpty else { return }
+        prepareNavigation {
+            layoutReadingViewport()
+            let clip = scrollView.contentView
+            let point = convert(CGPoint(x: clipped.midX, y: clipped.midY), from: page)
+            let center = clip.convert(point, from: self)
+            guard center.x.isFinite, center.y.isFinite else { return }
+            var bounds = clip.bounds
+            bounds.origin = CGPoint(x: center.x - bounds.width / 2, y: center.y - bounds.height / 2)
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scrollView.reflectScrolledClipView(clip)
+        }
+    }
+    #endif
 
     private func isReadingTargetVisible(_ target: ReadingTarget) -> Bool {
         let page = target.page
@@ -1962,7 +2081,7 @@ final class ReaderPDFNavigationView: PDFView {
     func fit(_ mode: ReaderPDFFitMode) {
         fitMode = mode
         #if os(macOS)
-        fitReferencePage = readingCurrentPage
+        fitReferencePage = mode == .width ? readingFocusPage : readingCurrentPage
         fitWidthBeforeSidebarResize = nil
         usesSidebarWidthForFit = true
         #else
@@ -2108,7 +2227,7 @@ final class ReaderPDFNavigationView: PDFView {
     func go(toReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport? = nil) {
         #if os(macOS)
         if displayMode.readerIsContinuous {
-            // A keyboard step still uses the same zoom as the pages around it.
+            fitWidthIfNeeded(on: page)
             prepareNavigation { go(to: page) }
             return
         }
@@ -2179,6 +2298,17 @@ final class ReaderPDFNavigationView: PDFView {
             viewport.width = fitWidthBeforeSidebarResize
         } else if usesSidebarWidthForFit {
             viewport.width = readingSidebarInsets.visibleWidth(in: viewport.width)
+        }
+        // PDFKit's continuous row can include the margins of wider pages.
+        if displayMode.readerIsContinuous {
+            if !displayMode.readerShowsSpread {
+                let box = page.bounds(for: displayBox)
+                let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
+                return fitMode.factor(current: 1, row: size, viewport: viewport).map(boundedScale)
+            }
+            if let row = sidebarPageBounds(containing: page) {
+                return fitMode.factor(current: scaleFactor, row: row.size, viewport: viewport).map(boundedScale)
+            }
         }
         #endif
         #if os(iOS)
@@ -2368,6 +2498,12 @@ final class ReaderPDFNavigationView: PDFView {
             guard !isDraggingPageTurn else { return }
             #endif
             NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
+            #if os(macOS)
+            if fitMode == .width, pendingRestore == nil, !isFitting, let page = readingFocusPage {
+                if page !== currentFitReference { fitWidthIfNeeded(on: page) }
+                if fitWidthBeforeSidebarResize == nil { alignRestoredPage(page, at: nil) }
+            }
+            #endif
         }
     }
 
@@ -2477,6 +2613,48 @@ final class ReaderPDFNavigationView: PDFView {
         return sidebarPageBounds(containing: page)
     }
 
+    private func fitWidthIfNeeded(on page: PDFPage) {
+        guard fitMode == .width, displayMode.readerIsContinuous, !isFitting,
+              page.document === document, let scale = fittedScale(for: page) else { return }
+        fitReferencePage = page
+        guard needsFittedScale(scale) else { return }
+        // Preserve the point under the viewport center across a row-size change.
+        let center = CGPoint(x: readingViewport.midX, y: readingViewport.midY)
+        let anchor = viewportAnchor(at: center)
+        isFitting = true
+        defer { isFitting = false }
+        prepareNavigation {
+            applyFittedScale(scale)
+            layoutReadingViewport()
+            if let anchor, anchor.page === page { position(anchor, at: center) }
+            alignRestoredPage(page, at: nil)
+        }
+    }
+
+    // Continuous PDFKit documents use the widest row for horizontal scrolling.
+    // Limit only the initial restoration to the target row, leaving manual pans alone.
+    func alignRestoredPage(_ page: PDFPage, at point: ReaderPDFPagePoint?) {
+        guard displayMode.readerIsContinuous, let scrollView,
+              let row = sidebarPageBounds(containing: page) else { return }
+        let clip = scrollView.contentView
+        let paper = clip.convert(row, from: self).standardized
+        var target = clip.bounds
+        guard !target.isEmpty, !paper.isEmpty else { return }
+        if let point, readingRegion(for: point, on: page) != nil {
+            let center = clip.convert(convert(CGPoint(x: point.x, y: point.y), from: page), from: self)
+            target.origin = CGPoint(x: center.x - target.width / 2, y: center.y - target.height / 2)
+        }
+        if paper.width <= target.width {
+            target.origin.x = paper.midX - target.width / 2
+        } else {
+            target.origin.x = min(max(target.minX, paper.minX), paper.maxX - target.width)
+        }
+        let origin = clip.constrainBoundsRect(target).origin
+        guard origin != clip.bounds.origin else { return }
+        clip.scroll(to: origin)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
     func revealLeadingEdge(of row: CGRect) {
         guard let scrollView else { return }
         let clip = scrollView.contentView
@@ -2519,6 +2697,27 @@ final class ReaderPDFNavigationView: PDFView {
         guard abs(offset.x - bounds.minX) > 0.25 || abs(offset.y - bounds.minY) > 0.25 else { return }
         clip.scroll(to: offset)
         scrollView.reflectScrolledClipView(clip)
+    }
+
+    // Keep zoom local to this device and stable across edited PDF revisions.
+    func saveReadingZoom(for book: ReaderBookGeneration, defaults: UserDefaults = .standard) {
+        let key = "reader.pdf.zoom." + book.key
+        switch fitMode {
+        case .width: defaults.removeObject(forKey: key)
+        case .page: defaults.set("page", forKey: key)
+        case nil:
+            guard !autoScales, scaleFactor.isFinite, scaleFactor > 0 else { return }
+            defaults.set(Double(scaleFactor), forKey: key)
+        }
+    }
+
+    func restoreReadingZoom(for book: ReaderBookGeneration, defaults: UserDefaults = .standard) {
+        let value = defaults.object(forKey: "reader.pdf.zoom." + book.key)
+        if let scale = value as? Double, scale.isFinite, scale > 0 {
+            setReadingZoom(CGFloat(scale))
+        } else {
+            fit(value as? String == "page" ? .page : .width)
+        }
     }
 
     func setReadingZoom(_ scale: CGFloat) {
@@ -2672,11 +2871,26 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
-    func panReadingViewport(by delta: CGSize) {
+    func scrollReadingLine(down: Bool, willNavigate: @escaping () -> Void) {
+        // A menu key equivalent can arrive before SwiftUI updates the focused commands.
+        if let editor = window?.firstResponder as? NSTextView, editor.isEditable {
+            if down { editor.moveDown(nil) } else { editor.moveUp(nil) }
+            return
+        }
+        guard let scrollView else { return }
+        let distance = max(1, scrollView.verticalLineScroll)
+        panReadingViewport(by: CGSize(width: 0, height: down ? -distance : distance), willNavigate: willNavigate)
+    }
+
+    func panReadingViewport(by delta: CGSize, willNavigate: (() -> Void)? = nil) {
         guard let scrollView else { return }
         let clip = scrollView.contentView
         let target = clip.bounds.offsetBy(dx: -delta.width, dy: clip.isFlipped ? -delta.height : delta.height)
-        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        let origin = clip.constrainBoundsRect(target).origin
+        guard origin != clip.bounds.origin else { return }
+        // Capture the baseline before PDFKit sends synchronous page-change notifications.
+        willNavigate?()
+        clip.scroll(to: origin)
         scrollView.reflectScrolledClipView(clip)
     }
 

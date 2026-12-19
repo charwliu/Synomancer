@@ -326,11 +326,19 @@ actor ReaderLibrary {
         try store().clearSearchIndex(for: document)
     }
 
-    func searchIndexedText(_ query: String, in document: ReaderSearchDocument,
-                           unit: Int?, limit: Int, firstInPassage: Bool = false) throws -> [ReaderSearchHit] {
+    func pdfSearchPages(_ query: String, in document: ReaderSearchDocument,
+                        options: ReaderSearchOptions) throws -> ReaderPDFMatchSummary<Int, ReaderSearchHit> {
         try Task.checkCancellation()
         try validateIndexedSource(document)
-        return try store().searchIndexedText(query, in: document, unit: unit, limit: limit, firstInPassage: firstInPassage)
+        return try store().pdfSearchPages(query, in: document, options: options)
+    }
+
+    func searchIndexedText(_ query: String, in document: ReaderSearchDocument,
+                           unit: Int?, limit: Int, firstInPassage: Bool = false,
+                           options: ReaderSearchOptions = .init()) throws -> [ReaderSearchHit] {
+        try Task.checkCancellation()
+        try validateIndexedSource(document)
+        return try store().searchIndexedText(query, in: document, unit: unit, limit: limit, firstInPassage: firstInPassage, options: options)
     }
 
     func webAppearance(for bookID: String) throws -> ReaderWebAppearance {
@@ -1844,7 +1852,8 @@ actor ReaderLibrary {
     }
 
     func queuePDFEdit(_ command: ReaderPDFEditing.Command, input: URL, inserted: URL?, scope: ReaderBookGeneration,
-                      expectedParent: String?, pages: [String], fallback: [ReaderPDFEmbeddedAnnotation] = [])
+                      expectedParent: String?, pages: [String], fallback: [ReaderPDFEmbeddedAnnotation] = [],
+                      expectedInput: ReaderFileIdentity? = nil)
         throws -> ReaderPendingPDFEdit {
         guard scope.isValid, command.needsInsertedDocument == (inserted != nil) else {
             throw ReaderFailure.unsupportedPDFEdit
@@ -1869,6 +1878,9 @@ actor ReaderLibrary {
                                                         attributes: [.posixPermissions: 0o700])
                 let inputTarget = directory.appending(path: ReaderPendingPDFEdit.inputName)
                 let (hash, length) = try Self.copyAndHash(source: input, destination: inputTarget)
+                if let expectedInput, expectedInput != ReaderFileIdentity(fingerprint: hash, bytes: length) {
+                    throw ReaderFailure.externalBookChanged
+                }
                 let document = try Self.editablePDF(at: inputTarget, pages: pages, command: command)
                 let original = book.nativePDFDrawingAnnotationsAdopted == true
                     ? (try? file(for: book)).flatMap { PDFDocument(url: $0) } : nil
@@ -1897,6 +1909,8 @@ actor ReaderLibrary {
                 if command.hasPreparedPageContent {
                     guard document.allowsDocumentChanges else { throw ReaderFailure.unsupportedPDFEdit }
                     switch command {
+                    case .resize(let ids, let size):
+                        try ReaderPDFExportData.resizePages(ids, in: pages, to: size, file: inputTarget)
                     case .translate(let group):
                         guard let index = pages.firstIndex(of: group.pageID) else { throw ReaderFailure.unsupportedPDFEdit }
                         try ReaderPDFPageContent.translate(group, on: index, into: inputTarget)
@@ -1964,6 +1978,19 @@ actor ReaderLibrary {
     }
 
     func commitPDFEdit(_ edit: ReaderPendingPDFEdit) throws -> ReaderPDFEditResult {
+        do {
+            // Earlier builds kept failed outline changes for manual retry.
+            if edit.editsOutline && edit.requiresManualRetry == true { throw ReaderFailure.unsupportedPDFEdit }
+            return try commitQueuedPDFEdit(edit)
+        } catch ReaderFailure.unsupportedPDFEdit where edit.editsOutline {
+            // An unsupported rewrite cannot succeed on replay. Only discard this
+            // operation, leaving the selected revision and unrelated edits intact.
+            try discardPDFEdit(edit)
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+    }
+
+    private func commitQueuedPDFEdit(_ edit: ReaderPendingPDFEdit) throws -> ReaderPDFEditResult {
         let database = try store()
         let id = edit.id.uuidString
         let prepared: ReaderPendingPDFEdit? = try database.transaction {
@@ -2121,7 +2148,12 @@ actor ReaderLibrary {
         let pageIDs = Set(pages)
         let manifest = (edit.embeddedAnnotations ?? []).filter { pageIDs.contains($0.pageID) }
         // Copied PDFKit widgets can resolve their field names through the inserted document until serialization.
-        if edit.command.hasPreparedPageContent {
+        if case .outline(.add(let label, let pageID, let after)) = edit.command, let outlineEntries,
+           let index = pages.firstIndex(of: pageID),
+           let data = try? ReaderPDFExportData.insertingOutline(in: input, title: label.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                               pageIndex: index, after: after, expected: outlineEntries) {
+            try data.write(to: output, options: .atomic)
+        } else if edit.command.hasPreparedPageContent {
             try FileManager.default.copyItem(at: input, to: output)
         } else {
             try withExtendedLifetime(inserted) {

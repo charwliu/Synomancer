@@ -176,6 +176,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var overviewPanelIDs: Set<Int> = []
     private var detailedPanelIDs: Set<Int> = []
     private var fixedIndexAnchorPaths: [Int: Set<[Int]>] = [:]
+    private var chapterSections: [Int] = []
     private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String, id: Int)]] = [:]
     private var precedingSectionTitles: [Int: String] = [:]
     private var indexedPages: [Int: IndexedPages] = [:]
@@ -389,6 +390,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 for path in paths { spineByPath[path, default: []].append(index) }
             }
             installNavigation(navigation)
+            if format == .epub {
+                // A chapter can span several spine items, or share one with other chapters.
+                let listed = linear.filter { sectionTitleEntries[$0] != nil }
+                chapterSections = listed.isEmpty ? linear : listed
+                if let first = linear.first, first != chapterSections.first { chapterSections.insert(first, at: 0) }
+            }
             let position = initialPosition ?? book.location
             let mappedChapter: ReaderEPUBChapter?
             if let index = position.flatMap({ section(for: $0) }) {
@@ -565,6 +572,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         spineByPackageSteps.removeAll()
         sectionByChapterPath.removeAll()
         chapterPathBySection.removeAll()
+        chapterSections.removeAll()
         sectionTitleEntries.removeAll()
         precedingSectionTitles.removeAll()
         resetProgressPagination()
@@ -1679,8 +1687,76 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 destination = Address(section: section, offset: offset)
             }
         }
+        jumpToReadingPosition { _ in destination }
+    }
+
+    enum ChapterJump { case previous, next, beginning, end }
+
+    private func chapterOffsets(in chapter: ReaderEPUBChapter) -> [Int] {
+        guard !chapter.isFixedPage, let entries = sectionTitleEntries[chapter.spineIndex] else { return [0] }
+        let offsets = Set(entries.compactMap { chapter.offset(for: $0.reference) })
+        return offsets.isEmpty ? [0] : offsets.sorted()
+    }
+
+    private var chapterSectionIndex: Int? {
+        guard let address else { return nil }
+        return chapterSections.lastIndex { $0 <= address.section }
+    }
+
+    var chapterNavigation: (hasPrevious: Bool, hasNext: Bool)? {
+        guard let index = chapterSectionIndex, let address, let chapter else { return nil }
+        let section = chapterSections[index]
+        if section != address.section {
+            return (index > 0 || (sectionTitleEntries[section]?.count ?? 0) > 1, index + 1 < chapterSections.count)
+        }
+        let offsets = chapterOffsets(in: chapter)
+        let current = offsets.lastIndex { $0 <= address.offset } ?? 0
+        return (index > 0 || current > 0, index + 1 < chapterSections.count || current + 1 < offsets.count)
+    }
+
+    func jumpChapter(_ direction: ChapterJump) {
+        jumpToReadingPosition { session in
+            guard let index = session.chapterSectionIndex, let address = session.address,
+                  let linear = session.continuousSpine?.linear else { return nil }
+            let sections = session.chapterSections
+            let section = sections[index]
+            let source = try await session.chapter(for: section)
+            let offsets = session.chapterOffsets(in: source)
+            let current = offsets.lastIndex { section < address.section || $0 <= address.offset } ?? 0
+            let following = sections.indices.contains(index + 1) ? sections[index + 1] : nil
+            switch direction {
+            case .beginning:
+                return Address(section: section, offset: offsets[current])
+            case .previous:
+                if current > 0 { return Address(section: section, offset: offsets[current - 1]) }
+                guard index > 0 else { return nil }
+                let previous = try await session.chapter(for: sections[index - 1])
+                return Address(section: previous.spineIndex, offset: session.chapterOffsets(in: previous).last ?? 0)
+            case .next:
+                if current + 1 < offsets.count { return Address(section: section, offset: offsets[current + 1]) }
+                guard let following else { return nil }
+                let next = try await session.chapter(for: following)
+                return Address(section: following, offset: session.chapterOffsets(in: next).first ?? 0)
+            case .end:
+                let localEnd = offsets.indices.contains(current + 1) ? offsets[current + 1] : nil
+                let last = localEnd == nil ? linear.last { $0 < (following ?? Int.max) } ?? section : section
+                let target = try await session.chapter(for: last)
+                guard !target.isFixedPage else { return Address(section: last) }
+                let text = target.text.string as NSString
+                let lower = last == section ? offsets[current] : 0
+                let upper = localEnd ?? text.length
+                let match = text.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted,
+                                                  options: .backwards, range: NSRange(lower..<upper))
+                let offset = match.location == NSNotFound ? lower : text.rangeOfComposedCharacterSequence(at: match.location).location
+                return Address(section: last, offset: offset)
+            }
+        }
+    }
+
+    private func jumpToReadingPosition(_ resolve: @escaping @MainActor (ReaderEPUBSession) async throws -> Address?) {
         if selectionTurning { cancelSpineSelection() }
         enqueue { session, token, restoration in
+            guard let destination = try await resolve(session) else { return }
             guard session.address != destination,
                   let confirmed = try await session.moveAndConfirm(to: destination, token: token,
                                                                    restoration: restoration) else { return }
@@ -2905,8 +2981,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 self.followNarration(at: position, prepared: prepared, starting: !began)
             }, onEmpty: { [weak self] in
                 self?.speechError = String(localized: "There is no readable text at this position.")
-            }, onInterrupted: { [weak self] in
-                self?.speechError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            }, onInterrupted: { [weak self] message in
+                self?.speechError = message ?? String(localized: "Reading was interrupted. Choose a position and start reading again.")
             })
         }
         catch { speechError = error.localizedDescription }

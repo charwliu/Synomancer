@@ -59,6 +59,7 @@ struct ReaderMarkdownPreview: View {
     var noteViewport: ReaderNoteViewport? = nil
     var viewportRestoration: ReaderNoteViewport.Restoration? = nil
     var focusChanged: ((Bool) -> Void)? = nil
+    var publishesReadingCommands = false
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -139,6 +140,7 @@ struct ReaderMarkdownPreview: View {
                 .clipped()
             }
         }
+        .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
             guard !markdown.utf8.elementsEqual(document.source.utf8) else { return }
             proseProjectionTask?.cancel()
@@ -346,24 +348,23 @@ struct ReaderMarkdownPreview: View {
 
     private var speechID: UUID { narration.id }
 
+    private var readingActions: ReaderSpeechActions {
+        var actions = ReaderSpeechActions(sessionID: speechID, readHere: readFromViewport)
+        if document.validRange(selection) != nil { actions.readSelection = { readSelection(selection) } }
+        return actions
+    }
+
+    private var bookCommands: ReaderCommandActions? {
+        guard publishesReadingCommands else { return nil }
+        var commands = ReaderCommandActions(owner: speechID, exportTitle: "Export")
+        commands.reading = readingActions
+        return commands
+    }
+
     private var readingMenu: some View {
         let reading = speech.isReading(for: speechID)
         return Menu("Read Aloud", systemImage: reading ? "speaker.wave.2.fill" : "speaker.wave.2") {
-            Button("Read from Here") { readFromViewport() }
-            Button("Read Selection") { readSelection(selection) }
-                .disabled(document.validRange(selection) == nil)
-            if reading {
-                Divider()
-                if speech.readingError(for: speechID) != nil {
-                    Button("Try Again") { speech.retryReading(for: speechID) }
-                }
-                if speech.isReaderPaused {
-                    Button("Resume") { speech.continueReading(for: speechID) }
-                } else {
-                    Button("Pause") { speech.pauseReading(for: speechID) }
-                }
-                Button("Stop Reading") { speech.stopReading(for: speechID) }
-            }
+            ReaderSpeechMenuItems(actions: readingActions)
         }
     }
 
@@ -402,8 +403,8 @@ struct ReaderMarkdownPreview: View {
         do {
             try speech.read(document.narration(from: document.characterStart(at: start) ?? start, to: end), for: speechID, onEmpty: { [weak narration] in
                 narration?.error = empty
-            }, onInterrupted: { [weak narration] in
-                narration?.error = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            }, onInterrupted: { [weak narration] message in
+                narration?.error = message ?? String(localized: "Reading was interrupted. Choose a position and start reading again.")
             })
         } catch { narration.error = error.localizedDescription }
     }

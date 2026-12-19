@@ -1,3 +1,4 @@
+import CoreTransferable
 import PDFKit
 import SwiftUI
 import Translation
@@ -5,6 +6,18 @@ import UniformTypeIdentifiers
 #if os(iOS)
 import PencilKit
 #endif
+
+private struct ReaderPDFShare: Transferable {
+    let filename: String
+    let data: @MainActor @Sendable () async throws -> Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .pdf) { item in
+            try await item.data()
+        }
+        .suggestedFileName { $0.filename }
+    }
+}
 
 private struct ReaderPDFMarkupStyle: Hashable {
     let kind: ReaderPDFMark.Kind
@@ -128,34 +141,6 @@ private struct ReaderPDFAnnotationStatusButton: View {
         .accessibilityIdentifier("ReaderPDFAnnotationStatus")
     }
 }
-
-#if os(macOS)
-private struct ReaderPDFZoomButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Segment(configuration: configuration)
-    }
-
-    private struct Segment: View {
-        let configuration: Configuration
-        @Environment(\.isEnabled) private var enabled
-        @State private var hovered = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(enabled ? 1 : 0.32))
-                .frame(width: 32, height: 28)
-                .background {
-                    if enabled && (hovered || configuration.isPressed) {
-                        Color.primary.opacity(configuration.isPressed ? 0.20 : 0.09)
-                    }
-                }
-                .contentShape(.rect)
-                .onHover { hovered = $0 }
-        }
-    }
-}
-#endif
 
 private struct ReaderPDFNoteIcon: View {
     let color: Color
@@ -605,8 +590,12 @@ struct ReaderPDFView: View {
     @State private var pageIndex = 0
     @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
     #if os(macOS)
+    @State private var menuResize: GridResizeRequest?
+    @AppStorage("reader.pdf.gridShowsPageSize") private var gridShowsPageSize = false
+    @AppStorage("reader.pdf.pinsToolbar") private var pinsToolbar = true
+    @AppStorage("reader.pdf.theme") private var readerTheme = "system"
     @State private var pdfSidebarInsets = ReaderPDFSidebarInsets()
-    @State private var pdfModeToolbarHeight: CGFloat = 0
+    @AppStorage("reader.pdf.toolbarPosition") private var toolbarPosition: ReaderPDFToolbarPosition = .top
     @State private var sidebarPlacement = ReaderPDFSidebarPlacement()
     @State private var bookmarkCorners: [Int: CGRect] = [:]
     @State private var revisionPreview: (id: UUID, image: CGImage)?
@@ -619,7 +608,16 @@ struct ReaderPDFView: View {
     @State private var protection: ReaderPDFEditing.Protection?
     @State private var query = ""
     @State private var pendingJump: PendingJump?
+    @State private var selectedSearchPage: Int?
     @FocusState private var searchFocused: Bool
+    @FocusState private var thumbnailPanelFocused: Bool
+    #if os(iOS)
+    @State private var searchFocusRequest = 0
+    #endif
+    @State private var matchSearchCase = false
+    @State private var matchWholeWords = false
+    @State private var searchHistory: [String] = []
+    @State private var pendingSearchTerm: String?
     @State private var commandOwner = UUID()
     @State private var matches: [PDFSelection] = []
     @State private var isSearching = false
@@ -654,8 +652,12 @@ struct ReaderPDFView: View {
     @State private var pansPDF = false
     @State private var panZoom = ReaderPDFPanZoomPanel()
     #endif
-    @State private var showingOutlineTitle = false
-    @State private var outlineTitle = ""
+    @State private var outlineDestination: OutlineDestination?
+    @State private var outlinePreview: ReaderOutlinePreview?
+    @State private var removedOriginalAnnotations = false
+    @State private var expandedOutlinePaths: Set<[Int]> = []
+    @State private var selectedOutlinePath: [Int]?
+    @FocusState private var focusedOutlinePath: [Int]?
     @State private var outlineTitleEdit: OutlineTitleEdit?
     @State private var outlineTitleFingerprint: String?
     @State private var tools = ToolMode.read
@@ -753,7 +755,6 @@ struct ReaderPDFView: View {
     @State private var selectedAnnotationFrame: CGRect?
     @State private var selectedMarkupFrames: [CGRect] = []
     @State private var hiddenInlineTextID: String?
-    @State private var annotationAppearanceSources: [String: PDFDocument] = [:]
     @GestureState private var textResize: (fromMinimum: Bool, delta: CGFloat)?
     @State private var underlineStyle = ReaderPDFMark.Kind.squiggly
     @State private var markupColor: ReaderPDFAnnotationStyle.Color?
@@ -838,7 +839,6 @@ struct ReaderPDFView: View {
     @State private var importingPDF = false
     @State private var insertionPageID: String?
     @State private var showingPages = false
-    @State private var sharedPages: ReaderPDFPageShare?
     @State private var splitExports: [ReaderPDFExport] = []
     @State private var exportingSplit = false
     @State private var hasForms = false
@@ -860,7 +860,7 @@ struct ReaderPDFView: View {
     @State private var ocrTask: Task<Void, Never>?
     @State private var ocrProgress: Double?
     @State private var ocrQuery = ""
-    @State private var ocrMatches: [ReaderPDFOCRSearchResult] = []
+    @State private var ocrResults = ReaderPDFOCRSearchResult.Results()
     @State private var ocrSearchTask: Task<Void, Never>?
     @State private var ocrSearchEnabled = false
     @State private var choosingOCRRegion = false
@@ -869,12 +869,15 @@ struct ReaderPDFView: View {
 
     private enum ToolMode: String, CaseIterable, Identifiable {
         case read, annotate, edit, fillAndSign, export
+        #if os(macOS)
+        case scan
+        #endif
         var id: Self { self }
         #if os(macOS)
         var suppressesDetectedDataHover: Bool {
             switch self {
             case .annotate, .edit, .fillAndSign: true
-            case .read, .export: false
+            case .read, .export, .scan: false
             }
         }
         #endif
@@ -885,6 +888,9 @@ struct ReaderPDFView: View {
             case .edit: "text.cursor"
             case .fillAndSign: "signature"
             case .export: "square.and.arrow.up"
+            #if os(macOS)
+            case .scan: "text.viewfinder"
+            #endif
             }
         }
         var title: String {
@@ -894,6 +900,9 @@ struct ReaderPDFView: View {
             case .edit: String(localized: "Edit")
             case .fillAndSign: String(localized: "Fill & Sign")
             case .export: String(localized: "Export")
+            #if os(macOS)
+            case .scan: String(localized: "Scan & OCR")
+            #endif
             }
         }
     }
@@ -1038,10 +1047,267 @@ struct ReaderPDFView: View {
         if canSelectHistory(undo: false) { actions.redoPDFEdit = { selectHistory(undo: false) } }
         if exportOriginalOnly { actions.export = exportOriginal }
         else { actions.export = { prepareExport() } }
+        if !showingPages && canExtractText {
+            actions.reading = readingActions
+        } else if speech.isReading(for: speechID) {
+            actions.reading = ReaderSpeechActions(sessionID: speechID)
+        }
+        #if os(macOS)
+        actions.desktop = desktopCommands
+        if showingPages {
+            actions.highlight = nil
+            actions.find = nil
+            actions.goToPage = nil
+            actions.back = nil
+            actions.forward = nil
+        }
+        if !canStartPDFExport { actions.export = nil }
+        #endif
         return actions
     }
 
     #if os(macOS)
+    private var desktopCommands: ReaderMenuActions {
+        var menu = ReaderMenuActions()
+        guard let document else { return menu }
+        let stops = pageStops(for: document)
+        if !showingPages, outlineTitleEdit == nil {
+            if stops.nextPage(from: pageIndex, forward: false) != nil {
+                menu[.previous] = { stepPositionRail(false, stops: pageStops(for: document)) }
+            }
+            if stops.nextPage(from: pageIndex, forward: true) != nil {
+                menu[.next] = { stepPositionRail(true, stops: pageStops(for: document)) }
+            }
+            if pageIndex > 0 { menu[.first] = { go(to: 0) } }
+            if pageIndex < document.pageCount - 1 { menu[.last] = { go(to: document.pageCount - 1) } }
+            if focusedOutlinePath == nil {
+                menu[.up] = { pdfView.scrollReadingLine(down: false) { readerDidNavigate() } }
+                menu[.down] = { pdfView.scrollReadingLine(down: true) { readerDidNavigate() } }
+            }
+        }
+        if !showingPages {
+            if let toolbar = bookmarkToolbar, toolbar.canBookmark && !toolbar.isBookmarked {
+                menu[.bookmark] = { bookmarkToolbar?.addBookmark() }
+            }
+            if canEditOutline, activePageID != nil {
+                menu[.addOutline] = addOutlineEntry
+            }
+            if canExtractText && selectedText { menu[.translate] = translateSelection }
+        }
+        if canStartPDFExport && ReaderPDFEditing.allowsFormSaving(protection) {
+            menu[.original] = exportOriginal
+            if protection == nil { menu[.flattened] = { prepareExport(flattened: true) } }
+            if !writingMarks && !revisionIsBusy { menu.share = { AnyView(shareToolbarButton) } }
+        }
+        if !(marks.isEmpty && committedWhileWaiting.isEmpty) && !writingMarks {
+            menu.summaryExport = { AnyView(annotationSummaryExportMenu) }
+        }
+        configureViewMenu(&menu)
+        configureAnnotationMenu(&menu)
+        configurePageMenu(&menu)
+        configureRecognitionMenu(&menu)
+        return menu
+    }
+
+    private func configureViewMenu(_ menu: inout ReaderMenuActions) {
+        menu.toggle(.grid, showingPages, togglePageThumbnails)
+        menu.toggle(.pinToolbar, pinsToolbar) { pinsToolbar.toggle() }
+        menu.toggle(.system, readerTheme == "system") { readerTheme = "system" }
+        menu.toggle(.light, readerTheme == "light") { readerTheme = "light" }
+        menu.toggle(.dark, readerTheme == "dark") { readerTheme = "dark" }
+        guard !showingPages else { return }
+        menu.toggle(.single, !mode.readerShowsSpread) {
+            mode = .singlePageContinuous
+        }
+        menu.toggle(.spread, mode.readerShowsSpread && !showsFirstPageAlone) {
+            showsFirstPageAlone = false
+            mode = .twoUpContinuous
+        }
+        menu.toggle(.cover, mode.readerShowsSpread && showsFirstPageAlone) {
+            showsFirstPageAlone = true
+            mode = .twoUpContinuous
+        }
+        if let splitOptions {
+            menu.toggle(.noSplit, splitOptions.layout == .none) { splitOptions.select(.none) }
+            menu.toggle(.vertical, splitOptions.layout == .vertical) { splitOptions.select(.vertical) }
+            menu.toggle(.horizontal, splitOptions.layout == .horizontal) { splitOptions.select(.horizontal) }
+        }
+        let panels: [(ReaderMenuActions.Item, ReaderSidebarSection)] = [
+            (.bookmarks, .bookmarks), (.outline, .contents), (.summary, .annotations), (.thumbnails, .pages)
+        ]
+        for (item, section) in panels where sidebarSections.contains(section) {
+            menu.toggle(item, sidebarSection == section) {
+                sidebarSection = sidebarSection == section ? nil : section
+            }
+        }
+        if sidebarSection?.isPDFNavigation == true || splitOptions?.showsSidebar.wrappedValue == true {
+            menu[.hidePanel] = {
+                splitOptions?.showsSidebar.wrappedValue = false
+                if sidebarSection?.isPDFNavigation == true { sidebarSection = nil }
+            }
+        }
+        if canOpenAI { menu[.ai] = { showsAI.toggle() } }
+        let modes: [(ReaderMenuActions.Item, ToolMode)] = [
+            (.annotate, .annotate), (.edit, .edit), (.scan, .scan), (.fill, .fillAndSign), (.export, .export)
+        ]
+        for (item, mode) in modes where mode != .scan || canRecognize {
+            menu.toggle(item, tools == mode) { toggleToolMode(mode) }
+        }
+        if tools != .read { menu[.hideTools] = { toggleToolMode(.read) } }
+        if (zoomScale ?? pdfView.scaleFactor) < pdfView.maxScaleFactor {
+            menu[.zoomIn] = { changeZoom { pdfView.zoomIn(nil) } }
+        }
+        if (zoomScale ?? pdfView.scaleFactor) > pdfView.minScaleFactor {
+            menu[.zoomOut] = { changeZoom { pdfView.zoomOut(nil) } }
+        }
+        menu[.actual] = { setZoomPercentage(100) }
+        menu[.fitPage] = { changeZoom { pdfView.fit(.page) } }
+        menu[.fitWidth] = { changeZoom { pdfView.fit(.width) } }
+        menu[.panZoom] = openPanZoom
+    }
+
+    private func configureAnnotationMenu(_ menu: inout ReaderMenuActions) {
+        guard !showingPages else { return }
+        menu[.contentSelection] = {
+            toggleToolMode(.read)
+            pansPDF = false
+            pdfView.window?.makeFirstResponder(pdfView)
+        }
+        guard canManageAnnotations else { return }
+        func annotate(_ action: @escaping ReaderCommandActions.Action) -> ReaderCommandActions.Action {
+            {
+                if tools != .annotate { toggleToolMode(.annotate) }
+                action()
+            }
+        }
+        menu[.highlight] = annotate { selectMarkupTool(.highlight) }
+        menu[.underline] = annotate { selectMarkupTool(.underline) }
+        menu[.strike] = annotate { selectMarkupTool(.strikeOut) }
+        menu[.note] = annotate(toggleNoteTool)
+        menu[.eraser] = annotate(toggleInkEraser)
+        menu[.stamp] = annotate { openPlacementPanel(.stamp) }
+        menu[.signature] = annotate { openPlacementPanel(.signature) }
+        let drawings: [(ReaderMenuActions.Item, ReaderPDFDrawingTool)] = [
+            (.textBox, .textBox), (.pen, .freehand), (.callout, .callout), (.shape, .rectangle),
+            (.ellipse, .ellipse), (.line, .line), (.arrow, .arrow), (.doubleArrow, .doubleArrow)
+        ]
+        for (key, tool) in drawings {
+            menu[key] = annotate {
+                closeAnnotationProperties()
+                beginDrawing(tool)
+            }
+        }
+        if markupTool != nil {
+            let colors: [(ReaderMenuActions.Item, Color)] = [
+                (.yellow, .yellow), (.red, .red), (.orange, .orange), (.green, .green), (.purple, .purple)
+            ]
+            for (key, color) in colors {
+                let value = ReaderPDFAnnotationStyle.Color(color)
+                menu.toggle(key, markupColor == value) { markupColorBinding.wrappedValue = value }
+            }
+        }
+        if selectedStampMark != nil {
+            menu[.rotateStampLeft] = { rotateSelectedStamp(by: 90) }
+            menu[.rotateStampRight] = { rotateSelectedStamp(by: -90) }
+            menu[.rotateStampHalf] = { rotateSelectedStamp(by: 180) }
+        }
+        if !marks.isEmpty {
+            menu[.clearAnnotations] = { annotationDeletion = .init(marks: marks, isEntireDocument: true) }
+        }
+    }
+
+    private var editingThumbnails: Bool {
+        showingPages || (sidebarSection == .pages && thumbnailPanelFocused)
+    }
+
+    private var menuPages: Set<String> {
+        editingThumbnails ? selectedPageIDs : (activePageID.map { [$0] } ?? [])
+    }
+
+    private func configurePageMenu(_ menu: inout ReaderMenuActions) {
+        if !showingPages && canEditBodyText {
+            menu[.text] = toggleBodyTextEditing
+            menu[.image] = { selectPageContentTool(.image) }
+            menu[.link] = { selectPageContentTool(.link) }
+            menu[.redact] = { selectPageContentTool(.redact) }
+            if pageIDs.indices.contains(pageIndex) { menu[.move] = { movingObjects = true } }
+        }
+        if editingThumbnails {
+            menu.toggle(.pageSize, gridShowsPageSize) { gridShowsPageSize.toggle() }
+        }
+        guard !revisionIsBusy, preparingPageExport == nil, !pageIDs.isEmpty else { return }
+        if editingThumbnails {
+            menu[.selectAll] = { selectedPageIDs = Set(pageIDs) }
+            if !selectedPageIDs.isEmpty {
+                if canExportPages {
+                    menu[.copy] = { preparePageExport(.extract(selectedPageIDs), destination: .clipboard) }
+                    menu[.extract] = { preparePageExport(.extract(selectedPageIDs)) }
+                }
+            }
+        } else if canExportPages && pageIndex > 0 {
+            menu[.split] = splitAtCurrentPage
+        }
+        guard canManagePages else { return }
+        menu[.insert] = {
+            if let id = pageIDs.last(where: menuPages.contains) ?? activePageID ?? pageIDs.last {
+                performEdit(.blank(after: id))
+            }
+        }
+        menu[.append] = { importPDF(after: pageIDs.last) }
+        if canEditBodyText {
+            menu[.resize] = {
+                let index = pageIDs.firstIndex(where: menuPages.contains) ?? pageIndex
+                guard let page = document?.page(at: index) else { return }
+                menuResize = GridResizeRequest(selected: menuPages, size: GridPaper.dimensions(page))
+            }
+        }
+        guard !menuPages.isEmpty else { return }
+        menu[.rotateLeft] = { performEdit(.rotate(menuPages, -90)) }
+        menu[.rotateRight] = { performEdit(.rotate(menuPages, 90)) }
+        if editingThumbnails {
+            menu[.paste] = {
+                if let id = pageIDs.last(where: selectedPageIDs.contains) { pastePages(after: id) }
+            }
+            if selectedPageIDs.count < pageIDs.count {
+                menu[.delete] = { performEdit(.delete(selectedPageIDs)) }
+            }
+        }
+    }
+
+    private func configureRecognitionMenu(_ menu: inout ReaderMenuActions) {
+        guard canRecognize else { return }
+        menu.languages = { AnyView(recognitionLanguageMenu) }
+        if ocrTask != nil {
+            menu[.cancelRecognition] = { ocrTask?.cancel() }
+        } else {
+            if activePageID != nil {
+                menu[.recognizeCurrent] = {
+                    if let activePageID { recognize([activePageID]) }
+                }
+                if !showingPages { menu[.recognizeRegion] = beginRegionRecognition }
+            }
+            if editingThumbnails && !selectedPageIDs.isEmpty { menu[.recognizeSelected] = { recognize(selectedPageIDs) } }
+            menu[.recognizeAll] = { recognize(Set(pageIDs)) }
+        }
+        if !showingPages, !recognizedPages.isEmpty { menu[.recognizedText] = openRecognizedText }
+        if protection == nil && !latestRecognition.isEmpty && ocrTask == nil && !preparingSearchablePDF {
+            if !showingPages { menu[.review] = reviewRecognition }
+            menu[.searchable] = prepareSearchableExport
+        }
+    }
+
+    private func toggleInkEraser() {
+        let wasSelected = erasingInk
+        closeAnnotationProperties()
+        endDrawing()
+        if !wasSelected {
+            pansPDF = false
+            pdfView.clearSelection()
+            pdfView.clearOCRSelection()
+        }
+        erasingInk = !wasSelected
+    }
+
     private var printCommand: ReaderPrintKey.Value? {
         guard canPrint else { return nil }
         return { printPDF() }
@@ -1078,12 +1344,6 @@ struct ReaderPDFView: View {
 
     private var pageOrganizer: some View {
         pdfFilePresentations(inPages: true) { organizedPages }
-            .sheet(item: $sharedPages) { pages in
-                ReaderPDFPageShareSheet(pages: pages) { sharedPages = nil }
-                    #if os(iOS)
-                    .presentationDetents([.medium, .large])
-                    #endif
-            }
     }
 
     private var usesFullReader: Bool {
@@ -1110,7 +1370,7 @@ struct ReaderPDFView: View {
             readerToolbar
         }
         #if os(macOS)
-        .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarHeight: $pdfModeToolbarHeight)
+        .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarPosition: toolbarPosition)
         #endif
         #if os(iOS)
         .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive
@@ -1119,6 +1379,9 @@ struct ReaderPDFView: View {
             && !choosingOCRRegion && !selectedText && !confirmingDiscardEdit && operationError == nil
             && !exporting && !exportingNotes && !importingPDF && !presentingPrint))
         #endif
+        .onChange(of: documentFingerprint) { outlineDestination = nil }
+        .onChange(of: isTabActive) { if !isTabActive { outlineDestination = nil } }
+        .onChange(of: showingPages) { if showingPages { outlineDestination = nil } }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
             updateZoomPercentage()
         }
@@ -1138,7 +1401,6 @@ struct ReaderPDFView: View {
                 if stickyNoteDraft != nil { finishStickyNote() }
                 flushAnnotationStyles()
                 showingZoomOptions = false
-                showingPages = false
             }
         }
         .onChange(of: showingPages) { _, visible in
@@ -1170,6 +1432,13 @@ struct ReaderPDFView: View {
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
         #if os(macOS)
         .focusedSceneValue(\.readerPrint, printCommand)
+        .preference(key: ReaderPDFToolbarHeld.self, value: isTabActive && (searchFocused || showingZoomOptions || showingPages))
+        .sheet(item: $menuResize) { request in
+            GridResizeSheet(request: request, pageIDs: pageIDs) { pages, size in
+                guard canEditBodyText, pages.isSubset(of: pageIDs) else { return }
+                performEdit(.resize(pages, size))
+            }
+        }
         #endif
         .sheet(isPresented: $movingObjects) {
             if let page = document?.page(at: pageIndex), pageIDs.indices.contains(pageIndex) {
@@ -1199,12 +1468,6 @@ struct ReaderPDFView: View {
         }
         .sheet(isPresented: $showingNewStamp) {
             ReaderPDFNewStamp(existingNames: Set(customStamps.map(\.id)), save: addCustomStamp)
-        }
-        .alert("Outline Entry", isPresented: $showingOutlineTitle) {
-            TextField("Title", text: $outlineTitle)
-            Button("Cancel", role: .cancel) { outlineTitleEdit = nil }
-            Button("Save", action: saveOutlineTitle)
-                .disabled(outlineTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .alert("Correct Recognized Text", isPresented: $showingRecognitionCorrection) {
             TextField("Recognized Text", text: $correctedRecognitionText)
@@ -1318,7 +1581,9 @@ struct ReaderPDFView: View {
                 load(selectedBook: upgraded)
             }
             await refreshRevisions()
-            if opening, let pendingEdit { retryPendingEdit(pendingEdit) }
+            if opening, let pendingEdit {
+                retryPendingEdit(pendingEdit, automatic: true)
+            }
             await loadMarks()
             await loadRecognition()
         }
@@ -1509,6 +1774,13 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFDocumentDidFindMatch)) { event in
             guard event.object as? PDFDocument === document,
                   let result = event.userInfo?[PDFDocumentFoundSelectionKey] as? PDFSelection else { return }
+            if matchWholeWords {
+                guard let page = result.pages.first, let text = page.string,
+                      result.numberOfTextRanges(on: page) > 0 else { return }
+                let range = result.range(at: 0, on: page)
+                let interiors = ReaderSearchOptions.wordInteriors(in: text as NSString)
+                guard !interiors.contains(range.location), !interiors.contains(NSMaxRange(range)) else { return }
+            }
             matches.append(result)
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFDocumentDidEndFind)) { event in
@@ -1628,6 +1900,9 @@ struct ReaderPDFView: View {
             .onChange(of: isTabActive) { refreshPageLinkHighlights() }
             .onChange(of: showingPages) { refreshPageLinkHighlights() }
             .overlay { editingOverlay }
+            .overlay(alignment: .top) {
+                if outlineDestination != nil { outlineDestinationPrompt }
+            }
             .coordinateSpace(name: "ReaderPDFEditingSurface")
         #if os(macOS)
         return surface.clipped()
@@ -2920,7 +3195,6 @@ struct ReaderPDFView: View {
                                         .allowsHitTesting(false)
                                 }
                                 .padding(.trailing, pdfSidebarInsets.trailing)
-                                .padding(.top, pdfModeToolbarHeight)
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
@@ -3437,6 +3711,7 @@ struct ReaderPDFView: View {
 
     private func pdfFooterOptions(for document: PDFDocument) -> some View {
         Menu {
+            shareToolbarButton
             searchToolbarButton
             ReaderSidebarToggle(section: $localSidebarSection)
             displayOptionsMenu
@@ -3716,11 +3991,17 @@ struct ReaderPDFView: View {
                 return drawingDrag(at: point) ?? (drawTool == nil ? stickyNoteDrag(at: point) : nil)
             }
         } else { nil }
+        let pickingOutline = outlineDestination != nil && isTabActive && !showingPages
+        let pickDestination: ((CGPoint) -> Void)? = if pickingOutline {
+            { point in pickOutlineDestination(at: point) }
+        } else { nil }
         let cursor: ((CGPoint) -> NSCursor?)? = if (pane?.isVisible ?? isTabActive) && !showingPages {
             { point in annotationCursor(at: point) }
         } else { nil }
         let exitTool: (() -> Void)?
-        if isTabActive && (pane?.isReading ?? true) && !showingPages && !searchFocused
+        if pickingOutline {
+            exitTool = { outlineDestination = nil }
+        } else if isTabActive && (pane?.isReading ?? true) && !showingPages && !searchFocused
             && (tools != .read || pansPDF || choosingOCRRegion || hasAnnotationMode) {
             exitTool = { exitPDFToolMode() }
         } else {
@@ -3741,6 +4022,7 @@ struct ReaderPDFView: View {
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      annotateSelection: annotateSelection,
                                      textMarkup: textMarkup,
+                                     pickOutline: pickDestination,
                                      selectAnnotation: selectAnnotation,
                                      dragNote: dragNote,
                                      annotationCursor: cursor,
@@ -3758,6 +4040,7 @@ struct ReaderPDFView: View {
                                      turnWithArrow: keyboardTurn, pansPDF: (pane?.isVisible ?? isTabActive) && !showingPages && pansPDF,
                                      bookmarkCorners: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
                                          ? Array(bookmarkCorners.values) : [],
+                                     zoomBook: usesFullReader ? book.generation : nil,
                                      didNavigate: { readerDidNavigate() })
         #else
         let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
@@ -3864,8 +4147,8 @@ struct ReaderPDFView: View {
 
     private func readPDF(_ requested: ReaderPDFSpeech.Origin) {
         guard isTabActive, canExtractText, let document else { return }
-        let interrupted = {
-            operationError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+        let interrupted = { (message: String?) in
+            operationError = message ?? String(localized: "Reading was interrupted. Choose a position and start reading again.")
         }
         var origin = requested
         if let active = pdfView.selectedOCRText {
@@ -3905,30 +4188,25 @@ struct ReaderPDFView: View {
         } catch { operationError = error.localizedDescription }
     }
 
+    private var readingActions: ReaderSpeechActions {
+        var actions = ReaderSpeechActions(sessionID: speechID, readHere: readFromViewport)
+        if selectedText { actions.readSelection = { readPDF(.selection) } }
+        return actions
+    }
+
     private func readingMenu(round: Bool = false) -> some View {
         let playing = speech.isReading(for: speechID)
         let symbol = playing ? "speaker.wave.2.fill" : "speaker.wave.2"
         return Menu {
-            Button("Read from Here", systemImage: "play", action: readFromViewport)
-            Button("Read Selection", systemImage: "text.cursor") { readPDF(.selection) }
-                .disabled(!selectedText)
-            if playing {
-                Divider()
-                if speech.readingError(for: speechID) != nil {
-                    Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: speechID) }
-                }
-                if speech.isReaderPaused {
-                    Button("Resume", systemImage: "play") { speech.continueReading(for: speechID) }
-                } else {
-                    Button("Pause", systemImage: "pause") { speech.pauseReading(for: speechID) }
-                }
-                Button("Stop Reading", systemImage: "stop") { speech.stopReading(for: speechID) }
-            }
+            ReaderSpeechMenuItems(actions: readingActions)
         } label: {
             if round {
                 ReaderRoundButtonLabel(symbol: symbol, dark: true).accessibilityLabel("Read Aloud")
             } else {
                 Label("Read Aloud", systemImage: symbol)
+                    #if os(macOS)
+                    .modifier(ReaderPDFToolbarHighlight())
+                    #endif
             }
         }
         .disabled(!canExtractText)
@@ -4179,8 +4457,9 @@ struct ReaderPDFView: View {
         case .pages:
             if let document {
                 #if os(macOS)
-                ReaderPDFSidebarThumbnails(document: document, pageIDs: pageIDs, currentID: activePageID) { id in
-                    go(toID: id)
+                if !showingPages {
+                    pageOrganizerContent(document, inSidebar: true)
+                        .focusedPanel($thumbnailPanelFocused)
                 }
                 #else
                 ReaderPDFPagesView(document: document, pageIDs: pageIDs, currentID: activePageID,
@@ -4220,6 +4499,7 @@ struct ReaderPDFView: View {
             }
             Spacer(minLength: 3)
             HStack(spacing: 10) {
+                shareToolbarButton
                 searchToolbarButton
                 ReaderSidebarToggle(section: $localSidebarSection)
                 displayOptionsMenu
@@ -4248,7 +4528,7 @@ struct ReaderPDFView: View {
                 Spacer(minLength: 0)
                 editing
                 Spacer(minLength: 0)
-                reading.frame(width: 176, alignment: .trailing)
+                reading.fixedSize(horizontal: true, vertical: false)
             }
             ScrollView(.horizontal) {
                 HStack(spacing: 12) {
@@ -4266,20 +4546,34 @@ struct ReaderPDFView: View {
         .padding(.horizontal, 12)
     }
 
+    @ViewBuilder
+    private func modeToolsLayout<Content: View>(vertical: Bool, spacing: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        #if os(macOS)
+        let layout = vertical
+            ? AnyLayout(VStackLayout(spacing: min(spacing, 6)))
+            : AnyLayout(HStackLayout(spacing: spacing))
+        layout { content() }
+        #else
+        HStack(spacing: spacing, content: content)
+        #endif
+    }
+
     private var documentModeToolbar: some View {
-        HStack(spacing: 12) {
-            #if os(macOS)
+        #if os(macOS)
+        ReaderPDFModeToolbar(position: $toolbarPosition) {
             ReaderPDFAnnotationToolButton(title: "Pan", selected: pansPDF, action: togglePDFPan) { _ in
-                Image(systemName: "hand.raised")
-                    .font(.body)
+                Image(systemName: "hand.raised").font(.body)
             }
             .accessibilityIdentifier("ReaderPDFPan")
             .disabled(showingPages)
-            Divider().frame(height: 22)
-            #endif
+        } actions: { vertical in
+            documentModeActions(vertical: vertical)
+        }
+        #else
+        HStack(spacing: 12) {
             ViewThatFits(in: .horizontal) {
-                documentModeActions.fixedSize(horizontal: true, vertical: false)
-                ScrollView(.horizontal) { documentModeActions }
+                documentModeActions().fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { documentModeActions() }
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize)
             }
@@ -4292,23 +4586,21 @@ struct ReaderPDFView: View {
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-        #if os(macOS)
-        .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
-        #endif
         .accessibilityIdentifier("ReaderPDFModeTools")
+        #endif
     }
 
-    private var documentModeActions: some View {
-        HStack(spacing: 16) {
+    private func documentModeActions(vertical: Bool = false) -> some View {
+        modeToolsLayout(vertical: vertical, spacing: 16) {
             switch tools {
             case .read: EmptyView()
             case .annotate:
-                annotationToolbarActions
+                annotationToolbarActions(vertical: vertical)
             case .edit:
                 Button("整体移动", systemImage: "rectangle.3.group") { movingObjects = true }
                     .disabled(!canEditBodyText || !pageIDs.indices.contains(pageIndex))
                 #if os(macOS)
-                pageContentButton("Text", icon: "text.cursor", selected: editsBodyText, action: toggleBodyTextEditing)
+                pageContentButton("Text", icon: "text.cursor", vertical: vertical, selected: editsBodyText, action: toggleBodyTextEditing)
                 Menu("Text Selection", systemImage: "text.alignleft") {
                     Picker("Text Selection", selection: $selectsSingleBodyLine) {
                         Text("Paragraph").tag(false)
@@ -4321,7 +4613,7 @@ struct ReaderPDFView: View {
                     clearBodyTextHover()
                 }
                 ForEach(PageContentTool.allCases, id: \.self) { tool in
-                    pageContentButton(tool.title, icon: tool.icon, selected: pageContentTool == tool) {
+                    pageContentButton(tool.title, icon: tool.icon, vertical: vertical, selected: pageContentTool == tool) {
                         selectPageContentTool(tool)
                     }
                 }
@@ -4337,6 +4629,9 @@ struct ReaderPDFView: View {
                 textToolButton
                 signActions
             case .export: exportActions
+            #if os(macOS)
+            case .scan: ocrMenu.disabled(!canRecognize)
+            #endif
             }
         }
     }
@@ -4385,10 +4680,10 @@ struct ReaderPDFView: View {
     private var pdfSidebarButton: some View {
         let isShowing = sidebarSection?.isPDFNavigation == true
         return Button("Reader Sidebar", systemImage: "sidebar.leading") {
-            showingPages = false
             splitOptions?.showsSidebar.wrappedValue = false
             sidebarSection = isShowing ? nil : lastNavigationSection
         }
+        .foregroundStyle(isShowing ? Color.accentColor : .primary)
         .accessibilityIdentifier("ReaderPDFSidebarToggle")
         .accessibilityValue(isShowing ? sidebarSection?.title ?? "" : String(localized: "Hidden"))
         .accessibilityAddTraits(isShowing ? .isSelected : [])
@@ -4398,17 +4693,15 @@ struct ReaderPDFView: View {
     private var pdfLeadingTools: some View {
         let layoutVisible = splitOptions?.showsSidebar.wrappedValue == true
         return HStack(spacing: 8) {
-            pdfSidebarButton
-            pageThumbnailsButton.help("Page Grid")
+            pdfSidebarButton.disabled(showingPages)
+            pageThumbnailsButton.help("Page Thumbnails")
             Button {
                 if !layoutVisible { sidebarSection = nil }
                 splitOptions?.showsSidebar.wrappedValue = !layoutVisible
             } label: {
                 Label("Page Layout", systemImage: "book")
                     .padding(5)
-                    .background {
-                        if layoutVisible { RoundedRectangle(cornerRadius: 5).fill(.quaternary) }
-                    }
+                    .foregroundStyle(layoutVisible ? Color.accentColor : .primary)
             }
             .accessibilityIdentifier("ReaderPDFPageLayout")
             .accessibilityAddTraits(layoutVisible ? .isSelected : [])
@@ -4426,7 +4719,6 @@ struct ReaderPDFView: View {
                 .frame(minWidth: 58)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 5)
-                .background(.quaternary, in: .rect(cornerRadius: 6))
             }
             .popover(isPresented: $showingZoomOptions, arrowEdge: .bottom) { pdfZoomOptions }
             .accessibilityLabel("Zoom")
@@ -4444,8 +4736,7 @@ struct ReaderPDFView: View {
                     .help("Zoom In")
                     .disabled((zoomScale ?? pdfView.scaleFactor) >= pdfView.maxScaleFactor)
             }
-            .buttonStyle(ReaderPDFZoomButtonStyle())
-            .background(Color.primary.opacity(0.08))
+            .font(.system(size: 13, weight: .medium))
             .overlay {
                 Rectangle()
                     .fill(Color.primary.opacity(0.35))
@@ -4453,9 +4744,9 @@ struct ReaderPDFView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .clipShape(.rect(cornerRadius: 4))
             .disabled(showingPages)
         }
+        .buttonStyle(ReaderPDFToolbarButtonStyle())
         .disabled(locked || document == nil)
     }
 
@@ -4600,22 +4891,24 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var organizedPages: some View {
-        if let document {
-            ReaderPDFPageOrganizer(
-                title: book.title, document: document, pageIDs: pageIDs, currentID: activePageID,
-                canEdit: canManagePages && !revisionIsBusy, canExport: canExportPages,
-                canUndo: canSelectHistory(undo: true),
-                isWorking: revisionIsBusy || preparingPageExport != nil,
-                selection: $selectedPageIDs,
-                close: { showingPages = false },
-                open: { go(toID: $0); showingPages = false },
-                change: { performEdit($0) },
-                insert: { importPDF(after: $0) },
-                paste: pastePages,
-                export: { preparePageExport(.extract($0), destination: $1) },
-                undo: { selectHistory(undo: true) }
-            )
-        }
+        if let document { pageOrganizerContent(document, inSidebar: false) }
+    }
+
+    private func pageOrganizerContent(_ document: PDFDocument, inSidebar: Bool) -> ReaderPDFPageOrganizer {
+        ReaderPDFPageOrganizer(
+            title: book.title, document: document, pageIDs: pageIDs, currentID: activePageID,
+            canEdit: canManagePages && !revisionIsBusy, canExport: canExportPages,
+            canUndo: canSelectHistory(undo: true),
+            isWorking: revisionIsBusy || preparingPageExport != nil,
+            selection: $selectedPageIDs,
+            close: { showingPages = false },
+            open: { go(toID: $0); if !inSidebar { showingPages = false } },
+            change: { performEdit($0) },
+            insert: { importPDF(after: $0) },
+            paste: pastePages,
+            export: { preparePageExport(.extract($0), destination: $1) },
+            undo: { selectHistory(undo: true) }, inSidebar: inSidebar
+        )
     }
 
     private func pastePages(after page: String) {
@@ -4658,8 +4951,10 @@ struct ReaderPDFView: View {
                 }
             }
             .padding(.horizontal, compact ? 4 : 10)
-            .frame(height: 40)
+            .frame(height: ReaderPresentation.editingToolsHeight)
+            #if os(iOS)
             .background(.quaternary, in: .rect(cornerRadius: 11))
+            #endif
         }
     }
 
@@ -4667,14 +4962,19 @@ struct ReaderPDFView: View {
     private var documentReadingTools: some View {
         if document != nil && !locked {
             HStack(spacing: 12) {
+                #if os(macOS)
+                aiToolbarButton()
+                    .buttonStyle(ReaderPDFToolbarButtonStyle())
+                    .foregroundStyle(showsAI ? Color.accentColor : .primary)
+                readingMenu()
+                shareToolbarButton
+                    .buttonStyle(ReaderPDFToolbarButtonStyle())
+                documentSearchTool
+                #else
                 aiToolbarButton(round: true)
                 readingMenu(round: true)
-                #if os(macOS)
-                Menu("Page Editing", systemImage: "ellipsis.circle") {
-                    editingActions(includesPageChanges: true)
-                }
-                #endif
-                #if os(iOS)
+                shareToolbarButton
+                searchToolbarButton
                 if let bookmarkToolbar {
                     bookmarkToolbar.bookmarkButton(round: true, dark: true)
                 }
@@ -4684,12 +4984,25 @@ struct ReaderPDFView: View {
         }
     }
 
-    private var searchToolbarButton: some View {
-        Button("Search PDF", systemImage: "magnifyingglass") {
-            if sidebarSection == .search { sidebarSection = nil }
-            else { showSearch() }
+    private var shareToolbarButton: some View {
+        let name = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–")
+        let filename = name.lowercased().hasSuffix(".pdf") ? name : name + ".pdf"
+        let item = ReaderPDFShare(filename: filename) { [document] in
+            guard let document, self.document === document, let bytes = await pdfCopyData() else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            return bytes
         }
-        .keyboardShortcut("f")
+        return ShareLink(item: item, preview: SharePreview(book.title)) {
+            Label("Share", systemImage: "square.and.arrow.up")
+        }
+        .help("Share")
+        .disabled(!ReaderPDFEditing.allowsFormSaving(protection) || !canStartPDFExport || writingMarks || revisionIsBusy)
+    }
+
+    private var searchToolbarButton: some View {
+        Button("Search PDF", systemImage: "magnifyingglass", action: showSearch)
+            .keyboardShortcut("f")
     }
 
     #if os(iOS)
@@ -4721,18 +5034,20 @@ struct ReaderPDFView: View {
                         .lineLimit(1)
                         .padding(.horizontal, 10)
                         .frame(minHeight: 34)
+                        #if os(macOS)
+                        .foregroundStyle(tools == mode ? Color.accentColor : .primary)
+                        #else
                         .background {
-                            if tools == mode {
-                                #if os(macOS)
-                                Capsule().fill(Color.accentColor.opacity(0.2))
-                                #else
-                                Capsule().fill(.background)
-                                #endif
-                            }
+                            if tools == mode { Capsule().fill(.background) }
                         }
                         .contentShape(.rect)
+                        #endif
                 }
+                #if os(macOS)
+                .buttonStyle(ReaderPDFToolbarButtonStyle())
+                #else
                 .buttonStyle(.plain)
+                #endif
                 .accessibilityAddTraits(tools == mode ? .isSelected : [])
             }
         }
@@ -4740,6 +5055,7 @@ struct ReaderPDFView: View {
     }
 
     private func toggleToolMode(_ mode: ToolMode) {
+        outlineDestination = nil
         endDrawing()
         closePlacementPanel()
         #if os(macOS)
@@ -4788,6 +5104,9 @@ struct ReaderPDFView: View {
         case .edit: editingMenu
         case .fillAndSign: signMenu
         case .export: exportMenu
+        #if os(macOS)
+        case .scan: ocrMenu.disabled(!canRecognize)
+        #endif
         }
     }
 
@@ -4859,17 +5178,25 @@ struct ReaderPDFView: View {
         }
     }
 
+    private func togglePageThumbnails() {
+        #if os(macOS)
+        if showingPages {
+            showingPages = false
+            if selectedPageIDs.count == 1, let id = selectedPageIDs.first, id != activePageID {
+                go(toID: id)
+            }
+            return
+        }
+        #endif
+        showPageThumbnails(toggleSidebar: true)
+    }
+
     private var pageThumbnailsButton: some View {
-        Button {
-            #if os(macOS)
-            if showingPages { showingPages = false; return }
-            #endif
-            showPageThumbnails(toggleSidebar: true)
-        } label: {
-            Label("Pages", systemImage: "square.grid.2x2")
+        Button(action: togglePageThumbnails) {
+            Label("Page Thumbnails", systemImage: "square.grid.2x2")
                 #if os(macOS)
                 .padding(5)
-                .background { if showingPages { RoundedRectangle(cornerRadius: 5).fill(.quaternary) } }
+                .foregroundStyle(showingPages ? Color.accentColor : .primary)
                 #endif
         }
         .accessibilityIdentifier("ReaderPDFPages")
@@ -4882,6 +5209,7 @@ struct ReaderPDFView: View {
             endDrawing()
             #if os(macOS)
             controls?.show()
+            selectedPageIDs = activePageID.map { [$0] } ?? []
             splitOptions?.showsSidebar.wrappedValue = false
             if pane != nil { sidebarSection = nil }
             if let responder = pdfView.window?.firstResponder as? NSView, responder.isDescendant(of: pdfView) {
@@ -4965,9 +5293,9 @@ struct ReaderPDFView: View {
     }
 
     @ViewBuilder
-    private var annotationToolbarActions: some View {
+    private func annotationToolbarActions(vertical: Bool) -> some View {
         if canAnnotate {
-            HStack(spacing: 4) {
+            modeToolsLayout(vertical: vertical, spacing: 4) {
                 #if os(macOS)
                 markupToolbarButton(.highlight, title: "Highlight")
                 markupToolbarButton(underlineStyle, title: underlineStyle == .squiggly ? "Squiggly" : "Underline")
@@ -4984,24 +5312,14 @@ struct ReaderPDFView: View {
                 }
                 #endif
             }
-            HStack(spacing: 4) {
+            modeToolsLayout(vertical: vertical, spacing: 4) {
                 #if os(macOS)
                 ReaderPDFAnnotationToolButton(title: "Pen", selected: showsPenProperties, action: {
                     toggleDrawingTool(.freehand)
                 }) { showsStyle in
                     ReaderPDFPenToolIcon(color: showsStyle ? penStyle.color?.swiftUI : nil)
                 }.disabled(writingMarks)
-                ReaderPDFAnnotationToolButton(title: "Eraser", selected: erasingInk, action: {
-                    let wasSelected = erasingInk
-                    closeAnnotationProperties()
-                    endDrawing()
-                    if !wasSelected {
-                        pansPDF = false
-                        pdfView.clearSelection()
-                        pdfView.clearOCRSelection()
-                    }
-                    erasingInk = !wasSelected
-                }) { showsStyle in
+                ReaderPDFAnnotationToolButton(title: "Eraser", selected: erasingInk, action: toggleInkEraser) { showsStyle in
                     ReaderPDFEraserToolIcon(color: showsStyle ? penStyle.color?.swiftUI : nil)
                 }.disabled(writingMarks)
                 #else
@@ -5042,7 +5360,7 @@ struct ReaderPDFView: View {
                 }.help("Shapes")
                 #endif
             }
-            HStack(spacing: 4) {
+            modeToolsLayout(vertical: vertical, spacing: 4) {
                 ReaderPDFAnnotationToolButton(title: "Note", selected: noteToolSelected, action: toggleNoteTool) { _ in
                     ReaderPDFNoteIcon(color: noteStyle.color.map { Color(cgColor: $0.cgColor) } ?? .yellow)
                         .frame(width: 20, height: 20)
@@ -5266,11 +5584,18 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private func editingActions(includesPageChanges: Bool) -> some View {
+        #if os(iOS)
         Button("Page Thumbnails", systemImage: "square.grid.2x2") { showPageThumbnails() }
+        #endif
         if preparingPageExport != nil {
             Button("Cancel Page Export", systemImage: "xmark") { preparingPageExport?.cancel() }
         }
-        if canManagePages && includesPageChanges { insertAndSplitActions }
+        if canManagePages && includesPageChanges {
+            Button("Insert Pages from PDF", systemImage: "folder") { importPDF(after: activePageID) }
+                .disabled(revisionIsBusy)
+            Button("Split Before Current Page", systemImage: "scissors") { splitAtCurrentPage() }
+                .disabled(!canExportPages || pageIndex == 0)
+        }
         if canManagePages || canAnnotate {
             pdfEditHistoryActions
         }
@@ -5302,14 +5627,6 @@ struct ReaderPDFView: View {
             .keyboardShortcut("z", modifiers: [.command, .shift])
             #endif
             .disabled(!canSelectHistory(undo: false))
-    }
-
-    @ViewBuilder
-    private var insertAndSplitActions: some View {
-        Button("Insert Pages from PDF", systemImage: "folder") { importPDF(after: activePageID) }
-            .disabled(revisionIsBusy)
-        Button("Split Before Current Page", systemImage: "scissors") { splitAtCurrentPage() }
-            .disabled(!canExportPages || pageIndex == 0)
     }
 
     private var signMenu: some View {
@@ -5355,27 +5672,100 @@ struct ReaderPDFView: View {
         }
     }
 
+    private func followReadingChapter(_ location: ReaderLocation?) {
+        guard sidebarSection == .contents, outlineTitleEdit == nil, outlineDestination == nil,
+              outlinePreview == nil, !showingPages, let chapterTitles, let document,
+              let index = location?.pageIndex, let page = document.page(at: index) else { return }
+        let path = chapterTitles.outlinePath(at: index, on: page, point: location?.pdfPagePoint)
+        guard selectedOutlinePath != path else { return }
+        if let path {
+            for depth in 1..<path.count { expandedOutlinePaths.insert(Array(path.prefix(depth))) }
+        }
+        // Updating the highlight must not navigate back to the chapter's start.
+        selectedOutlinePath = path
+        if focusedOutlinePath != nil { focusedOutlinePath = path }
+    }
+
     private func outline(didNavigate: @escaping () -> Void) -> some View {
-        List {
-            if let root = document?.outlineRoot, root.numberOfChildren > 0 {
-                let editor: ((PDFOutline, [Int]) -> AnyView)? = canEditOutline ? { AnyView(outlineActions($0, path: $1)) } : nil
-                ForEach(0..<root.numberOfChildren, id: \.self) { index in
-                    if let child = root.child(at: index) {
-                        ReaderPDFOutlineItem(item: child, path: [index], edit: editor) { source, target in
-                            followInternalLink(target, from: source)
-                            didNavigate()
+        let preview = outlinePreview?.document === document ? outlinePreview : nil
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    if let root = document?.outlineRoot, root.numberOfChildren > 0 {
+                        let editor: ((PDFOutline, [Int]) -> AnyView)? = canEditOutline ? { AnyView(outlineActions($0, path: $1)) } : nil
+                        ForEach(0..<(preview?.count(root) ?? root.numberOfChildren), id: \.self) { index in
+                            if let child = preview?.child(root, at: index) ?? root.child(at: index) {
+                                ReaderPDFOutlineItem(item: child, path: [index], preview: preview,
+                                                     insertionAfter: outlineTitleEdit?.insertionAfter,
+                                                     selection: $selectedOutlinePath, expanded: $expandedOutlinePaths,
+                                                     focus: $focusedOutlinePath,
+                                                     titleEditor: outlineTitleEditor, rename: renameOutline, edit: editor) { source, target in
+                                    outlineDestination = nil
+                                    followInternalLink(target, from: source)
+                                    didNavigate()
+                                }
+                            }
                         }
+                    } else if outlineTitleEdit == nil {
+                        Text("This PDF has no table of contents.").foregroundStyle(.secondary)
+                    }
+                    if outlineTitleEdit?.insertionAfter == nil, let field = outlineTitleEditor(at: []) {
+                        field.padding(.horizontal, 6).padding(.leading, ReaderPDFOutlineItem.indentation).id("ReaderNewOutlineEntry")
                     }
                 }
-            } else {
-                Text("This PDF has no table of contents.").foregroundStyle(.secondary)
+                .padding(8)
+            }
+            .onAppear { followReadingChapter(displayedLocation(capturingPoint: true)) }
+            .task(id: selectedOutlinePath) {
+                guard let path = selectedOutlinePath, !path.isEmpty, outlineTitleEdit == nil else { return }
+                await Task.yield()
+                if !Task.isCancelled { proxy.scrollTo(path) }
+            }
+            #if os(macOS)
+            .modifier(ReaderOutlineDrag(root: document?.outlineRoot, enabled: canEditOutline && outlineTitleEdit == nil) { move in
+                guard let document, canEditOutline, let path = move.resultPath,
+                      let preview = ReaderOutlinePreview(document: document, move: move) else { return }
+                let previousSelection = selectedOutlinePath
+                let previousExpansion = expandedOutlinePaths
+                outlineDestination = nil
+                outlinePreview = preview
+                expandedOutlinePaths = Set(previousExpansion.map { move.updatedPath($0) })
+                for depth in 1..<path.count { expandedOutlinePaths.insert(Array(path.prefix(depth))) }
+                selectedOutlinePath = path
+                performEdit(.outline(.relocate(move)), onFinish: {
+                    outlinePreview = nil
+                    if self.document === document {
+                        expandedOutlinePaths = previousExpansion
+                        if selectedOutlinePath == path { selectedOutlinePath = previousSelection }
+                    }
+                })
+            })
+            #endif
+            .task(id: outlineTitleEdit) {
+                guard case .add = outlineTitleEdit else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo("ReaderNewOutlineEntry", anchor: .bottom)
             }
         }
     }
 
-    private enum OutlineTitleEdit {
-        case add(pageID: String)
+    private enum OutlineTitleEdit: Equatable {
+        case add(pageID: String, title: String, after: [Int]?)
         case rename(path: [Int], expectedTitle: String?)
+
+        var insertionAfter: [Int]? {
+            if case .add(_, _, let path) = self { return path }
+            return nil
+        }
+
+        // The empty path distinguishes the draft from every existing row.
+        var path: [Int] {
+            switch self {
+            case .add: []
+            case .rename(let path, _): path
+            }
+        }
     }
 
     private var canEditOutline: Bool {
@@ -5383,58 +5773,263 @@ struct ReaderPDFView: View {
     }
 
     private var addOutlineButton: some View {
-        Button("Add Outline Entry at Current Page", systemImage: "plus") {
-            guard let activePageID, canEditOutline else { return }
-            presentOutlineTitle(.add(pageID: activePageID), title: "")
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.circle)
-        .disabled(activePageID == nil || !canEditOutline)
+        Button("Add Outline Entry at Current Page", systemImage: "plus", action: addOutlineEntry)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .disabled(activePageID == nil || !canEditOutline || selectedOutlinePath == [])
     }
 
-    private func presentOutlineTitle(_ change: OutlineTitleEdit, title: String) {
-        outlineTitle = title
-        outlineTitleEdit = change
+    private func addOutlineEntry() {
+        guard canEditOutline, let activePageID, let index = pageIDs.firstIndex(of: activePageID),
+              let page = document?.page(at: index) else { return }
+        // Capture the PDF selection before the outline field takes focus.
+        let selection = canExtractText ? (pdfView.selectedReaderWord ?? pdfView.currentSelection?.string) : nil
+        let title = ReaderPDFChapterTitles.suggestedOutlineTitle(at: index, selectedText: selection,
+                                                                pageText: canExtractText ? page.string : nil)
+        let after = selectedOutlinePath.flatMap { path -> [Int]? in
+            guard !path.isEmpty, var item = document?.outlineRoot else { return nil }
+            for index in path {
+                guard index < item.numberOfChildren, let child = item.child(at: index) else { return nil }
+                item = child
+            }
+            return path
+        }
+        if let after {
+            for depth in 1..<after.count { expandedOutlinePaths.insert(Array(after.prefix(depth))) }
+        }
+        presentOutlineTitle(.add(pageID: activePageID, title: title, after: after))
+    }
+
+    private func presentOutlineTitle(_ change: OutlineTitleEdit) {
+        guard canEditOutline else { return }
+        #if os(macOS)
+        splitOptions?.showsSidebar.wrappedValue = false
+        #endif
+        outlineDestination = nil
+        sidebarSection = .contents
+        selectedOutlinePath = change.path
         outlineTitleFingerprint = documentFingerprint
-        showingOutlineTitle = true
+        outlineTitleEdit = change
     }
 
-    private func saveOutlineTitle() {
-        defer { outlineTitleEdit = nil; outlineTitleFingerprint = nil }
-        guard canEditOutline, documentFingerprint == outlineTitleFingerprint, let outlineTitleEdit else { return }
-        let change: ReaderPDFEditing.OutlineEdit = switch outlineTitleEdit {
-        case .add(let id): .add(label: outlineTitle, pageID: id)
-        case .rename(let path, let label): .rename(path: path, expected: label, label: outlineTitle)
+    private func renameOutline(_ item: PDFOutline, path: [Int]) {
+        presentOutlineTitle(.rename(path: path, expectedTitle: item.label))
+    }
+
+    private func outlineTitleEditor(at path: [Int]) -> ReaderSidebarTitleEditor? {
+        guard let edit = outlineTitleEdit, edit.path == path, let fingerprint = outlineTitleFingerprint else { return nil }
+        let title: String = switch edit {
+        case .add(_, let title, _): title
+        case .rename(_, let label): label ?? ""
         }
-        performEdit(.outline(change))
+        return ReaderSidebarTitleEditor(title: title, isSelected: selectedOutlinePath == path,
+                                        isNew: path.isEmpty, prompt: "Title", identifier: "ReaderPDFOutlineTitle") { name in
+            guard canEditOutline, documentFingerprint == fingerprint else { return }
+            let change: ReaderPDFEditing.OutlineEdit = switch edit {
+            case .add(let id, _, let after): .add(label: name, pageID: id, after: after)
+            case .rename(let path, let label): .rename(path: path, expected: label, label: name)
+            }
+            let after = edit.insertionAfter
+            var savedPath = path.isEmpty ? [document?.outlineRoot?.numberOfChildren ?? 0] : path
+            if let after, let index = after.last { savedPath = Array(after.dropLast()) + [index + 1] }
+            performEdit(.outline(change), onSuccess: {
+                if let after {
+                    let depth = after.count - 1
+                    expandedOutlinePaths = Set(expandedOutlinePaths.map { branch in
+                        var updated = branch
+                        if branch.count > depth, branch.starts(with: after.dropLast()), branch[depth] > after[depth] {
+                            updated[depth] += 1
+                        }
+                        return updated
+                    })
+                }
+                if selectedOutlinePath == (path.isEmpty ? after : path) { selectedOutlinePath = savedPath }
+            })
+        } close: {
+            guard outlineTitleEdit == edit else { return }
+            if selectedOutlinePath == [] { selectedOutlinePath = edit.insertionAfter }
+            outlineTitleEdit = nil
+            outlineTitleFingerprint = nil
+        }
+    }
+
+    private struct OutlineDestination {
+        let path: [Int]
+        let label: String?
+        let fingerprint: String
     }
 
     @ViewBuilder
     private func outlineActions(_ item: PDFOutline, path: [Int]) -> some View {
         let label = item.label
-        let index = item.index
-        Button("Rename Outline Entry") {
-            presentOutlineTitle(.rename(path: path, expectedTitle: label), title: label ?? "")
+        Button("Delete", role: .destructive) {
+            outlineDestination = nil
+            selectedOutlinePath = nil
+            performEdit(.outline(.delete(path: path, expected: label)))
         }
-        Button("Point to Current Page") {
-            if let activePageID { performEdit(.outline(.retarget(path: path, expected: label, pageID: activePageID))) }
+        Button("Rename") { renameOutline(item, path: path) }
+        Button("Change Destination") {
+            guard canEditOutline else { return }
+            toggleToolMode(.read)
+            #if os(macOS)
+            pansPDF = false
+            #else
+            sidebarSection = nil
+            #endif
+            selectedOutlinePath = path
+            outlineDestination = OutlineDestination(path: path, label: label, fingerprint: documentFingerprint)
         }
-        .disabled(activePageID == nil)
-        Button("Move Up") { performEdit(.outline(.move(path: path, expected: label, direction: .up))) }
-            .disabled(index == 0)
-        Button("Move Down") { performEdit(.outline(.move(path: path, expected: label, direction: .down))) }
-            .disabled(index + 1 >= (item.parent?.numberOfChildren ?? 0))
-        Button("Indent") { performEdit(.outline(.move(path: path, expected: label, direction: .indent))) }
-            .disabled(index == 0)
-        Button("Outdent") { performEdit(.outline(.move(path: path, expected: label, direction: .outdent))) }
-            .disabled(path.count == 1)
-        Button("Remove Outline Entry", role: .destructive) { performEdit(.outline(.delete(path: path, expected: label))) }
+    }
+
+    private func pickOutlineDestination(at point: CGPoint) {
+        guard let target = outlineDestination, canEditOutline, target.fingerprint == documentFingerprint,
+              let document, pdfView.document === document, let page = pdfView.page(for: point, nearest: false) else { return }
+        let index = document.index(for: page)
+        let location = pdfView.convert(point, to: page)
+        guard pageIDs.indices.contains(index), page.bounds(for: .cropBox).contains(location) else { return }
+        outlineDestination = nil
+        performEdit(.outline(.retarget(path: target.path, expected: target.label, pageID: pageIDs[index], point: location)))
+    }
+
+    private var outlineDestinationPrompt: some View {
+        HStack {
+            Image(systemName: "scope")
+            #if os(macOS)
+            Text("Double-click the PDF to set the destination")
+            #else
+            Text("Double-tap the PDF to set the destination")
+            #endif
+            Button("Cancel", role: .cancel) { outlineDestination = nil }
+        }
+        .padding(8)
+        .background(.regularMaterial, in: .rect(cornerRadius: 8))
+        #if os(macOS)
+        .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
+        #endif
+        .padding(8)
+    }
+
+    private var pdfSearchOptions: ReaderSearchOptions {
+        .init(caseSensitiveQuery: matchSearchCase ? query.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+              wholeWords: matchWholeWords)
+    }
+
+    #if os(macOS)
+    private var searchHistoryKey: String { "reader.pdf.searchHistory." + book.id }
+
+    private func saveSearchHistory(_ terms: [String]) {
+        pendingSearchTerm = nil
+        searchHistory = terms
+        guard document?.isEncrypted == false else { return }
+        if terms.isEmpty { UserDefaults.standard.removeObject(forKey: searchHistoryKey) }
+        else { UserDefaults.standard.set(terms, forKey: searchHistoryKey) }
+    }
+
+    private func rememberSearch() {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, term.count <= 256, searchHistory.first != term else { return }
+        saveSearchHistory([term] + Array(searchHistory.filter { $0 != term }.prefix(9)))
+    }
+
+    private var searchOptionsMenu: some View {
+        Menu {
+            Toggle("Match Case", isOn: $matchSearchCase)
+            Toggle("Whole Words", isOn: $matchWholeWords)
+            Divider()
+            Section("Search History") {
+                ForEach(searchHistory, id: \.self) { term in
+                    Button {
+                        query = term
+                        showSearch()
+                        submitPDFSearch()
+                    } label: { Text(verbatim: term).lineLimit(1) }
+                }
+            }
+            Divider()
+            Button("Clear Search History") { saveSearchHistory([]) }
+                .disabled(searchHistory.isEmpty)
+        } label: {
+            HStack(spacing: 1) {
+                Image(systemName: "magnifyingglass")
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(matchSearchCase || matchWholeWords ? Color.accentColor : .secondary)
+            .frame(width: 26, height: 26)
+            .contentShape(.rect)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Search Options")
+        .onChange(of: matchSearchCase) { if !query.isEmpty { search() } }
+        .onChange(of: matchWholeWords) { if !query.isEmpty { search() } }
+    }
+
+    private var documentSearchTool: some View {
+        HStack(spacing: 4) {
+            searchOptionsMenu
+            pdfSearchField
+                .textFieldStyle(.plain)
+                .frame(width: 132)
+                .task(id: pendingSearchTerm) {
+                    guard let term = pendingSearchTerm, term == query else { return }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled else { return }
+                    if term.trimmingCharacters(in: .whitespacesAndNewlines) != ocrQuery { search() }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !Task.isCancelled && pendingSearchTerm == query { rememberSearch() }
+                }
+                .onExitCommand {
+                    pendingSearchTerm = nil
+                    searchFocused = false
+                    if sidebarSection == .search { sidebarSection = nil }
+                }
+            Button {
+                query = ""
+                pendingSearchTerm = nil
+                search()
+                showSearch()
+            } label: { Image(systemName: "xmark.circle.fill") }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Clear Search")
+            .disabled(query.isEmpty)
+            .opacity(query.isEmpty ? 0 : 1)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 28)
+        .background(.primary.opacity(0.08), in: .rect(cornerRadius: 5))
+        .overlay {
+            if searchFocused {
+                RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor.opacity(0.7), lineWidth: 3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .background { searchToolbarButton.frame(width: 0, height: 0).opacity(0).accessibilityHidden(true) }
+        .onAppear {
+            if document?.isEncrypted == false {
+                searchHistory = UserDefaults.standard.stringArray(forKey: searchHistoryKey) ?? []
+            }
+        }
+    }
+    #endif
+
+    private func submitPDFSearch() {
+        #if os(macOS)
+        rememberSearch()
+        #endif
+        search()
     }
 
     private func showSearch() {
-        sidebarSection = .search
+        #if os(macOS)
         searchFocused = true
+        #else
+        reviewingRecognition = false
+        sidebarSection = .search
+        searchFocusRequest += 1
+        #endif
     }
 
     @ViewBuilder
@@ -5443,94 +6038,301 @@ struct ReaderPDFView: View {
         else { regularSearchPanel(didNavigate: didNavigate) }
     }
 
-    private func regularSearchPanel(didNavigate: @escaping () -> Void) -> some View {
-        VStack {
-            HStack {
-                TextField("Search in PDF", text: $query)
-                    .focused($searchFocused)
-                    .onSubmit(search)
-                    .task { searchFocused = true }
-                if isSearching || textIndex.isWorking || ocrSearchTask != nil || pendingJump?.isSearch == true {
-                    Button("Cancel") {
-                        cancelSearchJump()
-                        document?.cancelFindString()
-                        isSearching = false
-                        textIndex.cancel()
-                        ocrSearchEnabled = false
-                        ocrSearchTask?.cancel()
-                        ocrSearchTask = nil
-                    }
-                }
-                Button("Search", action: search)
+    private var pdfSearchField: some View {
+        TextField("Search in \(book.title)", text: Binding(get: { query }, set: { value in
+            guard value != query else { return }
+            query = value
+            pendingSearchTerm = value
+        }))
+            .focused($searchFocused)
+            .onSubmit(submitPDFSearch)
+            #if os(iOS)
+            .task(id: searchFocusRequest) {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                searchFocused = true
             }
-            ReaderSearchStatus(session: textIndex)
-            List {
-                ForEach(textIndex.matches) { match in
-                    Button {
-                        revealSearchHit(match)
-                        didNavigate()
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(match.excerpt).lineLimit(3)
-                            if let label = document?.page(at: match.unit)?.label {
-                                Text(label).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+            #endif
+    }
+
+    #if os(macOS)
+    private enum SearchResult {
+        case indexed(ReaderSearchHit)
+        case selection(PDFSelection)
+        case scan(ReaderPDFOCRSearchResult)
+    }
+
+    private struct SearchPage: Identifiable {
+        let id: Int
+        let count: Int
+        let items: [SearchResult]
+    }
+
+    private var groupedSearchResults: [SearchPage] {
+        var rows: [Int: [SearchResult]] = [:]
+        var counts = textIndex.pdfPages.counts
+        for hit in textIndex.matches {
+            rows[hit.unit, default: []].append(.indexed(hit))
+            if textIndex.pdfPages.counts.isEmpty { counts[hit.unit, default: 0] += 1 }
+        }
+        for (page, hit) in textIndex.pdfPages.first where rows[page] == nil {
+            rows[page] = [.indexed(hit)]
+        }
+        if let document {
+            for selection in matches {
+                guard let page = selection.pages.first, page.document === document else { continue }
+                let index = document.index(for: page)
+                rows[index, default: []].append(.selection(selection))
+                counts[index, default: 0] += 1
+            }
+        }
+        if canExtractText && !ocrResults.pages.counts.isEmpty {
+            let scans = Dictionary(grouping: ocrResults.matches, by: \.pageID)
+            for (index, id) in pageIDs.enumerated() {
+                guard let first = ocrResults.pages.first[id] else { continue }
+                counts[index, default: 0] += ocrResults.pages.counts[id] ?? 0
+                rows[index, default: []].append(contentsOf: (scans[id] ?? [first]).map(SearchResult.scan))
+            }
+        }
+        return rows.keys.sorted().map { SearchPage(id: $0, count: counts[$0] ?? 0, items: rows[$0] ?? []) }
+    }
+
+    private func reveal(_ result: SearchResult) {
+        rememberSearch()
+        switch result {
+        case .indexed(let hit): revealSearchHit(hit)
+        case .selection(let selection): revealSearchSelection(selection)
+        case .scan(let scan): revealOCRResult(pageID: scan.pageID, regions: scan.regions)
+        }
+    }
+
+    private func stepSearch(_ pages: [SearchPage], forward: Bool, proxy: ScrollViewProxy) {
+        guard let target = ReaderPDFMatchNavigation.next(in: pages.map(\.id), selected: selectedSearchPage,
+                                                         visible: pageIndex, forward: forward),
+              let result = pages.first(where: { $0.id == target })?.items.first else { return }
+        reveal(result)
+        proxy.scrollTo(target, anchor: .top)
+    }
+
+    private func searchPageControls(_ pages: [SearchPage], proxy: ScrollViewProxy) -> some View {
+        let count = pages.reduce(0) { $0 + $1.count }
+        return HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button("Previous Matching Page", systemImage: "chevron.left") {
+                    stepSearch(pages, forward: false, proxy: proxy)
                 }
-                ForEach(Array(matches.enumerated()), id: \.offset) { _, match in
-                    Button {
-                        revealSearchSelection(match)
-                        didNavigate()
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(canExtractText ? match.string ?? String(localized: "Match") : String(localized: "Match"))
-                                .lineLimit(2)
-                            if let page = match.pages.first, let label = page.label {
-                                Text(label).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                Button("Next Matching Page", systemImage: "chevron.right") {
+                    stepSearch(pages, forward: true, proxy: proxy)
                 }
-                if canExtractText, ocrQuery.isEmpty, !recognizedPages.isEmpty {
-                    Section("Scan Recognition") {
-                        ForEach(pageIDs.flatMap { recognizedPages[$0] ?? [] }) { line in
-                            ocrResult(line.text, excerpt: line.text, pageID: line.pageID, regions: [line.bounds],
-                                      exact: true, navigate: didNavigate)
-                        }
-                    }
-                } else if canExtractText, !ocrMatches.isEmpty {
-                    Section("Scan Recognition") {
-                        ForEach(ocrMatches) { result in
-                            ocrResult(result.hit.match, excerpt: result.hit.excerpt, pageID: result.pageID,
-                                      regions: result.regions, exact: result.hasExactRegions, navigate: didNavigate)
+            }
+            .disabled(pages.isEmpty || pendingJump?.isSearch == true)
+            Spacer(minLength: 2)
+            Text("Found: \(count)").fontWeight(.bold).monospacedDigit().lineLimit(1)
+            Spacer(minLength: 2)
+            if searchInProgress {
+                Button("Cancel Search", systemImage: "stop.circle", action: cancelPDFSearch)
+            } else {
+                ReaderSearchIndexMenu(session: textIndex)
+            }
+            Button("Close Search", systemImage: "xmark") { sidebarSection = nil }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(ReaderPDFToolbarButtonStyle())
+        .padding(.horizontal, 6)
+        .frame(height: 44)
+    }
+
+    @ViewBuilder
+    private func searchPreview(_ result: SearchResult) -> some View {
+        switch result {
+        case .indexed(let hit):
+            Button { reveal(result) } label: { searchExcerpt(hit.excerpt, match: hit.excerptRange) }
+        case .selection(let selection):
+            Button { reveal(result) } label: {
+                if canExtractText, let page = selection.pages.first, let text = page.string,
+                   selection.numberOfTextRanges(on: page) > 0,
+                   let range = Range(selection.range(at: 0, on: page), in: text) {
+                    let preview = ReaderSearchText.preview(text as NSString, around: NSRange(range, in: text))
+                    searchExcerpt(preview.text, match: preview.range)
+                } else {
+                    Text("Match")
+                }
+            }
+        case .scan(let scan):
+            Button { reveal(result) } label: { searchExcerpt(scan.hit.excerpt, match: scan.hit.excerptRange) }
+                .contextMenu {
+                    ocrActions(scan.hit.match, pageID: scan.pageID, regions: scan.regions, exact: scan.hasExactRegions)
+                }
+        }
+    }
+
+    private func searchExcerpt(_ excerpt: String, match: NSRange?) -> Text {
+        var value = AttributedString(excerpt)
+        if let match, let range = Range(match, in: value) {
+            value[range].backgroundColor = Color(red: 1, green: 0.92, blue: 0.49)
+            value[range].foregroundColor = .black
+        }
+        return Text(value)
+    }
+
+    private func searchGroup(_ page: SearchPage) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Page \(page.id + 1)")
+                Spacer()
+                Group {
+                    if page.count == 1 { Text("1 item") } else { Text("\(page.count) items") }
+                }
+                .foregroundStyle(.secondary)
+            }
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 20)
+            .frame(height: 30)
+            .background(.primary.opacity(0.035))
+            Divider()
+            ForEach(Array(page.items.enumerated()), id: \.offset) { _, item in
+                searchPreview(item)
+                    .buttonStyle(ReaderPDFSearchPreviewStyle())
+            }
+            Divider()
+        }
+    }
+    #endif
+
+    private var searchInProgress: Bool {
+        isSearching || textIndex.isWorking || ocrSearchTask != nil || pendingJump?.isSearch == true
+    }
+
+    private func cancelPDFSearch() {
+        cancelSearchJump()
+        document?.cancelFindString()
+        isSearching = false
+        textIndex.cancel()
+        ocrSearchEnabled = false
+        ocrSearchTask?.cancel()
+        ocrSearchTask = nil
+    }
+
+    private func regularSearchPanel(didNavigate: @escaping () -> Void) -> some View {
+        #if os(macOS)
+        let pages = groupedSearchResults
+        return ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                searchPageControls(pages, proxy: proxy)
+                Divider()
+                ReaderSearchStatus(session: textIndex, showsIndexMenu: false)
+                    .padding(.horizontal, 10)
+                if canExtractText && ocrQuery.isEmpty && !recognizedPages.isEmpty {
+                    searchList(didNavigate: didNavigate)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(pages) { page in searchGroup(page).id(page.id) }
                         }
                     }
                 }
             }
         }
+        #else
+        return VStack {
+            HStack {
+                pdfSearchField
+                if searchInProgress { Button("Cancel", action: cancelPDFSearch) }
+                Button("Search", action: search)
+            }
+            ReaderSearchStatus(session: textIndex)
+            searchList(didNavigate: didNavigate)
+        }
         .padding()
+        #endif
+    }
+
+    private func searchList(didNavigate: @escaping () -> Void) -> some View {
+        List {
+            ForEach(textIndex.matches) { match in
+                Button {
+                    revealSearchHit(match)
+                    didNavigate()
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(match.excerpt).lineLimit(3)
+                        if let label = document?.page(at: match.unit)?.label {
+                            Text(label).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            ForEach(Array(matches.enumerated()), id: \.offset) { _, match in
+                Button {
+                    revealSearchSelection(match)
+                    didNavigate()
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(canExtractText ? match.string ?? String(localized: "Match") : String(localized: "Match"))
+                            .lineLimit(2)
+                        if let page = match.pages.first, let label = page.label {
+                            Text(label).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if canExtractText, ocrQuery.isEmpty, !recognizedPages.isEmpty {
+                Section("Scan Recognition") {
+                    ForEach(pageIDs.flatMap { recognizedPages[$0] ?? [] }) { line in
+                        ocrResult(line.text, excerpt: line.text, pageID: line.pageID, regions: [line.bounds],
+                                  exact: true, navigate: didNavigate)
+                    }
+                }
+            } else if canExtractText, !ocrResults.matches.isEmpty {
+                Section("Scan Recognition") {
+                    ForEach(ocrResults.matches) { result in
+                        ocrResult(result.hit.match, excerpt: result.hit.excerpt, pageID: result.pageID,
+                                  regions: result.regions, exact: result.hasExactRegions, navigate: didNavigate)
+                    }
+                }
+            }
+        }
+    }
+
+    private var recognitionLanguageMenu: some View {
+        Menu("Recognition Languages", systemImage: "globe") {
+            let selected = recognitionProfile.languages
+            Button("Reset Recognition Languages") { recognitionLanguages = "" }
+                .disabled(recognitionLanguages.isEmpty)
+            Divider()
+            ForEach(ReaderPDFRecognition.availableLanguages, id: \.self) { language in
+                Toggle(isOn: Binding(get: { selected.contains(language) }, set: { enabled in
+                    let other = selected.filter { $0 != language }
+                    recognitionLanguages = (enabled ? other + [language] : other).joined(separator: ",")
+                })) {
+                    Text(verbatim: locale.localizedString(forIdentifier: language) ?? language)
+                }
+                .disabled(selected == [language])
+            }
+        }
+        .disabled(ReaderPDFRecognition.availableLanguages.isEmpty)
+    }
+
+    private func beginRegionRecognition() {
+        #if os(macOS)
+        toggleToolMode(.read)
+        pansPDF = false
+        #endif
+        choosingOCRRegion = true
+        regionStart = nil
+        regionEnd = nil
+    }
+
+    private func reviewRecognition() {
+        openRecognizedText()
+        reviewingRecognition = true
+        searchFocused = false
     }
 
     private var ocrMenu: some View {
         Menu("Scan Recognition", systemImage: "text.viewfinder") {
             if privateRecognition != nil { Text("Recognition results are available while this PDF is open.") }
-            Menu("Recognition Languages", systemImage: "globe") {
-                let selected = recognitionProfile.languages
-                Button("Reset Recognition Languages") { recognitionLanguages = "" }
-                    .disabled(recognitionLanguages.isEmpty)
-                Divider()
-                ForEach(ReaderPDFRecognition.availableLanguages, id: \.self) { language in
-                    Toggle(isOn: Binding(get: { selected.contains(language) }, set: { enabled in
-                        let other = selected.filter { $0 != language }
-                        recognitionLanguages = (enabled ? other + [language] : other).joined(separator: ",")
-                    })) {
-                        Text(verbatim: locale.localizedString(forIdentifier: language) ?? language)
-                    }
-                    .disabled(selected == [language])
-                }
-            }
-            .disabled(ReaderPDFRecognition.availableLanguages.isEmpty)
+            recognitionLanguageMenu
             if let fraction = ocrProgress {
                 Text(fraction, format: .percent.precision(.fractionLength(0)))
                 Button("Cancel Recognition", role: .cancel) { ocrTask?.cancel() }
@@ -5541,23 +6343,12 @@ struct ReaderPDFView: View {
                 Button("Recognize Selected Pages") {
                     recognize(selectedPageIDs)
                 }.disabled(selectedPageIDs.isEmpty)
-                Button("Recognize Page Region") {
-                    #if os(macOS)
-                    pansPDF = false
-                    #endif
-                    choosingOCRRegion = true
-                    regionStart = nil
-                    regionEnd = nil
-                }.disabled(activePageID == nil)
+                Button("Recognize Page Region", action: beginRegionRecognition).disabled(activePageID == nil)
                 Button("Recognize Entire PDF") { recognize(Set(pageIDs)) }
             }
             Button("View Recognized Text", action: openRecognizedText).disabled(recognizedPages.isEmpty)
             if protection == nil {
-                Button("Review Last Recognition") {
-                    openRecognizedText()
-                    reviewingRecognition = true
-                    searchFocused = false
-                }
+                Button("Review Last Recognition", action: reviewRecognition)
                 .disabled(latestRecognition.isEmpty || ocrTask != nil || preparingSearchablePDF)
                 Button("Export Last Recognition as Searchable PDF") { prepareSearchableExport() }
                     .disabled(latestRecognition.isEmpty || ocrTask != nil || preparingSearchablePDF)
@@ -5566,6 +6357,7 @@ struct ReaderPDFView: View {
     }
 
     private func openRecognizedText() {
+        selectedSearchPage = nil
         reviewingRecognition = false
         cancelSearchJump()
         document?.cancelFindString()
@@ -5645,15 +6437,19 @@ struct ReaderPDFView: View {
         }
     }
 
+    private func revealOCRResult(pageID: String, regions: [CGRect]) {
+        guard canExtractText, let index = pageIDs.firstIndex(of: pageID),
+              let page = document?.page(at: index) else { return }
+        let boxes = regions.map { $0.intersection(page.bounds(for: .cropBox)) }.filter { !$0.isEmpty }
+        revealSearchResult(on: page, region: boxes.first) {
+            pdfView.showOCRHighlights([.init(page: page, regions: boxes)])
+        }
+    }
+
     private func ocrResult(_ text: String, excerpt: String, pageID: String, regions: [CGRect], exact: Bool,
                            navigate onNavigate: @escaping () -> Void) -> some View {
         Button {
-            guard canExtractText, let index = pageIDs.firstIndex(of: pageID),
-                  let page = document?.page(at: index) else { return }
-            let boxes = regions.map { $0.intersection(page.bounds(for: .cropBox)) }.filter { !$0.isEmpty }
-            revealSearchResult(on: page, region: boxes.first) {
-                pdfView.showOCRHighlights([.init(page: page, regions: boxes)])
-            }
+            revealOCRResult(pageID: pageID, regions: regions)
             onNavigate()
         } label: {
             VStack(alignment: .leading) {
@@ -5663,25 +6459,28 @@ struct ReaderPDFView: View {
                 }
             }
         }
-        .contextMenu {
-            Button("Copy Text") {
-                guard canExtractText else { return }
-                #if os(macOS)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                #else
-                UIPasteboard.general.string = text
-                #endif
-            }
-            if exact, canAnnotate {
-                Button("Highlight Text") {
-                    guard let index = pageIDs.firstIndex(of: pageID) else { return }
-                    let highlights = regions.enumerated().map { offset, bounds in
-                        ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageID, bounds: bounds,
-                                      kind: .highlight, contents: offset == 0 ? text : "")
-                    }
-                    persist(highlights.filter(\.hasValidGeometry))
+        .contextMenu { ocrActions(text, pageID: pageID, regions: regions, exact: exact) }
+    }
+
+    @ViewBuilder
+    private func ocrActions(_ text: String, pageID: String, regions: [CGRect], exact: Bool) -> some View {
+        Button("Copy Text") {
+            guard canExtractText else { return }
+            #if os(macOS)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            #else
+            UIPasteboard.general.string = text
+            #endif
+        }
+        if exact, canAnnotate {
+            Button("Highlight Text") {
+                guard let index = pageIDs.firstIndex(of: pageID) else { return }
+                let highlights = regions.enumerated().map { offset, bounds in
+                    ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageID, bounds: bounds,
+                                  kind: .highlight, contents: offset == 0 ? text : "")
                 }
+                persist(highlights.filter(\.hasValidGeometry))
             }
         }
     }
@@ -5713,6 +6512,18 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var editingOverlay: some View {
+        if outlineDestination != nil {
+            #if os(iOS)
+            Color.clear.contentShape(.rect)
+                .onTapGesture(count: 2) { point in pickOutlineDestination(at: viewPoint(point)) }
+            #endif
+        } else {
+            toolEditingOverlay
+        }
+    }
+
+    @ViewBuilder
+    private var toolEditingOverlay: some View {
         #if os(macOS)
         if pageContentTool == .image, isTabActive, !showingPages, !pansPDF {
             pageImageSelectionOverlay
@@ -5981,12 +6792,16 @@ struct ReaderPDFView: View {
     }
 
     #if os(macOS)
-    private func pageContentButton(_ title: LocalizedStringKey, icon: String, selected: Bool,
+    private func pageContentButton(_ title: LocalizedStringKey, icon: String, vertical: Bool, selected: Bool,
                                    action: @escaping () -> Void) -> some View {
         ReaderPDFAnnotationToolButton(title: title, selected: selected, action: action) { _ in
-            Label(title, systemImage: icon)
-                .labelStyle(.titleAndIcon)
-                .padding(.horizontal, 9)
+            if !vertical {
+                Label(title, systemImage: icon)
+                    .labelStyle(.titleAndIcon)
+                    .padding(.horizontal, 9)
+            } else {
+                Image(systemName: icon)
+            }
         }
         .disabled(!canEditBodyText)
     }
@@ -9018,6 +9833,7 @@ struct ReaderPDFView: View {
         restoring = true
         pdfView.cancelReadingRestore(notify: false)
         pendingJump = nil
+        selectedSearchPage = nil
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.reset()
         reportedPageID = nil
@@ -9041,7 +9857,6 @@ struct ReaderPDFView: View {
         renderedMarks.removeAll()
         #if os(macOS)
         hiddenInlineTextID = nil
-        annotationAppearanceSources.removeAll()
         pdfView.resetAnnotationSurface()
         #endif
         marks.removeAll()
@@ -9077,6 +9892,7 @@ struct ReaderPDFView: View {
         authoredStamps.removeAll()
         originalReviewStates.removeAll()
         originalReviewReplies.removeAll()
+        removedOriginalAnnotations = false
         if sourceBook.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
            document.allowsCommenting, protection == nil {
             let includesDrawingAnnotations = sourceBook.nativePDFDrawingAnnotationsAdopted == true
@@ -9088,12 +9904,12 @@ struct ReaderPDFView: View {
                 authoredStamps = ReaderPDFAnnotations.originalStamps(in: original, scope: book.generation)
             }
             if revision == nil {
-                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
+                removedOriginalAnnotations = ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
                                                      includesDrawingAnnotations: includesDrawingAnnotations,
                                                      recoversInkOutsideBounds: sourceBook.nativePDFInkGeometryAdopted == true,
                                                      includesShapeGeometry: sourceBook.nativePDFShapeGeometryAdopted == true)
             } else if let original {
-                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
+                removedOriginalAnnotations = ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
                                                      original: original, includesDrawingAnnotations: includesDrawingAnnotations,
                                                      recoversInkOutsideBounds: sourceBook.nativePDFInkGeometryAdopted == true,
                                                      includesShapeGeometry: sourceBook.nativePDFShapeGeometryAdopted == true)
@@ -9101,7 +9917,7 @@ struct ReaderPDFView: View {
         }
         let canFill = ReaderPDFEditing.allowsFormSaving(protection) && document.allowsFormFieldEntry
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document, readOnly: !canFill)
-        let usesDefaultWidthFit = pdfView.document == nil && usesFullReader
+        let openingFullReader = pdfView.document == nil && usesFullReader
         pdfView.prepareNavigation {
             #if os(macOS)
             pdfView.displaysAsBook = mode.readerShowsSpread && showsFirstPageAlone
@@ -9114,8 +9930,12 @@ struct ReaderPDFView: View {
             pdfView.document = document
             pdfView.configureFormCalculation(canFill && protection == .calculatedForm
                 ? ReaderPDFEditing.formCalculation(in: document) : nil)
-            if usesDefaultWidthFit {
+            if openingFullReader {
+                #if os(macOS)
+                pdfView.restoreReadingZoom(for: book.generation)
+                #else
                 pdfView.fit(.width)
+                #endif
             } else if let scale {
                 pdfView.autoScales = false
                 pdfView.scaleFactor = min(pdfView.maxScaleFactor, max(pdfView.minScaleFactor, scale))
@@ -9155,7 +9975,13 @@ struct ReaderPDFView: View {
             }
             #endif
             guard result == .visible else { return }
+            #if os(macOS)
+            if viewportIndex == nil {
+                pdfView.alignRestoredPage(page, at: point)
+            }
+            #endif
             storeCurrentPage()
+            if !keepingViewport { followReadingChapter(displayedLocation(capturingPoint: true)) }
             #if os(macOS)
             pane?.focus.scheduleSync(from: pane?.focus.side ?? .primary)
             #endif
@@ -9216,6 +10042,7 @@ struct ReaderPDFView: View {
         #endif
         pdfView.prepareNavigation(action)
         #if os(macOS)
+        if usesFullReader { pdfView.saveReadingZoom(for: book.generation) }
         refreshSidebarPageBoundsAfterLayout(centering: true)
         #endif
         updateZoomPercentage()
@@ -9258,7 +10085,7 @@ struct ReaderPDFView: View {
 
     private func followInternalLink(_ destination: PDFDestination, from outline: PDFOutline?) {
         guard let document, let target = pdfView.readingTarget(for: destination, from: outline) else { return }
-        jumpToConfirmedTarget(target, in: document)
+        jumpToConfirmedTarget(target, in: document, fromOutline: outline != nil)
     }
 
     private func currentViewport(includingPagedScroll: Bool = false) -> ReaderPDFJumpHistory.Viewport? {
@@ -9399,7 +10226,7 @@ struct ReaderPDFView: View {
     private func restoreVisibleTarget(_ target: ReaderPDFNavigationView.ReadingTarget, in document: PDFDocument,
                                       from origin: ReaderPDFJumpHistory.Viewport?, point: ReaderPDFPagePoint? = nil,
                                       recordHistory: Bool = true, notifyOnReplacement: Bool = true,
-                                      restoresFailedSearch: Bool = false,
+                                      restoresFailedSearch: Bool = false, fromOutline: Bool = false,
                                       finished: @escaping (ReaderLocation?) -> Void) {
         guard pdfView.document === document, target.page.document === document else {
             finished(nil)
@@ -9432,7 +10259,10 @@ struct ReaderPDFView: View {
                 jumpHistory.record(from: origin, to: destination)
             }
             let location = pageLocation(at: index, in: document, point: point ?? pdfView.readingPagePoint(on: target.page))
-            if let location { preferredPageLocation = location }
+            if let location {
+                preferredPageLocation = location
+                if !fromOutline { followReadingChapter(location) }
+            }
             finished(location)
         }
     }
@@ -9477,6 +10307,7 @@ struct ReaderPDFView: View {
         activePageID = location.pdfPageID
         reportedPageID = location.pdfPageID
         preferredPageLocation = location
+        followReadingChapter(location)
         onLocation(location, pdfView.hasReachedReadingEnd, true)
         return true
     }
@@ -9499,13 +10330,25 @@ struct ReaderPDFView: View {
             && navigationInput.canReportPageChange(at: pdfView.readingScrollPosition(fingerprint: documentFingerprint),
                                                    allowingMomentum: allowsReadingMomentum)
         if userNavigation, captureReadingScroll() { return }
-        if userNavigation { preferredPageLocation = location }
+        if userNavigation {
+            preferredPageLocation = location
+            followReadingChapter(location)
+        }
         onLocation(location, userNavigation && pdfView.hasReachedReadingEnd, userNavigation)
     }
 
     private func search() {
+        selectedSearchPage = nil
         cancelSearchJump()
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        #if os(macOS)
+        if text.isEmpty {
+            if sidebarSection == .search && !reviewingRecognition { sidebarSection = nil }
+        } else {
+            reviewingRecognition = false
+            sidebarSection = .search
+        }
+        #endif
         ocrQuery = text
         ocrSearchEnabled = !text.isEmpty
         searchRecognizedText()
@@ -9513,17 +10356,17 @@ struct ReaderPDFView: View {
         matches.removeAll()
         if textIndex.unitCount > 0 {
             isSearching = false
-            textIndex.search(text)
+            textIndex.search(text, options: pdfSearchOptions)
         } else {
             isSearching = !text.isEmpty
-            if !text.isEmpty { document?.beginFindString(text, withOptions: [.caseInsensitive]) }
+            if !text.isEmpty { document?.beginFindString(text, withOptions: matchSearchCase ? [] : [.caseInsensitive]) }
         }
     }
 
     private func clearOCRSearchResults() {
         ocrSearchTask?.cancel()
         ocrSearchTask = nil
-        ocrMatches = []
+        ocrResults = .init()
     }
 
     private func searchRecognizedText() {
@@ -9536,9 +10379,9 @@ struct ReaderPDFView: View {
         let query = ocrQuery
         ocrSearchTask = Task(priority: .userInitiated) {
             defer { if !Task.isCancelled { ocrSearchTask = nil } }
-            guard let results = try? await ReaderPDFOCRSearchResult.find(query, on: pages),
+            guard let results = try? await ReaderPDFOCRSearchResult.search(query, on: pages, options: pdfSearchOptions),
                   !Task.isCancelled, self.document === document else { return }
-            ocrMatches = results
+            ocrResults = results
         }
     }
 
@@ -9554,27 +10397,39 @@ struct ReaderPDFView: View {
 
     private func revealSearchSelection(_ selection: PDFSelection) {
         let page = selection.pages.first
-        let region = page.flatMap { page in
-            let paper = page.bounds(for: pdfView.displayBox)
-            return selection.selectionsByLine().lazy.map { $0.bounds(for: page).intersection(paper) }.first { !$0.isEmpty }
+        let region = page.flatMap {
+            ReaderPDFMatchNavigation.region(for: selection, on: $0, displayBox: pdfView.displayBox)
         }
-        revealSearchResult(on: page, region: region) {
-            pdfView.setCurrentSelection(selection, animate: false)
+        if region == nil, let page,
+           let recovered = ReaderPDFMatchNavigation.recoveredRegion(for: selection, on: page, displayBox: pdfView.displayBox) {
+            revealSearchResult(on: page, region: recovered) {
+                pdfView.showOCRHighlights([.init(page: page, regions: [recovered])])
+            }
+        } else {
+            revealSearchResult(on: page, region: region) {
+                pdfView.setCurrentSelection(selection, animate: false)
+            }
         }
     }
 
     private func revealSearchResult(on page: PDFPage?, region: CGRect?, highlight: @escaping () -> Void) {
-        guard let document, let page, page.document === document, let region,
-              !region.intersection(page.bounds(for: pdfView.displayBox)).isEmpty else {
+        guard let document, let page, page.document === document else {
             cancelSearchJump()
             operationError = String(localized: "Could not display the requested PDF page.")
             return
         }
-        jumpToConfirmedTarget(.page(page, region: region), in: document, isSearch: true, highlight: highlight)
+        // PDFKit can find hidden text outside the crop box. The page is still a valid destination.
+        let clipped = region?.intersection(page.bounds(for: pdfView.displayBox))
+        let target = clipped.flatMap { $0.isEmpty ? nil : $0 }
+        jumpToConfirmedTarget(.page(page, region: target), in: document, isSearch: true) {
+            selectedSearchPage = document.index(for: page)
+            if target != nil { highlight() }
+        }
     }
 
     private func jumpToConfirmedTarget(
         _ target: ReaderPDFNavigationView.ReadingTarget, in document: PDFDocument, isSearch: Bool = false,
+        fromOutline: Bool = false,
         traversal: (direction: ReaderPDFJumpHistory.Direction, target: ReaderPDFJumpHistory.Viewport)? = nil,
         highlight: (() -> Void)? = nil
     ) {
@@ -9586,7 +10441,7 @@ struct ReaderPDFView: View {
         pendingJump = PendingJump(origin: origin, isSearch: isSearch)
         pdfView.setCurrentSelection(nil, animate: false)
         restoreVisibleTarget(target, in: document, from: origin, recordHistory: traversal == nil,
-                             restoresFailedSearch: isSearch) { location in
+                             restoresFailedSearch: isSearch, fromOutline: fromOutline) { location in
             pendingJump = nil
             guard let location else { return }
             if let traversal {
@@ -10455,14 +11310,7 @@ struct ReaderPDFView: View {
             pdfView.forgetScreenAnnotation(current)
             current.page?.removeAnnotation(current)
         }
-        if ReaderPDFAnnotations.usesPDFReaderAppearance(mark), !ReaderPDFAnnotations.isAuthoredStampRenderer(replacement) {
-            let appearance = ReaderPDFAnnotations.readerAppearances(for: [replacement], on: page).first
-            annotationAppearanceSources[id] = appearance?.source
-            attachRenderedAnnotation(appearance?.annotation ?? replacement, for: mark, to: page)
-        } else {
-            annotationAppearanceSources.removeValue(forKey: id)
-            attachRenderedAnnotation(replacement, for: mark, to: page)
-        }
+        attachRenderedAnnotation(replacement, for: mark, to: page)
         applyAnnotationStacking()
         pdfView.updateAnnotationSurface()
     }
@@ -10598,9 +11446,6 @@ struct ReaderPDFView: View {
                 #endif
                 annotation.page?.removeAnnotation(annotation)
                 renderedMarks.removeValue(forKey: id)
-                #if os(macOS)
-                annotationAppearanceSources.removeValue(forKey: id)
-                #endif
             }
             marks = incomingMarks
             selectedAnnotationIDs.formIntersection(incoming.keys)
@@ -10608,9 +11453,6 @@ struct ReaderPDFView: View {
             if let annotationColorFilter, !marks.contains(where: { ReaderPDFAnnotations.filterColor(for: $0) == annotationColorFilter }) {
                 self.annotationColorFilter = nil
             }
-            #if os(macOS)
-            var styledByPage: [Int: [(ReaderPDFMark, PDFAnnotation)]] = [:]
-            #endif
             for mark in marks where renderedMarks[mark.id] == nil {
                 #if os(macOS)
                 let presentationMark = previewingAnnotationStyle(mark)
@@ -10620,24 +11462,9 @@ struct ReaderPDFView: View {
                 guard let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
                       let page = document.page(at: index),
                       let annotation = authoredAnnotation(for: presentationMark, on: page) else { continue }
-                #if os(macOS)
-                if ReaderPDFAnnotations.usesPDFReaderAppearance(presentationMark),
-                   !ReaderPDFAnnotations.isAuthoredStampRenderer(annotation) {
-                    styledByPage[index, default: []].append((presentationMark, annotation))
-                    continue
-                }
-                #endif
                 attachRenderedAnnotation(annotation, for: presentationMark, to: page)
             }
             #if os(macOS)
-            for (index, entries) in styledByPage {
-                guard let page = document.page(at: index) else { continue }
-                let appearances = ReaderPDFAnnotations.readerAppearances(for: entries.map(\.1), on: page)
-                for ((mark, _), appearance) in zip(entries, appearances) {
-                    annotationAppearanceSources[mark.id] = appearance.source
-                    attachRenderedAnnotation(appearance.annotation, for: mark, to: page)
-                }
-            }
             applyAnnotationStacking()
             pdfView.removePendingTextMarkup(renderedMarks.keys)
             pdfView.updateAnnotationSurface()
@@ -10655,6 +11482,8 @@ struct ReaderPDFView: View {
         }
     }
 
+    // Attach newly authored objects directly. Transplanting an /AP stream from
+    // another PDF can leave PDFKit's background renderer with foreign resources.
     private func attachRenderedAnnotation(_ annotation: PDFAnnotation, for mark: ReaderPDFMark, to page: PDFPage) {
         #if os(macOS)
         if hiddenInlineTextID != mark.id { page.addAnnotation(annotation) }
@@ -10708,22 +11537,27 @@ struct ReaderPDFView: View {
 
     private func prepareExport(flattened: Bool = false) {
         Task {
-            guard let document, (protection == nil || (!flattened && protection == .calculatedForm)),
-                  !writingMarks, canStartPDFExport,
-                  await loadMarks(), self.document === document, !writingMarks, canStartPDFExport else { return }
-            let options: [PDFDocumentWriteOption: Any] = flattened ? [.burnInAnnotationsOption: true] : [:]
-            guard let representation = committedPDFData(document, options: options) else {
-                operationError = String(localized: "Could not prepare a valid PDF copy.")
-                return
-            }
-            let bytes = ReaderPDFExportData.normalized(representation)
-            guard PDFDocument(data: bytes)?.pageCount == document.pageCount else {
-                operationError = String(localized: "Could not prepare a valid PDF copy.")
-                return
-            }
+            guard let bytes = await pdfCopyData(flattened: flattened) else { return }
             exportDocument = ReaderPDFExport(data: bytes)
             exporting = true
         }
+    }
+
+    private func pdfCopyData(flattened: Bool = false) async -> Data? {
+        guard let document, (protection == nil || (!flattened && protection == .calculatedForm)),
+              !writingMarks, canStartPDFExport,
+              await loadMarks(), self.document === document, !writingMarks, canStartPDFExport else { return nil }
+        let options: [PDFDocumentWriteOption: Any] = flattened ? [.burnInAnnotationsOption: true] : [:]
+        guard let representation = committedPDFData(document, options: options) else {
+            operationError = String(localized: "Could not prepare a valid PDF copy.")
+            return nil
+        }
+        let bytes = ReaderPDFExportData.normalized(representation)
+        guard PDFDocument(data: bytes)?.pageCount == document.pageCount else {
+            operationError = String(localized: "Could not prepare a valid PDF copy.")
+            return nil
+        }
+        return bytes
     }
 
     private func committedPDFData(_ document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
@@ -11029,7 +11863,20 @@ struct ReaderPDFView: View {
                 let fallback = (revision?.embeddedAnnotations ?? []).filter {
                     pendingSnapshotAnnotations.contains($0.id)
                 }
-                try writePDFEditInput(document, to: input, fallback: fallback)
+                // An outline move needs no new PDFKit snapshot when the on-disk pages
+                // already match the input. The library copies and verifies that file off the main actor.
+                let editInput: URL
+                let identity: ReaderFileIdentity?
+                if case .outline(.relocate) = change, !hasForms, !removedOriginalAnnotations,
+                   revision?.embeddedAnnotations?.isEmpty != false, fallback.isEmpty,
+                   let source = document.documentURL {
+                    editInput = source
+                    identity = revision?.file ?? ReaderFileIdentity(fingerprint: book.id, bytes: book.bytes)
+                } else {
+                    try writePDFEditInput(document, to: input, fallback: fallback)
+                    editInput = input
+                    identity = nil
+                }
                 let insertion = try inserted.map { source in
                     let file = directory.appending(path: ReaderPendingPDFEdit.insertedName)
                     guard !ReaderPDFEditing.isProtected(source), source.allowsDocumentAssembly else {
@@ -11038,8 +11885,9 @@ struct ReaderPDFView: View {
                     try ReaderPDFExportData.writeSnapshot(of: source, to: file)
                     return file
                 }
-                let edit = try await library.queuePDFEdit(command, input: input, inserted: insertion, scope: book.generation,
-                                                          expectedParent: expected, pages: pageIDs, fallback: fallback)
+                let edit = try await library.queuePDFEdit(command, input: editInput, inserted: insertion, scope: book.generation,
+                                                          expectedParent: expected, pages: pageIDs, fallback: fallback,
+                                                          expectedInput: identity)
                 pendingEdit = edit
                 NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
                 try await savePendingEdit(edit, at: location)
@@ -11055,7 +11903,7 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func retryPendingEdit(_ edit: ReaderPendingPDFEdit) {
+    private func retryPendingEdit(_ edit: ReaderPendingPDFEdit, automatic: Bool = false) {
         guard !revisionIsBusy, edit.scope == book.generation else { return }
         let writes = revisionWrites
         guard writes?.begin(book.id) != false else { return }
@@ -11064,12 +11912,22 @@ struct ReaderPDFView: View {
         Task {
             defer { savingRevision = false; writes?.end(book.id) }
             do { try await savePendingEdit(edit, at: location) }
-            catch { operationError = error.localizedDescription }
+            catch ReaderFailure.unsupportedPDFEdit where automatic && edit.editsOutline {
+                // Recovery already cancelled the unsupported operation.
+                return
+            } catch { operationError = error.localizedDescription }
         }
     }
 
     private func savePendingEdit(_ edit: ReaderPendingPDFEdit, at location: ReaderLocation) async throws {
-        let saved = try await library.commitPDFEdit(edit)
+        let saved: ReaderPDFEditResult
+        do {
+            saved = try await library.commitPDFEdit(edit)
+        } catch ReaderFailure.unsupportedPDFEdit where edit.editsOutline {
+            if pendingEdit?.id == edit.id { pendingEdit = nil }
+            NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
+            throw ReaderFailure.unsupportedPDFEdit
+        }
         pendingEdit = nil
         if saved.selected {
             editHistory.record(.revision(edit.parentID))
@@ -11203,8 +12061,6 @@ struct ReaderPDFView: View {
                         #else
                         UIPasteboard.general.setItems([[UTType.pdf.identifier: data]], options: [.localOnly: true])
                         #endif
-                    case .share:
-                        sharedPages = try ReaderPDFPageShare(data: data, title: book.title)
                     }
                 case .split(let index, let earlier, let later):
                     splitExports = [
@@ -11337,12 +12193,195 @@ extension Notification.Name {
     static let readerPDFMarksChanged = Self("Synomancer.readerPDFMarksChanged")
 }
 
+#if os(macOS)
+private struct ReaderOutlineFrames: PreferenceKey {
+    static let defaultValue: [[Int]: CGRect] = [:]
+    static func reduce(value: inout [[Int]: CGRect], nextValue: () -> [[Int]: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct ReaderOutlineDrag: ViewModifier {
+    let root: PDFOutline?
+    let enabled: Bool
+    let commit: (ReaderPDFEditing.OutlineMove) -> Void
+    @State private var frames: [[Int]: CGRect] = [:]
+    @GestureState private var drag: DragGesture.Value?
+
+    private struct Drop {
+        let move: ReaderPDFEditing.OutlineMove
+        let origin: CGPoint
+    }
+
+    private func drop(_ value: DragGesture.Value) -> Drop? {
+        guard let root, let source = frames.first(where: { $0.value.contains(value.startLocation) })?.key,
+              let hovered = frames.min(by: { abs($0.value.midY - value.location.y) < abs($1.value.midY - value.location.y) }),
+              let item = source.reduce(Optional(root), { $0?.child(at: $1) }) else { return nil }
+        var anchor = hovered.key
+        var after = value.location.y >= hovered.value.midY
+        let step = ReaderPDFOutlineItem.indentation
+        let shift = Int(value.translation.width / step)
+        if shift < 0, anchor.count > 1 {
+            anchor.removeLast(min(-shift, anchor.count - 1))
+            after = true
+        }
+        guard var slot = anchor.last else { return nil }
+        var parent = Array(anchor.dropLast())
+        var x = frames[anchor]?.minX ?? hovered.value.minX
+        if shift > 0 {
+            // A horizontal drag on the source nests it under its preceding sibling.
+            if anchor == source {
+                guard slot > 0 else { return nil }
+                anchor = parent + [slot - 1]
+            }
+            guard let node = anchor.reduce(Optional(root), { $0?.child(at: $1) }) else { return nil }
+            parent = anchor
+            slot = node.numberOfChildren
+            after = true
+            x += step
+        } else if after {
+            slot += 1
+        }
+        let move = ReaderPDFEditing.OutlineMove(path: source, expected: item.label, parent: parent, index: slot)
+        guard move.resultPath != nil else { return nil }
+        let y = after ? frames.filter { $0.key.starts(with: anchor) }.values.map(\.maxY).max() : frames[anchor]?.minY
+        return Drop(move: move, origin: CGPoint(x: x, y: y ?? hovered.value.maxY))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(name: "PDFOutline")
+            .onPreferenceChange(ReaderOutlineFrames.self) { frames = $0 }
+            .highPriorityGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("PDFOutline"))
+                .updating($drag) { value, state, _ in state = value }
+                .onEnded { value in
+                    if let target = drop(value) { commit(target.move) }
+                }, isEnabled: enabled)
+            .overlay(alignment: .topLeading) {
+                if let drag, let target = drop(drag) {
+                    GeometryReader { geometry in
+                        Rectangle().fill(Color.accentColor).frame(width: max(0, geometry.size.width - target.origin.x - 8), height: 2)
+                            .offset(x: target.origin.x, y: target.origin.y - 1)
+                        Text(target.move.expected ?? String(localized: "Section"))
+                            .lineLimit(1).padding(5).background(.regularMaterial, in: .rect(cornerRadius: 5))
+                            .offset(x: drag.location.x + 6, y: drag.location.y + 6)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+}
+#endif
+
+// Project just the two affected child lists while the revision is being written.
+// Never mutate the live PDFOutline: it is still the source for the edit snapshot.
+private struct ReaderOutlinePreview {
+    let document: PDFDocument
+    let source: PDFOutline
+    let destination: PDFOutline
+    let moved: PDFOutline
+    let oldIndex: Int
+    let newIndex: Int
+
+    init?(document: PDFDocument, move: ReaderPDFEditing.OutlineMove) {
+        guard let root = document.outlineRoot,
+              let oldIndex = move.path.last, let newIndex = move.resultPath?.last,
+              let source = move.path.dropLast().reduce(Optional(root), { $0?.child(at: $1) }),
+              let moved = source.child(at: oldIndex),
+              let destination = move.parent.reduce(Optional(root), { $0?.child(at: $1) }) else { return nil }
+        self.document = document
+        self.source = source
+        self.destination = destination
+        self.moved = moved
+        self.oldIndex = oldIndex
+        self.newIndex = newIndex
+    }
+
+    func count(_ parent: PDFOutline) -> Int {
+        parent.numberOfChildren + (parent === destination ? 1 : 0) - (parent === source ? 1 : 0)
+    }
+
+    func child(_ parent: PDFOutline, at index: Int) -> PDFOutline? {
+        var original = index
+        if parent === destination {
+            if index == newIndex { return moved }
+            if index > newIndex { original -= 1 }
+        }
+        if parent === source && original >= oldIndex { original += 1 }
+        return parent.child(at: original)
+    }
+}
+
 private struct ReaderPDFOutlineItem: View {
+    static let indentation: CGFloat = 18
     let item: PDFOutline
     let path: [Int]
+    let preview: ReaderOutlinePreview?
+    let insertionAfter: [Int]?
     var depth = 1
+    @Binding var selection: [Int]?
+    @Binding var expanded: Set<[Int]>
+    let focus: FocusState<[Int]?>.Binding
+    let titleEditor: ([Int]) -> ReaderSidebarTitleEditor?
+    let rename: (PDFOutline, [Int]) -> Void
     let edit: ((PDFOutline, [Int]) -> AnyView)?
     let navigate: (PDFOutline, PDFDestination) -> Void
+
+    #if os(macOS)
+    private func moveSelection(down: Bool) {
+        guard preview == nil, var index = path.last else { return }
+        var next = path
+        var node = item
+        if down {
+            if expanded.contains(path), item.numberOfChildren > 0 {
+                guard let child = item.child(at: 0) else { return }
+                node = child
+                next.append(0)
+            } else {
+                // Climb until a following sibling exists.
+                while true {
+                    guard let parent = node.parent else { return }
+                    if index + 1 < parent.numberOfChildren {
+                        guard let sibling = parent.child(at: index + 1) else { return }
+                        node = sibling
+                        next[next.count - 1] = index + 1
+                        break
+                    }
+                    next.removeLast()
+                    guard let ancestorIndex = next.last else { return }
+                    node = parent
+                    index = ancestorIndex
+                }
+            }
+        } else if index == 0 {
+            guard next.count > 1, let parent = node.parent else { return }
+            node = parent
+            next.removeLast()
+        } else {
+            guard let previous = node.parent?.child(at: index - 1) else { return }
+            node = previous
+            next[next.count - 1] = index - 1
+            while expanded.contains(next), node.numberOfChildren > 0 {
+                let last = node.numberOfChildren - 1
+                guard let child = node.child(at: last) else { return }
+                next.append(last)
+                node = child
+            }
+        }
+        select(node, at: next)
+    }
+    #endif
+
+    private func select(_ node: PDFOutline, at path: [Int]) {
+        selection = path
+        #if os(macOS)
+        focus.wrappedValue = path
+        #endif
+        guard let destination = node.destination, let page = destination.page,
+              let document = node.document, page.document === document,
+              (0..<document.pageCount).contains(document.index(for: page)) else { return }
+        navigate(node, destination)
+    }
 
     var body: some View {
         let destination = item.destination
@@ -11366,29 +12405,115 @@ private struct ReaderPDFOutlineItem: View {
             Spacer()
             if let label { Text(label).monospacedDigit().foregroundStyle(.secondary) }
         }
-        let button = Button {
-            if let destination { navigate(item, destination) }
-        } label: {
-            row.contentShape(Rectangle())
-        }
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(value)
-        .disabled(number == nil)
-        if item.numberOfChildren == 0 {
-            button
-                .contextMenu { if let edit { edit(item, path) } }
-        } else {
-            DisclosureGroup {
-                if number != nil { button }
-                ForEach(0..<item.numberOfChildren, id: \.self) { index in
-                    if let child = item.child(at: index) {
-                        ReaderPDFOutlineItem(item: child, path: path + [index], depth: depth + 1, edit: edit, navigate: navigate)
+        let entry = Group {
+            if let field = titleEditor(path) {
+                field
+            } else {
+                Button {
+                    if selection == path, edit != nil {
+                        rename(item, path)
+                    } else {
+                        select(item, at: path)
                     }
+                } label: {
+                    row.contentShape(.rect)
                 }
-            } label: {
-                row.accessibilityElement(children: .ignore).accessibilityLabel(Text(title)).accessibilityValue(value)
-                    .contextMenu { if let edit { edit(item, path) } }
+                .buttonStyle(.plain)
+                #if os(macOS)
+                .focusable()
+                .focused(focus, equals: path)
+                .focusEffectDisabled()
+                .task {
+                    // Let AppKit release the field editor without stealing focus from another input.
+                    guard selection == path else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, let window = NSApp.keyWindow,
+                          window.firstResponder == nil || window.firstResponder === window else { return }
+                    focus.wrappedValue = path
+                }
+                .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
+                    guard press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
+                        return .ignored
+                    }
+                    switch press.key {
+                    case .leftArrow:
+                        if item.numberOfChildren > 0, expanded.contains(path) {
+                            expanded.remove(path)
+                        } else if preview == nil, path.count > 1, let parent = item.parent {
+                            select(parent, at: Array(path.dropLast()))
+                        }
+                    case .rightArrow:
+                        guard item.numberOfChildren > 0 else { return .handled }
+                        if expanded.contains(path) {
+                            moveSelection(down: true)
+                        } else {
+                            expanded.insert(path)
+                        }
+                    default: moveSelection(down: press.key == .downArrow)
+                    }
+                    return .handled
+                }
+                .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: .down) { press in
+                    guard selection == path, edit != nil,
+                          press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
+                        return .ignored
+                    }
+                    rename(item, path)
+                    return .handled
+                }
+                #endif
+                .accessibilityLabel(Text(title))
+                .accessibilityValue(value)
+                .accessibilityAddTraits(selection == path ? .isSelected : [])
+                .disabled(number == nil && edit == nil)
+                .contextMenu { if let edit { edit(item, path) } }
             }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(selection == path ? Color.accentColor.opacity(0.19) : Color.clear, in: .rect(cornerRadius: 5))
+        #if os(macOS)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: ReaderOutlineFrames.self, value: [path: geometry.frame(in: .named("PDFOutline"))])
+            }
+        }
+        #endif
+        let count = preview?.count(item) ?? item.numberOfChildren
+        let open = expanded.contains(path)
+        HStack(spacing: 0) {
+            if count > 0 {
+                Button {
+                    if open { expanded.remove(path) } else { expanded.insert(path) }
+                } label: {
+                    Image(systemName: open ? "chevron.down" : "chevron.forward")
+                        .font(.caption.bold())
+                        .frame(width: Self.indentation, height: 22)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(open ? Text("Collapse") : Text("Expand"))
+            } else {
+                Color.clear.frame(width: Self.indentation, height: 1)
+            }
+            entry.id(path)
+        }
+        .padding(.leading, CGFloat(depth - 1) * Self.indentation)
+        if open && count > 0 {
+            ForEach(0..<count, id: \.self) { index in
+                if let child = preview?.child(item, at: index) ?? item.child(at: index) {
+                    ReaderPDFOutlineItem(item: child, path: path + [index], preview: preview,
+                                         insertionAfter: insertionAfter, depth: depth + 1,
+                                         selection: $selection, expanded: $expanded, focus: focus,
+                                         titleEditor: titleEditor, rename: rename,
+                                         edit: edit, navigate: navigate)
+                }
+            }
+        }
+        if insertionAfter == path, let field = titleEditor([]) {
+            field.padding(.horizontal, 6)
+                .padding(.leading, CGFloat(depth) * Self.indentation)
+                .id("ReaderNewOutlineEntry")
         }
     }
 }
@@ -11688,6 +12813,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
     let annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
     let textMarkup: TextMarkup?
+    let pickOutline: ((CGPoint) -> Void)?
     let selectAnnotation: ((CGPoint, Int) -> Bool)?
     let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
     let annotationCursor: ((CGPoint) -> NSCursor?)?
@@ -11705,12 +12831,14 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let turnWithArrow: ((Bool) -> Void)?
     let pansPDF: Bool
     let bookmarkCorners: [CGRect]
+    let zoomBook: ReaderBookGeneration?
     let didNavigate: () -> Void
 
     @MainActor
     final class Coordinator {
         weak var view: ReaderPDFNavigationView?
         var pane: ReaderPDFPaneContext?
+        var zoomBook: ReaderBookGeneration?
         var didNavigate: (() -> Void)?
         var turnWithArrow: ((Bool) -> Void)?
         private var pansPDF = false
@@ -11731,6 +12859,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var markupDrag: MarkupDrag?
         private var markupEdgeScroll: Task<Void, Never>?
         var textMarkup: TextMarkup?
+        var pickOutline: ((CGPoint) -> Void)?
         var selectAnnotation: ((CGPoint, Int) -> Bool)?
         var dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)?
         var annotationCursor: ((CGPoint) -> NSCursor?)?
@@ -11810,6 +12939,11 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                         default: break
                         }
                     }
+                    if event.type == .leftMouseDown, let pickOutline, let pdf = self.view,
+                       let point = textClickPoint(event, view: pdf) {
+                        if event.clickCount == 2 { pickOutline(point) }
+                        return nil
+                    }
                     if event.type == .leftMouseDown, !pansPDF, eraserCursor == nil, clicksEditableFormField(event) {
                         // Let PDFKit end the previous field and focus the clicked one in the same event.
                         ocrMouseDown = nil
@@ -11845,13 +12979,13 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         }
 
         private func handleAnnotationHover(_ event: NSEvent) -> Bool {
-            guard eraserCursor != nil || suppressDetectedDataHover,
+            guard pickOutline != nil || eraserCursor != nil || suppressDetectedDataHover,
                   let view, let window = view.window, event.window === window, window.isKeyWindow,
                   !view.isHiddenOrHasHiddenAncestor else { return false }
             switch event.type {
             case .mouseEntered, .mouseMoved, .cursorUpdate:
                 let point = view.convert(event.locationInWindow, from: nil)
-                if eraserCursor != nil { return refreshViewportCursor(at: point, in: view) }
+                if pickOutline != nil || eraserCursor != nil { return refreshViewportCursor(at: point, in: view) }
                 guard view.bounds.contains(point), acceptsPagePointer(at: point, in: view) else { return false }
                 // Resolve the annotation cursor before PDFKit can present a detected time or date.
                 refreshAnnotationCursor(at: event.locationInWindow)
@@ -11910,6 +13044,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 applyAnnotationCursor(.closedHand)
                 return true
             }
+            if pickOutline != nil, acceptsPagePointer(at: point, in: view) {
+                applyAnnotationCursor(ReaderPDFToolCursor.outlineDestination)
+                return true
+            }
             guard let cursor = eraserCursor ?? (pansPDF ? .openHand : nil),
                   view.bounds.contains(point), isPagePointer(at: point, in: view) else { return false }
             applyAnnotationCursor(cursor)
@@ -11954,6 +13092,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             pane?.activate()
             if event.magnification != 0 {
                 view.setReadingZoom(view.scaleFactor * (1 + event.magnification))
+                if let zoomBook { view.saveReadingZoom(for: zoomBook) }
             }
             return true
         }
@@ -12010,13 +13149,13 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .leftMouseDragged:
                 guard let origin = panPoint else { return false }
                 let point = event.locationInWindow
-                view.panReadingViewport(by: CGSize(width: point.x - origin.x, height: origin.y - point.y))
+                view.panReadingViewport(by: CGSize(width: point.x - origin.x, height: origin.y - point.y),
+                                        willNavigate: didNavigate)
                 panPoint = point
                 return true
             case .leftMouseUp:
                 guard panPoint != nil else { return false }
                 endPan()
-                didNavigate?()
                 return true
             case .keyDown where event.keyCode == 53 && pansPDF:
                 endPan()
@@ -12352,6 +13491,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.findRecognizedWord = findRecognizedWord
         view.annotateSelection = annotateSelection
         context.coordinator.textMarkup = textMarkup
+        context.coordinator.pickOutline = pickOutline
         context.coordinator.selectAnnotation = selectAnnotation
         context.coordinator.dragNote = dragNote
         context.coordinator.annotationCursor = annotationCursor
@@ -12367,6 +13507,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.selectsReaderWords = selectsReaderWords
         let erasing = eraserCursor != nil
         if view.isInMarkupMode != erasing { view.isInMarkupMode = erasing }
+        context.coordinator.zoomBook = zoomBook
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkCorners: bookmarkCorners)
     }
@@ -12382,6 +13523,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.annotateSelection = nil
         coordinator.textMarkup = nil
         view.previewOCRMarkup = nil
+        coordinator.pickOutline = nil
         coordinator.selectAnnotation = nil
         coordinator.dragNote = nil
         coordinator.annotationCursor = nil

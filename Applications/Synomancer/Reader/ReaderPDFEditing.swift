@@ -4,6 +4,7 @@ import PDFKit
 
 enum ReaderPDFEditing {
     enum Change {
+        case resize(Set<String>, CGSize)
         case rotate(Set<String>, Int)
         case delete(Set<String>)
         case move(Set<String>, Direction)
@@ -23,11 +24,44 @@ enum ReaderPDFEditing {
     enum OutlineEdit: Codable, Sendable {
         enum Movement: String, Codable, Sendable { case up, down, indent, outdent }
 
-        case add(label: String, pageID: String)
+        case add(label: String, pageID: String, after: [Int]? = nil)
         case rename(path: [Int], expected: String?, label: String)
         case delete(path: [Int], expected: String?)
-        case retarget(path: [Int], expected: String?, pageID: String)
+        case retarget(path: [Int], expected: String?, pageID: String, point: CGPoint? = nil)
+        case relocate(OutlineMove)
         case move(path: [Int], expected: String?, direction: Movement)
+    }
+
+    // Both paths and the insertion slot refer to the tree before removal.
+    struct OutlineMove: Codable, Sendable {
+        let path: [Int]
+        let expected: String?
+        let parent: [Int]
+        let index: Int
+
+        // Keep expanded branches attached to their original entries across both index shifts.
+        func updatedPath(_ old: [Int]) -> [Int] {
+            guard let resultPath else { return old }
+            if old.starts(with: path) { return resultPath + old.dropFirst(path.count) }
+            var updated = old
+            for (prefix, delta) in [(path, -1), (resultPath, 1)] {
+                let depth = prefix.count - 1
+                if updated.count > depth, updated.starts(with: prefix.dropLast()), updated[depth] >= prefix[depth] {
+                    updated[depth] += delta
+                }
+            }
+            return updated
+        }
+
+        var resultPath: [Int]? {
+            guard let source = path.last, !parent.starts(with: path), parent.count < 256 else { return nil }
+            var result = parent + [index]
+            let depth = path.count - 1
+            if result.count > depth, result.starts(with: path.dropLast()), result[depth] > source {
+                result[depth] -= 1
+            }
+            return result == path ? nil : result
+        }
     }
 
     struct OutlineTarget {
@@ -53,7 +87,7 @@ enum ReaderPDFEditing {
 
     static func outlineTargets(in document: PDFDocument, before edit: OutlineEdit) -> [ObjectIdentifier: OutlineTarget] {
         let authored = ReaderPDFAuthoredDestinations(document)
-        let replaced: [Int]? = if case .retarget(let path, _, _) = edit { path } else { nil }
+        let replaced: [Int]? = if case .retarget(let path, _, _, _) = edit { path } else { nil }
         var result: [ObjectIdentifier: OutlineTarget] = [:]
         walkOutline(of: document) { item, path in
             guard path != replaced, let page = item.destination?.page,
@@ -128,6 +162,7 @@ enum ReaderPDFEditing {
 
     enum Command: Codable, Sendable {
         case saveForm
+        case resize(Set<String>, CGSize)
         case rotate(Set<String>, Int)
         case delete(Set<String>)
         case move(Set<String>, Direction)
@@ -143,7 +178,7 @@ enum ReaderPDFEditing {
 
         var hasPreparedPageContent: Bool {
             switch self {
-            case .translate, .bodyText, .image: true
+            case .resize, .translate, .bodyText, .image: true
             default: false
             }
         }
@@ -164,6 +199,7 @@ enum ReaderPDFEditing {
     static func command(for change: Change?) -> (operation: Command, inserted: PDFDocument?) {
         switch change {
         case nil: (.saveForm, nil)
+        case .resize(let pages, let size): (.resize(pages, size), nil)
         case .rotate(let pages, let degrees): (.rotate(pages, degrees), nil)
         case .delete(let pages): (.delete(pages), nil)
         case .move(let pages, let direction): (.move(pages, direction), nil)
@@ -198,7 +234,7 @@ enum ReaderPDFEditing {
         case .retain(let pages): change = .retain(pages)
         case .link(let edit): change = .link(edit)
         case .outline(let edit): change = .outline(edit)
-        case .translate, .bodyText, .image:
+        case .resize, .translate, .bodyText, .image:
             guard !isProtected(document), document.allowsDocumentChanges, document.pageCount == pageIDs.count
             else { throw ReaderFailure.unsupportedPDFEdit }
             return pageIDs
@@ -614,7 +650,7 @@ enum ReaderPDFEditing {
             updated = retained
         case .retain(let ids):
             return try apply(.delete(Set(pageIDs).subtracting(ids)), document: document, pageIDs: pageIDs)
-        case .translate, .bodyText, .image:
+        case .resize, .translate, .bodyText, .image:
             throw ReaderFailure.unsupportedPDFEdit
         case .link(let edit):
             try ReaderPDFPageContent.addLink(edit, to: document, pageIDs: pageIDs)
@@ -689,11 +725,16 @@ enum ReaderPDFEditing {
     private static func applyOutline(_ edit: OutlineEdit, in document: PDFDocument, pageIDs: [String]) throws {
         guard document.allowsDocumentChanges else { throw ReaderFailure.unsupportedPDFEdit }
 
-        func destination(_ pageID: String) throws -> PDFDestination {
+        func destination(_ pageID: String, at point: CGPoint? = nil) throws -> PDFDestination {
             guard let index = pageIDs.firstIndex(of: pageID), let page = document.page(at: index)
             else { throw ReaderFailure.unsupportedPDFEdit }
-            let point = page.bounds(for: .cropBox)
-            return PDFDestination(page: page, at: CGPoint(x: point.minX, y: point.maxY))
+            let box = page.bounds(for: .cropBox)
+            if let point {
+                guard point.x.isFinite, point.y.isFinite, box.insetBy(dx: -0.01, dy: -0.01).contains(point)
+                else { throw ReaderFailure.unsupportedPDFEdit }
+                return PDFDestination(page: page, at: point)
+            }
+            return PDFDestination(page: page, at: CGPoint(x: box.minX, y: box.maxY))
         }
 
         func title(_ label: String) throws -> String {
@@ -704,8 +745,8 @@ enum ReaderPDFEditing {
             return trimmed
         }
 
-        func target(_ path: [Int], matching label: String?) throws -> PDFOutline {
-            guard !path.isEmpty, path.count <= 256,
+        func node(_ path: [Int]) throws -> PDFOutline {
+            guard path.count <= 256,
                   let root = document.outlineRoot else { throw ReaderFailure.unsupportedPDFEdit }
             var item = root
             for index in path {
@@ -714,26 +755,43 @@ enum ReaderPDFEditing {
                 }
                 item = child
             }
-            guard item.label == label else { throw ReaderFailure.unsupportedPDFEdit }
+            return item
+        }
+        func target(_ path: [Int], matching label: String?) throws -> PDFOutline {
+            let item = try node(path)
+            guard !path.isEmpty, item.label == label else { throw ReaderFailure.unsupportedPDFEdit }
             return item
         }
 
         switch edit {
-        case .add(let label, let pageID):
+        case .add(let label, let pageID, let after):
             let root = document.outlineRoot ?? PDFOutline()
             let item = PDFOutline()
             item.label = try title(label)
             item.destination = try destination(pageID)
-            root.insertChild(item, at: root.numberOfChildren)
-            if document.outlineRoot == nil { document.outlineRoot = root }
+            if let after {
+                let previous = try node(after)
+                guard !after.isEmpty, let parent = previous.parent else { throw ReaderFailure.unsupportedPDFEdit }
+                parent.insertChild(item, at: previous.index + 1)
+            } else {
+                root.insertChild(item, at: root.numberOfChildren)
+                if document.outlineRoot == nil { document.outlineRoot = root }
+            }
         case .rename(let path, let expected, let label):
             let item = try target(path, matching: expected)
             item.label = try title(label)
         case .delete(let path, let expected):
             try target(path, matching: expected).removeFromParent()
-        case .retarget(let path, let expected, let pageID):
+        case .retarget(let path, let expected, let pageID, let point):
             let item = try target(path, matching: expected)
-            item.destination = try destination(pageID)
+            item.destination = try destination(pageID, at: point)
+        case .relocate(let move):
+            let item = try target(move.path, matching: move.expected)
+            guard let slot = move.resultPath?.last else { throw ReaderFailure.unsupportedPDFEdit }
+            let parent = try node(move.parent)
+            guard (0...parent.numberOfChildren).contains(move.index) else { throw ReaderFailure.unsupportedPDFEdit }
+            item.removeFromParent()
+            parent.insertChild(item, at: slot)
         case .move(let path, let expected, let direction):
             let item = try target(path, matching: expected)
             guard let parent = item.parent else { throw ReaderFailure.unsupportedPDFEdit }

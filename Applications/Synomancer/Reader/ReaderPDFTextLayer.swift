@@ -381,6 +381,42 @@ struct ReaderPDFOriginalNotes {
 }
 
 enum ReaderPDFExportData {
+    // Keep the queued page and annotation objects byte-for-byte intact. PDFKit can
+    // lose authored destinations or annotation names when rewriting a whole book.
+    static func insertingOutline(in input: URL, title: String, pageIndex: Int, after: [Int]?,
+                                 expected: [ReaderPDFEditing.OutlineEntry]) throws -> Data {
+        let source = try Data(contentsOf: input, options: .mappedIfSafe)
+        var output = try IncrementalPDF(source: source)
+        guard let box = PDFDocument(data: source)?.page(at: pageIndex)?.bounds(for: .cropBox),
+              box.minX.isFinite, box.maxY.isFinite else { throw ReaderFailure.unsupportedPDFEdit }
+        try output.insertOutline(title: title, pageIndex: pageIndex, after: after, topLeft: CGPoint(x: box.minX, y: box.maxY))
+        let data = try output.finish()
+        guard let check = PDFDocument(data: data), ReaderPDFEditing.outlineEntries(in: check) == expected
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        return data
+    }
+
+    static func resizePages(_ ids: Set<String>, in pageIDs: [String], to size: CGSize, file: URL) throws {
+        let data = try Data(contentsOf: file)
+        guard !ids.isEmpty, ids.isSubset(of: pageIDs), (1...14400).contains(size.width),
+              (1...14400).contains(size.height), let pdf = PDFDocument(data: data), pdf.pageCount == pageIDs.count
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        var output = try IncrementalPDF(source: data)
+        let pages = try output.pages()
+        guard pages.count == pageIDs.count else { throw ReaderFailure.unsupportedPDFEdit }
+        for (index, id) in pageIDs.enumerated() where ids.contains(id) {
+            try Task.checkCancellation()
+            guard let page = pdf.page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
+            let target = page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+            try output.resize(pages[index], crop: page.bounds(for: .cropBox), size: target)
+        }
+        let result = try output.finish()
+        guard let check = PDFDocument(data: result), check.pageCount == pageIDs.count else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        try result.write(to: file, options: .atomic)
+    }
+
     static func isolatingForms(in incoming: PDFDocument, from destination: PDFDocument) throws -> PDFDocument {
         try isolatingForms(in: incoming, avoiding: formRoots(in: destination))
     }
@@ -2072,6 +2108,73 @@ private struct IncrementalPDF {
             """.utf8))
     }
 
+    // Wrap the original streams so text, fonts, images and vector paths stay intact.
+    mutating func resize(_ page: Page, crop: CGRect, size: CGSize) throws {
+        let scale = min(size.width / crop.width, size.height / crop.height)
+        let dx = size.width / 2 - crop.midX * scale
+        let dy = size.height / 2 - crop.midY * scale
+        guard scale.isFinite, scale > 0, dx.isFinite, dy.isFinite else { throw ReaderFailure.unsupportedPDFEdit }
+        func number(_ value: CGFloat) -> String {
+            String(format: "%.8f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
+        }
+        var entries = page.entries.mapValues(raw)
+        let box = Data("[0 0 \(number(size.width)) \(number(size.height))]".utf8)
+        entries["MediaBox"] = box
+        entries["CropBox"] = box
+        for key in ["TrimBox", "BleedBox", "ArtBox"] { entries.removeValue(forKey: key) }
+        if let contents = page.entries["Contents"] {
+            let matrix = "\(number(scale)) 0 0 \(number(scale)) \(number(dx)) \(number(dy)) cm"
+            let clip = "\(number(crop.minX)) \(number(crop.minY)) \(number(crop.width)) \(number(crop.height)) re W n"
+            let start = append(stream("q\n\(matrix)\n\(clip)\n"))
+            let end = append(stream("\nQ\n"))
+            var sequence = Data("[\(start.token) ".utf8)
+            if case .array(let items) = try resolved(contents).kind {
+                for item in items { sequence.append(raw(item)); sequence.append(32) }
+            } else {
+                guard case .reference = contents.kind else { throw ReaderFailure.unsupportedPDFEdit }
+                sequence.append(raw(contents))
+            }
+            sequence.append(Data(" \(end.token)]".utf8))
+            entries["Contents"] = sequence
+        }
+
+        // Annotations are in page space, outside the content stream's graphics state.
+        func coordinates(_ value: PDFValue) throws -> Data {
+            guard case .array(let values) = try resolved(value).kind, values.count.isMultiple(of: 2)
+            else { throw ReaderFailure.unsupportedPDFEdit }
+            let result = try values.enumerated().map { index, item in
+                guard let v = Double(String(decoding: raw(try resolved(item)), as: UTF8.self)), v.isFinite
+                else { throw ReaderFailure.unsupportedPDFEdit }
+                return number(CGFloat(v) * scale + (index.isMultiple(of: 2) ? dx : dy))
+            }
+            return Data("[\(result.joined(separator: " "))]".utf8)
+        }
+        if let annots = page.entries["Annots"], case .array(let items) = try resolved(annots).kind {
+            var array = Data("[".utf8)
+            for item in items {
+                let annotation = try dictionary(item)
+                var fields = annotation.mapValues(raw)
+                for key in ["Rect", "QuadPoints", "Vertices", "L", "CL"] {
+                    if let value = annotation[key] { fields[key] = try coordinates(value) }
+                }
+                if let ink = annotation["InkList"], case .array(let paths) = try resolved(ink).kind {
+                    var strokes = Data("[".utf8)
+                    for path in paths { strokes.append(try coordinates(path)) }
+                    strokes.append(93)
+                    fields["InkList"] = strokes
+                }
+                if case .reference(let reference) = item.kind {
+                    appended[reference] = serialize(fields)
+                    array.append(raw(item))
+                } else { array.append(serialize(fields)) }
+                array.append(32)
+            }
+            array.append(93)
+            entries["Annots"] = array
+        }
+        appended[page.reference] = serialize(entries)
+    }
+
     mutating func attach(_ text: String, font: PDFObjectReference, named name: String, to page: Page) throws {
         var resources = try page.resources.map { try dictionary($0) }?.mapValues(raw) ?? [:]
         var fonts: [String: Data] = [:]
@@ -2903,10 +3006,14 @@ private struct IncrementalPDF {
 
     fileprivate mutating func restorePageLinks(_ links: [Int: [ReaderPDFInsertedPages.Link]]) throws {
         let pages = try pages()
+        // PDFKit can preserve a named GoTo instead of emitting a page reference.
+        // Resolve it against the written document so the same target checks apply.
+        var written: PDFDocument?
         for (index, expected) in links.sorted(by: { $0.key < $1.key }) {
             try Task.checkCancellation()
             guard pages.indices.contains(index), let entry = pages[index].entries["Annots"],
                   case .array(let annotations) = try resolved(entry).kind else { throw ReaderFailure.unsupportedPDFEdit }
+            var writtenAnnotations: [PDFAnnotation]?
             let candidates = try annotations.enumerated().compactMap {
                 ordinal, annotation -> (ordinal: Int, bounds: CGRect, target: PDFObjectReference?)? in
                 let fields = try dictionary(annotation)
@@ -2916,8 +3023,21 @@ private struct IncrementalPDF {
                     guard let values = try? dictionary(action), matchesName(values["S"], "GoTo") else { return nil }
                     destination = values["D"]
                 } else { destination = fields["Dest"] }
-                guard let destination, case .array(let coordinates) = try resolved(destination).kind,
-                      let first = coordinates.first else { return nil }
+                guard let destination else { return nil }
+                let value = try resolved(destination)
+                switch value.kind {
+                case .name, .scalar:
+                    if written == nil { written = PDFDocument(data: source) }
+                    guard let written, written.pageCount == pages.count else { return nil }
+                    if writtenAnnotations == nil { writtenAnnotations = written.page(at: index)?.annotations }
+                    guard let items = writtenAnnotations, items.indices.contains(ordinal), items[ordinal].bounds.matches(bounds),
+                          let page = items[ordinal].destination?.page, page.document === written else { return nil }
+                    let target = written.index(for: page)
+                    guard pages.indices.contains(target) else { return nil }
+                    return (ordinal, bounds, pages[target].reference)
+                default: break
+                }
+                guard case .array(let coordinates) = value.kind, let first = coordinates.first else { return nil }
                 if case .reference(let target) = first.kind { return (ordinal, bounds, target) }
                 // PDFKit can emit a placeholder name and omit the nulls in an authored XYZ array.
                 if case .name = first.kind, (2..<5).contains(coordinates.count), matchesName(coordinates[1], "XYZ") {
@@ -2965,6 +3085,93 @@ private struct IncrementalPDF {
                 fields["Annots"] = array
                 appended[pages[index].reference] = serialize(fields)
             }
+        }
+    }
+
+    mutating func insertOutline(title: String, pageIndex: Int, after: [Int]?, topLeft: CGPoint) throws {
+        let pages = try pages()
+        guard pages.indices.contains(pageIndex), let catalog = trailer["Root"], trailer["Encrypt"] == nil else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var parent: PDFObjectReference
+        var fields: [String: PDFValue]
+        if let outlines = try dictionary(catalog)["Outlines"] {
+            guard case .reference(let root) = outlines.kind else { throw ReaderFailure.unsupportedPDFEdit }
+            parent = root
+            fields = try dictionary(outlines)
+        } else {
+            parent = append(Data())
+            try setCatalogValue(Data(parent.token.utf8), for: "Outlines")
+            fields = [:]
+        }
+        var ancestors: [(PDFObjectReference, [String: PDFValue])] = []
+        var previous = fields["Last"]
+        if let after {
+            guard !after.isEmpty, after.allSatisfy({ $0 >= 0 }) else { throw ReaderFailure.unsupportedPDFEdit }
+            var visited: Set<PDFObjectReference> = [parent]
+            for (depth, index) in after.enumerated() {
+                var sibling = fields["First"]
+                for position in 0...index {
+                    guard let value = sibling, case .reference(let ref) = value.kind,
+                          visited.insert(ref).inserted else { throw ReaderFailure.unsupportedPDFEdit }
+                    let node = try dictionary(value)
+                    if position < index {
+                        sibling = node["Next"]
+                    } else if depth == after.count - 1 {
+                        previous = value
+                    } else {
+                        ancestors.append((parent, fields))
+                        parent = ref
+                        fields = node
+                    }
+                }
+            }
+        }
+        var updated = fields.mapValues(raw)
+        if ancestors.isEmpty { updated["Type"] = Data("/Outlines".utf8) }
+        let point = String(format: "%.6f %.6f", locale: Locale(identifier: "en_US_POSIX"), Double(topLeft.x), Double(topLeft.y))
+        var item = ["Title": pdfTextString(title), "Parent": Data(parent.token.utf8),
+                    "Dest": Data("[\(pages[pageIndex].reference.token) /XYZ \(point) null]".utf8)]
+        let entry = append(Data())
+        let token = Data(entry.token.utf8)
+        if let previous {
+            guard fields["First"] != nil, case .reference(let ref) = previous.kind, ref != parent else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            let sibling = try dictionary(previous)
+            var preceding = sibling.mapValues(raw)
+            preceding["Next"] = token
+            appended[ref] = serialize(preceding)
+            item["Prev"] = raw(previous)
+            if let next = sibling["Next"] {
+                guard case .reference(let nextRef) = next.kind, nextRef != parent, nextRef != ref else {
+                    throw ReaderFailure.unsupportedPDFEdit
+                }
+                var following = try dictionary(next).mapValues(raw)
+                following["Prev"] = token
+                appended[nextRef] = serialize(following)
+                item["Next"] = raw(next)
+            }
+        } else {
+            guard fields["First"] == nil else { throw ReaderFailure.unsupportedPDFEdit }
+            updated["First"] = token
+        }
+        if item["Next"] == nil { updated["Last"] = token }
+        appended[entry] = serialize(item)
+        // /Count is negative on collapsed branches. A new descendant only
+        // increases the visible count up to the first collapsed ancestor.
+        while true {
+            var collapsed = false
+            if let count = fields["Count"], case .integer(let n) = count.kind, n > Int.min, n < Int.max {
+                collapsed = n < 0
+                updated["Count"] = Data(String(collapsed ? n - 1 : n + 1).utf8)
+            } else if fields["First"] == nil {
+                updated["Count"] = Data("1".utf8)
+            }
+            appended[parent] = serialize(updated)
+            guard !collapsed, let ancestor = ancestors.popLast() else { break }
+            (parent, fields) = ancestor
+            updated = fields.mapValues(raw)
         }
     }
 

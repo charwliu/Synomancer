@@ -84,7 +84,7 @@ struct MenuBarControlView: View {
 
 extension MenuBarControlView {
     static let icon: Image = {
-        guard let image = NSImage(named: "logo-nobg")?.copy() as? NSImage,
+        guard let image = NSApplication.shared.applicationIconImage?.copy() as? NSImage,
               image.size.width > 0, image.size.height > 0 else {
             return Image(systemName: "sparkles")
         }

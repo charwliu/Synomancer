@@ -2824,15 +2824,31 @@ extension ReaderDatabase {
         try transaction { try deleteSearchIndexes(matching: document.matchingVersions) }
     }
 
+    func pdfSearchPages(_ query: String, in document: ReaderSearchDocument,
+                        options: ReaderSearchOptions) throws -> ReaderPDFMatchSummary<Int, ReaderSearchHit> {
+        try prepareSearchSchema()
+        var pages = ReaderPDFMatchSummary<Int, ReaderSearchHit>()
+        try scanSearchPassages(query, corpus: document.key, unit: nil) { unit, passage, source in
+            _ = ReaderSearchText.hits(in: source.text, normalizedQuery: query, unit: unit, passage: passage,
+                                      limit: .max, removingLayout: source.layoutRemovals, pdfGeometry: source.pdfGeometry, options: options) { hit in
+                pages.record(hit, on: unit)
+                return false
+            }
+            return true
+        }
+        return pages
+    }
+
     func searchIndexedText(_ query: String, in document: ReaderSearchDocument,
-                           unit: Int?, limit: Int, firstInPassage: Bool = false) throws -> [ReaderSearchHit] {
+                           unit: Int?, limit: Int, firstInPassage: Bool = false,
+                           options: ReaderSearchOptions = .init()) throws -> [ReaderSearchHit] {
         guard !query.isEmpty, limit > 0 else { return [] }
         try prepareSearchSchema()
         var hits: [ReaderSearchHit] = []
         try scanSearchPassages(query, corpus: document.key, unit: unit) { unit, passage, source in
             hits += ReaderSearchText.hits(in: source.text, normalizedQuery: query, unit: unit, passage: passage,
                                           limit: firstInPassage ? 1 : limit - hits.count,
-                                          removingLayout: source.layoutRemovals, pdfGeometry: source.pdfGeometry)
+                                          removingLayout: source.layoutRemovals, pdfGeometry: source.pdfGeometry, options: options)
             return hits.count < limit
         }
         return hits

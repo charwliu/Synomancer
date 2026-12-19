@@ -724,6 +724,7 @@ struct ReaderLibraryView: View {
             }
         }
         .environment(\.readerUsesNativeEbookTitlebar, ebookWindowID != nil)
+        .modifier(ReaderPDFWindowAppearance(active: isPDFReader))
         .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
                                             showsWorkspaceTitle: ebookWindowID == nil && showsWorkspaceTitle,
                                             showsTabs: ebookWindowID == nil && snapshotRevision == cloud.libraryRevision,
@@ -2275,6 +2276,8 @@ struct ReaderLibraryView: View {
                 do {
                     _ = try await library.commitPDFEdit(edit)
                     resumed = true
+                    NotificationCenter.default.post(name: .readerPDFEditsChanged, object: edit.scope.bookID)
+                } catch ReaderFailure.unsupportedPDFEdit where edit.editsOutline {
                     NotificationCenter.default.post(name: .readerPDFEditsChanged, object: edit.scope.bookID)
                 } catch ReaderFailure.missingBook {
                     // A recently deleted PDF can resume its edit after restoring the book.

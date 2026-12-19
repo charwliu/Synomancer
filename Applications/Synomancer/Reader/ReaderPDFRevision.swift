@@ -72,6 +72,12 @@ struct ReaderPendingPDFEdit: Codable, Identifiable, Sendable {
     let createdAt: Date
     var embeddedAnnotations: [ReaderPDFEmbeddedAnnotation]?
     var prepared: ReaderPDFRevision?
+    var requiresManualRetry: Bool?
+
+    var editsOutline: Bool {
+        if case .outline = command { return true }
+        return false
+    }
     // Local queue only. Never serialize folder authorization into a synced revision.
     var destination: Destination?
 

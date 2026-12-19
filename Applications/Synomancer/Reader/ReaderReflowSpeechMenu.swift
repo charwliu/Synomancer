@@ -1,5 +1,67 @@
 import SwiftUI
 
+struct ReaderSpeechActions: Equatable, Sendable {
+    let sessionID: UUID
+    var readHere: ReaderCommandActions.Action?
+    var readSelection: ReaderCommandActions.Action?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessionID == rhs.sessionID && (lhs.readHere != nil) == (rhs.readHere != nil)
+            && (lhs.readSelection != nil) == (rhs.readSelection != nil)
+    }
+}
+
+extension ReaderReflowSession {
+    var readingActions: ReaderSpeechActions {
+        var actions = ReaderSpeechActions(sessionID: speechID, readHere: { self.readAloud() })
+        if selectedLocation?.selector != nil {
+            actions.readSelection = {
+                if let selector = self.selectedLocation?.selector { self.readAloud(selection: selector) }
+            }
+        }
+        return actions
+    }
+}
+
+struct ReaderSpeechMenuItems: View {
+    let actions: ReaderSpeechActions?
+    @ObservedObject private var speech = SpeechSynthesizer.shared
+
+    var body: some View {
+        Button("Read from Here", systemImage: "play") { actions?.readHere?() }
+            .disabled(actions?.readHere == nil)
+        Button("Read Selection", systemImage: "text.cursor") { actions?.readSelection?() }
+            .disabled(actions?.readSelection == nil)
+        if let id = actions?.sessionID, speech.isReading(for: id) {
+            Divider()
+            if speech.readingError(for: id) != nil {
+                Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: id) }
+            }
+            if speech.isReaderPaused {
+                Button("Resume", systemImage: "play") { speech.continueReading(for: id) }
+            } else {
+                Button("Pause", systemImage: "pause") { speech.pauseReading(for: id) }
+            }
+            Button("Stop Reading", systemImage: "stop") { speech.stopReading(for: id) }
+        }
+        Divider()
+        Menu("Playback Speed (\(speech.readingSpeed.title))", systemImage: "speedometer") {
+            ForEach(ReaderPlaybackSpeed.allCases, id: \.self) { speed in
+                Button {
+                    speech.setReadingSpeed(speed)
+                } label: {
+                    if speed == speech.readingSpeed {
+                        Label { Text(verbatim: speed.title) } icon: { Image(systemName: "checkmark") }
+                    } else {
+                        Text(verbatim: speed.title)
+                    }
+                }
+            }
+        }
+        .disabled(actions == nil)
+    }
+}
+
 struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
     let session: Session
     var round = false
@@ -9,23 +71,7 @@ struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
         let playing = speech.isReading(for: session.speechID)
         let symbol = playing ? "speaker.wave.2.fill" : "speaker.wave.2"
         Menu {
-            Button("Read from Here", systemImage: "play") { session.readAloud() }
-            Button("Read Selection", systemImage: "text.cursor") {
-                if let selector = session.selectedLocation?.selector { session.readAloud(selection: selector) }
-            }
-            .disabled(session.selectedLocation?.selector == nil)
-            if playing {
-                Divider()
-                if speech.readingError(for: session.speechID) != nil {
-                    Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: session.speechID) }
-                }
-                if speech.isReaderPaused {
-                    Button("Resume", systemImage: "play") { speech.continueReading(for: session.speechID) }
-                } else {
-                    Button("Pause", systemImage: "pause") { speech.pauseReading(for: session.speechID) }
-                }
-                Button("Stop Reading", systemImage: "stop") { session.stopReading() }
-            }
+            ReaderSpeechMenuItems(actions: session.readingActions)
         } label: {
             if round {
                 ReaderRoundButtonLabel(symbol: symbol).accessibilityLabel("Read Aloud")
