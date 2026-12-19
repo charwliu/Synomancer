@@ -59,7 +59,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
 
     private var preparation: Preparation?
     private var streaming: Preparation?
-    private var streamSession: KernStrideSpeechSession?
+    private var streamSession: (any SpeechSynthesisSession)?
     private var pcmPlayback: ReaderPCMPlayback?
     private var playingFile: NativeSpeechAudio?
     private var player: AVAudioPlayer?
@@ -125,7 +125,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         preparation = pending
         switch backend {
         case .native: renderNative(pending)
-        case .kernStrideSystem, .kernStrideQwen: prepareStream(pending)
+        case .kernStrideSystem, .kernStrideQwen, .localQwen: prepareStream(pending)
         }
     }
 
@@ -156,15 +156,15 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
                     guard let self, let pending else { throw CancellationError() }
                     try await self.acceptStream(chunk, for: pending)
                 }
-                if backend == .kernStrideQwen {
+                if backend.usesQwen {
                     let profile = LocalTTSService.profile(text: utterance.speechString,
                         voiceLanguage: utterance.voice?.language, in: preferences)
                     try await session.speak(text: utterance.speechString, language: profile.language,
                                             speaker: profile.speaker, consume: consume)
                 } else {
                     let voice = utterance.voice ?? AVSpeechSynthesisVoice(language: nil)
-                    try await session.speakSystem(text: utterance.speechString, locale: voice?.language ?? "en-US",
-                                                  voice: voice?.identifier ?? "", consume: consume)
+                    try await session.speak(text: utterance.speechString, language: voice?.language ?? "en-US",
+                                            speaker: voice?.identifier ?? "", consume: consume)
                 }
                 guard !Task.isCancelled else { return }
                 pending.streamFinished = true
@@ -177,11 +177,11 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         }
     }
 
-    private func speechSession(for pending: Preparation) async throws -> KernStrideSpeechSession {
+    private func speechSession(for pending: Preparation) async throws -> any SpeechSynthesisSession {
         if let streamSession { return streamSession }
-        let opened: KernStrideSpeechSession
-        if backend == .kernStrideQwen {
-            let cache = try await SpeechCacheAccess.authorizedConfiguration(in: preferences)
+        let opened: any SpeechSynthesisSession
+        if backend.usesQwen {
+            let cache = try await SpeechCacheAccess.speechConfiguration(in: preferences)
             opened = try await LocalTTSService.shared.openSession(cache: cache)
         } else {
             opened = try KernStrideSpeechSession()
@@ -595,6 +595,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var synthesizer: any SystemSpeechSynthesizing { renderedVoice ?? nativeSynthesizer }
     private lazy var kernStrideSystem = ReaderVoice(backend: .kernStrideSystem, preferences: preferences)
     private lazy var kernStrideQwen = ReaderVoice(backend: .kernStrideQwen, preferences: preferences)
+    private lazy var localQwen = ReaderVoice(backend: .localQwen, preferences: preferences)
     private let speechDelegate = SpeechEventsDelegate()
     private let audioTeardownQueue = DispatchQueue(label: "SpeechSynthesizer.audioTeardown", qos: .userInteractive)
     private var audioEngine: AVAudioEngine?
@@ -722,7 +723,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         lastPlaybackMetrics = nil
         let backend = SpeechVoiceBackend.selection(in: preferences)
         playbackBackend = backend
-        if backend == .kernStrideQwen {
+        if backend.usesQwen {
             isGenerating = true
             generationFinished = false
             generationStatus = "Preparing Local Speech…"
@@ -739,12 +740,13 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 }
             }
             let settings = preferences
-            let profile = LocalTTSService.profile(text: text, in: settings)
             generationTask = Task { [weak self] in
                 do {
-                    let cache = try await SpeechCacheAccess.authorizedConfiguration(in: settings)
+                    let cache = try await SpeechCacheAccess.speechConfiguration(in: settings)
                     try Task.checkCancellation()
-                    let chunks = SpeechTextChunks.split(text, firstLimit: 256, limit: 256)
+                    let chunks = SpeechTextChunks.split(text, firstLimit: 256, limit: 256).flatMap {
+                        SpeechReadingVoice.runs(text: $0, language: nil, available: [])
+                    }
                     guard !chunks.isEmpty else { self?.finish(); return }
                     let session = try await LocalTTSService.shared.openSession(cache: cache)
                     defer { Task { await session.close() } }
@@ -754,8 +756,10 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                         guard let self, self.requestID == request else { return }
                         self.generationStatus = "Generating Speech \(index + 1) / \(chunks.count)…"
                         self.lastActivity = Date()
+                        let profile = LocalTTSService.profile(text: chunk.text, voiceLanguage: chunk.voice?.language,
+                                                             in: settings)
                         try await session.speak(
-                            text: chunk, language: profile.language, speaker: profile.speaker,
+                            text: chunk.text, language: profile.language, speaker: profile.speaker,
                             consume: { [weak self] chunk in
                                 try await self?.enqueue(chunk, request: request)
                             })
@@ -860,6 +864,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         case .native: reader = nativeReader
         case .kernStrideSystem: reader = kernStrideSystem
         case .kernStrideQwen: reader = kernStrideQwen
+        case .localQwen: reader = localQwen
         }
         reader.delegate = speechDelegate
         reader.playbackSpeed = Float(readingSpeed.rawValue)
@@ -1022,10 +1027,10 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: voices)
         let preferred = preferences.string(forKey: "voiceIdentifier").flatMap(AVSpeechSynthesisVoice.init(identifier:))
         return runs.flatMap { run in
-            let passages = ReaderVoice.passages(run.text, maximumBytes: playbackBackend == .kernStrideQwen ? 768 : 8192)
+            let passages = ReaderVoice.passages(run.text, maximumBytes: playbackBackend.usesQwen ? 768 : 8192)
             return passages.map { text in
                 let utterance = AVSpeechUtterance(string: text)
-                utterance.voice = SpeechReadingVoice.preferred(preferred, for: run.voice)
+                utterance.voice = playbackBackend.usesQwen ? run.voice : SpeechReadingVoice.preferred(preferred, for: run.voice)
                 utterance.volume = playbackVolume
                 return utterance
             }

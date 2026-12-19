@@ -392,15 +392,16 @@ public class Qwen3TTSModel {
                 // step exits. Notify owners when it is safe to reuse this model.
                 defer { onCompletion?() }
                 do {
-                    try self.runStreamingGeneration(
+                    try await self.synthesizeStreaming(
                         text: text,
                         language: language,
                         speaker: speaker,
                         instruct: instruct,
                         sampling: sampling,
                         streaming: streaming,
-                        languageExplicit: languageExplicit,
-                        continuation: continuation)
+                        languageExplicit: languageExplicit) { chunk in
+                            continuation.yield(chunk)
+                        }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -410,18 +411,19 @@ public class Qwen3TTSModel {
         }
     }
 
-    /// Internal streaming generation loop. Same structure as `synthesize()` but emits audio
-    /// chunks via the continuation as soon as enough frames are accumulated.
-    private func runStreamingGeneration(
+    /// Generate the next audio block after the consumer has accepted the current one.
+    /// The caller retains model ownership until synthesis and cancellation have finished.
+    public func synthesizeStreaming(
         text: String,
-        language: String,
-        speaker: String?,
-        instruct: String?,
-        sampling: SamplingConfig,
-        streaming: StreamingConfig,
+        language: String = "english",
+        speaker: String? = nil,
+        instruct: String? = nil,
+        sampling: SamplingConfig = .default,
+        streaming: StreamingConfig = .default,
         languageExplicit: Bool = false,
-        continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation
-    ) throws {
+        isolation: isolated (any Actor)? = #isolation,
+        consume: (AudioChunk) async throws -> Void
+    ) async throws {
         try Task.checkCancellation()
 
         guard let tokenizer = tokenizer else {
@@ -479,7 +481,7 @@ public class Qwen3TTSModel {
                 samples: [], sampleRate: 24000, frameIndex: 0,
                 isFinal: true,
                 elapsedTime: CFAbsoluteTimeGetCurrent() - t0)
-            continuation.yield(chunk)
+            try await consume(chunk)
             return
         }
 
@@ -522,16 +524,14 @@ public class Qwen3TTSModel {
                 frameIndex: 0,
                 isFinal: false,
                 elapsedTime: CFAbsoluteTimeGetCurrent() - t0)
-            continuation.yield(audioChunk)
+            try await consume(audioChunk)
             emittedFrames = generatedFirstCodebook.count
             nextEmitThreshold = emittedFrames + streaming.chunkFrames
         }
 
         // Autoregressive generation loop
-        try runQwen3TTSGenerationLoop(
-            1..<safeMaxTokens,
-            checkCancellation: { try Task.checkCancellation() }
-        ) { iterIdx in
+        for iterIdx in 1..<safeMaxTokens {
+            try Task.checkCancellation()
             // Text side
             let textEmbed: MLXArray
             let trailingLen = trailingTextHidden.dim(1)
@@ -602,7 +602,7 @@ public class Qwen3TTSModel {
                     frameIndex: chunkFrameStart,
                     isFinal: isFinalChunk,
                     elapsedTime: CFAbsoluteTimeGetCurrent() - t0)
-                continuation.yield(audioChunk)
+                try await consume(audioChunk)
                 if isFinalChunk { emittedFinal = true }
 
                 emittedFrames = chunkFrameEnd
@@ -610,7 +610,7 @@ public class Qwen3TTSModel {
                 nextEmitThreshold = emittedFrames + streaming.chunkFrames
             }
 
-            if isEos { return false }
+            if isEos { break }
 
             if iterIdx % 50 == 0 {
                 let estSec = Double(generatedFirstCodebook.count) / 12.5
@@ -618,7 +618,6 @@ public class Qwen3TTSModel {
                     "Streaming: \(generatedFirstCodebook.count, privacy: .public) tokens (~\(String(format: "%.1f", estSec), privacy: .public)s audio)")
             }
 
-            return true
         }
 
         let numFrames = generatedFirstCodebook.count
@@ -644,7 +643,7 @@ public class Qwen3TTSModel {
                 frameIndex: emittedFrames,
                 isFinal: true,
                 elapsedTime: CFAbsoluteTimeGetCurrent() - t0)
-            continuation.yield(audioChunk)
+            try await consume(audioChunk)
             emittedFinal = true
         }
 
@@ -657,7 +656,7 @@ public class Qwen3TTSModel {
                 frameIndex: emittedFrames,
                 isFinal: true,
                 elapsedTime: CFAbsoluteTimeGetCurrent() - t0)
-            continuation.yield(audioChunk)
+            try await consume(audioChunk)
         }
     }
 
@@ -1899,10 +1898,9 @@ public extension Qwen3TTSModel {
         try TTSWeightLoader.loadTalkerAndCodePredictorWeights(
             talker: model.talker,
             codePredictor: model.codePredictor,
+            speakerEncoder: model.speakerEncoder,
             from: modelDirectory,
             castFloat16ToBFloat16: resolvedConfiguration.talker.bits == 0)
-        try TTSWeightLoader.loadSpeakerEncoderWeights(
-            into: model.speakerEncoder, from: modelDirectory)
 
         progressHandler?(0.7, "Loading speech tokenizer decoder...")
         try TTSWeightLoader.loadSpeechTokenizerDecoderWeights(

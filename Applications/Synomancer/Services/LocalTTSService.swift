@@ -2,11 +2,14 @@ import AVFoundation
 import Foundation
 #if os(macOS)
 import Darwin
+#elseif os(iOS)
+import UIKit
 #endif
 
 enum SpeechEngine: String {
     case native
     case kernStride
+    case localQwen
 
     static let preferenceKey = "readerSpeechEngine"
 }
@@ -20,14 +23,21 @@ enum KernStrideSpeechModel: String {
 }
 
 enum SpeechVoiceBackend: Equatable {
-    case native, kernStrideSystem, kernStrideQwen
+    case native, kernStrideSystem, kernStrideQwen, localQwen
 
-    static func selection(in preferences: UserDefaults) -> Self {
+    var usesQwen: Bool { self == .kernStrideQwen || self == .localQwen }
+
+    @MainActor static func selection(in preferences: UserDefaults) -> Self {
         #if os(macOS)
         if preferences.string(forKey: SpeechEngine.preferenceKey) == SpeechEngine.kernStride.rawValue {
             let model = preferences.string(forKey: KernStrideSpeechModel.preferenceKey)
                 .flatMap(KernStrideSpeechModel.init(rawValue:)) ?? KernStrideSpeechModel.defaultSelection
             return model == .qwen3TTS ? .kernStrideQwen : .kernStrideSystem
+        }
+        #elseif os(iOS) && !targetEnvironment(simulator)
+        if UIDevice.current.userInterfaceIdiom == .pad,
+           preferences.string(forKey: SpeechEngine.preferenceKey) == SpeechEngine.localQwen.rawValue {
+            return .localQwen
         }
         #endif
         return .native
@@ -37,6 +47,12 @@ enum SpeechVoiceBackend: Equatable {
 struct AudioChunk: Sendable {
     let samples: [Float]
     let sampleRate: Int
+}
+
+protocol SpeechSynthesisSession: Actor {
+    func speak(text: String, language: String, speaker: String,
+               consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws
+    func close() async
 }
 
 actor LocalTTSService {
@@ -67,7 +83,10 @@ actor LocalTTSService {
         }
     }
 
-    func openSession(cache: SpeechCacheAccess.Configuration) throws -> KernStrideSpeechSession {
+    func openSession(cache: SpeechCacheAccess.Configuration) throws -> any SpeechSynthesisSession {
+        #if os(iOS) && !targetEnvironment(simulator)
+        return OnDeviceQwenSpeechSession(configuration: cache)
+        #else
         let root = try cache.resolve()
         let accessing = root.startAccessingSecurityScopedResource()
         do {
@@ -77,6 +96,7 @@ actor LocalTTSService {
             if accessing { root.stopAccessingSecurityScopedResource() }
             throw error
         }
+        #endif
     }
 
     func stream(text: String, language: String, speaker: String, cache: SpeechCacheAccess.Configuration,
@@ -106,7 +126,7 @@ actor LocalTTSService {
 }
 
 /// One helper per playback, with one ordered request at a time and PCM arriving before EOS.
-actor KernStrideSpeechSession {
+actor KernStrideSpeechSession: SpeechSynthesisSession {
 #if os(macOS)
     private struct Request: Encodable {
         let task: String?
@@ -132,6 +152,7 @@ actor KernStrideSpeechSession {
     private let errors: FileHandle
     private let folder: URL
     private let scopedRoot: URL?
+    private let usesSystemVoice: Bool
     private var buffered = Data()
     private var closed = false
     private var busy = false
@@ -167,6 +188,7 @@ actor KernStrideSpeechSession {
             self.errors = errors
             self.folder = folder
             self.scopedRoot = scopedRoot
+            self.usesSystemVoice = model == nil
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
@@ -175,6 +197,10 @@ actor KernStrideSpeechSession {
 
     func speak(text: String, language: String, speaker: String,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        if usesSystemVoice {
+            try await speakSystem(text: text, locale: language, voice: speaker, consume: consume)
+            return
+        }
         let locales = ["chinese": "zh-CN", "english": "en-US", "japanese": "ja-JP", "korean": "ko-KR",
                        "french": "fr-FR", "german": "de-DE", "spanish": "es-ES", "italian": "it-IT",
                        "russian": "ru-RU", "portuguese": "pt-PT"]

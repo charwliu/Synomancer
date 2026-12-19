@@ -25,6 +25,19 @@ macOS 上的书籍和聊天朗读共用「设置 → 语音 → Read Aloud」。
 
 构建签名 macOS Release 后，运行 `Tests/run-reader-speech-tests.sh` 可在 App Sandbox 中用静音输出验证两种引擎。
 
+### iPad
+
+在「设置 → 语音 → 朗读」中选择 **On-device Qwen3-TTS**，再通过 **Choose Qwen3-TTS Model Folder…**
+选择「文件」中的 CustomVoice 模型目录。目录应包含 `config.json`、`vocab.json`、模型权重和
+`speech_tokenizer/` 语音编解码权重。也可选择包含完整快照和 blobs 的 Hugging Face 缓存目录。
+系统默认使用 **Native**。模型在 iPad 本机运行，App 不会自动下载权重。
+iPad 优先在 App 容器的 `Library/Application Support/Synomancer/Local Speech Models` 查找本机模型。
+App 将这个模型目录排除在设备备份之外。恢复设备后可重新导入模型。
+也可以在朗读设置中选择文件夹。该选择仅影响本机朗读。
+
+iPad 版按顺序合成中英文，生成首批 PCM 后即可播放，播放队列满时会暂停生成下一批。
+建议使用 8-bit CustomVoice 权重。如果设备当时的可用内存仍不足，可换用更小的 CustomVoice。
+
 ## 自动朗读模式
 
 聊天工具栏的 **自动朗读** 开关，或设置 → Speech → Read Aloud → **自动朗读**，

@@ -21,10 +21,11 @@ public enum TTSWeightLoader {
     public static func loadTalkerAndCodePredictorWeights(
         talker: TalkerModel,
         codePredictor: CodePredictorModel,
+        speakerEncoder: SpeakerEncoder? = nil,
         from directory: URL,
         castFloat16ToBFloat16: Bool = false
     ) throws {
-        var allWeights = try CommonWeightLoader.loadAllSafetensors(from: directory)
+        let allWeights = try CommonWeightLoader.loadAllSafetensors(from: directory)
         logLoad("Loaded \(allWeights.count) weights from safetensors")
 
         // The talker's cached incremental decode is numerically unstable in
@@ -32,20 +33,15 @@ public enum TTSWeightLoader {
         // and EOS never fires). Upstream runs bfloat16, and the quantized
         // bundles keep their float tensors in bfloat16 — only unquantized
         // float16 exports hit this, so promote them to bfloat16 at load.
-        if castFloat16ToBFloat16 {
-            for (key, value) in allWeights where value.dtype == .float16 {
-                allWeights[key] = value.asType(.bfloat16)
-            }
-        }
-
         // Split into talker and code predictor weights
         var talkerWeights: [String: MLXArray] = [:]
         var cpWeights: [String: MLXArray] = [:]
-        for (key, value) in allWeights {
+        for (key, weight) in allWeights where key.hasPrefix("talker.") {
+            let value = castFloat16ToBFloat16 && weight.dtype == .float16 ? weight.asType(.bfloat16) : weight
             if key.hasPrefix("talker.code_predictor.") {
                 let strippedKey = String(key.dropFirst("talker.code_predictor.".count))
                 cpWeights[strippedKey] = value
-            } else if key.hasPrefix("talker.") {
+            } else {
                 let strippedKey = String(key.dropFirst("talker.".count))
                 talkerWeights[strippedKey] = value
             }
@@ -53,6 +49,7 @@ public enum TTSWeightLoader {
 
         applyTalkerWeights(to: talker, from: talkerWeights)
         applyCodePredictorWeights(to: codePredictor, from: cpWeights)
+        if let speakerEncoder { applySpeakerEncoderWeights(to: speakerEncoder, from: allWeights) }
     }
 
     // MARK: - Talker
@@ -213,7 +210,6 @@ public enum TTSWeightLoader {
         from directory: URL
     ) throws {
         let allWeights = try CommonWeightLoader.loadAllSafetensors(from: directory)
-
         logLoad("Found \(allWeights.count) speech tokenizer weights total")
 
         // Load RVQ codebook weights (decoder-side quantizer)
@@ -407,8 +403,10 @@ public enum TTSWeightLoader {
         into encoder: SpeakerEncoder,
         from directory: URL
     ) throws {
-        let allWeights = try CommonWeightLoader.loadAllSafetensors(from: directory)
+        try applySpeakerEncoderWeights(to: encoder, from: CommonWeightLoader.loadAllSafetensors(from: directory))
+    }
 
+    private static func applySpeakerEncoderWeights(to encoder: SpeakerEncoder, from allWeights: [String: MLXArray]) {
         // Filter speaker encoder weights and strip prefix
         var seWeights: [String: MLXArray] = [:]
         for (key, value) in allWeights {

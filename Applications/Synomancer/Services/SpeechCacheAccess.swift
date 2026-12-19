@@ -1,6 +1,8 @@
 import Foundation
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import OSLog
 #endif
 
 /// Chat, images and TTS share one HF_HOME and directory grant.
@@ -10,6 +12,9 @@ enum SpeechCacheAccess {
 #if os(macOS)
     static let defaultPath = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".cache/huggingface/hub", isDirectory: true).path
+#elseif os(iOS)
+    static let defaultPath = URL.documentsDirectory
+        .appendingPathComponent("Local Speech Models", isDirectory: true).path
 #else
     static let defaultPath = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         .appendingPathComponent(".cache/huggingface/hub", isDirectory: true).path
@@ -43,7 +48,62 @@ enum SpeechCacheAccess {
         let path = normalized(selected)
         let authorizedPath = legacy.map(normalized)
         let bookmark = authorizedPath == path ? defaults.data(forKey: bookmarkKey) : nil
+        #if os(iOS)
+        // A device update may move the app container. An old default path is
+        // unrelated to a folder the user selected and authorized in Files.
+        if bookmark == nil,
+           path.contains("/mobile/Containers/Data/Application/"),
+           path.hasSuffix("/.cache/huggingface/hub") || path.hasSuffix("/Documents/Local Speech Models") {
+            return Configuration(path: defaultPath, bookmark: nil)
+        }
+        #endif
         return Configuration(path: path, bookmark: bookmark)
+    }
+
+    #if os(iOS)
+    static let onDeviceSpeechDirectory = URL.applicationSupportDirectory
+        .appendingPathComponent("Synomancer/Local Speech Models", isDirectory: true)
+    private static let onDeviceSpeechBookmarkKey = "onDeviceSpeechModelBookmark"
+    private static let logger = Logger(subsystem: "com.synomancer.notebook", category: "LocalSpeechModels")
+
+    static func excludeManagedSpeechModelsFromBackup() {
+        var directory = onDeviceSpeechDirectory
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        do {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try directory.setResourceValues(values)
+        } catch {
+            logger.error("Could not exclude local speech models from backup: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    static func onDeviceSpeechConfiguration(in defaults: UserDefaults = .standard) -> Configuration {
+        if let bookmark = defaults.data(forKey: onDeviceSpeechBookmarkKey),
+           let folder = try? resolveBookmark(bookmark) {
+            return Configuration(path: folder.path, bookmark: bookmark)
+        }
+        if FileManager.default.fileExists(atPath: onDeviceSpeechDirectory.path) {
+            return Configuration(path: onDeviceSpeechDirectory.path, bookmark: nil)
+        }
+        return configuration(in: defaults)
+    }
+
+    static func saveOnDeviceSpeechFolder(_ folder: URL, in defaults: UserDefaults = .standard) throws {
+        let bookmark = try folder.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+        defaults.set(bookmark, forKey: onDeviceSpeechBookmarkKey)
+    }
+    #endif
+
+    @MainActor
+    static func speechConfiguration(in defaults: UserDefaults = .standard) async throws -> Configuration {
+        #if os(iOS)
+        try Task.checkCancellation()
+        excludeManagedSpeechModelsFromBackup()
+        return onDeviceSpeechConfiguration(in: defaults)
+        #else
+        return try await authorizedConfiguration(in: defaults)
+        #endif
     }
 
     /// A typed default path does not grant sandbox access. Ask through the

@@ -1,5 +1,8 @@
 import SwiftUI
 import AVFoundation
+#if os(iOS)
+import UniformTypeIdentifiers
+#endif
 
 struct LocalTTSSettings: View {
     @Binding var voiceIdentifier: String
@@ -11,10 +14,17 @@ struct LocalTTSSettings: View {
     @AppStorage("localTTSSpeaker") private var speaker = "auto"
     @AppStorage("localTTSLanguage") private var language = "auto"
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false
+    #if os(iOS)
+    @State private var modelFolder = SpeechCacheAccess.onDeviceSpeechConfiguration().path
+    @State private var choosingModel = false
+    @State private var modelError: String?
+    #endif
 
     private var usesQwen: Bool {
         #if os(macOS)
         engine == .kernStride && model == .qwen3TTS
+        #elseif os(iOS) && !targetEnvironment(simulator)
+        UIDevice.current.userInterfaceIdiom == .pad && engine == .localQwen
         #else
         false
         #endif
@@ -36,6 +46,13 @@ struct LocalTTSSettings: View {
                     Text("KernStride · Qwen3-TTS 1.7B").tag(KernStrideSpeechModel.qwen3TTS)
                 }
             }
+            #elseif os(iOS) && !targetEnvironment(simulator)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Picker("Reading Engine", selection: $engine) {
+                    Text(verbatim: "Native").tag(SpeechEngine.native)
+                    Text("On-device Qwen3-TTS").tag(SpeechEngine.localQwen)
+                }
+            }
             #endif
             if usesQwen {
                 Picker("Language", selection: $language) {
@@ -49,8 +66,18 @@ struct LocalTTSSettings: View {
                         Text($0).tag($0)
                     }
                 }
+                #if os(iOS)
+                Text("Choose a downloaded CustomVoice model and its speech tokenizer. For iPad, use 8-bit weights to reduce memory use.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Choose Qwen3-TTS Model Folder…") { choosingModel = true }
+                if modelFolder != SpeechCacheAccess.defaultPath {
+                    Text(verbatim: URL(fileURLWithPath: modelFolder).lastPathComponent)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                #else
                 Text("Uses CustomVoice model and speech-tokenizer weights from the shared HF_HOME cache. No automatic model download.")
                     .font(.caption).foregroundStyle(.secondary)
+                #endif
             } else {
                 Picker("Voice", selection: $voiceIdentifier) {
                     ForEach(voices, id: \.identifier) { voice in
@@ -67,5 +94,19 @@ struct LocalTTSSettings: View {
                 Button("Open Settings", action: openVoiceSettings)
             }
         }
+        #if os(iOS)
+        .fileImporter(isPresented: $choosingModel, allowedContentTypes: [.folder]) { result in
+            do {
+                let folder = try result.get()
+                let accessing = folder.startAccessingSecurityScopedResource()
+                defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+                try SpeechCacheAccess.saveOnDeviceSpeechFolder(folder)
+                modelFolder = SpeechCacheAccess.onDeviceSpeechConfiguration().path
+            } catch { modelError = error.localizedDescription }
+        }
+        .alert("Qwen3-TTS", isPresented: Binding(get: { modelError != nil }, set: { if !$0 { modelError = nil } })) {
+            Button("OK") { modelError = nil }
+        } message: { Text(modelError ?? "") }
+        #endif
     }
 }
