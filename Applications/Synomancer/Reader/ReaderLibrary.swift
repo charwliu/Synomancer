@@ -1208,8 +1208,8 @@ actor ReaderLibrary {
         if let existing, !existing.isExternalSource {
             throw ReaderFailure.storage(String(appLocalized: "此目录已用作分类存储位置。"))
         }
+        // Connecting only stores the picker grant; providers can check write access when a file is written.
         let bookmark = try ReaderBookFolder.bookmark(for: folder, writable: true)
-        try ReaderBookFolder.withInbox(in: folder, useInbox: false) { _ in }
         if let existing {
             try database.authorizeExternalBookSource(existing, bookmark: bookmark)
             bookFolders[existing.id] = nil

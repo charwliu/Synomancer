@@ -682,6 +682,20 @@ struct ReaderLibraryTests {
         precondition(!manager.fileExists(atPath: finalWorkspace.appending(path: "Book Categories").path))
         print("PASS writable external source keeps its ID and files, and two local catalogs find books and revisions in a shared workspace")
 
+        guard let sourceID = UUID(uuidString: sourceLocation.id) else { preconditionFailure("Invalid book source ID") }
+        try await reopened.removeBookCategory(sourceID)
+        do {
+            try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: source.path)
+            defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: source.path) }
+            precondition(!manager.isWritableFile(atPath: source.path))
+            try await reopened.authorizeBookSource(source)
+            let reconnected = try await reopened.importLocations().first(where: \.isExternalSource)
+            precondition(reconnected?.writable == true && reconnected?.id != sourceLocation.id)
+            let originalAfterReconnect = try await reopened.originalForReading(categoryBook)
+            precondition(originalAfterReconnect == categoryFile)
+        }
+        print("PASS disconnected book source can be reauthorized without writing and still resolves the same original")
+
         let container = root.appending(path: "Synomancer iCloud Container", directoryHint: .isDirectory)
         try manager.createDirectory(at: container, withIntermediateDirectories: true)
         try await reopened.useICloudBookDirectory(in: container)
