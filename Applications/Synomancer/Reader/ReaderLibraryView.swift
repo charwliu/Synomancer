@@ -707,6 +707,22 @@ struct ReaderLibraryView: View {
         .environment(\.readerControls, controls)
         .environment(\.readerReadingPositionWriter, positionWriter)
         #if os(macOS)
+        .task(id: snapshotRevision) {
+            guard !isReadingWindow, let account = snapshotRevision, account == cloud.libraryRevision,
+                  let library = snapshotLibrary else { return }
+            let drafts = noteDrafts
+            do {
+                try await drafts.restoreStickyWindows(in: library, account: account) { id, trash in
+                    guard account == cloud.libraryRevision else { return }
+                    perform {
+                        try await drafts.finishSticky(id, in: library, trash: trash)
+                        if !trash, account == cloud.libraryRevision { openSavedNote(id) }
+                    }
+                }
+            } catch {
+                if !Task.isCancelled, account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
+        }
         .environment(\.readerUsesNativeEbookTitlebar, ebookWindowID != nil)
         .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
                                             showsWorkspaceTitle: ebookWindowID == nil && showsWorkspaceTitle,
@@ -754,6 +770,9 @@ struct ReaderLibraryView: View {
         #endif
         .onDisappear {
             noteDrafts.stopReading()
+            #if os(macOS)
+            noteDrafts.closeStickyWindows()
+            #endif
             Task { await positionWriter.flush() }
         }
     }
@@ -797,6 +816,9 @@ struct ReaderLibraryView: View {
         positionWriter.cancelPending()
         revisionWrites = ReaderPDFRevisionWrites()
         noteDrafts.stopReading()
+        #if os(macOS)
+        noteDrafts.closeStickyWindows()
+        #endif
         noteDrafts = ReaderNoteDrafts()
         bookAI.stop()
         bookAI = ReaderBookAIWorkspace()
@@ -1055,7 +1077,11 @@ struct ReaderLibraryView: View {
         NavigationSplitView(preferredCompactColumn: $libraryCompactColumn) {
             List(selection: Binding(get: { filter }, set: { filter = $0 })) {
                 Section("Library") { libraryRows }
-                Section("Collections") { collectionRows }
+                Section("Collections") {
+                    collectionRows
+                    Button("New Collection", systemImage: "plus") { editCollection(nil) }
+                        .buttonStyle(.plain)
+                }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ReaderSidebarFooter(isTrashSelected: filter == .deleted, openTrash: { showShelf(.deleted) })
@@ -1090,7 +1116,8 @@ struct ReaderLibraryView: View {
         ReaderUnifiedNotesWorkspace(
             showsNotes: filter == .notes, column: $libraryCompactColumn,
             libraryNavigation: AnyView(unifiedLibraryNavigation), libraryDetail: AnyView(libraryDetail),
-            showNotes: { showShelf(.notes) }, isLibraryTrashSelected: filter == .deleted,
+            showNotes: { showShelf(.notes) }, newCollection: { editCollection(nil) },
+            isLibraryTrashSelected: filter == .deleted,
             openLibraryTrash: { showShelf(.deleted) },
             tab: selection, didOpenNote: { note in readingTabs.openNote(note.id, title: note.displayTitle) },
             didRefreshNotes: { notes in
@@ -1177,10 +1204,6 @@ struct ReaderLibraryView: View {
                     }
                 }
         }
-        Button { editCollection(nil) } label: {
-            Label("New Collection", systemImage: "plus")
-        }
-        .buttonStyle(.plain)
     }
 
     private var organizing: Bool { filter == .knowledge || filter == .para }

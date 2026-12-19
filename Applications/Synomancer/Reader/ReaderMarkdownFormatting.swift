@@ -101,7 +101,7 @@ enum ReaderMarkdownFormatting: Equatable {
 
     private static let indent = try! NSRegularExpression(pattern: #"^[\t ]*(?:>[\t ]*)*"#)
     private static let listPrefix = try! NSRegularExpression(
-        pattern: #"^(?:([-+*])|[0-9]{1,9}[.)])(?:[\t ]+|$)(?:(\[[ xX]\])(?:[\t ]+|$))?"#
+        pattern: #"^(?:([-+*•])|[0-9]{1,9}[.)])(?:[\t ]+|$)(?:(\[[ xX]\])(?:[\t ]+|$))?"#
     )
 
     private static func listLine(_ range: NSRange, in text: NSString) -> ListLine {
@@ -122,7 +122,76 @@ enum ReaderMarkdownFormatting: Equatable {
                         style: style, empty: false)
     }
 
-    private func listEdits(for selections: [NSRange], in text: NSString) -> [Edit] {
+    private static func nextNumber(after item: ListLine, in text: NSString) -> Int? {
+        guard item.style == .numbers,
+              let number = Int(text.substring(with: item.prefix).prefix(while: { $0.isNumber })) else { return nil }
+        return number + 1
+    }
+
+    static func stickyReturn(in source: String, selection: NSRange) -> (range: NSRange, replacement: String)? {
+        let text = source as NSString
+        guard Range(selection, in: source) != nil,
+              let line = lines(in: selection, text: text).first, NSMaxRange(selection) <= NSMaxRange(line) else { return nil }
+        let item = listLine(line, in: text)
+        guard item.style == .bullets || item.style == .numbers else { return nil }
+        let contentStart = NSMaxRange(item.prefix)
+        if text.substring(with: NSRange(contentStart..<NSMaxRange(line))).trimmingCharacters(in: .whitespaces).isEmpty {
+            return (line, "")
+        }
+        guard selection.location >= contentStart else { return nil }
+        let indent = text.substring(with: NSRange(line.location..<item.prefix.location))
+        let marker = nextNumber(after: item, in: text).map { "\($0). " } ?? "• "
+        return (selection, "\n" + indent + marker)
+    }
+
+    /// Only repair the numbered run at the edit. Other lists may deliberately start at a different number.
+    static func renumberStickyList(_ storage: NSMutableAttributedString, previous: String, selection: NSRange) -> NSRange? {
+        let text = storage.string as NSString
+        let old = previous as NSString
+        let start = previous.commonPrefix(with: storage.string, options: .literal).utf16.count
+        let oldLine = lines(in: NSRange(location: start, length: 0), text: old)[0]
+        let current = lines(in: NSRange(location: start, length: 0), text: text)[0]
+        let before = nextNumber(after: listLine(oldLine, in: old), in: old)
+        let after = nextNumber(after: listLine(current, in: text), in: text)
+        guard before != nil || after != nil else { return nil }
+        if before == after, old.substring(from: NSMaxRange(oldLine)) == text.substring(from: NSMaxRange(current)) {
+            return nil
+        }
+
+        var expected: Int?
+        if current.location > 0 {
+            let preceding = lines(in: NSRange(location: current.location - 1, length: 0), text: text)[0]
+            expected = nextNumber(after: listLine(preceding, in: text), in: text)
+        }
+        // Removing a first item, or just its marker, leaves its ordinal available.
+        if let before, after == nil || (expected == nil && after == before + 1 && text.length < old.length) {
+            expected = before - 1
+        }
+        var edits: [Edit] = []
+        for line in lines(in: NSRange(current.location..<text.length), text: text) {
+            let item = listLine(line, in: text)
+            guard let next = nextNumber(after: item, in: text) else {
+                if line == current && before != nil { continue }
+                break
+            }
+            let number = expected ?? (next - 1)
+            if number != next - 1 {
+                let digits = text.substring(with: item.prefix).prefix(while: { $0.isNumber })
+                edits.append(Edit(range: NSRange(location: item.prefix.location, length: digits.utf16.count),
+                                  replacement: String(number)))
+            }
+            expected = number + 1
+        }
+        guard !edits.isEmpty else { return nil }
+        storage.beginEditing()
+        for edit in edits.reversed() {
+            storage.replaceCharacters(in: edit.range, with: edit.replacement)
+        }
+        storage.endEditing()
+        return NSRange(mappedOffset(selection.location, through: edits)..<mappedOffset(NSMaxRange(selection), through: edits))
+    }
+
+    private func listEdits(for selections: [NSRange], in text: NSString, continueNumbering: Bool = false) -> [Edit] {
         var lines: [Int: ListLine] = [:]
         for selection in selections {
             for line in Self.lines(in: selection, text: text) {
@@ -132,6 +201,11 @@ enum ReaderMarkdownFormatting: Equatable {
         }
         let sorted = lines.values.sorted { $0.prefix.location < $1.prefix.location }
         let remove = sorted.allSatisfy { $0.style == self }
+        var firstNumber = 1
+        if continueNumbering, self == .numbers, !remove, let start = lines.keys.min(), start > 0,
+           let previous = Self.lines(in: NSRange(location: start - 1, length: 0), text: text).first {
+            firstNumber = Self.nextNumber(after: Self.listLine(previous, in: text), in: text) ?? 1
+        }
         return sorted.enumerated().map { index, line in
             let replacement: String
             if remove {
@@ -141,13 +215,26 @@ enum ReaderMarkdownFormatting: Equatable {
             } else {
                 switch self {
                 case .bullets: replacement = "- "
-                case .numbers: replacement = "\(index + 1). "
+                case .numbers: replacement = "\(index + firstNumber). "
                 case .checklist: replacement = "- [ ] "
                 default: replacement = ""
                 }
             }
             return Edit(range: line.prefix, replacement: replacement)
         }
+    }
+
+    /// Apply only the prefixes so inline formatting survives a list style change.
+    func applyList(to text: NSMutableAttributedString, selection: NSRange,
+                   attributes: [NSAttributedString.Key: Any]) -> NSRange? {
+        guard self == .bullets || self == .numbers, Range(selection, in: text.string) != nil else { return nil }
+        let edits = listEdits(for: [selection], in: text.string as NSString, continueNumbering: true)
+        guard !edits.isEmpty else { return nil }
+        for edit in edits.reversed() {
+            let prefix = self == .bullets && edit.replacement == "- " ? "• " : edit.replacement
+            text.replaceCharacters(in: edit.range, with: NSAttributedString(string: prefix, attributes: attributes))
+        }
+        return NSRange(Self.mappedOffset(selection.location, through: edits)..<Self.mappedOffset(NSMaxRange(selection), through: edits))
     }
 
     private static func lines(in selection: NSRange, text: NSString) -> [NSRange] {

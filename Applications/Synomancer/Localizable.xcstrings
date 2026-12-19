@@ -1969,6 +1969,22 @@
         }
       }
     },
+    "Create Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转为笔记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轉為筆記"
+          }
+        }
+      }
+    },
     "Create the GitHub branch with an initial commit before connecting." : {
 
     },

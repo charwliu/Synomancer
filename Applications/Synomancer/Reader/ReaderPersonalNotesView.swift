@@ -16,6 +16,7 @@ struct ReaderUnifiedNotesWorkspace {
     let libraryNavigation: AnyView
     let libraryDetail: AnyView
     let showNotes: () -> Void
+    let newCollection: () -> Void
     let isLibraryTrashSelected: Bool
     let openLibraryTrash: () -> Void
     let tab: ReaderTabs.Selection
@@ -25,11 +26,12 @@ struct ReaderUnifiedNotesWorkspace {
 
 struct ReaderPersonalNotesView: View {
     private enum Scope: Hashable {
-        case all, inbox, conflicts, privateNotes, notebook(UUID), recentlyDeleted, recoveredDrafts
+        case all, stickies, inbox, conflicts, privateNotes, notebook(UUID), recentlyDeleted, recoveredDrafts
 
         var title: LocalizedStringKey {
             switch self {
             case .all: "All Notes"
+            case .stickies: "即时贴"
             case .inbox: "收件箱"
             case .conflicts: "Multiple Versions"
             case .privateNotes: "Private Notes"
@@ -48,7 +50,11 @@ struct ReaderPersonalNotesView: View {
     @State private var inbox = [UUID: ReaderDatabase.InboxItem]()
     @State private var origin: ReaderDatabase.InboxItem.Origin?
     @State private var recentDays = 0
-    @State private var showingThought = false
+    @State private var newStickyID: UUID?
+    @State private var showingStickyLimit = false
+    @State private var stickyGuidesReady = false
+    @AppStorage("reader.sticky.showInstructions") private var showStickyInstructions = true
+    @AppStorage("reader.sticky.showOverview") private var showStickyOverview = true
     @Environment(\.openReaderPARA) private var openPARA
     @State private var showingProcessed = false
     @State private var processing: ReaderInboxEditor.Request?
@@ -68,6 +74,7 @@ struct ReaderPersonalNotesView: View {
     @State private var deletionRequest: ReaderPersonalNote?
     @State private var archivedNotePreview: ReaderCitedNote?
     @State private var notebooks = [ReaderNotebook.defaultNotebook]
+    @State private var creationMenuHovered = false
     @State private var notebookRequest: ReaderNotebookEditor.Request?
     @State private var tags: [ReaderNoteTag] = []
     @State private var selectedTagID: UUID?
@@ -162,15 +169,6 @@ struct ReaderPersonalNotesView: View {
             if let library {
                 ReaderInboxEditor(request: request, library: library, drafts: drafts) { result in
                     requestedNote = result
-                    Task { await refresh() }
-                }
-            }
-        }
-        .sheet(isPresented: $showingThought) {
-            if let library {
-                ReaderThoughtCapture(library: library, account: cloud.libraryRevision) { revision in
-                    workspace?.showNotes()
-                    requestedNote = revision.noteID
                     Task { await refresh() }
                 }
             }
@@ -304,7 +302,9 @@ struct ReaderPersonalNotesView: View {
 
     @ViewBuilder
     private var noteShelf: some View {
-        if scope == .recentlyDeleted || scope == .recoveredDrafts {
+        if scope == .stickies {
+            stickyBoard
+        } else if scope == .recentlyDeleted || scope == .recoveredDrafts {
             archivedNotes
         } else {
             noteList
@@ -323,7 +323,9 @@ struct ReaderPersonalNotesView: View {
 
     private var unifiedNotePane: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 620 {
+            if scope == .stickies {
+                stickyBoard
+            } else if geometry.size.width >= 620 {
                 HStack(spacing: 0) {
                     noteShelf.frame(width: min(285, geometry.size.width * 0.36))
                     Divider()
@@ -418,23 +420,16 @@ struct ReaderPersonalNotesView: View {
 
     private func unifiedSidebar(_ workspace: ReaderUnifiedNotesWorkspace) -> some View {
         List {
+            stickyLink
             workspace.libraryNavigation
             Section("Notes", isExpanded: $notesExpanded) {
-                newNoteButton
                 scopeRows
-                DisclosureGroup("Notebooks") {
-                    notebookRows
-                    Button("New Notebook", systemImage: "plus") { notebookRequest = .init(kind: .create) }
-                        .disabled(library == nil)
-                }
-                DisclosureGroup("Tags") {
-                    tagRows
-                    Button("New Tag", systemImage: "plus") { tagRequest = .init() }
-                        .disabled(library == nil)
-                }
+                DisclosureGroup("Notebooks") { notebookRows }
+                DisclosureGroup("Tags") { tagRows }
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) { newNoteButton }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if workspace.showsNotes { notesSyncStatus }
         }
@@ -446,8 +441,14 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    private var stickyLink: some View {
+        scopeLink(.stickies) { Label(stickyBoardTitle, systemImage: "note") }
+            .accessibilityIdentifier("ReaderStickyNotes")
+    }
+
     private var notesSidebar: some View {
         List(selection: $scope) {
+            stickyLink
             Button(action: returnToLibrary) {
                 Label("Library", systemImage: "books.vertical")
             }
@@ -455,34 +456,10 @@ struct ReaderPersonalNotesView: View {
             .accessibilityIdentifier("ReturnToLibraryFromNotes")
 
             Section("Notes") { scopeRows }
-            Section {
-                notebookRows
-            } header: {
-                HStack {
-                    Text("Notebooks")
-                    Spacer()
-                    Button("New Notebook", systemImage: "plus") { notebookRequest = .init(kind: .create) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .disabled(library == nil)
-                }
-            }
-            Section {
-                tagRows
-            } header: {
-                HStack {
-                    Text("Tags")
-                    Spacer()
-                    Button("New Tag", systemImage: "plus") { tagRequest = .init() }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .disabled(library == nil)
-                }
-            }
+            Section("Notebooks") { notebookRows }
+            Section("Tags") { tagRows }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            newNoteButton.padding(10).frame(maxWidth: .infinity)
-        }
+        .safeAreaInset(edge: .top, spacing: 0) { newNoteButton }
         .safeAreaInset(edge: .bottom, spacing: 0) { notesSyncStatus }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ReaderSidebarFooter(isTrashSelected: scope == .recentlyDeleted, openTrash: openNotesTrash,
@@ -498,8 +475,6 @@ struct ReaderPersonalNotesView: View {
         if workspace == nil, let openPARA {
             Button("PARA 分组", systemImage: "square.grid.2x2") { openPARA(nil) }
         }
-        Button("新建闪念", systemImage: "bolt") { showingThought = true }
-            .disabled(library == nil)
         scopeLink(.privateNotes) { Label(Scope.privateNotes.title, systemImage: "lock") }
         scopeLink(.conflicts) { Label(Scope.conflicts.title, systemImage: "exclamationmark.circle") }
         if !recoveredDrafts.isEmpty {
@@ -553,17 +528,190 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
-    private var newNoteButton: some View {
-        Button {
-            workspace?.showNotes()
-            createNote()
-        } label: {
-            Label("New Note", systemImage: "plus")
-                .frame(maxWidth: .infinity)
+    private func isSticky(_ note: ReaderPersonalNote) -> Bool {
+        guard !note.current.isPrivate, let item = inbox[note.id] else { return false }
+        return item.origin == .fleeting && !item.processed
+    }
+
+    private var stickyNotes: [ReaderPersonalNote] {
+        notes.filter { isSticky($0) }.sorted { (inbox[$0.id]?.captured ?? .distantPast) > (inbox[$1.id]?.captured ?? .distantPast) }
+    }
+
+    private var stickyBoardTitle: String {
+        "即时贴（\(stickyNotes.count)/\(ReaderLibrary.stickyLimit)）"
+    }
+
+    private var stickyBoard: some View {
+        ScrollView {
+            ReaderStickyGrid(notes: stickyNotes) {
+                Button(action: createSticky) {
+                    Image(systemName: "plus")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.35)) }
+                .accessibilityLabel("新建即时贴")
+                .disabled(library == nil || creating || !stickyGuidesReady)
+            } card: { note, reorder, dragging in
+                Color.clear.aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        if let editing = drafts.editors[note.id] {
+                            ReaderStickyCard(editing: editing, autofocus: newStickyID == note.id,
+                                             drafts: drafts, reorder: reorder, dragging: dragging,
+                                             archive: { finishSticky(note.id, trash: false) },
+                                             remove: { finishSticky(note.id, trash: true) })
+                                .task { if newStickyID == note.id { newStickyID = nil } }
+                        }
+                    }
+                    .task {
+                        if drafts.editors[note.id] == nil, let library {
+                            drafts.editors[note.id] = ReaderNoteEditing(note.current, library: library)
+                        }
+                    }
+            }
+            .padding(16)
         }
-        .buttonStyle(.borderedProminent)
-        .disabled(library == nil || creating)
-        .keyboardShortcut("n", modifiers: [.command, .shift])
+        .task(id: library != nil) { await prepareStickyGuides() }
+        .alert("即时贴最多保留 \(ReaderLibrary.stickyLimit) 条", isPresented: $showingStickyLimit) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(ReaderLibrary.StickyLimitReached().localizedDescription)
+        }
+    }
+
+    private func prepareStickyGuides() async {
+        guard let library, !stickyGuidesReady else { return }
+        let account = cloud.libraryRevision
+        var guides: [(text: String, color: Int)] = []
+        if showStickyInstructions {
+            var lines = ["使用「即时贴」可以快速记下待办事项、列表或其他信息。"]
+            #if os(macOS)
+            lines.append("• 点击右上角的 ↗ 在桌面显示，用小窗上的 📌 切换置顶。")
+            #endif
+            lines.append("• 点击「…」里的「" + String(localized: "Delete") + "」，将即时贴移入回收站。")
+            lines.append("• 点击「…」里的「" + String(localized: "Create Note") + "」，将内容保存为笔记。")
+            guides.append((lines.joined(separator: "\n\n"), 1))
+        }
+        if showStickyOverview {
+            var lines = ["「即时贴」与「笔记」的区别", "• 即时贴适合记录简短、临时的待办、闪念或其他信息。"]
+            #if os(macOS)
+            lines.append("• 将即时贴置顶到桌面，随时补充内容。")
+            #endif
+            lines.append("• 需要长期保存时，可以将即时贴转为笔记。")
+            guides.append((lines.joined(separator: "\n\n"), 2))
+        }
+        do {
+            let colors = try await library.installStickyGuides(guides)
+            guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+            for (id, color) in colors {
+                let key = "reader.sticky.color.\(id)"
+                if UserDefaults.standard.object(forKey: key) == nil {
+                    UserDefaults.standard.set(color, forKey: key)
+                }
+            }
+            if colors.keys.contains(where: { inbox[$0] == nil }) {
+                ReaderNoteEditing.didSave()
+                await refresh()
+            }
+        } catch {
+            guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+        }
+        if !Task.isCancelled { stickyGuidesReady = true }
+    }
+
+    private func createSticky() {
+        guard let library, !creating else { return }
+        let account = cloud.libraryRevision
+        creating = true
+        Task {
+            defer { creating = false }
+            do {
+                let revision = try await library.createStickyNote()
+                guard account == cloud.libraryRevision else { return }
+                newStickyID = revision.noteID
+                ReaderNoteEditing.didSave()
+                await refresh()
+            } catch is ReaderLibrary.StickyLimitReached {
+                guard account == cloud.libraryRevision else { return }
+                showingStickyLimit = true
+                await refresh()
+            } catch {
+                if account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func finishSticky(_ id: UUID, trash: Bool) {
+        editOrganization { library in
+            try await drafts.finishSticky(id, in: library, trash: trash)
+            guard self.library === library else { return }
+            if !trash { openRequestedNote(id) }
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        }
+    }
+
+    private var newNoteButton: some View {
+        HStack(spacing: 0) {
+            Button {
+                workspace?.showNotes()
+                createNote()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(.green.gradient, in: Circle())
+                        .accessibilityHidden(true)
+                    Text("New Note")
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(library == nil || creating)
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+
+            Divider()
+            Menu {
+                Button("New Notebook", systemImage: "book.closed") { notebookRequest = .init(kind: .create) }
+                    .disabled(library == nil)
+                Button("New Tag", systemImage: "tag") { tagRequest = .init() }
+                    .disabled(library == nil)
+                if let workspace {
+                    Divider()
+                    Button("New Collection", systemImage: "folder.badge.plus", action: workspace.newCollection)
+                }
+            } label: {
+                Image(systemName: "command")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(creationMenuHovered ? Color.primary : Color.secondary)
+                    .frame(width: 40, height: 40)
+                    .background(.primary.opacity(creationMenuHovered ? 0.1 : 0))
+                    .contentShape(.rect)
+            }
+            #if os(macOS)
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            #endif
+            .buttonStyle(.plain)
+            .fixedSize()
+            .onHover { creationMenuHovered = $0 }
+            .accessibilityLabel("More Creation Options")
+        }
+        .frame(height: 40)
+        .clipShape(Capsule())
+        .background(.primary.opacity(0.09), in: Capsule())
+        .padding(10)
     }
 
     private var notesSyncStatus: some View {
@@ -659,7 +807,7 @@ struct ReaderPersonalNotesView: View {
             Picker("来源", selection: $origin) {
                 Text("全部来源").tag(nil as ReaderDatabase.InboxItem.Origin?)
                 Text("阅读摘录").tag(ReaderDatabase.InboxItem.Origin.reading)
-                Text("闪念").tag(ReaderDatabase.InboxItem.Origin.fleeting)
+                Text("即时贴").tag(ReaderDatabase.InboxItem.Origin.fleeting)
                 Text("已有笔记").tag(ReaderDatabase.InboxItem.Origin.existing)
             }
             Picker("时间", selection: $recentDays) {
@@ -696,7 +844,6 @@ struct ReaderPersonalNotesView: View {
                             Text("Title").tag(ReaderNoteSort.title)
                         }
                     }
-                    Button("新建闪念", systemImage: "bolt") { showingThought = true }.disabled(library == nil)
                     Picker("Filter by Tag", selection: $selectedTagID) {
                         Text("All Tags").tag(nil as UUID?)
                         ForEach(tags) { tag in Text(tag.name).tag(Optional(tag.id)) }
@@ -933,9 +1080,9 @@ struct ReaderPersonalNotesView: View {
                       origin == nil || item.origin == origin,
                       recentDays == 0 || item.captured >= Date.now.addingTimeInterval(-Double(recentDays) * 86400)
                 else { return false }
-            case .all, nil: guard !note.current.isPrivate else { return false }
-            case .notebook(let id): guard note.notebookID == id, !note.current.isPrivate else { return false }
-            case .recentlyDeleted, .recoveredDrafts: return false
+            case .all, nil: guard !note.current.isPrivate, !isSticky(note) else { return false }
+            case .notebook(let id): guard note.notebookID == id, !note.current.isPrivate, !isSticky(note) else { return false }
+            case .stickies, .recentlyDeleted, .recoveredDrafts: return false
             }
             return selectedTagID.map(note.tagIDs.contains) ?? true
         }
@@ -1163,6 +1310,7 @@ struct ReaderPersonalNotesView: View {
         if let selectedNotebook, let notebook = notebooks.first(where: { $0.id == selectedNotebook }) { return notebook.name }
         switch scope ?? .all {
         case .all: return String(localized: "All Notes")
+        case .stickies: return stickyBoardTitle
         case .inbox: return "收件箱"
         case .conflicts: return String(localized: "Multiple Versions")
         case .privateNotes: return String(localized: "Private Notes")
@@ -1411,6 +1559,9 @@ struct ReaderPersonalNotesView: View {
             guard !Task.isCancelled, request == readRequest, account == cloud.libraryRevision else { return }
             notes = shelf.notes
             inbox = captures
+            #if os(macOS)
+            drafts.stickyWindows.close(except: Set(stickyNotes.map(\.id)))
+            #endif
             trashedNotes = shelf.trashed
             recoveredDrafts = shelf.recoveries
             notebooks = shelf.notebooks
@@ -1656,51 +1807,480 @@ private struct ReaderInboxEditor: View {
     }
 }
 
-private struct ReaderThoughtCapture: View {
-    let library: ReaderLibrary
-    let account: UUID
-    let saved: (ReaderNoteRevision) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var operation = UUID()
-    @State private var text = ""
-    @State private var saving = false
-    @State private var issue: String?
-    @FocusState private var focused: Bool
+#if os(macOS)
+@MainActor
+@Observable
+private final class ReaderStickyWindows: NSObject, NSWindowDelegate {
+    private var panels: [UUID: NSPanel] = [:]
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("新建闪念", systemImage: "bolt").font(.headline)
-            Text("首行用作标题。保存后可在笔记收件箱继续编辑。").font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $text).focused($focused).frame(minHeight: 120, idealHeight: 200)
-                .disabled(saving)
-            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }.disabled(saving)
-                Button("加入收件箱") { capture() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding().frame(idealWidth: 460)
-        .interactiveDismissDisabled(saving)
-        .onAppear { focused = true }
-        .onChange(of: ReaderCloudController.shared.libraryRevision) { dismiss() }
+    private var floating: Set<UUID> = []
+    // Keep the original key so desktop windows from earlier versions still reopen.
+    private let desktopIDsKey = "reader.sticky.pinnedIDs"
+    var savedIDs: Set<UUID> {
+        Set((UserDefaults.standard.stringArray(forKey: desktopIDsKey) ?? []).compactMap(UUID.init(uuidString:)))
     }
 
-    private func capture() {
-        guard !saving, account == ReaderCloudController.shared.libraryRevision else { return }
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                let revision = try await library.captureThought(text, operation: operation)
-                guard account == ReaderCloudController.shared.libraryRevision else { return }
-                ReaderNoteEditing.didSave()
-                dismiss()
-                saved(revision)
-            } catch { issue = error.localizedDescription }
+    private func remember(_ id: UUID, onDesktop: Bool) {
+        var ids = savedIDs
+        if onDesktop { ids.insert(id) } else { ids.remove(id) }
+        UserDefaults.standard.set(ids.map(\.uuidString), forKey: desktopIDsKey)
+    }
+
+    private struct Placement: Codable {
+        var frame: CGRect
+        let screenFrame: CGRect?
+        let display: UUID?
+        let pinned: Bool? // Older placements were always pinned.
+
+        static func displayID(_ screen: NSScreen) -> UUID? {
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                  let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() else { return nil }
+            return UUID(uuidString: CFUUIDCreateString(nil, uuid) as String)
         }
+
+        @MainActor
+        var restoredFrame: CGRect? {
+            guard !frame.isEmpty, !frame.isInfinite, !frame.isNull else { return nil }
+            let original = display.flatMap { id in NSScreen.screens.first { Self.displayID($0) == id } }
+            var rect = frame
+            if let original, let screenFrame {
+                rect = rect.offsetBy(dx: original.frame.minX - screenFrame.minX,
+                                     dy: original.frame.maxY - screenFrame.maxY)
+            }
+            let screens = NSScreen.screens
+            if screens.contains(where: { $0.visibleFrame.contains(rect) }) { return rect }
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            guard let bounds = (original ?? screens.first { $0.frame.contains(center) } ?? NSScreen.main)?.visibleFrame else {
+                return nil
+            }
+            rect.size.width = min(rect.width, bounds.width)
+            rect.size.height = min(rect.height, bounds.height)
+            rect.origin.x = min(max(rect.minX, bounds.minX), bounds.maxX - rect.width)
+            rect.origin.y = min(max(rect.minY, bounds.minY), bounds.maxY - rect.height)
+            return rect
+        }
+    }
+
+    private func frameName(_ id: UUID) -> String { "reader.sticky.frame.\(id.uuidString)" }
+
+    private func save(_ panel: NSPanel, id: UUID) {
+        let placement = Placement(frame: panel.frame, screenFrame: panel.screen?.frame,
+                                  display: panel.screen.flatMap(Placement.displayID), pinned: isPinned(id))
+        if let data = try? JSONEncoder().encode(placement) {
+            UserDefaults.standard.set(data, forKey: frameName(id))
+        }
+    }
+
+    func isVisible(_ id: UUID) -> Bool { panels[id] != nil }
+
+    func togglePin(_ id: UUID) {
+        guard let panel = panels[id] else { return }
+        floating.formSymmetricDifference([id])
+        let pinned = floating.contains(id)
+        panel.level = pinned ? .floating : .normal
+        save(panel, id: id)
+    }
+
+    func show(_ card: ReaderStickyCard, restoring: Bool) {
+        let id = card.editing.base.noteID
+        if let panel = panels[id] {
+            if !restoring { panel.makeKeyAndOrderFront(nil) }
+            return
+        }
+        let placement = UserDefaults.standard.data(forKey: frameName(id)).flatMap {
+            try? JSONDecoder().decode(Placement.self, from: $0)
+        }
+        if !restoring { remember(id, onDesktop: true) }
+        let pinned = placement?.pinned ?? true
+        if pinned { floating.insert(id) }
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 310, height: 310),
+                            styleMask: [.titled, .closable, .utilityWindow],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.title = "即时贴"
+        panel.level = pinned ? .floating : .normal
+        if let closeButton = panel.standardWindowButton(.closeButton) {
+            closeButton.target = self
+            closeButton.action = #selector(closeFromDesktop(_:))
+        }
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.appearance = NSAppearance(named: .aqua)
+        panels[id] = panel
+        updateTitleBar(id, color: card.paperColor)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        let controls = NSHostingView(rootView: titleControls(for: card))
+        controls.frame.size = controls.fittingSize
+        accessory.view = controls
+        panel.addTitlebarAccessoryViewController(accessory)
+        panel.contentView = NSHostingView(rootView: card.environment(\.readerDesktopSticky, true))
+        panel.isRestorable = false
+        if let frame = placement?.restoredFrame {
+            panel.setFrame(frame, display: false)
+        } else {
+            panel.center()
+            let offset = CGFloat(panels.count % 6) * 24
+            panel.setFrameOrigin(CGPoint(x: panel.frame.minX + offset, y: panel.frame.minY - offset))
+        }
+        let desiredFrame = panel.frame
+        panel.minSize = desiredFrame.size
+        panel.maxSize = desiredFrame.size
+        if restoring { panel.orderFront(nil) }
+        else { panel.makeKeyAndOrderFront(nil) }
+        // AppKit can shift a panel during its first orderFront, especially across displays.
+        if panel.frame != desiredFrame { panel.setFrame(desiredFrame, display: true) }
+        panel.delegate = self
+        save(panel, id: id)
+    }
+
+    func updateTitleBar(_ id: UUID, color: Color) {
+        let paper = NSColor(color)
+        panels[id]?.backgroundColor = paper.blended(withFraction: 0.10, of: .black) ?? paper
+    }
+
+    private func titleControls(for card: ReaderStickyCard) -> some View {
+        let id = card.editing.base.noteID
+        return HStack(spacing: 4) {
+            ReaderStickyPin(windows: self, id: id)
+            card.moreMenu
+        }
+        .font(.system(size: 13))
+        .labelStyle(.iconOnly)
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(ReaderStickyToolStyle(size: 22))
+        .padding(.trailing, 8)
+        .frame(height: 22)
+    }
+
+    func isPinned(_ id: UUID) -> Bool { floating.contains(id) }
+
+    func removeFromDesktop(_ id: UUID) {
+        remember(id, onDesktop: false)
+        panels[id]?.close()
+    }
+
+    func close(except active: Set<UUID>) {
+        for id in panels.keys where !active.contains(id) { removeFromDesktop(id) }
+    }
+
+    // Account changes and workspace teardown close the windows without unpinning.
+    func suspend() {
+        for panel in panels.values { panel.close() }
+    }
+
+    @objc private func closeFromDesktop(_ sender: NSButton) {
+        guard let id = panels.first(where: { $0.value === sender.window })?.key else { return }
+        removeFromDesktop(id)
+    }
+
+    private func saveFrame(_ notification: Notification) {
+        guard let panel = notification.object as? NSPanel,
+              let id = panels.first(where: { $0.value === panel })?.key else { return }
+        save(panel, id: id)
+    }
+
+    func windowDidMove(_ notification: Notification) { saveFrame(notification) }
+    func windowDidResize(_ notification: Notification) { saveFrame(notification) }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let panel = notification.object as? NSPanel,
+              let id = panels.first(where: { $0.value === panel })?.key else { return }
+        save(panel, id: id)
+        panels.removeValue(forKey: id)
+        floating.remove(id)
+        panel.contentView = nil
+    }
+}
+
+private struct ReaderStickyPin: View {
+    let windows: ReaderStickyWindows
+    let id: UUID
+
+    var body: some View {
+        let pinned = windows.isPinned(id)
+        Button {
+            windows.togglePin(id)
+        } label: {
+            Image(systemName: pinned ? "pin.slash" : "pin")
+                .rotationEffect(.degrees(45))
+                .frame(width: 22, height: 22)
+                .contentShape(.rect)
+        }
+        .accessibilityLabel(pinned ? "取消置顶" : "置顶到桌面")
+        .help(pinned ? "取消置顶" : "置顶到桌面")
+    }
+}
+#endif
+
+private extension EnvironmentValues {
+    @Entry var readerDesktopSticky = false
+}
+
+private struct ReaderStickyGrid<Add: View, Card: View>: View {
+    let notes: [ReaderPersonalNote]
+    @ViewBuilder let add: () -> Add
+    @ViewBuilder let card: (ReaderPersonalNote, AnyGesture<DragGesture.Value>, Bool) -> Card
+
+    @AppStorage("reader.sticky.order") private var savedOrder = ""
+    @Namespace private var space
+    @State private var frames: [UUID: CGRect] = [:]
+    @GestureState private var drag: (id: UUID, value: DragGesture.Value)?
+
+    private var ordered: [ReaderPersonalNote] {
+        let ids = savedOrder.split(separator: ",").compactMap { UUID(uuidString: String($0)) }
+        // Unplaced cards keep their capture order ahead of the manually arranged ones.
+        return notes.sorted { (ids.firstIndex(of: $0.id) ?? -1) < (ids.firstIndex(of: $1.id) ?? -1) }
+    }
+
+    private func moved(_ ids: [UUID], id: UUID, to point: CGPoint) -> [UUID] {
+        guard let from = ids.firstIndex(of: id),
+              let to = ids.firstIndex(where: { frames[$0]?.insetBy(dx: -6, dy: -6).contains(point) == true })
+        else { return ids }
+        var result = ids
+        result.insert(result.remove(at: from), at: to)
+        return result
+    }
+
+    private func gesture(for id: UUID, ids: [UUID]) -> AnyGesture<DragGesture.Value> {
+        AnyGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(space))
+            .updating($drag) { value, state, _ in state = (id, value) }
+            .onEnded { value in
+                let result = moved(ids, id: id, to: value.location)
+                guard result != ids else { return }
+                savedOrder = result.map(\.uuidString).joined(separator: ",")
+            })
+    }
+
+    private func offset(for id: UUID, ids: [UUID], preview: [UUID]) -> CGSize {
+        if let drag, drag.id == id { return drag.value.translation }
+        guard let index = preview.firstIndex(of: id), let target = frames[ids[index]], let origin = frames[id]
+        else { return .zero }
+        return CGSize(width: target.minX - origin.minX, height: target.minY - origin.minY)
+    }
+
+    var body: some View {
+        let gridSpace = space
+        let items = ordered
+        let ids = items.map(\.id)
+        let preview = drag.map { moved(ids, id: $0.id, to: $0.value.location) } ?? ids
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12)], spacing: 12) {
+            add()
+            ForEach(items) { note in
+                let active = drag?.id == note.id
+                card(note, gesture(for: note.id, ids: ids), active)
+                    .shadow(color: .black.opacity(active ? 0.25 : 0), radius: 10, y: 5)
+                    .offset(offset(for: note.id, ids: ids, preview: preview))
+                    .animation(active || drag == nil ? nil : .easeInOut(duration: 0.16), value: preview)
+                    .zIndex(active ? 1 : 0)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(gridSpace)) } action: { frames[note.id] = $0 }
+            }
+        }
+        .coordinateSpace(name: space)
+    }
+}
+
+private struct ReaderStickyToolStyle: ButtonStyle {
+    var size: CGFloat = 26
+
+    func makeBody(configuration: Configuration) -> some View {
+        Tool(label: configuration.label, size: size, pressed: configuration.isPressed)
+    }
+
+    private struct Tool: View {
+        let label: ButtonStyleConfiguration.Label
+        let size: CGFloat
+        let pressed: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            label
+                .frame(width: size, height: size)
+                .background(.black.opacity(pressed ? 0.20 : hovering ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(.rect)
+                #if os(macOS)
+                .onHover { hovering = $0 }
+                .pointerStyle(.link)
+                #endif
+        }
+    }
+}
+
+private struct ReaderStickyCard: View {
+    @Environment(\.readerDesktopSticky) private var desktop
+    let editing: ReaderNoteEditing
+    let autofocus: Bool
+    let drafts: ReaderNoteDrafts
+    let reorder: AnyGesture<DragGesture.Value>?
+    let dragging: Bool
+    let archive: () -> Void
+    let remove: () -> Void
+
+    @State private var hovering = false
+    @State private var focused = false
+    @State private var controller = ReaderStickyTextController()
+    @AppStorage private var tint: Int
+    @State private var showingColors = false
+
+    init(editing: ReaderNoteEditing, autofocus: Bool, drafts: ReaderNoteDrafts,
+         reorder: AnyGesture<DragGesture.Value>? = nil, dragging: Bool = false,
+         archive: @escaping () -> Void, remove: @escaping () -> Void) {
+        self.editing = editing
+        self.autofocus = autofocus
+        self.drafts = drafts
+        self.reorder = reorder
+        self.dragging = dragging
+        self.archive = archive
+        self.remove = remove
+        _tint = AppStorage(wrappedValue: 0, "reader.sticky.color.\(editing.base.noteID)")
+    }
+
+    private static let palette: [(String, Color)] = [
+        ("黄色", Color(red: 0.84, green: 0.79, blue: 0.61)),
+        ("蓝色", Color(red: 0.68, green: 0.76, blue: 0.85)),
+        ("粉色", Color(red: 0.89, green: 0.75, blue: 0.76)),
+        ("绿色", Color(red: 0.73, green: 0.83, blue: 0.70))
+    ]
+
+    var paperColor: Color {
+        Self.palette[Self.palette.indices.contains(tint) ? tint : 0].1
+    }
+
+    private var text: Binding<String> {
+        let header = ReaderLibrary.stickyHeader
+        return Binding {
+            let source = editing.markdown
+            return source.hasPrefix(header) ? String(source.dropFirst(header.count)) : source
+        } set: { value in
+            let source = editing.markdown
+            let previous = source.hasPrefix(header) ? String(source.dropFirst(header.count)) : source
+            let oldTitle = ReaderLibrary.stickyTitle(previous)
+            if editing.title == oldTitle || editing.title == ReaderStickyTextController.display(oldTitle).string {
+                editing.changeTitle(ReaderLibrary.stickyTitle(ReaderStickyTextController.display(value).string))
+            }
+            editing.changeMarkdown(source.hasPrefix(header) ? header + value : value)
+        }
+    }
+
+    var moreMenu: some View {
+        Menu("更多", systemImage: "ellipsis") {
+            Button("Delete", systemImage: "trash", role: .destructive, action: remove)
+            Button("Create Note", systemImage: "note.text", action: archive)
+        }
+    }
+
+    private var tools: some View {
+        HStack(spacing: 2) {
+            Button("加粗", systemImage: "bold") { controller.format(.bold) }
+            Button("项目列表", systemImage: "list.bullet") { controller.format(.bullets) }
+            Button("编号列表", systemImage: "list.number") { controller.format(.numbers) }
+            Button("颜色", systemImage: "tshirt") { showingColors = true }
+                .popover(isPresented: $showingColors) { colorSamples }
+            Spacer(minLength: 0)
+            if !desktop {
+                moreMenu
+                #if os(macOS)
+                Button("Display on Desktop", systemImage: "arrow.up.right.square") {
+                    drafts.stickyWindows.show(ReaderStickyCard(editing: editing, autofocus: true, drafts: drafts,
+                                                              archive: archive, remove: remove), restoring: false)
+                }
+                .help("Display on Desktop")
+                #endif
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(ReaderStickyToolStyle())
+        #if os(macOS)
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        #endif
+        .foregroundStyle(.black.opacity(0.55))
+        .font(.system(size: 14))
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        #if os(macOS)
+        .opacity(hovering || focused || showingColors || dragging ? 1 : 0)
+        #endif
+        .background {
+            if let reorder {
+                Color.clear
+                    .contentShape(.rect)
+                    .gesture(reorder)
+                    #if os(macOS)
+                    .pointerStyle(dragging ? .grabActive : .grabIdle)
+                    #endif
+                    .accessibilityLabel("调整即时贴顺序")
+            }
+        }
+    }
+
+    private var colorSamples: some View {
+        HStack(spacing: 8) {
+            ForEach(Self.palette.indices, id: \.self) { index in
+                let (name, color) = Self.palette[index]
+                Button {
+                    tint = index
+                    showingColors = false
+                } label: {
+                    Circle()
+                        .fill(color)
+                        .overlay { Circle().strokeBorder(.black.opacity(0.15)) }
+                        .overlay {
+                            if index == tint {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.black.opacity(0.8))
+                            }
+                        }
+                        .frame(width: 28, height: 28)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: name))
+                .accessibilityAddTraits(index == tint ? .isSelected : [])
+            }
+        }
+        .padding(12)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            tools
+                .frame(height: 32)
+            ReaderStickyTextEditor(text: text, controller: controller) { active in
+                focused = active
+                if !active { editing.flush() }
+            }
+            .padding(.horizontal, 14)
+            if let failure = editing.failure {
+                Button(failure) { editing.flush() }.font(.caption).foregroundStyle(.red)
+            }
+        }
+        .padding(.bottom, 6)
+        .background(paperColor, in: RoundedRectangle(cornerRadius: desktop ? 0 : 12))
+        .overlay {
+            if !desktop { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.55)) }
+        }
+        .shadow(color: .black.opacity(!desktop && (hovering || focused) ? 0.18 : 0), radius: 8, y: 4)
+        #if os(macOS)
+        .onChange(of: tint) {
+            if desktop { drafts.stickyWindows.updateTitleBar(editing.base.noteID, color: paperColor) }
+        }
+        #endif
+        .onHover { hovering = $0 }
+        .onAppear {
+            if autofocus {
+                Task { @MainActor in
+                    await Task.yield()
+                    controller.focus()
+                }
+            }
+        }
+        .onDisappear { editing.flush() }
     }
 }
 
@@ -1736,6 +2316,43 @@ private struct ReaderNoteListSummary: View {
 @MainActor
 @Observable
 final class ReaderNoteDrafts {
+    #if os(macOS)
+    fileprivate let stickyWindows = ReaderStickyWindows()
+    func closeStickyWindows() { stickyWindows.suspend() }
+
+    func restoreStickyWindows(in library: ReaderLibrary, account: UUID,
+                              finish: @escaping (UUID, Bool) -> Void) async throws {
+        guard !stickyWindows.savedIDs.isEmpty else { return }
+        let notes = try await library.personalNotes()
+        let inbox = try await library.noteInbox()
+        guard !Task.isCancelled, account == ReaderCloudController.shared.libraryRevision else { return }
+        let saved = stickyWindows.savedIDs
+        for note in notes where saved.contains(note.id) && !stickyWindows.isVisible(note.id) {
+            guard !note.current.isPrivate, let item = inbox[note.id],
+                  item.origin == .fleeting, !item.processed else { continue }
+            let id = note.id
+            let editing = editors[id] ?? ReaderNoteEditing(note.current, library: library)
+            editors[id] = editing
+            let card = ReaderStickyCard(editing: editing, autofocus: false, drafts: self,
+                                        archive: { finish(id, false) }, remove: { finish(id, true) })
+            stickyWindows.show(card, restoring: true)
+        }
+    }
+    #endif
+
+    func finishSticky(_ id: UUID, in library: ReaderLibrary, trash: Bool) async throws {
+        try await flushBeforeAppend(to: id)
+        if trash {
+            try await library.trashPersonalNote(id)
+        } else {
+            let revision = try await library.convertStickyToNote(id)
+            editors[id]?.open(revision)
+        }
+        #if os(macOS)
+        stickyWindows.removeFromDesktop(id)
+        #endif
+    }
+
     fileprivate var editors: [UUID: ReaderNoteEditing] = [:]
     @ObservationIgnored private var viewportCapture:
         (owner: UUID, noteID: UUID, snapshot: () -> ReaderNoteReturnPosition, savedBeforeLeaving: Bool)?

@@ -7527,6 +7527,193 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkStickyComposition() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 310, height: 310),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var committed = "今天"
+        let source = Binding(get: { committed }, set: { committed = $0 })
+        let controller = ReaderStickyTextController()
+        let host = NSHostingView(rootView: ReaderStickyTextEditor(text: source, controller: controller) { _ in })
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        func findEditor(_ view: NSView) -> NSTextView? {
+            view as? NSTextView ?? view.subviews.lazy.compactMap { findEditor($0) }.first
+        }
+        let editor = try expect(findEditor(host))
+        window.makeFirstResponder(editor)
+        let current = NSRange(location: NSNotFound, length: 0)
+        for pinyin in ["ni", "nihao"] {
+            editor.setMarkedText(pinyin, selectedRange: NSRange(location: pinyin.utf16.count, length: 0),
+                                 replacementRange: current)
+            // Trigger a parent refresh while a candidate is still being composed.
+            host.rootView = ReaderStickyTextEditor(text: source, controller: controller) { _ in }
+            host.layoutSubtreeIfNeeded()
+            precondition(editor.hasMarkedText() && editor.string == "今天" + pinyin && committed == "今天")
+        }
+        editor.insertText("你好", replacementRange: current)
+        precondition(!editor.hasMarkedText() && committed == "今天你好")
+        editor.setSelectedRange(NSRange(location: 2, length: 2))
+        controller.format(.bold)
+        precondition(editor.string == "今天你好" && committed == "今天**你好**")
+        let reopened = ReaderStickyTextController.display(committed)
+        let font = try expect(reopened.attribute(.font, at: 2, effectiveRange: nil) as? NSFont)
+        precondition(reopened.string == editor.string && font.fontDescriptor.symbolicTraits.contains(.bold))
+        controller.format(.bullets)
+        precondition(editor.string == "• 今天你好" && committed == "• 今天**你好**")
+        controller.format(.numbers)
+        precondition(editor.string == "1. 今天你好" && committed == "1. 今天**你好**")
+        controller.format(.numbers)
+        controller.format(.bold)
+        precondition(editor.string == "今天你好" && committed == editor.string)
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        controller.format(.bold)
+        editor.insertText("中文", replacementRange: current)
+        precondition(editor.string == "今天你好中文" && committed == "今天你好**中文**")
+        controller.format(.bullets)
+        editor.insertNewline(nil)
+        precondition(committed == "• 今天你好**中文**\n• ")
+        editor.insertNewline(nil)
+        precondition(committed == "• 今天你好**中文**\n")
+        func replaceAll(_ text: String) {
+            editor.insertText(ReaderStickyTextController.display(text),
+                              replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        replaceAll("1. 一\n2. 二\n3. 三\n四🌏")
+        controller.format(.numbers)
+        precondition(committed == "1. 一\n2. 二\n3. 三\n4. 四🌏")
+        editor.insertNewline(nil)
+        precondition(committed.hasSuffix("4. 四🌏\n5. "))
+        editor.insertNewline(nil)
+        precondition(committed.hasSuffix("4. 四🌏\n"))
+        editor.insertNewline(nil)
+        controller.format(.numbers)
+        precondition(committed.hasSuffix("4. 四🌏\n\n1. "))
+        replaceAll("  9. 甲乙")
+        editor.setSelectedRange(NSRange(location: 6, length: 0))
+        editor.insertNewline(nil)
+        precondition(committed == "  9. 甲\n  10. 乙")
+        replaceAll("•   ")
+        editor.insertNewline(nil)
+        precondition(committed.isEmpty)
+        let separate = "\n\n7. 另一个列表\n8. 保留"
+        let original = "8. 甲\n9. **乙**\n10. 丙" + separate
+        replaceAll(original)
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        editor.insertNewline(nil)
+        precondition(committed == "8. 甲\n9. \n10. **乙**\n11. 丙" + separate)
+        precondition(editor.selectedRange() == NSRange(location: 8, length: 0))
+        editor.insertText("新🌏", replacementRange: current)
+        precondition(committed == "8. 甲\n9. 新🌏\n10. **乙**\n11. 丙" + separate)
+        editor.setSelectedRange((editor.string as NSString).range(of: "9. 新🌏\n"))
+        editor.deleteBackward(nil)
+        precondition(committed == original)
+        replaceAll("1. 甲\n乙\n2. 丙\n3. 丁")
+        editor.setSelectedRange(NSRange(location: 6, length: 0))
+        controller.format(.numbers)
+        precondition(committed == "1. 甲\n2. 乙\n3. 丙\n4. 丁")
+        editor.setSelectedRange((editor.string as NSString).range(of: "2. 乙\n3. 丙\n"))
+        editor.deleteForward(nil)
+        precondition(committed == "1. 甲\n2. 丁")
+        replaceAll("1. 一\n2. 二\n3. 三")
+        editor.setSelectedRange(NSRange(location: 5, length: 3))
+        editor.deleteBackward(nil)
+        precondition(committed == "1. 一\n二\n2. 三")
+        let multiple = ReaderStickyTextController.display("**第一行**\n**第二行**")
+        precondition(ReaderStickyTextController.encode(multiple) == "**第一行**\n**第二行**")
+        let lines = "• 你好🌏\n  • 世界"
+        let numbered = try expect(ReaderMarkdownFormatting.numbers.apply(to: lines, selections: [NSRange(lines.startIndex..., in: lines)]))
+        precondition(numbered.source == "1. 你好🌏\n  2. 世界")
+        let bullets = try expect(ReaderMarkdownFormatting.bullets.apply(to: numbered.source, selections: numbered.selections))
+        precondition(bullets.source == "- 你好🌏\n  - 世界")
+        let plain = try expect(ReaderMarkdownFormatting.bullets.apply(to: bullets.source, selections: bullets.selections))
+        precondition(plain.source == "你好🌏\n  世界")
+        print("Sticky note preserved marked Chinese input across refreshes and committed only the candidate")
+    }
+
+    @MainActor
+    private static func checkStickyGuides(in root: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let guides = [("使用即时贴", 1), ("即时贴与笔记", 2)]
+        let colors = try await library.installStickyGuides(guides)
+        let notes = try await library.personalNotes()
+        precondition(notes.count == 2 && Set(colors.values) == [1, 2])
+        let blue = try expect(notes.first { colors[$0.id] == 1 })
+        let pink = try expect(notes.first { colors[$0.id] == 2 })
+        precondition(blue.current.title == guides[0].0 && pink.current.title == guides[1].0)
+        let edited = try await library.savePersonalNote(noteID: blue.id, revisionID: UUID(), baseID: blue.current.id,
+                                                        title: "修改", source: Data((ReaderLibrary.stickyHeader + "修改").utf8))
+        for _ in 0..<10 { _ = try await library.createStickyNote() }
+        do {
+            _ = try await library.createStickyNote()
+            preconditionFailure("Both guides must count toward the 12-card limit")
+        } catch is ReaderLibrary.StickyLimitReached {}
+        let reopened = ReaderLibrary(root: root)
+        let existing = try await reopened.installStickyGuides(guides)
+        precondition(existing == colors)
+        let converted = try await reopened.convertStickyToNote(blue.id)
+        precondition(converted.noteID == edited.noteID && converted.markdown == "修改")
+        try await reopened.trashPersonalNote(pink.id)
+        _ = try await reopened.installStickyGuides(guides)
+        let active = try await reopened.noteInbox().filter { !$0.value.processed }
+        let shelf = try await reopened.personalNoteShelf()
+        precondition(shelf.notes.count == 11 && shelf.trashed.count == 1)
+        precondition(shelf.notes.filter { active[$0.id] != nil }.count == 10)
+        let crowded = ReaderLibrary(root: root.appending(path: "Crowded"))
+        for _ in 0..<11 { _ = try await crowded.createStickyNote() }
+        let added = try await crowded.installStickyGuides(guides)
+        precondition(added.count == 1 && added.values.first == 1)
+        print("Sticky note guides share the limit, edit, convert and stay deleted after reopening")
+    }
+
+    @MainActor
+    private static func checkStickyNotes(in root: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let blank = try await library.createStickyNote()
+        precondition(blank.title.isEmpty && blank.markdown == ReaderLibrary.stickyHeader)
+        let text = "明天去滑雪\n• **手套**"
+        let saved = try await library.savePersonalNote(noteID: blank.noteID, revisionID: UUID(), baseID: blank.id,
+                                                       title: ReaderLibrary.stickyTitle(text),
+                                                       source: Data((ReaderLibrary.stickyHeader + text).utf8))
+        let reopened = ReaderLibrary(root: root)
+        let item = try await reopened.noteInbox()[blank.noteID]
+        precondition(item?.origin == .fleeting && item?.processed == false)
+        let current = try await reopened.personalNotes().first { $0.id == blank.noteID }?.current
+        precondition(current == saved && saved.title == "明天去滑雪")
+        let converted = try await reopened.convertStickyToNote(blank.noteID)
+        precondition(converted.noteID == saved.noteID && converted.title == saved.title
+                     && converted.markdown == "明天去滑雪\n- **手套**")
+        let all = try await reopened.personalNotes()
+        precondition(all.count == 1 && all.first?.current == converted)
+        let processed = try await reopened.noteInbox()[blank.noteID]
+        precondition(processed?.processed == true)
+        try await reopened.trashPersonalNote(blank.noteID)
+        let shelf = try await reopened.personalNoteShelf()
+        precondition(shelf.notes.isEmpty && shelf.trashed.count == 1)
+        let legacy = try await reopened.captureThought("旧闪念", operation: UUID())
+        for _ in 1..<12 { _ = try await reopened.createStickyNote() }
+        let full = ReaderLibrary(root: root)
+        let replay = try await full.captureThought("旧闪念", operation: legacy.id)
+        precondition(replay == legacy)
+        do {
+            _ = try await full.createStickyNote()
+            preconditionFailure("A thirteenth active sticky was created")
+        } catch is ReaderLibrary.StickyLimitReached {}
+        let atLimit = try await full.personalNotes()
+        precondition(atLimit.count == 12)
+        _ = try await full.convertStickyToNote(legacy.noteID)
+        let replacement = try await full.createStickyNote()
+        try await full.trashPersonalNote(replacement.noteID)
+        _ = try await full.createStickyNote()
+        let finalItems = try await full.noteInbox()
+        let active = try await full.personalNotes().filter { finalItems[$0.id]?.processed == false }
+        precondition(active.count == 12)
+        print("Sticky note creation, editing, 12-card limit, replay, conversion and trash passed")
+    }
+
     private static func checkNoteInbox(in root: URL, pdf: ReaderNoteExcerptDraft, ebook: ReaderNoteExcerptDraft,
                                        document: PDFDocument, chapter: ReaderEPUBChapter) async throws {
         let folder = root.appending(path: "Excerpt Library")
@@ -8374,6 +8561,9 @@ struct ReaderLibraryTests {
                                                 sectionCount: publication.spine.count, label: "Chapter")!.passage
         let ebookDraft = ReaderNoteExcerptDraft(book: ebook, revision: nil, target: content.citation!, quote: content.text,
                                                annotationID: "fixture-ebook-annotation")
+        try await checkStickyComposition()
+        try await checkStickyGuides(in: root.appending(path: "Sticky Guides"))
+        try await checkStickyNotes(in: root.appending(path: "Sticky Notes"))
         try await checkNoteInbox(in: root, pdf: draft, ebook: ebookDraft, document: native, chapter: chapter)
         try await checkAssembly(in: root.appending(path: "Assembly"))
         try await checkComparison(in: root.appending(path: "Comparison"), pdf: url, epub: epub)

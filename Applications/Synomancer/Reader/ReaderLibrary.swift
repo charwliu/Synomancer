@@ -4575,13 +4575,87 @@ actor ReaderLibrary {
                                     title: title, source: Data(text.utf8))
     }
 
+    static let stickyLimit = 12
+    struct StickyLimitReached: LocalizedError {
+        var errorDescription: String? { "请先将旧的即时贴转为笔记或删除，再新建即时贴。" }
+    }
+
+    static let stickyHeader = "---\nsynomancer-kind: fleeting\n---\n\n"
+
+    static func stickyTitle(_ text: String) -> String {
+        String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(while: { !$0.isNewline }).prefix(48))
+    }
+
+    private func availableStickySlots(in database: ReaderDatabase) throws -> Int {
+        var remaining = Self.stickyLimit
+        for (id, item) in try database.noteInbox() where item.origin == .fleeting && !item.processed {
+            guard try database.notePhase(id) == .active else { continue }
+            remaining -= 1
+            if remaining == 0 { break }
+        }
+        return remaining
+    }
+
+    // Record the first visit even when the board is full. Never recreate a deleted or converted guide.
+    func installStickyGuides(_ guides: [(text: String, color: Int)]) throws -> [UUID: Int] {
+        let database = try store()
+        let key = "sticky.guides.v1"
+        return try database.transaction {
+            if let installed = try database.knowledgeState(key, as: [UUID: Int].self) { return installed }
+            let slots = try availableStickySlots(in: database)
+            var colors = [UUID: Int]()
+            for guide in guides.prefix(slots).reversed() {
+                let id = UUID()
+                let note = try ReaderNoteRevision(id: id, noteID: id, parents: [], title: Self.stickyTitle(guide.text),
+                                                  source: Data((Self.stickyHeader + guide.text).utf8))
+                try saveNoteRevision(note, in: database)
+                try database.registerCapture(id, note: id, origin: .fleeting)
+                colors[id] = guide.color
+            }
+            try database.putKnowledgeState(key, colors)
+            return colors
+        }
+    }
+
+    func createStickyNote() throws -> ReaderNoteRevision {
+        try saveThought("", operation: UUID())
+    }
+
+    func convertStickyToNote(_ id: UUID) throws -> ReaderNoteRevision {
+        let database = try store()
+        return try database.transaction {
+            guard let item = try database.noteInbox()[id], item.origin == .fleeting, !item.processed,
+                  let note = try personalNotes().first(where: { $0.id == id }), !note.current.isPrivate else {
+                throw ReaderNoteError.unavailable
+            }
+            guard note.versions.count == 1 else { throw ReaderNoteError.versionsChanged }
+            let base = note.current
+            let header = Self.stickyHeader.utf8
+            let revision: ReaderNoteRevision
+            if base.source.starts(with: header) {
+                let markdown = String(decoding: base.source.dropFirst(header.count), as: UTF8.self)
+                    .replacingOccurrences(of: #"(?m)^([ \t]*)•(?=[ \t])"#, with: "$1-", options: .regularExpression)
+                let body = Data(markdown.utf8)
+                let embeds = try automaticNoteEmbeds(in: body, noteID: id, privateNote: false, database: database)
+                revision = try ReaderNoteRevision(id: UUID(), noteID: id, parents: [base],
+                                                  title: base.title, source: body, embedding: embeds)
+                try saveNoteRevision(revision, in: database)
+            } else {
+                revision = base
+            }
+            try database.setInboxProcessed(true, note: id)
+            return revision
+        }
+    }
+
     func captureThought(_ text: String, operation: UUID) throws -> ReaderNoteRevision {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw ReaderNoteError.unavailable }
-        let title = String(trimmed.prefix(while: { !$0.isNewline }).prefix(48))
-        let source = Data("---\nsynomancer-kind: fleeting\n---\n\n\(text)".utf8)
-        return try savePersonalNote(noteID: operation, revisionID: operation, baseID: nil,
-                                    title: title, source: source, fleeting: true)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ReaderNoteError.unavailable }
+        return try saveThought(text, operation: operation)
+    }
+
+    private func saveThought(_ text: String, operation: UUID) throws -> ReaderNoteRevision {
+        try savePersonalNote(noteID: operation, revisionID: operation, baseID: nil,
+                             title: Self.stickyTitle(text), source: Data((Self.stickyHeader + text).utf8), fleeting: true)
     }
 
     func savePersonalNote(noteID: UUID, revisionID: UUID, baseID: UUID?, title: String, source: Data,
@@ -4604,6 +4678,8 @@ actor ReaderLibrary {
                 else { throw ReaderFailure.invalidCloudData }
                 return saved
             }
+            // Enforce the limit inside the write transaction, after handling retries.
+            if fleeting, try availableStickySlots(in: database) == 0 { throw StickyLimitReached() }
             let parents: [ReaderNoteRevision]
             if let expectedHeads, phase != .retired {
                 guard let note = try personalNotes().first(where: { $0.id == noteID }),
