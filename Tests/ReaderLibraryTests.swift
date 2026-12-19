@@ -2900,6 +2900,44 @@ struct ReaderLibraryTests {
         precondition(unmapped.isEmpty)
         print("PDF speech preserved column order, clipped the selection, and spoke recognized text without native duplicates")
         print("PDF viewport narration skipped visible margins and began at the first exposed native or OCR grapheme")
+
+        let arithmeticURL = directory.appending(path: "Arithmetic narration.pdf")
+        let arithmetic = CGContext(arithmeticURL as CFURL, mediaBox: &mediaBox, nil)!
+        let lines = [
+            ("7 towns: 2 × 3 ÷ 2 = 3", "7 towns: 2 times 3 divided by 2 equals 3"),
+            ("8 towns: 2 × 3 × 4 × 5 × 6 × 7 ÷ 2 = 2,520",
+             "8 towns: 2 times 3 times 4 times 5 times 6 times 7 divided by 2 equals 2,520"),
+            ("9 towns: 2 × 3 × 4 × 5 × 6 × 7 × 8 ÷ 2 = 20,160",
+             "9 towns: 2 times 3 times 4 times 5 times 6 times 7 times 8 divided by 2 equals 20,160"),
+            ("3 个城镇：2 ÷ 2 = 1", "3 个城镇：2除以2等于1"),
+            ("We know that 2 × 3 = 6 from the example.", "We know that 2 × 3 = 6 from the example."),
+        ]
+        arithmetic.beginPDFPage(nil)
+        for (index, line) in lines.enumerated() {
+            arithmetic.textPosition = CGPoint(x: 50, y: index < 3 ? 620 - 24 * index : 560 - 48 * (index - 2))
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: line.0, attributes: [
+                .init(kCTFontAttributeName as String): font,
+            ])), arithmetic)
+        }
+        arithmetic.endPDFPage()
+        arithmetic.closePDF()
+
+        let arithmeticDocument = PDFDocument(url: arithmeticURL)!
+        let arithmeticPage = arithmeticDocument.page(at: 0)!
+        let arithmeticReader = ReaderPDFSpeech(document: arithmeticDocument, recognition: [:], selection: nil,
+                                               origin: .viewport([.init(index: 0, region: mediaBox)]))!
+        var positionAfterRow = arithmeticReader.stream().position
+        for (sourceRow, spokenRow) in lines {
+            let segment = try arithmeticReader.segment(after: positionAfterRow)!
+            precondition(segment.text == spokenRow, segment.text)
+            let sourceRange = (arithmeticPage.string! as NSString).range(of: sourceRow)
+            let sourceBounds = arithmeticPage.selection(for: sourceRange)!.bounds(for: arithmeticPage)
+            precondition(segment.pageRegions.count == 1 && segment.pageRegions[0].intersects(sourceBounds))
+            positionAfterRow = segment.end
+        }
+        let afterArithmetic = try arithmeticReader.segment(after: positionAfterRow)
+        precondition(afterArithmetic == nil)
+        print("PDF equations kept their row boundaries, localized operator names, and per-row highlights")
     }
 
     private static func checkPDFChineseWords(in directory: URL) throws {

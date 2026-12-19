@@ -143,22 +143,67 @@ final class ReaderPDFSpeech {
     }
 
     private static func pagePassages(_ passages: [ReaderPDFTaggedSelection.Passage], on page: PDFPage) -> [Passage] {
-        passages.compactMap { part in
-            guard let text = spokenText(part.text) else { return nil }
+        passages.flatMap { part -> [Passage] in
+            guard let text = spokenText(part.text) else { return [] }
             let bounds = part.ranges.flatMap { _, range in
                 (page.selection(for: NSRange(range))?.selectionsByLine() ?? []).map { $0.bounds(for: page) }
             }
-            return Passage(text: text, bounds: bounds.filter { !$0.isEmpty })
+            return readingPassages(text, bounds: bounds.filter { !$0.isEmpty })
         }
     }
 
     private static func pagePassages(_ passages: [Passage], rotation: Int) -> [Passage] {
         // The displayed-coordinate reflection is its own inverse.
-        passages.compactMap { passage in
-            guard let text = spokenText(passage.text) else { return nil }
-            return Passage(text: text, bounds: passage.bounds.compactMap {
+        passages.flatMap { passage -> [Passage] in
+            guard let text = spokenText(passage.text) else { return [] }
+            return readingPassages(text, bounds: passage.bounds.compactMap {
                 ReaderPDFTranslation.displayed($0, rotation: rotation)
             })
+        }
+    }
+
+    private static let arithmeticRow = {
+        let number = #"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"#
+        let label = #"(?:[0-9]+\h*)?\p{L}+(?:\h+\p{L}+)*\h*[:：]\h*"#
+        let expression = #"\#(number)(?:\h*[+−×÷-]\h*\#(number))*\h*=\h*\#(number)"#
+        return try! NSRegularExpression(pattern: #"(?:\#(label))?(\#(expression))(?![\p{L}\p{N},.])"#)
+    }()
+
+    private static func readingPassages(_ text: String, bounds: [CGRect]) -> [Passage] {
+        let original = Passage(text: text, bounds: bounds)
+        guard text.contains("=") else { return [original] }
+        let source = text as NSString
+        let matches = arithmeticRow.matches(in: text, range: NSRange(location: 0, length: source.length))
+        guard !matches.isEmpty else { return [original] }
+
+        // Only treat the passage as a list when it consists entirely of complete equations.
+        // An equation embedded in ordinary prose keeps its original paragraph.
+        var cursor = 0
+        for match in matches {
+            let gap = source.substring(with: NSRange(cursor..<match.range.location))
+            guard gap.allSatisfy(\.isWhitespace), cursor == 0 || !gap.isEmpty else {
+                return [original]
+            }
+            cursor = match.range.upperBound
+        }
+        guard source.substring(from: cursor).allSatisfy(\.isWhitespace) else {
+            return [original]
+        }
+
+        return matches.enumerated().map { index, match in
+            let expression = match.range(at: 1)
+            let prefix = source.substring(with: NSRange(match.range.location..<expression.location))
+            let chinese = prefix.unicodeScalars.contains { $0.properties.isIdeographic }
+            let operators = chinese ? ["加", "减", "减", "乘以", "除以", "等于"]
+                                    : ["plus", "minus", "minus", "times", "divided by", "equals"]
+            var words = source.substring(with: expression)
+            for (symbol, spoken) in zip(["+", "−", "-", "×", "÷", "="], operators) {
+                let escaped = NSRegularExpression.escapedPattern(for: symbol)
+                words = words.replacingOccurrences(of: "\\h*\(escaped)\\h*", with: chinese ? spoken : " \(spoken) ",
+                                                   options: .regularExpression)
+            }
+            let regions = bounds.count == matches.count ? [bounds[index]] : bounds
+            return Passage(text: prefix + words, bounds: regions)
         }
     }
 
