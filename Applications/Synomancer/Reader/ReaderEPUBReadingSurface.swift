@@ -649,6 +649,18 @@ struct ReaderEPUBReadingSurface: View {
         showingTranslation = true
     }
 
+    @ViewBuilder
+    private func highlightNotePreview(_ mark: ReaderTextMark?, width: CGFloat) -> some View {
+        if let note = mark?.note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Text(note)
+                .font(.callout)
+                .lineLimit(4)
+                .frame(maxWidth: width, alignment: .leading)
+                .padding([.horizontal, .top], 12)
+                .accessibilityIdentifier("ReaderEPUBHighlightNotePreview")
+        }
+    }
+
     #if os(macOS)
     @ViewBuilder
     private var selectionActionsPopover: some View {
@@ -661,7 +673,11 @@ struct ReaderEPUBReadingSurface: View {
                         if highlightActionIDs.count > 1 && activeHighlightID == nil {
                             highlightActionsChooser
                         } else {
-                            selectionActions(for: session.marks.first { $0.id == activeHighlightID })
+                            let mark = session.marks.first { $0.id == activeHighlightID }
+                            VStack(alignment: .leading, spacing: 0) {
+                                highlightNotePreview(mark, width: 360)
+                                selectionActions(for: mark)
+                            }
                         }
                     }
                     .onDisappear {
@@ -1046,9 +1062,12 @@ struct ReaderEPUBReadingSurface: View {
             switch padMenuPage {
             case .compact:
                 let items = padPrimaryActions(mark) + [.init(title: "More", icon: "chevron.right") { padMenuPage = .expanded }]
-                ViewThatFits(in: .horizontal) {
-                    padMenuRow(items, showsLabels: true)
-                    padMenuRow(items, showsLabels: false)
+                VStack(alignment: .leading, spacing: 0) {
+                    highlightNotePreview(mark, width: min(340, max(1, viewport.width - 48)))
+                    ViewThatFits(in: .horizontal) {
+                        padMenuRow(items, showsLabels: true)
+                        padMenuRow(items, showsLabels: false)
+                    }
                 }
             case .palette:
                 padPalette(mark)
