@@ -60,7 +60,13 @@ enum ReaderPDFTranslation {
                              startsParagraph: blankBefore)]
             }
             let pieces = fragments(in: selection, page: page, source: source, row: row)
-            let selectedPieces = pieces.count > 1 ? pieces : [Fragment(text: text, bounds: row, range: nil)]
+            let range = selection.numberOfTextRanges(on: page) == 1 ? selection.range(at: 0, on: page) : nil
+            let sourceRange = range.flatMap { range -> Range<Int>? in
+                guard range.location <= source.length, range.length > 0,
+                      range.length <= source.length - range.location else { return nil }
+                return range.location..<NSMaxRange(range)
+            }
+            let selectedPieces = pieces.count > 1 ? pieces : [Fragment(text: text, bounds: row, range: sourceRange)]
 
             // At a selection endpoint PDFKit can return an entire two-column row as
             // the physical line. Borrow geometry only from the selected column.
@@ -76,7 +82,8 @@ enum ReaderPDFTranslation {
                 let part = piece.bounds
                 let center = CGPoint(x: part.midX, y: part.midY)
                 let bounds = physicalBounds.first { $0.contains(center) } ?? part
-                return Line(text: piece.text, page: pageIndex, bounds: bounds, startsParagraph: blankBefore, highlightBounds: part)
+                return Line(text: piece.text, page: pageIndex, bounds: bounds, startsParagraph: blankBefore,
+                            sourceRange: piece.range, highlightBounds: part)
             }
         }
         guard !lines.isEmpty else {
@@ -438,6 +445,12 @@ enum ReaderPDFTranslation {
         var previous: Line?
         for line in lines {
             guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { previous = nil; continue }
+            if let previousLine = previous, !line.startsParagraph, let row = joinedRow(previousLine, line) {
+                result[result.count - 1].append(line)
+                // Measure the next line's indent from the complete visual row.
+                previous = row
+                continue
+            }
             if let previous, !line.startsParagraph, continues(previous, line, normalAdvance: normalAdvance) {
                 result[result.count - 1].append(line)
             } else {
@@ -448,13 +461,29 @@ enum ReaderPDFTranslation {
         return result
     }
 
+    private static func joinedRow(_ before: Line, _ after: Line) -> Line? {
+        // PDFKit can expose adjacent runs on a single baseline as separate lines.
+        guard let a = before.bounds, let b = after.bounds,
+              let end = before.sourceRange?.upperBound, end == after.sourceRange?.lowerBound else { return nil }
+        let height = max(a.height, b.height)
+        let gap = b.minX - a.maxX
+        guard abs(b.midY - a.midY) <= min(a.height, b.height) * 0.35, b.minX > a.minX,
+              gap >= -height * 0.2, gap <= height * 0.75 else { return nil }
+        return Line(text: after.text, page: after.page, bounds: a.union(b), sourceRange: after.sourceRange)
+    }
+
     private static func continues(_ before: Line, _ after: Line, normalAdvance: CGFloat) -> Bool {
         guard let a = before.bounds, let b = after.bounds else { return true }
         let height = max(a.height, b.height)
         let advance = b.midY - a.midY
         let aligned = b.minX <= a.minX + height * 0.8
         let overlaps = min(a.maxX, b.maxX) > max(a.minX, b.minX)
-        return aligned && overlaps && advance > height * 0.35 && advance <= max(height * 1.75, normalAdvance * 1.4)
+        // A short final line can end at or just before the first-line indent.
+        let indent = a.minX - b.minX
+        let shortTail = indent > 0 && indent <= height * 2 && a.width >= height * 5
+            && b.maxX >= a.minX - height * 0.5
+            && before.text.last.map { !".!?。！？；;".contains($0) } == true
+        return aligned && (overlaps || shortTail) && advance > height * 0.35 && advance <= max(height * 1.75, normalAdvance * 1.4)
             && min(a.height, b.height) >= height * 0.68
     }
 

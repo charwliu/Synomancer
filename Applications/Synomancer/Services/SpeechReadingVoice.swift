@@ -19,7 +19,8 @@ enum SpeechReadingVoice {
         return selected.languageCode == requested.languageCode && selected.script == requested.script ? preferred : resolved
     }
 
-    static func runs(text: String, language: String?, available: [AVSpeechSynthesisVoice]) -> [Run] {
+    static func runs(text: String, language: String?, available: [AVSpeechSynthesisVoice],
+                     keepInlineSymbolsInContext: Bool = false) -> [Run] {
         func singleRun() -> [Run] {
             [.init(text: text, voice: resolve(text: text, language: language, available: available))]
         }
@@ -32,7 +33,7 @@ enum SpeechReadingVoice {
         let bounds = NSRange(location: 0, length: source.length)
         guard kanaOrHangul.firstMatch(in: text, range: bounds) == nil else { return singleRun() }
         let matches = chineseOrLatin.matches(in: text, range: bounds)
-        guard let first = matches.first else { return singleRun() }
+        guard !matches.isEmpty else { return singleRun() }
 
         func isChinese(_ match: NSTextCheckingResult) -> Bool { match.range(at: 1).location != NSNotFound }
         guard matches.contains(where: isChinese) else {
@@ -43,15 +44,32 @@ enum SpeechReadingVoice {
         }
 
         let chinese = resolve(text: text, language: languageCode == "zh" ? language : nil, available: available)
+        var readsAsChinese = matches.map(isChinese)
+        if keepInlineSymbolsInContext {
+            // Keep variables and initialisms with the surrounding Chinese words for Qwen.
+            func keepSymbols(in group: Range<Int>) {
+                guard matches[group].allSatisfy({ match in
+                    let bytes = source.substring(with: match.range).utf8
+                    return bytes.count == 1 || (bytes.count <= 3 && bytes.allSatisfy { (65...90).contains($0) })
+                }) else { return }
+                for index in group { readsAsChinese[index] = true }
+            }
+            var groupStart = matches.startIndex
+            for index in matches.indices where isChinese(matches[index]) {
+                keepSymbols(in: groupStart..<index)
+                groupStart = index + 1
+            }
+            keepSymbols(in: groupStart..<matches.endIndex)
+        }
         let english = resolve(languageCode == "en" ? language ?? "en-US" : "en-US", available: available)
         var runs: [Run] = []
         var start = 0
-        var readsChinese = isChinese(first)
-        for match in matches.dropFirst() {
-            let nextReadsChinese = isChinese(match)
+        var readsChinese = readsAsChinese[0]
+        for index in matches.indices.dropFirst() {
+            let nextReadsChinese = readsAsChinese[index]
             guard nextReadsChinese != readsChinese else { continue }
             // Keep punctuation, numbers and whitespace in their original order.
-            let end = match.range.location
+            let end = matches[index].range.location
             runs.append(.init(text: source.substring(with: NSRange(location: start, length: end - start)),
                               voice: readsChinese ? chinese : english))
             start = end

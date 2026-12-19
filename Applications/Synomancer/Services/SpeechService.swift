@@ -1029,7 +1029,8 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     private func makeReadingUtterances(_ segment: ReadingSegment) -> ArraySlice<AVSpeechUtterance> {
-        let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: voices)
+        let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: voices,
+                                           keepInlineSymbolsInContext: playbackBackend.usesQwen)
         let preferred = preferences.string(forKey: "voiceIdentifier").flatMap(AVSpeechSynthesisVoice.init(identifier:))
         return runs.flatMap { run in
             let passages = ReaderVoice.passages(run.text, maximumBytes: playbackBackend.usesQwen ? 768 : 8192)

@@ -2744,6 +2744,23 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFSpeech(in directory: URL) throws {
+        let shortTail: [ReaderPDFTranslation.Line] = [
+            .init(text: "那只小蜥蜴从劳莉的口袋里探出了", page: 0, bounds: CGRect(x: 449, y: 80, width: 374, height: 15)),
+            .init(text: "头。", page: 0, bounds: CGRect(x: 427, y: 96, width: 22, height: 15)),
+            .init(text: "下一段。", page: 0, bounds: CGRect(x: 449, y: 114, width: 44, height: 15)),
+        ]
+        precondition(ReaderPDFTranslation.text(from: shortTail) == "那只小蜥蜴从劳莉的口袋里探出了头。\n下一段。")
+        let formattedLine: [ReaderPDFTranslation.Line] = [
+            .init(text: "但他们只会嘟囔着'x 的", page: 0,
+                  bounds: CGRect(x: 30, y: 80, width: 250, height: 15), sourceRange: 0..<12),
+            .init(text: "平方加 y 的平方’", page: 0,
+                  bounds: CGRect(x: 30, y: 96, width: 80, height: 15), sourceRange: 12..<23),
+            .init(text: "，却毫无进展。", page: 0,
+                  bounds: CGRect(x: 110, y: 96, width: 80, height: 15), sourceRange: 23..<30),
+            .init(text: "下一段。", page: 0,
+                  bounds: CGRect(x: 52, y: 114, width: 200, height: 15), sourceRange: 30..<34),
+        ]
+        precondition(ReaderPDFTranslation.text(from: formattedLine) == "但他们只会嘟囔着'x 的平方加 y 的平方’，却毫无进展。\n下一段。")
         let url = directory.appending(path: "PDFSpeech.pdf")
         var mediaBox = CGRect(x: 0, y: 0, width: 600, height: 700)
         let context = CGContext(url as CFURL, mediaBox: &mediaBox, nil)!

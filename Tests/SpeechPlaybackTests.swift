@@ -236,6 +236,22 @@ struct SpeechPlaybackTests {
         let runs = SpeechReadingVoice.runs(text: text, language: "en-GB", available: [])
         precondition(runs.map(\.text).joined() == text, "Splitting for narration must preserve the text")
         precondition(runs.count == 3 && runs[1].voice?.language == "en-GB")
+        let expression = "P 等于 NP （ P = NP ）"
+        let initials = SpeechReadingVoice.runs(text: expression, language: nil, available: [],
+                                               keepInlineSymbolsInContext: true)
+        precondition(initials.map(\.text) == [expression] && initials[0].voice?.language.hasPrefix("zh-") == true)
+        let mixedQwen = SpeechReadingVoice.runs(text: text, language: "en-GB", available: [],
+                                                 keepInlineSymbolsInContext: true)
+        precondition(mixedQwen.map(\.text) == runs.map(\.text))
+        let formula = "但他们只会嘟囔着'x 的平方加 y 的平方’，却毫无进展。"
+        let formulaRuns = SpeechReadingVoice.runs(text: formula, language: nil, available: [],
+                                                  keepInlineSymbolsInContext: true)
+        precondition(formulaRuns.map(\.text) == [formula] && formulaRuns[0].voice?.language.hasPrefix("zh-") == true)
+        let mixedFormula = "\(formula) 接着读 English words，再继续。"
+        let mixedFormulaRuns = SpeechReadingVoice.runs(text: mixedFormula, language: nil, available: [],
+                                                       keepInlineSymbolsInContext: true)
+        precondition(mixedFormulaRuns.count == 3 && mixedFormulaRuns[0].text.hasPrefix(formula)
+                     && mixedFormulaRuns[1].voice?.language == "en-US" && mixedFormulaRuns.map(\.text).joined() == mixedFormula)
         let japan = SpeechReadingVoice.runs(text: "日本語の朗読 sample", language: "ja", available: [])
         precondition(japan.count == 1 && japan[0].voice?.language == "ja-JP")
 
