@@ -137,6 +137,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var showsPublicationNavigationButtons = true
     var showsPublicationBackButton = false
     var showsPublicationBookmarkButton = true
+    var showsPublicationHeaderBookmarkButton = true
     var usesPublicationPopovers = false
     var spreadChapterTitle: String? = nil
     var currentChapterTitle: String? = nil
@@ -459,15 +460,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                                 documentToolbar(statusBarInset: statusBarInset)
                             }
                         }
-                        #if os(iOS)
-                        .overlay(alignment: .topTrailing) {
-                            if isActive, !controlsVisible, let bookToolbar, bookToolbar.isBookmarked {
-                                bookToolbar.bookmarkButton(round: true, immersive: true)
-                                    .padding(.top, statusBarInset + (ReaderPresentation.toolbarHeight - ReaderRoundButtonLabel.diameter) / 2)
-                                    .padding(.trailing, 12)
-                            }
-                        }
-                        #endif
                         .overlay(alignment: .top) {
                             if isActive, let feedback = bookToolbar?.bookmarkFeedback {
                                 Text(feedback.title)
@@ -590,7 +582,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    if usesFullReader, showsPublicationBookmarkButton, isActive, !controlsVisible,
+                    if usesFullReader, showsPublicationBookmarkButton, showsPublicationHeaderBookmarkButton,
+                       isActive, !controlsVisible,
                        let bookToolbar, bookToolbar.isBookmarked {
                         bookToolbar.bookmarkButton(round: true, immersive: true)
                     }
@@ -707,7 +700,9 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             if let bookToolbar {
                 if usesFullReader {
                     bookToolbar.otherActions
-                    if showsPublicationBookmarkButton { bookToolbar.bookmarkButton(round: true) }
+                    if showsPublicationBookmarkButton && showsPublicationHeaderBookmarkButton {
+                        bookToolbar.bookmarkButton(round: true)
+                    }
                 } else {
                     bookToolbar
                 }
@@ -1356,6 +1351,9 @@ private struct ReaderPublicationNavigator<Content: View>: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if os(iOS)
+                .padding(.horizontal, 16)
+                #endif
             if selecting, deletion != nil { selectionFooter }
         }
         .disabled(deleting)
@@ -1649,6 +1647,9 @@ struct ReaderPageBookmarkButton: View {
         #endif
         .accessibilityLabel(marked ? "Remove Page Bookmark" : "Add Page Bookmark")
         .disabled(!enabled)
+        #if os(iOS)
+        .anchorPreference(key: ReaderPageBookmarkHitRegions.self, value: .bounds) { [$0] }
+        #endif
     }
 }
 

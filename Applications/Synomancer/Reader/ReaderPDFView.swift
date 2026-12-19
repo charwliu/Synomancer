@@ -3197,11 +3197,12 @@ struct ReaderPDFView: View {
                         }
                     }
                     #else
-                    .overlay {
+                    .overlayPreferenceValue(ReaderPageBookmarkHitRegions.self) { bookmarkHitRegions in
                         if showsPageTurnControls {
                             ReaderPageEdgeControls(canGoToPrevious: canTurnPage(false),
                                                    canGoToNext: canTurnPage(true),
-                                                   trailingInset: showsPageEdgeControls ? positionRailInset : 0) { right in
+                                                   trailingInset: showsPageEdgeControls ? positionRailInset : 0,
+                                                   bookmarkHitRegions: bookmarkHitRegions) { right in
                                 turnAdjacentPage(right, viewport: pdfView.pageTurnViewport)
                             }
                             .allowsHitTesting(!pdfView.usesStablePageTurns)
@@ -4971,7 +4972,7 @@ struct ReaderPDFView: View {
                 readingMenu(round: true)
                 shareToolbarButton
                 searchToolbarButton
-                if let bookmarkToolbar {
+                if !usesFullReader, let bookmarkToolbar {
                     bookmarkToolbar.bookmarkButton(round: true, dark: true)
                 }
                 #endif

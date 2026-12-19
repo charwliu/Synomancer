@@ -174,6 +174,14 @@ struct ReaderReflowBookView: View {
         #endif
     }
 
+    private var hasIPadEPUBToolbar: Bool {
+        #if os(iOS)
+        usesFullReader && book.format == .epub && UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     private var readerAndSidebar: some View {
         let sections: [ReaderSidebarSection] = (bookmarkPanel == nil ? [.contents, .annotations]
             : [.contents, .bookmarks, .annotations]) + (canOpenAI ? [.ai] : [])
@@ -185,6 +193,7 @@ struct ReaderReflowBookView: View {
                                          showsPublicationNavigationButtons: !usesFullReader,
                                          showsPublicationBackButton: usesFullReader,
                                          showsPublicationBookmarkButton: !editsDesktopBookmarks,
+                                         showsPublicationHeaderBookmarkButton: !hasIPadEPUBToolbar,
                                          usesPublicationPopovers: editsDesktopBookmarks,
                                          spreadChapterTitle: spreadChapterTitle,
                                          currentChapterTitle: session.currentChapterTitle,
@@ -352,11 +361,12 @@ struct ReaderReflowBookView: View {
                 ProgressView("Opening Book")
             }
         }
-        .overlay {
+        .overlayPreferenceValue(ReaderPageBookmarkHitRegions.self) { bookmarkHitRegions in
             if isTabActive && session.ready && session.error == nil
                 && !editingNote && !showingAppearance {
                 ReaderPageEdgeControls(rightToLeft: session.progress?.rightToLeft ?? false,
                                        canGoToPrevious: session.canGoToPreviousPage, canGoToNext: session.canGoToNextPage,
+                                       bookmarkHitRegions: bookmarkHitRegions,
                                        turnRight: session.turnFromEdge)
                     #if os(macOS)
                     .environment(\.readerPageArrowInk, footerInk ?? Color.primary)

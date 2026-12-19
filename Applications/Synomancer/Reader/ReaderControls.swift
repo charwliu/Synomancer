@@ -183,6 +183,14 @@ extension EnvironmentValues {
 }
 #endif
 
+struct ReaderPageBookmarkHitRegions: PreferenceKey {
+    static var defaultValue: [Anchor<CGRect>] { [] }
+
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
 struct ReaderPageEdgeControls: View {
     private static let edgePadding: CGFloat = 4
     private static let buttonSize: CGFloat = 44
@@ -192,6 +200,7 @@ struct ReaderPageEdgeControls: View {
     var canGoToNext = true
     var trailingInset: CGFloat = 0
     var reportedVisibility: Binding<Bool>? = nil
+    var bookmarkHitRegions: [Anchor<CGRect>] = []
     let turnRight: (Bool) -> Void
 
     private var usesEdgeTaps: Bool {
@@ -289,10 +298,19 @@ struct ReaderPageEdgeControls: View {
             turnRight(onRight)
         } label: {
             if usesEdgeTaps {
-                Color.clear
+                GeometryReader { geometry in
+                    let bounds = CGRect(origin: .zero, size: geometry.size)
+                    let hitShape = Path { path in
+                        path.addRect(bounds)
+                        for region in bookmarkHitRegions {
+                            let overlap = bounds.intersection(geometry[region])
+                            if !overlap.isEmpty { path.addRect(overlap) }
+                        }
+                    }
+                    Color.clear.contentShape(hitShape, eoFill: true)
+                }
                     .frame(width: Self.buttonSize)
                     .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
             } else {
                 Image(systemName: onRight ? "chevron.right" : "chevron.left")
                     .font(.system(size: 15, weight: .semibold))
