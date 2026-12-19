@@ -31,7 +31,7 @@ enum ReaderPDFPageContent {
         func graphicsImage() throws -> CGImage {
             guard let data, !data.isEmpty, data.count <= Self.maximumBytes,
                   let image = ReaderPDFPageContent.decodeImage(data, maximumSide: 4096)
-            else { throw ReaderFailure.storage(String(localized: "Could not open this image.")) }
+            else { throw ReaderFailure.storage(String(appLocalized: "Could not open this image.")) }
             return image
         }
     }
@@ -41,7 +41,7 @@ enum ReaderPDFPageContent {
         guard visible.width >= 1, visible.height >= 1,
               [visible.minX, visible.minY, visible.width, visible.height].allSatisfy(\.isFinite),
               let pixels = decodeImage(data, maximumSide: data.count <= Image.maximumBytes ? 4096 : 2048)
-        else { throw ReaderFailure.storage(String(localized: "Could not open this image.")) }
+        else { throw ReaderFailure.storage(String(appLocalized: "Could not open this image.")) }
         let encoded = data.count <= Image.maximumBytes ? data : try pngData(for: pixels)
         let sideways = !pageRotation.isMultiple(of: 180)
         let intrinsic = CGSize(width: sideways ? pixels.height : pixels.width, height: sideways ? pixels.width : pixels.height)
@@ -64,7 +64,7 @@ enum ReaderPDFPageContent {
 
     static func imageStamp(from image: Image, bookID: String, pageIndex: Int, pageRotation: Int) throws -> ReaderPDFMark {
         guard let data = image.data, let pixels = decodeImage(data, maximumSide: 640) else {
-            throw ReaderFailure.storage(String(localized: "Could not create an image stamp."))
+            throw ReaderFailure.storage(String(appLocalized: "Could not create an image stamp."))
         }
         let turns = pageRotation % 360
         let transform = CGAffineTransform(scaleX: CGFloat(pixels.width), y: CGFloat(pixels.height))
@@ -72,8 +72,8 @@ enum ReaderPDFPageContent {
         let placement = PlacedImage(id: .init(name: "", occurrence: 0), transform: transform)
         let oriented = turns == 0 ? pixels : placement.preview(using: pixels, pageRotation: 0)
         guard let oriented, let appearance = ReaderPDFSignatureAppearance.importingImage(try pngData(for: oriented))
-        else { throw ReaderFailure.storage(String(localized: "Could not create an image stamp.")) }
-        let label = String(localized: "Image Stamp")
+        else { throw ReaderFailure.storage(String(appLocalized: "Could not create an image stamp.")) }
+        let label = String(appLocalized: "Image Stamp")
         let stamp = ReaderPDFStamp(text: label, standard: nil, color: ReaderPDFStamp.Standard.draft.color, image: appearance)
         return .init(bookID: bookID, pageIndex: pageIndex, pageID: image.region.pageID, bounds: image.region.bounds,
                      kind: .stamp, contents: label, stamp: stamp)

@@ -6,7 +6,7 @@
 
 在 Apple Silicon 上运行的阅读、笔记和 AI 应用。SwiftUI 客户端使用 KernStride 进行本地推理，远程文本对话支持 OpenAI 和兼容接口。
 
-界面默认使用简体中文。在「设置 → 通用 → 界面语言」可切换为 English，重新打开 Synomancer 后生效。
+界面默认使用简体中文。在「设置 → 通用 → 界面语言」可立即切换为 English。
 
 ## 功能
 

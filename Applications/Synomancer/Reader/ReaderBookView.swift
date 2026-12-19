@@ -439,11 +439,11 @@ struct ReaderBookView: View {
         if let chapterTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !chapterTitle.isEmpty {
             title = chapterTitle
         } else if let index = location.pageIndex {
-            title = String(localized: "Page \(index + 1)")
+            title = String(appLocalized: "Page \(index + 1)")
         } else if let quote = location.quote, !quote.isEmpty {
             title = String(quote.prefix(70))
         } else {
-            title = String(localized: "Reading Position")
+            title = String(appLocalized: "Reading Position")
         }
         let bookmark = ReaderBookmark(bookID: bookID, location: location, title: title,
                                       libraryGeneration: book.libraryGeneration)

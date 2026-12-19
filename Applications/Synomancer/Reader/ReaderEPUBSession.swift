@@ -1551,7 +1551,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func searchResultDetails(for hit: ReaderSearchHit, offset: Int?) -> (chapter: String, page: Int?) {
         let title = chapterTitle(section: hit.unit, offset: offset)
-            ?? String(localized: "Section \(hit.unit + 1)")
+            ?? String(appLocalized: "Section \(hit.unit + 1)")
         let page = ebookPage(section: hit.unit, offset: offset)
         return (title, page)
     }
@@ -1583,7 +1583,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             if let page = fixedEbookPosition(at: index, spread: fixedSpread?.plan) { return page }
             let preceding = max(0, spine.insertionIndex(for: index) - 1)
             let fraction = ReaderEbookPosition.fixedPosition(preceding...preceding, count: spine.linear.count).fraction
-            let title = sectionTitleEntries[index]?.first?.title ?? String(localized: "Supplementary page")
+            let title = sectionTitleEntries[index]?.first?.title ?? String(appLocalized: "Supplementary page")
             return .init(fraction: fraction, label: .section(title: title, index: index, count: count), authoredPage: progress.page)
         }
         guard let fraction = progress.fraction, fraction.isFinite else { return nil }
@@ -1661,7 +1661,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let last = (numbers.last ?? number) - 1
         var position = ReaderEbookPosition.fixedPosition(first...last, count: count)
         position.chapterTitle = sectionTitleEntries[index]?.first?.title ?? precedingSectionTitles[index]
-            ?? String(localized: "Section \(number) of \(count)")
+            ?? String(appLocalized: "Section \(number) of \(count)")
         return position
     }
 
@@ -2031,7 +2031,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             recordJump(confirmed)
             if approximate {
                 publish(reading: false)
-                positionError = String(localized: "Opened near the saved reading position. Its original anchor was kept.")
+                positionError = String(appLocalized: "Opened near the saved reading position. Its original anchor was kept.")
                 return nil
             }
             return publish(reading: recordsReading, notifyingLocation: recordsReading)
@@ -2175,7 +2175,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func showMissingPosition() {
-        positionError = String(localized: "This saved position could not be located. Its original anchor was kept.")
+        positionError = String(appLocalized: "This saved position could not be located. Its original anchor was kept.")
     }
 
     @discardableResult
@@ -2306,12 +2306,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         flatten(navigation.pages, parent: nil, into: &printPages)
         panelRouteRanges = []
         if !navigation.regionRoutes.isEmpty {
-            let panels = ReaderEPUBPackage.NavigationItem(title: String(localized: "Panels"), target: nil, children: [])
+            let panels = ReaderEPUBPackage.NavigationItem(title: String(appLocalized: "Panels"), target: nil, children: [])
             flatten([panels], parent: nil, into: &regions)
             for (index, route) in navigation.regionRoutes.enumerated() {
                 let titled = route.title != nil || navigation.regionRoutes.count > 1
                 if titled {
-                    let title = route.title ?? (index == 0 ? String(localized: "Default Route") : String(localized: "Route \(index + 1)"))
+                    let title = route.title ?? (index == 0 ? String(appLocalized: "Default Route") : String(appLocalized: "Route \(index + 1)"))
                     let heading = ReaderEPUBPackage.NavigationItem(title: title, target: nil, children: [])
                     flatten([heading], depth: 1, parent: nil, into: &regions)
                 }
@@ -2939,7 +2939,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 }
             }
         }
-        speechError = String(localized: "There is no readable text at this position.")
+        speechError = String(appLocalized: "There is no readable text at this position.")
     }
 
     func readAloudFromContext(at offset: Int, on page: ReaderEPUBLayout) {
@@ -2980,9 +2980,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 guard let self, self.sessionID == revision else { return }
                 self.followNarration(at: position, prepared: prepared, starting: !began)
             }, onEmpty: { [weak self] in
-                self?.speechError = String(localized: "There is no readable text at this position.")
+                self?.speechError = String(appLocalized: "There is no readable text at this position.")
             }, onInterrupted: { [weak self] message in
-                self?.speechError = message ?? String(localized: "Reading was interrupted. Choose a position and start reading again.")
+                self?.speechError = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
             })
         }
         catch { speechError = error.localizedDescription }
@@ -3092,7 +3092,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func showMissingSearchHit() {
-        searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+        searchNavigationError = String(appLocalized: "Could not locate the search result. Rebuild the search index and try again.")
     }
 
     private func showMissingDestination(_ text: TextDestination?) {
@@ -3265,7 +3265,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let sourceChapter = try? await chapter(for: section)
         guard !Task.isCancelled, sessionID == id, selectedLocation == location, hasCompletedSelection else { return nil }
         let label = sourceChapter.flatMap { navigationEntry(contentsEntries, in: $0, offset: offset)?.label }
-            ?? String(localized: "Section \(section + 1)")
+            ?? String(appLocalized: "Section \(section + 1)")
         let target = ReaderAICitationTarget(label: label, anchor: .reflow(location), text: text)
         return ReaderAITextPassage(text: text, citation: target.isValid ? target : nil)
     }
@@ -3290,7 +3290,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             offset = range.lowerBound
         }
         guard openedSession == sessionID, !Task.isCancelled else { return nil }
-        let label = navigationEntry(contentsEntries, in: chapter, offset: offset)?.label ?? String(localized: "Section \(index + 1)")
+        let label = navigationEntry(contentsEntries, in: chapter, offset: offset)?.label ?? String(appLocalized: "Section \(index + 1)")
         let citation = ReaderAICitationTarget(label: label, anchor: .reflow(location), text: text)
         return .init(text: text, citation: citation)
     }
@@ -3308,7 +3308,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             else { upper = min(upper, start) }
         }
         let label = navigationEntry(contentsEntries, in: chapter, offset: offset)?.label
-            ?? String(localized: "Section \(address.section + 1)")
+            ?? String(appLocalized: "Section \(address.section + 1)")
         return ReaderAICurrentText.reflow(in: chapter, within: lower..<upper, at: offset,
                                           revision: revision, spineID: package.spine[address.section].resource.id,
                                           sectionCount: package.spine.count, label: label)
@@ -3332,7 +3332,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                   case .body(let match) = chapter.searchTarget(for: hit) else { continue }
             let scope = paragraphs[max(0, hit.passage - 1)].lowerBound..<paragraphs[min(paragraphs.count - 1, hit.passage + 1)].upperBound
             let label = navigationEntry(contentsEntries, in: chapter, offset: match.lowerBound)?.label
-                ?? String(localized: "Section \(hit.unit + 1)")
+                ?? String(appLocalized: "Section \(hit.unit + 1)")
             if let passage = ReaderAICurrentText.reflow(in: chapter, within: scope, at: match.lowerBound,
                                                        revision: revision, spineID: package.spine[hit.unit].resource.id,
                                                        sectionCount: package.spine.count, label: label,
@@ -3353,7 +3353,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let lease = readingLease
         let labels = package.spine.enumerated().map { index, item in
             contentsEntries.first { $0.target?.path == item.resource.reference?.path }?.item.label
-                ?? String(localized: "Section \(index + 1)")
+                ?? String(appLocalized: "Section \(index + 1)")
         }
         let units = labels.enumerated().map { ReaderAIBookSummary.Unit(label: $0.element, group: $0.offset) }
         return .init(title: book.title, fingerprint: revision, kind: .sections, units: units) { index in
@@ -3448,7 +3448,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             guard id == sessionID else { throw CancellationError() }
             var reference = mark.createdAt.formatted(date: .abbreviated, time: .shortened)
-            if quote == nil && mark.location.mayHaveTruncatedQuote { reference += " · " + String(localized: "Saved excerpt only") }
+            if quote == nil && mark.location.mayHaveTruncatedQuote { reference += " · " + String(appLocalized: "Saved excerpt only") }
             entries.append(.init(reference: reference, quote: quote ?? mark.location.quote, note: mark.note))
         }
         try Task.checkCancellation()

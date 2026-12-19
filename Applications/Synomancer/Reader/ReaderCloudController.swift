@@ -125,7 +125,7 @@ final class ReaderCloudController {
                 if result.cleanupPending {
                     needsAnotherPass = true
                 } else if !result.complete, status == nil {
-                    status = String(localized: "Some library changes are waiting to synchronize.")
+                    status = String(appLocalized: "Some library changes are waiting to synchronize.")
                 }
                 if result.continueOriginalUploads { needsAnotherPass = true }
                 nextLegacyAssetAttempt = result.nextLegacyAssetAttempt
@@ -464,7 +464,7 @@ final class ReaderCloudController {
                 task, "com.apple.developer.icloud-container-identifiers" as CFString, nil) as? [String],
               containers.contains(Self.containerIdentifier)
         else {
-            throw ReaderFailure.storage(String(localized: "This build does not have the iCloud library entitlement."))
+            throw ReaderFailure.storage(String(appLocalized: "This build does not have the iCloud library entitlement."))
         }
         #endif
     }

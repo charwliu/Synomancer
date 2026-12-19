@@ -3,7 +3,7 @@ import Foundation
 struct ReaderNotebook: Codable, Equatable, Identifiable, Sendable {
     static let defaultID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     static var defaultNotebook: Self {
-        .init(id: defaultID, name: String(localized: "Default Notebook"), redirect: nil,
+        .init(id: defaultID, name: String(appLocalized: "Default Notebook"), redirect: nil,
               revision: .init(sequence: 0, id: defaultID))
     }
 
@@ -92,9 +92,9 @@ enum ReaderNotebookError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidName: String(localized: "Enter a notebook name of up to 256 UTF-8 bytes.")
-        case .unavailable: String(localized: "This notebook is unavailable. Choose an available notebook.")
-        case .cannotRemoveDefault: String(localized: "The default notebook is always available.")
+        case .invalidName: String(appLocalized: "Enter a notebook name of up to 256 UTF-8 bytes.")
+        case .unavailable: String(appLocalized: "This notebook is unavailable. Choose an available notebook.")
+        case .cannotRemoveDefault: String(appLocalized: "The default notebook is always available.")
         }
     }
 }

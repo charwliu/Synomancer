@@ -45,7 +45,7 @@ final class ReaderDatabase {
         guard result == SQLITE_OK, let handle else {
             if let handle { sqlite3_close(handle) }
             if result == SQLITE_FULL { throw ReaderFailure.insufficientStorage }
-            throw ReaderFailure.storage(String(localized: "Could not open the book library."))
+            throw ReaderFailure.storage(String(appLocalized: "Could not open the book library."))
         }
         connection = handle
         try enableWAL()
@@ -1148,7 +1148,7 @@ final class ReaderDatabase {
                 case SQLITE_ROW:
                     let length = Int(sqlite3_column_bytes(statement, 0))
                     guard let bytes = sqlite3_column_blob(statement, 0), length > 0 else {
-                        throw ReaderFailure.storage(String(localized: "A library record is unreadable."))
+                        throw ReaderFailure.storage(String(appLocalized: "A library record is unreadable."))
                     }
                     values.append(try JSONDecoder().decode(type, from: Data(bytes: bytes, count: length)))
                 default:
@@ -1476,7 +1476,7 @@ final class ReaderDatabase {
                 case SQLITE_DONE: return references
                 case SQLITE_ROW:
                     guard let payload = data(statement, 0), !payload.isEmpty else {
-                        throw ReaderFailure.storage(String(localized: "A library record is unreadable."))
+                        throw ReaderFailure.storage(String(appLocalized: "A library record is unreadable."))
                     }
                     let revision = try decoder.decode(ReaderNoteRevision.self, from: payload)
                     references.formUnion(ReaderNoteAttachmentReference.read(revision.markdown).map(\.id))

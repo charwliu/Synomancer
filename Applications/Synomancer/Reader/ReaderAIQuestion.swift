@@ -59,11 +59,11 @@ enum ReaderChatContextError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noReadableText:
-            String(localized: "No readable text in the current page or section. Choose another page or select text.")
+            String(appLocalized: "No readable text in the current page or section. Choose another page or select text.")
         case .encryptedPDF:
-            String(localized: "Encrypted PDFs cannot share text in saved Chat conversations.")
+            String(appLocalized: "Encrypted PDFs cannot share text in saved Chat conversations.")
         case .restrictedPDF:
-            String(localized: "This PDF restricts access to its text.")
+            String(appLocalized: "This PDF restricts access to its text.")
         }
     }
 }
@@ -101,7 +101,7 @@ struct ReaderAIQuestion {
     var currentScope: ReaderAICurrentText.Scope? {
         switch sourceText {
         case .currentText(let scope, _): scope
-        case .bookSearch: .init(label: String(localized: "Book Search"), isPartial: true)
+        case .bookSearch: .init(label: String(appLocalized: "Book Search"), isPartial: true)
         default: nil
         }
     }

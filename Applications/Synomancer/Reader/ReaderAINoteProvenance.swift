@@ -47,7 +47,7 @@ enum ReaderAINoteEvidence {
             let start = text.utf8.distance(from: text.utf8.startIndex, to: range.lowerBound)
             let anchor = ReaderAINoteAnchor(noteID: revision.noteID, revisionID: revision.id, revisionDigest: revision.sourceDigest,
                                              blockID: block.id, blockBytes: start..<(start + excerpt.utf8.count))
-            let label = String(localized: "Note Paragraph \(index + 1)")
+            let label = String(appLocalized: "Note Paragraph \(index + 1)")
             let citation = ReaderAICitationTarget(label: label, anchor: .note(anchor), text: excerpt)
             return (index, matches.count, window.count < original.length, .init(text: excerpt, citation: citation))
         }
@@ -234,14 +234,14 @@ enum ReaderAINoteCitationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .sourceUnavailable: String(localized: "The cited book is unavailable.")
-        case .editionUnavailable: String(localized: "The cited version is missing from this library.")
-        case .fileUnavailable: String(localized: "The cited version could not be downloaded. Try again when connected to iCloud.")
-        case .invalidFile: String(localized: "The file does not match the cited version.")
-        case .protectedPDF: String(localized: "PDF permissions prevent verifying the cited text.")
-        case .passageUnavailable: String(localized: "The original passage could not be verified in this version.")
-        case .noteUnavailable: String(localized: "The cited note revision is unavailable. Sync the library and try again.")
-        case .noteDeleted: String(localized: "The cited note was permanently deleted.")
+        case .sourceUnavailable: String(appLocalized: "The cited book is unavailable.")
+        case .editionUnavailable: String(appLocalized: "The cited version is missing from this library.")
+        case .fileUnavailable: String(appLocalized: "The cited version could not be downloaded. Try again when connected to iCloud.")
+        case .invalidFile: String(appLocalized: "The file does not match the cited version.")
+        case .protectedPDF: String(appLocalized: "PDF permissions prevent verifying the cited text.")
+        case .passageUnavailable: String(appLocalized: "The original passage could not be verified in this version.")
+        case .noteUnavailable: String(appLocalized: "The cited note revision is unavailable. Sync the library and try again.")
+        case .noteDeleted: String(appLocalized: "The cited note was permanently deleted.")
         }
     }
 }

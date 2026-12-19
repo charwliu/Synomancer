@@ -114,8 +114,8 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .originalTextUnavailable: String(localized: "The complete cited passage is unavailable.")
-            case .textDoesNotMatch: String(localized: "The text does not match the complete original passage.")
+            case .originalTextUnavailable: String(appLocalized: "The complete cited passage is unavailable.")
+            case .textDoesNotMatch: String(appLocalized: "The text does not match the complete original passage.")
             }
         }
     }
@@ -220,7 +220,7 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
         guard pageIDs.count == document.pageCount else { throw ReaderAINoteCitationError.invalidFile }
         if case .pdfPosition(let fingerprint, let pageID, let rect) = excerpt.target.anchor {
             guard let index = pageIDs.firstIndex(of: pageID) else { return [] }
-            let target = ReaderAICitationTarget(label: String(localized: "Page \(index + 1)"),
+            let target = ReaderAICitationTarget(label: String(appLocalized: "Page \(index + 1)"),
                                                anchor: .pdfPosition(fingerprint: edition.file.fingerprint, pageID: pageID,
                                                                     rect: fingerprint == edition.file.fingerprint ? rect : nil),
                                                text: "")
@@ -312,7 +312,7 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
                 guard let location = ReaderEPUBAnchor.location(in: chapter, range: range, revision: edition.file.fingerprint,
                                                               spineID: item.resource.id, sectionCount: package.spine.count)
                 else { continue }
-                let target = ReaderAICitationTarget(label: String(localized: "Section \(index + 1)"),
+                let target = ReaderAICitationTarget(label: String(appLocalized: "Section \(index + 1)"),
                                                    anchor: .reflow(location), text: excerpt.quote)
                 guard target.isValid, target.reflowRange(in: chapter, revision: edition.file.fingerprint,
                                                         requiringExactAnchor: true, spineID: item.resource.id) == range

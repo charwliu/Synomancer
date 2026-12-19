@@ -170,7 +170,7 @@ struct ReaderExcerptSaveView: View {
         let notebookID = notebookID
         let comment = comment
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = trimmedTitle.isEmpty ? String(localized: "Book Excerpt") : trimmedTitle
+        let title = trimmedTitle.isEmpty ? String(appLocalized: "Book Excerpt") : trimmedTitle
         saving = true
         error = nil
         Task {
@@ -245,6 +245,6 @@ struct ReaderNoteDestinationPicker: View {
     }
 
     private func title(for note: ReaderPersonalNote) -> String {
-        note.current.title.isEmpty ? String(localized: "Untitled Note") : note.current.title
+        note.current.title.isEmpty ? String(appLocalized: "Untitled Note") : note.current.title
     }
 }

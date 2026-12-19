@@ -13,7 +13,7 @@ struct ReaderAIAnswer {
         var errorDescription: String? {
             switch self {
             case .openCodeFence(let line):
-                String(localized: "Close the code fence on line \(line) before appending this answer.")
+                String(appLocalized: "Close the code fence on line \(line) before appending this answer.")
             }
         }
     }
@@ -42,13 +42,13 @@ struct ReaderAIAnswer {
         }
         let paragraph = document.blocks.first { $0.kind == .paragraph && $0.runs.contains { $0.formula == nil } }
         let title = (heading ?? paragraph).map { document.translation(in: NSRange($0.range)) } ?? ""
-        return title.isEmpty ? String(localized: "AI Answer") : String(title.prefix(80))
+        return title.isEmpty ? String(appLocalized: "AI Answer") : String(title.prefix(80))
     }
 
     func appending(to note: String) throws -> Insertion {
         if let line = Self.unclosedCodeFence(in: note) { throw InsertionError.openCodeFence(line: line) }
         let question = question.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let label = question.isEmpty ? String(localized: "AI Answer") : question
+        let label = question.isEmpty ? String(appLocalized: "AI Answer") : question
         let heading = label.reduce(into: "") { text, character in
             if character.isASCII, character.isPunctuation || character.isSymbol { text.append("\\") }
             text.append(character)

@@ -44,7 +44,7 @@ struct ReaderAIExternalModel {
                                                           expectedGenerationEndpoint: endpoint, readKey: readOpenAIKey)
         }
         guard configuration.generationEndpoint == endpoint else {
-            throw OpenAIError.message(String(localized: "The model endpoint changed. Reopen the preview to use the new address."))
+            throw OpenAIError.message(String(appLocalized: "The model endpoint changed. Reopen the preview to use the new address."))
         }
         try Task.checkCancellation()
         return try await OpenAIChatService.shared.generate(modelID: modelID, messages: messages, configuration: configuration,

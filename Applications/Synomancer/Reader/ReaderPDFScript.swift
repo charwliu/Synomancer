@@ -31,10 +31,10 @@ actor ReaderPDFScriptRunner {
 
         var errorDescription: String? {
             switch self {
-            case .unsupportedPDF: String(localized: "This PDF does not support script-based form editing.")
-            case .invalidScript: String(localized: "The script must be UTF-8 and no larger than 64 KB.")
-            case .invalidField(let name): String(localized: "The script cannot change the field “\(name)”.")
-            case .invalidRotation: String(localized: "The script cannot rotate a page in this PDF.")
+            case .unsupportedPDF: String(appLocalized: "This PDF does not support script-based form editing.")
+            case .invalidScript: String(appLocalized: "The script must be UTF-8 and no larger than 64 KB.")
+            case .invalidField(let name): String(appLocalized: "The script cannot change the field “\(name)”.")
+            case .invalidRotation: String(appLocalized: "The script cannot rotate a page in this PDF.")
             case .javascript(let message): message
             }
         }
@@ -58,7 +58,7 @@ actor ReaderPDFScriptRunner {
                                                     snapshot.writable, snapshot.canRotate]),
               context.exception == nil, let proposed = output.forProperty("changes")?.toDictionary() as? [String: String],
               let rotations = output.forProperty("rotations")?.toArray() as? [Int], rotations.count == snapshot.rotations.count else {
-            throw Failure.javascript(context.exception?.toString() ?? String(localized: "The script could not run."))
+            throw Failure.javascript(context.exception?.toString() ?? String(appLocalized: "The script could not run."))
         }
         try Task.checkCancellation()
         let rotatedPages = zip(snapshot.rotations, rotations).enumerated().compactMap { index, angles -> Rotation? in

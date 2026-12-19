@@ -15,12 +15,15 @@ final class ReaderPDFPanZoomPanel: NSObject, NSWindowDelegate {
             return
         }
         close()
-        let content = NSHostingController(rootView: ReaderPDFPanZoomPreview(
-            view: view, bookID: bookID, moveTo: moveTo, zoom: zoom, goToPage: goToPage))
         let panel = NSPanel(contentRect: CGRect(origin: .zero, size: CGSize(width: 300, height: 440)),
                             styleMask: [.titled, .closable, .resizable, .utilityWindow],
                             backing: .buffered, defer: false)
-        panel.title = String(localized: "Pan & Zoom")
+        panel.title = String(appLocalized: "Pan & Zoom")
+        let content = NSHostingController(rootView: ReaderPDFPanZoomPreview(
+            view: view, bookID: bookID, moveTo: moveTo, zoom: zoom, goToPage: goToPage)
+            .appInterfaceLocale { [weak panel] _ in
+                panel?.title = String(appLocalized: "Pan & Zoom")
+            })
         panel.contentViewController = content
         panel.contentMinSize = CGSize(width: 240, height: 240)
         panel.isReleasedWhenClosed = false

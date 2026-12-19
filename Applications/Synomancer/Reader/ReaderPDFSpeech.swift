@@ -87,7 +87,7 @@ final class ReaderPDFSpeech {
                 } else if let page = document.page(at: index) {
                     text = Self.text(on: page, index: index, recognition: recognition[index] ?? [], start: index == firstPage ? start : nil)
                 }
-                else { throw ReaderFailure.storage(String(localized: "The PDF page could not be opened.")) }
+                else { throw ReaderFailure.storage(String(appLocalized: "The PDF page could not be opened.")) }
                 paragraphs = text.split(whereSeparator: \.isNewline).map(String.init)
                 cachedPage = (index, paragraphs)
             }

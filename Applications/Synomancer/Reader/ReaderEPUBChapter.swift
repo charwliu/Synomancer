@@ -921,7 +921,7 @@ struct ReaderEPUBChapterBuilder {
         let descriptions = [node.attributes["alttext"], node.attributes["alt"], node.attributes["aria-label"],
                             staticImage?.attributes["alt"], expression?.linearText]
         let description = descriptions.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty && $0.utf16.count <= 16_384 } ?? String(localized: "Formula")
+            .first { !$0.isEmpty && $0.utf16.count <= 16_384 } ?? String(appLocalized: "Formula")
         let trailingLength: Int
         if case .text(let value) = node.content.last { trailingLength = value.utf16.count }
         else { trailingLength = 0 }

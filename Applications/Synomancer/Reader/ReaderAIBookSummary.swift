@@ -16,8 +16,8 @@ enum ReaderAIBookSummary {
 
         var label: String {
             switch self {
-            case .pages: String(localized: "PDF pages")
-            case .sections: String(localized: "Book sections")
+            case .pages: String(appLocalized: "PDF pages")
+            case .sections: String(appLocalized: "Book sections")
             }
         }
     }
@@ -64,11 +64,11 @@ enum ReaderAIBookSummary {
         }
 
         var report: String {
-            let none = String(localized: "None")
+            let none = String(appLocalized: "None")
             let full = ranges(.complete)
             let partial = ranges(.partial)
             let missing = ranges(.missing)
-            return String(localized: """
+            return String(appLocalized: """
                 ### Summary coverage · \(source.kind.label)
 
                 - Read in full · \(full.isEmpty ? none : full)
@@ -88,11 +88,11 @@ enum ReaderAIBookSummary {
 
         var errorDescription: String? {
             switch self {
-            case .noReadableText: String(localized: "No readable book text. Download the book, unlock it or recognize scanned pages, then check coverage again.")
-            case .sourceChanged: String(localized: "The reviewed text is no longer available in that version. Check coverage again.")
-            case .incompleteCoverage: String(localized: "Some of this version is unreadable. Review the coverage before summarizing.")
-            case .emptyResult: String(localized: "The model returned an empty summary.")
-            case .incompleteOutput: String(localized: "The model did not finish a summary within the response budget. Try again or select a different model.")
+            case .noReadableText: String(appLocalized: "No readable book text. Download the book, unlock it or recognize scanned pages, then check coverage again.")
+            case .sourceChanged: String(appLocalized: "The reviewed text is no longer available in that version. Check coverage again.")
+            case .incompleteCoverage: String(appLocalized: "Some of this version is unreadable. Review the coverage before summarizing.")
+            case .emptyResult: String(appLocalized: "The model returned an empty summary.")
+            case .incompleteOutput: String(appLocalized: "The model did not finish a summary within the response budget. Try again or select a different model.")
             }
         }
     }

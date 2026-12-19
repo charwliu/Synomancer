@@ -498,7 +498,7 @@ private struct ReaderPDFColorWheel: NSViewRepresentable {
     func makeNSView(context: Context) -> NSButton {
         let button = NSButton(title: "", target: context.coordinator, action: #selector(Coordinator.openPanel(_:)))
         button.isBordered = false
-        button.setAccessibilityLabel(String(localized: "Choose Custom Color"))
+        button.setAccessibilityLabel(String(appLocalized: "Choose Custom Color"))
         return button
     }
 
@@ -895,13 +895,13 @@ struct ReaderPDFView: View {
         }
         var title: String {
             switch self {
-            case .read: String(localized: "Read")
-            case .annotate: String(localized: "Annotate")
-            case .edit: String(localized: "Edit")
-            case .fillAndSign: String(localized: "Fill & Sign")
-            case .export: String(localized: "Export")
+            case .read: String(appLocalized: "Read")
+            case .annotate: String(appLocalized: "Annotate")
+            case .edit: String(appLocalized: "Edit")
+            case .fillAndSign: String(appLocalized: "Fill & Sign")
+            case .export: String(appLocalized: "Export")
             #if os(macOS)
-            case .scan: String(localized: "Scan & OCR")
+            case .scan: String(appLocalized: "Scan & OCR")
             #endif
             }
         }
@@ -1490,7 +1490,7 @@ struct ReaderPDFView: View {
             splitExports.removeAll()
         }
         .fileExporter(isPresented: $exportingNotes, document: notesExport, contentType: notesExportFormat.contentType,
-                      defaultFilename: String(localized: "\(book.title) Notes") + "." + notesExportFormat.fileExtension) { result in
+                      defaultFilename: String(appLocalized: "\(book.title) Notes") + "." + notesExportFormat.fileExtension) { result in
             notesExport = nil
             if case .failure(let error) = result { operationError = error.localizedDescription }
         }
@@ -4109,7 +4109,7 @@ struct ReaderPDFView: View {
             let index = document.index(for: page)
             guard pageIDs.indices.contains(index) else { return }
             let rect = mark.map { $0.bounds.intersection(page.bounds(for: .cropBox)) }.flatMap { $0.isEmpty ? nil : $0 }
-            let target = ReaderAICitationTarget(label: String(localized: "Page \(index + 1)"),
+            let target = ReaderAICitationTarget(label: String(appLocalized: "Page \(index + 1)"),
                                                 anchor: .pdfPosition(fingerprint: documentFingerprint, pageID: pageIDs[index], rect: rect),
                                                 text: "")
             draft = .init(book: book, revision: revision?.id, target: target, quote: "", annotationID: mark?.id)
@@ -4148,7 +4148,7 @@ struct ReaderPDFView: View {
     private func readPDF(_ requested: ReaderPDFSpeech.Origin) {
         guard isTabActive, canExtractText, let document else { return }
         let interrupted = { (message: String?) in
-            operationError = message ?? String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            operationError = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
         }
         var origin = requested
         if let active = pdfView.selectedOCRText {
@@ -4164,7 +4164,7 @@ struct ReaderPDFView: View {
         }
         var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
         for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
-        let empty = String(localized: "There is no readable text at this position.")
+        let empty = String(appLocalized: "There is no readable text at this position.")
         guard let source = ReaderPDFSpeech(document: document, recognition: recognition,
                                           selection: pdfView.currentSelection, origin: origin) else {
             operationError = empty
@@ -4399,7 +4399,7 @@ struct ReaderPDFView: View {
                 group = index + 1
                 heading = title
             }
-            let label = heading.map { String(localized: "\($0) · Page \(index + 1)") } ?? String(localized: "Page \(index + 1)")
+            let label = heading.map { String(appLocalized: "\($0) · Page \(index + 1)") } ?? String(appLocalized: "Page \(index + 1)")
             return ReaderAIBookSummary.Unit(label: label, group: headings.isEmpty ? index / 8 : group)
         }
         return .init(title: book.title, fingerprint: fingerprint, kind: .pages, units: units) { index in
@@ -4685,7 +4685,7 @@ struct ReaderPDFView: View {
         }
         .foregroundStyle(isShowing ? Color.accentColor : .primary)
         .accessibilityIdentifier("ReaderPDFSidebarToggle")
-        .accessibilityValue(isShowing ? sidebarSection?.title ?? "" : String(localized: "Hidden"))
+        .accessibilityValue(isShowing ? sidebarSection?.title ?? "" : String(appLocalized: "Hidden"))
         .accessibilityAddTraits(isShowing ? .isSelected : [])
         .help(isShowing ? "Hide Reader Sidebar" : "Show Reader Sidebar")
     }
@@ -5631,7 +5631,7 @@ struct ReaderPDFView: View {
 
     private var signMenu: some View {
         Menu("Form and Signature Tools", systemImage: "signature") {
-            if let protection { Text(String(localized: protection.message)) }
+            if let protection { Text(String(appLocalized: protection.message)) }
             signActions
         }
     }
@@ -5649,7 +5649,7 @@ struct ReaderPDFView: View {
 
     private var exportMenu: some View {
         Menu("Export and Print", systemImage: "square.and.arrow.up") {
-            if let protection { Text(String(localized: protection.message)) }
+            if let protection { Text(String(appLocalized: protection.message)) }
             exportActions
         }
     }
@@ -6268,7 +6268,7 @@ struct ReaderPDFView: View {
                     didNavigate()
                 } label: {
                     VStack(alignment: .leading) {
-                        Text(canExtractText ? match.string ?? String(localized: "Match") : String(localized: "Match"))
+                        Text(canExtractText ? match.string ?? String(appLocalized: "Match") : String(appLocalized: "Match"))
                             .lineLimit(2)
                         if let page = match.pages.first, let label = page.label {
                             Text(label).font(.caption).foregroundStyle(.secondary)
@@ -7858,7 +7858,7 @@ struct ReaderPDFView: View {
 
     private func validateRedactionCount(_ count: Int) -> Bool {
         guard count <= 10_000 else {
-            operationError = String(localized: "Too many regions were selected for one export.")
+            operationError = String(appLocalized: "Too many regions were selected for one export.")
             return false
         }
         return true
@@ -7877,7 +7877,7 @@ struct ReaderPDFView: View {
         guard let document, !query.isEmpty else { return }
         let matches = document.findString(query, withOptions: .caseInsensitive).map(contentRegions(for:)).filter { !$0.isEmpty }
         guard !matches.isEmpty else {
-            operationError = String(localized: "No matching text was found.")
+            operationError = String(appLocalized: "No matching text was found.")
             return
         }
         redactionMatches = matches
@@ -7895,7 +7895,7 @@ struct ReaderPDFView: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size > 0, size <= ReaderPDFPageContent.Image.maximumBytes else {
-                throw ReaderFailure.storage(String(localized: "Choose an image smaller than 24 MB."))
+                throw ReaderFailure.storage(String(appLocalized: "Choose an image smaller than 24 MB."))
             }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             performEdit(.image(.init(region: region, data: data, target: selected?.0.imageID,
@@ -9435,9 +9435,9 @@ struct ReaderPDFView: View {
             }
             let individual = onPage.filter { !represented.contains($0.id) }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
             let label = if pageIDs.indices.contains(index) {
-                String(localized: "Page \(document?.page(at: index)?.label ?? String(index + 1))")
+                String(appLocalized: "Page \(document?.page(at: index)?.label ?? String(index + 1))")
             } else {
-                String(localized: "Unknown Page")
+                String(appLocalized: "Unknown Page")
             }
             return AnnotationPageRows(id: index, pageLabel: label,
                                       rows: paragraphs + individual.map(ReaderPDFAnnotationRow.individual), itemCount: onPage.count)
@@ -9773,7 +9773,7 @@ struct ReaderPDFView: View {
         let pageBounds = page.bounds(for: pdfView.displayBox)
         guard let region = renderedMarks[mark.id]?.bounds.intersection(pageBounds) ?? mark.navigationRegion(in: pageBounds),
               !region.isEmpty else {
-            operationError = String(localized: "Could not display the requested PDF page.")
+            operationError = String(appLocalized: "Could not display the requested PDF page.")
             return false
         }
         pdfView.clearOCRSelection()
@@ -10117,7 +10117,7 @@ struct ReaderPDFView: View {
     private func index(for position: ReaderLocation) -> Int? {
         guard let index = ReaderPDFAnchor.index(in: pageIDs, id: position.pdfPageID, legacyIndex: position.pageIndex)
         else {
-            operationError = String(localized: "That page was removed from the current PDF revision.")
+            operationError = String(appLocalized: "That page was removed from the current PDF revision.")
             return nil
         }
         return index
@@ -10215,7 +10215,7 @@ struct ReaderPDFView: View {
         }
         let region = point.flatMap { pdfView.readingRegion(for: $0, on: page) }
         if point != nil, region == nil {
-            operationError = String(localized: "Could not display the requested PDF page.")
+            operationError = String(appLocalized: "Could not display the requested PDF page.")
             finished(nil)
             return
         }
@@ -10245,7 +10245,7 @@ struct ReaderPDFView: View {
         }, notifyOnReplacement: notifyOnReplacement) { result in
             guard result == .visible, pdfView.document === document else {
                 if result == .unavailable {
-                    operationError = String(localized: "Could not display the requested PDF page.")
+                    operationError = String(appLocalized: "Could not display the requested PDF page.")
                     if restoresFailedSearch {
                         cancelSearchJump()
                         return
@@ -10389,7 +10389,7 @@ struct ReaderPDFView: View {
         guard let page = document?.page(at: match.unit) else { return }
         guard let exactSelection = ReaderPDFNativeSearch.selection(for: match, on: page) else {
             cancelSearchJump()
-            operationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+            operationError = String(appLocalized: "Could not locate the search result. Rebuild the search index and try again.")
             return
         }
         revealSearchSelection(exactSelection)
@@ -10415,7 +10415,7 @@ struct ReaderPDFView: View {
     private func revealSearchResult(on page: PDFPage?, region: CGRect?, highlight: @escaping () -> Void) {
         guard let document, let page, page.document === document else {
             cancelSearchJump()
-            operationError = String(localized: "Could not display the requested PDF page.")
+            operationError = String(appLocalized: "Could not display the requested PDF page.")
             return
         }
         // PDFKit can find hidden text outside the crop box. The page is still a valid destination.
@@ -11549,12 +11549,12 @@ struct ReaderPDFView: View {
               await loadMarks(), self.document === document, !writingMarks, canStartPDFExport else { return nil }
         let options: [PDFDocumentWriteOption: Any] = flattened ? [.burnInAnnotationsOption: true] : [:]
         guard let representation = committedPDFData(document, options: options) else {
-            operationError = String(localized: "Could not prepare a valid PDF copy.")
+            operationError = String(appLocalized: "Could not prepare a valid PDF copy.")
             return nil
         }
         let bytes = ReaderPDFExportData.normalized(representation)
         guard PDFDocument(data: bytes)?.pageCount == document.pageCount else {
-            operationError = String(localized: "Could not prepare a valid PDF copy.")
+            operationError = String(appLocalized: "Could not prepare a valid PDF copy.")
             return nil
         }
         return bytes
@@ -11671,9 +11671,9 @@ struct ReaderPDFView: View {
             ($0.1 ?? Int.max, $0.0.createdAt, $0.0.id) < ($1.1 ?? Int.max, $1.0.createdAt, $1.0.id)
         }.map { mark, index in
             let reference = if let index {
-                String(localized: "Page \(index + 1) · \(mark.kind.name)")
+                String(appLocalized: "Page \(index + 1) · \(mark.kind.name)")
             } else {
-                String(localized: "Page Removed · \(mark.kind.name)")
+                String(appLocalized: "Page Removed · \(mark.kind.name)")
             }
             let quote = mark.kind.isTextMarkup ? annotationListExcerpt(mark) : nil
             let note = !mark.kind.isTextMarkup || mark.nativeOriginID != nil ? mark.contents : nil
@@ -11730,7 +11730,7 @@ struct ReaderPDFView: View {
                                                                         style: style, searchable: searchable)
                 }
                 guard self.document === document, isTabActive else { return }
-                exportDocument = ReaderPDFExport(data: bytes, filename: String(localized: "\(book.title) - Redacted.pdf"))
+                exportDocument = ReaderPDFExport(data: bytes, filename: String(appLocalized: "\(book.title) - Redacted.pdf"))
                 exporting = true
             } catch {
                 operationError = error.localizedDescription
@@ -11948,7 +11948,7 @@ struct ReaderPDFView: View {
             if let current = latest.books.first(where: { $0.generation == book.generation && $0.removedAt == nil }) {
                 await reloadRevision(current.pdfRevisionID, keeping: location)
             }
-            operationError = String(localized: "The pending PDF edit was saved as a separate revision.")
+            operationError = String(appLocalized: "The pending PDF edit was saved as a separate revision.")
         }
         announceRevision()
         await refreshRevisions()
@@ -12158,7 +12158,7 @@ private struct ReaderPDFNewStamp: View {
                 appearance = image
                 if name.isEmpty { name = String(url.deletingPathExtension().lastPathComponent.prefix(64)) }
             } else {
-                error = String(localized: "Could not open this image.")
+                error = String(appLocalized: "Could not open this image.")
             }
         }
     }
@@ -12262,7 +12262,7 @@ private struct ReaderOutlineDrag: ViewModifier {
                     GeometryReader { geometry in
                         Rectangle().fill(Color.accentColor).frame(width: max(0, geometry.size.width - target.origin.x - 8), height: 2)
                             .offset(x: target.origin.x, y: target.origin.y - 1)
-                        Text(target.move.expected ?? String(localized: "Section"))
+                        Text(target.move.expected ?? String(appLocalized: "Section"))
                             .lineLimit(1).padding(5).background(.regularMaterial, in: .rect(cornerRadius: 5))
                             .offset(x: drag.location.x + 6, y: drag.location.y + 6)
                     }
@@ -12392,7 +12392,7 @@ private struct ReaderPDFOutlineItem: View {
         }
         let number = index.flatMap { (0..<(document?.pageCount ?? 0)).contains($0) ? $0 + 1 : nil }
         let label = page?.label.flatMap { $0.isEmpty ? nil : $0 } ?? number.map(String.init)
-        let title = item.label ?? String(localized: "Section")
+        let title = item.label ?? String(appLocalized: "Section")
         let value: Text = if let number, let document, let label, label != String(number) {
             Text("Level \(depth), page label \(label), page \(number) of \(document.pageCount)")
         } else if let number, let document {
@@ -12613,7 +12613,7 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.heightTracksTextView = false
         editor.selectedTextAttributes = [.backgroundColor: NSColor.clear]
-        editor.setAccessibilityLabel(String(localized: "Page Text"))
+        editor.setAccessibilityLabel(String(appLocalized: "Page Text"))
         editor.delegate = context.coordinator
         editor.initialClick = click
         editor.initialInsertionOffset = insertionOffset
@@ -12688,18 +12688,18 @@ private final class ReaderPDFObjectMenu: NSObject {
 
         var title: String {
             switch self {
-            case .cut: String(localized: "Cut")
-            case .copy: String(localized: "Copy")
-            case .replace: String(localized: "Replace…")
-            case .delete: String(localized: "Delete")
-            case .markCompleted: String(localized: "Mark as Completed")
-            case .markIncomplete: String(localized: "Mark as Incomplete")
-            case .front: String(localized: "Bring to Front")
-            case .back: String(localized: "Send to Back")
-            case .flipArrow: String(localized: "Flip Arrow")
-            case .rotateLeft: String(localized: "90° Left")
-            case .rotateRight: String(localized: "90° Right")
-            case .rotateHalf: String(localized: "180°")
+            case .cut: String(appLocalized: "Cut")
+            case .copy: String(appLocalized: "Copy")
+            case .replace: String(appLocalized: "Replace…")
+            case .delete: String(appLocalized: "Delete")
+            case .markCompleted: String(appLocalized: "Mark as Completed")
+            case .markIncomplete: String(appLocalized: "Mark as Incomplete")
+            case .front: String(appLocalized: "Bring to Front")
+            case .back: String(appLocalized: "Send to Back")
+            case .flipArrow: String(appLocalized: "Flip Arrow")
+            case .rotateLeft: String(appLocalized: "90° Left")
+            case .rotateRight: String(appLocalized: "90° Right")
+            case .rotateHalf: String(appLocalized: "180°")
             }
         }
     }
@@ -12748,7 +12748,7 @@ private final class ReaderPDFObjectMenu: NSObject {
                 item.target = self
                 item.representedObject = color.rawValue
             }
-            menu.addItem(withTitle: String(localized: "Color"), action: nil, keyEquivalent: "").submenu = submenu
+            menu.addItem(withTitle: String(appLocalized: "Color"), action: nil, keyEquivalent: "").submenu = submenu
         }
         if let rotate {
             let submenu = NSMenu()
@@ -12756,7 +12756,7 @@ private final class ReaderPDFObjectMenu: NSObject {
             for action in [Action.rotateLeft, .rotateRight, .rotateHalf] {
                 add(.init(action, enabled: rotate), to: submenu)
             }
-            let item = menu.addItem(withTitle: String(localized: "Rotate"), action: nil, keyEquivalent: "")
+            let item = menu.addItem(withTitle: String(appLocalized: "Rotate"), action: nil, keyEquivalent: "")
             item.submenu = submenu
             item.isEnabled = rotate
         }

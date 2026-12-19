@@ -178,7 +178,7 @@ struct ReaderPDFSignaturePreset: Codable, Identifiable {
 
     private struct StoreError: LocalizedError {
         let status: OSStatus
-        var errorDescription: String? { String(localized: "Unable to access saved signatures (\(status)).") }
+        var errorDescription: String? { String(appLocalized: "Unable to access saved signatures (\(status)).") }
     }
 
     @MainActor static func load() throws -> [Self] {

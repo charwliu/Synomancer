@@ -188,7 +188,7 @@ struct ReaderPDFScriptView: View {
                     failures.append("\(preview.book.title): \(error.localizedDescription)")
                 }
             }
-            status = String(localized: "Exported \(count) PDF copies.")
+            status = String(appLocalized: "Exported \(count) PDF copies.")
             if !failures.isEmpty { error = failures.joined(separator: "\n") }
         }
     }

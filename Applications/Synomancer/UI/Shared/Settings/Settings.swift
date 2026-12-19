@@ -68,7 +68,8 @@ struct Settings: View {
         )
         #if os(macOS)
         .frame(width: 760, height: 620)
-        .background(SettingsWindowControls(onClose: applyPendingOpenAIChanges))
+        .background(SettingsWindowControls(title: String(appLocalized: "Settings"),
+                                           onClose: applyPendingOpenAIChanges))
         #else
         .frame(maxWidth: 700)
         #endif
@@ -98,25 +99,32 @@ struct Settings: View {
 
 #if os(macOS)
 private struct SettingsWindowControls: NSViewRepresentable {
+    let title: String
     let onClose: () -> Void
 
     func makeNSView(context: Context) -> WindowObserver {
         let view = WindowObserver()
         view.onClose = onClose
+        view.title = title
         return view
     }
 
     func updateNSView(_ view: WindowObserver, context: Context) {
         view.onClose = onClose
+        view.title = title
     }
 
     final class WindowObserver: NSView {
         var onClose: (() -> Void)?
+        var title = "" {
+            didSet { window?.title = title }
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
             guard let window else { return }
+            window.title = title
             window.styleMask.subtract([.miniaturizable, .resizable])
             window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
             window.standardWindowButton(.zoomButton)?.isEnabled = false

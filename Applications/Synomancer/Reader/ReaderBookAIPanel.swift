@@ -70,7 +70,7 @@ private struct ReaderAISummaryPreview: View {
         let ranges = prepared.ranges(status)
         return HStack(alignment: .top, spacing: 8) {
             Text(title)
-            Text(ranges.isEmpty ? String(localized: "None") : ranges).textSelection(.enabled)
+            Text(ranges.isEmpty ? String(appLocalized: "None") : ranges).textSelection(.enabled)
         }
     }
 
@@ -300,8 +300,8 @@ final class ReaderBookAIConversation {
     @discardableResult
     func summarize(_ submission: SummarySubmission, to destination: Destination, allowingPartial: Bool) -> Task<Void, Never>? {
         let prepared = submission.prepared
-        let question = String(localized: "Summarize This Book")
-        let scope = ReaderAICurrentText.Scope(label: String(localized: "Book Summary"), isPartial: !prepared.isComplete)
+        let question = String(appLocalized: "Summarize This Book")
+        let scope = ReaderAICurrentText.Scope(label: String(appLocalized: "Book Summary"), isPartial: !prepared.isComplete)
         let task = run(submission.context, to: destination, scope: scope, consumesDraft: false) { generate in
             let result = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: allowingPartial, question: question,
                 progress: { completed, total in self.summaryProgress = (completed, total) }, generate: generate)
@@ -349,7 +349,7 @@ final class ReaderBookAIConversation {
                 }
                 try await validateRequest(id, generation: context.generation)
                 guard let response else {
-                    feedback = String(localized: "The model did not produce an answer.")
+                    feedback = String(appLocalized: "The model did not produce an answer.")
                     return
                 }
                 if let source, let generation = context.generation {
@@ -790,7 +790,7 @@ private struct ReaderSourceAIChat: View {
                         defer { citationRequest = nil }
                         let opened = await openCitation(target)
                         guard !Task.isCancelled, !conversation.closed else { return }
-                        conversation.feedback = opened ? nil : String(localized: "Open the cited version to find this source. The text could not be verified in this view.")
+                        conversation.feedback = opened ? nil : String(appLocalized: "Open the cited version to find this source. The text could not be verified in this view.")
                     }
                 } label: {
                     Label("\(marker) · \(target.label)", systemImage: "text.quote")
@@ -868,7 +868,7 @@ private struct ReaderSourceAIChat: View {
             }
             if let readCurrentText {
                 guard let text = readCurrentText() else {
-                    conversation.feedback = String(localized: "No readable text in the current page or section. Choose another page or select text.")
+                    conversation.feedback = String(appLocalized: "No readable text in the current page or section. Choose another page or select text.")
                     return
                 }
                 currentText = text
@@ -898,7 +898,7 @@ private struct ReaderSourceAIChat: View {
                 send(submission, with: model)
             } catch is CancellationError {
                 if !Task.isCancelled, !conversation.closed {
-                    conversation.feedback = String(localized: "The search source changed. Try the question again.")
+                    conversation.feedback = String(appLocalized: "The search source changed. Try the question again.")
                 }
             } catch {
                 if !Task.isCancelled, !conversation.closed { conversation.feedback = error.localizedDescription }
@@ -914,7 +914,7 @@ private struct ReaderSourceAIChat: View {
         guard !conversation.isPrivate else { return }
         do {
             guard let external = try externalModel(for: model) else {
-                conversation.feedback = String(localized: "This model is unavailable. Choose another model.")
+                conversation.feedback = String(appLocalized: "This model is unavailable. Choose another model.")
                 return
             }
             externalRequest = ExternalRequest(submission: submission, model: external)
@@ -1103,11 +1103,11 @@ private struct ReaderSourceAIChat: View {
                     let selected = await readSelection()
                     guard !Task.isCancelled, !conversation.closed else { return }
                     guard let selected, !selected.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        conversation.feedback = String(localized: "Select text in the book first.")
+                        conversation.feedback = String(appLocalized: "Select text in the book first.")
                         return
                     }
                     guard selected.text.count <= ReaderAICurrentText.maximumCharacters else {
-                        conversation.feedback = String(localized: "Select less text before asking a question.")
+                        conversation.feedback = String(appLocalized: "Select less text before asking a question.")
                         return
                     }
                     conversation.feedback = nil

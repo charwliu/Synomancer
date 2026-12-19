@@ -66,6 +66,7 @@ struct PromptPanel: View {
                 )
             }
         }
+        .appInterfaceLocale()
         .edgesIgnoringSafeArea(.all)
     }
 }

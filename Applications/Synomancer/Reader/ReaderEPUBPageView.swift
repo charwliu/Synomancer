@@ -441,7 +441,7 @@ struct ReaderEPUBPageView: View {
 
     fileprivate var accessibilityText: String {
         let text = layout.accessibilityText(onPage: index)
-        if text.isEmpty { return String(localized: "Page \(index + 1)") }
+        if text.isEmpty { return String(appLocalized: "Page \(index + 1)") }
         return text
     }
 }
@@ -646,7 +646,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
                 _ = page.onShowContextActions?(false, [], event.locationInWindow, nil)
             }
             let menu = NSMenu()
-            if let read = page.onReadFromHere { addAction(String(localized: "Read from Here"), to: menu) { read(offset) } }
+            if let read = page.onReadFromHere { addAction(String(appLocalized: "Read from Here"), to: menu) { read(offset) } }
             return menu.items.isEmpty ? super.menu(for: event) : menu
         }
 

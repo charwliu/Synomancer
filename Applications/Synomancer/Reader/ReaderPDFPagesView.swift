@@ -728,7 +728,7 @@ struct ReaderPDFPageOrganizer: View {
     #if !os(macOS)
     private var header: some View {
         let count = actionPages.count
-        let selectedTitle = count == 1 ? String(localized: "1 Page Selected") : String(localized: "\(count) Pages Selected")
+        let selectedTitle = count == 1 ? String(appLocalized: "1 Page Selected") : String(appLocalized: "\(count) Pages Selected")
         return Text(isSelecting ? selectedTitle : title)
             .font(.headline)
             .lineLimit(1)

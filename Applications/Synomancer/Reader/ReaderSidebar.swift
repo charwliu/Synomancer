@@ -26,12 +26,12 @@ enum ReaderSidebarSection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .contents: String(localized: "Contents")
-        case .bookmarks: String(localized: "Bookmarks")
-        case .annotations: String(localized: "Annotations")
-        case .ai: String(localized: "AI")
-        case .pages: String(localized: "Pages")
-        case .search: String(localized: "Search")
+        case .contents: String(appLocalized: "Contents")
+        case .bookmarks: String(appLocalized: "Bookmarks")
+        case .annotations: String(appLocalized: "Annotations")
+        case .ai: String(appLocalized: "AI")
+        case .pages: String(appLocalized: "Pages")
+        case .search: String(appLocalized: "Search")
         }
     }
 
@@ -79,7 +79,7 @@ struct ReaderSidebarToggle: View {
         Button("Reader Sidebar", systemImage: "sidebar.trailing") {
             section = section == nil ? defaultSection : nil
         }
-        .accessibilityValue(section?.title ?? String(localized: "Hidden"))
+        .accessibilityValue(section?.title ?? String(appLocalized: "Hidden"))
         .help(section == nil ? "Show Reader Sidebar" : "Hide Reader Sidebar")
     }
 }
@@ -939,8 +939,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private func documentSectionTitle(_ section: ReaderSidebarSection) -> String {
         switch section {
-        case .contents: String(localized: "Outline")
-        case .pages: String(localized: "Thumbnails")
+        case .contents: String(appLocalized: "Outline")
+        case .pages: String(appLocalized: "Thumbnails")
         default: section.title
         }
     }
@@ -1391,7 +1391,7 @@ private struct ReaderPublicationNavigator<Content: View>: View {
                 ForEach(sections) { item in
                     Button { select(item) } label: {
                         VStack(spacing: 8) {
-                            Label(item == .annotations ? String(localized: "Highlights") : item.title,
+                            Label(item == .annotations ? String(appLocalized: "Highlights") : item.title,
                                   systemImage: item.icon)
                                 .lineLimit(1)
                                 .font(.subheadline.weight(item == current ? .semibold : .regular))
@@ -1772,7 +1772,7 @@ struct ReaderBookMarkLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(mark.location.quote ?? String(localized: "Highlighted Text"))
+            Text(mark.location.quote ?? String(appLocalized: "Highlighted Text"))
                 .font(isPopover ? .system(.body, design: .serif) : nil)
                 .underline(showsColor && mark.style == .underline, color: Color(cgColor: ReaderTextMark.underlineInk))
                 .lineLimit(3)

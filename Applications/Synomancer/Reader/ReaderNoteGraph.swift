@@ -20,20 +20,20 @@ struct ReaderNoteGraph: Equatable, Sendable {
 
         func folderLabel() -> Label {
             if let folder {
-                return .init(id: "folder:" + folder, title: folder.isEmpty ? String(localized: "Root Folder") : folder)
+                return .init(id: "folder:" + folder, title: folder.isEmpty ? String(appLocalized: "Root Folder") : folder)
             }
-            return .init(id: "no-folder", title: String(localized: "No Folder"))
+            return .init(id: "no-folder", title: String(appLocalized: "No Folder"))
         }
 
         func group(by group: Grouping, activeTag: String?) -> Label? {
             switch group {
             case .none: nil
             case .tag: tags.first { $0.id == activeTag } ?? tags.first
-                    ?? .init(id: "untagged", title: String(localized: "Untagged"))
+                    ?? .init(id: "untagged", title: String(appLocalized: "Untagged"))
             case .notebook: notebook
             case .folder: folderLabel()
             case .path: path.map { .init(id: "path:" + $0, title: $0) }
-                    ?? .init(id: "no-path", title: String(localized: "No Markdown Path"))
+                    ?? .init(id: "no-path", title: String(appLocalized: "No Markdown Path"))
             }
         }
     }

@@ -163,7 +163,7 @@ struct ReaderPDFIPadContentEditor: View {
                             if let page = page(for: target.region), page.bounds(for: .cropBox).contains(rotated) {
                                 edit(.image(.init(region: .init(pageID: target.region.pageID, bounds: rotated),
                                                   data: nil, target: target.id, quarterTurns: -1)))
-                            } else { error(String(localized: "The rotated image would extend beyond this page.")) }
+                            } else { error(String(appLocalized: "The rotated image would extend beyond this page.")) }
                         }
                         Toggle("Resize When Dragging", isOn: $resizeImage)
                         Button("Delete Image", role: .destructive) {
@@ -365,7 +365,7 @@ struct ReaderPDFIPadContentEditor: View {
         do {
             let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard (1...ReaderPDFPageContent.Image.maximumBytes).contains(bytes) else {
-                throw ReaderFailure.storage(String(localized: "Choose an image smaller than 24 MB."))
+                throw ReaderFailure.storage(String(appLocalized: "Choose an image smaller than 24 MB."))
             }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             edit(.image(.init(region: region, data: data, target: imageTarget?.id,

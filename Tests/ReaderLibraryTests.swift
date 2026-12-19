@@ -580,6 +580,12 @@ struct ReaderLibraryTests {
         let plan = try await reopened.previewImports([ReaderImportSource(initialFile)])
         let registered = plan?.items.first?.inPlace?.destination?.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         precondition(registered == inboxComponents)
+        let languageSettings = AppInterfaceLanguageSettings.shared
+        let originalLanguage = languageSettings.language
+        await languageSettings.select(originalLanguage == .english ? .simplifiedChinese : .english)
+        let locationsAfterSwitch = try await reopened.importLocations()
+        await languageSettings.select(originalLanguage)
+        precondition(plan?.locations == locationsAfterSwitch, "Switching languages invalidated an open import preview")
         let saved = try Data(contentsOf: migrated)
         let expected = try Data(contentsOf: original)
         precondition(saved == expected)

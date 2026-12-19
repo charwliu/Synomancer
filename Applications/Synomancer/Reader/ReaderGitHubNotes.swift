@@ -72,17 +72,17 @@ enum ReaderGitHubError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidBinding: String(localized: "Enter owner/repository, an existing branch, and a folder name.")
-        case .credentials: String(localized: "Enter a GitHub access token with write access to the private repository.")
-        case .privateRepository: String(localized: "GitHub note sync requires a private repository.")
-        case .repositoryChanged: String(localized: "This repository no longer matches the saved binding.")
-        case .branchUnavailable: String(localized: "Create the GitHub branch with an initial commit before connecting.")
-        case .invalidResponse: String(localized: "The GitHub response or Markdown file could not be verified.")
-        case .branchMoved: String(localized: "GitHub rejected the commit. Check branch permissions or sync again if another client updated it.")
-        case .changed: String(localized: "The GitHub binding changed during sync.")
-        case .privateKey: String(localized: "Enter the same X25519 private key on both devices.")
-        case .privateKeyChanged: String(localized: "A different private key is already saved for this repository.")
-        case .http(let status): String(localized: "GitHub returned HTTP \(status).")
+        case .invalidBinding: String(appLocalized: "Enter owner/repository, an existing branch, and a folder name.")
+        case .credentials: String(appLocalized: "Enter a GitHub access token with write access to the private repository.")
+        case .privateRepository: String(appLocalized: "GitHub note sync requires a private repository.")
+        case .repositoryChanged: String(appLocalized: "This repository no longer matches the saved binding.")
+        case .branchUnavailable: String(appLocalized: "Create the GitHub branch with an initial commit before connecting.")
+        case .invalidResponse: String(appLocalized: "The GitHub response or Markdown file could not be verified.")
+        case .branchMoved: String(appLocalized: "GitHub rejected the commit. Check branch permissions or sync again if another client updated it.")
+        case .changed: String(appLocalized: "The GitHub binding changed during sync.")
+        case .privateKey: String(appLocalized: "Enter the same X25519 private key on both devices.")
+        case .privateKeyChanged: String(appLocalized: "A different private key is already saved for this repository.")
+        case .http(let status): String(appLocalized: "GitHub returned HTTP \(status).")
         }
     }
 }
@@ -498,7 +498,7 @@ enum ReaderGitHubReconciliation {
                 } else if let local, let matching = local.versions.first(where: { $0.source == entry.markdown }) {
                     revision = matching
                 } else {
-                    let title = previous?.title ?? local?.current.title ?? String(localized: "Untitled Note")
+                    let title = previous?.title ?? local?.current.title ?? String(appLocalized: "Untitled Note")
                     revision = try ReaderNoteRevision(noteID: entry.id, parents: previous.map { [$0] } ?? [],
                                                       title: title, source: entry.markdown)
                 }

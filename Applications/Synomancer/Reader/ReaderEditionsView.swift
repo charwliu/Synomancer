@@ -18,7 +18,7 @@ struct ReaderEditionsView: View {
         NavigationStack {
             Form {
                 Section(book.title) {
-                    editionButton(nil, title: String(localized: "Original AZW3"))
+                    editionButton(nil, title: String(appLocalized: "Original AZW3"))
                     ForEach(editions) { edition in
                         editionButton(edition, title: edition.converter)
                     }

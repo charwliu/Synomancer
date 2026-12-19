@@ -18,11 +18,11 @@ enum AppColorScheme: String, Identifiable, CaseIterable, Sendable {
     var toString: String {
         switch self {
         case .system:
-            String(localized: "System")
+            String(appLocalized: "System")
         case .light:
-            String(localized: "Light")
+            String(appLocalized: "Light")
         case .dark:
-            String(localized: "Dark")
+            String(appLocalized: "Dark")
         }
     }
     

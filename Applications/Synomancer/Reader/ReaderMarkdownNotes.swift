@@ -56,7 +56,7 @@ struct ReaderMarkdownNotes: FileDocument {
             for (mark, quote) in zip(batch, quotes) {
                 var reference = mark.createdAt.formatted(date: .abbreviated, time: .shortened)
                 if quote == nil && mark.location.mayHaveTruncatedQuote {
-                    reference += " · " + String(localized: "Saved excerpt only")
+                    reference += " · " + String(appLocalized: "Saved excerpt only")
                 }
                 entries.append(Entry(reference: reference, quote: quote ?? mark.location.quote, note: mark.note))
             }

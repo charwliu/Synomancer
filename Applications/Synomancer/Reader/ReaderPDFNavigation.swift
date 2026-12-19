@@ -1391,16 +1391,16 @@ final class ReaderPDFNavigationView: PDFView {
             func add(_ title: String, action: Selector) {
                 menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
             }
-            add(String(localized: "Copy"), action: #selector(copy(_:)))
-            add(String(localized: "Look Up"), action: #selector(lookUpReaderWord))
-            if offersSelectionTranslation { add(String(localized: "Translate Selection"), action: #selector(translateSelectedPDFText)) }
+            add(String(appLocalized: "Copy"), action: #selector(copy(_:)))
+            add(String(appLocalized: "Look Up"), action: #selector(lookUpReaderWord))
+            if offersSelectionTranslation { add(String(appLocalized: "Translate Selection"), action: #selector(translateSelectedPDFText)) }
             addAnnotationItems(to: menu)
             if addSelectionToNote != nil {
-                add(String(localized: "Add to Note"), action: #selector(saveSelectionToNote))
+                add(String(appLocalized: "Add to Note"), action: #selector(saveSelectionToNote))
             }
             if readAloud != nil {
-                addReadingAction(String(localized: "Read Selection"), origin: .selection, to: menu)
-                addReadingAction(String(localized: "Read from Here"), origin: .fromSelection, to: menu)
+                addReadingAction(String(appLocalized: "Read Selection"), origin: .selection, to: menu)
+                addReadingAction(String(appLocalized: "Read from Here"), origin: .fromSelection, to: menu)
             }
             return menu
         }
@@ -1411,7 +1411,7 @@ final class ReaderPDFNavigationView: PDFView {
         removePageDisplayItems(from: menu)
         if inSelection, let word = wordNeedingMenuOverride {
             if let item = menu.items.first(where: { isLookupTitle($0.title) }) {
-                item.title = String(localized: "Look Up “\(word)”")
+                item.title = String(appLocalized: "Look Up “\(word)”")
                 item.target = self
                 item.action = #selector(lookUpReaderWord)
             }
@@ -1420,7 +1420,7 @@ final class ReaderPDFNavigationView: PDFView {
             }
         }
         if inSelection, addSelectionToNote != nil {
-            let item = menu.addItem(withTitle: String(localized: "Add to Note"), action: #selector(saveSelectionToNote), keyEquivalent: "")
+            let item = menu.addItem(withTitle: String(appLocalized: "Add to Note"), action: #selector(saveSelectionToNote), keyEquivalent: "")
             item.target = self
         }
         if inSelection { addAnnotationItems(to: menu) }
@@ -1430,11 +1430,11 @@ final class ReaderPDFNavigationView: PDFView {
         }
         if readAloud != nil, let document, !document.isLocked, document.allowsCopying, let page, let pagePoint {
             if inSelection {
-                addReadingAction(String(localized: "Read Selection"), origin: .selection, to: menu)
+                addReadingAction(String(appLocalized: "Read Selection"), origin: .selection, to: menu)
             }
             let origin: ReaderPDFSpeech.Origin = inSelection ? .fromSelection
                 : .point(page: document.index(for: page), point: pagePoint)
-            addReadingAction(String(localized: "Read from Here"), origin: origin, to: menu)
+            addReadingAction(String(appLocalized: "Read from Here"), origin: origin, to: menu)
         }
         guard !menu.items.isEmpty else { return nil }
         return menu
@@ -1468,10 +1468,10 @@ final class ReaderPDFNavigationView: PDFView {
     private func addAnnotationItems(to menu: NSMenu) {
         guard annotateSelection != nil else { return }
         let actions: [(String, ReaderPDFMark.Kind)] = [
-            (String(localized: "New PDF Note"), .note),
-            (String(localized: "Highlight"), .highlight),
-            (String(localized: "Squiggly"), .squiggly),
-            (String(localized: "Strikeout"), .strikeOut)
+            (String(appLocalized: "New PDF Note"), .note),
+            (String(appLocalized: "Highlight"), .highlight),
+            (String(appLocalized: "Squiggly"), .squiggly),
+            (String(appLocalized: "Strikeout"), .strikeOut)
         ]
         for (title, kind) in actions {
             let item = menu.addItem(withTitle: title, action: #selector(annotatePDFSelection(_:)), keyEquivalent: "")
@@ -1540,7 +1540,7 @@ final class ReaderPDFNavigationView: PDFView {
         builder.replaceChildren(ofMenu: .lookup) { children in
             var updated = children.map { element -> UIMenuElement in
                 if let word = self.wordNeedingMenuOverride, self.isLookupTitle(element.title) {
-                    return UIAction(title: String(localized: "Look Up “\(word)”"), image: element.image) { [weak self] _ in
+                    return UIAction(title: String(appLocalized: "Look Up “\(word)”"), image: element.image) { [weak self] _ in
                         self?.lookUpReaderWord()
                     }
                 }
@@ -1553,15 +1553,15 @@ final class ReaderPDFNavigationView: PDFView {
                 return action
             }
             if self.readAloud != nil {
-                updated.append(UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
+                updated.append(UIAction(title: String(appLocalized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
                     [weak self] _ in self?.readAloud?(.selection)
                 })
-                updated.append(UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) {
+                updated.append(UIAction(title: String(appLocalized: "Read from Here"), image: UIImage(systemName: "play")) {
                     [weak self] _ in self?.readAloud?(.fromSelection)
                 })
             }
             if self.addSelectionToNote != nil {
-                updated.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) {
+                updated.append(UIAction(title: String(appLocalized: "Add to Note"), image: UIImage(systemName: "note.text")) {
                     [weak self] _ in self?.saveSelectionToNote()
                 })
             }
@@ -1571,7 +1571,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     private func newPDFNoteAction() -> UIAction {
-        UIAction(title: String(localized: "New PDF Note"), image: UIImage(systemName: "square.and.pencil")) {
+        UIAction(title: String(appLocalized: "New PDF Note"), image: UIImage(systemName: "square.and.pencil")) {
             [weak self] _ in self?.annotateSelection?(.note)
         }
     }
@@ -3622,9 +3622,9 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
         if (configuration.identifier as? String) == Self.nativeReadingMenu {
             guard currentSelection?.string?.isEmpty == false else { return nil }
             let origin = nativeMenuReadingOrigin
-            let fromHere = String(localized: "Read from Here")
-            let selected = String(localized: "Read Selection")
-            let note = String(localized: "New PDF Note")
+            let fromHere = String(appLocalized: "Read from Here")
+            let selected = String(appLocalized: "Read Selection")
+            let note = String(appLocalized: "New PDF Note")
             func withoutReadingActions(_ action: UIMenuElement) -> UIMenuElement? {
                 guard action.title != fromHere, action.title != selected, action.title != note else { return nil }
                 guard let menu = action as? UIMenu else { return action }
@@ -3643,34 +3643,34 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
         }
         guard let selection = selectedOCRText else { return nil }
         var actions: [UIMenuElement] = [
-            UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy(nil) },
-            UIAction(title: String(localized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
+            UIAction(title: String(appLocalized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy(nil) },
+            UIAction(title: String(appLocalized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
                 [weak self] _ in self?.lookUpReaderWord()
             },
         ]
         if offersSelectionTranslation {
-            actions.append(UIAction(title: String(localized: "Translate Selection"), image: UIImage(systemName: "translate")) {
+            actions.append(UIAction(title: String(appLocalized: "Translate Selection"), image: UIImage(systemName: "translate")) {
                 [weak self] _ in self?.translateSelectedPDFText()
             })
         }
         if annotateSelection != nil {
             actions.append(newPDFNoteAction())
-            actions.append(UIAction(title: String(localized: "Highlight"), image: UIImage(systemName: "highlighter")) {
+            actions.append(UIAction(title: String(appLocalized: "Highlight"), image: UIImage(systemName: "highlighter")) {
                 [weak self] _ in self?.annotateSelection?(.highlight)
             })
         }
         if addSelectionToNote != nil {
-            actions.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) {
+            actions.append(UIAction(title: String(appLocalized: "Add to Note"), image: UIImage(systemName: "note.text")) {
                 [weak self] _ in self?.saveSelectionToNote()
             })
         }
         if readAloud != nil {
             let fromWordHit = (configuration.identifier as? String) == Self.ocrWordPressMenu
             let start = (fromWordHit ? selection.wordHit : nil) ?? selection.start
-            actions.append(UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
+            actions.append(UIAction(title: String(appLocalized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
                 [weak self] _ in self?.readAloud?(.selection)
             })
-            actions.append(UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) {
+            actions.append(UIAction(title: String(appLocalized: "Read from Here"), image: UIImage(systemName: "play")) {
                 [weak self] _ in self?.readAloud?(.recognized(page: start.page, line: start.line, offset: start.offset))
             })
         }

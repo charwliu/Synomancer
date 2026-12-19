@@ -27,12 +27,12 @@ struct Menus: Commands {
 
    var body: some Commands {
        CommandGroup(replacing: .printItem) {
-           Button("Print…") { readerPrint?() }
+           Button(String(appLocalized: "Print…")) { readerPrint?() }
                .keyboardShortcut("p", modifiers: .command)
                .disabled(readerPrint == nil)
        }
        CommandGroup(after: .windowArrangement) {
-           Button("Library") { openWindow(id: "reader-library") }
+           Button(String(appLocalized: "Library")) { openWindow(id: "reader-library") }
                .keyboardShortcut("l", modifiers: [.command, .option])
        }
   }

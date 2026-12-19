@@ -239,11 +239,11 @@ enum ReaderAIBookSearch {
         var errorDescription: String? {
             switch self {
             case .unavailable:
-                String(localized: "Book search is unavailable for this version.")
+                String(appLocalized: "Book search is unavailable for this version.")
             case .preparing(let indexed, let total):
-                String(localized: "Preparing book search (\(indexed) of \(total) pages or sections).")
+                String(appLocalized: "Preparing book search (\(indexed) of \(total) pages or sections).")
             case .noMatches:
-                String(localized: "No passages matched. Try a more specific word or phrase from the book.")
+                String(appLocalized: "No passages matched. Try a more specific word or phrase from the book.")
             }
         }
     }

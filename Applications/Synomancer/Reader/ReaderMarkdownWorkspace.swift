@@ -29,8 +29,8 @@ enum ReaderMarkdownWorkspace {
 
         var errorDescription: String? {
             switch self {
-            case .unmanagedFile: String(localized: "A Markdown file is already present with different contents. It has been kept.")
-            case .invalidFile: String(localized: "Use a regular UTF-8 Markdown file within the note size limit.")
+            case .unmanagedFile: String(appLocalized: "A Markdown file is already present with different contents. It has been kept.")
+            case .invalidFile: String(appLocalized: "Use a regular UTF-8 Markdown file within the note size limit.")
             }
         }
     }
@@ -72,7 +72,7 @@ enum ReaderMarkdownWorkspace {
             entries = try bytes.map { try JSONDecoder().decode([String: GitEntry].self, from: $0) } ?? [:]
         } catch {
             entries = [:]
-            result.issue = String(localized: "The Git revision manifest could not be read.")
+            result.issue = String(appLocalized: "The Git revision manifest could not be read.")
         }
 
         for note in try ReaderPersonalNote.grouped(revisions) where !note.versions.contains(where: \.isPrivate) {

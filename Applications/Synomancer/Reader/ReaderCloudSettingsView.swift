@@ -216,11 +216,11 @@ private struct ReaderDirectHistoryView: View {
                 Text("历史修订 \(catalog.revisions.count + catalog.editions.count) 份，书签与批注 \(marks(catalog)) 条")
                 if !plan.existingBook {
                     let original = plan.inPlace != nil ? plan.source.url : plan.destination?.destination
-                    Text("原件位置  \(original?.path ?? String(localized: "本机书库"))").font(.caption).textSelection(.enabled)
+                    Text("原件位置  \(original?.path ?? String(appLocalized: "本机书库"))").font(.caption).textSelection(.enabled)
                 }
                 if !catalog.revisions.isEmpty || !catalog.editions.isEmpty {
                     let directory = plan.destination?.url?.appending(path: ReaderBookFolder.revisionFolder)
-                    Text("新增修订位置  \(directory?.path ?? String(localized: "本机书库"))").font(.caption).textSelection(.enabled)
+                    Text("新增修订位置  \(directory?.path ?? String(appLocalized: "本机书库"))").font(.caption).textSelection(.enabled)
                 }
                 if plan.completed { Text("这批记录已归并。").foregroundStyle(.secondary) }
             }
@@ -235,7 +235,7 @@ private struct ReaderDirectHistoryView: View {
                             try await library.mergeDirectHistory(plan)
                             guard cloud.libraryRevision == account else { return }
                             self.plan = nil
-                            message = String(localized: "已归并到当前书库。")
+                            message = String(appLocalized: "已归并到当前书库。")
                             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
                             cloud.requestSync()
                         }
@@ -374,7 +374,7 @@ private struct ReaderMigrationView: View {
                 Text("需下载 \(item.missing) 个文件").font(.caption).foregroundStyle(.orange)
             }
             if let previous = item.previous, !previous.completed {
-                Text("继续上次迁移 · \(destination(item)?.name ?? String(localized: "请恢复授权"))").font(.callout)
+                Text("继续上次迁移 · \(destination(item)?.displayName ?? String(appLocalized: "请恢复授权"))").font(.callout)
             } else {
                 Picker("目标", selection: Binding(get: { targets[item.id] ?? "" }, set: { id in
                     targets[item.id] = id
@@ -382,7 +382,7 @@ private struct ReaderMigrationView: View {
                 })) {
                     if !locations.contains(where: { $0.id.isEmpty }) { Text("请选择目录").tag("") }
                     ForEach(locations) { location in
-                        Text(verbatim: location.name + (location.url == nil ? String(localized: "（不可用）") : "")).tag(location.id)
+                        Text(verbatim: location.displayName + (location.url == nil ? String(appLocalized: "（不可用）") : "")).tag(location.id)
                     }
                 }
             }
@@ -391,13 +391,13 @@ private struct ReaderMigrationView: View {
             }
             DisclosureGroup("查看来源和修订") {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: item.cloudFiles.contains(item.book.id) ? String(localized: "原件 · 等待从 iCloud 下载") : item.original.path)
+                    Text(verbatim: item.cloudFiles.contains(item.book.id) ? String(appLocalized: "原件 · 等待从 iCloud 下载") : item.original.path)
                     if !item.revisions.isEmpty, let root = destination(item)?.url {
                         Text("修订目标 · \(root.appending(path: ReaderBookFolder.revisionFolder).path)")
                     }
                     ForEach(item.revisions.keys.sorted(), id: \.self) { id in
                         Text("修订 · \(id)")
-                        Text(verbatim: item.cloudFiles.contains(id) ? String(localized: "等待从 iCloud 下载") : (item.revisionPaths[id]?.path ?? ""))
+                        Text(verbatim: item.cloudFiles.contains(id) ? String(appLocalized: "等待从 iCloud 下载") : (item.revisionPaths[id]?.path ?? ""))
                             .foregroundStyle(.secondary)
                     }
                 }.font(.caption).textSelection(.enabled)
@@ -444,7 +444,7 @@ private struct ReaderMigrationView: View {
         guard account == cloud.libraryRevision else { return }
         let count = completed.count
         if count > 0 { NotificationCenter.default.post(name: .readerLibraryChanged, object: nil) }
-        progress = String(localized: "已迁移 \(count) 本，未完成 \(batch.count - count) 本")
+        progress = String(appLocalized: "已迁移 \(count) 本，未完成 \(batch.count - count) 本")
         if Task.isCancelled {
             books.removeAll { completed.contains($0.id) }
         } else {
@@ -516,7 +516,7 @@ struct ReaderFileAvailabilityView: View {
                             Picker("目录外文件复制到", selection: $category) {
                                 if !report.locations.contains(where: { $0.id.isEmpty }) { Text("请选择分类").tag("") }
                                 ForEach(report.locations) { location in
-                                    Text(verbatim: location.name).tag(location.id)
+                                    Text(verbatim: location.displayName).tag(location.id)
                                 }
                             }
                             if let target = report.locations.first(where: { $0.id == category }), let root = target.url {
@@ -575,7 +575,7 @@ struct ReaderFileAvailabilityView: View {
             HStack {
                 Text(revision ? "所选修订" : "原件").font(.headline)
                 Spacer()
-                Text(verbatim: !revision && file.state == .missing ? String(localized: "找不到原件") : file.state.displayName)
+                Text(verbatim: !revision && file.state == .missing ? String(appLocalized: "找不到原件") : file.state.displayName)
                     .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
             }
             if let path = file.url?.path { Text(verbatim: path).font(.caption).textSelection(.enabled) }

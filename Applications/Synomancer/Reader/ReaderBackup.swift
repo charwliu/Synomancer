@@ -300,11 +300,11 @@ enum ReaderBackupError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidArchive:
-            String(localized: "The library backup is incomplete, damaged, or unsupported.")
+            String(appLocalized: "The library backup is incomplete, damaged, or unsupported.")
         case .unavailableFiles(let files):
-            String(localized: "The backup could not include these files:") + "\n" + files.joined(separator: "\n")
+            String(appLocalized: "The backup could not include these files:") + "\n" + files.joined(separator: "\n")
         case .libraryChanged:
-            String(localized: "The library changed since this backup was reviewed. Review it again before restoring.")
+            String(appLocalized: "The library changed since this backup was reviewed. Review it again before restoring.")
         }
     }
 }
@@ -462,7 +462,7 @@ enum ReaderBackupArchive {
     private static func createFile(at url: URL) throws -> FileHandle {
         guard FileManager.default.createFile(atPath: url.path, contents: nil,
                                              attributes: [.posixPermissions: 0o600])
-        else { throw ReaderFailure.storage(String(localized: "Could not create the backup file.")) }
+        else { throw ReaderFailure.storage(String(appLocalized: "Could not create the backup file.")) }
         return try FileHandle(forWritingTo: url)
     }
 

@@ -17,16 +17,16 @@ struct ReaderEbookPosition: Equatable {
     var previewTitle: String? {
         switch label {
         case .section(let title, let index, let count):
-            return title ?? String(localized: "Section \(index + 1) of \(count)")
+            return title ?? String(appLocalized: "Section \(index + 1) of \(count)")
         case .pages: return chapterTitle
         }
     }
 
     var previewDetail: String {
-        if let renderedPage { return String(localized: "Page \(renderedPage)") }
-        if let authoredPage { return String(localized: "Print page \(authoredPage)") }
-        if let chapterPage { return String(localized: "Chapter page \(chapterPage)") }
-        if countsPages { return String(localized: "Calculating pages…") }
+        if let renderedPage { return String(appLocalized: "Page \(renderedPage)") }
+        if let authoredPage { return String(appLocalized: "Print page \(authoredPage)") }
+        if let chapterPage { return String(appLocalized: "Chapter page \(chapterPage)") }
+        if countsPages { return String(appLocalized: "Calculating pages…") }
         if case .pages = label { return description }
         return fraction.formatted(.percent.precision(.fractionLength(0)))
     }
@@ -34,13 +34,13 @@ struct ReaderEbookPosition: Equatable {
     var description: String {
         switch label {
         case .section(let title, let index, let count):
-            let heading = title ?? String(localized: "Section \(index + 1) of \(count)")
-            return String(localized: "\(heading) · \(fraction, format: .percent.precision(.fractionLength(0)))")
+            let heading = title ?? String(appLocalized: "Section \(index + 1) of \(count)")
+            return String(appLocalized: "\(heading) · \(fraction, format: .percent.precision(.fractionLength(0)))")
         case .pages(let pages, let count):
             if pages.lowerBound == pages.upperBound {
-                return String(localized: "Page \(pages.lowerBound + 1) of \(count)")
+                return String(appLocalized: "Page \(pages.lowerBound + 1) of \(count)")
             }
-            return String(localized: "Pages \(pages.lowerBound + 1)–\(pages.upperBound + 1) of \(count)")
+            return String(appLocalized: "Pages \(pages.lowerBound + 1)–\(pages.upperBound + 1) of \(count)")
         }
     }
 

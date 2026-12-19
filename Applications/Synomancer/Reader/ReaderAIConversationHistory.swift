@@ -120,9 +120,9 @@ enum ReaderAIConversationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .changed: String(localized: "This conversation changed. Refresh it before continuing.")
-        case .sourceUnavailable: String(localized: "The source note is unavailable.")
-        case .turnTooLarge: String(localized: "The question or answer is too large to save in the reader conversation.")
+        case .changed: String(appLocalized: "This conversation changed. Refresh it before continuing.")
+        case .sourceUnavailable: String(appLocalized: "The source note is unavailable.")
+        case .turnTooLarge: String(appLocalized: "The question or answer is too large to save in the reader conversation.")
         }
     }
 }

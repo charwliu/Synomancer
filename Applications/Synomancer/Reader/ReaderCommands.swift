@@ -188,20 +188,20 @@ struct ReaderCommands: Commands {
             #else
             command("Open…", openBooks?.choose, key: "o")
             #endif
-            Menu("Open Recent") {
+            Menu(String(appLocalized: "Open Recent")) {
                 ForEach(recent.entries) { entry in
                     Button(recent.title(for: entry)) { openRecent(entry) }
                 }
                 if !recent.entries.isEmpty { Divider() }
-                Button("Clear Menu") { recent.clear() }.disabled(recent.entries.isEmpty)
+                Button(String(appLocalized: "Clear Menu")) { recent.clear() }.disabled(recent.entries.isEmpty)
             }
             Divider()
             command("Import Books", importBooks, key: "o", modifiers: [.command, .shift])
         }
         CommandGroup(after: .undoRedo) {
             if let book, book.supportsPDFHistory {
-                Button("Undo PDF Edit") { book.undoPDFEdit?() }.disabled(book.undoPDFEdit == nil)
-                Button("Redo PDF Edit") { book.redoPDFEdit?() }.disabled(book.redoPDFEdit == nil)
+                Button(String(appLocalized: "Undo PDF Edit")) { book.undoPDFEdit?() }.disabled(book.undoPDFEdit == nil)
+                Button(String(appLocalized: "Redo PDF Edit")) { book.redoPDFEdit?() }.disabled(book.redoPDFEdit == nil)
             }
         }
         #if os(macOS)
@@ -227,18 +227,18 @@ struct ReaderCommands: Commands {
             Divider()
             item("Remove All Annotations", .clearAnnotations)
             Divider()
-            Menu("Find") { command("Search in Book", book?.find, key: "f") }
+            Menu(String(appLocalized: "Find")) { command("Search in Book", book?.find, key: "f") }
             item("Translate Selection", .translate)
-            Menu("Read Aloud") {
+            Menu(String(appLocalized: "Read Aloud")) {
                 ReaderSpeechMenuItems(actions: book?.reading)
             }
             .disabled(book?.reading == nil)
         }
         CommandGroup(before: .toolbar) { viewItems }
-        CommandMenu("Annotate") { annotationItems }
-        CommandMenu("Edit PDF") { editingItems }
-        CommandMenu("Scan & OCR") { recognitionItems }
-        CommandMenu("Go") {
+        CommandMenu(String(appLocalized: "Annotate")) { annotationItems }
+        CommandMenu(String(appLocalized: "Edit PDF")) { editingItems }
+        CommandMenu(String(appLocalized: "Scan & OCR")) { recognitionItems }
+        CommandMenu(String(appLocalized: "Go")) {
             item("Previous Page", .previous, key: menu[.chapterStart] == nil ? .upArrow : nil, modifiers: .option)
             item("Next Page", .next, key: menu[.chapterStart] == nil ? .downArrow : nil, modifiers: .option)
             item("First Page", .first, key: .home, modifiers: [])
@@ -260,10 +260,10 @@ struct ReaderCommands: Commands {
         }
         CommandGroup(after: .windowSize) { item("AI", .ai) }
         CommandGroup(after: .help) {
-            Button("Keyboard Shortcuts") { openWindow(id: "keyboard-shortcuts") }
+            Button(String(appLocalized: "Keyboard Shortcuts")) { openWindow(id: "keyboard-shortcuts") }
         }
         #else
-        CommandMenu("Go") {
+        CommandMenu(String(appLocalized: "Go")) {
             command("Search in Book", book?.find, key: "f")
             command("Go to Page", book?.goToPage, key: "g", modifiers: [.command, .option])
             command("Go Back", book?.back, key: "[")
@@ -280,15 +280,15 @@ struct ReaderCommands: Commands {
     private var menu: ReaderMenuActions { book?.desktop ?? ReaderMenuActions() }
 
     @ViewBuilder
-    private func item(_ title: LocalizedStringKey, _ id: ReaderMenuActions.Item,
+    private func item(_ title: LocalizedStringResource, _ id: ReaderMenuActions.Item,
                       check: Bool = false, key: KeyEquivalent? = nil, modifiers: EventModifiers = .command) -> some View {
         let source = menu
         let action = source[id]
         Group {
             if check {
-                Toggle(title, isOn: Binding(get: { source.checked.contains(id) }, set: { _ in action?() }))
+                Toggle(String(appLocalized: title), isOn: Binding(get: { source.checked.contains(id) }, set: { _ in action?() }))
             } else {
-                Button(title) { action?() }
+                Button(String(appLocalized: title)) { action?() }
             }
         }
         .disabled(action == nil)
@@ -302,7 +302,7 @@ struct ReaderCommands: Commands {
         item("Two Pages but First Single", .cover, check: true, key: "3")
         item("Page Thumbnails", .grid, check: true, key: "4")
         Divider()
-        Menu("Split View") {
+        Menu(String(appLocalized: "Split View")) {
             item("No Split", .noSplit, check: true)
             item("Vertical", .vertical, check: true)
             item("Horizontal", .horizontal, check: true)
@@ -323,7 +323,7 @@ struct ReaderCommands: Commands {
         item("Export", .export, check: true)
         item("Hide Tools", .hideTools)
         Divider()
-        Menu("Zoom") {
+        Menu(String(appLocalized: "Zoom")) {
             item("Zoom In", .zoomIn, key: "+")
             item("Zoom Out", .zoomOut, key: "-")
             item("Actual Size", .actual, key: "0")
@@ -332,7 +332,7 @@ struct ReaderCommands: Commands {
             item("Fit Width", .fitWidth)
             item("Pan & Zoom", .panZoom)
         }.disabled(menu[.actual] == nil)
-        Menu("Theme") {
+        Menu(String(appLocalized: "Theme")) {
             if menu[.system] != nil { item("System", .system, check: true) }
             item("Light", .light, check: true)
             if menu[.paper] != nil { item("Paper", .paper, check: true) }
@@ -367,7 +367,7 @@ struct ReaderCommands: Commands {
         item("Double Arrow", .doubleArrow, key: "d", modifiers: keys)
         item("Callout", .callout)
         Divider()
-        Menu("Color") {
+        Menu(String(appLocalized: "Color")) {
             item("Yellow", .yellow, check: true)
             item("Red", .red, check: true)
             item("Orange", .orange, check: true)
@@ -431,7 +431,7 @@ struct ReaderCommands: Commands {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ReaderFormat.allCases.map(\.contentType)
         panel.allowsMultipleSelection = true
-        panel.prompt = String(localized: "Open")
+        panel.prompt = String(appLocalized: "Open")
         guard panel.runModal() == .OK else { return }
         for url in panel.urls { ReaderLibraryPresentation.open(url, using: openWindow) }
     }
@@ -445,7 +445,7 @@ struct ReaderCommands: Commands {
             guard ReaderLibraryPresentation.open(url, using: openWindow) else { throw ReaderFailure.invalidFormat }
         } catch {
             let alert = NSAlert()
-            alert.messageText = String(localized: "Could Not Open Book")
+            alert.messageText = String(appLocalized: "Could Not Open Book")
             alert.informativeText = "\(entry.name)\n\(error.localizedDescription)"
             alert.runModal()
         }
@@ -459,7 +459,7 @@ struct ReaderCommands: Commands {
         Button {
             action?()
         } label: {
-            Text(name)
+            Text(verbatim: String(appLocalized: name))
         }
         .keyboardShortcut(key, modifiers: modifiers)
         .disabled(action == nil)

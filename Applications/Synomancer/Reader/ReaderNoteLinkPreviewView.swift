@@ -22,7 +22,7 @@ struct ReaderNoteLinkPreviewView: View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(target?.destination.title ?? String(localized: "Linked Note Preview"))
+                    Text(target?.destination.title ?? String(appLocalized: "Linked Note Preview"))
                         .font(.headline)
                         .lineLimit(2)
                         .accessibilityIdentifier("NoteLinkPreviewTitle")

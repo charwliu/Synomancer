@@ -15,7 +15,7 @@ import AppIntents
 enum SynomancerLauncher {
     @MainActor
     static func main() {
-        AppInterfaceLanguage.launchLanguage.prepareForNextLaunch()
+        AppInterfaceLanguageSettings.shared.language.applyPlatformLanguage()
         SynomancerApp.main()
     }
 }
@@ -31,9 +31,11 @@ struct SynomancerApp: App {
 #endif
     
     var body: some Scene {
+        let locale = AppInterfaceLanguageSettings.shared.language.locale
 #if os(macOS)
-        Window("Library", id: ReaderWindowKind.pdf.id) {
+        Window(String(appLocalized: "Library"), id: ReaderWindowKind.pdf.id) {
             ReaderLibraryView()
+                .appInterfaceLocale()
                 .onAppear {
                     PanelShortcut.shared.activate { panelManager.togglePanel() }
                     NSWindow.allowsAutomaticWindowTabbing = false
@@ -64,10 +66,12 @@ struct SynomancerApp: App {
             Menus()
             ReaderCommands()
         }
+        .environment(\.locale, locale)
 
-        WindowGroup("Ebook", id: ReaderWindowKind.ebooks.id, for: String.self) { $id in
+        WindowGroup(String(appLocalized: "Ebook"), id: ReaderWindowKind.ebooks.id, for: String.self) { $id in
             if let id {
                 ReaderLibraryView(presentation: ReaderLibraryPresentation.ebook(id), ebookWindowID: id)
+                    .appInterfaceLocale()
                     .onOpenURL(perform: openBookInReader)
             }
         }
@@ -75,27 +79,35 @@ struct SynomancerApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowToolbarStyle(.unified)
+        .environment(\.locale, locale)
 
         SwiftUI.Settings {
             Settings()
+                .appInterfaceLocale()
         }
         .windowResizability(.contentSize)
+        .environment(\.locale, locale)
 
-        Window("Keyboard Shortcuts", id: "keyboard-shortcuts") {
+        Window(String(appLocalized: "Keyboard Shortcuts"), id: "keyboard-shortcuts") {
             KeyboardShortcutsDemo()
+                .appInterfaceLocale()
         }
         .defaultLaunchBehavior(.suppressed)
+        .environment(\.locale, locale)
 
 #elseif os(iOS)
         WindowGroup {
             ReaderWorkspaceScene()
+                .appInterfaceLocale()
         }
         .commands { ReaderCommands() }
+        .environment(\.locale, locale)
 #endif
         
 #if os(macOS)
         MenuBarExtra {
             MenuBarControl()
+                .appInterfaceLocale()
         } label: {
             if let iconName = appStore.menuBarIcon {
                 Image(systemName: iconName)
@@ -104,6 +116,7 @@ struct SynomancerApp: App {
             }
         }
         .menuBarExtraStyle(.window)
+        .environment(\.locale, locale)
 #endif
     }
 

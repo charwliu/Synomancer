@@ -39,6 +39,7 @@ enum ReaderBookFolder {
         var url: URL?
         var writable = true
         var siblingInbox: URL?
+        var displayName: String { id.isEmpty ? String(appLocalized: "Inbox") : name }
         var destination: URL? { id.isEmpty ? siblingInbox ?? url?.appending(path: "Inbox") : url }
     }
 
@@ -102,14 +103,14 @@ enum ReaderBookFolder {
 
             var displayName: String {
                 switch self {
-                case .verified: String(localized: "已核验")
-                case .missing: String(localized: "找不到文件")
-                case .pending: String(localized: "文件尚未同步")
-                case .download: String(localized: "待下载")
-                case .offline: String(localized: "暂时离线")
-                case .permission: String(localized: "重新授权")
-                case .changed: String(localized: "文件内容已变更")
-                case .ambiguous: String(localized: "有多个匹配文件，请手动定位")
+                case .verified: String(appLocalized: "已核验")
+                case .missing: String(appLocalized: "找不到文件")
+                case .pending: String(appLocalized: "文件尚未同步")
+                case .download: String(appLocalized: "待下载")
+                case .offline: String(appLocalized: "暂时离线")
+                case .permission: String(appLocalized: "重新授权")
+                case .changed: String(appLocalized: "文件内容已变更")
+                case .ambiguous: String(appLocalized: "有多个匹配文件，请手动定位")
                 }
             }
         }
@@ -278,9 +279,9 @@ enum ReaderBookFolder {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: String(localized: "The book folder is unavailable. Choose the folder again to restore access.")
-            case .fileUnavailable: String(localized: "The book file is unavailable in the linked folder.")
-            case .fileChanged: String(localized: "This book file has changed. Open it again from the iCloud Drive shelf.")
+            case .unavailable: String(appLocalized: "The book folder is unavailable. Choose the folder again to restore access.")
+            case .fileUnavailable: String(appLocalized: "The book file is unavailable in the linked folder.")
+            case .fileChanged: String(appLocalized: "This book file has changed. Open it again from the iCloud Drive shelf.")
             }
         }
     }

@@ -120,7 +120,7 @@ struct Chat: View, Sendable {
                 return true
             }
             guard let external = try ReaderAIExternalModel(model: model) else {
-                bookQuestionError = String(localized: "This model is unavailable. Choose another model.")
+                bookQuestionError = String(appLocalized: "This model is unavailable. Choose another model.")
                 return false
             }
             pendingBookQuestion = BookQuestion(prompt: prompt, context: context, model: model, image: image,
@@ -147,7 +147,7 @@ struct Chat: View, Sendable {
         do {
             guard let current = try ReaderAIExternalModel(model: question.model),
                   current.endpoint == question.externalModel.endpoint, current.displayName == question.externalModel.displayName else {
-                bookQuestionError = String(localized: "The model endpoint changed. Reopen the preview to use the new address.")
+                bookQuestionError = String(appLocalized: "The model endpoint changed. Reopen the preview to use the new address.")
                 return
             }
             sendBookQuestion(question.prompt, context: question.context, model: question.model, image: question.image,

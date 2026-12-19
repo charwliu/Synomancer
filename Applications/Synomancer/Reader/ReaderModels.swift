@@ -25,10 +25,10 @@ enum ReaderStatus: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var name: String {
         switch self {
-        case .unread: String(localized: "Not Started")
-        case .wantToRead: String(localized: "Want to Read")
-        case .reading: String(localized: "Reading")
-        case .finished: String(localized: "Finished")
+        case .unread: String(appLocalized: "Not Started")
+        case .wantToRead: String(appLocalized: "Want to Read")
+        case .reading: String(appLocalized: "Reading")
+        case .finished: String(appLocalized: "Finished")
         }
     }
 
@@ -471,18 +471,18 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
 
         var name: String {
             switch self {
-            case .highlight: String(localized: "Highlight")
-            case .underline: String(localized: "Underline")
-            case .squiggly: String(localized: "Squiggly")
-            case .strikeOut: String(localized: "Strikethrough")
-            case .note: String(localized: "Note")
-            case .ink: String(localized: "Freehand")
-            case .rectangle: String(localized: "Rectangle")
-            case .ellipse: String(localized: "Oval")
-            case .arrow: String(localized: "Arrow")
-            case .textBox: String(localized: "Text Box")
-            case .stamp: String(localized: "Stamp")
-            case .signature: String(localized: "Handwritten Signature")
+            case .highlight: String(appLocalized: "Highlight")
+            case .underline: String(appLocalized: "Underline")
+            case .squiggly: String(appLocalized: "Squiggly")
+            case .strikeOut: String(appLocalized: "Strikethrough")
+            case .note: String(appLocalized: "Note")
+            case .ink: String(appLocalized: "Freehand")
+            case .rectangle: String(appLocalized: "Rectangle")
+            case .ellipse: String(appLocalized: "Oval")
+            case .arrow: String(appLocalized: "Arrow")
+            case .textBox: String(appLocalized: "Text Box")
+            case .stamp: String(appLocalized: "Stamp")
+            case .signature: String(appLocalized: "Handwritten Signature")
             }
         }
 
@@ -507,10 +507,10 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
 
         var name: String {
             switch self {
-            case .black: String(localized: "Black")
-            case .blue: String(localized: "Blue")
-            case .red: String(localized: "Red")
-            case .green: String(localized: "Green")
+            case .black: String(appLocalized: "Black")
+            case .blue: String(appLocalized: "Blue")
+            case .red: String(appLocalized: "Red")
+            case .green: String(appLocalized: "Green")
             }
         }
     }
@@ -560,10 +560,10 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var hasEditableText: Bool { kind.hasEditableText || (nativeStyle != nil && kind != .stamp && kind != .signature) }
     var hasDrawingHandles: Bool { kind.hasDrawingHandles || callout != nil }
     var displayKindName: String {
-        if callout != nil { return String(localized: "Callout") }
-        if vertexShape?.isFreeformCloud == true { return String(localized: "Cloud") }
-        if let vertexShape { return vertexShape.closed ? String(localized: "Polygon") : String(localized: "Polyline") }
-        if shapeStyle?.cloud != nil, shapeStyle?.line == .scalloped { return String(localized: "Cloud") }
+        if callout != nil { return String(appLocalized: "Callout") }
+        if vertexShape?.isFreeformCloud == true { return String(appLocalized: "Cloud") }
+        if let vertexShape { return vertexShape.closed ? String(appLocalized: "Polygon") : String(appLocalized: "Polyline") }
+        if shapeStyle?.cloud != nil, shapeStyle?.line == .scalloped { return String(appLocalized: "Cloud") }
         return kind.name
     }
     var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
@@ -795,10 +795,10 @@ struct ReaderPDFStamp: Codable, Equatable, Identifiable, Sendable {
     var id: String { standard?.rawValue ?? text }
     var accessibleName: String {
         switch standard {
-        case .check: String(localized: "Green Checkmark")
-        case .cross: String(localized: "Red Cross")
-        case .blackCheck: String(localized: "Black Checkmark")
-        case .blackCross: String(localized: "Black Cross")
+        case .check: String(appLocalized: "Green Checkmark")
+        case .cross: String(appLocalized: "Red Cross")
+        case .blackCheck: String(appLocalized: "Black Checkmark")
+        case .blackCross: String(appLocalized: "Black Cross")
         default: text
         }
     }
@@ -1087,11 +1087,11 @@ struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
 
         var name: String {
             switch self {
-            case .yellow: String(localized: "Yellow")
-            case .green: String(localized: "Green")
-            case .blue: String(localized: "Blue")
-            case .pink: String(localized: "Pink")
-            case .purple: String(localized: "Purple")
+            case .yellow: String(appLocalized: "Yellow")
+            case .green: String(appLocalized: "Green")
+            case .blue: String(appLocalized: "Blue")
+            case .pink: String(appLocalized: "Pink")
+            case .purple: String(appLocalized: "Purple")
             }
         }
     }
@@ -1188,61 +1188,61 @@ enum ReaderFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidFormat:
-            String(localized: "This file is not a supported PDF, EPUB, AZW3, or MOBI book.")
+            String(appLocalized: "This file is not a supported PDF, EPUB, AZW3, or MOBI book.")
         case .damagedKindleBook:
-            String(localized: "This Kindle book contains incomplete or invalid records.")
+            String(appLocalized: "This Kindle book contains incomplete or invalid records.")
         case .unsupportedKindleVersion:
-            String(localized: "This Kindle book uses an unsupported format version.")
+            String(appLocalized: "This Kindle book uses an unsupported format version.")
         case .unsupportedKindleEncoding:
-            String(localized: "This Kindle book uses an unsupported text encoding.")
+            String(appLocalized: "This Kindle book uses an unsupported text encoding.")
         case .unsupportedKindleCompression:
-            String(localized: "This Kindle book uses an unsupported compression method.")
+            String(appLocalized: "This Kindle book uses an unsupported compression method.")
         case .unsupportedFixedLayout(let page):
-            String(localized: "The fixed layout on page \(page) is unsupported.")
+            String(appLocalized: "The fixed layout on page \(page) is unsupported.")
         case .protectedBook:
-            String(localized: "This book is protected by DRM. Choose a DRM-free copy.")
+            String(appLocalized: "This book is protected by DRM. Choose a DRM-free copy.")
         case .oversizedBook:
-            String(localized: "This book exceeds the supported file size.")
+            String(appLocalized: "This book exceeds the supported file size.")
         case .insufficientStorage:
-            String(localized: "There is not enough storage. Free up space and try again.")
+            String(appLocalized: "There is not enough storage. Free up space and try again.")
         case .importPermissionDenied:
-            String(localized: "Permission to read this book or write to the library was denied.")
+            String(appLocalized: "Permission to read this book or write to the library was denied.")
         case .importSourceUnavailable:
-            String(localized: "The file provider could not make this book available. Reconnect or sign in to the provider and retry.")
+            String(appLocalized: "The file provider could not make this book available. Reconnect or sign in to the provider and retry.")
         case .publicationResourceLimit:
-            String(localized: "This book contains more or larger resources than the reader can open.")
+            String(appLocalized: "This book contains more or larger resources than the reader can open.")
         case .missingBook:
-            String(localized: "The book file is unavailable on this device.")
+            String(appLocalized: "The book file is unavailable on this device.")
         case .externalBookChanged:
-            String(localized: "The original book file has changed. Close this tab and open the file again.")
+            String(appLocalized: "The original book file has changed. Close this tab and open the file again.")
         case .invalidCloudData:
-            String(localized: "A record or file received from iCloud could not be verified.")
+            String(appLocalized: "A record or file received from iCloud could not be verified.")
         case .unavailableCloudAccount:
-            String(localized: "Sign in to iCloud on this device to sync your library.")
+            String(appLocalized: "Sign in to iCloud on this device to sync your library.")
         case .cloudFileNotReady:
-            String(localized: "This book has not finished uploading to iCloud.")
+            String(appLocalized: "This book has not finished uploading to iCloud.")
         case .bookOpenForReading:
-            String(localized: "Close every reading tab or pane showing this book before removing its download.")
+            String(appLocalized: "Close every reading tab or pane showing this book before removing its download.")
         case .cloudBookGenerationClosed:
-            String(localized: "This copy of the book has been permanently deleted.")
+            String(appLocalized: "This copy of the book has been permanently deleted.")
         case .cloudAccountChanged:
-            String(localized: "The iCloud account changed. Open the library to resume syncing.")
+            String(appLocalized: "The iCloud account changed. Open the library to resume syncing.")
         case .recoveredNoteLocationUnavailable:
-            String(localized: "The original page is unavailable in this version. You can export the recovered note.")
+            String(appLocalized: "The original page is unavailable in this version. You can export the recovered note.")
         case .pdfRevisionChanged:
-            String(localized: "This PDF changed in another window or device. Reopen the latest revision before editing.")
+            String(appLocalized: "This PDF changed in another window or device. Reopen the latest revision before editing.")
         case .pdfEditPending:
-            String(localized: "Finish or discard the pending PDF edit before making another edit.")
+            String(appLocalized: "Finish or discard the pending PDF edit before making another edit.")
         case .pdfMarkChanged:
-            String(localized: "An annotation changed in another window or device. Try again with the latest annotations.")
+            String(appLocalized: "An annotation changed in another window or device. Try again with the latest annotations.")
         case .pdfTextBoxOverflow:
-            String(localized: "Use a larger text box or shorten the text.")
+            String(appLocalized: "Use a larger text box or shorten the text.")
         case .unsupportedPDFBodyText:
-            String(localized: "This line cannot be edited directly. You can add new page text in an empty area.")
-        case .invalidEdition: String(localized: "Choose a valid EPUB and enter the converter name and version.")
-        case .editionChanged: String(localized: "The reading edition changed. Reopen the edition list and try again.")
+            String(appLocalized: "This line cannot be edited directly. You can add new page text in an empty area.")
+        case .invalidEdition: String(appLocalized: "Choose a valid EPUB and enter the converter name and version.")
+        case .editionChanged: String(appLocalized: "The reading edition changed. Reopen the edition list and try again.")
         case .unsupportedPDFEdit:
-            String(localized: "This PDF cannot be rewritten with the requested changes.")
+            String(appLocalized: "This PDF cannot be rewritten with the requested changes.")
         case .storage(let message):
             message
         }

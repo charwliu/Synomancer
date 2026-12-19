@@ -391,7 +391,7 @@ struct ReaderMarkdownPreview: View {
     private func readFromViewport() {
         guard let start = document.validRange(selection)?.lowerBound ?? viewport.firstVisible?(document) else {
             speech.stopReading(for: speechID)
-            narration.error = String(localized: "There is no readable text at this position.")
+            narration.error = String(appLocalized: "There is no readable text at this position.")
             return
         }
         read(from: start)
@@ -399,12 +399,12 @@ struct ReaderMarkdownPreview: View {
 
     private func read(from start: Int, to end: Int? = nil) {
         narration.error = nil
-        let empty = String(localized: "There is no readable text at this position.")
+        let empty = String(appLocalized: "There is no readable text at this position.")
         do {
             try speech.read(document.narration(from: document.characterStart(at: start) ?? start, to: end), for: speechID, onEmpty: { [weak narration] in
                 narration?.error = empty
             }, onInterrupted: { [weak narration] message in
-                narration?.error = message ?? String(localized: "Reading was interrupted. Choose a position and start reading again.")
+                narration?.error = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
             })
         } catch { narration.error = error.localizedDescription }
     }
@@ -793,10 +793,10 @@ private struct ReaderMarkdownTextView {
                 let attachment = NSTextAttachment()
                 #if os(macOS)
                 attachment.image = NSImage(cgImage: image, size: size)
-                attachment.image?.accessibilityDescription = String(localized: "Mermaid Diagram")
+                attachment.image?.accessibilityDescription = String(appLocalized: "Mermaid Diagram")
                 #else
                 attachment.image = UIImage(cgImage: image, scale: 2, orientation: .up)
-                attachment.image?.accessibilityLabel = String(localized: "Mermaid Diagram")
+                attachment.image?.accessibilityLabel = String(appLocalized: "Mermaid Diagram")
                 #endif
                 attachment.bounds = CGRect(origin: .zero, size: size)
                 result.addAttribute(.attachment, value: attachment, range: NSRange(block.range))
@@ -1342,10 +1342,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             let inside = NSLocationInRange(character, range)
             if inside {
                 for item in menu.items where ReaderPDFTranslation.isSystemTranslationTitle(item.title) { menu.removeItem(item) }
-                add(String(localized: "Translate Selection"), .translate(range), to: menu)
-                add(String(localized: "Read Selection"), .readSelection(range), to: menu)
+                add(String(appLocalized: "Translate Selection"), .translate(range), to: menu)
+                add(String(appLocalized: "Read Selection"), .readSelection(range), to: menu)
             }
-            add(String(localized: "Read from Here"), .readFromHere(inside ? range.location : character), to: menu)
+            add(String(appLocalized: "Read from Here"), .readFromHere(inside ? range.location : character), to: menu)
             return menu
         }
 
@@ -1640,7 +1640,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         private func citationAction(for item: UITextItem, url: URL, in view: UITextView) -> UIAction? {
             let offset = item.range.location
             guard settings?.document.aiCitation(at: offset, url: url) != nil else { return nil }
-            return UIAction(title: String(localized: "Open Citation"), image: UIImage(systemName: "link")) { [weak self, weak view] _ in
+            return UIAction(title: String(appLocalized: "Open Citation"), image: UIImage(systemName: "link")) { [weak self, weak view] _ in
                 guard let view, let settings = self?.settings, view.markedTextRange == nil,
                       view.text.utf8.elementsEqual(settings.document.text.utf8) else { return }
                 _ = settings.tapCitation(at: offset, url: url)
@@ -1649,7 +1649,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
         private func taskAction(at offset: Int) -> UIAction? {
             guard let settings, let task = settings.task(at: offset), let toggle = settings.toggleTask else { return nil }
-            let title = task.isChecked ? String(localized: "Mark Incomplete") : String(localized: "Mark Complete")
+            let title = task.isChecked ? String(appLocalized: "Mark Incomplete") : String(appLocalized: "Mark Complete")
             return UIAction(title: title) { _ in toggle(task, settings.document.source) }
         }
 
@@ -1658,13 +1658,13 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             guard let settings, let perform = settings.perform, ranges.count == 1, let range = ranges.first?.rangeValue,
                   let selection = settings.document.validRange(range) else { return nil }
             let commands = [
-                UIAction(title: String(localized: "Translate Selection"), image: UIImage(systemName: "translate")) { _ in
+                UIAction(title: String(appLocalized: "Translate Selection"), image: UIImage(systemName: "translate")) { _ in
                     perform(.translate(range))
                 },
-                UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) { _ in
+                UIAction(title: String(appLocalized: "Read Selection"), image: UIImage(systemName: "text.cursor")) { _ in
                     perform(.readSelection(range))
                 },
-                UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) { [weak textView] _ in
+                UIAction(title: String(appLocalized: "Read from Here"), image: UIImage(systemName: "play")) { [weak textView] _ in
                     let start = (textView as? TextView)?.narrationPress?.start(in: selection) ?? selection.lowerBound
                     perform(.readFromHere(start))
                 }

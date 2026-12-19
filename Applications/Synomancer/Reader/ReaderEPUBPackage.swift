@@ -799,8 +799,8 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
                 guard target != nil || !children.isEmpty else { return nil }
                 let title = link?.label ?? link?.attributes["title"] ?? group?.label ?? item.attributes["title"]
                 let ordinal = indices.dropFirst().map { String($0 + 1) }.joined(separator: ".")
-                return NavigationItem(title: title ?? (parent.count == 1 ? String(localized: "Panel \(index + 1)")
-                    : String(localized: "Region \(ordinal)")), target: target, children: children, companionTarget: companion,
+                return NavigationItem(title: title ?? (parent.count == 1 ? String(appLocalized: "Panel \(index + 1)")
+                    : String(appLocalized: "Region \(ordinal)")), target: target, children: children, companionTarget: companion,
                     panelLocator: ReaderEPUBPanelLocator(document: path, path: indices))
             }
         }

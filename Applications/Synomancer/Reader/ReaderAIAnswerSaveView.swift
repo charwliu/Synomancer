@@ -237,7 +237,7 @@ struct ReaderAIAnswerSaveView: View {
             .foregroundStyle(.secondary)
         } else if !title.wasEdited, !saving {
             if case .unavailable(let detail) = title.phase {
-                Text(detail ?? String(localized: "Title generation failed. You can enter a title."))
+                Text(detail ?? String(appLocalized: "Title generation failed. You can enter a title."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

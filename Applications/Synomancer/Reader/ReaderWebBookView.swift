@@ -284,7 +284,7 @@ struct ReaderReflowBookView: View {
     private var publicationNavigatorPosition: String? {
         guard showingPublicationNavigator, let position = session.ebookPosition else { return nil }
         if let page = position.renderedPage, let count = session.ebookFooter?.count {
-            return String(localized: "Page \(page) of \(count)")
+            return String(appLocalized: "Page \(page) of \(count)")
         }
         return position.previewDetail
     }
@@ -309,8 +309,8 @@ struct ReaderReflowBookView: View {
         guard let viewport = session.layout?.configuration.viewport,
               viewport.height >= viewport.width || session.showsTwoPages,
               let remaining = session.ebookFooter?.pagesRemaining else { return nil }
-        return remaining == 1 ? String(localized: "1 page left in chapter")
-            : String(localized: "\(remaining) pages left in chapter")
+        return remaining == 1 ? String(appLocalized: "1 page left in chapter")
+            : String(appLocalized: "\(remaining) pages left in chapter")
     }
 
     private var readingContent: some View {
@@ -767,7 +767,7 @@ struct ReaderReflowBookView: View {
             preparingNotes = false
         }
         .fileExporter(isPresented: $exportingNotes, document: notesExport, contentType: ReaderMarkdownNotes.contentType,
-                      defaultFilename: String(localized: "\(book.title) Notes.md")) { result in
+                      defaultFilename: String(appLocalized: "\(book.title) Notes.md")) { result in
             notesExport = nil
             if case .failure(let error) = result { exportError = error.localizedDescription }
         }
@@ -1262,7 +1262,7 @@ private struct ReaderDictionaryView: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             ScrollView {
-                Text(definition ?? String(localized: "No definition found in your dictionaries."))
+                Text(definition ?? String(appLocalized: "No definition found in your dictionaries."))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
             }

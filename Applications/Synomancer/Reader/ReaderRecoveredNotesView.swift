@@ -58,7 +58,7 @@ struct ReaderRecoveredNotesView: View {
         }
         .onChange(of: cloud.libraryRevision) { _, _ in dismiss() }
         .fileExporter(isPresented: $exporting, document: export, contentType: ReaderMarkdownNotes.contentType,
-                      defaultFilename: String(localized: "Recovered Notes.md")) { result in
+                      defaultFilename: String(appLocalized: "Recovered Notes.md")) { result in
             export = nil
             if case .failure(let failure) = result { error = failure.localizedDescription }
         }
@@ -96,7 +96,7 @@ struct ReaderRecoveredNotesView: View {
     }
 
     private func prepareExport() {
-        export = ReaderMarkdownNotes(title: String(localized: "Recovered Notes"), entries: notes.map { note in
+        export = ReaderMarkdownNotes(title: String(appLocalized: "Recovered Notes"), entries: notes.map { note in
             let reference = [note.bookTitle, note.reference].compactMap { $0 }.joined(separator: " · ")
             return .init(reference: reference, quote: note.quote, note: note.note)
         })

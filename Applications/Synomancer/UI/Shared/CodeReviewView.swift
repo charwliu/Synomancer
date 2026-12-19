@@ -490,7 +490,7 @@ struct CodeReviewView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.message = String(localized: "归档包含修改前后完整文件、计划、证据和日志。请选择仓库外的目录。")
+        panel.message = String(appLocalized: "归档包含修改前后完整文件、计划、证据和日志。请选择仓库外的目录。")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         launch {
             if entry?.closed != true {

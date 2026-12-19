@@ -157,7 +157,7 @@ struct ReaderNoteLinks: Sendable {
         init(revision: ReaderNoteRevision, range: Range<Int>, label: String) {
             id = .init(revision: revision.id, range: range)
             noteID = revision.noteID
-            title = revision.title.isEmpty ? String(localized: "Untitled Note") : revision.title
+            title = revision.title.isEmpty ? String(appLocalized: "Untitled Note") : revision.title
             self.label = label
             let excerpt = ReaderCitedNote(revision: revision, sourceBytes: range)
             if let span = excerpt.sourceRange {

@@ -922,7 +922,7 @@ enum ReaderPDFAnnotations {
         let annotation = ReaderPDFCalloutAnnotation(bounds: frame, forType: .freeText, withProperties: nil)
         annotation.callout = leader
         annotation.textBounds = frame
-        annotation.contents = String(localized: "Sample")
+        annotation.contents = String(appLocalized: "Sample")
         annotation.font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
         annotation.fontColor = style.foreground.map { AnnotationColor(cgColor: $0.cgColor) ?? .black } ?? .black
         annotation.color = style.background.map { AnnotationColor(cgColor: $0.cgColor) ?? .clear } ?? .clear
@@ -1060,7 +1060,7 @@ enum ReaderPDFAnnotations {
                            in visibleBounds: CGRect, style: ReaderPDFTextStyle) throws -> ReaderPDFMark? {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         guard text.utf8.count <= 32 * 1024 else {
-            throw ReaderFailure.storage(String(localized: "Pasted text exceeds the annotation size limit."))
+            throw ReaderFailure.storage(String(appLocalized: "Pasted text exceeds the annotation size limit."))
         }
         let anchor = CGPoint(x: visibleBounds.midX - 80, y: visibleBounds.midY)
         let bounds = textPlacement(at: anchor, in: visibleBounds)
@@ -1453,7 +1453,7 @@ enum ReaderPDFAnnotations {
             let cleaned = String(String.UnicodeScalarView(candidate.unicodeScalars.filter {
                 !CharacterSet.controlCharacters.contains($0)
             }.prefix(64))).trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = cleaned.isEmpty ? (signature ? String(localized: "Handwritten Signature") : String(localized: "Stamp")) : cleaned
+            let title = cleaned.isEmpty ? (signature ? String(appLocalized: "Handwritten Signature") : String(appLocalized: "Stamp")) : cleaned
             let color = components(annotation.color).flatMap { $0.alpha > 0 ? $0 : nil }
                 ?? standard?.color ?? ReaderPDFStamp.Standard.draft.color
             mark.contents = title
@@ -2262,11 +2262,11 @@ enum ReaderPDFAnnotations {
 
         var title: String {
             switch self {
-            case .yellow: String(localized: "Yellow")
-            case .red: String(localized: "Red")
-            case .green: String(localized: "Green")
-            case .blue: String(localized: "Blue")
-            case .purple: String(localized: "Purple")
+            case .yellow: String(appLocalized: "Yellow")
+            case .red: String(appLocalized: "Red")
+            case .green: String(appLocalized: "Green")
+            case .blue: String(appLocalized: "Blue")
+            case .purple: String(appLocalized: "Purple")
             }
         }
 

@@ -67,7 +67,7 @@ struct ReaderBackupView: View {
             .sheet(item: $package) { export in
                 ReaderBackupExporter(package: export.package) { saved in
                     package = nil
-                    if saved { message = String(localized: "Library backup saved.") }
+                    if saved { message = String(appLocalized: "Library backup saved.") }
                 }
             }
             #endif
@@ -100,7 +100,7 @@ struct ReaderBackupView: View {
                 .foregroundStyle(.orange)
         } else {
             Picker("恢复到", selection: $destinationID) {
-                ForEach(locations) { location in Text(verbatim: location.name).tag(location.id) }
+                ForEach(locations) { location in Text(verbatim: location.displayName).tag(location.id) }
             }
             if let folder = destination(preview), let root = folder.url, let originals = folder.destination {
                 VStack(alignment: .leading, spacing: 5) {
@@ -160,7 +160,7 @@ struct ReaderBackupView: View {
             guard response == .OK, let destination = panel.url else { return }
             guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
             try await publish(result, to: destination)
-            message = String(localized: "Library backup saved.")
+            message = String(appLocalized: "Library backup saved.")
             #else
             guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
             package = Export(package: result)
@@ -207,7 +207,7 @@ struct ReaderBackupView: View {
             self.preview = nil
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
             cloud.requestSync()
-            message = String(localized: "Library backup restored.")
+            message = String(appLocalized: "Library backup restored.")
         }
     }
 
@@ -240,27 +240,27 @@ struct ReaderBackupView: View {
 private extension ReaderRecordKind {
     var backupName: String {
         switch self {
-        case .bookClosure: String(localized: "Closed Book Generation")
-        case .aiTurn: String(localized: "AI Conversation Turn")
-        case .aiClosure: String(localized: "Cleared AI Conversation")
-        case .noteRevision: String(localized: "Note Revision")
-        case .noteAttachment: String(localized: "Note Attachment")
-        case .noteLifecycle: String(localized: "Note Deletion Status")
-        case .noteRevisionRetirement: String(localized: "Retired Note Revision")
-        case .notebook: String(localized: "Notebook")
-        case .notePlacement: String(localized: "Notebook Membership")
-        case .noteTag: String(localized: "Note Tag")
-        case .noteTagLink: String(localized: "Note Tag Assignment")
-        case .notePin: String(localized: "Pinned Note")
-        case .noteGitCommit: String(localized: "Note Git Commit")
-        case .book: String(localized: "Book")
-        case .collection: String(localized: "Collection")
-        case .membership: String(localized: "Collection Membership")
-        case .bookmark: String(localized: "Bookmark")
-        case .pdfMark: String(localized: "PDF Annotation")
-        case .textMark: String(localized: "Highlight or Note")
-        case .epubRevision: String(localized: "Derived EPUB")
-        case .pdfRevision: String(localized: "PDF Revision")
+        case .bookClosure: String(appLocalized: "Closed Book Generation")
+        case .aiTurn: String(appLocalized: "AI Conversation Turn")
+        case .aiClosure: String(appLocalized: "Cleared AI Conversation")
+        case .noteRevision: String(appLocalized: "Note Revision")
+        case .noteAttachment: String(appLocalized: "Note Attachment")
+        case .noteLifecycle: String(appLocalized: "Note Deletion Status")
+        case .noteRevisionRetirement: String(appLocalized: "Retired Note Revision")
+        case .notebook: String(appLocalized: "Notebook")
+        case .notePlacement: String(appLocalized: "Notebook Membership")
+        case .noteTag: String(appLocalized: "Note Tag")
+        case .noteTagLink: String(appLocalized: "Note Tag Assignment")
+        case .notePin: String(appLocalized: "Pinned Note")
+        case .noteGitCommit: String(appLocalized: "Note Git Commit")
+        case .book: String(appLocalized: "Book")
+        case .collection: String(appLocalized: "Collection")
+        case .membership: String(appLocalized: "Collection Membership")
+        case .bookmark: String(appLocalized: "Bookmark")
+        case .pdfMark: String(appLocalized: "PDF Annotation")
+        case .textMark: String(appLocalized: "Highlight or Note")
+        case .epubRevision: String(appLocalized: "Derived EPUB")
+        case .pdfRevision: String(appLocalized: "PDF Revision")
         }
     }
 }

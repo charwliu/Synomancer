@@ -7,7 +7,7 @@ struct ReadingAloudToolbarView: View {
     var onStopTap: () -> Void
 
     private var status: String {
-        isGenerating ? generationStatus : String(localized: "Reading Aloud")
+        isGenerating ? generationStatus : String(appLocalized: "Reading Aloud")
     }
 
     var body: some View {

@@ -139,7 +139,7 @@ enum ReaderAIPDFCitation {
         }
         let text = texts.joined(separator: "\n")
         guard !text.isEmpty else { return nil }
-        let label = String(localized: "OCR · Page \(index + 1)")
+        let label = String(appLocalized: "OCR · Page \(index + 1)")
         let target = ReaderAICitationTarget(label: label, anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[index],
                                                                        regions: regions), text: text)
         return target.isValid ? ReaderAITextPassage(text: text, citation: target) : nil
@@ -155,8 +155,8 @@ enum ReaderAIPDFCitation {
             guard pageIDs.indices.contains(fragment.page) else { return nil }
             continuation.append(.init(pageID: pageIDs[fragment.page], regions: fragment.regions))
         }
-        let label = first.page == last.page ? String(localized: "OCR · Page \(first.page + 1)")
-            : String(localized: "OCR · Pages \(first.page + 1)–\(last.page + 1)")
+        let label = first.page == last.page ? String(appLocalized: "OCR · Page \(first.page + 1)")
+            : String(appLocalized: "OCR · Pages \(first.page + 1)–\(last.page + 1)")
         let target = ReaderAICitationTarget(label: label,
             anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[first.page], regions: first.regions),
             text: selection.text, ocrContinuation: continuation.isEmpty ? nil : continuation
@@ -226,7 +226,7 @@ enum ReaderAIPDFCitation {
         guard length > 0, let selection = page.selection(for: NSRange(location: 0, length: length)),
               let passage = capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
               passage.text.count <= maximum else { return nil }
-        return ReaderAICurrentText(label: String(localized: "Page \(index + 1)"),
+        return ReaderAICurrentText(label: String(appLocalized: "Page \(index + 1)"),
                                    isPartial: isPartial, passage: passage)
     }
 
@@ -252,7 +252,7 @@ enum ReaderAIPDFCitation {
             pages.append(ReaderAIPDFPageRanges(pageID: pageIDs[index], ranges: ranges))
         }
         guard let first = ordered.first?.0, let last = ordered.last?.0 else { return unanchored }
-        let label = first == last ? String(localized: "Page \(first + 1)") : String(localized: "Pages \(first + 1)–\(last + 1)")
+        let label = first == last ? String(appLocalized: "Page \(first + 1)") : String(appLocalized: "Pages \(first + 1)–\(last + 1)")
         let target = ReaderAICitationTarget(label: label, anchor: .pdf(fingerprint: fingerprint, pages: pages), text: text)
         guard resolve(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs) != nil else { return unanchored }
         return ReaderAITextPassage(text: text, citation: target)

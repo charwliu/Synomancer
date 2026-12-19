@@ -83,17 +83,17 @@ struct ReaderRecoveredNote: Identifiable, Sendable {
         scope = mark.scope
         kind = mark.kind
         recordID = mark.id
-        bookTitle = mark.bookTitle ?? String(localized: "Deleted Book")
+        bookTitle = mark.bookTitle ?? String(appLocalized: "Deleted Book")
         let decoder = JSONDecoder()
         switch mark.kind {
         case .pdfMark:
             let pdf = try decoder.decode(ReaderPDFMark.self, from: mark.payload)
-            reference = String(localized: "\(pdf.kind.name) · Page \(pdf.pageIndex + 1)")
+            reference = String(appLocalized: "\(pdf.kind.name) · Page \(pdf.pageIndex + 1)")
             quote = pdf.kind.hasEditableText ? nil : pdf.contents
             note = pdf.kind.hasEditableText ? pdf.contents : nil
         case .textMark:
             let text = try decoder.decode(ReaderTextMark.self, from: mark.payload)
-            reference = text.location.mayHaveTruncatedQuote ? String(localized: "Saved excerpt only") : nil
+            reference = text.location.mayHaveTruncatedQuote ? String(appLocalized: "Saved excerpt only") : nil
             quote = text.location.quote
             note = text.note
         default:

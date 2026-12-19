@@ -684,7 +684,7 @@ struct ReaderEPUBReadingSurface: View {
                     HStack(alignment: .top, spacing: 8) {
                         Circle().fill(Color(cgColor: mark.color.epubColor())).frame(width: 12, height: 12)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(mark.location.quote ?? String(localized: "Highlighted Text")).lineLimit(2)
+                            Text(mark.location.quote ?? String(appLocalized: "Highlighted Text")).lineLimit(2)
                             if !mark.note.isEmpty { Text(mark.note).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                         }
                     }
@@ -741,7 +741,7 @@ struct ReaderEPUBReadingSurface: View {
                 }
             }
             if !session.readOnly, let mark, let editHighlightNote {
-                let title = mark.note.isEmpty ? String(localized: "Add Note") : String(localized: "Edit Note")
+                let title = mark.note.isEmpty ? String(appLocalized: "Add Note") : String(appLocalized: "Edit Note")
                 Button(title, systemImage: "note.text") {
                     hideSelectionActions()
                     editHighlightNote(mark)
@@ -1034,7 +1034,7 @@ struct ReaderEPUBReadingSurface: View {
         if !choices.isEmpty {
             Menu {
                 ForEach(choices) { choice in
-                    Button(choice.location.quote ?? String(localized: "Highlighted Text")) { padHighlightMarkID = choice.id }
+                    Button(choice.location.quote ?? String(appLocalized: "Highlighted Text")) { padHighlightMarkID = choice.id }
                 }
             } label: {
                 Label("Highlights", systemImage: "highlighter").padding(.horizontal, 14).frame(minHeight: 44)

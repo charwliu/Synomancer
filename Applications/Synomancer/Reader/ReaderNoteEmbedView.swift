@@ -70,13 +70,13 @@ struct ReaderNoteEmbedView: View {
                 ReaderEmbeddedNoteBody(revision: revision, range: range, trail: trail + [revision.noteID], environment: environment)
                     .id(destination.id)
             case let .pdf(title, page, anchor, bytes):
-                header(String(localized: "\(title) · Page \(page)"), icon: "doc.richtext", target: .pdf(anchor)) {
+                header(String(appLocalized: "\(title) · Page \(page)"), icon: "doc.richtext", target: .pdf(anchor)) {
                     environment.openPDF(anchor.citation(label: title))
                 }
                 Divider()
                 pdfImage(bytes)
             case let .pdfNeedsDownload(title, page, anchor):
-                header(String(localized: "\(title) · Page \(page)"), icon: "doc.richtext", target: nil, open: nil)
+                header(String(appLocalized: "\(title) · Page \(page)"), icon: "doc.richtext", target: nil, open: nil)
                 Divider()
                 VStack(spacing: 8) {
                     if activeDownload != nil {
@@ -170,7 +170,7 @@ struct ReaderNoteEmbedView: View {
     private func placeholder(_ title: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Label(title, systemImage: "link").font(.callout.weight(.semibold))
-            Text(embed.name.isEmpty ? String(localized: "Current Note") : embed.name)
+            Text(embed.name.isEmpty ? String(appLocalized: "Current Note") : embed.name)
                 .foregroundStyle(.secondary)
                 .font(.caption)
         }

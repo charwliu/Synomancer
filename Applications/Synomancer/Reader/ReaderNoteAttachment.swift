@@ -78,12 +78,12 @@ enum ReaderNoteAttachmentError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidFile: String(localized: "Choose a regular file.")
-        case .invalidName: String(localized: "Enter a valid file name.")
-        case .notDownloaded: String(localized: "This attachment is not downloaded.")
-        case .integrity: String(localized: "The attachment does not match the saved file.")
+        case .invalidFile: String(appLocalized: "Choose a regular file.")
+        case .invalidName: String(appLocalized: "Enter a valid file name.")
+        case .notDownloaded: String(appLocalized: "This attachment is not downloaded.")
+        case .integrity: String(appLocalized: "The attachment does not match the saved file.")
         case .missing(let filenames):
-            String(localized: "Download \(filenames.joined(separator: ", ")) to complete the export.")
+            String(appLocalized: "Download \(filenames.joined(separator: ", ")) to complete the export.")
         }
     }
 }

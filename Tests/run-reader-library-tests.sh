@@ -52,6 +52,7 @@ fi
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
+    Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Applications/Synomancer/Services/{TranslationSource,PDFTranslationSource,BookTranslation,TranslationWorkspace,AgentReceiptRecovery}.swift \
     Applications/Synomancer/Services/AssistantMessageContent.swift \
     Applications/Synomancer/Services/SpeechReadingStream.swift \

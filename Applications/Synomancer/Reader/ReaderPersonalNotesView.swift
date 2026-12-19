@@ -592,8 +592,8 @@ struct ReaderPersonalNotesView: View {
             #if os(macOS)
             lines.append("• 点击右上角的 ↗ 在桌面显示，用小窗上的 📌 切换置顶。")
             #endif
-            lines.append("• 点击「…」里的「" + String(localized: "Delete") + "」，将即时贴移入回收站。")
-            lines.append("• 点击「…」里的「" + String(localized: "Create Note") + "」，将内容保存为笔记。")
+            lines.append("• 点击「…」里的「" + String(appLocalized: "Delete") + "」，将即时贴移入回收站。")
+            lines.append("• 点击「…」里的「" + String(appLocalized: "Create Note") + "」，将内容保存为笔记。")
             guides.append((lines.joined(separator: "\n\n"), 1))
         }
         if showStickyOverview {
@@ -1037,7 +1037,7 @@ struct ReaderPersonalNotesView: View {
 
     private func noteRow(_ note: ReaderPersonalNote, hit: ReaderNoteSearchHit? = nil) -> some View {
         let tagNames = tags.filter { note.tagIDs.contains($0.id) }.map(\.name).joined(separator: " · ")
-        let title = hit.map { $0.title.isEmpty ? String(localized: "Untitled Note") : $0.title } ?? note.displayTitle
+        let title = hit.map { $0.title.isEmpty ? String(appLocalized: "Untitled Note") : $0.title } ?? note.displayTitle
         return VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.headline).lineLimit(2)
             if let hit {
@@ -1063,11 +1063,11 @@ struct ReaderPersonalNotesView: View {
     }
 
     private var syncStatus: String {
-        if !cloud.enabled { return String(localized: "iCloud Sync Off") }
-        if cloud.isSyncing { return String(localized: "Syncing with iCloud…") }
+        if !cloud.enabled { return String(appLocalized: "iCloud Sync Off") }
+        if cloud.isSyncing { return String(appLocalized: "Syncing with iCloud…") }
         if let status = cloud.status { return status }
-        if pendingSync { return String(localized: "Waiting to Sync") }
-        return String(localized: "iCloud Sync On")
+        if pendingSync { return String(appLocalized: "Waiting to Sync") }
+        return String(appLocalized: "iCloud Sync On")
     }
 
     private var visibleNotes: [ReaderPersonalNote] {
@@ -1157,7 +1157,7 @@ struct ReaderPersonalNotesView: View {
                     return
                 }
             }
-            error = String(localized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
+            error = String(appLocalized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
         case 1:
             openResolvedNoteLink(resolution.destinations[0], request: request, alreadyBound: resolution.alreadyBound)
         default:
@@ -1173,7 +1173,7 @@ struct ReaderPersonalNotesView: View {
             guard request.account == cloud.libraryRevision,
                   let (current, resolved, _) = resolveNoteLink(link, markdown: markdown, from: sourceID),
                   resolved.destinations.contains(destination) else {
-                error = String(localized: "The linked note changed. Open the link again.")
+                error = String(appLocalized: "The linked note changed. Open the link again.")
                 return
             }
             openResolvedNoteLink(destination, request: current, alreadyBound: resolved.alreadyBound)
@@ -1192,7 +1192,7 @@ struct ReaderPersonalNotesView: View {
               let editing = drafts.editors[request.sourceID],
               let target = notes.first(where: { $0.id == destination.noteID }),
               let binding = ReaderNoteLinkBinding(source: request.sourceBytes, destination: destination, revision: target.current) else {
-            error = String(localized: "The linked note changed. Open the link again.")
+            error = String(appLocalized: "The linked note changed. Open the link again.")
             return
         }
         Task {
@@ -1218,13 +1218,13 @@ struct ReaderPersonalNotesView: View {
               let source = notes.first(where: { $0.id == request.sourceID }),
               let note = notes.first(where: { $0.id == destination.noteID }),
               note.current.isPrivate == source.current.isPrivate else {
-            error = String(localized: "The linked note changed. Open the link again.")
+            error = String(appLocalized: "The linked note changed. Open the link again.")
             return
         }
         let revision = note.id == request.sourceID ? confirmedSource ?? note.current : note.current
         guard revision.id == destination.id.revision || (confirmedSource?.id == revision.id
             && revision.parents.contains(destination.id.revision)) else {
-            error = String(localized: "The linked note changed. Open the link again.")
+            error = String(appLocalized: "The linked note changed. Open the link again.")
             return
         }
         showLinkedNote(note, revision: revision, at: destination.id.sourceBytes)
@@ -1309,14 +1309,14 @@ struct ReaderPersonalNotesView: View {
     private var scopeTitle: String {
         if let selectedNotebook, let notebook = notebooks.first(where: { $0.id == selectedNotebook }) { return notebook.name }
         switch scope ?? .all {
-        case .all: return String(localized: "All Notes")
+        case .all: return String(appLocalized: "All Notes")
         case .stickies: return stickyBoardTitle
         case .inbox: return "收件箱"
-        case .conflicts: return String(localized: "Multiple Versions")
-        case .privateNotes: return String(localized: "Private Notes")
-        case .notebook: return String(localized: "Notebook")
-        case .recentlyDeleted: return String(localized: "Trash")
-        case .recoveredDrafts: return String(localized: "Recovered Drafts")
+        case .conflicts: return String(appLocalized: "Multiple Versions")
+        case .privateNotes: return String(appLocalized: "Private Notes")
+        case .notebook: return String(appLocalized: "Notebook")
+        case .recentlyDeleted: return String(appLocalized: "Trash")
+        case .recoveredDrafts: return String(appLocalized: "Recovered Drafts")
         }
     }
 
@@ -1466,7 +1466,7 @@ struct ReaderPersonalNotesView: View {
             if githubBinding == binding { lastGitHubSync = .now }
         }
         let account = cloud.libraryRevision
-        githubStatus = String(localized: "Syncing GitHub…")
+        githubStatus = String(appLocalized: "Syncing GitHub…")
         do {
             if let selection, let editor = drafts.editors[selection] { try await editor.flushForSync() }
             if markdownFolder != nil { await reconcileMarkdownFolder() }
@@ -1502,7 +1502,7 @@ struct ReaderPersonalNotesView: View {
                 }
             }
             guard account == cloud.libraryRevision, githubBinding == binding else { return }
-            githubStatus = String(localized: "GitHub · \(plan.imported) received, \(uploaded) sent, \(plan.conflicts) conflicts, \(plan.skipped) skipped")
+            githubStatus = String(appLocalized: "GitHub · \(plan.imported) received, \(uploaded) sent, \(plan.conflicts) conflicts, \(plan.skipped) skipped")
         } catch is CancellationError {
             githubStatus = nil
         } catch {
@@ -1897,7 +1897,7 @@ private final class ReaderStickyWindows: NSObject, NSWindowDelegate {
                             styleMask: [.titled, .closable, .utilityWindow],
                             backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        panel.title = String(localized: "即时贴")
+        panel.title = String(appLocalized: "即时贴")
         panel.level = pinned ? .floating : .normal
         if let closeButton = panel.standardWindowButton(.closeButton) {
             closeButton.target = self
@@ -1912,11 +1912,14 @@ private final class ReaderStickyWindows: NSObject, NSWindowDelegate {
         updateTitleBar(id, color: card.paperColor)
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
-        let controls = NSHostingView(rootView: titleControls(for: card))
+        let controls = NSHostingView(rootView: titleControls(for: card).appInterfaceLocale())
         controls.frame.size = controls.fittingSize
         accessory.view = controls
         panel.addTitlebarAccessoryViewController(accessory)
-        panel.contentView = NSHostingView(rootView: card.environment(\.readerDesktopSticky, true))
+        panel.contentView = NSHostingView(rootView: card.environment(\.readerDesktopSticky, true)
+            .appInterfaceLocale { [weak panel] _ in
+                panel?.title = String(appLocalized: "即时贴")
+            })
         panel.isRestorable = false
         if let frame = placement?.restoredFrame {
             panel.setFrame(frame, display: false)
@@ -3081,7 +3084,7 @@ private struct ReaderNoteEditor: View {
         .fileExporter(isPresented: $exporting, document: exportedNote.map(ReaderPersonalMarkdownFile.init),
                       contentTypes: [exportedNote?.directory == nil ? ReaderPersonalMarkdownFile.contentType : .folder],
                       defaultFilename: editing.title.isEmpty
-                        ? String(localized: "Untitled Note") : editing.title, onCompletion: { result in
+                        ? String(appLocalized: "Untitled Note") : editing.title, onCompletion: { result in
             if case .failure(let error) = result { exportError = error.localizedDescription }
             exportedNote = nil
         }, onCancellation: { exportedNote = nil })
@@ -3185,7 +3188,7 @@ private struct ReaderNoteEditor: View {
             Divider()
             ReaderSourceAIPanel(
                 key: .note(editing.base.noteID),
-                source: .init(title: editing.title.isEmpty ? String(localized: "Untitled Note") : editing.title,
+                source: .init(title: editing.title.isEmpty ? String(appLocalized: "Untitled Note") : editing.title,
                               noteMarkdown: editing.markdown),
                 isPrivate: privateSession,
                 readNote: {
@@ -3816,7 +3819,7 @@ private struct ReaderNoteEditor: View {
             }),
                                     identifier: "MarkdownSource", selection: sourceSelection, undo: editing.undoManager,
                                     editable: canEditBody,
-                                    accessibilityName: String(localized: "Markdown Source"),
+                                    accessibilityName: String(appLocalized: "Markdown Source"),
                                     viewport: sourceViewport, viewportRestoration: viewportRestoration,
                                     focusChanged: { if !preview { editorFocusChanged($0) } },
                                     commitEdit: { value, previous, selection in

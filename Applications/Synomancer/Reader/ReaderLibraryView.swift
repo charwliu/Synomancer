@@ -387,11 +387,11 @@ struct ReaderLibraryView: View {
 
         var name: String {
             switch self {
-            case .recent: String(localized: "Recently Read")
-            case .added: String(localized: "Recently Added")
-            case .title: String(localized: "Title")
-            case .author: String(localized: "Author")
-            case .manual: String(localized: "Manual")
+            case .recent: String(appLocalized: "Recently Read")
+            case .added: String(appLocalized: "Recently Added")
+            case .title: String(appLocalized: "Title")
+            case .author: String(appLocalized: "Author")
+            case .manual: String(appLocalized: "Manual")
             }
         }
     }
@@ -487,7 +487,7 @@ struct ReaderLibraryView: View {
                 }
             }
             .fileExporter(isPresented: $exportingMergedPDF, document: mergedPDF, contentTypes: [.pdf],
-                          defaultFilename: String(localized: "Merged PDF")) { result in
+                          defaultFilename: String(appLocalized: "Merged PDF")) { result in
                 mergedPDF = nil
                 if case .failure(let failure) = result { error = failure.localizedDescription }
             } onCancellation: {
@@ -779,7 +779,7 @@ struct ReaderLibraryView: View {
     private var titledWorkspace: some View {
         #if os(macOS)
         if ebookWindowID != nil {
-            workspace.navigationTitle(ebookWindowTitle ?? String(localized: "Ebook"))
+            workspace.navigationTitle(ebookWindowTitle ?? String(appLocalized: "Ebook"))
         } else {
             workspace
         }
@@ -1933,20 +1933,20 @@ struct ReaderLibraryView: View {
 
     private var shelfTitle: String {
         switch filter {
-        case .all, nil: String(localized: "All Books")
-        case .reading: String(localized: "Continue Reading")
-        case .ebooks: String(localized: "Ebooks")
-        case .pdf: String(localized: "PDFs")
-        case .wantToRead: String(localized: "Want to Read")
-        case .finished: String(localized: "Finished")
-        case .downloaded: String(localized: "Downloaded")
-        case .deleted: String(localized: "Trash")
-        case .notes: String(localized: "Notes")
-        case .bookFolder: String(localized: "书籍目录")
-        case .knowledge: String(localized: "知识库")
-        case .para: String(localized: "PARA 分组")
+        case .all, nil: String(appLocalized: "All Books")
+        case .reading: String(appLocalized: "Continue Reading")
+        case .ebooks: String(appLocalized: "Ebooks")
+        case .pdf: String(appLocalized: "PDFs")
+        case .wantToRead: String(appLocalized: "Want to Read")
+        case .finished: String(appLocalized: "Finished")
+        case .downloaded: String(appLocalized: "Downloaded")
+        case .deleted: String(appLocalized: "Trash")
+        case .notes: String(appLocalized: "Notes")
+        case .bookFolder: String(appLocalized: "书籍目录")
+        case .knowledge: String(appLocalized: "知识库")
+        case .para: String(appLocalized: "PARA 分组")
         case .collection(let id):
-            collections.first { $0.id == id }?.name ?? String(localized: "Collection")
+            collections.first { $0.id == id }?.name ?? String(appLocalized: "Collection")
         }
     }
 
@@ -2093,12 +2093,12 @@ struct ReaderLibraryView: View {
     private func permanentDeletionMessage(_ request: PermanentDeletion) -> String {
         let message: String
         if request.books.count == 1, let book = request.books.first {
-            message = String(localized: "“\(book.title)” will be removed from your library. You can find unsent notes in Recovered Notes.")
+            message = String(appLocalized: "“\(book.title)” will be removed from your library. You can find unsent notes in Recovered Notes.")
         } else {
-            message = String(localized: "\(request.books.count) books will be removed from your library. You can find unsent notes in Recovered Notes.")
+            message = String(appLocalized: "\(request.books.count) books will be removed from your library. You can find unsent notes in Recovered Notes.")
         }
         if cloud.enabled, request.books.contains(where: { $0.generation.number == 0 }) {
-            return message + "\n\n" + String(localized: "Shared files from older versions may remain in iCloud.")
+            return message + "\n\n" + String(appLocalized: "Shared files from older versions may remain in iCloud.")
         }
         return message
     }

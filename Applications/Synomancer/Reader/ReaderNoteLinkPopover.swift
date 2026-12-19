@@ -115,7 +115,7 @@ final class ReaderNoteLinkHover: NSObject {
             self?.invalidate()
             content.open(destination)
         })
-        popover.contentViewController = NSHostingController(rootView: hosted)
+        popover.contentViewController = NSHostingController(rootView: hosted.appInterfaceLocale())
         popover.show(relativeTo: hit.rect, of: view, preferredEdge: .maxY)
         shown = hit
     }
@@ -178,11 +178,11 @@ final class ReaderNoteLinkTouch: NSObject, UIGestureRecognizerDelegate, @preconc
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard let pressed else { return nil }
-        let preview = UIAction(title: String(localized: "Preview"), image: UIImage(systemName: "eye"),
+        let preview = UIAction(title: String(appLocalized: "Preview"), image: UIImage(systemName: "eye"),
                                identifier: UIAction.Identifier("PreviewNoteLink")) { [weak self] _ in
             self?.showPreview(for: pressed)
         }
-        let open = UIAction(title: String(localized: "Open Linked Note"), image: UIImage(systemName: "link")) { [weak self] _ in
+        let open = UIAction(title: String(appLocalized: "Open Linked Note"), image: UIImage(systemName: "link")) { [weak self] _ in
             self?.open(pressed)
         }
         return UIMenu(children: [preview, open])
@@ -202,7 +202,7 @@ final class ReaderNoteLinkTouch: NSObject, UIGestureRecognizerDelegate, @preconc
         }, open: { [weak self] destination in
             self?.dismissPreview { content.open(destination) }
         })
-        let controller = UIHostingController(rootView: previewView)
+        let controller = UIHostingController(rootView: previewView.appInterfaceLocale())
         controller.modalPresentationStyle = .popover
         controller.preferredContentSize = ReaderNoteLinkPreviewView.size
         if let popover = controller.popoverPresentationController {

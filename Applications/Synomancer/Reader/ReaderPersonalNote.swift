@@ -459,7 +459,7 @@ struct ReaderPersonalNote: Identifiable, Sendable {
     var current: ReaderNoteRevision { versions[0] }
 
     var displayTitle: String {
-        current.title.isEmpty ? String(localized: "Untitled Note") : current.title
+        current.title.isEmpty ? String(appLocalized: "Untitled Note") : current.title
     }
 
     static func grouped(_ revisions: [ReaderNoteRevision]) throws -> [Self] {
@@ -498,20 +498,20 @@ enum ReaderNoteError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .tooLarge: String(localized: "This note is too large to save. Split it into smaller notes.")
+        case .tooLarge: String(appLocalized: "This note is too large to save. Split it into smaller notes.")
         case .bodyTooLarge(let bytes):
-            String(localized: "Note text uses \(bytes) UTF-8 bytes. The limit is \(ReaderNoteRevision.maximumBodyBytes) bytes.")
+            String(appLocalized: "Note text uses \(bytes) UTF-8 bytes. The limit is \(ReaderNoteRevision.maximumBodyBytes) bytes.")
         case .titleTooLarge(let bytes):
-            String(localized: "The title uses \(bytes) UTF-8 bytes. The limit is \(ReaderNoteRevision.maximumTitleBytes) bytes.")
+            String(appLocalized: "The title uses \(bytes) UTF-8 bytes. The limit is \(ReaderNoteRevision.maximumTitleBytes) bytes.")
         case .tooManyBlocks(let count):
-            String(localized: "This note has \(count) text blocks. The limit is \(ReaderNoteRevision.maximumBlocks) blocks.")
+            String(appLocalized: "This note has \(count) text blocks. The limit is \(ReaderNoteRevision.maximumBlocks) blocks.")
         case .revisionTooLarge(let bytes):
-            String(localized: "This note version, including source and metadata, uses \(bytes) bytes. The limit is \(ReaderNoteRevision.maximumPayloadBytes) bytes.")
-        case .unavailable: String(localized: "This note version is unavailable.")
-        case .versionsChanged: String(localized: "The note versions changed. Review the available versions and try again.")
-        case .noReadableText: String(localized: "Add readable text to the note before asking about it.")
-        case .invalidExcerpt: String(localized: "The selected text could not be saved with its original position.")
-        case .operationConflict: String(localized: "An incoming note revision conflicts with a saved revision. Your saved version is still available.")
+            String(appLocalized: "This note version, including source and metadata, uses \(bytes) bytes. The limit is \(ReaderNoteRevision.maximumPayloadBytes) bytes.")
+        case .unavailable: String(appLocalized: "This note version is unavailable.")
+        case .versionsChanged: String(appLocalized: "The note versions changed. Review the available versions and try again.")
+        case .noReadableText: String(appLocalized: "Add readable text to the note before asking about it.")
+        case .invalidExcerpt: String(appLocalized: "The selected text could not be saved with its original position.")
+        case .operationConflict: String(appLocalized: "An incoming note revision conflicts with a saved revision. Your saved version is still available.")
         }
     }
 }

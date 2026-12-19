@@ -33,8 +33,8 @@ enum ReaderNoteTagError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidName: String(localized: "Enter a tag name of up to 256 UTF-8 bytes.")
-        case .unavailable: String(localized: "This tag is unavailable.")
+        case .invalidName: String(appLocalized: "Enter a tag name of up to 256 UTF-8 bytes.")
+        case .unavailable: String(appLocalized: "This tag is unavailable.")
         }
     }
 }

@@ -49,7 +49,7 @@ final class ReaderPDFPrintJob: NSObject {
 
     func prepare(_ document: PDFDocument) async throws {
         guard let output = Self.output(for: document) else {
-            throw ReaderFailure.storage(String(localized: "This PDF does not allow printing."))
+            throw ReaderFailure.storage(String(appLocalized: "This PDF does not allow printing."))
         }
         switch output {
         case .vector:
@@ -129,7 +129,7 @@ final class ReaderPDFPrintJob: NSObject {
     }
 
     private static var preparationError: ReaderFailure {
-        .storage(String(localized: "Could not prepare this PDF for printing."))
+        .storage(String(appLocalized: "Could not prepare this PDF for printing."))
     }
 
     func present(from view: PDFView, completion: @escaping @MainActor (Error?) -> Void) throws {
@@ -147,7 +147,7 @@ final class ReaderPDFPrintJob: NSObject {
         #else
         guard Self.isAvailable else { throw Self.preparationError }
         guard !Self.showingPrintPanel else {
-            throw ReaderFailure.storage(String(localized: "Close the open print panel before starting another print job."))
+            throw ReaderFailure.storage(String(appLocalized: "Close the open print panel before starting another print job."))
         }
         Self.showingPrintPanel = true
         let controller = UIPrintInteractionController.shared

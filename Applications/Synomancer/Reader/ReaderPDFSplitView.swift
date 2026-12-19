@@ -527,8 +527,8 @@ struct ReaderPDFSplitView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .help(book?.title ?? String(localized: "Choose PDF"))
-            .accessibilityLabel(book?.title ?? String(localized: "Choose PDF"))
+            .help(book?.title ?? String(appLocalized: "Choose PDF"))
+            .accessibilityLabel(book?.title ?? String(appLocalized: "Choose PDF"))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             Button("Change") { changePDF(in: side) }

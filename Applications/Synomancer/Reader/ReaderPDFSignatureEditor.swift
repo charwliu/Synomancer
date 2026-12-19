@@ -401,7 +401,7 @@ private struct ReaderSignatureContinuityButton: NSViewRepresentable {
 
     func makeNSView(context: Context) -> DeviceButton {
         let button = DeviceButton()
-        button.title = String(localized: "Import from iPhone or iPad…")
+        button.title = String(appLocalized: "Import from iPhone or iPad…")
         button.bezelStyle = .rounded
         button.target = button
         button.action = #selector(DeviceButton.showDevices)
@@ -422,7 +422,7 @@ private struct ReaderSignatureContinuityButton: NSViewRepresentable {
             window?.makeFirstResponder(self)
             guard let event = NSApp.currentEvent else { return }
             let menu = NSMenu()
-            menu.addItem(withTitle: String(localized: "Continuity Camera"), action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: String(appLocalized: "Continuity Camera"), action: nil, keyEquivalent: "")
             NSMenu.popUpContextMenu(menu, with: event, for: self)
         }
 

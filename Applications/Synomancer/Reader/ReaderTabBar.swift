@@ -38,8 +38,8 @@ struct ReaderBookmarkFeedback: Equatable {
 
     var title: String {
         switch change {
-        case .added: String(localized: "Bookmark: Added")
-        case .removed: String(localized: "Bookmark: Removed")
+        case .added: String(appLocalized: "Bookmark: Added")
+        case .removed: String(appLocalized: "Bookmark: Removed")
         }
     }
 }
@@ -210,9 +210,9 @@ struct ReaderTabBar: View {
 
     private func title(for tab: ReaderTabs.Selection) -> String {
         switch tab {
-        case .library: String(localized: "Library")
+        case .library: String(appLocalized: "Library")
         case .book(let id): tabs.books.first(where: { $0.id == id })?.title ?? ""
-        case .newTab: String(localized: "New Tab")
+        case .newTab: String(appLocalized: "New Tab")
         case .note(let id): tabs.noteTitles[id] ?? ""
         }
     }
@@ -232,7 +232,7 @@ struct ReaderTabBar: View {
     private var tabsRow: some View {
         HStack(spacing: 4) {
             if showsLibraryTab {
-                tab(.library, title: String(localized: "Library"), icon: "books.vertical")
+                tab(.library, title: String(appLocalized: "Library"), icon: "books.vertical")
                     .id(ReaderTabs.Selection.library)
             }
             ForEach(visibleTabs, id: \.self) { item in
@@ -281,7 +281,7 @@ struct ReaderTabBar: View {
     private func comparisonTab(_ book: ReaderTabs.Book) -> some View {
         let selection = ReaderTabs.Selection.book(book.id)
         let selected = tabs.selection == selection
-        let secondTitle = book.comparisonID.flatMap { comparisonTitle?($0) } ?? String(localized: "Choose PDF")
+        let secondTitle = book.comparisonID.flatMap { comparisonTitle?($0) } ?? String(appLocalized: "Choose PDF")
         return HStack(spacing: 2) {
             tab(selection, title: book.title, icon: nil, showsSelectionOutline: false)
             Image(systemName: "link")
