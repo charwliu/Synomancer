@@ -72,7 +72,7 @@ struct ConversationHistoryList: View {
                             Text(dailyConversation.name)
                                 .lineLimit(1)
                                 .font(.system(size: 16))
-                                .foregroundColor(Color(.label))
+                                .foregroundColor(Color.labelCustom)
                                 .animation(.easeOut, value: 0.15)
                                 .transition(.opacity)
                             Spacer()

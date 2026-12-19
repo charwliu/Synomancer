@@ -98,7 +98,7 @@ struct ChatView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 22)
-                    .foregroundColor(Color(.label))
+                    .foregroundColor(Color.labelCustom)
             }
             
             Spacer()
@@ -120,7 +120,7 @@ struct ChatView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 22)
-                    .foregroundColor(Color(.label))
+                    .foregroundColor(Color.labelCustom)
             }
         }
     }

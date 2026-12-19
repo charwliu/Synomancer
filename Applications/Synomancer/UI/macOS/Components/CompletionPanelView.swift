@@ -81,7 +81,7 @@ struct PanelCompletionsView: View {
             }
             .padding(.vertical, 4)
             .padding(.horizontal, 8)
-            .foregroundStyle(.label)
+            .foregroundStyle(Color.labelCustom)
             .background(RoundedRectangle(cornerRadius: 5).fill(.bgCustom))
             
         }
@@ -124,7 +124,7 @@ struct PanelCompletionsView: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
-        .foregroundStyle(.label)
+        .foregroundStyle(Color.labelCustom)
         .background(RoundedRectangle(cornerRadius: 5).fill(.bgCustom))
         .matchedGeometryEffect(id: "customCommand", in: animation)
         .padding(.bottom, 10)
@@ -138,7 +138,7 @@ struct PanelCompletionsView: View {
                     .antialiased(true)
                     .scaledToFit()
                     .frame(width: 20)
-                    .foregroundColor(.label)
+                    .foregroundColor(Color.labelCustom)
                 
                 Text("Completions")
                     .font(.title2)

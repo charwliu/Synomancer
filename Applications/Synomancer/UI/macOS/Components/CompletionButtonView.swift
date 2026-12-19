@@ -29,7 +29,7 @@ struct CompletionButtonView: View {
             }
             .padding(.vertical, 4)
             .padding(.horizontal, 8)
-            .foregroundStyle(.label)
+            .foregroundStyle(Color.labelCustom)
             .background(RoundedRectangle(cornerRadius: 5).fill(.bgCustom))
         }
         .buttonStyle(GrowingButton())

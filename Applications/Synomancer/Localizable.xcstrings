@@ -1,6 +1,133 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "[%lld] %@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "[%1$lld] %2$@ · %3$@"
+          }
+        }
+      }
+    },
+    "%@\n%@ → %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@\n%2$@ → %3$@"
+          }
+        }
+      }
+    },
+    "%@ · %lld/%lld 段 · 逐段提示 %lld 项" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$lld/%3$lld 段 · 逐段提示 %4$lld 项"
+          }
+        }
+      }
+    },
+    "%@ → %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ → %2$@"
+          }
+        }
+      }
+    },
+    "%@%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@%2$@"
+          }
+        }
+      }
+    },
+    "%lld/%lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld/%2$lld"
+          }
+        }
+      }
+    },
+    "180°" : {},
+    "Choose a downloaded CustomVoice model and its speech tokenizer. For iPad, use 8-bit weights to reduce memory use." : {},
+    "Choose a Qwen3-TTS CustomVoice model folder with its speech tokenizer in Read Aloud settings." : {},
+    "Choose Qwen3-TTS Model Folder…" : {},
+    "Double-tap the PDF to set the destination" : {},
+    "iPad 提取原文，Mac 上的 KernStride 执行翻译。两端需有相同底本。通过「文件」手动交换请求和译稿，不会自动上传。" : {},
+    "Mac 任务接力" : {},
+    "On-device Qwen3-TTS" : {},
+    "OpenAI 校对、人工修订与导出…" : {},
+    "Qwen3-TTS" : {},
+    "This Qwen3-TTS model needs more memory than is currently available. Choose 8-bit weights, a smaller CustomVoice model, or Native." : {},
+    "上一处" : {},
+    "下一处" : {},
+    "停止当前操作" : {},
+    "取消本机接收？已接收译段将保留，Mac 任务继续独立运行。" : {},
+    "取消标记" : {},
+    "另存未校对 LaTeX 工程…" : {},
+    "在代码任务中打开草稿" : {},
+    "导出补全结果…" : {},
+    "导出请求（含术语表和底本摘要）…" : {},
+    "尚无任务" : {},
+    "建立任务后导出请求，在 Mac 的译书任务中选择同一本书和本机模型，点击「接收 iPad 译书请求」。" : {},
+    "建立本机任务" : {},
+    "恢复接收并保留进度" : {},
+    "打开 iPad 请求…" : {},
+    "打开 Mac 导出的代码任务目录" : {},
+    "打开 PDF…（无交付摘要）" : {},
+    "打开排版编译…" : {},
+    "接收" : {},
+    "接收或续接 Mac 译稿…" : {},
+    "接收整书翻译请求…" : {},
+    "本机已有 %lld 段，文件含前 %lld 段。只追加通过核对的新译段。文件未签名，请确认来源可信。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "本机已有 %1$lld 段，文件含前 %2$lld 段。只追加通过核对的新译段。文件未签名，请确认来源可信。"
+          }
+        }
+      }
+    },
+    "术语表（每行原词=译词）" : {},
+    "术语表最多 4096 字节。" : {},
+    "查找" : {},
+    "标记" : {},
+    "核对并接收" : {},
+    "核验并打开 Mac 交付的 PDF…" : {},
+    "此书的本机任务" : {},
+    "此目录已用作分类存储位置。" : {},
+    "源文件 %lld 个（含插图）" : {},
+    "确认并建立任务" : {},
+    "确认译书任务" : {},
+    "简体中文 · 共 %lld 段，含 %lld 个取文缺项。相同配置复用已有任务。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "简体中文 · 共 %1$lld 段，含 %2$lld 个取文缺项。相同配置复用已有任务。"
+          }
+        }
+      }
+    },
+    "精确模式重排字形，移除批注和外链，目录改用页码。复杂裁切与透明组所在页的图形会转成位图。图片和 Form 按每次绘制单独删改，其他位置的副本仍会保留。" : {},
+    "请在 Mac 设置中选择含本地模型的目录，再重新打开接力窗口。" : {},
+    "运行补全" : {},
+    "选择交付目录并编译…" : {},
+    "附带 Mac 交付 PDF 的摘要，打开时需选择匹配的文件。" : {},
     "Turn on iCloud Drive for Synomancer to sync book files." : {
       "localizations" : {
         "zh-Hans" : {

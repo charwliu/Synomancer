@@ -10,10 +10,10 @@ import SwiftUI
 
 // MARK: - Palette
 extension Color {
-    static let primary = Color(.label)
+    static var primary: Color { labelCustom }
     static let secondary =  Color(.systemGray)
     
-    static let labelCustom = Color("label")
+    static let labelCustom = Color("synomancerLabel")
 }
 
 // MARK: - hex
