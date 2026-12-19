@@ -34,6 +34,7 @@ enum ReaderPDFTranslation {
     static func text(for selection: PDFSelection) -> String {
         guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return "" }
         if let tagged = ReaderPDFTaggedSelection.text(for: selection, joining: ReaderTranslationText.append) { return tagged }
+        if let text = ReaderPDFSelectionCopies.textWithoutOverlaps(in: selection) { return text }
         return passages(for: selection).map(\.text).joined(separator: "\n")
     }
 

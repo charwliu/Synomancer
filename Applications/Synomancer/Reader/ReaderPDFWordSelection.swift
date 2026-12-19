@@ -1,6 +1,89 @@
 import Foundation
 import PDFKit
 
+enum ReaderPDFSelectionCopies {
+    static func textWithoutOverlaps(in selection: PDFSelection) -> String? {
+        guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying,
+              let original = selection.string else { return nil }
+        let text = original as NSString
+        var cursor = 0
+        var removals: [NSRange] = []
+        var pageTexts: [PDFPage: NSString] = [:]
+        for line in selection.selectionsByLine() {
+            guard let visible = line.string, !visible.isEmpty else { continue }
+            let match = text.range(of: visible, options: .literal, range: NSRange(cursor..<text.length))
+            guard match.location != NSNotFound else { return nil }
+            cursor = NSMaxRange(match)
+            guard let page = line.pages.first, page.document === document, line.numberOfTextRanges(on: page) == 1,
+                  let source = pageTexts[page] ?? (page.string as NSString?) else { continue }
+            pageTexts[page] = source
+            let range = line.range(at: 0, on: page)
+            guard range.location >= 0, range.location <= source.length, range.length > 0,
+                  range.length <= source.length - range.location else { continue }
+            let raw = source.substring(with: range) as NSString
+            let visibleRange = raw.range(of: visible, options: .literal)
+            guard visibleRange.location != NSNotFound,
+                  raw.substring(to: visibleRange.location).allSatisfy(\.isWhitespace),
+                  raw.substring(from: NSMaxRange(visibleRange)).allSatisfy(\.isWhitespace) else { continue }
+            let copies = overlappingCopies(in: visible, pageOffset: range.location + visibleRange.location, on: page)
+            removals += copies.map { NSRange(location: match.location + $0.lowerBound, length: $0.count) }
+        }
+        guard !removals.isEmpty else { return nil }
+        let result = NSMutableString(string: original)
+        for range in removals.reversed() { result.deleteCharacters(in: range) }
+        return result as String
+    }
+
+    private static func overlappingCopies(in text: String, pageOffset: Int, on page: PDFPage) -> [Range<Int>] {
+        let characters = Array(text)
+        guard characters.count >= 2 else { return [] }
+        var offsets = [0]
+        var endOffset = 0
+        for character in characters {
+            endOffset += String(character).utf16.count
+            offsets.append(endOffset)
+        }
+
+        var copies: [Range<Int>] = []
+        var start = 0
+        while start + 1 < characters.count {
+            defer { start += 1 }
+            guard !characters[start].isWhitespace else { continue }
+            let maximumLength = min(80, (characters.count - start) / 2)
+            for length in (1...maximumLength).reversed() {
+                let middle = start + length
+                let end = middle + length
+                guard characters[start] == characters[middle], !characters[middle - 1].isWhitespace,
+                      characters[start..<middle].elementsEqual(characters[middle..<end]),
+                      let first = page.selection(for: NSRange((pageOffset + offsets[start])..<(pageOffset + offsets[middle])))
+                else { continue }
+                let originalBounds = first.bounds(for: page)
+                var next = middle
+                while next + length <= characters.count {
+                    let end = next + length
+                    guard characters[start..<middle].elementsEqual(characters[next..<end]),
+                          let candidate = page.selection(for: NSRange((pageOffset + offsets[next])..<(pageOffset + offsets[end]))),
+                          overlaps(originalBounds, candidate.bounds(for: page)) else { break }
+                    next = end
+                }
+                guard next > middle else { continue }
+                copies.append(offsets[middle]..<offsets[next])
+                start = next - 1
+                break
+            }
+        }
+        return copies
+    }
+
+    private static func overlaps(_ first: CGRect, _ second: CGRect) -> Bool {
+        // Equal text in adjacent diagram nodes is still two distinct selections.
+        let shared = first.intersection(second)
+        let height = min(first.height, second.height)
+        return !shared.isEmpty && height >= max(first.height, second.height) * 0.75
+            && shared.width >= min(first.width, second.width) * 0.5 && shared.height >= height * 0.8
+    }
+}
+
 struct ReaderPDFWordSelection {
     let selection: PDFSelection
     let text: String

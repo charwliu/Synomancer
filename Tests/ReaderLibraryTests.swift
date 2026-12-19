@@ -136,6 +136,11 @@ struct ReaderLibraryTests {
             try await checkPDFVerticalPaging()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-label-selection" {
+            let sample = CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
+            try checkPDFLabelSelection(sample: sample)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-annotation-sidebar" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -6515,6 +6520,51 @@ struct ReaderLibraryTests {
         let preview = rows[0].spans.map(\.text).joined()
         precondition(preview.contains("没有中枢") && preview.contains("没有背驰") && preview.contains("被否定"))
         print("Original PDF body text headings, list items and paragraphs are independently editable")
+    }
+
+    private static func checkPDFLabelSelection(sample: URL?) throws {
+        let data = NSMutableData()
+        let consumer = try expect(CGDataConsumer(data: data))
+        var paper = CGRect(x: 0, y: 0, width: 400, height: 240)
+        let context = try expect(CGContext(consumer: consumer, mediaBox: &paper, nil))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+        func draw(_ text: String, at point: CGPoint) {
+            let content = NSAttributedString(string: text, attributes: [.font: font])
+            context.textPosition = point
+            CTLineDraw(CTLineCreateWithAttributedString(content), context)
+        }
+
+        context.beginPDFPage(nil)
+        draw("Signal", at: CGPoint(x: 45, y: 190))
+        draw("Signal", at: CGPoint(x: 45.4, y: 190))
+        draw("Signal", at: CGPoint(x: 45.8, y: 190))
+        draw("Signal", at: CGPoint(x: 220, y: 190))
+        draw("Very very close", at: CGPoint(x: 45, y: 140))
+        context.endPDFPage()
+        context.closePDF()
+
+        let document = try expect(PDFDocument(data: data as Data))
+        let page = try expect(document.page(at: 0))
+        let entirePage = try expect(page.selection(for: paper))
+        let original = try expect(entirePage.string)
+        let cleaned = try expect(ReaderPDFSelectionCopies.textWithoutOverlaps(in: entirePage))
+        precondition(original.components(separatedBy: "Signal").count == 5)
+        precondition(cleaned.components(separatedBy: "Signal").count == 3)
+        precondition(cleaned.contains("\nVery very close"))
+        precondition(ReaderPDFTranslation.text(for: entirePage) == cleaned)
+        let separateWords = try expect(page.selection(for: CGRect(x: 10, y: 118, width: 350, height: 40)))
+        precondition(ReaderPDFSelectionCopies.textWithoutOverlaps(in: separateWords) == nil)
+
+        if let sample {
+            let diagramDocument = try expect(PDFDocument(url: sample))
+            let diagram = try expect(diagramDocument.page(at: 18))
+            let selected = try expect(diagram.selection(for: diagram.bounds(for: .cropBox)))
+            let result = try expect(ReaderPDFSelectionCopies.textWithoutOverlaps(in: selected))
+            precondition(result.components(separatedBy: "缠论的完整递归分析链").count == 2)
+            precondition(result.components(separatedBy: "包含处理").count == 3)
+            precondition(result.contains("K 线 包含处理\nK 线序列"))
+        }
+        print("PDF selections collapsed overlapping labels and preserved distinct labels and line breaks")
     }
 
     private static func checkPDFWrappedParagraphAboveColumns() throws {

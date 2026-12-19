@@ -1296,12 +1296,13 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     override func copy(_ sender: Any?) {
-        guard let word = selectedReaderWord else { super.copy(sender); return }
+        guard let text = selectedReaderWord ?? currentSelection.flatMap(ReaderPDFSelectionCopies.textWithoutOverlaps(in:))
+        else { super.copy(sender); return }
         #if os(macOS)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(word, forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
         #else
-        UIPasteboard.general.string = word
+        UIPasteboard.general.string = text
         #endif
     }
 
@@ -1453,9 +1454,9 @@ final class ReaderPDFNavigationView: PDFView {
                 item.target = self
                 item.action = #selector(lookUpReaderWord)
             }
-            if let item = menu.items.first(where: { $0.action == #selector(copy(_:)) }) {
-                item.target = self
-            }
+        }
+        if inSelection, let item = menu.items.first(where: { $0.action == #selector(copy(_:)) }) {
+            item.target = self
         }
         if inSelection, addSelectionToNote != nil {
             let item = menu.addItem(withTitle: String(appLocalized: "Add to Note"), action: #selector(saveSelectionToNote), keyEquivalent: "")
@@ -1566,13 +1567,11 @@ final class ReaderPDFNavigationView: PDFView {
     func updateSelectionMenu(_ builder: any UIMenuBuilder) {
         guard builder.system == .context, let document, !document.isLocked, document.allowsCopying,
               currentSelection?.string?.isEmpty == false else { return }
-        if wordNeedingMenuOverride != nil {
-            builder.replaceChildren(ofMenu: .standardEdit) { children in
-                children.map { element in
-                    guard let command = element as? UICommand, command.action == #selector(UIResponderStandardEditActions.copy(_:))
-                    else { return element }
-                    return UIAction(title: command.title, image: command.image) { [weak self] _ in self?.copy(nil) }
-                }
+        builder.replaceChildren(ofMenu: .standardEdit) { children in
+            children.map { element in
+                guard let command = element as? UICommand, command.action == #selector(UIResponderStandardEditActions.copy(_:))
+                else { return element }
+                return UIAction(title: command.title, image: command.image) { [weak self] _ in self?.copy(nil) }
             }
         }
         builder.replaceChildren(ofMenu: .lookup) { children in
