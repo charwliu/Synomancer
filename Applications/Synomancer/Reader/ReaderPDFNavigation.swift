@@ -497,6 +497,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
     #if os(macOS)
     var updateViewportCursor: ((CGPoint) -> Bool)?
+    var refreshViewportHover: (() -> Void)?
     private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
     private var markupPreview: [PDFPage: [PDFAnnotation]] = [:]
     private var pendingMarkup: [String: (page: PDFPage, annotation: PDFAnnotation)] = [:]
@@ -2540,6 +2541,7 @@ final class ReaderPDFNavigationView: PDFView {
                 if page !== currentFitReference { fitWidthIfNeeded(on: page) }
                 if fitWidthBeforeSidebarResize == nil { alignRestoredPage(page, at: nil) }
             }
+            refreshViewportHover?()
             #endif
         }
     }

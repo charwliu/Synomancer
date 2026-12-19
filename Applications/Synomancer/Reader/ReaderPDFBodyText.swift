@@ -26,6 +26,13 @@ enum ReaderPDFBodyText {
     struct Paragraph {
         let bounds: CGRect
         let ranges: [Range<Int>]
+
+        func selection(at point: CGPoint, on page: PDFPage) -> (source: Line, lines: [PDFSelection])? {
+            guard let lines = ReaderPDFBodyText.selections(for: ranges, on: page) else { return nil }
+            let text = ReaderPDFBodyText.paragraphText(lines)
+            guard !text.isEmpty else { return nil }
+            return (Line(point: point, string: text, paragraphRanges: ranges), lines)
+        }
     }
 
     struct Edit: Codable, Sendable {

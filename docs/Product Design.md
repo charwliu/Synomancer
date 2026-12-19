@@ -63,7 +63,7 @@ Mac 书库回归用两个嵌套表单与页面标签复用同一编号，核对�
 | 功能 | 交互与数据行为 | 验收条件 |
 | --- | --- | --- |
 | iPad 内容编辑工具 | 在现有 Edit 入口加入 Text、Image、Link 和 Redact。触控可定位、选择和调整页内对象，文字工具提供样式和键盘输入。正文、图片和链接保存沿用 Mac 的 PDF 修订与权限检查，永久删改另行导出副本。 [正文](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/edit-text-in-pdf-files) · [图片](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/edit-images-in-pdfs) · [链接](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/work-with-to-page-and-to-web-links) · [删改](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/remove-sensitive-content) | 在 iPad 真机编辑原正文并插入图片、创建两种链接、导出删改副本。核对触控选区、放大后手柄和受保护文件，重开后检查修订及位置，再由 Mac 打开同步修订并回传一次修改。 |
-| 单行正文 | Mac 默认按段选取正文，可切换为单行。iPad 提供行与段切换。 [PDF Expert 正文编辑](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/edit-text-in-pdfs) | 对双栏及相邻段样本只改段中一行的文字和样式，核对邻行和另一栏，验证撤销、重开与文字搜索。 |
+| 按段编辑正文 | Mac 和 iPad 点按原有正文时选取整段，点按空白处可新增文本块。编辑工具栏直接提供正文、图片、链接和永久删改工具。撤销和重做通过系统编辑命令或键盘快捷键执行。 | 用双栏及相邻段样本点按段内任一行，核对整段、另一栏和邻段，验证保存、重开及搜索。 |
 | 旧版整体移动记录 | PDF 编辑工具已移除整体移动入口。已有移动修订仍可打开，旧版排队的移动编辑仍可恢复处理。 | 重放旧版的整体移动记录，核对目标对象位置，再撤销并确认原件内容。 |
 | 图片点按插入 | 在 Image 工具中点按空白处后直接选择图像，按图像比例生成初始位置和尺寸。保留已有的拖框指定范围及点击已有图片进行编辑的操作。 [PDF Expert 图片编辑](https://support.readdle.com/pdfexpert/en_US/edit-pdfs/edit-images-in-pdfs) | 分别点按空白、点中已有图片及拖框，核对触发的操作。覆盖旋转页、取消文件选择、不同宽高比及重开后的几何。 |
 | 复杂页面对象的编辑边界 | 正文目前限制在未旋转的页面以及可以可靠定位的文字指令。图片编辑目前定位页面内容流直接绘制的图片 XObject。扩充旋转页、嵌套 Form XObject 中的正文和图片、内联图片及混排文本的单个对象识别。共享资源要按本次绘制位置区分。无法证明改写范围时提示不支持并保留当前修订。 | 分别用旋转页、同一资源多次绘制、不同字形混排和内联图片样本，核对选中对象及结果。验证相邻文字、同资源其他实例和范围外外观保留，失败时无新修订。 |

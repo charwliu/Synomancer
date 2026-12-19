@@ -745,7 +745,6 @@ struct ReaderPDFView: View {
     @State private var bodyTextHoverFrame: CGRect?
     @State private var showsBodyTextEntryOutline = false
     @State private var bodyTextParagraphs: (page: PDFPage, regions: [ReaderPDFBodyText.Paragraph])?
-    @State private var selectsSingleBodyLine = false
     @GestureState private var draggingBodyText = false
     @GestureState private var resizingBodyText: Int?
     @State private var bodyTextMoveOrigin: CGRect?
@@ -827,7 +826,6 @@ struct ReaderPDFView: View {
     @State private var notesExportFormat: ReaderMarkdownNotes.Format = .markdown
     @State private var operationError: String?
     @State private var revision: ReaderPDFRevision?
-    @State private var revisions: [ReaderPDFRevision] = []
     @State private var pageIDs: [String] = []
     @State private var selectedPageIDs: Set<String> = []
     @State private var activePageID: String?
@@ -1570,7 +1568,7 @@ struct ReaderPDFView: View {
                 }
                 load(selectedBook: upgraded)
             }
-            await refreshRevisions()
+            await refreshPendingPDFEdit()
             if opening, let pendingEdit {
                 retryPendingEdit(pendingEdit, automatic: true)
             }
@@ -1580,7 +1578,7 @@ struct ReaderPDFView: View {
         .task(id: automaticReload) {
             guard let request = automaticReload, needsRevisionReload else { return }
             await reloadRevision(request.revisionID)
-            if !Task.isCancelled { await refreshRevisions() }
+            if !Task.isCancelled { await refreshPendingPDFEdit() }
         }
         .task(id: noteCitationLoad) {
             guard noteCitationLoad.ready, !Task.isCancelled, let request = noteCitationRequest,
@@ -1762,7 +1760,7 @@ struct ReaderPDFView: View {
             Task { await loadMarks() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerPDFEditsChanged)) { event in
-            if event.object as? String == book.id { Task { await refreshRevisions() } }
+            if event.object as? String == book.id { Task { await refreshPendingPDFEdit() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFDocumentDidFindMatch)) { event in
             guard event.object as? PDFDocument === document,
@@ -4597,26 +4595,11 @@ struct ReaderPDFView: View {
             case .edit:
                 #if os(macOS)
                 pageContentButton("Text", icon: "text.cursor", vertical: vertical, selected: editsBodyText, action: toggleBodyTextEditing)
-                Menu("Text Selection", systemImage: "text.alignleft") {
-                    Picker("Text Selection", selection: $selectsSingleBodyLine) {
-                        Text("Paragraph").tag(false)
-                        Text("Line").tag(true)
-                    }
-                }
-                .disabled(!canEditBodyText)
-                .onChange(of: selectsSingleBodyLine) {
-                    finishBodyText(save: editsBodyText)
-                    clearBodyTextHover()
-                }
                 ForEach(PageContentTool.allCases, id: \.self) { tool in
                     pageContentButton(tool.title, icon: tool.icon, vertical: vertical, selected: pageContentTool == tool) {
                         selectPageContentTool(tool)
                     }
                 }
-                Menu("Edit History", systemImage: "clock.arrow.circlepath") {
-                    pdfEditHistoryActions
-                }
-                .disabled(!canSelectHistory(undo: true) && !canSelectHistory(undo: false))
                 #else
                 iPadContentToolButtons
                 editingActions(includesPageChanges: true)
@@ -5592,37 +5575,6 @@ struct ReaderPDFView: View {
             Button("Split Before Current Page", systemImage: "scissors") { splitAtCurrentPage() }
                 .disabled(!canExportPages || pageIndex == 0)
         }
-        if canManagePages || canAnnotate {
-            pdfEditHistoryActions
-        }
-        if !revisions.isEmpty {
-            Menu("Revisions", systemImage: "clock.arrow.circlepath") {
-                Button("Open Original") { selectRevision(nil) }
-                    .disabled(revision == nil && book.pdfRevisionID == nil)
-                ForEach(revisions) { entry in
-                    Button {
-                        selectRevision(entry.id)
-                    } label: {
-                        Text(entry.createdAt, format: .dateTime.month().day().hour().minute().second())
-                    }.disabled(entry.id == revision?.id)
-                }
-            }
-            .disabled(revisionIsBusy)
-        }
-    }
-
-    @ViewBuilder
-    private var pdfEditHistoryActions: some View {
-        Button("Undo PDF Edit", systemImage: "arrow.uturn.backward") { selectHistory(undo: true) }
-            #if os(iOS)
-            .keyboardShortcut("z", modifiers: .command)
-            #endif
-            .disabled(!canSelectHistory(undo: true))
-        Button("Redo PDF Edit", systemImage: "arrow.uturn.forward") { selectHistory(undo: false) }
-            #if os(iOS)
-            .keyboardShortcut("z", modifiers: [.command, .shift])
-            #endif
-            .disabled(!canSelectHistory(undo: false))
     }
 
     private var signMenu: some View {
@@ -7934,18 +7886,7 @@ struct ReaderPDFView: View {
         if bodyTextParagraphs?.page !== page {
             bodyTextParagraphs = (page, ReaderPDFBodyText.paragraphs(on: page))
         }
-        guard let paragraph = bodyTextParagraphs?.regions.first(where: { $0.bounds.insetBy(dx: -1, dy: -1).contains(point) }) else {
-            return nil
-        }
-        guard selectsSingleBodyLine else { return paragraph }
-        for range in paragraph.ranges {
-            guard let line = page.selection(for: NSRange(range)) else { continue }
-            let bounds = line.bounds(for: page)
-            if bounds.insetBy(dx: -1, dy: -1).contains(point) {
-                return .init(bounds: bounds, ranges: [range])
-            }
-        }
-        return nil
+        return bodyTextParagraphs?.regions.first { $0.bounds.insetBy(dx: -1, dy: -1).contains(point) }
     }
 
     private func updateBodyTextHover(at location: CGPoint?) {
@@ -8300,13 +8241,13 @@ struct ReaderPDFView: View {
 
     private func beginBodyTextEdit(at point: CGPoint, on page: PDFPage, pageID: String) {
         let paragraph = bodyTextParagraph(at: point, on: page)
-        let lines = paragraph.flatMap { ReaderPDFBodyText.selections(for: $0.ranges, on: page) }
-        let selection = lines?.first ?? ReaderPDFBodyText.selection(at: point, on: page)
-        let original = selection?.string.map { text in
-            ReaderPDFBodyText.Line(point: point, string: lines.map(ReaderPDFBodyText.paragraphText) ?? text,
-                                   paragraphRanges: lines == nil ? nil : paragraph?.ranges)
+        let selected = paragraph.flatMap { $0.selection(at: point, on: page) }
+        guard selected != nil || (paragraph == nil && ReaderPDFBodyText.selection(at: point, on: page) == nil) else {
+            operationError = ReaderFailure.unsupportedPDFBodyText.localizedDescription
+            return
         }
-        if let selection, let attributes = selection.attributedString, attributes.length > 0 {
+        let original = selected?.source
+        if let selection = selected?.lines.first, let attributes = selection.attributedString, attributes.length > 0 {
             let font = attributes.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
             let color = attributes.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
             bodyTextStyle.size = min(144, max(4, font?.pointSize ?? 13))
@@ -8318,8 +8259,8 @@ struct ReaderPDFView: View {
         }
         let crop = page.bounds(for: .cropBox)
         let frame: CGRect
-        if let selection {
-            frame = lines == nil ? selection.bounds(for: page) : (paragraph?.bounds ?? selection.bounds(for: page))
+        if let paragraph {
+            frame = paragraph.bounds
         } else {
             let x = min(point.x, crop.maxX - min(24, crop.width))
             let height = min(crop.height, max(16, bodyTextStyle.size * 1.35))
@@ -8331,7 +8272,7 @@ struct ReaderPDFView: View {
         showsBodyTextEntryOutline = original != nil
         let viewport = annotationFrame(frame, on: page)
         let click = viewPoint(pdfView.convert(point, from: page))
-        let insertionOffset = if let paragraph, let lines {
+        let insertionOffset = if let paragraph, let lines = selected?.lines {
             ReaderPDFBodyText.insertionOffset(at: point, on: page, lines: lines, ranges: paragraph.ranges)
         } else { nil as Int? }
         bodyTextDraft = BodyTextDraft(pageID: pageID, original: original, initialStyle: bodyTextStyle, initialFrame: frame,
@@ -11738,9 +11679,8 @@ struct ReaderPDFView: View {
         ReaderLocation(pageIndex: pageIndex, pdfPageID: activePageID)
     }
 
-    private func refreshRevisions() async {
+    private func refreshPendingPDFEdit() async {
         do {
-            revisions = try await library.pdfRevisions(for: book.id)
             pendingEdit = try await library.pendingPDFEdits(for: book.id).first
         }
         catch { operationError = error.localizedDescription }
@@ -11947,7 +11887,7 @@ struct ReaderPDFView: View {
             operationError = String(appLocalized: "The pending PDF edit was saved as a separate revision.")
         }
         announceRevision()
-        await refreshRevisions()
+        await refreshPendingPDFEdit()
     }
 
     private func discardPendingEdit(_ edit: ReaderPendingPDFEdit) {
@@ -11958,7 +11898,7 @@ struct ReaderPDFView: View {
             defer { savingRevision = false; writes?.end(book.id) }
             do {
                 try await library.discardPDFEdit(edit)
-                await refreshRevisions()
+                await refreshPendingPDFEdit()
                 NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
             } catch { operationError = error.localizedDescription }
         }
@@ -11986,7 +11926,7 @@ struct ReaderPDFView: View {
         return true
     }
 
-    private func selectRevision(_ id: String?, historyDirection: Bool? = nil) {
+    private func selectRevision(_ id: String?, historyDirection: Bool) {
         guard !revisionIsBusy else { return }
         let writes = revisionWrites
         guard writes?.begin(book.id) != false else { return }
@@ -12004,11 +11944,7 @@ struct ReaderPDFView: View {
                 }
                 try await library.choosePDFRevision(id, for: book.id, expected: previous,
                                                     expectedGeneration: book.generation.number)
-                if let historyDirection {
-                    editHistory.complete(undoing: historyDirection, reverse: .revision(previous))
-                } else {
-                    editHistory.record(.revision(previous))
-                }
+                editHistory.complete(undoing: historyDirection, reverse: .revision(previous))
                 await reloadRevision(id)
                 announceRevision()
             } catch { operationError = error.localizedDescription }
@@ -12885,6 +12821,11 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 guard let self, let view else { return false }
                 return refreshViewportCursor(at: point, in: view)
             }
+            view.refreshViewportHover = { [weak self] in
+                guard let self, hoverBodyText != nil else { return }
+                // The clip view also moves during inertial scrolling without a new pointer event.
+                refreshAnnotationCursor()
+            }
             if textMarkup == nil {
                 endMarkupDrag()
                 if view.previewOCRMarkup != nil { view.clearOCRSelection() }
@@ -13406,6 +13347,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             endNoteDrag()
             restoreAnnotationCursor()
             view?.updateViewportCursor = nil
+            view?.refreshViewportHover = nil
             positionMouseDown = false
             endMarkupDrag()
             if let monitor {

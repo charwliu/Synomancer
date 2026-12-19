@@ -44,7 +44,6 @@ struct ReaderPDFIPadContentEditor: View {
     @State private var imageRegion: ReaderPDFPageContent.Region?
     @State private var importingImage = false
     @State private var resizeImage = false
-    @State private var selectingLine = false
     @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
     @State private var manualMarks: [ReaderPDFPageContent.Region] = []
     @State private var query = ""
@@ -147,12 +146,7 @@ struct ReaderPDFIPadContentEditor: View {
             Group {
                 switch tool {
                 case .text:
-                    Picker("Select Text By", selection: $selectingLine) {
-                        Text("Paragraph").tag(false)
-                        Text("Line").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    Text("Tap existing text to edit it, or tap an empty area to add a text block.")
+                    Text("Tap a paragraph to edit it, or tap an empty area to add a text block.")
                 case .image:
                     if let target = imageTarget {
                         Button("Replace Image…") { imageRegion = target.region; importingImage = true }
@@ -291,15 +285,17 @@ struct ReaderPDFIPadContentEditor: View {
             error(ReaderFailure.unsupportedPDFBodyText.localizedDescription)
             return
         }
-        let paragraph = selectingLine ? nil : ReaderPDFBodyText.paragraphs(on: page).first { $0.bounds.contains(point) }
-        let lines = paragraph.flatMap { ReaderPDFBodyText.selections(for: $0.ranges, on: page) }
-        let line = lines?.first ?? ReaderPDFBodyText.selection(at: point, on: page)
-        let source = line?.string.map { text in
-            ReaderPDFBodyText.Line(point: point, string: lines.map(ReaderPDFBodyText.paragraphText) ?? text,
-                                   paragraphRanges: lines == nil ? nil : paragraph?.ranges)
+        let paragraph = ReaderPDFBodyText.paragraphs(on: page).first {
+            $0.bounds.insetBy(dx: -1, dy: -1).contains(point)
         }
+        let selected = paragraph.flatMap { $0.selection(at: point, on: page) }
+        guard selected != nil || (paragraph == nil && ReaderPDFBodyText.selection(at: point, on: page) == nil) else {
+            error(ReaderFailure.unsupportedPDFBodyText.localizedDescription)
+            return
+        }
+        let source = selected?.source
         var style = ReaderPDFTextStyle()
-        if let line, let attributed = line.attributedString, attributed.length > 0 {
+        if let line = selected?.lines.first, let attributed = line.attributedString, attributed.length > 0 {
             if let font = attributed.attribute(.font, at: 0, effectiveRange: nil) as? UIFont {
                 style.size = min(144, max(4, font.pointSize))
                 style.fontName = UIFont(name: font.fontName, size: style.size)?.fontName
@@ -309,7 +305,7 @@ struct ReaderPDFIPadContentEditor: View {
             }
         }
         let crop = page.bounds(for: .cropBox)
-        let frame = paragraph?.bounds ?? line?.bounds(for: page) ?? placement(at: point, in: crop, width: 180, height: 22)
+        let frame = paragraph?.bounds ?? placement(at: point, in: crop, width: 180, height: 22)
         textDraft = .init(pageID: pageID, original: source, frame: frame, text: source?.string ?? "", style: style)
     }
 

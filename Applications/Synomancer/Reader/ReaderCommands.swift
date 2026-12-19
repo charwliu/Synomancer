@@ -208,7 +208,13 @@ struct ReaderCommands: Commands {
         CommandGroup(after: .undoRedo) {
             if let book, book.supportsPDFHistory {
                 Button(String(appLocalized: "Undo PDF Edit")) { book.undoPDFEdit?() }.disabled(book.undoPDFEdit == nil)
+                    #if os(iOS)
+                    .keyboardShortcut("z", modifiers: .command)
+                    #endif
                 Button(String(appLocalized: "Redo PDF Edit")) { book.redoPDFEdit?() }.disabled(book.redoPDFEdit == nil)
+                    #if os(iOS)
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    #endif
             }
         }
         #if os(macOS)

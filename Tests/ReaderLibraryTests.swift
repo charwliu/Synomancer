@@ -3491,9 +3491,21 @@ struct ReaderLibraryTests {
         view.layoutSubtreeIfNeeded()
         view.scrollToPositionFraction(0.5)
         let middle = try expect(view.positionScrollMetrics).fraction
+        let pointer = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let page = try expect(view.page(for: pointer, nearest: true))
+        let beforeScroll = view.convert(pointer, to: page)
+        var refreshedPoint: CGPoint?
+        view.refreshViewportHover = { [weak view, weak page] in
+            guard let view, let page else { return }
+            refreshedPoint = view.convert(pointer, to: page)
+        }
+        defer { view.refreshViewportHover = nil }
         var moves = 0
         view.scrollReadingLine(down: false) { moves += 1 }
         let above = try expect(view.positionScrollMetrics).fraction
+        try await Task.sleep(for: .milliseconds(60))
+        precondition(refreshedPoint == view.convert(pointer, to: page) && refreshedPoint != beforeScroll,
+                     "A stationary pointer must be hit-tested in the viewport after it scrolls")
         view.scrollReadingLine(down: true) { moves += 1 }
         let back = try expect(view.positionScrollMetrics).fraction
         precondition(moves == 2 && above < middle && back > above)
@@ -6517,11 +6529,11 @@ struct ReaderLibraryTests {
         let paragraph = paragraphs.first { $0.bounds.contains(CGPoint(x: 54, y: 142)) }!
         precondition(paragraph.bounds.contains(CGPoint(x: 40, y: 120)) && paragraph.ranges.count == 2)
         precondition(!paragraph.bounds.contains(CGPoint(x: 40, y: 74)))
-        let lines = ReaderPDFBodyText.selections(for: paragraph.ranges, on: paragraphPage)!
-        let paragraphText = ReaderPDFBodyText.paragraphText(lines)
-        precondition(paragraphText == "First wrapped line of this paragraph.")
         let characterBounds = paragraphPage.characterBounds(at: paragraph.ranges[1].lowerBound)
         let click = CGPoint(x: characterBounds.minX + characterBounds.width * 0.25, y: characterBounds.midY)
+        let (original, lines) = paragraph.selection(at: click, on: paragraphPage)!
+        precondition(original.string == "First wrapped line of this paragraph.")
+        precondition(original.paragraphRanges == paragraph.ranges)
         let caret = ReaderPDFBodyText.insertionOffset(at: click, on: paragraphPage, lines: lines, ranges: paragraph.ranges)
         precondition(caret == "First wrapped line ".utf16.count)
         let ink = ReaderPDFBodyText.originalForeground(for: lines[0], on: paragraphPage)!
@@ -6530,7 +6542,7 @@ struct ReaderLibraryTests {
         try FileManager.default.copyItem(at: input, to: movedParagraph)
         let frame = CGRect(x: 104, y: paragraph.bounds.minY + 8, width: 270, height: paragraph.bounds.height)
         let paragraphEdit = ReaderPDFBodyText.Edit(pageID: pageID,
-            original: .init(point: CGPoint(x: 54, y: 142), string: paragraphText, paragraphRanges: paragraph.ranges),
+            original: original,
             text: "Edited searchable paragraph", frame: frame,
             style: ReaderPDFTextStyle(fontName: "Helvetica", size: 18, foreground: ink), alignment: .left)
         let (background, removedBounds, baseline) = try ReaderPDFBodyText.dragSource(for: paragraphEdit, at: 1,

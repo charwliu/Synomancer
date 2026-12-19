@@ -8396,16 +8396,6 @@
         }
       }
     },
-    "Open Original" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开原文"
-          }
-        }
-      }
-    },
     "Open Original Source" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10719,16 +10709,6 @@
       }
     },
     "Revision" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "修订版"
-          }
-        }
-      }
-    },
-    "Revisions" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16992,16 +16972,6 @@
         }
       }
     },
-    "Edit History" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "编辑历史记录"
-          }
-        }
-      }
-    },
     "Edit Link" : {
       "localizations" : {
         "zh-Hans" : {
@@ -18512,16 +18482,6 @@
         }
       }
     },
-    "Paragraph" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "段落"
-          }
-        }
-      }
-    },
     "Paste" : {
       "localizations" : {
         "zh-Hans" : {
@@ -19308,16 +19268,6 @@
         }
       }
     },
-    "Select Text By" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "按文本选择"
-          }
-        }
-      }
-    },
     "Select a PDF page region" : {
       "localizations" : {
         "zh-Hans" : {
@@ -19798,12 +19748,12 @@
         }
       }
     },
-    "Tap existing text to edit it, or tap an empty area to add a text block." : {
+    "Tap a paragraph to edit it, or tap an empty area to add a text block." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "轻触现有文本进行编辑，或轻触空白区域添加文本块。"
+            "value" : "轻触段落进行编辑，或轻触空白区域添加文本块。"
           }
         }
       }
@@ -19850,16 +19800,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文本颜色"
-          }
-        }
-      }
-    },
-    "Text Selection" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文本选择"
           }
         }
       }
@@ -19974,12 +19914,12 @@
         }
       }
     },
-    "This line cannot be edited directly. You can add new page text in an empty area." : {
+    "This text cannot be edited directly. You can add new page text in an empty area." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此行不能直接编辑。您可以在空白区域添加新页面文本。"
+            "value" : "此处正文无法直接编辑。可以在空白区域添加文本。"
           }
         }
       }

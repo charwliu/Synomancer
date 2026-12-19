@@ -1238,7 +1238,7 @@ enum ReaderFailure: LocalizedError {
         case .pdfTextBoxOverflow:
             String(appLocalized: "Use a larger text box or shorten the text.")
         case .unsupportedPDFBodyText:
-            String(appLocalized: "This line cannot be edited directly. You can add new page text in an empty area.")
+            String(appLocalized: "This text cannot be edited directly. You can add new page text in an empty area.")
         case .invalidEdition: String(appLocalized: "Choose a valid EPUB and enter the converter name and version.")
         case .editionChanged: String(appLocalized: "The reading edition changed. Reopen the edition list and try again.")
         case .unsupportedPDFEdit:
