@@ -309,6 +309,8 @@ struct ReaderLibraryView: View {
     @State private var citedNote: ReaderCitedNote?
     @State private var excerptToSave: ReaderExcerptSaveRequest?
     @State private var libraryShelf: Shelf? = .all
+    @State private var bookFolderLocations = [ReaderBookFolder.Location]()
+    @State private var bookFoldersExpanded = true
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
@@ -362,6 +364,7 @@ struct ReaderLibraryView: View {
     @State private var showingBackup = false
     @State private var shelfDrafts = ReaderShelfDrafts()
     @State private var knowledgeID: UUID?
+    @State private var knowledgeCreation: UUID?
     @State private var paraRequest = ReaderPARAView.Request(member: nil)
     @State private var paraOrigin: Shelf?
     @State private var showingRecoveredNotes = false
@@ -374,7 +377,13 @@ struct ReaderLibraryView: View {
     }
 
     private enum Shelf: Hashable {
-        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, bookFolder, knowledge, para, collection(String)
+        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, knowledge, para, collection(String)
+        case bookFolder(String)
+
+        var isBookFolder: Bool {
+            if case .bookFolder = self { return true }
+            return false
+        }
     }
 
     private enum BookInspectorSection: Hashable { case details, ai }
@@ -673,7 +682,10 @@ struct ReaderLibraryView: View {
                 paraRequest = .init(member: nil)
                 paraOrigin = nil
             }
-            if current != .knowledge { knowledgeID = nil }
+            if current != .knowledge {
+                knowledgeID = nil
+                knowledgeCreation = nil
+            }
             if current == .notes, let previous, previous != .notes { previousShelf = previous }
         }
         .onChange(of: collections.map(\.id)) { _, ids in
@@ -812,6 +824,7 @@ struct ReaderLibraryView: View {
         importPreview = nil
         shelfDrafts = ReaderShelfDrafts()
         knowledgeID = nil
+        knowledgeCreation = nil
         paraRequest = .init(member: nil)
         paraOrigin = nil
         checkingFiles = nil
@@ -850,6 +863,7 @@ struct ReaderLibraryView: View {
         selectingBooks = false
         selectedBooks.removeAll()
         libraryShelf = .all
+        bookFolderLocations.removeAll()
         pendingDeletion = nil
         creatingCollection = false
         editingEditions = nil
@@ -1173,7 +1187,16 @@ struct ReaderLibraryView: View {
     @ViewBuilder
     private var libraryRows: some View {
         shelf("All Books", icon: "books.vertical", tag: .all)
-        shelf("书籍目录", icon: "folder", tag: .bookFolder)
+        DisclosureGroup(isExpanded: $bookFoldersExpanded) {
+            shelf("主目录", icon: "folder", tag: .bookFolder(""))
+            ForEach(bookFolderLocations.filter { !$0.id.isEmpty }) { location in
+                shelf(.bookFolder(location.id)) {
+                    Label { Text(verbatim: location.displayName) } icon: { Image(systemName: "folder") }
+                }
+            }
+        } label: {
+            Label("书籍目录", systemImage: "folder")
+        }
         if ReaderKnowledgeView.supported {
             shelf("知识库", icon: "books.vertical", tag: .knowledge)
         }
@@ -1239,7 +1262,7 @@ struct ReaderLibraryView: View {
             if organizing {
                 catalogShelf
             } else {
-                catalogShelf.searchable(text: $query, prompt: filter == .bookFolder ? Text("Book filename") : Text("Title or author"))
+                catalogShelf.searchable(text: $query, prompt: filter?.isBookFolder == true ? Text("Book filename") : Text("Title or author"))
             }
         }
             .navigationTitle(shelfTitle)
@@ -1257,7 +1280,9 @@ struct ReaderLibraryView: View {
             let account = cloud.libraryRevision
             Group {
                 if filter == .knowledge {
-                    ReaderKnowledgeView(account: account, initialBaseID: knowledgeID, drafts: shelfDrafts, open: openMember)
+                    ReaderKnowledgeView(account: account, initialBaseID: knowledgeID,
+                                        startsNew: knowledgeCreation != nil, drafts: shelfDrafts, open: openMember)
+                        .id(knowledgeCreation ?? knowledgeID)
                         .accessibilityIdentifier("LibraryKnowledgeShelf")
                 } else {
                     ReaderPARAView(request: paraRequest, account: account, drafts: shelfDrafts,
@@ -1268,15 +1293,16 @@ struct ReaderLibraryView: View {
             }
             .id(account)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else if filter == .bookFolder {
+        } else if case .bookFolder(let location) = filter {
             if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
-                ReaderBookFolderView(library: library, query: query, formatFilter: formatFilter,
+                ReaderBookFolderView(library: library, location: location, categories: bookFolderLocations,
+                                     query: query, formatFilter: formatFilter,
                                      openSettings: openAppSettings) { book in
                     guard account == cloud.libraryRevision else { return }
                     open(book)
                     perform {}
                 }
-                .id(account)
+                .id("\(account)/\(location)")
             } else {
                 ProgressView()
             }
@@ -1450,8 +1476,23 @@ struct ReaderLibraryView: View {
             #if os(iOS)
             Button("Open Book", systemImage: "folder", action: openBooksCommand)
             #endif
-            Button("Import Books", systemImage: "plus", action: importBooksCommand)
-            if !organizing && filter != .bookFolder {
+            Button("Import Books", systemImage: "square.and.arrow.down", action: importBooksCommand)
+            Menu("新建", systemImage: "plus") {
+                ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
+                    Button(category.label) { beginGroupCreation(category) }
+                }
+                Button("归档") { beginGroupCreation(nil) }
+                if ReaderKnowledgeView.supported {
+                    Button("知识库") {
+                        showShelf(.knowledge)
+                        knowledgeID = nil
+                        knowledgeCreation = UUID()
+                    }
+                }
+            }
+            .accessibilityIdentifier("ReaderLibraryCreateMenu")
+            .disabled(snapshotRevision != cloud.libraryRevision)
+            if !organizing && filter?.isBookFolder != true {
                 if selectingBooks { selectedBookActions }
                 Button(selectingBooks ? "Done Selecting" : "Select Books",
                        systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
@@ -1477,7 +1518,7 @@ struct ReaderLibraryView: View {
                             Text(format.rawValue.uppercased()).tag(format.rawValue)
                         }
                     }
-                    if filter != .bookFolder { Toggle("Downloaded Only", isOn: $downloadedOnly) }
+                    if filter?.isBookFolder != true { Toggle("Downloaded Only", isOn: $downloadedOnly) }
                 }
             }
         }
@@ -1492,7 +1533,7 @@ struct ReaderLibraryView: View {
         HStack(spacing: 6) {
             Button("Search", systemImage: "magnifyingglass") { librarySearchFocused = true }
                 .keyboardShortcut("f", modifiers: .command)
-            TextField(filter == .bookFolder ? "Book filename" : "Title or author", text: $query)
+            TextField(filter?.isBookFolder == true ? "Book filename" : "Title or author", text: $query)
                 .textFieldStyle(.plain)
                 .focused($librarySearchFocused)
                 .accessibilityIdentifier("ReaderLibrarySearch")
@@ -1928,8 +1969,14 @@ struct ReaderLibraryView: View {
     }
 
     private func openKnowledge(_ id: UUID) {
+        knowledgeCreation = nil
         knowledgeID = id
         showShelf(.knowledge)
+    }
+
+    private func beginGroupCreation(_ category: ReaderPARA.Category?) {
+        showShelf(.para)
+        paraRequest = .init(member: nil, category: category, startsNew: true)
     }
 
     private func openMember(_ destination: ReaderPARA.Destination) {
@@ -1990,7 +2037,7 @@ struct ReaderLibraryView: View {
             guard formatFilter.isEmpty || book.format.rawValue == formatFilter else { return false }
             guard !downloadedOnly || snapshot.localBooks.contains(book.id) else { return false }
             if filter == .deleted { return book.removedAt != nil }
-            if filter == .bookFolder || organizing { return false }
+            if filter?.isBookFolder == true || organizing { return false }
             guard book.removedAt == nil else { return false }
             switch filter {
             case .reading: return book.status == .reading
@@ -2290,9 +2337,17 @@ struct ReaderLibraryView: View {
         let library = try await ReaderLibrary.shared.currentLibrary()
         if snapshotRevision != revision { await recoverPDFEdits(in: library, libraryRevision: revision) }
         let latest = try await library.snapshot()
+        let locations = try? await library.bookFolderLocations()
         guard snapshotRequest == request, revision == cloud.libraryRevision, !Task.isCancelled else { return }
         snapshot = latest
         snapshotLibrary = library
+        if let locations {
+            bookFolderLocations = locations
+            if case .bookFolder(let location) = filter, !location.isEmpty,
+               !locations.contains(where: { $0.id == location }) {
+                filter = .bookFolder("")
+            }
+        }
         revalidateActiveCitation(in: latest.books)
         readingTabs.reconcile(with: latest.books)
         snapshotRevision = revision

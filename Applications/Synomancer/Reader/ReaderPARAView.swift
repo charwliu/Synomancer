@@ -43,13 +43,15 @@ struct ReaderPARAView: View {
         struct DraftKey: Hashable {
             let member: ReaderPARA.Member?
             let category: ReaderPARA.Category?
+            let startsNew: Bool
         }
 
         let id = UUID()
         let member: ReaderPARA.Member?
         var scope: UUID?
         var category: ReaderPARA.Category? = .project
-        var draftKey: DraftKey { .init(member: member, category: member == nil ? category : nil) }
+        var startsNew = false
+        var draftKey: DraftKey { .init(member: member, category: member == nil ? category : nil, startsNew: startsNew) }
     }
 
     let request: Request
@@ -185,6 +187,10 @@ struct ReaderPARAView: View {
                 draft = saved
                 category = saved.group.details.category
                 selected = saved.expectedVersion == nil ? nil : saved.group.id
+            } else if request.startsNew {
+                let details = ReaderPARA.Details(id: UUID(), category: request.category ?? .resource,
+                                                 name: "", archived: request.category == nil)
+                draft = ReaderPARA.EditSession(.init(details: details), expectedVersion: nil)
             }
             run { try await load() }
         }
@@ -245,7 +251,7 @@ struct ReaderPARAView: View {
             }.overlay {
                 if filtered.isEmpty { ContentUnavailableView("暂无分组", systemImage: "square.grid.2x2") }
             }
-            if let category = browserCategory {
+            if let category = browserCategory, !usesSidebarCategory {
                 Button("新建\(category.label)", systemImage: "plus") {
                     let members = request.member.flatMap { catalog.titles[$0] == nil ? nil : [$0] } ?? []
                     edit(.init(details: .init(id: UUID(), category: category, name: ""), members: members))
@@ -374,7 +380,7 @@ struct ReaderPARAView: View {
     private func editor(_ value: Binding<ReaderPARA.Group>, session: ReaderPARA.EditSession) -> some View {
         let source = groups.first { $0.id == archive }
         return List {
-            Section(value.wrappedValue.details.category.label) {
+            Section(value.wrappedValue.details.archived ? "归档" : value.wrappedValue.details.category.label) {
                 LabeledContent("名称") { TextField("分组名称", text: value.details.name) }
                 if value.wrappedValue.details.category == .project {
                     LabeledContent("目标") { TextField("可选", text: value.details.goal, axis: .vertical) }

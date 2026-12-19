@@ -3,6 +3,8 @@ import UniformTypeIdentifiers
 
 struct ReaderBookFolderView: View {
     let library: ReaderLibrary
+    let location: String
+    let categories: [ReaderBookFolder.Location]
     let query: String
     let formatFilter: String
     let openSettings: () -> Void
@@ -13,8 +15,6 @@ struct ReaderBookFolderView: View {
         let category: ReaderBookFolder.Location
     }
 
-    @State private var location = ""
-    @State private var categories = [ReaderBookFolder.Location]()
     @State private var stopping: ReaderBookFolder.MoveIssue?
     @State private var moveRequest: MoveRequest?
     @State private var listing: ReaderBookFolder.Listing?
@@ -39,7 +39,6 @@ struct ReaderBookFolderView: View {
             if let listing {
                 VStack(spacing: 0) {
                     HStack {
-                        if categories.contains(where: { !$0.id.isEmpty }) || !location.isEmpty { locationMenu }
                         Label(listing.name, systemImage: "folder")
                             .font(.headline)
                             .lineLimit(1)
@@ -161,7 +160,6 @@ struct ReaderBookFolderView: View {
                          ? "在设置中选择工作目录后，新书将收进工作目录下的 Inbox。"
                          : "分类目录暂不可用。请检查文件提供方或切换到主目录。")
                 } actions: {
-                    if categories.contains(where: { !$0.id.isEmpty }) || !location.isEmpty { locationMenu }
                     if location.isEmpty {
                         Button("在设置中选择工作目录…", action: openSettings).disabled(work != nil)
                         if readOnlyShelf {
@@ -223,25 +221,6 @@ struct ReaderBookFolderView: View {
         }
     }
 
-    private var locationMenu: some View {
-        Menu("切换目录") {
-            Button("主目录") { switchFolder("") }
-            ForEach(categories.filter { !$0.id.isEmpty }) { category in
-                Button(category.displayName) { switchFolder(category.id) }
-            }
-        }.disabled(work != nil)
-    }
-
-    private func switchFolder(_ id: String) {
-        run {
-            location = id
-            selection.removeAll()
-            inboxOnly = false
-            listing = nil
-            try await refresh()
-        }
-    }
-
     private func registerSelected() {
         let chosen = entries.filter { selection.contains($0.id) && !$0.registered }
         run {
@@ -262,8 +241,6 @@ struct ReaderBookFolderView: View {
     private func refresh() async throws {
         let updated: ReaderBookFolder.Listing?
         readOnlyShelf = try await library.hasReadOnlyShelf()
-        categories = try await library.bookFolderLocations()
-        if !location.isEmpty, !categories.contains(where: { $0.id == location }) { location = "" }
         do { updated = try await library.bookFolderListing(location: location) }
         catch {
             if !Task.isCancelled { listing = nil }

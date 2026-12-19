@@ -748,6 +748,10 @@ struct ReaderLibraryTests {
             preconditionFailure("A new device could not read the synchronized catalog")
         }
         let openedOriginal = try await newDevice.originalForReading(onNewDevice)
+        let monitored = try await newDevice.monitoredFileState(onNewDevice, relocate: true)
+        precondition(monitored == .verified, "A synced revision in the authorized folder must not close the reader")
+        let syncedAvailability = try await newDevice.fileAvailability(onNewDevice.generation)
+        precondition(syncedAvailability.ready && syncedAvailability.revision?.url == managedRevision)
         let openedRevision = try await newDevice.synchronizedFolderRevision(revision.id, for: onNewDevice.generation)
         precondition(openedOriginal == managedOriginal && openedRevision == managedRevision)
         precondition(onNewDevice.primaryPosition?.location.pageIndex == resumed.pageIndex)

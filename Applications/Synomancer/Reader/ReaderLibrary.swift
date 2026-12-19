@@ -5574,6 +5574,7 @@ actor ReaderLibrary {
         let managed: URL
         let reference: ReaderBookFolder.Reference?
         let cloud: Bool
+        var folderBacked = false
     }
 
     private func expectedFile(_ book: ReaderBook, revision: Bool, includeCloud: Bool = true) throws -> ExpectedFile? {
@@ -5590,11 +5591,13 @@ actor ReaderLibrary {
         let ref = try revisionReference(id, scope: scope)
         if book.pdfRevisionID != nil, let pdf = try pdfRevision(id, for: book.id) {
             return .init(revision: id, identity: pdf.file, format: .pdf, managed: try revisionFile(for: pdf.file),
-                         reference: ref, cloud: pdf.folderBacked != true && uploaded?.revisions.contains(id) == true)
+                         reference: ref, cloud: pdf.folderBacked != true && uploaded?.revisions.contains(id) == true,
+                         folderBacked: pdf.folderBacked == true)
         }
         if let edition = try derivedEPUB(id, for: scope) {
             return .init(revision: id, identity: edition.file, format: .epub, managed: try derivedFile(edition.file),
-                         reference: ref, cloud: edition.folderBacked != true && uploaded?.revisions.contains(id) == true)
+                         reference: ref, cloud: edition.folderBacked != true && uploaded?.revisions.contains(id) == true,
+                         folderBacked: edition.folderBacked == true)
         }
         return nil
     }
@@ -5682,8 +5685,8 @@ actor ReaderLibrary {
             catch ReaderBookFolder.Failure.fileUnavailable { state = .missing }
             catch ReaderBookFolder.Failure.unavailable { state = .permission }
             if state == .verified { continue }
-            if relocate, file.reference != nil, state == .missing || state == .changed {
-                let report = try await fileAvailability(book.generation, search: true)
+            if relocate, file.reference != nil || file.folderBacked, state == .missing || state == .changed {
+                let report = try await fileAvailability(book.generation, search: file.reference != nil)
                 return report.original.state == .verified ? report.revision?.state ?? .verified : report.original.state
             }
             return state
@@ -5747,7 +5750,8 @@ actor ReaderLibrary {
             state = try await verifyCandidate(expected.managed, expected: expected, access: nil)
         } else if expected.cloud { state = .download }
         try checkTarget(book, partition: partition)
-        if search && state != .verified {
+        let needsRevisionBinding = expected.folderBacked && expected.reference == nil
+        if (search || needsRevisionBinding) && state != .verified {
             typealias Candidate = (location: ReaderBookFolder.Location, path: String, url: URL)
             var matches = [String: Candidate]()
             var placeholders = [String: Candidate]()
@@ -5758,13 +5762,16 @@ actor ReaderLibrary {
                     continue
                 }
                 let root = folder.access.url
-                var files: [ReaderBookFolder.Entry]
-                do {
-                    files = try ReaderBookFolder.list(in: root, siblingInbox: folder.siblingInbox, checkCancellation: { try Task.checkCancellation() }).entries
-                } catch is CancellationError { throw CancellationError() }
-                catch {
-                    if state == .missing { state = .offline }
-                    continue
+                var files = [ReaderBookFolder.Entry]()
+                if search {
+                    do {
+                        files = try ReaderBookFolder.list(in: root, siblingInbox: folder.siblingInbox,
+                                                          checkCancellation: { try Task.checkCancellation() }).entries
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        if state == .missing { state = .offline }
+                        if !needsRevisionBinding { continue }
+                    }
                 }
                 if expected.revision != nil,
                    let history = try? ReaderBookFolder.file(ReaderBookFolder.revisionFolder, in: root),
@@ -5779,16 +5786,21 @@ actor ReaderLibrary {
                     let checked = try await verifyCandidate(candidate, expected: expected, access: folder.access)
                     try checkTarget(book, partition: partition)
                     if checked == .verified { matches[candidate.path] = (location, file.relativePath, candidate) }
-                    if materialize && checked == .download {
+                    if (materialize || needsRevisionBinding) && checked == .download {
                         placeholders[candidate.path] = (location, file.relativePath, candidate)
                     }
                 }
             }
-            if matches.isEmpty, placeholders.count == 1, let pending = placeholders.values.first,
-               let folder = try linkedBookFolder(pending.location.id), folder.bookmark == pending.location.bookmark {
-                state = try await verifyCandidate(pending.url, expected: expected, access: folder.access, materialize: true)
-                try checkTarget(book, partition: partition)
-                if state == .verified { matches[pending.url.path] = pending }
+            if matches.isEmpty, placeholders.count == 1, let pending = placeholders.values.first {
+                if materialize,
+                   let folder = try linkedBookFolder(pending.location.id), folder.bookmark == pending.location.bookmark {
+                    state = try await verifyCandidate(pending.url, expected: expected, access: folder.access, materialize: true)
+                    try checkTarget(book, partition: partition)
+                    if state == .verified { matches[pending.url.path] = pending }
+                } else if needsRevisionBinding {
+                    state = .download
+                    url = pending.url
+                }
             }
             if matches.count == 1, let (location, path, candidate) = matches.values.first {
                 try bindFile(expected, book: book, partition: partition, location: location, path: path)

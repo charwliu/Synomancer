@@ -87,6 +87,7 @@ struct ReaderKnowledgeView: View {
     }
     let account: UUID
     let initialBaseID: UUID?
+    var startsNew = false
     let drafts: ReaderShelfDrafts
     let open: (ReaderPARA.Destination) -> Void
     private let library = ReaderLibrary.shared
@@ -151,7 +152,6 @@ struct ReaderKnowledgeView: View {
                 detail(base)
             } else {
                 HStack {
-                    Button("新建知识库") { edit() }.disabled(scope == nil)
                     Button("刷新") { run { try await reload() } }
                 }
                 TextField("按名称查找知识库", text: $baseQuery).textFieldStyle(.roundedBorder)
@@ -175,12 +175,16 @@ struct ReaderKnowledgeView: View {
             guard scope == nil else { return }
             run {
                 try await reload()
-                if let index = drafts.knowledge.lastIndex(where: { initialBaseID == nil || initialBaseID == $0.base?.id }) {
+                if let index = drafts.knowledge.lastIndex(where: {
+                    startsNew ? $0.base == nil : (initialBaseID == nil || initialBaseID == $0.base?.id)
+                }) {
                     let saved = drafts.knowledge.remove(at: index)
                     base = saved.base
                     name = saved.name
                     members = saved.members
                     editing = true
+                } else if startsNew {
+                    edit()
                 } else if let initialBaseID {
                     select(bases.first { $0.id == initialBaseID })
                 }
