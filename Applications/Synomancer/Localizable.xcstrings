@@ -602,6 +602,16 @@
         }
       }
     },
+    "Add Book Source…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加书籍来源…"
+          }
+        }
+      }
+    },
     "AI" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1393,6 +1403,16 @@
         }
       }
     },
+    "Book Sources" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "书籍来源"
+          }
+        }
+      }
+    },
     "Book Summary" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1487,6 +1507,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "分支"
+          }
+        }
+      }
+    },
+    "Browse original books in iCloud Drive or another folder. New imports still go to your work directory." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览 iCloud Drive 或其他目录中的原件。新导入的书仍收进工作目录。"
           }
         }
       }
@@ -3758,6 +3788,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "放弃未保存的答案"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开"
+          }
+        }
+      }
+    },
+    "Disconnect Book Source?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开书籍来源？"
           }
         }
       }
@@ -8542,6 +8592,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "原始文件 · 只读"
+          }
+        }
+      }
+    },
+    "Original files and reading records are kept. Reconnect the folder to read its books again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原文件和阅读记录会保留。重新连接目录后可继续阅读。"
           }
         }
       }

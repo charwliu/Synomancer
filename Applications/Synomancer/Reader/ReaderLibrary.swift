@@ -1145,6 +1145,10 @@ actor ReaderLibrary {
     }
 
     func importLocations() throws -> [ReaderBookFolder.Location] {
+        try bookFolderLocations().filter(\.writable)
+    }
+
+    func bookFolderLocations() throws -> [ReaderBookFolder.Location] {
         let database = try store()
         var result = try database.categoryLocations()
         if try database.inboxEnabled(), let bookmark = try database.bookFolderBookmark() {
@@ -1160,9 +1164,9 @@ actor ReaderLibrary {
         }
     }
 
-    func addBookCategory(_ label: String, folder: URL) throws {
+    func addBookCategory(_ label: String, folder: URL, writable: Bool = true) throws {
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let locations = try importLocations()
+        let locations = try bookFolderLocations()
         let access = ReaderImportSource(folder)
         defer { withExtendedLifetime(access) {} }
         guard !name.isEmpty, name.lowercased() != "inbox",
@@ -1174,10 +1178,12 @@ actor ReaderLibrary {
                   } == true)
               })
         else { throw ReaderFailure.storage("请使用不同的分类名和存储目录。") }
-        guard try store().inboxEnabled() else { throw ReaderBookFolder.Failure.unavailable }
-        let bookmark = try ReaderBookFolder.bookmark(for: folder, writable: true)
-        try ReaderBookFolder.withInbox(in: folder, useInbox: false) { _ in }
-        try store().addCategory(name, bookmark: bookmark)
+        if writable {
+            guard try store().inboxEnabled() else { throw ReaderBookFolder.Failure.unavailable }
+            try ReaderBookFolder.withInbox(in: folder, useInbox: false) { _ in }
+        }
+        let bookmark = try ReaderBookFolder.bookmark(for: folder, writable: writable)
+        try store().addCategory(name, bookmark: bookmark, writable: writable)
     }
 
     func removeBookCategory(_ id: UUID) throws {
@@ -1782,7 +1788,9 @@ actor ReaderLibrary {
                   managedOriginal(for: book) != nil else { throw ReaderBookFolder.Failure.unavailable }
             return .init(location: nil, bookmarkDigest: nil)
         }
-        guard try !location.isEmpty || database.inboxEnabled(),
+        let writable = try location.isEmpty ? database.inboxEnabled()
+            : database.categoryLocations().contains { $0.id == location && $0.writable }
+        guard writable,
               let bookmark = try database.bookFolderBookmark(location) else {
             throw ReaderBookFolder.Failure.unavailable
         }
@@ -5018,9 +5026,10 @@ actor ReaderLibrary {
                           sourceInbox: previousInbox, destinationInbox: siblingInbox)
         var categoryBookmarks = [String: Data]()
         var categoryPaths = [String: Set<String>]()
-        if !categories.isEmpty {
+        let writableCategories = categories.filter(\.writable)
+        if !writableCategories.isEmpty {
             let categoryRoot = try Self.workSubdirectory("Book Categories", in: directory)
-            for category in categories {
+            for category in writableCategories {
                 let destination = try Self.workSubdirectory(category.id, in: categoryRoot)
                 let paths = try database.workBookPaths(at: category.id)
                 categoryPaths[category.id] = paths
@@ -5693,7 +5702,7 @@ actor ReaderLibrary {
     func fileAvailability(_ scope: ReaderBookGeneration, search: Bool = false) async throws -> ReaderBookFolder.Availability {
         let partition = partitionRevision
         let book = try offlineBook(scope, partition: partition)
-        var locations = try importLocations()
+        var locations = try bookFolderLocations()
         if !locations.contains(where: { $0.id.isEmpty }), let bookmark = try store().bookFolderBookmark() {
             locations.append(.init(id: "", name: "只读书架", bookmark: bookmark, url: try? ReaderMarkdownWorkspace.resolve(bookmark), writable: false))
         }
@@ -5793,7 +5802,7 @@ actor ReaderLibrary {
         guard let previous = revision ? report.revision : report.original,
               previous.bindingKey == expected.reference?.key else { throw ReaderBookFolder.Failure.fileChanged }
         let inside = try containingLocation(source.url, in: report.locations)
-        guard let location = inside ?? report.locations.first(where: { $0.id == category }),
+        guard let location = inside ?? report.locations.first(where: { $0.id == category && $0.writable }),
               let folder = try linkedBookFolder(location.id), folder.bookmark == location.bookmark,
               folder.access.url == location.url else { throw ReaderBookFolder.Failure.unavailable }
         let stage = try root().appending(path: "Books/.\(UUID()).locate")
@@ -6252,6 +6261,7 @@ actor ReaderLibrary {
         listing.moveIssues = moveIssues
         listing.unresolved = unresolved
         // Only resume publications that reached the journaled target. Other external files wait for the user.
+        guard writable, location.isEmpty else { return listing }
         for index in listing.entries.indices {
             let entry = listing.entries[index]
             guard entry.inInbox, !entry.requiresDownload, !entry.registered, let fingerprint = pending[entry.relativePath] else { continue }

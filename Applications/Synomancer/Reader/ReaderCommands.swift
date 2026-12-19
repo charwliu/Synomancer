@@ -110,9 +110,14 @@ final class ReaderRecentBooks {
         #endif
         guard let bookmark = scoped ?? (try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil,
                                                               relativeTo: nil)) else { return }
-        let entry = Entry(id: id, name: url.lastPathComponent, folder: url.deletingLastPathComponent().path,
+        let folder = url.deletingLastPathComponent()
+        let entry = Entry(id: id, name: url.lastPathComponent, folder: folder.path,
                           bookmark: bookmark, scoped: scoped != nil)
-        entries.removeAll { $0.id == entry.id }
+        let resolvedFolder = folder.resolvingSymlinksInPath().path
+        entries.removeAll { previous in
+            previous.id == entry.id || (previous.name == entry.name &&
+                URL(fileURLWithPath: previous.folder, isDirectory: true).resolvingSymlinksInPath().path == resolvedFolder)
+        }
         entries.insert(entry, at: 0)
         if entries.count > 12 { entries.removeLast(entries.count - 12) }
         UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: Self.defaultsKey)

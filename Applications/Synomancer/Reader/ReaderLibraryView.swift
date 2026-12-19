@@ -2293,6 +2293,7 @@ struct ReaderLibraryView: View {
                 directOpenTask = nil
                 if !Task.isCancelled { startOpeningFiles() }
             }
+            #if os(iOS)
             do {
                 let configured = try await !ReaderLibrary.shared.importLocations().isEmpty
                 try Task.checkCancellation()
@@ -2302,6 +2303,7 @@ struct ReaderLibraryView: View {
                 }
             } catch is CancellationError { return }
             catch { self.error = error.localizedDescription; return }
+            #endif
             var failures: [String] = []
             for source in requests {
                 do {

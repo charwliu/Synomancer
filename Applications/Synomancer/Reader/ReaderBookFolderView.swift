@@ -133,7 +133,9 @@ struct ReaderBookFolderView: View {
                                     .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
-                                let targets = categories.filter { entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox) }
+                                let targets = categories.filter {
+                                    $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
+                                }
                                 if listing.writable && entry.registered && !targets.isEmpty {
                                     Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
                                         ForEach(targets) { category in
@@ -205,7 +207,7 @@ struct ReaderBookFolderView: View {
         .onChange(of: formatFilter) { selection.removeAll() }
         .onAppear { run { try await refresh() } }
         .onChange(of: scenePhase) {
-            if scenePhase == .active && listing?.writable == true { run { try await refresh() } }
+            if scenePhase == .active { run { try await refresh() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderBookFolder.changed)) { _ in
             if scenePhase == .active && selection.isEmpty && moveRequest == nil { run { try await refresh() } }
@@ -260,7 +262,8 @@ struct ReaderBookFolderView: View {
     private func refresh() async throws {
         let updated: ReaderBookFolder.Listing?
         readOnlyShelf = try await library.hasReadOnlyShelf()
-        categories = try await library.importLocations()
+        categories = try await library.bookFolderLocations()
+        if !location.isEmpty, !categories.contains(where: { $0.id == location }) { location = "" }
         do { updated = try await library.bookFolderListing(location: location) }
         catch {
             if !Task.isCancelled { listing = nil }

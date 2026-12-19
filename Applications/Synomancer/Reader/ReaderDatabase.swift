@@ -209,6 +209,9 @@ final class ReaderDatabase {
             CREATE TABLE IF NOT EXISTS reader_book_locations (
                 id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE COLLATE NOCASE, bookmark BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reader_read_only_book_locations (
+                id TEXT PRIMARY KEY NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_inbox_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1)
             );
@@ -506,14 +509,19 @@ final class ReaderDatabase {
     }
 
     func categoryLocations() throws -> [ReaderBookFolder.Location] {
-        try withStatement("SELECT id,name,bookmark FROM reader_book_locations ORDER BY name") { statement in
+        try withStatement("""
+            SELECT locations.id, name, bookmark, sources.id IS NULL
+            FROM reader_book_locations AS locations
+            LEFT JOIN reader_read_only_book_locations AS sources ON sources.id = locations.id
+            ORDER BY name
+            """) { statement in
             var result = [ReaderBookFolder.Location]()
             while true {
                 switch sqlite3_step(statement) {
                 case SQLITE_ROW:
                     guard let id = text(statement, 0), let name = text(statement, 1),
                           let bookmark = data(statement, 2) else { throw failure }
-                    result.append(.init(id: id, name: name, bookmark: bookmark))
+                    result.append(.init(id: id, name: name, bookmark: bookmark, writable: sqlite3_column_int(statement, 3) != 0))
                 case SQLITE_DONE: return result
                 default: throw failure
                 }
@@ -521,18 +529,28 @@ final class ReaderDatabase {
         }
     }
 
-    func addCategory(_ name: String, bookmark: Data) throws {
-        try withStatement("INSERT INTO reader_book_locations VALUES (?, ?, ?)") {
-            try bind(UUID().uuidString, at: 1, $0)
-            try bind(name, at: 2, $0)
-            try bind(bookmark, at: 3, $0)
-            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+    func addCategory(_ name: String, bookmark: Data, writable: Bool) throws {
+        let id = UUID().uuidString
+        try transaction {
+            try withStatement("INSERT INTO reader_book_locations VALUES (?, ?, ?)") {
+                try bind(id, at: 1, $0)
+                try bind(name, at: 2, $0)
+                try bind(bookmark, at: 3, $0)
+                guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+            }
+            if !writable {
+                try withStatement("INSERT INTO reader_read_only_book_locations VALUES (?)") {
+                    try bind(id, at: 1, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+            }
         }
     }
 
     func removeCategory(_ id: UUID) throws {
         try transaction {
-            for sql in ["DELETE FROM reader_book_locations WHERE id=?",
+            for sql in ["DELETE FROM reader_read_only_book_locations WHERE id=?",
+                        "DELETE FROM reader_book_locations WHERE id=?",
                         "DELETE FROM reader_inbox_moves WHERE category=?",
                         "DELETE FROM reader_book_migrations WHERE category=?",
                         "DELETE FROM reader_located_revisions WHERE location=?",

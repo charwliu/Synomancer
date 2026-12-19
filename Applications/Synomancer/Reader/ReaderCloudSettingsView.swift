@@ -11,6 +11,9 @@ struct ReaderCloudSettingsView: View {
     @State private var oldBookLocation: String?
     @State private var updatingDirectory = false
     @State private var choosingFolder = false
+    @State private var choosingBookSource = false
+    @State private var bookSources = [ReaderBookFolder.Location]()
+    @State private var removingBookSource: ReaderBookFolder.Location?
     @State private var showMigration = false
     @State private var showDirectHistory = false
     @State private var readOnlyShelf = false
@@ -21,6 +24,7 @@ struct ReaderCloudSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             if showsWorkDirectory {
                 workDirectorySettings
+                bookSourceSettings
                 Button("归并直接打开记录…") { showDirectHistory = true }
                     .sheet(isPresented: $showDirectHistory) {
                         ReaderDirectHistoryView(account: cloud.libraryRevision)
@@ -60,6 +64,9 @@ struct ReaderCloudSettingsView: View {
             guard showsWorkDirectory else { return }
             workDirectory = nil
             oldBookLocation = nil
+            bookSources = []
+            choosingBookSource = false
+            removingBookSource = nil
             showMigration = false
             showDirectHistory = false
             renewingShelf = false
@@ -79,6 +86,64 @@ struct ReaderCloudSettingsView: View {
                 loadError = error.localizedDescription
             }
             loadedLibraryRevision = revision
+        }
+    }
+
+    private var bookSourceSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Book Sources").font(.headline)
+            Text("Browse original books in iCloud Drive or another folder. New imports still go to your work directory.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(bookSources) { source in
+                LabeledContent {
+                    Button("Disconnect") { removingBookSource = source }
+                } label: {
+                    Text(verbatim: source.name)
+                    if let url = source.url {
+                        Text(verbatim: url.path(percentEncoded: false)).textSelection(.enabled)
+                    }
+                }
+            }
+            Button("Add Book Source…") { choosingBookSource = true }
+        }
+        .disabled(updatingDirectory)
+        .fileImporter(isPresented: $choosingBookSource, allowedContentTypes: [.folder]) { result in
+            let revision = cloud.libraryRevision
+            do {
+                let access = ReaderImportSource(try result.get())
+                Task {
+                    await updateBookSources(revision) {
+                        try await ReaderLibrary.shared.addBookCategory(access.url.lastPathComponent, folder: access.url,
+                                                                       writable: false)
+                    }
+                    withExtendedLifetime(access) {}
+                }
+            } catch { folderIssue = error.localizedDescription }
+        }
+        .confirmationDialog("Disconnect Book Source?", isPresented: Binding(
+            get: { removingBookSource != nil }, set: { if !$0 { removingBookSource = nil } }
+        ), presenting: removingBookSource) { source in
+            Button("Disconnect", role: .destructive) {
+                guard let id = UUID(uuidString: source.id) else { return }
+                let revision = cloud.libraryRevision
+                Task { await updateBookSources(revision) { try await ReaderLibrary.shared.removeBookCategory(id) } }
+            }
+        } message: { _ in
+            Text("Original files and reading records are kept. Reconnect the folder to read its books again.")
+        }
+    }
+
+    private func updateBookSources(_ revision: UUID, _ update: () async throws -> Void) async {
+        guard revision == cloud.libraryRevision, !updatingDirectory else { return }
+        updatingDirectory = true
+        defer { updatingDirectory = false }
+        do {
+            try await update()
+            guard revision == cloud.libraryRevision else { return }
+            await refreshLocation(revision)
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        } catch {
+            if revision == cloud.libraryRevision { folderIssue = error.localizedDescription }
         }
     }
 
@@ -150,10 +215,12 @@ struct ReaderCloudSettingsView: View {
             let directory = try await ReaderLibrary.shared.workDirectory()
             let old = directory == nil ? try? await ReaderLibrary.shared.bookFolderLocation() : nil
             let legacy = try await ReaderLibrary.shared.hasReadOnlyShelf()
+            let sources = try await ReaderLibrary.shared.bookFolderLocations().filter { !$0.writable }
             guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
             workDirectory = directory
             oldBookLocation = old
             readOnlyShelf = legacy
+            bookSources = sources
             folderIssue = nil
         } catch {
             guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
@@ -513,14 +580,15 @@ struct ReaderFileAvailabilityView: View {
                         if report.locations.isEmpty {
                             Text("请先在设置 → 书库 → 存储位置授权目录。")
                         } else {
-                            Picker("目录外文件复制到", selection: $category) {
-                                if !report.locations.contains(where: { $0.id.isEmpty }) { Text("请选择分类").tag("") }
-                                ForEach(report.locations) { location in
-                                    Text(verbatim: location.displayName).tag(location.id)
+                            let destinations = report.locations.filter(\.writable)
+                            if !destinations.isEmpty {
+                                Picker("目录外文件复制到", selection: $category) {
+                                    if !destinations.contains(where: { $0.id.isEmpty }) { Text("请选择分类").tag("") }
+                                    ForEach(destinations) { location in
+                                        Text(verbatim: location.displayName).tag(location.id)
+                                    }
                                 }
-                            }
-                            if let target = report.locations.first(where: { $0.id == category }), let root = target.url {
-                                if target.writable {
+                                if let target = destinations.first(where: { $0.id == category }), let root = target.url {
                                     Text("原件 · \(target.destination?.path ?? "")")
                                     if report.revision != nil {
                                         Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).path)")

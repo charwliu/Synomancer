@@ -590,6 +590,37 @@ struct ReaderLibraryTests {
         let expected = try Data(contentsOf: original)
         precondition(saved == expected)
         print("PASS sibling Inbox publication, existing book references, folder listing and in-place import")
+
+        let source = root.appending(path: "External Books", directoryHint: .isDirectory)
+        try manager.createDirectory(at: source, withIntermediateDirectories: true)
+        let sourceFile = source.appending(path: "External.pdf")
+        try makePDF(sourceFile, pages: 3)
+        try await reopened.addBookCategory("External Books", folder: source, writable: false)
+        let sourceLocations = try await reopened.bookFolderLocations()
+        guard let sourceLocation = sourceLocations.first(where: { !$0.writable }),
+              let sourceListing = try await reopened.bookFolderListing(location: sourceLocation.id),
+              let entry = sourceListing.entries.first else { preconditionFailure("External source is missing") }
+        let destinations = try await reopened.importLocations()
+        precondition(destinations == locations && !sourceListing.writable)
+        let availability = try await reopened.fileAvailability(book.generation)
+        do {
+            try await reopened.locateFile(ReaderImportSource(original), for: availability, revision: false,
+                                          category: sourceLocation.id)
+            preconditionFailure("A read-only source accepted a copy from outside its folder")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        let sourceBook = try await reopened.openBookFolderEntry(entry)
+        let readingURL = try await reopened.originalForReading(sourceBook)
+        precondition(readingURL.resolvingSymlinksInPath() == sourceFile.resolvingSymlinksInPath())
+        let nextWorkspace = root.appending(path: "Next Workspace", directoryHint: .isDirectory)
+        try manager.createDirectory(at: nextWorkspace, withIntermediateDirectories: true)
+        try await reopened.setWorkDirectory(nextWorkspace)
+        let retainedSource = try await reopened.bookFolderLocations().first { $0.id == sourceLocation.id }
+        precondition(retainedSource == sourceLocation)
+        let retainedURL = try await reopened.originalForReading(sourceBook)
+        precondition(retainedURL == readingURL)
+        let sourceContents = try manager.contentsOfDirectory(atPath: source.path)
+        precondition(sourceContents == [sourceFile.lastPathComponent])
+        print("PASS read-only book source stays in place after switching the local work directory")
     }
 
     private static func checkClosedBookGeneration(root: URL, first: URL, second: URL) async throws {
