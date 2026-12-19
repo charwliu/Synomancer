@@ -118,7 +118,7 @@ struct BookTranslationView: View {
                     Button("在设置中选择工作目录…") { openSettings() }
                 }
                 if let workspace {
-                    Text(verbatim: workspace.path).lineLimit(1).truncationMode(.middle).help(workspace.path)
+                    Text(verbatim: workspace.userVisiblePath).lineLimit(1).truncationMode(.middle).help(workspace.userVisiblePath)
                     Button("打开目录") {
                         let access = workspace.startAccessingSecurityScopedResource()
                         defer { if access { workspace.stopAccessingSecurityScopedResource() } }
@@ -250,7 +250,7 @@ struct BookTranslationView: View {
                 ScrollView { Text(verbatim: item.config.glossary) }.frame(maxHeight: 90)
             }
             Text("\(item.blocks.count) 段（含 \(item.blocks.filter { $0.source.isEmpty && $0.issue != nil }.count) 个取文缺项）。")
-            Text(verbatim: workspace.map { "Markdown 工作目录 " + $0.path } ?? "将保存在当前账户的本机数据库。")
+            Text(verbatim: workspace.map { "Markdown 工作目录 " + $0.userVisiblePath } ?? "将保存在当前账户的本机数据库。")
             Toggle("A4 宽行距校阅模板（关闭使用标准模板）", isOn: $spacious)
             Picker("校对计划", selection: $service) {
                 Text("仅本机初译").tag("")
@@ -276,7 +276,7 @@ struct BookTranslationView: View {
                     Button("取消交付") { destination = nil }
                 }
             }
-            Text(verbatim: destination?.path ?? "仅保存译稿，可稍后手动导出。").textSelection(.enabled)
+            Text(verbatim: destination?.userVisiblePath ?? "仅保存译稿，可稍后手动导出。").textSelection(.enabled)
             Text("相同配置定位已有任务。暂停、取消或编译失败需手动重试。").font(.caption)
             HStack {
                 Button("返回") { preview = nil }
