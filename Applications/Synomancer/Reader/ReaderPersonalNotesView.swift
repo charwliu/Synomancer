@@ -1897,7 +1897,7 @@ private final class ReaderStickyWindows: NSObject, NSWindowDelegate {
                             styleMask: [.titled, .closable, .utilityWindow],
                             backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        panel.title = "即时贴"
+        panel.title = String(localized: "即时贴")
         panel.level = pinned ? .floating : .normal
         if let closeButton = panel.standardWindowButton(.closeButton) {
             closeButton.target = self

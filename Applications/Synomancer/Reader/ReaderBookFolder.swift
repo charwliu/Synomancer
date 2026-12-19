@@ -99,6 +99,19 @@ enum ReaderBookFolder {
             case permission = "重新授权"
             case changed = "文件内容已变更"
             case ambiguous = "有多个匹配文件，请手动定位"
+
+            var displayName: String {
+                switch self {
+                case .verified: String(localized: "已核验")
+                case .missing: String(localized: "找不到文件")
+                case .pending: String(localized: "文件尚未同步")
+                case .download: String(localized: "待下载")
+                case .offline: String(localized: "暂时离线")
+                case .permission: String(localized: "重新授权")
+                case .changed: String(localized: "文件内容已变更")
+                case .ambiguous: String(localized: "有多个匹配文件，请手动定位")
+                }
+            }
         }
 
         struct File: Sendable {

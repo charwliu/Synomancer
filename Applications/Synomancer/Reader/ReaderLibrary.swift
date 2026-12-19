@@ -1148,7 +1148,7 @@ actor ReaderLibrary {
         let database = try store()
         var result = try database.categoryLocations()
         if try database.inboxEnabled(), let bookmark = try database.bookFolderBookmark() {
-            result.insert(.init(id: "", name: "Inbox", bookmark: bookmark), at: 0)
+            result.insert(.init(id: "", name: String(localized: "Inbox"), bookmark: bookmark), at: 0)
         }
         return try result.map { value in
             var location = value
@@ -4626,7 +4626,7 @@ actor ReaderLibrary {
 
     static let stickyLimit = 12
     struct StickyLimitReached: LocalizedError {
-        var errorDescription: String? { "请先将旧的即时贴转为笔记或删除，再新建即时贴。" }
+        var errorDescription: String? { String(localized: "请先将旧的即时贴转为笔记或删除，再新建即时贴。") }
     }
 
     static let stickyHeader = "---\nsynomancer-kind: fleeting\n---\n\n"
@@ -4976,7 +4976,7 @@ actor ReaderLibrary {
               !directory.pathComponents.contains("Mobile Documents"),
               !directory.pathComponents.contains("CloudStorage"),
               properties.isUbiquitousItem != true else {
-            throw ReaderFailure.storage("请选择本机或外接磁盘上的工作目录。")
+            throw ReaderFailure.storage(String(localized: "请选择本机或外接磁盘上的工作目录。"))
         }
 
         let partition = partitionRevision
@@ -5009,7 +5009,7 @@ actor ReaderLibrary {
         let categories = try database.categoryLocations()
         let paths = try database.workBookPaths(at: "")
         guard try database.pendingMoves().isEmpty else {
-            throw ReaderFailure.storage("请先完成书籍移动，再切换工作目录。")
+            throw ReaderFailure.storage(String(localized: "请先完成书籍移动，再切换工作目录。"))
         }
         let previousWorkspace = try storedWorkDirectory().map(ReaderImportSource.init)
         defer { withExtendedLifetime(previousWorkspace) {} }
@@ -5056,7 +5056,7 @@ actor ReaderLibrary {
                       try database.categoryLocations() == categories,
                       try database.pendingMoves().isEmpty,
                       try categoryPaths.allSatisfy({ try database.workBookPaths(at: $0.key) == $0.value }) else {
-                    throw ReaderFailure.storage("工作目录内容在切换期间发生变化，请重试。")
+                    throw ReaderFailure.storage(String(localized: "工作目录内容在切换期间发生变化，请重试。"))
                 }
             }
         }
@@ -5150,7 +5150,7 @@ actor ReaderLibrary {
         if kind.isDirectory == true {
             let sourcePath = source.resolvingSymlinksInPath().pathComponents
             guard !destination.resolvingSymlinksInPath().pathComponents.starts(with: sourcePath) else {
-                throw ReaderFailure.storage("新旧工作目录相互嵌套，请选择其他目录。")
+                throw ReaderFailure.storage(String(localized: "新旧工作目录相互嵌套，请选择其他目录。"))
             }
             try manager.createDirectory(at: destination, withIntermediateDirectories: true)
             guard try destination.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
@@ -5166,7 +5166,7 @@ actor ReaderLibrary {
             let target = try destination.resourceValues(forKeys: keys)
             guard target.isRegularFile == true, target.isSymbolicLink != true,
                   manager.contentsEqual(atPath: source.path, andPath: destination.path) else {
-                throw ReaderFailure.storage("目标已有不同内容的同名文件：\(destination.lastPathComponent)")
+                throw ReaderFailure.storage(String(localized: "目标已有不同内容的同名文件：\(destination.lastPathComponent)"))
             }
             return
         }

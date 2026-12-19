@@ -10,7 +10,7 @@
 import SwiftUI
 
 struct SidebarButton: View {
-    var title: String
+    var title: LocalizedStringKey
     var image: String
     var onClick: () -> ()
     

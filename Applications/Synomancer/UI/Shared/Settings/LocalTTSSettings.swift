@@ -27,7 +27,7 @@ struct LocalTTSSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
             #if os(macOS)
             Picker("Reading Engine", selection: $engine) {
-                Text(verbatim: "Native").tag(SpeechEngine.native)
+                Text("Native").tag(SpeechEngine.native)
                 Text(verbatim: "KernStride").tag(SpeechEngine.kernStride)
             }
             if engine == .kernStride {

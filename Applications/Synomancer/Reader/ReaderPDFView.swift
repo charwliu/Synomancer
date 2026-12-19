@@ -123,7 +123,7 @@ private struct ReaderPDFAnnotationStatusButton: View {
         let actionLabel: LocalizedStringKey = completed ? "Mark as Incomplete" : "Mark as Completed"
         let stateLabel: LocalizedStringKey = completed ? "Completed" : "Incomplete"
         Button(action: action) {
-            Text(verbatim: "COMPLETED")
+            Text("COMPLETED")
                 .font(.caption2.weight(.medium))
                 .tracking(0.5)
                 .foregroundStyle(color)

@@ -393,7 +393,7 @@ struct ReaderImportPreview: View {
     @ViewBuilder private var choices: some View {
         if !plan.locations.contains(where: { $0.id.isEmpty }) { Text("请选择目录").tag("") }
         ForEach(plan.locations) { location in
-            Text(verbatim: location.name + (location.url == nil ? "（不可用）" : "")).tag(location.id)
+            Text(verbatim: location.name + (location.url == nil ? String(localized: "（不可用）") : "")).tag(location.id)
         }
     }
 

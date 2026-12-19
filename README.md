@@ -6,6 +6,8 @@
 
 在 Apple Silicon 上运行的阅读、笔记和 AI 应用。SwiftUI 客户端使用 KernStride 进行本地推理，远程文本对话支持 OpenAI 和兼容接口。
 
+界面默认使用简体中文。在「设置 → 通用 → 界面语言」可切换为 English，重新打开 Synomancer 后生效。
+
 ## 功能
 
 - 管理和阅读 PDF、EPUB、MOBI 及无 DRM 的重排型 AZW3，支持续读、书签和批注，并可对扫描版 PDF 运行本地 OCR。

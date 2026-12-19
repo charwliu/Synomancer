@@ -27,6 +27,7 @@ struct SettingsView: View {
     @AppStorage(LocalChatPreferences.temperatureKey) private var localTemperature = LocalChatPreferences.defaultTemperature
     @AppStorage(LocalChatOutputLimit.key) private var localChatOutputLimit = LocalChatOutputLimit.defaultValue
     @AppStorage("appleIntelligenceEffectEnabled") private var intelligenceEffectEnabled = true
+    @AppStorage(AppInterfaceLanguage.preferenceKey) private var interfaceLanguage = AppInterfaceLanguage.defaultValue
     @State private var deleteConversationsDialog = false
     
     @State private var selectedTab = SettingsTab.general
@@ -93,6 +94,16 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("App") {
+                Picker("Interface Language", selection: $interfaceLanguage) {
+                    ForEach(AppInterfaceLanguage.allCases, id: \.self) { language in
+                        Text(verbatim: language.displayName).tag(language)
+                    }
+                }
+                .onChange(of: interfaceLanguage) { _, language in language.prepareForNextLaunch() }
+                if interfaceLanguage != AppInterfaceLanguage.launchLanguage {
+                    Text("Reopen Synomancer to apply the language change.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 TextField("Initials", text: $appUserInitials).autocorrectionDisabled()
                 #if os(iOS)
                 Toggle("Vibrations", isOn: $vibrations)

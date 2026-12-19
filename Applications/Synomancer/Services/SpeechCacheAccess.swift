@@ -61,9 +61,9 @@ enum SpeechCacheAccess {
         } catch {
 #if os(macOS)
             let panel = NSOpenPanel()
-            panel.title = "Authorize HF_HOME"
-            panel.message = "Allow Synomancer to read the shared chat/image/TTS model cache. Select the HF_HOME folder, including its snapshots and blobs."
-            panel.prompt = "Use HF_HOME"
+            panel.title = String(localized: "Authorize HF_HOME")
+            panel.message = String(localized: "Allow Synomancer to read the shared chat/image/TTS model cache. Select the HF_HOME folder, including its snapshots and blobs.")
+            panel.prompt = String(localized: "Use HF_HOME")
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
             panel.allowsMultipleSelection = false
@@ -136,9 +136,9 @@ enum SpeechCacheAccess {
         }
 #if os(macOS)
         let panel = NSOpenPanel()
-        panel.title = "允许写入 HF_HOME"
-        panel.message = "选择 HF_HOME 文件夹，允许 Synomancer 保存下载的模型。现有只读授权不能用于下载。"
-        panel.prompt = "允许下载到此文件夹"
+        panel.title = String(localized: "允许写入 HF_HOME")
+        panel.message = String(localized: "选择 HF_HOME 文件夹，允许 Synomancer 保存下载的模型。现有只读授权不能用于下载。")
+        panel.prompt = String(localized: "允许下载到此文件夹")
         panel.canChooseDirectories = true; panel.canChooseFiles = false
         panel.allowsMultipleSelection = false; panel.canCreateDirectories = true; panel.showsHiddenFiles = true
         panel.directoryURL = URL(fileURLWithPath: current.path, isDirectory: true)

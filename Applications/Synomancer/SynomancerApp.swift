@@ -12,6 +12,14 @@ import AppIntents
 
 
 @main
+enum SynomancerLauncher {
+    @MainActor
+    static func main() {
+        AppInterfaceLanguage.launchLanguage.prepareForNextLaunch()
+        SynomancerApp.main()
+    }
+}
+
 struct SynomancerApp: App {
     @State private var appStore = AppStore.shared
 #if os(macOS)
