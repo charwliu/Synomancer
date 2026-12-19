@@ -301,7 +301,11 @@ struct ReaderLibraryView: View {
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #else
     @State private var showingSettings = false
+    #endif
     @State private var selectingBooks = false
     @State private var selectedBooks: Set<String> = []
     @State private var pdfScriptRequest: ReaderPDFScriptRequest?
@@ -850,7 +854,9 @@ struct ReaderLibraryView: View {
             }
         }
         .sheet(isPresented: $showingBackup) { ReaderBackupView() }
+        #if !os(macOS)
         .sheet(isPresented: $showingSettings) { Settings() }
+        #endif
         .sheet(item: $citedEdition) { presentation in
             ReaderCitedEditionView(presentation: presentation)
         }
@@ -1064,11 +1070,20 @@ struct ReaderLibraryView: View {
 
     private var notesWorkspace: some View {
         ReaderPersonalNotesView(drafts: noteDrafts, requestedNote: $requestedNote,
-                                workspace: usesSeparateReadingPage ? unifiedWorkspace : nil) {
+                                workspace: usesSeparateReadingPage ? unifiedWorkspace : nil,
+                                openSettings: openAppSettings) {
             showShelf(previousShelf)
         }
         .id(cloud.libraryRevision)
         .modifier(ReaderLibraryDrops(handle: handleLibraryDrop, importFiles: importDroppedFiles))
+    }
+
+    private func openAppSettings() {
+        #if os(macOS)
+        openSettings()
+        #else
+        showingSettings = true
+        #endif
     }
 
     private var unifiedWorkspace: ReaderUnifiedNotesWorkspace {
@@ -1076,7 +1091,7 @@ struct ReaderLibraryView: View {
             showsNotes: filter == .notes, column: $libraryCompactColumn,
             libraryNavigation: AnyView(unifiedLibraryNavigation), libraryDetail: AnyView(libraryDetail),
             showNotes: { showShelf(.notes) }, isLibraryTrashSelected: filter == .deleted,
-            openLibraryTrash: { showShelf(.deleted) }, openSettings: { showingSettings = true },
+            openLibraryTrash: { showShelf(.deleted) },
             tab: selection, didOpenNote: { note in readingTabs.openNote(note.id, title: note.displayTitle) },
             didRefreshNotes: { notes in
                 guard !readingTabs.noteTitles.isEmpty else { return }

@@ -72,6 +72,7 @@ struct SynomancerApp: App {
         SwiftUI.Settings {
             Settings()
         }
+        .windowResizability(.contentSize)
 
         Window("Keyboard Shortcuts", id: "keyboard-shortcuts") {
             KeyboardShortcutsDemo()

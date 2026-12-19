@@ -17,27 +17,29 @@ struct OpenAISettings: View {
                 }
             }
             HStack {
-                Button("Add Service") { selectedID = state.add() }
+                Button("Add Service") {
+                    if let id = state.add() {
+                        selectedID = id
+                        applyChanges(to: id)
+                    }
+                }
                 if let selected = selected {
                     Button("Remove Service", role: .destructive) {
-                        state.remove(selected.id)
-                        selectedID = state.services.first?.id
+                        do {
+                            try state.removeAndApply(selected.id)
+                            selectedID = state.services.first?.id
+                            status = ""
+                            refreshModels()
+                        } catch { status = error.localizedDescription }
                     }
                 }
             }.disabled(state.loadError != nil)
             if let selected {
-                OpenAIServiceEditor(state: state, editor: selected)
+                OpenAIServiceEditor(state: state, editor: selected) { applyChanges(to: selected.id) }
                     .id(selected.id)
             }
-            Button("Apply OpenAI Services") {
-                do {
-                    try state.apply()
-                    refreshModels()
-                    status = "Services applied."
-                } catch { status = error.localizedDescription }
-            }.disabled(state.loadError != nil)
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
-            Text("Each service has its own models and Keychain credentials, even when Base URLs match. Changing a URL loads only that service’s key for the destination. Removing a service and applying deletes its saved keys; existing conversations remain.")
+            Text("Each service has its own models and Keychain credentials, even when Base URLs match. Changing a URL loads only that service’s key for the destination. Removing a service deletes its saved keys. Existing conversations remain.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -45,16 +47,28 @@ struct OpenAISettings: View {
     private var selected: OpenAIServiceSettingsState? {
         state.services.first { $0.id == selectedID } ?? state.services.first
     }
+
+    private func applyChanges(to id: String) {
+        do {
+            if try state.applyChanges(to: id) { refreshModels() }
+            status = ""
+        } catch { status = error.localizedDescription }
+    }
 }
 
 private struct OpenAIServiceEditor: View {
     @Bindable var state: OpenAISettingsState
     @Bindable var editor: OpenAIServiceSettingsState
+    let applyChanges: () -> Void
     @State private var status = ""
     @State private var fetching = false
     @State private var availableIDs: [String] = []
     @State private var showModels = false
-    @FocusState private var baseURLFocused: Bool
+    @FocusState private var focusedField: Field?
+
+    private enum Field: Hashable {
+        case name, baseURL, apiKey, models
+    }
 
     var body: some View {
         Group {
@@ -63,8 +77,9 @@ private struct OpenAIServiceEditor: View {
                 TextField("Service name", text: $editor.profile.name)
                     .labelsHidden().textFieldStyle(.roundedBorder).autocorrectionDisabled()
                     .accessibilityLabel("Service name").frame(maxWidth: .infinity)
+                    .focused($focusedField, equals: .name)
             }
-            Toggle("Enable this service", isOn: $editor.profile.enabled)
+            Toggle("Enable this service", isOn: applying($editor.profile.enabled))
             Text("Selecting a model sends conversation text and this service’s key to its configured endpoint. Only use services you trust.")
                 .font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
@@ -72,8 +87,7 @@ private struct OpenAIServiceEditor: View {
                 TextField("https://api.openai.com/v1", text: Binding(get: { editor.profile.baseURL }, set: { editor.editBaseURL($0) }))
                     .labelsHidden().textFieldStyle(.roundedBorder).autocorrectionDisabled()
                     .accessibilityLabel("Base URL").frame(maxWidth: .infinity)
-                    .focused($baseURLFocused)
-                    .onSubmit { editor.finishBaseURLEditing(); baseURLFocused = false }
+                    .focused($focusedField, equals: .baseURL)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
@@ -86,23 +100,28 @@ private struct OpenAIServiceEditor: View {
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                     .accessibilityLabel("API Key (optional for compatible servers)")
                     .frame(maxWidth: .infinity)
+                    .focused($focusedField, equals: .apiKey)
             }
             if let error = editor.keyLoadError { Text(error).font(.caption).foregroundStyle(.red) }
             Link("Get an OpenAI API key", destination: URL(string: "https://platform.openai.com/api-keys")!)
-            Toggle("Use Responses API", isOn: $editor.profile.useResponses)
+            Toggle("Use Responses API", isOn: applying($editor.profile.useResponses))
             Text("Turn it off for services or models that require Chat Completions.")
                 .font(.caption).foregroundStyle(.secondary)
-            Toggle("Send temperature parameter", isOn: $editor.profile.sendTemperature)
+            Toggle("Send temperature parameter", isOn: applying($editor.profile.sendTemperature))
             TextField("Model IDs (one per line)", text: $editor.profile.models, axis: .vertical)
                 .font(.system(.body, design: .monospaced)).lineLimit(1...8).autocorrectionDisabled()
-            Text("Model selections remain drafts until Apply or Save.").font(.caption).foregroundStyle(.secondary)
+                .focused($focusedField, equals: .models)
             Button(fetching ? "Loading…" : "Choose API Models…") { fetch() }
                 .disabled(!editor.profile.enabled || fetching)
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
         }
-        .onChange(of: baseURLFocused) { _, focused in
-            if !focused { editor.finishBaseURLEditing() }
+        .onSubmit {
+            if focusedField != .models { focusedField = nil }
         }
+        .onChange(of: focusedField) { previous, _ in
+            if previous != nil { applyChanges() }
+        }
+        .onDisappear(perform: applyChanges)
         .sheet(isPresented: $showModels) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(editor.profile.name + " Models").font(.headline)
@@ -114,6 +133,7 @@ private struct OpenAIServiceEditor: View {
                                 var ids = Set(editor.profile.modelIDs)
                                 if selected { ids.insert(id) } else { ids.remove(id) }
                                 editor.profile.models = ids.sorted().joined(separator: "\n")
+                                applyChanges()
                             }))
                         }
                     }
@@ -121,6 +141,13 @@ private struct OpenAIServiceEditor: View {
                 Button("Done") { showModels = false }
             }.padding().frame(minWidth: 400, minHeight: 400)
         }
+    }
+
+    private func applying(_ binding: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { binding.wrappedValue }, set: { value in
+            binding.wrappedValue = value
+            applyChanges()
+        })
     }
 
     private func fetch() {

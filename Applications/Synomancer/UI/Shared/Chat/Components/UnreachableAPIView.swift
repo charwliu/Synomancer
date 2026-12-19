@@ -8,7 +8,11 @@
 import SwiftUI
 
 struct UnreachableAPIView: View {
-    @State var showSettings = false
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #else
+    @State private var showSettings = false
+    #endif
     
     var body: some View {
         HStack {
@@ -25,7 +29,13 @@ struct UnreachableAPIView: View {
             Image(systemName: "externaldrive")
                 .padding(.horizontal)
             
-            Button(action: {showSettings.toggle()}) {
+            Button {
+                #if os(macOS)
+                openSettings()
+                #else
+                showSettings = true
+                #endif
+            } label: {
                 Text("Settings")
                     .foregroundStyle(Color.white)
                     .fontWeight(.semibold)
@@ -39,9 +49,9 @@ struct UnreachableAPIView: View {
         .background(Color(.pink).opacity(0.2))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .padding()
-       .sheet(isPresented: $showSettings) {
-           Settings()
-       }
+        #if !os(macOS)
+        .sheet(isPresented: $showSettings) { Settings() }
+        #endif
     }
 }
 

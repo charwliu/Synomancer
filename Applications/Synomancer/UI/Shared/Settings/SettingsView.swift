@@ -10,7 +10,7 @@ import SwiftUI
 import AVFoundation
 
 struct SettingsView: View {
-    @Environment(\.presentationMode) var presentationMode
+    @Environment(\.dismiss) private var dismiss
     @Binding var systemPrompt: String
     @Binding var vibrations: Bool
     @Binding var colorScheme: AppColorScheme
@@ -18,7 +18,6 @@ struct SettingsView: View {
     @Binding var appUserInitials: String
     @Binding var voiceIdentifier: String
     var openAISettings: OpenAISettingsState
-    var save: () -> ()
     var refreshModels: () -> ()
     var deleteAll: () -> ()
     var localModels: [LanguageModelSD]
@@ -31,7 +30,6 @@ struct SettingsView: View {
     @AppStorage("appleIntelligenceEffectEnabled") private var intelligenceEffectEnabled = true
     @State private var deleteConversationsDialog = false
     
-    var saveError: String?
     @State private var selectedTab = SettingsTab.general
 
     private enum SettingsTab: Hashable {
@@ -40,24 +38,21 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button("Cancel") { presentationMode.wrappedValue.dismiss() }
-                    .frame(width: 70, alignment: .leading)
-                Spacer()
-                Text("Settings").font(.headline)
-                Spacer()
-                Button("Save", action: save).frame(width: 70, alignment: .trailing)
-            }.padding()
-
-            if let saveError {
-                Text(saveError).font(.caption).foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.bottom, 8)
-            }
+            #if !os(macOS)
+            Text("Settings").font(.headline)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
+                    Button("Done") { dismiss() }
+                }
+                .padding()
+            #endif
 
             TabView(selection: $selectedTab) {
                 generalSettings
                     .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
                 Form {
+                    ReaderNoteConnectionSettings(account: ReaderCloudController.shared.libraryRevision)
+                        .id(ReaderCloudController.shared.libraryRevision)
                     ReaderCloudSettingsView()
                     #if os(macOS)
                     BookTeXSettings()
@@ -205,7 +200,6 @@ struct SettingsView: View {
         appUserInitials: .constant("AM"),
         voiceIdentifier: .constant("sample"),
         openAISettings: OpenAISettingsState(),
-        save: {},
         refreshModels: {},
         deleteAll: {},
         localModels: LanguageModelSD.sample,

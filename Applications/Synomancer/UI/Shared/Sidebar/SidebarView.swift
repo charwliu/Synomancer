@@ -18,15 +18,21 @@ struct SidebarView: View {
     @State private var showArchives = false
     @State private var showCodeReview = false
     @State private var showResearch = false
-    @State var showSettings = false
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #else
+    @State private var showSettings = false
+    #endif
     @State var showCompletions = false
     @State var showKeyboardShortcutas = false
     
     private func onSettingsTap() {
-        Task {
-            showSettings.toggle()
-            await Haptics.shared.mediumTap()
-        }
+        #if os(macOS)
+        openSettings()
+        #else
+        showSettings = true
+        #endif
+        Task { await Haptics.shared.mediumTap() }
     }
     
     var body: some View {
@@ -67,9 +73,11 @@ struct SidebarView: View {
             
         }
         .padding()
+        #if !os(macOS)
         .sheet(isPresented: $showSettings) {
             Settings()
         }
+        #endif
 #if os(macOS)
         .sheet(isPresented: $showCompletions) {
             CompletionsEditor()

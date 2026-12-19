@@ -149,7 +149,7 @@ final class OpenAIServiceSettingsState: Identifiable {
     func saveKey() throws {
         let endpoint = try OpenAIConfiguration.normalizedBaseURL(profile.baseURL)
         // A failed read must not turn an untouched empty field into a Keychain deletion.
-        if apiKey != (originalKey ?? "") {
+        if hasKeyChanges {
             let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             try writeKey(key, OpenAIConfiguration.keychainAccount(serviceID: id, baseURL: endpoint))
             originalKey = key
@@ -157,6 +157,8 @@ final class OpenAIServiceSettingsState: Identifiable {
             keyLoadError = nil
         }
     }
+
+    var hasKeyChanges: Bool { apiKey != (originalKey ?? "") }
 }
 
 @Observable @MainActor
@@ -167,7 +169,7 @@ final class OpenAISettingsState {
     @ObservationIgnored private let readKey: (String) throws -> String
     @ObservationIgnored private let writeKey: (String, String) throws -> Void
     @ObservationIgnored private let deleteKeys: (String) throws -> Void
-    @ObservationIgnored private var savedIDs = Set<String>()
+    @ObservationIgnored private var savedProfiles: [OpenAIService] = []
     @ObservationIgnored private var loaded = false
 
     init(preferences: UserDefaults = .standard,
@@ -185,7 +187,7 @@ final class OpenAISettingsState {
         do {
             let profiles = try OpenAIServices.load(in: preferences)
             services = profiles.map { OpenAIServiceSettingsState(profile: $0, readKey: readKey, writeKey: writeKey) }
-            savedIDs = Set(profiles.map(\.id))
+            savedProfiles = profiles
             loaded = true
         } catch { loadError = error.localizedDescription }
     }
@@ -202,16 +204,42 @@ final class OpenAISettingsState {
     func remove(_ id: String) { services.removeAll { $0.id == id } }
 
     func apply() throws {
+        try persist(services.map(\.profile), editors: services)
+    }
+
+    func applyChanges(to id: String) throws -> Bool {
+        guard let editor = services.first(where: { $0.id == id }) else { return false }
+        var profiles = savedProfiles
+        if let index = profiles.firstIndex(where: { $0.id == id }) {
+            guard editor.profile != profiles[index] || editor.hasKeyChanges else { return false }
+            profiles[index] = editor.profile
+        } else {
+            profiles.append(editor.profile)
+        }
+        try persist(profiles, editors: [editor])
+        return true
+    }
+
+    func removeAndApply(_ id: String) throws {
+        if savedProfiles.contains(where: { $0.id == id }) {
+            try persist(savedProfiles.filter { $0.id != id }, editors: [])
+        }
+        remove(id)
+    }
+
+    private func persist(_ draftProfiles: [OpenAIService], editors: [OpenAIServiceSettingsState]) throws {
         guard loaded, loadError == nil else {
             throw OpenAIError.message(loadError ?? "OpenAI services have not finished loading.")
         }
-        let profiles = try OpenAIServices.validated(services.map(\.profile))
+        let profiles = try OpenAIServices.validated(draftProfiles)
         // Validate every draft before any Keychain mutation or metadata publication.
-        for service in services { try service.validateKey() }
-        for service in services { try service.saveKey() }
-        for removed in savedIDs.subtracting(profiles.map(\.id)) { try deleteKeys(removed) }
+        for editor in editors { try editor.validateKey() }
+        for editor in editors { try editor.saveKey() }
+        for removed in Set(savedProfiles.map(\.id)).subtracting(profiles.map(\.id)) { try deleteKeys(removed) }
         try OpenAIServices.save(profiles, in: preferences)
-        for (editor, profile) in zip(services, profiles) { editor.profile = profile }
-        savedIDs = Set(profiles.map(\.id))
+        for editor in editors {
+            if let profile = profiles.first(where: { $0.id == editor.id }) { editor.profile = profile }
+        }
+        savedProfiles = profiles
     }
 }

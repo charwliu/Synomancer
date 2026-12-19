@@ -18,7 +18,6 @@ struct ReaderUnifiedNotesWorkspace {
     let showNotes: () -> Void
     let isLibraryTrashSelected: Bool
     let openLibraryTrash: () -> Void
-    let openSettings: () -> Void
     let tab: ReaderTabs.Selection
     let didOpenNote: (ReaderPersonalNote) -> Void
     let didRefreshNotes: ([ReaderPersonalNote]) -> Void
@@ -57,10 +56,8 @@ struct ReaderPersonalNotesView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var library: ReaderLibrary?
     @State private var markdownFolder: URL?
-    @State private var choosingMarkdownFolder = false
     @State private var workspaceIssue: String?
     @State private var githubBinding: ReaderGitHubBinding?
-    @State private var showingGitHubSettings = false
     @State private var githubSyncing = false
     @State private var githubStatus: String?
     @State private var lastGitHubSync = Date.distantPast
@@ -93,6 +90,7 @@ struct ReaderPersonalNotesView: View {
     let drafts: ReaderNoteDrafts
     @Binding var requestedNote: UUID?
     var workspace: ReaderUnifiedNotesWorkspace? = nil
+    let openSettings: () -> Void
     let returnToLibrary: () -> Void
     @State private var error: String?
     @State private var creating = false
@@ -219,21 +217,10 @@ struct ReaderPersonalNotesView: View {
                 catch { return }
             }
         }
-        .sheet(isPresented: $showingGitHubSettings) {
-            if let library {
-                ReaderGitHubNotesSettings(library: library, existing: githubBinding) { binding in
-                    githubBinding = binding
-                    githubStatus = nil
-                    lastGitHubSync = .distantPast
-                }
-            }
-        }
-        .fileImporter(isPresented: $choosingMarkdownFolder, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case .success(let folder):
-                Task { await linkMarkdownFolder(folder) }
-            case .failure(let error):
-                workspaceIssue = error.localizedDescription
+        .onReceive(NotificationCenter.default.publisher(for: .readerNoteConnectionsChanged)) { _ in
+            Task {
+                await readGitHubBinding()
+                await readMarkdownFolder()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
@@ -445,7 +432,6 @@ struct ReaderPersonalNotesView: View {
                     Button("New Tag", systemImage: "plus") { tagRequest = .init() }
                         .disabled(library == nil)
                 }
-                workspaceMenus
             }
         }
         .listStyle(.sidebar)
@@ -456,7 +442,7 @@ struct ReaderPersonalNotesView: View {
             ReaderSidebarFooter(isTrashSelected: workspace.showsNotes
                                 ? scope == .recentlyDeleted : workspace.isLibraryTrashSelected,
                                 openTrash: workspace.showsNotes ? openNotesTrash : workspace.openLibraryTrash,
-                                openSettings: workspace.openSettings)
+                                openSettings: openSettings)
         }
     }
 
@@ -493,14 +479,14 @@ struct ReaderPersonalNotesView: View {
                         .disabled(library == nil)
                 }
             }
-            workspaceMenus
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             newNoteButton.padding(10).frame(maxWidth: .infinity)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { notesSyncStatus }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ReaderSidebarFooter(isTrashSelected: scope == .recentlyDeleted, openTrash: openNotesTrash)
+            ReaderSidebarFooter(isTrashSelected: scope == .recentlyDeleted, openTrash: openNotesTrash,
+                                openSettings: openSettings)
         }
     }
 
@@ -567,18 +553,6 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
-    @ViewBuilder
-    private var workspaceMenus: some View {
-        markdownFolderMenu
-        githubMenu
-        if let githubStatus {
-            Text(githubStatus).font(.caption).foregroundStyle(.secondary)
-        }
-        if let workspaceIssue {
-            Text(workspaceIssue).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-    }
-
     private var newNoteButton: some View {
         Button {
             workspace?.showNotes()
@@ -593,16 +567,42 @@ struct ReaderPersonalNotesView: View {
     }
 
     private var notesSyncStatus: some View {
-        HStack {
-            Text(syncStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            Spacer(minLength: 4)
-            if cloud.enabled {
-                Button { cloud.syncNow() } label: {
-                    Label("Sync Now", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(syncStatus).lineLimit(2)
+                Spacer(minLength: 4)
+                if githubBinding != nil || markdownFolder != nil {
+                    Menu("Sync Now", systemImage: "arrow.clockwise") {
+                        if cloud.enabled {
+                            Button("Sync iCloud Now", systemImage: "icloud", action: cloud.syncNow)
+                                .disabled(cloud.isSyncing)
+                        }
+                        if githubBinding != nil {
+                            Button("Sync GitHub Now", systemImage: "arrow.clockwise") {
+                                Task { await synchronizeGitHub() }
+                            }
+                            .disabled(githubSyncing)
+                        }
+                        if markdownFolder != nil {
+                            Button("Check for External Edits", systemImage: "folder") {
+                                Task { await reconcileMarkdownFolder() }
+                            }
+                            .disabled(refreshingWorkspace)
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                } else if cloud.enabled {
+                    Button { cloud.syncNow() } label: {
+                        Label("Sync Now", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                    }
+                    .disabled(cloud.isSyncing)
                 }
-                .disabled(cloud.isSyncing)
             }
+            if let githubStatus { Text(verbatim: githubStatus) }
+            if let workspaceIssue { Text(verbatim: workspaceIssue).textSelection(.enabled) }
         }
+        .font(.caption)
+        .foregroundStyle(.secondary)
         .padding(10)
         .background(.bar)
     }
@@ -652,49 +652,6 @@ struct ReaderPersonalNotesView: View {
             }
             .listStyle(.plain)
         }
-    }
-
-    private var githubMenu: some View {
-        Menu("GitHub", systemImage: "point.3.connected.trianglepath.dotted") {
-            if let githubBinding {
-                Text(githubBinding.name)
-                Button("Sync GitHub Now", systemImage: "arrow.clockwise") {
-                    Task { await synchronizeGitHub() }
-                }
-                .disabled(githubSyncing)
-            }
-            Button("GitHub Settings…", systemImage: "gear") { showingGitHubSettings = true }
-        }
-        .disabled(library == nil)
-    }
-
-    private var markdownFolderMenu: some View {
-        Menu("Markdown Folder", systemImage: markdownFolder == nil ? "folder.badge.plus" : "folder") {
-            if let markdownFolder {
-                Text(markdownFolder.lastPathComponent)
-                Button("Check for External Edits", systemImage: "arrow.clockwise") {
-                    Task { await reconcileMarkdownFolder() }
-                }
-                .disabled(refreshingWorkspace)
-                #if os(macOS)
-                Button("Show in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([markdownFolder])
-                }
-                #endif
-                if let selection, notes.first(where: { $0.id == selection })?.current.isPrivate == false {
-                    Button("Copy Markdown Filename", systemImage: "document.on.document") {
-                        Clipboard.shared.setString(ReaderMarkdownWorkspace.filename(for: selection))
-                    }
-                }
-                Divider()
-                Button("Disconnect Folder") { Task { await linkMarkdownFolder(nil) } }
-            }
-            Button(markdownFolder == nil ? "Choose Writable Folder…" : "Change Folder…") {
-                choosingMarkdownFolder = true
-            }
-        }
-        .help("Edit Markdown files in another app or with a script")
-        .disabled(library == nil)
     }
 
     private var inboxFilters: some View {
@@ -747,8 +704,6 @@ struct ReaderPersonalNotesView: View {
                 }
                 .labelStyle(.iconOnly)
                 if horizontalSizeClass == .compact {
-                    markdownFolderMenu.labelStyle(.iconOnly)
-                    githubMenu.labelStyle(.iconOnly)
                     Button { createNote() } label: {
                         Label("New Note", systemImage: "square.and.pencil").labelStyle(.iconOnly)
                     }
@@ -1331,7 +1286,7 @@ struct ReaderPersonalNotesView: View {
             let library = try await ReaderLibrary.shared.currentLibrary()
             guard !Task.isCancelled, account == cloud.libraryRevision else { return }
             self.library = library
-            githubBinding = try await library.githubNotesBinding()
+            await readGitHubBinding()
             await readMarkdownFolder()
             if notesAreActive && markdownFolder != nil { await reconcileMarkdownFolder() }
             await refresh()
@@ -1340,12 +1295,27 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    private func readGitHubBinding() async {
+        guard let library else { return }
+        let account = cloud.libraryRevision
+        do {
+            let binding = try await library.githubNotesBinding()
+            guard !Task.isCancelled, account == cloud.libraryRevision, githubBinding != binding else { return }
+            githubBinding = binding
+            githubStatus = nil
+            lastGitHubSync = .distantPast
+        } catch {
+            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+            githubStatus = error.localizedDescription
+        }
+    }
+
     private func synchronizeGitHub() async {
         guard let library, let binding = githubBinding, !githubSyncing else { return }
         githubSyncing = true
         defer {
             githubSyncing = false
-            lastGitHubSync = .now
+            if githubBinding == binding { lastGitHubSync = .now }
         }
         let account = cloud.libraryRevision
         githubStatus = String(localized: "Syncing GitHub…")
@@ -1395,23 +1365,15 @@ struct ReaderPersonalNotesView: View {
 
     private func readMarkdownFolder() async {
         guard let library else { return }
+        let account = cloud.libraryRevision
         do {
             let folder = try await library.markdownWorkspaceFolder()
-            if !Task.isCancelled { markdownFolder = folder }
+            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+            if markdownFolder != folder { workspaceIssue = nil }
+            markdownFolder = folder
         } catch {
-            if !Task.isCancelled { workspaceIssue = error.localizedDescription }
-        }
-    }
-
-    private func linkMarkdownFolder(_ folder: URL?) async {
-        guard let library else { return }
-        do {
-            if let folder { try await library.linkMarkdownWorkspace(folder) }
-            else { try await library.unlinkMarkdownWorkspace() }
-            workspaceIssue = nil
-            await readMarkdownFolder()
-            if folder != nil { await reconcileMarkdownFolder() }
-        } catch {
+            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+            markdownFolder = nil
             workspaceIssue = error.localizedDescription
         }
     }

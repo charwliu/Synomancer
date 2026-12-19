@@ -101,9 +101,44 @@ enum OpenAIServiceTests {
         precondition(invalid.loadError != nil && invalid.add() == nil)
         do { try invalid.apply(); preconditionFailure("Corrupt registry replaced") } catch { }
         precondition(preferences.data(forKey: OpenAIServices.preferencesKey) == corrupt)
+        try automaticApplyTests()
         try deferredURLTests()
         try confirmedGenerationEndpointTests()
         print("PASS: multi-service migration/reload, same-URL independent keys, renames, invalid/duplicate drafts, disable/remove without fallback, no credentials in preferences")
+    }
+
+    private static func automaticApplyTests() throws {
+        let suite = "Synomancer.AutomaticApplyTest." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        var writes = 0
+        var deleted: [String] = []
+        let state = OpenAISettingsState(preferences: preferences, readKey: { _ in "" },
+            writeKey: { _, _ in writes += 1 }, deleteKeys: { deleted.append($0) })
+        state.load()
+        let original = state.services[0]
+        let newID = state.add()!
+        let added = state.services[1]
+        let inserted = try state.applyChanges(to: newID)
+        precondition(inserted)
+
+        original.editBaseURL("https://fixture.invalid/v1?invalid=1")
+        added.profile.name = "Auto-applied"
+        added.apiKey = "fixture-only"
+        let edited = try state.applyChanges(to: newID)
+        let unchanged = try state.applyChanges(to: newID)
+        let saved = try OpenAIServices.load(in: preferences)
+        precondition(edited && !unchanged && writes == 1)
+        precondition(saved[0].baseURL == OpenAIConfiguration.officialBaseURL.absoluteString)
+        precondition(saved[1].name == "Auto-applied")
+        do {
+            _ = try state.applyChanges(to: original.id)
+            preconditionFailure("An invalid endpoint was automatically applied")
+        } catch {}
+        try state.removeAndApply(newID)
+        let remaining = try OpenAIServices.load(in: preferences)
+        precondition(deleted == [newID] && remaining.map(\.id) == [original.id])
+        print("PASS: automatic settings applied valid services independently, skipped unchanged values and removed credentials")
     }
 
     private static func confirmedGenerationEndpointTests() throws {

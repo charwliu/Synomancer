@@ -15,16 +15,16 @@
 3. 官方接口从 [OpenAI Platform](https://platform.openai.com/api-keys) 获取密钥；
    兼容服务填写该服务自己的 API Key，无需认证的服务可以留空。
 4. 在 **Model IDs** 中每行填写一个模型 ID，或点击 **Choose API Models…** 从当前服务获取列表。
-   请选择支持文本生成及所选 API 模式的模型。选择器中的 **Done** 返回设置，选择仍为草稿。
+   请选择支持文本生成及所选 API 模式的模型。选择器中的 **Done** 返回设置。
 5. 默认启用 **Use Responses API**；只支持 Chat Completions 的服务关闭此选项。
    **Send temperature parameter** 也按服务独立设置，默认关闭。
-6. 点击 **Apply OpenAI Services**（或设置页的 Save）保存全部草稿。
+6. 开关和模型选择立即生效。文本字段在结束编辑或关闭设置窗口时自动应用。
    聊天模型菜单显示 `服务名称 · 模型ID`；不同服务可以配置相同模型 ID，路由不会混淆。
-   **Choose API Models…** 使用当前服务草稿中的地址与密钥读取列表，不会顺带应用其他配置。
+   **Choose API Models…** 使用当前服务中填写的地址与密钥读取列表。
 
 模型列表和生成请求使用同一服务的 Base URL。远程地址要求 HTTPS；仅 `localhost`、
 IPv4 `127/8` 和 IPv6 `::1` loopback 服务允许 HTTP。地址不能包含用户名、密码、
-查询参数或片段；任何服务的无效草稿都会阻止应用，不会写入偏好设置或改动密钥。
+查询参数或片段。无效的设置会显示错误，该服务继续使用上次保存的配置。
 服务必须提供最终 API 根地址：请求不跟随 HTTP 重定向，避免转发认证或聊天内容。
 
 API Key 仅保存在 Keychain，不写入 UserDefaults、聊天数据库、导出会话或源码。

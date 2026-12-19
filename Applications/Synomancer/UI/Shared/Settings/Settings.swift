@@ -12,7 +12,6 @@ import Combine
 struct Settings: View {
     var languageModelStore = LanguageModelStore.shared
     var conversationStore = ConversationStore.shared
-    var swiftDataService = SwiftDataService.shared
 
     @AppStorage("systemPrompt") private var systemPrompt: String = ""
     @AppStorage("vibrations") private var vibrations: Bool = true
@@ -23,36 +22,27 @@ struct Settings: View {
 
     @StateObject private var speechSynthesiser = SpeechSynthesizer.shared
 
-    @Environment(\.presentationMode) var presentationMode
-
     private let timer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
     @State private var cancellable: AnyCancellable?
     @State private var openAISettings = OpenAISettingsState()
-    @State private var saveError: String?
-
-    private func save() {
-        saveError = nil
-        do {
-            // A failed Keychain read must not turn an untouched empty field into deletion.
-            try openAISettings.apply()
-        } catch {
-            saveError = error.localizedDescription
-            AppStore.shared.uiLog(message: error.localizedDescription, status: .error)
-            return
-        }
-        Task {
-            await Haptics.shared.mediumTap()
-            do { try await languageModelStore.loadModels() }
-            catch { AppStore.shared.uiLog(message: error.localizedDescription, status: .error) }
-        }
-        presentationMode.wrappedValue.dismiss()
-    }
 
     private func refreshModels() {
         Task {
             do { try await languageModelStore.loadModels() }
             catch { AppStore.shared.uiLog(message: error.localizedDescription, status: .error) }
         }
+    }
+
+    private func applyPendingOpenAIChanges() {
+        var changed = false
+        for service in openAISettings.services {
+            do {
+                if try openAISettings.applyChanges(to: service.id) { changed = true }
+            } catch {
+                AppStore.shared.uiLog(message: error.localizedDescription, status: .error)
+            }
+        }
+        if changed { refreshModels() }
     }
 
     private func deleteAll() {
@@ -71,15 +61,14 @@ struct Settings: View {
             appUserInitials: $appUserInitials,
             voiceIdentifier: $voiceIdentifier,
             openAISettings: openAISettings,
-            save: save,
             refreshModels: refreshModels,
             deleteAll: deleteAll,
             localModels: languageModelStore.models,
-            voices: speechSynthesiser.voices,
-            saveError: saveError
+            voices: speechSynthesiser.voices
         )
         #if os(macOS)
-        .frame(minWidth: 640, idealWidth: 760, maxWidth: 900, minHeight: 620, idealHeight: 760)
+        .frame(width: 760, height: 620)
+        .background(SettingsWindowControls(onClose: applyPendingOpenAIChanges))
         #else
         .frame(maxWidth: 700)
         #endif
@@ -99,10 +88,46 @@ struct Settings: View {
             }
         }
         .onDisappear {
+            #if !os(macOS)
+            applyPendingOpenAIChanges()
+            #endif
             cancellable?.cancel()
         }
     }
 }
+
+#if os(macOS)
+private struct SettingsWindowControls: NSViewRepresentable {
+    let onClose: () -> Void
+
+    func makeNSView(context: Context) -> WindowObserver {
+        let view = WindowObserver()
+        view.onClose = onClose
+        return view
+    }
+
+    func updateNSView(_ view: WindowObserver, context: Context) {
+        view.onClose = onClose
+    }
+
+    final class WindowObserver: NSView {
+        var onClose: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+            guard let window else { return }
+            window.styleMask.subtract([.miniaturizable, .resizable])
+            window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
+            window.standardWindowButton(.zoomButton)?.isEnabled = false
+            NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose),
+                                                   name: NSWindow.willCloseNotification, object: window)
+        }
+
+        @objc private func windowWillClose(_ notification: Notification) { onClose?() }
+    }
+}
+#endif
 
 #Preview {
     Settings()
