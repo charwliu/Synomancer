@@ -269,6 +269,12 @@ struct ReaderLibraryTests {
             try await checkLinkedBookFolder(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--work-inbox" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkWorkInbox(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-group" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -541,6 +547,43 @@ struct ReaderLibraryTests {
         try checkSearchablePDF(second)
         try checkAuthoredPDFNoteAppearance(in: temporary)
         print("Reader library, deletion generations, search, backup, CloudKit journal and PDF checks passed")
+    }
+
+    private static func checkWorkInbox(in root: URL) async throws {
+        let manager = FileManager.default
+        let workspace = root.appending(path: "Workspace", directoryHint: .isDirectory)
+        let localLibrary = root.appending(path: "Library", directoryHint: .isDirectory)
+        try manager.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let original = root.appending(path: "Existing.pdf")
+        try makePDF(original, pages: 2)
+        let initial = ReaderLibrary(root: localLibrary)
+        try await initial.setWorkDirectory(workspace)
+        let inbox = workspace.appending(path: "Inbox", directoryHint: .isDirectory)
+        let books = workspace.appending(path: "Books", directoryHint: .isDirectory)
+        let legacy = books.appending(path: "Inbox", directoryHint: .isDirectory)
+        let book = try await initial.importBook(from: original)
+        let initialFile = try await initial.file(for: book)
+        precondition(initialFile.standardizedFileURL.path == inbox.appending(path: "Existing.pdf").standardizedFileURL.path)
+        // Reconstruct the previous on-disk layout while leaving its persisted book reference intact.
+        try manager.moveItem(at: inbox, to: legacy)
+        let reopened = ReaderLibrary(root: localLibrary)
+        let migrated = try await reopened.file(for: book)
+        precondition(migrated == initialFile && !manager.fileExists(atPath: legacy.path))
+        let inboxComponents = inbox.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let locations = try await reopened.importLocations()
+        let destination = locations.first?.destination?.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        precondition(destination == inboxComponents)
+        let listing = try await reopened.bookFolderListing()
+        precondition(listing?.entries.count == 1 && listing?.entries.first?.inInbox == true)
+        let scanned = listing?.entries.first.flatMap { listing?.url(for: $0) }
+        precondition(scanned == initialFile)
+        let plan = try await reopened.previewImports([ReaderImportSource(initialFile)])
+        let registered = plan?.items.first?.inPlace?.destination?.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        precondition(registered == inboxComponents)
+        let saved = try Data(contentsOf: migrated)
+        let expected = try Data(contentsOf: original)
+        precondition(saved == expected)
+        print("PASS sibling Inbox publication, existing book references, folder listing and in-place import")
     }
 
     private static func checkClosedBookGeneration(root: URL, first: URL, second: URL) async throws {

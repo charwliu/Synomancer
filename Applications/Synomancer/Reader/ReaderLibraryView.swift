@@ -331,7 +331,8 @@ struct ReaderLibraryView: View {
     @State private var previewOpening = false
     @State private var approvedImports: (ReaderBookFolder.Plan, [UUID: String], Set<UUID>)?
     @State private var setupBatch: ImportBatch?
-    @State private var choosingShelf = false
+    @State private var importsAwaitingWorkDirectory = [ImportBatch]()
+    @State private var openingWorkDirectorySettings = false
     @State private var importTask: Task<Void, Never>?
     @State private var directOpenTask: Task<Void, Never>?
     @State private var importFailure: ImportFailure?
@@ -525,34 +526,30 @@ struct ReaderLibraryView: View {
             .onChange(of: presentation.generation, initial: true) { openPendingBooks() }
             .onChange(of: snapshotRevision) { openPendingBooks() }
             .onDisappear { directOpenTask?.cancel() }
-            .sheet(item: $setupBatch, onDismiss: resumeImports) { batch in
+            .sheet(item: $setupBatch, onDismiss: {
+                if openingWorkDirectorySettings {
+                    openingWorkDirectorySettings = false
+                    openAppSettings()
+                } else {
+                    resumeImports()
+                }
+            }) { batch in
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("设置收书目录").font(.headline)
-                    Text("请选择可写主目录。新书将存入其中的 Inbox 文件夹，确认导入前可核对位置。")
-                    Button("选择主目录…") { choosingShelf = true }
+                    Text("设置工作目录").font(.headline)
+                    Text("请在「设置 → 书库」选择本地工作目录。设置完成后将继续导入。")
+                    Button("打开设置…") {
+                        importsAwaitingWorkDirectory.append(batch)
+                        openingWorkDirectorySettings = true
+                        setupBatch = nil
+                    }
                     Button("取消", role: .cancel) { setupBatch = nil }
                 }
                 .padding()
-                .fileImporter(isPresented: $choosingShelf, allowedContentTypes: [.folder]) { result in
-                    guard setupBatch?.id == batch.id else { return }
-                    let account = cloud.libraryRevision
-                    importTask = Task {
-                        defer { importTask = nil; setupBatch = nil }
-                        do {
-                            try Task.checkCancellation()
-                            guard account == cloud.libraryRevision else { return }
-                            try await ReaderLibrary.shared.linkBookFolder(result.get(), writable: true)
-                            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
-                            pendingImports.insert(batch, at: 0)
-                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                        } catch {
-                            if !Task.isCancelled && account == cloud.libraryRevision {
-                                importFailure = .init(messages: [error.localizedDescription], retry: batch.sources,
-                                                      opening: batch.opening, requiresLocation: true)
-                            }
-                        }
-                    }
-                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .readerWorkDirectoryChanged)) { _ in
+                pendingImports.insert(contentsOf: importsAwaitingWorkDirectory, at: 0)
+                importsAwaitingWorkDirectory.removeAll()
+                resumeImports()
             }
             .sheet(item: $importPreview, onDismiss: resumeImports) { plan in
                 ReaderImportPreview(plan: plan, opening: previewOpening) { choices, moving in
@@ -796,7 +793,8 @@ struct ReaderLibraryView: View {
         directOpenTask?.cancel()
         pendingImports.removeAll()
         setupBatch = nil
-        choosingShelf = false
+        importsAwaitingWorkDirectory.removeAll()
+        openingWorkDirectorySettings = false
         approvedImports = nil
         importPreview = nil
         shelfDrafts = ReaderShelfDrafts()
@@ -1049,17 +1047,8 @@ struct ReaderLibraryView: View {
     private func importComparison(_ source: ReaderImportSource) async throws -> ReaderBook {
         let revision = cloud.libraryRevision
         if try await ReaderLibrary.shared.importLocations().isEmpty {
-            let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            panel.canCreateDirectories = true
-            panel.message = "选择用于保存对照书籍的主目录"
-            guard await panel.begin() == .OK, let folder = panel.url, revision == cloud.libraryRevision else {
-                throw CancellationError()
-            }
-            try await ReaderLibrary.shared.linkBookFolder(folder, writable: true)
-            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            openAppSettings()
+            throw ReaderFailure.storage("请在「设置 → 书库」选择工作目录，再导入对照书籍。")
         }
         let book = try await ReaderLibrary.shared.importBook(from: source)
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
@@ -1258,7 +1247,8 @@ struct ReaderLibraryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if filter == .bookFolder {
             if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
-                ReaderBookFolderView(library: library, query: query, formatFilter: formatFilter) { book in
+                ReaderBookFolderView(library: library, query: query, formatFilter: formatFilter,
+                                     openSettings: openAppSettings) { book in
                     guard account == cloud.libraryRevision else { return }
                     open(book)
                     perform {}
@@ -1412,7 +1402,7 @@ struct ReaderLibraryView: View {
                 showingSync.toggle()
             }
             .popover(isPresented: $showingSync) {
-                ReaderCloudSettingsView()
+                ReaderCloudSettingsView(showsWorkDirectory: false)
                     .padding()
                     .frame(width: 320)
             }

@@ -193,6 +193,10 @@ final class ReaderDatabase {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 bookmark BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reader_work_directory (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                bookmark BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_markdown_files (
                 note_id TEXT PRIMARY KEY NOT NULL,
                 revision_id TEXT,
@@ -410,6 +414,70 @@ final class ReaderDatabase {
             default: throw failure
             }
         }
+    }
+
+    func workDirectoryBookmark() throws -> Data? {
+        try withStatement("SELECT bookmark FROM reader_work_directory WHERE id = 1") {
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return data($0, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+    }
+
+    func setWorkDirectory(_ root: Data, books: Data, notes: Data, categories: [String: Data],
+                          preserveNoteFiles: Bool, validate: () throws -> Void) throws {
+        try transaction {
+            try validate()
+            for (table, bookmark) in [("reader_work_directory", root), ("reader_book_folder", books),
+                                      ("reader_markdown_folder", notes)] {
+                try withStatement("INSERT OR REPLACE INTO \(table) (id, bookmark) VALUES (1, ?)") {
+                    try bind(bookmark, at: 1, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+            }
+            for (id, bookmark) in categories {
+                try withStatement("UPDATE reader_book_locations SET bookmark = ? WHERE id = ?") {
+                    try bind(bookmark, at: 1, $0)
+                    try bind(id, at: 2, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+            }
+            try execute("INSERT OR IGNORE INTO reader_inbox_config VALUES (1)")
+            if !preserveNoteFiles { try execute("DELETE FROM reader_markdown_files") }
+        }
+    }
+
+    func workBookPaths(at location: String) throws -> Set<String> {
+        var paths = Set<String>()
+        for key in try bookFolderOwners().keys {
+            let reference = try ReaderBookFolder.Reference(key: key)
+            if reference.location == location { paths.insert(reference.path) }
+        }
+        try withStatement("SELECT path FROM reader_located_revisions WHERE location=?") {
+            try bind(location, at: 1, $0)
+            var result = sqlite3_step($0)
+            while result == SQLITE_ROW {
+                guard let path = text($0, 0) else { throw failure }
+                paths.insert(path)
+                result = sqlite3_step($0)
+            }
+            guard result == SQLITE_DONE else { throw failure }
+        }
+        try withStatement("SELECT payload FROM reader_book_migrations WHERE category=?") {
+            try bind(location, at: 1, $0)
+            var result = sqlite3_step($0)
+            while result == SQLITE_ROW {
+                guard let payload = data($0, 0) else { throw failure }
+                let migration = try JSONDecoder().decode(ReaderBookFolder.Migration.self, from: payload)
+                guard migration.completed else { throw ReaderBookFolder.Failure.unavailable }
+                paths.formUnion(migration.revisions.values)
+                result = sqlite3_step($0)
+            }
+            guard result == SQLITE_DONE else { throw failure }
+        }
+        return paths
     }
 
     func setMarkdownFolderBookmark(_ bookmark: Data?, keepFiles: Bool) throws {

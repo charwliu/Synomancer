@@ -361,17 +361,41 @@ actor BookTranslationStore {
 
     func workspace() throws -> URL? { try TranslationWorkspace.root(db) }
 
-    func migrate(to folder: URL, bookmark: Data?, catalogs: [UUID: Job.Catalog]) throws -> Int {
+    func migrate(to folder: URL, bookmark: Data?, catalogs: [UUID: Job.Catalog],
+                 copyExisting: (@Sendable (URL, URL) throws -> Void)? = nil) throws -> Int {
+        try Self.migrate(in: db, to: folder, bookmark: bookmark, catalogs: catalogs, copyExisting: copyExisting) {}
+    }
+
+    static func migrate(in db: AgentRunDatabase, to folder: URL, bookmark: Data?, catalogs: [UUID: Job.Catalog],
+                        copyExisting: ((URL, URL) throws -> Void)?, finalize: () throws -> Void) throws -> Int {
         var count = 0
         try db.transaction {
             if let path = try db.read("SELECT path FROM translation_root WHERE id=1", [], map: { $0.text(0) ?? "" }).first {
                 // A stale bookmark may no longer resolve. Explicitly picking the
                 // same directory restores access without re-running migration.
-                let resolved = try? workspace()
-                guard path == folder.path || resolved?.standardizedFileURL.path == folder.standardizedFileURL.path else {
-                    throw TranslationFailure("已有翻译工作目录，请使用原目录。")
+                let resolved = try? TranslationWorkspace.root(db)
+                if path != folder.path && resolved?.standardizedFileURL.path != folder.standardizedFileURL.path {
+                    guard let previous = resolved, let copyExisting else {
+                        throw TranslationFailure("翻译工作目录暂不可访问，请恢复原目录的授权后重试。")
+                    }
+                    let jobs = try db.read("SELECT job FROM translations", []) {
+                        try JSONDecoder().decode(Job.self, from: $0.blob(0) ?? Data())
+                    }
+                    guard !jobs.contains(where: { $0.phase == .running }) else {
+                        throw TranslationFailure("请先暂停正在运行的翻译任务。")
+                    }
+                    let access = previous.startAccessingSecurityScopedResource()
+                    defer { if access { previous.stopAccessingSecurityScopedResource() } }
+                    let names = try db.read("SELECT folder FROM translation_books", []) { $0.text(0) ?? "" }
+                    for name in names {
+                        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
+                            throw TranslationWorkspace.conflict
+                        }
+                        try copyExisting(TranslationWorkspace.file(previous, name), TranslationWorkspace.file(folder, name))
+                    }
                 }
                 try db.write("UPDATE translation_root SET path=?,bookmark=? WHERE id=1", [.text(folder.path), .blob(bookmark)])
+                try finalize()
                 return
             }
             let jobs = try db.read("SELECT job FROM translations ORDER BY rowid", []) {
@@ -381,13 +405,16 @@ actor BookTranslationStore {
             try db.write("INSERT INTO translation_root VALUES(1,?,?)", [.text(folder.path), .blob(bookmark)])
             for job in jobs {
                 try Task.checkCancellation()
-                let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? ORDER BY n", [key(job.id)]) {
+                let rows = try db.read("SELECT block FROM translation_blocks WHERE job=? ORDER BY n", [.text(job.id.uuidString)]) {
                     try JSONDecoder().decode(Job.Block.self, from: $0.blob(0) ?? Data())
                 }
-                guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id }) else { throw stale }
+                guard rows.count == job.total, rows.enumerated().allSatisfy({ $0.offset == $0.element.id }) else {
+                    throw TranslationWorkspace.conflict
+                }
                 try TranslationWorkspace(db: db, job: job).create(root: folder, rows: rows, catalog: catalogs[job.id], archive: true)
                 count += 1
             }
+            try finalize()
         }
         return count
     }

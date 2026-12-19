@@ -5,6 +5,7 @@ struct ReaderBookFolderView: View {
     let library: ReaderLibrary
     let query: String
     let formatFilter: String
+    let openSettings: () -> Void
     let open: (ReaderBook) -> Void
 
     private struct MoveRequest {
@@ -18,12 +19,8 @@ struct ReaderBookFolderView: View {
     @State private var moveRequest: MoveRequest?
     @State private var listing: ReaderBookFolder.Listing?
     @Environment(\.scenePhase) private var scenePhase
-    @State private var unavailable = false
     @State private var readOnlyShelf = false
     @State private var renewingShelf = false
-    @State private var choosingFolder = false
-    @State private var writable = false
-    @State private var explainInbox = false
     @State private var inboxOnly = false
     @State private var selection = Set<String>()
     @State private var work: Task<Void, Never>?
@@ -51,21 +48,11 @@ struct ReaderBookFolderView: View {
                             .labelStyle(.iconOnly)
                             .help("Refresh Books")
                         Menu("Book Folder", systemImage: "ellipsis.circle") {
+                            Button("在设置中选择工作目录…", action: openSettings)
                             if readOnlyShelf {
-                                Button("核验并重新授权书架…", systemImage: "folder") { renewingShelf = true }
-                            } else {
-                                Button("设置收书目录…", systemImage: "tray.and.arrow.down") { explainInbox = true }
-                                Button("选择只读目录…", systemImage: "folder") { writable = false; choosingFolder = true }
-                            }
-                            Button("Disconnect Folder", systemImage: "link.badge.minus") {
-                                run {
-                                    try await library.unlinkBookFolder()
-                                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                                    try await refresh()
-                                }
+                                Button("核验并重新授权旧书架…", systemImage: "folder") { renewingShelf = true }
                             }
                         }
-                        .disabled(!location.isEmpty)
                         .labelStyle(.iconOnly)
                     }
                     .padding()
@@ -78,7 +65,7 @@ struct ReaderBookFolderView: View {
                                 .disabled(selection.isEmpty)
                         }
                         .padding(.horizontal).disabled(work != nil)
-                        Text(!categories.contains(where: { !$0.id.isEmpty }) ? "打开待登记书籍即可登记。在书库设置中添加分类目录后，可移动已登记的书。"
+                        Text(!categories.contains(where: { !$0.id.isEmpty }) ? "打开待登记书籍即可登记。"
                              : "打开待登记书籍即可登记。用已登记书籍旁的文件夹按钮移动到其他分类或 Inbox。")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
                     }
@@ -124,8 +111,8 @@ struct ReaderBookFolderView: View {
                                             .foregroundStyle(.secondary)
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(entry.title).lineLimit(2)
-                                            if let root = listing.root {
-                                                Text(verbatim: root.appending(path: entry.relativePath).path)
+                                            if let url = listing.url(for: entry) {
+                                                Text(verbatim: url.path)
                                                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                             } else if !entry.parent.isEmpty {
                                                 Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -169,24 +156,15 @@ struct ReaderBookFolderView: View {
                     Label("Book Folder", systemImage: "folder")
                 } description: {
                     Text(location.isEmpty
-                         ? "选择可写主目录后，新书将收进 Inbox。只想原地阅读可选只读目录。分类目录不会另建 Inbox。"
+                         ? "在设置中选择工作目录后，新书将收进工作目录下的 Inbox。"
                          : "分类目录暂不可用。请检查文件提供方或切换到主目录。")
                 } actions: {
                     if categories.contains(where: { !$0.id.isEmpty }) || !location.isEmpty { locationMenu }
-                    if location.isEmpty && readOnlyShelf {
-                        Button("核验并重新授权书架…") { renewingShelf = true }.disabled(work != nil)
-                    } else if location.isEmpty {
-                        Button("设置收书目录…") { explainInbox = true }.disabled(work != nil)
-                        Button("选择只读目录…") { writable = false; choosingFolder = true }.disabled(work != nil)
-                    }
-                    if unavailable && location.isEmpty {
-                        Button("断开不可用目录") {
-                            run {
-                                try await library.unlinkBookFolder()
-                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                                try await refresh()
-                            }
-                        }.disabled(work != nil)
+                    if location.isEmpty {
+                        Button("在设置中选择工作目录…", action: openSettings).disabled(work != nil)
+                        if readOnlyShelf {
+                            Button("核验并重新授权旧书架…") { renewingShelf = true }.disabled(work != nil)
+                        }
                     }
                 }
             }
@@ -222,25 +200,6 @@ struct ReaderBookFolderView: View {
             Button("取消", role: .cancel) {}
         } message: { request in
             Text("将「\(request.entry.filename)」移至 \(request.category.destination?.path ?? "")。核验成功后移除原位置的文件，保留阅读进度和批注。同名异版会自动改名。")
-        }
-        .confirmationDialog("设置收书目录", isPresented: $explainInbox, titleVisibility: .visible) {
-            Button("选择可写目录…") { writable = true; choosingFolder = true }
-        } message: {
-            Text("将创建 Inbox。以后从外部导入书库的文件会复制到这里，保留原件。目录内的书直接登记。更换目录将断开原书架的文件关联。")
-        }
-        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
-            do {
-                let access = ReaderImportSource(try result.get())
-                run {
-                    defer { withExtendedLifetime(access) {} }
-                    try await library.linkBookFolder(access.url, writable: writable)
-                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                    inboxOnly = writable
-                    try await refresh()
-                }
-            } catch {
-                self.error = error.localizedDescription
-            }
         }
         .onChange(of: query) { selection.removeAll() }
         .onChange(of: formatFilter) { selection.removeAll() }
@@ -304,11 +263,10 @@ struct ReaderBookFolderView: View {
         categories = try await library.importLocations()
         do { updated = try await library.bookFolderListing(location: location) }
         catch {
-            if !Task.isCancelled { listing = nil; unavailable = true }
+            if !Task.isCancelled { listing = nil }
             throw error
         }
         try Task.checkCancellation()
-        unavailable = false
         selection.removeAll()
         if updated?.writable != true { inboxOnly = false }
         listing = updated
@@ -330,7 +288,6 @@ struct ReaderShelfRenewalView: View {
     let account: UUID
     @Environment(\.dismiss) private var dismiss
     @State private var review: ReaderLibrary.ShelfReview?
-    @State private var writable = false
     @State private var choosing = false
     @State private var work: Task<Void, Never>?
     @State private var issue: String?
@@ -341,9 +298,6 @@ struct ReaderShelfRenewalView: View {
             Text("核验旧书架").font(.title2.bold())
             Text("请选择原书架根目录。按原相对路径逐本核对内容，保留书目、批注和阅读进度。")
                 .font(.callout).foregroundStyle(.secondary)
-            Toggle("允许写入并启用 Inbox", isOn: $writable)
-                .disabled(work != nil)
-                .onChange(of: writable) { review = nil; issue = nil }
             Button("选择原书架目录…") { choosing = true }.disabled(work != nil)
             if let review {
                 Text(verbatim: review.root.path).font(.caption).textSelection(.enabled)
@@ -374,7 +328,7 @@ struct ReaderShelfRenewalView: View {
                 Spacer()
                 Button("取消") { work?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
                 if let review {
-                    Button(review.writable ? "确认并启用 Inbox" : "确认只读授权") {
+                    Button("确认只读授权") {
                         run {
                             try await library.renewShelf(review)
                             guard account == cloud.libraryRevision else { return }
@@ -395,7 +349,7 @@ struct ReaderShelfRenewalView: View {
                 review = nil
                 run {
                     defer { withExtendedLifetime(access) {} }
-                    let preview = try await library.previewShelfRenewal(access.url, writable: writable)
+                    let preview = try await library.previewShelfRenewal(access.url, writable: false)
                     try Task.checkCancellation()
                     guard account == cloud.libraryRevision else { return }
                     review = preview

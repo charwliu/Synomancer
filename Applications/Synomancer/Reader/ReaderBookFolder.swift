@@ -38,7 +38,8 @@ enum ReaderBookFolder {
         let bookmark: Data
         var url: URL?
         var writable = true
-        var destination: URL? { id.isEmpty ? url?.appending(path: "Inbox") : url }
+        var siblingInbox: URL?
+        var destination: URL? { id.isEmpty ? siblingInbox ?? url?.appending(path: "Inbox") : url }
     }
 
     // Legacy keys are relative paths. A leading slash reserves a namespace per
@@ -133,15 +134,16 @@ enum ReaderBookFolder {
             return url
         }
 
-        func recover(in root: URL, verify: (FileHandle) throws -> (String, Int64)) throws -> Bool {
+        func recover(in root: URL, siblingInbox: URL? = nil, verify: (FileHandle) throws -> (String, Int64)) throws -> Bool {
             guard folder == root.standardizedFileURL.path,
                   name.wholeMatch(of: #/\.import-[0-9A-F-]{36}-[0-9A-F-]{36}/#) != nil,
                   ["", "Inbox/", ReaderBookFolder.revisionFolder + "/"].contains(prefix) else { return false }
             // Recovery must never create a missing provider directory.
-            let parent = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            let inbox = prefix == "Inbox/" ? siblingInbox : nil
+            let parent = open((inbox ?? root).path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
             guard parent >= 0 else { return false }
             defer { close(parent) }
-            let directory = prefix.isEmpty ? dup(parent) :
+            let directory = prefix.isEmpty || inbox != nil ? dup(parent) :
                 openat(parent, String(prefix.dropLast()), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
             guard directory >= 0 else { return false }
             defer { close(directory) }
@@ -247,9 +249,15 @@ enum ReaderBookFolder {
         let name: String
         var entries: [Entry]
         var root: URL?
+        var siblingInbox: URL?
         var writable = false
         var moveIssues = [MoveIssue]()
         var unresolved = 0
+
+        func url(for entry: Entry) -> URL? {
+            guard let root else { return nil }
+            return try? ReaderBookFolder.file(entry.relativePath, in: root, siblingInbox: siblingInbox)
+        }
     }
 
     enum Failure: LocalizedError {
@@ -294,13 +302,17 @@ enum ReaderBookFolder {
         try result.get()
     }
 
-    static func conflictsWithInbox(_ category: URL, primary: URL) -> Bool {
+    static func conflictsWithInbox(_ category: URL, primary: URL, siblingInbox: URL? = nil) -> Bool {
         let path = category.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         let root = primary.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        return path == root || path.starts(with: root + ["Inbox"])
+        let inbox = siblingInbox?.resolvingSymlinksInPath().standardizedFileURL.pathComponents ?? root + ["Inbox"]
+        return path == root || path.starts(with: root + ["Inbox"]) || path.starts(with: inbox)
     }
 
-    static func relativePath(of source: URL, in folder: URL) throws -> String? {
+    static func relativePath(of source: URL, in folder: URL, siblingInbox: URL? = nil) throws -> String? {
+        if let siblingInbox, let relative = try relativePath(of: source, in: siblingInbox) {
+            return "Inbox/" + relative
+        }
         let base = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         let path = source.standardizedFileURL.pathComponents
         let prefix = folder.standardizedFileURL.pathComponents
@@ -313,14 +325,18 @@ enum ReaderBookFolder {
             components = Array(resolved.dropFirst(base.count))
         }
         let relative = components.joined(separator: "/")
+        if siblingInbox != nil, components.first == "Inbox" { return nil }
         try validateFile(file(relative, in: folder))
         return relative
     }
 
     static let revisionFolder = ".Synomancer-Revisions"
 
-    static func withInbox<T>(in folder: URL, useInbox: Bool = true, revisions: Bool = false,
+    static func withInbox<T>(in folder: URL, useInbox: Bool = true, revisions: Bool = false, siblingInbox: URL? = nil,
                              _ body: (Int32) throws -> T) throws -> T {
+        if useInbox, !revisions, let siblingInbox {
+            return try withInbox(in: siblingInbox, useInbox: false, body)
+        }
         var error: NSError?
         var result: Result<T, Error>?
         NSFileCoordinator().coordinate(writingItemAt: folder, options: .forMerging, error: &error) { url in
@@ -362,7 +378,7 @@ enum ReaderBookFolder {
         return lstat(url.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
     }
 
-    static func list(in folder: URL, checkCancellation: () throws -> Void) throws -> Listing {
+    static func list(in folder: URL, siblingInbox: URL? = nil, checkCancellation: () throws -> Void) throws -> Listing {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .ubiquitousItemDownloadingStatusKey]
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
               FileManager.default.isReadableFile(atPath: folder.path),
@@ -378,17 +394,33 @@ enum ReaderBookFolder {
                   values.isRegularFile == true, values.isSymbolicLink != true else { continue }
             let path = file.standardizedFileURL.pathComponents
             guard path.starts(with: prefix), path.count > prefix.count else { continue }
-            entries.append(.init(relativePath: path.dropFirst(prefix.count).joined(separator: "/"), format: format,
+            let relative = path.dropFirst(prefix.count).joined(separator: "/")
+            if siblingInbox != nil && relative.hasPrefix("Inbox/") { continue }
+            entries.append(.init(relativePath: relative, format: format,
                                  requiresDownload: placeholder(file)))
         }
+        if let siblingInbox {
+            let inbox = try list(in: siblingInbox, checkCancellation: checkCancellation)
+            entries += inbox.entries.map {
+                .init(relativePath: "Inbox/" + $0.relativePath, format: $0.format, requiresDownload: $0.requiresDownload)
+            }
+        }
         entries.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
-        return .init(name: folder.lastPathComponent, entries: entries, root: folder)
+        return .init(name: folder.lastPathComponent, entries: entries, root: folder, siblingInbox: siblingInbox)
     }
 
-    static func file(_ path: String, in folder: URL) throws -> URL {
+    static func file(_ path: String, in folder: URL, siblingInbox: URL? = nil) throws -> URL {
         let components = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !path.utf8.contains(0), components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
         else { throw Failure.fileUnavailable }
+        if let siblingInbox, components.first == "Inbox" {
+            var info = stat()
+            guard lstat(siblingInbox.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+                throw Failure.fileUnavailable
+            }
+            guard components.count > 1 else { return siblingInbox }
+            return try file(components.dropFirst().joined(separator: "/"), in: siblingInbox)
+        }
         var file = folder
         // Resolving the complete path can leave /var unexpanded when a leaf is missing.
         // Inspect each existing component below the authorized root, including dangling links.

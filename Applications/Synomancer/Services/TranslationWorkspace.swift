@@ -47,13 +47,15 @@ struct TranslationWorkspace {
 
     static func root(_ db: AgentRunDatabase) throws -> URL? {
         try db.read("SELECT path,bookmark FROM translation_root WHERE id=1", []) { row -> URL in
-            #if os(macOS)
             if let bookmark = row.blob(1) {
                 var stale = false
-                return try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
-                               bookmarkDataIsStale: &stale)
+                #if os(macOS)
+                let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
+                #else
+                let options: URL.BookmarkResolutionOptions = [.withoutUI]
+                #endif
+                return try URL(resolvingBookmarkData: bookmark, options: options, bookmarkDataIsStale: &stale)
             }
-            #endif
             guard let path = row.text(0) else { throw conflict }
             return URL(fileURLWithPath: path, isDirectory: true)
         }.first

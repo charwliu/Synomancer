@@ -6,11 +6,10 @@ struct ReaderCloudSettingsView: View {
     @State private var progress: ReaderCloudProgress?
     @State private var loadError: String?
     @State private var loadedLibraryRevision: UUID?
-    @State private var location: String?
-    @State private var categories = [ReaderBookFolder.Location]()
-    @State private var categoryName = ""
-    @State private var choosingCategory = false
-    @State private var removingCategory: ReaderBookFolder.Location?
+    var showsWorkDirectory = true
+    @State private var workDirectory: URL?
+    @State private var oldBookLocation: String?
+    @State private var updatingDirectory = false
     @State private var choosingFolder = false
     @State private var showMigration = false
     @State private var showDirectHistory = false
@@ -20,53 +19,18 @@ struct ReaderCloudSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("存储位置").font(.headline)
-            Text(verbatim: location ?? "未设置收书目录").font(.caption).textSelection(.enabled)
-            VStack(alignment: .leading, spacing: 8) {
-                if readOnlyShelf {
-                    Text("请重新选择旧 iCloud Drive 书架的根目录。核验后可继续只读，或授权写入并启用 Inbox。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("核验并重新授权书架…") { renewingShelf = true }
-                } else {
-                    Text("选择可写的本机目录后，可以添加分类目录。收书时默认复制到 Inbox，保留原件。更换主目录会断开原书架的文件关联。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("设置收书目录…") { choosingFolder = true }
-                }
-            }
-                .sheet(isPresented: $renewingShelf, onDismiss: {
-                    Task {
-                        do { try await refreshLocation(cloud.libraryRevision) }
-                        catch { folderIssue = error.localizedDescription }
+            if showsWorkDirectory {
+                workDirectorySettings
+                Button("归并直接打开记录…") { showDirectHistory = true }
+                    .sheet(isPresented: $showDirectHistory) {
+                        ReaderDirectHistoryView(account: cloud.libraryRevision)
                     }
-                }) {
-                    ReaderShelfRenewalView(library: .shared, account: cloud.libraryRevision)
-                }
-                .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
-                    do {
-                        let access = ReaderImportSource(try result.get())
-                        let revision = cloud.libraryRevision
-                        Task {
-                            defer { withExtendedLifetime(access) {} }
-                            guard revision == cloud.libraryRevision else { return }
-                            do {
-                                try await ReaderLibrary.shared.linkBookFolder(access.url, writable: true)
-                                try await refreshLocation(revision)
-                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                            } catch { folderIssue = error.localizedDescription }
-                        }
-                    } catch { folderIssue = error.localizedDescription }
-                }
-            categorySettings
-            Button("归并直接打开记录…") { showDirectHistory = true }
-                .sheet(isPresented: $showDirectHistory) {
-                    ReaderDirectHistoryView(account: cloud.libraryRevision)
-                }
-            Button("迁移旧书库…") { showMigration = true }
-                .sheet(isPresented: $showMigration) {
-                    ReaderMigrationView(account: cloud.libraryRevision)
-                }
-            if let folderIssue { Text(verbatim: folderIssue).font(.caption).foregroundStyle(.orange) }
-            Divider()
+                Button("迁移旧书库…") { showMigration = true }
+                    .sheet(isPresented: $showMigration) {
+                        ReaderMigrationView(account: cloud.libraryRevision)
+                    }
+                Divider()
+            }
             Toggle("Sync Library with iCloud", isOn: Binding(get: { cloud.enabled }, set: cloud.setEnabled))
             Text("Access this library on your Mac and iPad when both use the same Apple Account.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -93,17 +57,14 @@ struct ReaderCloudSettingsView: View {
             }
         }
         .task(id: cloud.libraryRevision) {
-            location = nil
-            categories = []
+            guard showsWorkDirectory else { return }
+            workDirectory = nil
+            oldBookLocation = nil
             showMigration = false
             showDirectHistory = false
             renewingShelf = false
             readOnlyShelf = false
-            categoryName = ""
-            removingCategory = nil
-            choosingCategory = false
-            do { try await refreshLocation(cloud.libraryRevision) }
-            catch { folderIssue = error.localizedDescription }
+            await refreshLocation(cloud.libraryRevision)
         }
         .task(id: cloud.progressRevision) {
             let revision = cloud.libraryRevision
@@ -121,77 +82,88 @@ struct ReaderCloudSettingsView: View {
         }
     }
 
-    private var categorySettings: some View {
+    private var workDirectorySettings: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(categories) { category in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(verbatim: category.name)
-                        Text(verbatim: category.url?.path ?? "授权不可用").font(.caption)
-                            .foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                    Spacer()
-                    Button("断开", role: .destructive) { removingCategory = category }
+            Text("工作目录").font(.headline)
+            if let workDirectory {
+                Text(verbatim: workDirectory.path(percentEncoded: false))
+                    .font(.caption).textSelection(.enabled)
+                #if os(macOS)
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([workDirectory])
                 }
+                #endif
+            } else if let oldBookLocation {
+                LabeledContent("原书库目录", value: oldBookLocation)
+                    .font(.caption).textSelection(.enabled)
             }
-            if location?.hasSuffix("/Inbox") == true {
-                HStack {
-                    TextField("分类名称", text: $categoryName)
-                    Button("选择分类目录…") { choosingCategory = true }
-                        .disabled(categoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .fileImporter(isPresented: $choosingCategory, allowedContentTypes: [.folder]) { result in
-                    guard case .success(let url) = result else {
-                        if case .failure(let error) = result { folderIssue = error.localizedDescription }
-                        return
-                    }
-                    let access = ReaderImportSource(url)
-                    let revision = cloud.libraryRevision
-                    let name = categoryName
-                    Task {
-                        defer { withExtendedLifetime(access) {} }
-                        guard revision == cloud.libraryRevision else { return }
-                        do {
-                            try await ReaderLibrary.shared.addBookCategory(name, folder: url)
-                            try await refreshLocation(revision)
-                            categoryName = ""
-                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                        } catch { folderIssue = error.localizedDescription }
-                    }
-                }
+            Text("新书收进 Inbox，和 Books 同级。普通笔记和翻译稿分别使用 Notes 和 Translations。切换时保留原文件。")
+                .font(.caption).foregroundStyle(.secondary)
+            Button(workDirectory == nil ? "选择工作目录…" : "更换工作目录…") { choosingFolder = true }
+                .disabled(updatingDirectory)
+            if readOnlyShelf {
+                Button("核验并重新授权旧书架…") { renewingShelf = true }
+                    .disabled(updatingDirectory)
             }
+            if updatingDirectory { ProgressView().controlSize(.small) }
+            if let folderIssue { Text(verbatim: folderIssue).font(.caption).foregroundStyle(.orange) }
         }
-        .confirmationDialog("断开分类目录？", isPresented: Binding(get: { removingCategory != nil },
-                            set: { if !$0 { removingCategory = nil } }), presenting: removingCategory) { category in
-            Button("断开", role: .destructive) {
+        .sheet(isPresented: $renewingShelf, onDismiss: {
+            Task { await refreshLocation(cloud.libraryRevision) }
+        }) {
+            ReaderShelfRenewalView(library: .shared, account: cloud.libraryRevision)
+        }
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url):
+                let access = ReaderImportSource(url)
                 let revision = cloud.libraryRevision
-                Task {
-                    guard revision == cloud.libraryRevision, let id = UUID(uuidString: category.id) else { return }
-                    do {
-                        try await ReaderLibrary.shared.removeBookCategory(id)
-                        try await refreshLocation(revision)
-                        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                    } catch { folderIssue = error.localizedDescription }
-                }
+                Task { await updateDirectory(access, revision: revision) }
+            case .failure(let error): folderIssue = error.localizedDescription
             }
-        } message: { category in
-            Text("将移除「\(category.name)」的本机文件关联，保留书目、进度和原文件。")
         }
     }
 
-    private func refreshLocation(_ revision: UUID) async throws {
-        let locations = try await ReaderLibrary.shared.importLocations()
-        guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-        categories = locations.filter { !$0.id.isEmpty }
-        let legacy = try await ReaderLibrary.shared.hasReadOnlyShelf()
-        guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-        readOnlyShelf = legacy
-        if legacy { location = "旧只读书架（需核验授权）" }
-        let path = try await ReaderLibrary.shared.bookFolderLocation()
-        guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-        location = path
-        folderIssue = nil
+    private func updateDirectory(_ access: ReaderImportSource, revision: UUID) async {
+        guard revision == cloud.libraryRevision, !updatingDirectory else { return }
+        updatingDirectory = true
+        defer { updatingDirectory = false }
+        do {
+            try await ReaderLibrary.shared.setWorkDirectory(access.url)
+            guard revision == cloud.libraryRevision else { return }
+            await refreshLocation(revision)
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            NotificationCenter.default.post(name: .readerNoteConnectionsChanged, object: nil)
+            NotificationCenter.default.post(name: .readerWorkDirectoryChanged, object: nil)
+            let result = try await ReaderLibrary.shared.reconcileMarkdownWorkspace()
+            guard revision == cloud.libraryRevision else { return }
+            folderIssue = result.issue
+            if result.addedRevisions { cloud.requestSync() }
+        } catch {
+            guard revision == cloud.libraryRevision else { return }
+            folderIssue = error.localizedDescription
+        }
     }
+
+    private func refreshLocation(_ revision: UUID) async {
+        do {
+            let directory = try await ReaderLibrary.shared.workDirectory()
+            let old = directory == nil ? try? await ReaderLibrary.shared.bookFolderLocation() : nil
+            let legacy = try await ReaderLibrary.shared.hasReadOnlyShelf()
+            guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
+            workDirectory = directory
+            oldBookLocation = old
+            readOnlyShelf = legacy
+            folderIssue = nil
+        } catch {
+            guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
+            folderIssue = error.localizedDescription
+        }
+    }
+}
+
+extension Notification.Name {
+    static let readerWorkDirectoryChanged = Self("Synomancer.readerWorkDirectoryChanged")
 }
 
 private struct ReaderDirectHistoryView: View {
@@ -201,7 +173,6 @@ private struct ReaderDirectHistoryView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var entries = [ReaderLibrary.DirectHistory]()
     @State private var needsDirectory = false
-    @State private var choosingDirectory = false
     @State private var selected: ReaderLibrary.DirectHistory?
     @State private var choosing = false
     @State private var plan: ReaderLibrary.DirectMerge?
@@ -214,8 +185,7 @@ private struct ReaderDirectHistoryView: View {
             Text("选择原件核验内容。确认后将阅读记录、批注和修订加入当前书库，保留原文件与旧记录。")
                 .font(.callout).foregroundStyle(.secondary)
             if needsDirectory {
-                Button("首次入库前选择可写主目录…") { choosingDirectory = true }
-                    .disabled(work != nil)
+                Text("首次入库前请在「设置 → 书库」选择工作目录。").foregroundStyle(.secondary)
             }
             List(entries) { item in
                 HStack {
@@ -281,14 +251,6 @@ private struct ReaderDirectHistoryView: View {
             needsDirectory = try await library.importLocations().isEmpty
             entries = try await library.directHistories()
         } }
-        .fileImporter(isPresented: $choosingDirectory, allowedContentTypes: [.folder]) { result in
-            run {
-                guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-                try await library.linkBookFolder(result.get(), writable: true)
-                needsDirectory = false
-                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-            }
-        }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
             guard let selected else { return }
             do {

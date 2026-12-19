@@ -50,9 +50,9 @@ struct SettingsView: View {
                 generalSettings
                     .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
                 Form {
+                    ReaderCloudSettingsView()
                     ReaderNoteConnectionSettings(account: ReaderCloudController.shared.libraryRevision)
                         .id(ReaderCloudController.shared.libraryRevision)
-                    ReaderCloudSettingsView()
                     #if os(macOS)
                     BookTeXSettings()
                     #endif

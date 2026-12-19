@@ -110,6 +110,48 @@ struct TranslationWorkspaceTests {
         let unchanged = try Data(contentsOf: first)
         precondition(unchanged == saved)
         print("PASS reject running replacement and preserve prior extraction when paragraphs change")
+        let replacement = root.appendingPathComponent("relocated", isDirectory: true)
+        try fm.createDirectory(at: replacement, withIntermediateDirectories: false)
+        let copy: @Sendable (URL, URL) throws -> Void = { source, destination in
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
+        let running = try await reopened.begin(history[0])
+        do {
+            _ = try await reopened.migrate(to: replacement, bookmark: nil, catalogs: [:], copyExisting: copy)
+            fatalError("Relocated an active translation")
+        } catch is TranslationFailure {}
+        _ = try await reopened.stop(running)
+        let conflict = replacement.appendingPathComponent(otherFolder.lastPathComponent)
+        try fm.createDirectory(at: conflict, withIntermediateDirectories: false)
+        do {
+            _ = try await reopened.migrate(to: replacement, bookmark: nil, catalogs: [:], copyExisting: copy)
+            fatalError("Overwrote an existing translation folder")
+        } catch is CocoaError {}
+        let originalWorkspace = try await reopened.workspace()
+        precondition(originalWorkspace?.path == root.path)
+        let rejected = root.appendingPathComponent("rejected", isDirectory: true)
+        try fm.createDirectory(at: rejected, withIntermediateDirectories: false)
+        var finalized = false
+        do {
+            _ = try BookTranslationStore.migrate(in: db, to: rejected, bookmark: nil, catalogs: [:], copyExisting: copy) {
+                finalized = true
+                throw TranslationFailure("Fixture: library directory update failed")
+            }
+            fatalError("Published the translation directory after a failed library update")
+        } catch is TranslationFailure {}
+        let rolledBackWorkspace = try await reopened.workspace()
+        precondition(finalized && rolledBackWorkspace?.path == root.path)
+        try fm.removeItem(at: replacement)
+        try fm.createDirectory(at: replacement, withIntermediateDirectories: false)
+        _ = try await reopened.migrate(to: replacement, bookmark: nil, catalogs: [:], copyExisting: copy)
+        let relocatedWorkspace = try await reopened.workspace()
+        precondition(relocatedWorkspace?.path == replacement.path)
+        let relocatedFirst = replacement.appendingPathComponent(otherFolder.lastPathComponent)
+            .appendingPathComponent("original/00-Chapter 0.md")
+        let relocatedBytes = try Data(contentsOf: relocatedFirst)
+        let preservedBytes = try Data(contentsOf: first)
+        precondition(relocatedBytes == saved && preservedBytes == saved)
+        print("PASS translation relocation preserved source files and refused active jobs and destination conflicts")
         print("PASS separate legacy backup, metadata-only active index, duplicate titles, symlink refusal and new jobs")
         print("PASS migration, restart, partial chapter, external edits, collision, journal replay and broken marker")
         guard CommandLine.arguments.count >= 2 else { return }

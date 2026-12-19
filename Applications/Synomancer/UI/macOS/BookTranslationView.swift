@@ -1,54 +1,6 @@
 #if os(macOS)
 import SwiftUI
 
-@MainActor
-enum TranslationFolder {
-    static func choose(store: BookTranslationStore, scope: UUID, initial: URL?) async throws -> (folder: URL, message: String)? {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = initial
-        panel.message = "选择翻译工作目录。将当前账户的全部原文、译文和校对稿按章保存为 Markdown，并保留迁移前的数据库备份。"
-        panel.prompt = "选择并迁移"
-        guard await panel.begin() == .OK, let folder = panel.url else { return nil }
-        let access = folder.startAccessingSecurityScopedResource()
-        defer { if access { folder.stopAccessingSecurityScopedResource() } }
-        let bookmark = try ReaderMarkdownWorkspace.makeBookmark(folder)
-        var catalogs = [UUID: BookTranslation.Catalog]()
-        let jobs = try await store.history()
-        for job in jobs {
-            try Task.checkCancellation()
-            if let source = try? await TranslationSource.open(job.config.book, generation: job.config.generation, scope: scope),
-               source.document.key == job.config.revision {
-                catalogs[job.id] = try? await source.catalog()
-            }
-        }
-        guard try await ReaderLibrary.shared.researchLocation().scope == scope else { throw ReaderFailure.cloudAccountChanged }
-        let count = try await store.migrate(to: folder, bookmark: bookmark, catalogs: catalogs)
-        return (folder, "已设置翻译工作目录，新增迁移并校验 \(count) 个任务。")
-    }
-
-    static func launchIfRequested() async {
-        let args = ProcessInfo.processInfo.arguments
-        guard let index = args.firstIndex(of: "--choose-translation-workspace"), index + 1 < args.count else { return }
-        let alert = NSAlert()
-        do {
-            let location = try await ReaderLibrary.shared.researchLocation()
-            let store = try BookTranslationStore(url: location.url)
-            let initial = URL(fileURLWithPath: args[index + 1], isDirectory: true)
-            NSApp.activate(ignoringOtherApps: true)
-            guard let result = try await choose(store: store, scope: location.scope, initial: initial) else { return }
-            alert.messageText = result.message
-            alert.informativeText = result.folder.path
-        } catch {
-            alert.messageText = "迁移未完成，原数据已保留。"
-            alert.informativeText = error.localizedDescription
-        }
-        alert.runModal()
-    }
-}
-
 struct TranslationSteps: View {
     let job: BookTranslation
     let store: BookTranslationStore
@@ -103,6 +55,7 @@ struct BookTranslationView: View {
 
     @State private var candidateNote = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
     @State private var workspace: URL?
     @State private var store: BookTranslationStore?
     @State private var scope: UUID?
@@ -161,13 +114,9 @@ struct BookTranslationView: View {
                     .foregroundStyle(.secondary)
             }
             HStack {
-                Button(workspace == nil ? "选择 Markdown 工作目录并迁移…" : "重新授权工作目录…") {
-                    perform {
-                        guard let scope, let result = try await TranslationFolder.choose(store: checked(), scope: scope, initial: workspace) else { return }
-                        workspace = result.folder
-                        message = result.message
-                    }
-                }.disabled(busy || store == nil)
+                if workspace == nil {
+                    Button("在设置中选择工作目录…") { openSettings() }
+                }
                 if let workspace {
                     Text(verbatim: workspace.path).lineLimit(1).truncationMode(.middle).help(workspace.path)
                     Button("打开目录") {
@@ -261,6 +210,11 @@ struct BookTranslationView: View {
             Text("《\(job.title)》· 已处理 \(job.completed)/\(job.total) 段。新原文校验通过后才替换旧原文。若段落或结构变化，将保留旧任务并另建任务。底本、译稿和校对稿不会被删除。")
         }
         .task { await monitor() }
+        .onReceive(NotificationCenter.default.publisher(for: .readerWorkDirectoryChanged)) { _ in
+            Task {
+                if let store { workspace = try? await store.workspace() }
+            }
+        }
         .onDisappear { preparing?.cancel(); detach() }
         .onReceive(NotificationCenter.default.publisher(for: ReaderLibrary.partitionChanged).receive(on: RunLoop.main)) { _ in
             scope = nil
