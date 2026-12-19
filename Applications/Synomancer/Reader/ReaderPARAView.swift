@@ -40,9 +40,16 @@ private extension ReaderPARA.Member {
 
 struct ReaderPARAView: View {
     struct Request: Identifiable {
+        struct DraftKey: Hashable {
+            let member: ReaderPARA.Member?
+            let category: ReaderPARA.Category?
+        }
+
         let id = UUID()
         let member: ReaderPARA.Member?
         var scope: UUID?
+        var category: ReaderPARA.Category? = .project
+        var draftKey: DraftKey { .init(member: member, category: member == nil ? category : nil) }
     }
 
     let request: Request
@@ -79,8 +86,11 @@ struct ReaderPARAView: View {
 
     private var groups: [ReaderPARA.Group] { catalog?.groups ?? [] }
     private var group: ReaderPARA.Group? { groups.first { $0.id == selected } }
+    private var usesSidebarCategory: Bool { embedded && request.member == nil }
+    private var browserCategory: ReaderPARA.Category? { usesSidebarCategory ? request.category : category }
     private var filtered: [ReaderPARA.Group] {
-        groups.filter { category == nil ? $0.details.archived : !$0.details.archived && $0.details.category == category }
+        let category = browserCategory
+        return groups.filter { category == nil ? $0.details.archived : !$0.details.archived && $0.details.category == category }
     }
 
     var body: some View {
@@ -170,7 +180,8 @@ struct ReaderPARAView: View {
             if case .failure(let error) = result { issue = error.localizedDescription }
         }
         .onAppear {
-            if let saved = drafts?.groups.removeValue(forKey: request.member) {
+            category = request.category
+            if let saved = drafts?.groups.removeValue(forKey: request.draftKey) {
                 draft = saved
                 category = saved.group.details.category
                 selected = saved.expectedVersion == nil ? nil : saved.group.id
@@ -178,7 +189,7 @@ struct ReaderPARAView: View {
             run { try await load() }
         }
         .onDisappear {
-            if let draft, account == cloud.libraryRevision { drafts?.groups[request.member] = draft }
+            if let draft, account == cloud.libraryRevision { drafts?.groups[request.draftKey] = draft }
             work?.cancel()
         }
         .onChange(of: cloud.libraryRevision) {
@@ -196,10 +207,12 @@ struct ReaderPARAView: View {
                 Label(catalog.titles[member] ?? "资料不可用", systemImage: member.symbol).lineLimit(2)
                 Text("勾选分组即可加入，取消勾选只移除关联。").font(.caption).foregroundStyle(.secondary)
             }
-            Picker("分组类型", selection: $category) {
-                ForEach(ReaderPARA.Category.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
-                Text("归档").tag(ReaderPARA.Category?.none)
-            }.pickerStyle(.segmented).labelsHidden()
+            if !usesSidebarCategory {
+                Picker("分组类型", selection: $category) {
+                    ForEach(ReaderPARA.Category.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                    Text("归档").tag(ReaderPARA.Category?.none)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
             List(filtered) { item in
                 HStack {
                     if let member = request.member, !item.details.archived {
@@ -232,7 +245,7 @@ struct ReaderPARAView: View {
             }.overlay {
                 if filtered.isEmpty { ContentUnavailableView("暂无分组", systemImage: "square.grid.2x2") }
             }
-            if let category {
+            if let category = browserCategory {
                 Button("新建\(category.label)", systemImage: "plus") {
                     let members = request.member.flatMap { catalog.titles[$0] == nil ? nil : [$0] } ?? []
                     edit(.init(details: .init(id: UUID(), category: category, name: ""), members: members))

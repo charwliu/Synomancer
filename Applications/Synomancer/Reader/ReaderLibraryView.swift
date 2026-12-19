@@ -227,12 +227,12 @@ final class ReaderLibraryPresentation {
 }
 
 // Sidebar navigation removes the detail view. Keep unsaved forms in this
-// window only, with independent drafts for each membership assignment.
+// window only, with independent drafts for each browser category or membership assignment.
 @MainActor
 final class ReaderShelfDrafts {
     typealias KnowledgeDraft = (base: ReaderKnowledgeBase?, name: String, members: Set<ReaderKnowledgeBase.Member>)
     var knowledge = [KnowledgeDraft]()
-    var groups: [ReaderPARA.Member?: ReaderPARA.EditSession] = [:]
+    var groups: [ReaderPARAView.Request.DraftKey: ReaderPARA.EditSession] = [:]
 }
 
 struct ReaderLibraryView: View {
@@ -301,6 +301,7 @@ struct ReaderLibraryView: View {
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
+    @SceneStorage("reader.library.sidebar.paraExpanded") private var paraExpanded = true
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #else
@@ -338,6 +339,8 @@ struct ReaderLibraryView: View {
     @State private var importFailure: ImportFailure?
     @State private var error: String?
     @State private var editingCollection = false
+    @State private var creatingCollection = false
+    @State private var collectionsExpanded = false
     @State private var collectionToRename: ReaderCollection?
     @State private var collectionName = ""
     @State private var editingDetails = false
@@ -840,6 +843,7 @@ struct ReaderLibraryView: View {
         selectedBooks.removeAll()
         libraryShelf = .all
         pendingDeletion = nil
+        creatingCollection = false
         editingEditions = nil
         editionSwitch = nil
         showingRecoveredNotes = false
@@ -913,19 +917,14 @@ struct ReaderLibraryView: View {
         } message: { request in
             Text(permanentDeletionMessage(request))
         }
-        .alert(collectionToRename == nil ? "New Collection" : "Rename Collection", isPresented: $editingCollection) {
+        .alert("Rename Collection", isPresented: $editingCollection) {
             TextField("Name", text: $collectionName)
             Button("Cancel", role: .cancel) {}
             Button("Save") {
                 let name = collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { return }
+                guard !name.isEmpty, let item = collectionToRename else { return }
                 perform {
-                    if let item = collectionToRename {
-                        try await ReaderLibrary.shared.renameCollection(item, name: name)
-                    } else {
-                        let item = try await ReaderLibrary.shared.addCollection(name: name)
-                        filter = .collection(item.id)
-                    }
+                    try await ReaderLibrary.shared.renameCollection(item, name: name)
                 }
             }
         }
@@ -1069,7 +1068,7 @@ struct ReaderLibraryView: View {
                 Section("Library") { libraryRows }
                 Section("Collections") {
                     collectionRows
-                    Button("New Collection", systemImage: "plus") { editCollection(nil) }
+                    Button("New Collection", systemImage: "plus", action: beginCollectionCreation)
                         .buttonStyle(.plain)
                 }
             }
@@ -1106,7 +1105,8 @@ struct ReaderLibraryView: View {
         ReaderUnifiedNotesWorkspace(
             showsNotes: filter == .notes, column: $libraryCompactColumn,
             libraryNavigation: AnyView(unifiedLibraryNavigation), libraryDetail: AnyView(libraryDetail),
-            showNotes: { showShelf(.notes) }, newCollection: { editCollection(nil) },
+            showNotes: { showShelf(.notes) }, newCollection: beginCollectionCreation,
+            creatingCollection: creatingCollection,
             isLibraryTrashSelected: filter == .deleted,
             openLibraryTrash: { showShelf(.deleted) },
             tab: selection, didOpenNote: { note in readingTabs.openNote(note.id, title: note.displayTitle) },
@@ -1121,7 +1121,7 @@ struct ReaderLibraryView: View {
         resumeOpenBooksButton
         Section("Library", isExpanded: $libraryExpanded) {
             libraryRows
-            DisclosureGroup("Collections") { collectionRows }
+            DisclosureGroup("Collections", isExpanded: $collectionsExpanded) { collectionRows }
         }
     }
 
@@ -1166,7 +1166,14 @@ struct ReaderLibraryView: View {
         if ReaderKnowledgeView.supported {
             shelf("知识库", icon: "books.vertical", tag: .knowledge)
         }
-        shelf("PARA 分组", icon: "square.grid.2x2", tag: .para)
+        DisclosureGroup(isExpanded: $paraExpanded) {
+            paraShelf("项目", icon: "folder", category: .project)
+            paraShelf("领域", icon: "square.grid.2x2", category: .area)
+            paraShelf("资源", icon: "books.vertical", category: .resource)
+            paraShelf("归档", icon: "archivebox", category: nil)
+        } label: {
+            Label("PARA 分组", systemImage: "square.grid.2x2")
+        }
         shelf("Continue Reading", icon: "book", tag: .reading)
         shelf("Ebooks", icon: "book.closed", tag: .ebooks)
         shelf("PDFs", icon: "doc.richtext", tag: .pdf)
@@ -1182,6 +1189,11 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private var collectionRows: some View {
+        if creatingCollection {
+            ReaderSidebarCreationField(prompt: "收藏夹名称", identifier: "CreateCollectionInline",
+                                       save: createCollection, cancel: { creatingCollection = false })
+                .id(ReaderSidebarCreation.collection)
+        }
         ForEach(collections) { collection in
             shelf(.collection(collection.id)) { Label(collection.name, systemImage: "folder") }
                 .contextMenu {
@@ -1888,6 +1900,14 @@ struct ReaderLibraryView: View {
         paraRequest = .init(member: member)
     }
 
+    private func paraShelf(_ title: LocalizedStringKey, icon: String, category: ReaderPARA.Category?) -> some View {
+        ReaderWorkspaceSidebarRow(selected: filter == .para && paraRequest.member == nil && paraRequest.category == category,
+                                  action: {
+            showShelf(.para)
+            paraRequest = .init(member: nil, category: category)
+        }) { Label(title, systemImage: icon) }
+    }
+
     private func finishAssignment() {
         if case .knowledge(let id) = paraRequest.member {
             openKnowledge(id)
@@ -1985,9 +2005,26 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func editCollection(_ collection: ReaderCollection?) {
+    private func beginCollectionCreation() {
+        libraryExpanded = true
+        collectionsExpanded = true
+        creatingCollection = true
+    }
+
+    private func createCollection(_ name: String) async throws {
+        let revision = cloud.libraryRevision
+        let library = try await ReaderLibrary.shared.currentLibrary()
+        guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        let collection = try await library.addCollection(name: name)
+        guard revision == cloud.libraryRevision else { return }
+        creatingCollection = false
+        filter = .collection(collection.id)
+        perform {}
+    }
+
+    private func editCollection(_ collection: ReaderCollection) {
         collectionToRename = collection
-        collectionName = collection?.name ?? ""
+        collectionName = collection.name
         editingCollection = true
     }
 

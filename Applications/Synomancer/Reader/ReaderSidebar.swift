@@ -1644,6 +1644,55 @@ struct ReaderPageBookmarkButton: View {
 }
 #endif
 
+struct ReaderSidebarCreationField: View {
+    let prompt: LocalizedStringKey
+    let identifier: String
+    let save: @MainActor (String) async throws -> Void
+    let cancel: () -> Void
+    @State private var name = ""
+    @State private var saving = false
+    @State private var issue: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField(prompt, text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier(identifier)
+                    .focused($focused)
+                    .onSubmit(commit)
+                Button("Save", systemImage: "checkmark", action: commit)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", systemImage: "xmark", action: cancel)
+            }
+            .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
+            .disabled(saving)
+            if let issue { Text(verbatim: issue).font(.caption).foregroundStyle(.secondary) }
+        }
+        .task {
+            await Task.yield()
+            if !Task.isCancelled { focused = true }
+        }
+        #if os(macOS)
+        .onExitCommand { if !saving { cancel() } }
+        #endif
+    }
+
+    private func commit() {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !saving else { return }
+        saving = true
+        issue = nil
+        Task {
+            defer { saving = false }
+            do { try await save(title) }
+            catch { issue = error.localizedDescription }
+        }
+    }
+}
+
 struct ReaderSidebarTitleEditor: View {
     let prompt: LocalizedStringKey
     let identifier: String

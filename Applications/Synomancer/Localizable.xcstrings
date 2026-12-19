@@ -26642,6 +26642,38 @@
         }
       }
     },
+    "收藏夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收藏夹"
+          }
+        }
+      }
+    },
+    "收藏夹名称" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collection Name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收藏夹名称"
+          }
+        }
+      }
+    },
     "改写论断 %lld" : {
       "localizations" : {
         "en" : {
@@ -31842,6 +31874,22 @@
         }
       }
     },
+    "资源" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resources"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "资源"
+          }
+        }
+      }
+    },
     "超出笔记长度限制。可减少证据，或在简报页保存节选笔记和全文附件。" : {
       "localizations" : {
         "en" : {
@@ -32978,6 +33026,22 @@
         }
       }
     },
+    "项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Projects"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目"
+          }
+        }
+      }
+    },
     "项目写作" : {
       "localizations" : {
         "en" : {
@@ -33374,6 +33438,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "预选全书待校对段落（关闭则逐段）"
+          }
+        }
+      }
+    },
+    "领域" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Areas"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "领域"
           }
         }
       }

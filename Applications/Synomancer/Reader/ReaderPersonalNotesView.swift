@@ -10,6 +10,10 @@ import PhotosUI
 import UIKit
 #endif
 
+enum ReaderSidebarCreation: Hashable {
+    case notebook, tag, collection
+}
+
 struct ReaderUnifiedNotesWorkspace {
     let showsNotes: Bool
     let column: Binding<NavigationSplitViewColumn>
@@ -17,6 +21,7 @@ struct ReaderUnifiedNotesWorkspace {
     let libraryDetail: AnyView
     let showNotes: () -> Void
     let newCollection: () -> Void
+    let creatingCollection: Bool
     let isLibraryTrashSelected: Bool
     let openLibraryTrash: () -> Void
     let tab: ReaderTabs.Selection
@@ -75,6 +80,9 @@ struct ReaderPersonalNotesView: View {
     @State private var archivedNotePreview: ReaderCitedNote?
     @State private var notebooks = [ReaderNotebook.defaultNotebook]
     @State private var creationMenuHovered = false
+    @State private var sidebarCreation: ReaderSidebarCreation?
+    @State private var notebooksExpanded = false
+    @State private var tagsExpanded = false
     @State private var notebookRequest: ReaderNotebookEditor.Request?
     @State private var tags: [ReaderNoteTag] = []
     @State private var selectedTagID: UUID?
@@ -419,13 +427,21 @@ struct ReaderPersonalNotesView: View {
     }
 
     private func unifiedSidebar(_ workspace: ReaderUnifiedNotesWorkspace) -> some View {
-        List {
-            stickyLink
-            workspace.libraryNavigation
-            Section("Notes", isExpanded: $notesExpanded) {
-                scopeRows
-                DisclosureGroup("Notebooks") { notebookRows }
-                DisclosureGroup("Tags") { tagRows }
+        ScrollViewReader { proxy in
+            List {
+                stickyLink
+                workspace.libraryNavigation
+                Section("Notes", isExpanded: $notesExpanded) {
+                    scopeRows
+                    DisclosureGroup("Notebooks", isExpanded: $notebooksExpanded) { notebookRows }
+                    DisclosureGroup("Tags", isExpanded: $tagsExpanded) { tagRows }
+                }
+            }
+            .onChange(of: sidebarCreation) { _, creation in
+                if let creation { proxy.scrollTo(creation, anchor: .center) }
+            }
+            .onChange(of: workspace.creatingCollection) { _, creating in
+                if creating { proxy.scrollTo(ReaderSidebarCreation.collection, anchor: .center) }
             }
         }
         .listStyle(.sidebar)
@@ -447,17 +463,22 @@ struct ReaderPersonalNotesView: View {
     }
 
     private var notesSidebar: some View {
-        List(selection: $scope) {
-            stickyLink
-            Button(action: returnToLibrary) {
-                Label("Library", systemImage: "books.vertical")
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("ReturnToLibraryFromNotes")
+        ScrollViewReader { proxy in
+            List(selection: $scope) {
+                stickyLink
+                Button(action: returnToLibrary) {
+                    Label("Library", systemImage: "books.vertical")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("ReturnToLibraryFromNotes")
 
-            Section("Notes") { scopeRows }
-            Section("Notebooks") { notebookRows }
-            Section("Tags") { tagRows }
+                Section("Notes") { scopeRows }
+                Section("Notebooks") { notebookRows }
+                Section("Tags") { tagRows }
+            }
+            .onChange(of: sidebarCreation) { _, creation in
+                if let creation { proxy.scrollTo(creation, anchor: .center) }
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) { newNoteButton }
         .safeAreaInset(edge: .bottom, spacing: 0) { notesSyncStatus }
@@ -498,7 +519,15 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    @ViewBuilder
     private var notebookRows: some View {
+        if sidebarCreation == .notebook {
+            ReaderSidebarCreationField(prompt: "Notebook Name", identifier: "CreateNotebookInline") { name in
+                try await updateNotebook(.create(name))
+                if sidebarCreation == .notebook { sidebarCreation = nil }
+            } cancel: { sidebarCreation = nil }
+            .id(ReaderSidebarCreation.notebook)
+        }
         ForEach(notebooks) { notebook in
             scopeLink(.notebook(notebook.id)) { Label(notebook.name, systemImage: "folder") }
                 .contextMenu {
@@ -512,7 +541,15 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    @ViewBuilder
     private var tagRows: some View {
+        if sidebarCreation == .tag {
+            ReaderSidebarCreationField(prompt: "Tag Name", identifier: "CreateTagInline") { name in
+                try await updateTag(.create(name, noteID: nil))
+                if sidebarCreation == .tag { sidebarCreation = nil }
+            } cancel: { sidebarCreation = nil }
+            .id(ReaderSidebarCreation.tag)
+        }
         ForEach(tags) { tag in
             Button {
                 selectedTagID = selectedTagID == tag.id ? nil : tag.id
@@ -683,13 +720,24 @@ struct ReaderPersonalNotesView: View {
 
             Divider()
             Menu {
-                Button("New Notebook", systemImage: "book.closed") { notebookRequest = .init(kind: .create) }
+                Button("Notebook", systemImage: "book.closed") {
+                    notesExpanded = true
+                    notebooksExpanded = true
+                    sidebarCreation = .notebook
+                }
                     .disabled(library == nil)
-                Button("New Tag", systemImage: "tag") { tagRequest = .init() }
+                Button("Tag", systemImage: "tag") {
+                    notesExpanded = true
+                    tagsExpanded = true
+                    sidebarCreation = .tag
+                }
                     .disabled(library == nil)
                 if let workspace {
                     Divider()
-                    Button("New Collection", systemImage: "folder.badge.plus", action: workspace.newCollection)
+                    Button("收藏夹", systemImage: "folder.badge.plus") {
+                        sidebarCreation = nil
+                        workspace.newCollection()
+                    }
                 }
             } label: {
                 Image(systemName: "command")
