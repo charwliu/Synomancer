@@ -1329,7 +1329,7 @@ struct ReaderLibraryView: View {
                 ContentUnavailableView("Select a Book", systemImage: "book.closed")
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("LibraryBookInspector")
     }
 
