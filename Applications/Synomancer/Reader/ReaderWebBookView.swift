@@ -190,7 +190,7 @@ struct ReaderReflowBookView: View {
                                          publicationPosition: publicationNavigatorPosition,
                                          publicationDeletion: publicationDeletion,
                                          publicationSearch: usesFullReader,
-                                         showsPublicationNavigationButtons: !usesFullReader,
+                                         showsPublicationNavigationButtons: !usesFullReader || hasIPadEPUBToolbar,
                                          showsPublicationBackButton: usesFullReader,
                                          showsPublicationBookmarkButton: !editsDesktopBookmarks,
                                          showsPublicationHeaderBookmarkButton: !hasIPadEPUBToolbar,
@@ -330,6 +330,8 @@ struct ReaderReflowBookView: View {
         let canScrub = isTabActive && session.ready && session.error == nil && session.selectedLocation == nil
             && !editingNote && !showingAppearance && showsBottomProgress
         let progressInFooter = usesFullReader
+        let showsFooterOptions = !editsDesktopBookmarks && !hasIPadEPUBToolbar
+        let footerOptionsWidth: CGFloat = hasIPadEPUBToolbar ? 0 : 48
         let position = canScrub ? session.ebookPosition : nil
         let theme = session.layout?.configuration.appearance.theme ?? appearance.theme
         let paper = Color(cgColor: ReaderEPUBTypography.background(theme))
@@ -395,7 +397,7 @@ struct ReaderReflowBookView: View {
                             .overlay {
                                 if let position {
                                     progressBar(position, visible: true, floating: true, hidesWhenIdle: immersive,
-                                                trailingControlWidth: 48, inBottomStatusArea: true)
+                                                trailingControlWidth: footerOptionsWidth, inBottomStatusArea: true)
                                         .foregroundStyle(footerInk ?? Color.primary)
                                         .padding(.horizontal, 8)
                                 }
@@ -406,7 +408,7 @@ struct ReaderReflowBookView: View {
                                 }
                             }
                             .overlay(alignment: .trailing) {
-                                if isTabActive && session.ready && !editsDesktopBookmarks {
+                                if isTabActive && session.ready && showsFooterOptions {
                                     footerOptions
                                         .padding(.trailing, 12)
                                 }
@@ -419,7 +421,7 @@ struct ReaderReflowBookView: View {
         .overlay(alignment: .bottom) {
             if immersive, !(progressInFooter && isPaginated), canScrub, let position {
                 progressBar(position, visible: true, floating: true, hidesWhenIdle: true,
-                            trailingControlWidth: progressInFooter ? 48 : 0, inBottomStatusArea: progressInFooter)
+                            trailingControlWidth: progressInFooter ? footerOptionsWidth : 0, inBottomStatusArea: progressInFooter)
                     .foregroundStyle(footerInk ?? Color.primary)
                     .padding(.horizontal, 8)
                     .padding(.bottom, ReaderEbookProgressBar.bottomPadding)
@@ -431,7 +433,7 @@ struct ReaderReflowBookView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !isPaginated, usesFullReader, isTabActive, session.error == nil, !editsDesktopBookmarks {
+            if !isPaginated, usesFullReader, isTabActive, session.error == nil, showsFooterOptions {
                 footerOptions
                     .padding(.trailing, 12)
             }
@@ -509,9 +511,7 @@ struct ReaderReflowBookView: View {
 
     @ViewBuilder
     private var readerToolbar: some View {
-        #if os(macOS)
-        if editsDesktopBookmarks { desktopReadingOptions }
-        #endif
+        if editsDesktopBookmarks || hasIPadEPUBToolbar { publicationReadingOptions }
         if canOpenAI {
             Button {
                 sidebarSection = sidebarSection == .ai ? nil : .ai
@@ -556,8 +556,7 @@ struct ReaderReflowBookView: View {
         #endif
     }
 
-    #if os(macOS)
-    private var desktopReadingOptions: some View {
+    private var publicationReadingOptions: some View {
         HStack(spacing: 3) {
             Button {
                 sidebarSection = nil
@@ -571,7 +570,12 @@ struct ReaderReflowBookView: View {
             .accessibilityLabel("Appearance")
             .accessibilityIdentifier("ReaderEPUBAppearance")
             .help("Appearance")
-            .popover(isPresented: $showingAppearance, arrowEdge: .bottom) { appearanceMenu }
+            .popover(isPresented: $showingAppearance, arrowEdge: .bottom) {
+                appearanceMenu
+                    #if os(iOS)
+                    .presentationCompactAdaptation(.popover)
+                    #endif
+            }
 
             Button {
                 showingAppearance = false
@@ -588,9 +592,10 @@ struct ReaderReflowBookView: View {
         }
         .buttonStyle(.plain)
         .disabled(!session.ready)
+        #if os(macOS)
         .modifier(ReaderPublicationToolbarGroup())
+        #endif
     }
-    #endif
 
     private func selectionToolsMenu() -> some View {
         Menu("Highlights and Notes", systemImage: "highlighter") {
@@ -1099,7 +1104,17 @@ struct ReaderReflowBookView: View {
                     .accessibilityValue(mark.note.isEmpty ? Text("Highlight") : Text("Note"))
                 }
             }
-        }.frame(minWidth: 270, minHeight: 200)
+        }
+        .safeAreaInset(edge: .bottom) {
+            if hasIPadEPUBToolbar, let export = publicationPopoverActions(.annotations) {
+                HStack {
+                    Spacer()
+                    export
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        .frame(minWidth: 270, minHeight: 200)
     }
 
     private var excerptSelectionAction: ReaderAction<Void>? {
