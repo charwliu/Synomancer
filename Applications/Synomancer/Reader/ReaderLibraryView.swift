@@ -1033,8 +1033,7 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private func libraryReadingPane(_ book: ReaderTabs.Book) -> some View {
-        #if os(macOS)
-        if book.format == .pdf {
+        if book.format == .pdf, supportsPDFComparison {
             ReaderPDFSplitView(tab: book, books: snapshot.books, positionWriter: positionWriter, setComparison: { secondary in
                 readingTabs.setComparison(secondary, in: book.id)
             }, setPrimary: { replacement in
@@ -1046,13 +1045,18 @@ struct ReaderLibraryView: View {
             ReaderBookView(bookID: book.id, positionWriter: positionWriter,
                            editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)
         }
+    }
+
+    private var supportsPDFComparison: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #elseif os(macOS)
+        true
         #else
-        ReaderBookView(bookID: book.id, positionWriter: positionWriter,
-                       editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)
+        false
         #endif
     }
 
-    #if os(macOS)
     private func importComparison(_ source: ReaderImportSource) async throws -> ReaderBook {
         let revision = cloud.libraryRevision
         if try await ReaderLibrary.shared.importLocations().isEmpty {
@@ -1070,7 +1074,6 @@ struct ReaderLibraryView: View {
         guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         return book
     }
-    #endif
 
     private var libraryPane: some View {
         NavigationSplitView(preferredCompactColumn: $libraryCompactColumn) {
@@ -1528,12 +1531,16 @@ struct ReaderLibraryView: View {
                 if !pdfs.isEmpty, pdfs.count == ids.count {
                     Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: pdfs) }
                 }
-                #if os(macOS)
-                if ids.count == 2, pdfs.count == 2 {
+                if supportsPDFComparison, ids.count == 2, pdfs.count == 2 {
                     Button("Read Side by Side", systemImage: "rectangle.split.2x1") {
+                        #if os(macOS)
                         route(.comparison(pdfs[0], pdfs[1]), for: pdfs[0])
+                        #else
+                        readingTabs.compare(pdfs[0], with: pdfs[1])
+                        #endif
                     }
                 }
+                #if os(macOS)
                 if pdfs.count >= 2, pdfs.count == ids.count {
                     Button("Merge PDFs", systemImage: "doc.on.doc") {
                         pdfMergeRequest = ReaderPDFMergeRequest(books: pdfs)

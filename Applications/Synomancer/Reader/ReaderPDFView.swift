@@ -560,9 +560,9 @@ struct ReaderPDFView: View {
     #if os(iOS)
     @Environment(\.readerTabBar) private var tabBar
     #endif
-    #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
+    #if os(macOS)
     @Environment(\.readerPDFSplitOptions) private var splitOptions
     @Environment(\.readerPDFUsesSharedToolbar) private var usesSharedToolbar
     #endif
@@ -597,11 +597,11 @@ struct ReaderPDFView: View {
     @State private var pdfSidebarInsets = ReaderPDFSidebarInsets()
     @AppStorage("reader.pdf.toolbarPosition") private var toolbarPosition: ReaderPDFToolbarPosition = .top
     @State private var sidebarPlacement = ReaderPDFSidebarPlacement()
-    @State private var bookmarkCorners: [Int: CGRect] = [:]
     @State private var revisionPreview: (id: UUID, image: CGImage)?
     @State private var finishRevisionPreview: Task<Void, Never>?
-    @AppStorage("reader.pdf.showsFirstPageAlone") private var showsFirstPageAlone = false
     #endif
+    @AppStorage("reader.pdf.showsFirstPageAlone") private var showsFirstPageAlone = false
+    @State private var bookmarkCorners: [Int: CGRect] = [:]
     @State private var password = ""
     @State private var locked = false
     @State private var invalidPassword = false
@@ -1600,11 +1600,9 @@ struct ReaderPDFView: View {
         .onChange(of: mode) { _, value in
             changePageLayout(to: value)
         }
-        #if os(macOS)
         .onChange(of: showsFirstPageAlone) { _, _ in
             if mode.readerShowsSpread { changePageLayout(to: mode) }
         }
-        #endif
         .onChange(of: book.pdfRevisionID) { _, selected in
             if revision?.id != selected {
                 pdfView.cancelReadingRestore(notify: false)
@@ -1662,14 +1660,12 @@ struct ReaderPDFView: View {
             }
             #endif
         }
-        #if os(macOS)
         .onChange(of: pane != nil, initial: true) { _, split in
             if split, let pane { pane.focus.attach(pdfView, to: pane.side) }
         }
         .onDisappear {
             if let pane { pane.focus.detach(pdfView, from: pane.side) }
         }
-        #endif
         .onChange(of: showingTranslation) { _, visible in
             if !visible { selectedTranslationText = "" }
         }
@@ -1702,11 +1698,11 @@ struct ReaderPDFView: View {
             refreshPageLinkHighlights()
             #if os(macOS)
             refreshSidebarPageBounds()
-            refreshBookmarkCorners()
             refreshSelectedAnnotationFrame()
             if pageImageSelection != nil { refreshPageImageFrame() }
-            scheduleComparisonSync()
             #endif
+            refreshBookmarkCorners()
+            scheduleComparisonSync()
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
             guard let positionWriter, event.object as? ReaderReadingPositionWriter === positionWriter else { return }
@@ -1715,12 +1711,12 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
             #if os(macOS)
             refreshSidebarPageBoundsAfterLayout(centering: true)
-            refreshBookmarkCornersAfterLayout()
             if pageImageSelection != nil { refreshPageImageFrame() }
-            scheduleComparisonSync()
             #else
             if pdfView.usesStablePageTurns { pdfView.requestFitUpdate() }
             #endif
+            refreshBookmarkCornersAfterLayout()
+            scheduleComparisonSync()
             pdfView.updateOCRCitation()
             refreshPageLinkHighlights()
         }
@@ -1861,7 +1857,6 @@ struct ReaderPDFView: View {
             .overlay { annotationSelectionOutline }
             .overlay { bodyTextGeometryPreview }
             .overlay { bodyTextHoverOutline }
-            .overlay { pageBookmarkMarkers }
             .onReceive(NotificationCenter.default.publisher(for: .PDFViewVisiblePagesChanged, object: pdfView)) { _ in
                 refreshSidebarPageBoundsAfterLayout()
             }
@@ -1869,8 +1864,6 @@ struct ReaderPDFView: View {
                 refreshBookmarkCornersAfterLayout()
                 refreshSidebarPageBoundsAfterLayout()
             }
-            .onChange(of: pageIndex) { refreshBookmarkCornersAfterLayout() }
-            .onChange(of: documentFingerprint) { refreshBookmarkCornersAfterLayout() }
             .onChange(of: styledMarkID) { refreshSelectedAnnotationFrame() }
             .onChange(of: isTabActive) { _, active in
                 if active { refreshBookmarkCornersAfterLayout() }
@@ -1881,8 +1874,15 @@ struct ReaderPDFView: View {
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { event in
                 if event.object as? NSWindow === pdfView.window { clearBodyTextHover() }
             }
-            .onAppear(perform: refreshBookmarkCornersAfterLayout)
+            #else
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
+                refreshBookmarkCornersAfterLayout()
+            }
             #endif
+            .overlay { pageBookmarkMarkers }
+            .onChange(of: pageIndex) { refreshBookmarkCornersAfterLayout() }
+            .onChange(of: documentFingerprint) { refreshBookmarkCornersAfterLayout() }
+            .onAppear(perform: refreshBookmarkCornersAfterLayout)
             .overlay { pageLinkHighlights }
             .onChange(of: highlightLinksWhileReading) { refreshPageLinkHighlights() }
             .onChange(of: tools) { refreshPageLinkHighlights() }
@@ -3233,20 +3233,25 @@ struct ReaderPDFView: View {
 
     private var usesCompactPositionFooter: Bool { usesFullReader }
 
-    #if os(macOS)
     private func refreshBookmarkCornersAfterLayout() {
         Task { @MainActor in
             await Task.yield()
             refreshBookmarkCorners()
+            #if os(macOS)
             refreshSelectedAnnotationFrame()
+            #endif
         }
     }
 
     private func refreshBookmarkCorners() {
-        let corners = pdfView.visibleBookmarkCorners()
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        #endif
+        let corners = pdfView.visibleBookmarkCorners(size: ReaderPageBookmarkButton.size)
         if bookmarkCorners != corners { bookmarkCorners = corners }
     }
 
+    #if os(macOS)
     private func refreshSelectedAnnotationFrame() {
         refreshBodyTextFrame()
         var frame: CGRect?
@@ -3563,37 +3568,6 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func bookmarks(onPage index: Int) -> Set<String> {
-        guard pageIDs.indices.contains(index), let bookmarkPanel else { return [] }
-        let pageID = pageIDs[index]
-        return Set(bookmarkPanel.bookmarks.filter { ReaderPDFAnchor.pageID(for: $0.location) == pageID }.map(\.id))
-    }
-
-    @ViewBuilder
-    private var pageBookmarkMarkers: some View {
-        if isTabActive, !showingPages, drawTool == nil, !choosingOCRRegion, let toolbar = bookmarkToolbar {
-            ZStack {
-                ForEach(bookmarkCorners.keys.sorted(), id: \.self) { index in
-                    if let corner = bookmarkCorners[index] {
-                        let ids = bookmarks(onPage: index)
-                        ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: toolbar.canBookmark) {
-                            if !ids.isEmpty {
-                                toolbar.removeBookmarks(ids)
-                            } else if let document, let page = document.page(at: index),
-                                      let location = pageLocation(at: index, in: document, point: pdfView.readingPagePoint(on: page)) {
-                                controls?.show()
-                                sidebarSection = .bookmarks
-                                onAddBookmark?(location, bookmarkDetails(at: location).chapter, true)
-                            }
-                        }
-                        .accessibilityIdentifier("ReaderPDFCornerBookmark-\(index)")
-                        .position(x: corner.midX, y: corner.midY)
-                    }
-                }
-            }
-        }
-    }
-
     private var splitPageOrganizerToolbar: some View {
         pdfLeadingTools
             .buttonStyle(.borderless)
@@ -3606,6 +3580,53 @@ struct ReaderPDFView: View {
     }
 
     #endif
+
+    private func bookmarks(onPage index: Int) -> Set<String> {
+        guard pageIDs.indices.contains(index), let bookmarkPanel else { return [] }
+        let pageID = pageIDs[index]
+        return Set(bookmarkPanel.bookmarks.filter { ReaderPDFAnchor.pageID(for: $0.location) == pageID }.map(\.id))
+    }
+
+    @ViewBuilder
+    private var pageBookmarkMarkers: some View {
+        #if os(macOS)
+        let available = true
+        #else
+        let available = UIDevice.current.userInterfaceIdiom == .pad && tools == .read
+        #endif
+        if available, isTabActive, !showingPages, drawTool == nil, !choosingOCRRegion, let toolbar = bookmarkToolbar {
+            ZStack {
+                ForEach(bookmarkCorners.keys.sorted(), id: \.self) { index in
+                    if let corner = bookmarkCorners[index] {
+                        let ids = bookmarks(onPage: index)
+                        #if os(macOS)
+                        let showsUnmarked = true
+                        #else
+                        let showsUnmarked = !isImmersivePDF && !selectedText
+                        #endif
+                        if showsUnmarked || !ids.isEmpty {
+                            ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: toolbar.canBookmark) {
+                                if !ids.isEmpty {
+                                    toolbar.removeBookmarks(ids)
+                                } else if let document, let page = document.page(at: index),
+                                          let location = pageLocation(at: index, in: document, point: pdfView.readingPagePoint(on: page)) {
+                                    #if os(macOS)
+                                    controls?.show()
+                                    sidebarSection = .bookmarks
+                                    onAddBookmark?(location, bookmarkDetails(at: location).chapter, true)
+                                    #else
+                                    onAddBookmark?(location, bookmarkDetails(at: location).chapter, false)
+                                    #endif
+                                }
+                            }
+                            .accessibilityIdentifier("ReaderPDFCornerBookmark-\(index)")
+                            .position(x: corner.midX, y: corner.midY)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #if os(iOS)
     private var positionRailInset: CGFloat {
@@ -4641,6 +4662,7 @@ struct ReaderPDFView: View {
             }
             Menu {
                 displayOptionsActions
+                if let comparisonMenu { comparisonMenu }
             } label: {
                 Label("Pages", systemImage: "square.grid.2x2")
             } primaryAction: {
@@ -4758,11 +4780,6 @@ struct ReaderPDFView: View {
         .frame(maxHeight: .infinity)
         .background(.bar)
         .accessibilityIdentifier("ReaderPDFLayoutOptions")
-    }
-
-    private func scheduleComparisonSync() {
-        guard let pane, pane.isReading, !locked else { return }
-        pane.focus.scheduleSync(from: pane.side)
     }
 
     private func pdfSplitOptions(_ options: ReaderPDFSplitOptions) -> some View {
@@ -5237,6 +5254,9 @@ struct ReaderPDFView: View {
     @ViewBuilder
     private var displayOptionsActions: some View {
         pageLayoutActions
+        #if os(iOS)
+        if mode.readerShowsSpread { Toggle("Show first page alone", isOn: $showsFirstPageAlone) }
+        #endif
         zoomPresetActions
         Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
         Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
@@ -9856,9 +9876,7 @@ struct ReaderPDFView: View {
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document, readOnly: !canFill)
         let openingFullReader = pdfView.document == nil && usesFullReader
         pdfView.prepareNavigation {
-            #if os(macOS)
             pdfView.displaysAsBook = mode.readerShowsSpread && showsFirstPageAlone
-            #endif
             pdfView.configureReadingLayout(mode)
             #if os(iOS)
             // PDFKit requests page overlays when the document becomes visible.
@@ -9880,11 +9898,7 @@ struct ReaderPDFView: View {
                 pdfView.autoScales = true
             }
         }
-        #if os(macOS)
-        if let pane {
-            pane.focus.attach(pdfView, to: pane.side)
-        }
-        #endif
+        if let pane { pane.focus.attach(pdfView, to: pane.side) }
         updateZoomPercentage()
         let viewportIndex = viewport.flatMap { pageIDs.firstIndex(of: $0.pageID) }
         let index = viewportIndex ?? preferred.flatMap {
@@ -9919,9 +9933,7 @@ struct ReaderPDFView: View {
             #endif
             storeCurrentPage()
             if !keepingViewport { followReadingChapter(displayedLocation(capturingPoint: true)) }
-            #if os(macOS)
-            pane?.focus.scheduleSync(from: pane?.focus.side ?? .primary)
-            #endif
+            if let pane { pane.focus.scheduleSync(from: pane.focus.side) }
             let restoredPoint = viewportIndex == nil ? (region == nil ? nil : point) : pdfView.readingPagePoint(on: page)
             if let index, revision?.id == sourceBook.pdfRevisionID,
                let displayed = pageLocation(at: index, in: document, point: restoredPoint) {
@@ -9958,16 +9970,17 @@ struct ReaderPDFView: View {
     }
     #endif
 
+    private func scheduleComparisonSync() {
+        guard let pane, pane.isReading, !locked else { return }
+        pane.focus.scheduleSync(from: pane.side)
+    }
+
     private func changePageLayout(to layout: PDFDisplayMode) {
         restoring = true
         defer { restoring = false }
         navigationInput.reset()
-        #if os(macOS)
         pdfView.changeReadingLayout(to: layout, displaysAsBook: layout.readerShowsSpread && showsFirstPageAlone,
                                     finished: storeCurrentPage)
-        #else
-        pdfView.changeReadingLayout(to: layout, finished: storeCurrentPage)
-        #endif
     }
 
     private func changeZoom(_ action: () -> Void) {
@@ -10250,9 +10263,7 @@ struct ReaderPDFView: View {
     }
 
     private func storeCurrentPage() {
-        #if os(macOS)
         scheduleComparisonSync()
-        #endif
         guard let document, let page = pdfView.readingCurrentPage,
               let location = pageLocation(at: document.index(for: page), in: document,
                                           point: pdfView.readingPagePoint(on: page)),

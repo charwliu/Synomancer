@@ -9,20 +9,19 @@ import UIKit
 extension EnvironmentValues {
     @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
     @Entry var readerSearchEPUBHighlight: ReaderAction<String>? = nil
-    #if os(macOS)
     @Entry var readerEPUBPageBookmarks: ReaderEPUBPageBookmarks? = nil
+    #if os(macOS)
     @Entry var readerEPUBBookmarkNavigatorIsOpen = false
     #endif
 }
 
-#if os(macOS)
 struct ReaderEPUBPageBookmarks {
     let bookmarks: [ReaderBookmark]
     let canChange: Bool
+    var showsUnmarked: Bool = true
     let add: (ReaderLocation) -> Void
     let remove: (Set<String>) -> Void
 }
-#endif
 
 struct ReaderEPUBReadingSurface: View {
     private static let selectionSpace = "EPUB selection viewport"
@@ -58,8 +57,8 @@ struct ReaderEPUBReadingSurface: View {
     @State private var translationAnchor = UnitPoint.bottom
     @State private var pageFrames: [ReaderEPUBPageFrames.Address: CGRect] = [:]
     @State private var surfaceSize = CGSize.zero
-    #if os(macOS)
     @Environment(\.readerEPUBPageBookmarks) private var pageBookmarks
+    #if os(macOS)
     @Environment(\.readerEPUBBookmarkNavigatorIsOpen) private var bookmarkNavigatorIsOpen
     @State private var paintedPages: Set<ReaderEPUBPageFrames.Address> = []
     #endif
@@ -523,9 +522,7 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         return page
-            #if os(macOS)
             .overlay { bookmarkCorners(in: layout, page: index, crop: crop) }
-            #endif
             .background {
                 GeometryReader { geometry in
                     // Page frames use uncropped page coordinates for selection and reading positions.
@@ -538,7 +535,6 @@ struct ReaderEPUBReadingSurface: View {
             }
     }
 
-    #if os(macOS)
     @ViewBuilder
     private func bookmarkCorners(in layout: ReaderEPUBLayout, page index: Int, crop: CGRect?) -> some View {
         if let pageBookmarks {
@@ -548,21 +544,22 @@ struct ReaderEPUBReadingSurface: View {
                 ForEach(layout.bookmarkLeaves(onPage: index), id: \.right) { leaf in
                     if let edge = layout.bookmarkEdge(for: leaf, in: surface), edge >= size.width + 8 {
                         let ids = session.bookmarkIDs(on: leaf, in: layout, page: index, bookmarks: pageBookmarks.bookmarks)
-                        ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: pageBookmarks.canChange) {
-                            if !ids.isEmpty {
-                                pageBookmarks.remove(ids)
-                            } else if let location = session.bookmarkLocation(for: leaf, in: layout) {
-                                pageBookmarks.add(location)
+                        if pageBookmarks.showsUnmarked || !ids.isEmpty {
+                            ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: pageBookmarks.canChange) {
+                                if !ids.isEmpty {
+                                    pageBookmarks.remove(ids)
+                                } else if let location = session.bookmarkLocation(for: leaf, in: layout) {
+                                    pageBookmarks.add(location)
+                                }
                             }
+                            .accessibilityIdentifier("ReaderEPUBCornerBookmark-\(leaf.section)-\(index)-\(leaf.start)")
+                            .position(x: edge - 8 - size.width / 2, y: size.height / 2)
                         }
-                        .accessibilityIdentifier("ReaderEPUBCornerBookmark-\(leaf.section)-\(index)-\(leaf.start)")
-                        .position(x: edge - 8 - size.width / 2, y: size.height / 2)
                     }
                 }
             }
         }
     }
-    #endif
 
     private func pageAddress(in layout: ReaderEPUBLayout, index: Int) -> ReaderEPUBPageFrames.Address {
         .init(layout: ObjectIdentifier(layout), page: index, presentation: session.presentation)

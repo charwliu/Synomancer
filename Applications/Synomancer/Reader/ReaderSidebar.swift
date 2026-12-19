@@ -1618,31 +1618,39 @@ private struct ReaderBookmarkTitle: View {
     }
 }
 
-#if os(macOS)
 struct ReaderPageBookmarkButton: View {
+    #if os(macOS)
     static let size = CGSize(width: 29, height: 30)
+    #else
+    static let size = CGSize(width: 44, height: 44)
+    #endif
 
     let marked: Bool
     let enabled: Bool
     let action: () -> Void
+    #if os(macOS)
     @State private var hovering = false
+    #endif
 
     var body: some View {
         Button(action: action) {
             Image(systemName: marked ? "bookmark.fill" : "bookmark")
                 .font(.system(size: 21, weight: .medium))
                 .foregroundStyle(marked ? Color.red : Color.blue)
+                #if os(macOS)
                 .opacity(marked || hovering ? 1 : 0)
+                #endif
                 .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        #if os(macOS)
         .onHover { hovering = $0 }
+        #endif
         .accessibilityLabel(marked ? "Remove Page Bookmark" : "Add Page Bookmark")
         .disabled(!enabled)
     }
 }
-#endif
 
 struct ReaderSidebarCreationField: View {
     let prompt: LocalizedStringKey

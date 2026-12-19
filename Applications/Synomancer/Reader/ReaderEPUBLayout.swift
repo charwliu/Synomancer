@@ -686,7 +686,6 @@ final class ReaderEPUBLayout {
 
     var followingContinuation: Continuation? { pages.last?.continuation }
 
-    #if os(macOS)
     struct BookmarkLeaf {
         let section: Int
         let start: Int
@@ -721,7 +720,6 @@ final class ReaderEPUBLayout {
             return .init(section: section, start: start, end: end, right: right)
         }
     }
-    #endif
 
     var followingIllustrationLeafNumber: Int? {
         guard let page = pages.last, let image = page.followingIllustration else { return nil }

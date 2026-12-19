@@ -1496,7 +1496,6 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return candidate.pageIndex(forLogicalOffset: offset) == (onPrimaryPage ? pageIndex : 0)
     }
 
-    #if os(macOS)
     func bookmarkLocation(for leaf: ReaderEPUBLayout.BookmarkLeaf, in layout: ReaderEPUBLayout) -> ReaderLocation? {
         guard let package, package.spine.indices.contains(leaf.section) else { return nil }
         let spine = package.spine[leaf.section]
@@ -1532,7 +1531,6 @@ final class ReaderEPUBSession: ReaderReflowSession {
             return bookmark.id
         })
     }
-    #endif
 
     func chapterTitle(for location: ReaderLocation) -> String? {
         guard let section = section(for: location) else { return nil }

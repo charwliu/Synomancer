@@ -331,9 +331,9 @@ struct ReaderReflowBookView: View {
                                    pageMode: appearance.flow == .paginated)
                 #if os(macOS)
                 .environment(\.readerUsesSharedPaper, true)
-                .environment(\.readerEPUBPageBookmarks, pageBookmarks)
                 .environment(\.readerEPUBBookmarkNavigatorIsOpen, isTabActive && editsDesktopBookmarks && sidebarSection == .bookmarks)
                 #endif
+                .environment(\.readerEPUBPageBookmarks, pageBookmarks)
                 .environment(\.readerEbookProgressOverlayVisible, !immersive && !progressInFooter && position != nil)
                 .environment(\.readerEditEPUBHighlightNote, ReaderAction(owner: commandOwner) {
                     let mark = $0
@@ -456,6 +456,8 @@ struct ReaderReflowBookView: View {
                 .disabled(!session.ready)
             #if os(macOS)
             selectionToolsMenu()
+            #else
+            if session.selectedLocation != nil { selectionToolsMenu() }
             #endif
             if !session.marks.isEmpty {
                 Button("Export Notes as Markdown", systemImage: "square.and.arrow.up") { preparingNotes = true }
@@ -703,19 +705,28 @@ struct ReaderReflowBookView: View {
         return toolbar
     }
 
-    #if os(macOS)
     private var pageBookmarks: ReaderEPUBPageBookmarks? {
-        guard editsDesktopBookmarks, isTabActive, session.ready, session.error == nil,
+        #if os(macOS)
+        let supportsPageBookmarks = editsDesktopBookmarks
+        let showsUnmarked = true
+        #else
+        let supportsPageBookmarks = UIDevice.current.userInterfaceIdiom == .pad && book.format == .epub
+        let showsUnmarked = controls?.hidden != true && session.selectedLocation == nil
+        #endif
+        guard supportsPageBookmarks, isTabActive, session.ready, session.error == nil,
               !editingNote, !showingAppearance, !showingPublicationPanel,
               let toolbar = bookToolbar, let bookmarkPanel, let onAddBookmark else { return nil }
-        return .init(bookmarks: bookmarkPanel.bookmarks, canChange: toolbar.canBookmark,
+        return .init(bookmarks: bookmarkPanel.bookmarks, canChange: toolbar.canBookmark, showsUnmarked: showsUnmarked,
                      add: { location in
+                         #if os(macOS)
                          controls?.show()
                          sidebarSection = .bookmarks
                          onAddBookmark(location, session.chapterTitle(for: location), true)
+                         #else
+                         onAddBookmark(location, session.chapterTitle(for: location), false)
+                         #endif
                      }, remove: toolbar.removeBookmarks)
     }
-    #endif
 
     var body: some View {
         bookContentWithNavigation

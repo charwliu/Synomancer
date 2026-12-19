@@ -39,6 +39,10 @@ struct ReaderPDFIPadContentEditor: View {
     let error: (String) -> Void
 
     @State private var textDraft: TextDraft?
+    @State private var textPointer: CGPoint?
+    @State private var paragraphOutline: CGRect?
+    @State private var paragraphCache: (page: PDFPage, regions: [ReaderPDFBodyText.Paragraph])?
+
     @State private var linkDraft: LinkDraft?
     @State private var imageTarget: ImageTarget?
     @State private var imageRegion: ReaderPDFPageContent.Region?
@@ -80,34 +84,7 @@ struct ReaderPDFIPadContentEditor: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            GeometryReader { _ in
-                Canvas { context, _ in
-                    if let drag {
-                        context.stroke(Path(drag), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    }
-                    if let region = imageTarget?.region, let rect = screenBounds(region) {
-                        context.stroke(Path(rect), with: .color(.accentColor), lineWidth: 1.5)
-                    }
-                    if matches.indices.contains(cursor) {
-                        for region in matches[cursor] {
-                            if let rect = screenBounds(region) {
-                                context.stroke(Path(rect), with: .color(.blue), lineWidth: 2)
-                            }
-                        }
-                    }
-                    for region in redactionRegions {
-                        if let rect = screenBounds(region) {
-                            context.fill(Path(rect), with: .color(.red.opacity(0.22)))
-                            context.stroke(Path(rect), with: .color(.red), lineWidth: 1)
-                        }
-                    }
-                }
-                .allowsHitTesting(false)
-                IPadPDFEditingInput(pdfView: pdfView, enabled: canEdit, taps: tool != .redact,
-                                    drags: tool == .link || tool == .redact || (tool == .image && imageTarget != nil),
-                                    canDrag: canDrag, tapped: tapped, dragged: dragged)
-                    .allowsHitTesting(false)
-            }
+            editingOverlay
             properties
                 .padding(12)
                 .frame(maxWidth: 285)
@@ -126,7 +103,18 @@ struct ReaderPDFIPadContentEditor: View {
             }
         }
         .fileImporter(isPresented: $importingImage, allowedContentTypes: [.image], onCompletion: importImage)
+        .onReceive(NotificationCenter.default.publisher(
+            for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView
+        )) { _ in refreshParagraphOutline() }
+        .onChange(of: tool) {
+            updateTextPointer(nil)
+            paragraphCache = nil
+        }
+        .onChange(of: textDraft != nil) { refreshParagraphOutline() }
+        .onChange(of: canEdit) { if !canEdit { updateTextPointer(nil) } }
         .onChange(of: ObjectIdentifier(document)) {
+            updateTextPointer(nil)
+            paragraphCache = nil
             imageTarget = nil
             imageRegion = nil
             manualMarks = []
@@ -134,6 +122,45 @@ struct ReaderPDFIPadContentEditor: View {
             marked = []
             drag = nil
         }
+    }
+
+    private var editingOverlay: some View {
+        GeometryReader { _ in
+            editingCanvas
+            IPadPDFEditingInput(pdfView: pdfView, enabled: canEdit, taps: tool != .redact,
+                                drags: tool == .link || tool == .redact || (tool == .image && imageTarget != nil),
+                                hovers: tool == .text, canDrag: canDrag, tapped: tapped, dragged: dragged,
+                                hovered: updateTextPointer)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var editingCanvas: some View {
+        Canvas { context, _ in
+            if let paragraphOutline {
+                context.stroke(Path(paragraphOutline), with: .color(.accentColor), lineWidth: 1)
+            }
+            if let drag {
+                context.stroke(Path(drag), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+            if let region = imageTarget?.region, let rect = screenBounds(region) {
+                context.stroke(Path(rect), with: .color(.accentColor), lineWidth: 1.5)
+            }
+            if matches.indices.contains(cursor) {
+                for region in matches[cursor] {
+                    if let rect = screenBounds(region) {
+                        context.stroke(Path(rect), with: .color(.blue), lineWidth: 2)
+                    }
+                }
+            }
+            for region in redactionRegions {
+                if let rect = screenBounds(region) {
+                    context.fill(Path(rect), with: .color(.red.opacity(0.22)))
+                    context.stroke(Path(rect), with: .color(.red), lineWidth: 1)
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 
     private var properties: some View {
@@ -280,14 +307,36 @@ struct ReaderPDFIPadContentEditor: View {
         }
     }
 
+    private func paragraph(at point: CGPoint, on page: PDFPage) -> ReaderPDFBodyText.Paragraph? {
+        if paragraphCache?.page !== page {
+            paragraphCache = (page, ReaderPDFBodyText.paragraphs(on: page))
+        }
+        return paragraphCache?.regions.first { $0.bounds.insetBy(dx: -1, dy: -1).contains(point) }
+    }
+
+    private func updateTextPointer(_ location: CGPoint?) {
+        if textPointer != location { textPointer = location }
+        refreshParagraphOutline()
+    }
+
+    private func refreshParagraphOutline() {
+        let outline: CGRect? = if let textPointer, canEdit, tool == .text, textDraft == nil,
+                                  pdfView.document === document, pdfView.bounds.contains(textPointer),
+                                  let page = pdfView.page(for: textPointer, nearest: false), page.rotation == 0,
+                                  let paragraph = paragraph(at: pdfView.convert(textPointer, to: page), on: page) {
+            pdfView.convert(paragraph.bounds, from: page).standardized
+        } else {
+            nil
+        }
+        if paragraphOutline != outline { paragraphOutline = outline }
+    }
+
     private func prepareText(at point: CGPoint, page: PDFPage, pageID: String) {
         guard page.rotation == 0 else {
             error(ReaderFailure.unsupportedPDFBodyText.localizedDescription)
             return
         }
-        let paragraph = ReaderPDFBodyText.paragraphs(on: page).first {
-            $0.bounds.insetBy(dx: -1, dy: -1).contains(point)
-        }
+        let paragraph = paragraph(at: point, on: page)
         let selected = paragraph.flatMap { $0.selection(at: point, on: page) }
         guard selected != nil || (paragraph == nil && ReaderPDFBodyText.selection(at: point, on: page) == nil) else {
             error(ReaderFailure.unsupportedPDFBodyText.localizedDescription)
@@ -479,9 +528,11 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
     let enabled: Bool
     let taps: Bool
     let drags: Bool
+    let hovers: Bool
     let canDrag: (CGPoint) -> Bool
     let tapped: (CGPoint) -> Void
     let dragged: (CGPoint, CGPoint, Bool) -> Void
+    let hovered: (CGPoint?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pdfView) }
 
@@ -492,6 +543,8 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
         coordinator.canDrag = canDrag
         coordinator.tapped = tapped
         coordinator.dragged = dragged
+        coordinator.hovered = hovered
+        coordinator.hover.isEnabled = enabled && hovers
         coordinator.tap.isEnabled = enabled && taps
         coordinator.pan.isEnabled = enabled && drags
     }
@@ -499,12 +552,15 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
     static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
         coordinator.pdfView?.removeGestureRecognizer(coordinator.tap)
         coordinator.pdfView?.removeGestureRecognizer(coordinator.pan)
+        coordinator.pdfView?.removeGestureRecognizer(coordinator.hover)
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         weak var pdfView: ReaderPDFNavigationView?
         let tap = UITapGestureRecognizer()
         let pan = UIPanGestureRecognizer()
+        let hover = UIHoverGestureRecognizer()
+        var hovered: ((CGPoint?) -> Void)?
         var canDrag: ((CGPoint) -> Bool)?
         var tapped: ((CGPoint) -> Void)?
         var dragged: ((CGPoint, CGPoint, Bool) -> Void)?
@@ -515,11 +571,13 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
             super.init()
             tap.addTarget(self, action: #selector(didTap))
             pan.addTarget(self, action: #selector(didPan))
+            hover.addTarget(self, action: #selector(didHover))
             tap.delegate = self
             pan.delegate = self
             pan.maximumNumberOfTouches = 1
             view.addGestureRecognizer(tap)
             view.addGestureRecognizer(pan)
+            view.addGestureRecognizer(hover)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -532,6 +590,15 @@ private struct IPadPDFEditingInput: UIViewRepresentable {
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard let pdfView, let view = other.view, view.isDescendant(of: pdfView) else { return false }
             return gestureRecognizer === tap ? other is UITapGestureRecognizer : other is UIPanGestureRecognizer
+        }
+
+        @objc private func didHover() {
+            guard let pdfView else { return }
+            switch hover.state {
+            case .began, .changed: hovered?(hover.location(in: pdfView))
+            case .ended, .cancelled, .failed: hovered?(nil)
+            default: break
+            }
         }
 
         @objc private func didTap() {

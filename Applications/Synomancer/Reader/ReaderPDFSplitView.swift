@@ -1,8 +1,10 @@
-#if os(macOS)
 import Observation
 import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 @Observable
@@ -39,8 +41,8 @@ final class ReaderPDFSplitFocus {
         syncScheduled = true
         Task {
             syncScheduled = false
-            guard isVisible, syncEnabled, self.side == side,
-                  let primaryView, let comparisonView else { return }
+            guard isVisible, syncEnabled, let primaryView, let comparisonView else { return }
+            let side = self.side
             let source = side == .primary ? primaryView : comparisonView
             let target = side == .primary ? comparisonView : primaryView
             if let viewport = source.comparisonViewport { target.applyComparisonViewport(viewport) }
@@ -96,9 +98,11 @@ struct ReaderPDFLayoutSidebar: PreferenceKey {
 extension EnvironmentValues {
     @Entry var readerPDFPane: ReaderPDFPaneContext? = nil
     @Entry var readerPDFComparisonMenu: AnyView? = nil
+    #if os(macOS)
     @Entry var readerPDFSplitOptions: ReaderPDFSplitOptions? = nil
     @Entry var readerPDFUsesSharedToolbar = false
     @Entry var readerPDFSidebarInsets = ReaderPDFSidebarInsets()
+    #endif
 }
 
 enum ReaderPDFSplitLayout: String, CaseIterable, Identifiable {
@@ -140,8 +144,13 @@ struct ReaderPDFSplitView: View {
     let chooseComparison: () -> Void
     let importComparison: (ReaderImportSource) async throws -> ReaderBook
     @Environment(\.readerTabIsActive) private var isTabActive
+    #if os(macOS)
     @Environment(\.readerPDFToolbarVisible) private var toolbarVisible
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
+    #else
+    @Environment(\.readerControls) private var controls
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var focus = ReaderPDFSplitFocus()
     @State private var showsLayoutSidebar = false
     @State private var navigationSection: ReaderSidebarSection?
@@ -154,7 +163,9 @@ struct ReaderPDFSplitView: View {
     @State private var comparisonPosition: ReaderLocation?
     @State private var comparisonStart: ReaderLocation?
     @State private var splitDirection: ReaderPDFSplitLayout = .vertical
+    #if os(macOS)
     @State private var toolbarHeight: CGFloat = ReaderPresentation.toolbarHeight
+    #endif
 
     private var comparison: ReaderBook? {
         books.first { $0.id == tab.comparisonID && $0.format == .pdf && $0.removedAt == nil }
@@ -185,6 +196,38 @@ struct ReaderPDFSplitView: View {
     }
 
     var body: some View {
+        splitContent
+        .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
+        .sheet(item: $replacingPane, onDismiss: cancelImport) { side in
+            chooser(side)
+                #if os(macOS)
+                .frame(width: 420, height: 360)
+                #else
+                .presentationDetents([.medium, .large])
+                #endif
+        }
+        .onChange(of: isTabActive, initial: true) { _, active in
+            focus.isVisible = active
+            if active { focus.scheduleSync(from: focus.side) }
+        }
+        .onChange(of: isSplit) { _, split in
+            if !split {
+                cancelImport()
+                replacingPane = nil
+                focus.select(.primary)
+                focus.syncEnabled = false
+                comparisonPosition = nil
+                comparisonStart = nil
+            }
+        }
+        .onDisappear {
+            focus.isVisible = false
+            cancelImport()
+        }
+    }
+
+    @ViewBuilder private var splitContent: some View {
+        #if os(macOS)
         let topInset = windowTitlebarHeight + (toolbarVisible ? toolbarHeight : 0)
         Group {
             if splitDirection == .horizontal {
@@ -222,7 +265,6 @@ struct ReaderPDFSplitView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.readerPDFUsesSharedToolbar, true)
-        .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
         .environment(\.readerPDFSplitOptions, ReaderPDFSplitOptions(
             layout: isSplit ? splitDirection : .none, select: selectSplitLayout,
             showsSidebar: Binding(get: { showsLayoutSidebar }, set: { shown in
@@ -234,30 +276,22 @@ struct ReaderPDFSplitView: View {
                 navigationSection = section
             }),
             documents: AnyView(splitDocuments)))
-        .sheet(item: $replacingPane, onDismiss: cancelImport) { side in
-            chooser(side)
-                .frame(width: 420, height: 360)
-        }
-        .onChange(of: isTabActive, initial: true) { _, active in
-            focus.isVisible = active
-            if active { focus.scheduleSync(from: focus.side) }
-        }
-        .onChange(of: isSplit) { _, split in
-            if !split {
-                cancelImport()
-                replacingPane = nil
-                focus.select(.primary)
-                focus.syncEnabled = false
-                comparisonPosition = nil
-                comparisonStart = nil
+        #else
+        let stacked = splitDirection == .horizontal || horizontalSizeClass == .compact
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
+            pane(.primary, bookID: tab.primaryPDFID)
+            if isSplit {
+                Divider()
+                if let comparison {
+                    pane(.comparison, bookID: comparison.id)
+                }
             }
         }
-        .onDisappear {
-            focus.isVisible = false
-            cancelImport()
-        }
+        #endif
     }
 
+    #if os(macOS)
     private struct SidebarDocument: Hashable {
         let side: ReaderPDFSplitFocus.Side
         let bookID: String?
@@ -288,6 +322,8 @@ struct ReaderPDFSplitView: View {
         }
     }
 
+    #endif
+
     private func selectSplitLayout(_ layout: ReaderPDFSplitLayout) {
         if layout == .none {
             guard isSplit else { return }
@@ -306,6 +342,9 @@ struct ReaderPDFSplitView: View {
     }
 
     private func showChooser() {
+        #if os(iOS)
+        changePDF(in: .comparison)
+        #else
         if isSplit {
             changePDF(in: .comparison)
         } else {
@@ -314,6 +353,7 @@ struct ReaderPDFSplitView: View {
             importError = nil
             chooseComparison()
         }
+        #endif
     }
 
     private func changePDF(in side: ReaderPDFSplitFocus.Side) {
@@ -382,6 +422,15 @@ struct ReaderPDFSplitView: View {
             Button("Choose Another PDF…", action: showChooser)
                 .disabled(isChoosingPDF)
             if isSplit {
+                #if os(iOS)
+                Button("Change Primary PDF") { changePDF(in: .primary) }
+                Picker("Split View", selection: $splitDirection) {
+                    Text(ReaderPDFSplitLayout.vertical.title).tag(ReaderPDFSplitLayout.vertical)
+                    Text(ReaderPDFSplitLayout.horizontal.title).tag(ReaderPDFSplitLayout.horizontal)
+                }
+                .disabled(horizontalSizeClass == .compact)
+                syncToggle
+                #endif
                 Divider()
                 if !isChoosingPDF {
                     Button(focus.side == .primary ? "Focus Comparison Pane" : "Focus Primary Pane") {
@@ -399,6 +448,7 @@ struct ReaderPDFSplitView: View {
         let context = ReaderPDFPaneContext(side: side, focus: focus, isVisible: isTabActive, positionWriter: positionWriter)
         let split = isSplit
         let initialLocation = side == .primary ? primaryPosition : comparisonPosition ?? comparisonStart
+        #if os(macOS)
         return GeometryReader { proxy in
             let rect = proxy.frame(in: .named(paneSpace))
             let leading = max(0, min(rect.width, coveredWidth - rect.minX))
@@ -407,6 +457,28 @@ struct ReaderPDFSplitView: View {
         }
         .frame(minWidth: split && splitDirection == .vertical ? 235 : 0, maxWidth: .infinity,
                minHeight: split && splitDirection == .horizontal ? 195 : 0, maxHeight: .infinity)
+        #else
+        return VStack(spacing: 0) {
+            if split && controls?.hidden != true {
+                let title = (side == .primary ? primary?.title : comparison?.title) ?? tab.title
+                Button {
+                    context.activate()
+                } label: {
+                    Label(title, systemImage: context.isReading ? "circle.inset.filled" : "circle")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 28)
+                .background(.bar)
+                .accessibilityAddTraits(context.isReading ? .isSelected : [])
+            }
+            paneDocument(side, bookID: bookID, initialLocation: initialLocation, context: context)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
     }
 
     private func paneDocument(_ side: ReaderPDFSplitFocus.Side, bookID: String, initialLocation: ReaderLocation?,
@@ -420,6 +492,9 @@ struct ReaderPDFSplitView: View {
         .id(bookID)
         .environment(\.readerTabIsActive, context.isReading)
         .environment(\.readerPDFPane, isSplit ? context : nil)
+        #if os(iOS)
+        .simultaneousGesture(TapGesture().onEnded { context.activate() }, isEnabled: isSplit)
+        #endif
     }
 
     private func chooser(_ side: ReaderPDFSplitFocus.Side) -> some View {
@@ -484,21 +559,26 @@ struct ReaderPDFSplitView: View {
                 .disabled(importTask != nil)
         }
     }
+    private var syncToggle: some View {
+        Toggle("Sync scroll and zoom", isOn: Binding(
+            get: { focus.syncEnabled },
+            set: {
+                focus.syncEnabled = $0
+                focus.scheduleSync(from: focus.side)
+            }
+        ))
+        .disabled(comparison == nil)
+        .accessibilityIdentifier("ReaderPDFSyncScrollZoom")
+    }
+
+    #if os(macOS)
     private var splitDocuments: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 coverColumn(primary, side: .primary)
                 coverColumn(comparison, side: .comparison)
             }
-            Toggle("Sync scroll and zoom", isOn: Binding(
-                get: { focus.syncEnabled },
-                set: {
-                    focus.syncEnabled = $0
-                    focus.scheduleSync(from: focus.side)
-                }
-            ))
-            .disabled(comparison == nil)
-            .accessibilityIdentifier("ReaderPDFSyncScrollZoom")
+            syncToggle
         }
     }
 
@@ -538,5 +618,5 @@ struct ReaderPDFSplitView: View {
         }
         .frame(maxWidth: .infinity)
     }
+    #endif
 }
-#endif
