@@ -192,6 +192,7 @@ struct ReaderReflowBookView: View {
                                          publicationSearch: usesFullReader,
                                          showsPublicationNavigationButtons: !usesFullReader || hasIPadEPUBToolbar,
                                          showsPublicationBackButton: usesFullReader,
+                                         showsPublicationTabStrip: !hasIPadEPUBToolbar,
                                          showsPublicationBookmarkButton: !editsDesktopBookmarks,
                                          showsPublicationHeaderBookmarkButton: !hasIPadEPUBToolbar,
                                          usesPublicationPopovers: editsDesktopBookmarks,

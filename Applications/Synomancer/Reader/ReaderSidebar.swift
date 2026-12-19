@@ -136,6 +136,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var publicationSearch = false
     var showsPublicationNavigationButtons = true
     var showsPublicationBackButton = false
+    var showsPublicationTabStrip = true
     var showsPublicationBookmarkButton = true
     var showsPublicationHeaderBookmarkButton = true
     var usesPublicationPopovers = false
@@ -440,7 +441,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             #if os(iOS)
                             .overlay(alignment: .top) {
-                                if controlsVisible, let tabBar { tabBar }
+                                if showsPublicationTabStrip, controlsVisible, let tabBar { tabBar }
                             }
                             #endif
                     }
@@ -634,6 +635,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 #if os(iOS)
                 if let tabBar {
                     ReaderLibraryBackButton { tabBar.select(.library) }
+                    if !showsPublicationTabStrip { tabBar.navigationMenu }
                 }
                 #endif
             } else {
@@ -644,6 +646,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 ForEach(sections.filter { $0 != .ai }) { item in
                     Button(item.title, systemImage: item.icon) { section = section == item ? nil : item }
                         .foregroundStyle(section == item ? Color.accentColor : ink)
+                        .accessibilityAddTraits(section == item ? .isSelected : [])
+                        .accessibilityIdentifier("ReaderEPUBNavigator-\(item.rawValue)")
                 }
             }
             #if os(macOS)
