@@ -23,11 +23,22 @@ enum ReaderPDFTranslation {
         var startsParagraph = false
         var sourceRange: Range<Int>?
         var recognition: ReaderPDFRecognizedLine?
+        var highlightBounds: CGRect?
+    }
+
+    struct Passage {
+        var text: String
+        var bounds: [CGRect]
     }
 
     static func text(for selection: PDFSelection) -> String {
         guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return "" }
         if let tagged = ReaderPDFTaggedSelection.text(for: selection, joining: ReaderTranslationText.append) { return tagged }
+        return passages(for: selection).map(\.text).joined(separator: "\n")
+    }
+
+    static func passages(for selection: PDFSelection) -> [Passage] {
+        guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return [] }
         let raw = normalizedBreaks(selection.string ?? "")
         var cursor = raw.startIndex
         var pageTexts: [Int: NSString] = [:]
@@ -65,10 +76,12 @@ enum ReaderPDFTranslation {
                 let part = piece.bounds
                 let center = CGPoint(x: part.midX, y: part.midY)
                 let bounds = physicalBounds.first { $0.contains(center) } ?? part
-                return Line(text: piece.text, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
+                return Line(text: piece.text, page: pageIndex, bounds: bounds, startsParagraph: blankBefore, highlightBounds: part)
             }
         }
-        guard !lines.isEmpty else { return textWithoutGeometry(raw) }
+        guard !lines.isEmpty else {
+            return textWithoutGeometry(raw).split(whereSeparator: \.isNewline).map { Passage(text: String($0), bounds: []) }
+        }
         var measuredPages: [Int: [Line]] = [:]
         func measurePage(_ pageIndex: Int) -> [Line] {
             if let cached = measuredPages[pageIndex] { return cached }
@@ -93,8 +106,8 @@ enum ReaderPDFTranslation {
         }, lines: measurePage)
         let body = lines.filter { !isRunningMatter($0, margins: runningMatter) }
         // A selection confined to the margins can be intentional.
-        guard Set(body.map(\.page)).count > 1 else { return text(from: lines, pageLines: measurePage) }
-        return text(from: body) { pageIndex in
+        guard Set(body.map(\.page)).count > 1 else { return passages(from: lines, pageLines: measurePage) }
+        return passages(from: body) { pageIndex in
             measurePage(pageIndex).filter { !isRunningMatter($0, margins: runningMatter) }
         }
     }
@@ -302,6 +315,10 @@ enum ReaderPDFTranslation {
     }
 
     static func text(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> String {
+        passages(from: lines, pageLines: pageLines).map(\.text).joined(separator: "\n")
+    }
+
+    static func passages(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> [Passage] {
         let pages = Dictionary(grouping: lines, by: \.page)
         var pageColumns: [Int: [[Line]]] = [:]
         func referenceColumns(on page: Int) -> [[Line]] {
@@ -342,7 +359,7 @@ enum ReaderPDFTranslation {
             }
             return grouped.keys.sorted().map { grouped[$0, default: []] }
         }
-        var result: [String] = []
+        var result: [Passage] = []
         var previous: [Line]?
         for block in blocks {
             let parts = paragraphs(in: block)
@@ -350,14 +367,15 @@ enum ReaderPDFTranslation {
             if let previous, let before = previous.last, let after = block.first,
                canContinueAtBoundary(before, after), let outgoing = metrics(for: before, selected: previous),
                let incoming = metrics(for: after, selected: block), continuesAtBoundary(before, after, outgoing, incoming) {
-                ReaderTranslationText.append(first, to: &result[result.count - 1])
+                ReaderTranslationText.append(first.text, to: &result[result.count - 1].text)
+                result[result.count - 1].bounds.append(contentsOf: first.bounds)
                 result.append(contentsOf: parts.dropFirst())
             } else {
                 result.append(contentsOf: parts)
             }
             previous = block
         }
-        return result.joined(separator: "\n")
+        return result
     }
 
     private struct ColumnMetrics {
@@ -396,13 +414,13 @@ enum ReaderPDFTranslation {
             && outgoing.lastBaseline - a.midY < height * 0.7 && b.midY - incoming.firstBaseline < height * 0.7
     }
 
-    private static func paragraphs(in lines: [Line]) -> [String] {
+    private static func paragraphs(in lines: [Line]) -> [Passage] {
         paragraphLines(lines).map { lines in
             var text = lines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
             for line in lines.dropFirst() {
                 ReaderTranslationText.append(line.text.trimmingCharacters(in: .whitespacesAndNewlines), to: &text)
             }
-            return text
+            return Passage(text: text, bounds: lines.compactMap { $0.highlightBounds ?? $0.bounds })
         }
     }
 

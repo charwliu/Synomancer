@@ -1688,6 +1688,9 @@ struct ReaderPDFView: View {
         .onChange(of: speech.readingError(for: speechID)) { _, error in
             if isTabActive { readingRetryMessage = error }
         }
+        .onChange(of: speech.readingHighlight(for: speechID)) { _, segment in
+            pdfView.showNarrationHighlight(segment)
+        }
         .alert("Read Aloud", isPresented: Binding(get: { readingRetryMessage != nil && isTabActive },
                                                  set: { if !$0 { readingRetryMessage = nil } })) {
             Button("Try Again") { speech.retryReading(for: speechID) }
@@ -4151,28 +4154,33 @@ struct ReaderPDFView: View {
             operationError = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
         }
         var origin = requested
+        let stream: SpeechReadingStream
+        var selectedOCR: ReaderPDFOCRSelection?
         if let active = pdfView.selectedOCRText {
             switch requested {
             case .selection:
-                do { try speech.read([.init(text: active.text, language: nil)], for: speechID, onInterrupted: interrupted) }
-                catch { operationError = error.localizedDescription }
-                return
+                selectedOCR = active
             case .fromSelection:
                 origin = .recognized(page: active.start.page, line: active.start.line, offset: active.start.offset)
             default: break
             }
         }
-        var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
-        for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
         let empty = String(appLocalized: "There is no readable text at this position.")
-        guard let source = ReaderPDFSpeech(document: document, recognition: recognition,
-                                          selection: pdfView.currentSelection, origin: origin) else {
-            operationError = empty
-            return
+        if let selectedOCR {
+            stream = ReaderPDFSpeech.stream(for: selectedOCR)
+        } else {
+            var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
+            for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
+            guard let source = ReaderPDFSpeech(document: document, recognition: recognition,
+                                              selection: pdfView.currentSelection, origin: origin) else {
+                operationError = empty
+                return
+            }
+            stream = source.stream()
         }
         do {
             var narratedPage: Int?
-            try speech.read(source.stream(), for: speechID, onSegmentStarted: { position in
+            try speech.read(stream, for: speechID, onSegmentStarted: { position in
                 guard pdfView.readingViewportIsActive, !showingPages,
                       self.document === document, pdfView.document === document,
                       position.section != narratedPage, (0..<document.pageCount).contains(position.section),

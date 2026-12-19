@@ -30,6 +30,7 @@ struct ReaderEPUBReadingSurface: View {
     let session: ReaderEPUBSession
     let acceptsArrows: Bool
     let pageMode: Bool
+    @ObservedObject private var speech = SpeechSynthesizer.shared
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -372,6 +373,11 @@ struct ReaderEPUBReadingSurface: View {
         let markup = pageMarkup(in: layout)
         page.selection = markup.selection
         page.highlights = markup.highlights
+        if let passage = speech.readingHighlight(for: session.speechID),
+           passage.start.section == layout.chapter.spineIndex,
+           passage.start.section == passage.end.section {
+            page.highlights.append(.init(markID: nil, range: passage.start.offset..<passage.end.offset, color: .blue))
+        }
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
             page.onTranslateSelection = translateSelection
             if !session.readOnly { page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } } }

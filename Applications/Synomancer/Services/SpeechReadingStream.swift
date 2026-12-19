@@ -8,11 +8,12 @@ struct SpeechReadingStream {
         static func < (lhs: Self, rhs: Self) -> Bool { (lhs.section, lhs.offset) < (rhs.section, rhs.offset) }
     }
 
-    struct Segment: Sendable {
+    struct Segment: Equatable, Sendable {
         let text: String
         let language: String?
         let start: Position
         let end: Position
+        var pageRegions: [CGRect] = []
     }
 
     enum State {

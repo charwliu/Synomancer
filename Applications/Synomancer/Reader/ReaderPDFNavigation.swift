@@ -337,6 +337,7 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
     private var regions: [CGRect] = []
     private var selecting = false
     private var handles: [CGRect] = []
+    var narration = false
 
     func setRegions(_ regions: [CGRect], selecting: Bool, handles: [CGRect]) {
         guard self.regions != regions || self.selecting != selecting || self.handles != handles else { return }
@@ -360,6 +361,11 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
         #else
         guard let context = UIGraphicsGetCurrentContext() else { return }
         #endif
+        if narration {
+            context.setFillColor(CGColor(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.30))
+            context.fill(regions)
+            return
+        }
         let fill = selecting ? CGColor(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.24)
             : CGColor(red: 1, green: 0.77, blue: 0.12, alpha: 0.23)
         let stroke = selecting ? CGColor(red: 0.05, green: 0.39, blue: 0.85, alpha: 0.9)
@@ -853,6 +859,17 @@ final class ReaderPDFNavigationView: PDFView {
         #endif
         return overlay
     }()
+    private lazy var narrationHighlightView: ReaderPDFOCRHighlightView = {
+        let overlay = ReaderPDFOCRHighlightView(frame: .zero)
+        overlay.narration = true
+        #if os(iOS)
+        overlay.isUserInteractionEnabled = false
+        overlay.backgroundColor = .clear
+        #endif
+        return overlay
+    }()
+    private weak var narrationPage: PDFPage?
+    private var narrationRegions: [CGRect] = []
     #if os(iOS)
     private weak var observedPinch: UIPinchGestureRecognizer?
     private var pinchStart: (pageScale: CGFloat, gestureScale: CGFloat)?
@@ -1305,7 +1322,23 @@ final class ReaderPDFNavigationView: PDFView {
         updateOCRCitation()
     }
 
+    func showNarrationHighlight(_ segment: SpeechReadingStream.Segment?) {
+        narrationPage = segment.flatMap { document?.page(at: $0.start.section) }
+        narrationRegions = segment?.pageRegions ?? []
+        updateNarrationHighlight()
+    }
+
+    private func updateNarrationHighlight() {
+        guard let page = narrationPage, let document, page.document === document,
+              currentPage === page || visiblePages.contains(page), let host = documentView else {
+            narrationHighlightView.removeFromSuperview()
+            return
+        }
+        placeTextOverlay(narrationHighlightView, in: host, rects: narrationRegions.map { convert($0, from: page) })
+    }
+
     @objc func updateOCRCitation() {
+        updateNarrationHighlight()
         #if os(macOS)
         updateAnnotationSurface()
         if ocrDrag != nil, previewOCRMarkup != nil {
@@ -1335,14 +1368,18 @@ final class ReaderPDFNavigationView: PDFView {
         #else
         let handles: [CGRect] = []
         #endif
+        placeTextOverlay(ocrHighlightView, in: host, rects: rects, selecting: active != nil, handles: handles)
+    }
+
+    private func placeTextOverlay(_ overlay: ReaderPDFOCRHighlightView, in host: ReaderPDFOCRHighlightHost,
+                                  rects: [CGRect], selecting: Bool = false, handles: [CGRect] = []) {
         let hostRects = rects.map { host.convert($0, from: self) }
         let hostHandles = handles.map { host.convert($0, from: self) }
         let frame = (hostRects + hostHandles).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -6, dy: -6)
         guard !frame.isNull, !frame.isEmpty, !frame.isInfinite else {
-            ocrHighlightView.removeFromSuperview()
+            overlay.removeFromSuperview()
             return
         }
-        let overlay = ocrHighlightView
         if overlay.frame != frame { overlay.frame = frame }
         if overlay.superview !== host {
             overlay.removeFromSuperview()
@@ -1352,7 +1389,7 @@ final class ReaderPDFNavigationView: PDFView {
             host.addSubview(overlay)
             #endif
         }
-        overlay.setRegions(hostRects.map { overlay.convert($0, from: host) }, selecting: active != nil,
+        overlay.setRegions(hostRects.map { overlay.convert($0, from: host) }, selecting: selecting,
                            handles: hostHandles.map { overlay.convert($0, from: host) })
     }
 

@@ -54,6 +54,17 @@ enum ReaderPDFTaggedSelection {
         let piece: Piece
     }
 
+    struct Passage {
+        var text: String
+        var ranges: [(page: Int, range: Range<Int>)]
+    }
+
+    struct Content {
+        let passages: [Passage]
+        let first: (page: Int, offset: Int)
+        var text: String { passages.map(\.text).joined(separator: "\n") }
+    }
+
     static func paragraph(for selection: PDFSelection, page: Int, offset: Int) -> [(page: Int, range: Range<Int>)]? {
         guard let pieces = orderedPieces(for: selection),
               let hit = pieces.first(where: { $0.page == page && $0.piece.range.contains(offset) }) else { return nil }
@@ -66,7 +77,7 @@ enum ReaderPDFTaggedSelection {
     }
 
     static func content(for selection: PDFSelection, startingAt start: (page: Int, offset: Int)? = nil,
-                        joining join: (String, inout String) -> Void) -> (text: String, first: (page: Int, offset: Int))? {
+                        joining join: (String, inout String) -> Void) -> Content? {
         guard let ordered = orderedPieces(for: selection) else { return nil }
         return content(from: ordered, firstOffset: { page, range in
             guard let start else { return range.lowerBound }
@@ -74,15 +85,15 @@ enum ReaderPDFTaggedSelection {
         }, joining: join)
     }
 
-    static func visibleText(for selection: PDFSelection, firstOffset: (Range<Int>) -> Int?,
-                            joining join: (String, inout String) -> Void) -> String? {
+    static func visiblePassages(for selection: PDFSelection, firstOffset: (Range<Int>) -> Int?,
+                                joining join: (String, inout String) -> Void) -> [Passage]? {
         guard let ordered = orderedPieces(for: selection) else { return nil }
-        return content(from: ordered, firstOffset: { _, range in firstOffset(range) }, joining: join)?.text ?? ""
+        return content(from: ordered, firstOffset: { _, range in firstOffset(range) }, joining: join)?.passages ?? []
     }
 
     private static func content(from ordered: [OrderedPiece], firstOffset: (Int, Range<Int>) -> Int?,
-                                joining join: (String, inout String) -> Void) -> (text: String, first: (page: Int, offset: Int))? {
-        var result: [String] = []
+                                joining join: (String, inout String) -> Void) -> Content? {
+        var result: [Passage] = []
         var first: (page: Int, offset: Int)?
         var previous: OrderedPiece?
         for current in ordered {
@@ -97,22 +108,24 @@ enum ReaderPDFTaggedSelection {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
             if first == nil { first = (current.page, offset) }
+            let range = (page: current.page, range: offset..<piece.range.upperBound)
             if let previous, previous.reference.paragraph == current.reference.paragraph {
                 let adjacent = previous.reference.key.page == current.reference.key.page
                     && previous.piece.range.upperBound == piece.range.lowerBound
                     && previous.piece.direction == piece.direction && abs(previous.piece.baseline - piece.baseline) < 1
                 if adjacent, previous.piece.text.last?.isWhitespace == false, piece.text.first?.isWhitespace == false {
-                    result[result.count - 1].append(text)
+                    result[result.count - 1].text.append(text)
                 } else {
-                    join(text, &result[result.count - 1])
+                    join(text, &result[result.count - 1].text)
                 }
+                result[result.count - 1].ranges.append(range)
             } else {
-                result.append(text)
+                result.append(Passage(text: text, ranges: [range]))
             }
             previous = current
         }
         guard let first else { return nil }
-        return (result.joined(separator: "\n"), first)
+        return Content(passages: result, first: first)
     }
 
     private static func orderedPieces(for selection: PDFSelection) -> [OrderedPiece]? {

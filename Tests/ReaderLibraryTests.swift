@@ -2789,6 +2789,11 @@ struct ReaderLibraryTests {
         let chosenSecond = try mixedReader.segment(after: chosenFirst.end)!
         precondition(chosenFirst.text == "左二。" && chosenFirst.start.section == 0)
         precondition(chosenSecond.text == "下一" && chosenSecond.start.section == 1)
+        precondition(chosenFirst.pageRegions.count == 1 &&
+                     chosenFirst.pageRegions[0].intersects(left.bounds(for: page)))
+        let unselected = secondPage.selection(for: secondText.range(of: "页"))!.bounds(for: secondPage)
+        precondition(chosenSecond.pageRegions.count == 1 &&
+                     !chosenSecond.pageRegions[0].contains(CGPoint(x: unselected.midX, y: unselected.midY)))
         let beyondSelection = try mixedReader.segment(after: chosenSecond.end)
         precondition(beyondSelection == nil)
         let continuation = try passage(ReaderPDFSpeech(document: document, recognition: recognition,

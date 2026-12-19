@@ -451,9 +451,12 @@ struct SpeechPlaybackTests {
         precondition(voice.playbackSpeed == 1.25 && voice.utterances.count == 1)
         try await confirmPause(first)
         precondition(playbackStarts.isEmpty)
+        precondition(speech.readingHighlight(for: owner) == nil)
         speech.continueReading(for: owner)
         speech.continueReading(for: owner)
         precondition(playbackStarts == [start])
+        precondition(speech.readingHighlight(for: owner)?.end == chapterEnd)
+        precondition(speech.readingHighlight(for: UUID()) == nil)
         precondition(voice.resumes == 1 && !speech.isReaderPaused && voice.utterances.count == 1)
         voice.emit(.paused, first)
         for _ in 0..<10 { await Task.yield() }

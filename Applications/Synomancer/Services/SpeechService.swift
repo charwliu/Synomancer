@@ -631,7 +631,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var onEmptyReading: (() -> Void)?
     private var onInterruptedReading: ((String?) -> Void)?
     private var onReadingSegmentStarted: ((SpeechReadingStream.Position) -> Void)?
-    private var reportedReadingSegment: SpeechReadingStream.Position?
+    @Published private var playingReadingSegment: SpeechReadingStream.Segment?
     private var utteranceStarted = false
     private var pauseRequested = false
 
@@ -679,6 +679,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 self.utteranceStarted = false
                 if self.owner?.isReader == true {
                     if self.pendingUtterances.isEmpty {
+                        self.playingReadingSegment = nil
                         self.readingStream?.completeSegment()
                         if let message = self.prefetchedReadingFailure {
                             self.readingFailure = message
@@ -832,6 +833,10 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
 
     func isReading(for sessionID: UUID) -> Bool { owner == .reader(sessionID) }
 
+    func readingHighlight(for sessionID: UUID) -> SpeechReadingStream.Segment? {
+        isReading(for: sessionID) ? playingReadingSegment : nil
+    }
+
     func readingError(for sessionID: UUID) -> String? {
         isReading(for: sessionID) ? readingFailure : nil
     }
@@ -913,11 +918,11 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     private func reportReadingSegmentStart() {
-        guard let onReadingSegmentStarted, utteranceStarted, !pauseRequested, !isReaderPaused,
+        guard utteranceStarted, !pauseRequested, !isReaderPaused,
               case .speaking(let segment) = readingStream?.state,
-              segment.start != reportedReadingSegment else { return }
-        reportedReadingSegment = segment.start
-        onReadingSegmentStarted(segment.start)
+              segment.start != playingReadingSegment?.start else { return }
+        playingReadingSegment = segment
+        onReadingSegmentStarted?(segment.start)
     }
 
     func stopReading(for sessionID: UUID) {
@@ -1178,7 +1183,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         onEmptyReading = nil
         onInterruptedReading = nil
         onReadingSegmentStarted = nil
-        reportedReadingSegment = nil
+        playingReadingSegment = nil
         generationTask = nil
         isSpeaking = false
         isGenerating = false
