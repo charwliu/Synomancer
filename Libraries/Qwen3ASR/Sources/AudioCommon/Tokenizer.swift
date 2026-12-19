@@ -4,7 +4,8 @@ import Foundation
 // channel (e.g. the speech-studio sidecar's NDJSON protocol).
 @inline(__always)
 private func logTokenizer(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    // A GUI launch may have no writable standard error stream.
+    try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
 }
 
 // MARK: - Errors

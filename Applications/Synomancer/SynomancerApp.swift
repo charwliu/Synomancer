@@ -100,7 +100,6 @@ struct SynomancerApp: App {
             ReaderWorkspaceScene()
                 .appInterfaceLocale()
         }
-        .commands { ReaderCommands() }
         .environment(\.locale, locale)
 #endif
         
