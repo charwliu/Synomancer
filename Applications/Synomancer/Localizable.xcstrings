@@ -20406,16 +20406,6 @@
         }
       }
     },
-    "x %@ · y %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "x %@ · y %@"
-          }
-        }
-      }
-    },
     "《%@》· 已处理 %lld/%lld 段。新原文校验通过后才替换旧原文。若段落或结构变化，将保留旧任务并另建任务。底本、译稿和校对稿不会被删除。" : {
       "localizations" : {
         "en" : {
@@ -24080,38 +24070,6 @@
         }
       }
     },
-    "向上 pt" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Up pt"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向上 pt"
-          }
-        }
-      }
-    },
-    "向右 pt" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Right pt"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向右 pt"
-          }
-        }
-      }
-    },
     "启用检查服务" : {
       "localizations" : {
         "en" : {
@@ -26796,38 +26754,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "整书翻译"
-          }
-        }
-      }
-    },
-    "整体移动" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move All"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "整体移动"
-          }
-        }
-      }
-    },
-    "整体移动 · 同一页" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move All · Same Page"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "整体移动 · 同一页"
           }
         }
       }
@@ -30464,22 +30390,6 @@
         }
       }
     },
-    "移动所选 %lld 项" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move Selected %lld Items"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "移动所选 %lld 项"
-          }
-        }
-      }
-    },
     "移除" : {
       "localizations" : {
         "en" : {
@@ -32508,22 +32418,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择待登记书籍"
-          }
-        }
-      }
-    },
-    "选择正文行、图片或 Form 组合对象。Form 内图片可单独移动。选择组合时内部内容一起移动。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Select a combination of body text lines, images, or Forms. Images within a Form can be moved individually. When selecting a combination, internal content moves together."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择正文行、图片或 Form 组合对象。Form 内图片可单独移动。选择组合时内部内容一起移动。"
           }
         }
       }

@@ -12,7 +12,6 @@ enum ReaderPDFEditing {
         case blank(after: String)
         case insert(PDFDocument, after: String)
         case retain(Set<String>)
-        case translate(ReaderPDFPageContent.Translation)
         case bodyText(ReaderPDFBodyText.Edit)
         case image(ReaderPDFPageContent.Image)
         case link(ReaderPDFPageContent.Link)
@@ -170,6 +169,7 @@ enum ReaderPDFEditing {
         case blank(after: String)
         case insert(after: String)
         case retain(Set<String>)
+        // Retain decoding and replay for edits queued by earlier versions.
         case translate(ReaderPDFPageContent.Translation)
         case bodyText(ReaderPDFBodyText.Edit)
         case image(ReaderPDFPageContent.Image)
@@ -207,7 +207,6 @@ enum ReaderPDFEditing {
         case .blank(let page): (.blank(after: page), nil)
         case .insert(let document, let page): (.insert(after: page), document)
         case .retain(let pages): (.retain(pages), nil)
-        case .translate(let edit): (.translate(edit), nil)
         case .bodyText(let edit): (.bodyText(edit), nil)
         case .image(let edit): (.image(edit), nil)
         case .link(let edit): (.link(edit), nil)
@@ -650,7 +649,7 @@ enum ReaderPDFEditing {
             updated = retained
         case .retain(let ids):
             return try apply(.delete(Set(pageIDs).subtracting(ids)), document: document, pageIDs: pageIDs)
-        case .resize, .translate, .bodyText, .image:
+        case .resize, .bodyText, .image:
             throw ReaderFailure.unsupportedPDFEdit
         case .link(let edit):
             try ReaderPDFPageContent.addLink(edit, to: document, pageIDs: pageIDs)

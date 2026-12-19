@@ -661,7 +661,6 @@ struct ReaderPDFView: View {
     @State private var outlineTitleEdit: OutlineTitleEdit?
     @State private var outlineTitleFingerprint: String?
     @State private var tools = ToolMode.read
-    @State private var movingObjects = false
     @State private var showingPageJump = false
     @State private var jumpHistory = ReaderPDFJumpHistory()
     #if os(macOS)
@@ -1230,7 +1229,6 @@ struct ReaderPDFView: View {
             menu[.image] = { selectPageContentTool(.image) }
             menu[.link] = { selectPageContentTool(.link) }
             menu[.redact] = { selectPageContentTool(.redact) }
-            if pageIDs.indices.contains(pageIndex) { menu[.move] = { movingObjects = true } }
         }
         if editingThumbnails {
             menu.toggle(.pageSize, gridShowsPageSize) { gridShowsPageSize.toggle() }
@@ -1440,14 +1438,6 @@ struct ReaderPDFView: View {
             }
         }
         #endif
-        .sheet(isPresented: $movingObjects) {
-            if let page = document?.page(at: pageIndex), pageIDs.indices.contains(pageIndex) {
-                ReaderPDFGroupMove(pageID: pageIDs[pageIndex], objects: ReaderPDFPageContent.objects(on: page)) { move in
-                    movingObjects = false
-                    performEdit(.translate(move))
-                }
-            }
-        }
         .sheet(isPresented: $showingPageJump) {
             if let document {
                 ReaderPageJumpView(count: document.pageCount, labels: pdfPageLabels(in: document)) {
@@ -4605,8 +4595,6 @@ struct ReaderPDFView: View {
             case .annotate:
                 annotationToolbarActions(vertical: vertical)
             case .edit:
-                Button("整体移动", systemImage: "rectangle.3.group") { movingObjects = true }
-                    .disabled(!canEditBodyText || !pageIDs.indices.contains(pageIndex))
                 #if os(macOS)
                 pageContentButton("Text", icon: "text.cursor", vertical: vertical, selected: editsBodyText, action: toggleBodyTextEditing)
                 Menu("Text Selection", systemImage: "text.alignleft") {
@@ -14042,66 +14030,3 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     }
 }
 #endif
-
-private struct ReaderPDFGroupMove: View {
-    let pageID: String
-    let objects: [ReaderPDFPageContent.Object]
-    let apply: (ReaderPDFPageContent.Translation) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var selection = Set<Int>()
-    @State private var dx = 0.0
-    @State private var dy = 0.0
-
-    private var singleChild: Bool {
-        guard selection.count == 1, let n = selection.first, objects.indices.contains(n) else { return false }
-        return objects[n].isChild
-    }
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text("整体移动 · 同一页").font(.headline)
-            Text("选择正文行、图片或 Form 组合对象。Form 内图片可单独移动。选择组合时内部内容一起移动。")
-            List(objects.indices, id: \.self) { n in
-                let item = objects[n]
-                Toggle(isOn: Binding(get: { selection.contains(n) }, set: {
-                    if $0 {
-                        if item.isChild {
-                            selection = [n]
-                            return
-                        }
-                        selection = selection.filter { objects.indices.contains($0) && !objects[$0].isChild }
-                        if item.isForm {
-                            selection = selection.filter { index in
-                                objects.indices.contains(index) &&
-                                    (objects[index].text == nil || !objects[index].bounds.intersects(item.bounds))
-                            }
-                        }
-                        selection.insert(n)
-                    } else { selection.remove(n) }
-                })) {
-                    Text(verbatim: item.label).lineLimit(2)
-                    Text("x \(item.bounds.minX.formatted()) · y \(item.bounds.minY.formatted())").font(.caption)
-                }.disabled(item.text != nil && selection.contains {
-                    objects.indices.contains($0) && objects[$0].isForm && objects[$0].bounds.intersects(item.bounds)
-                })
-            }
-            HStack {
-                Text("向右 pt")
-                TextField("X", value: $dx, format: .number)
-                Text("向上 pt")
-                TextField("Y", value: $dy, format: .number)
-            }
-            HStack {
-                Button("取消") { dismiss() }
-                Spacer()
-                Button("移动所选 \(selection.count) 项") {
-                    guard selection.allSatisfy(objects.indices.contains) else { return }
-                    apply(.init(pageID: pageID, items: selection.sorted().map { objects[$0] }, dx: dx, dy: dy))
-                }.disabled((!(2...256).contains(selection.count) && !singleChild) || (dx == 0 && dy == 0))
-            }
-        }.padding()
-        #if os(macOS)
-        .frame(minWidth: 460, minHeight: 380)
-        #endif
-    }
-}

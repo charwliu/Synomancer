@@ -143,7 +143,7 @@ struct ReaderMenuActions: Equatable, Sendable {
         case annotate, edit, scan, fill, export, hideTools, zoomIn, zoomOut, actual, fitPage, fitWidth, panZoom
         case system, light, dark, paper, appearance, previous, next, first, last, bookmark
         case highlight, underline, strike, pen, eraser, note, textBox, callout, shape, stamp, signature
-        case text, image, link, redact, move, split, insert, append, rotateLeft, rotateRight, addOutline
+        case text, image, link, redact, split, insert, append, rotateLeft, rotateRight, addOutline
         case ellipse, line, arrow, doubleArrow, rotateStampLeft, rotateStampRight, rotateStampHalf, clearAnnotations
         case nextChapter, previousChapter, chapterEnd, chapterStart
         case up, down, selectAll, contentSelection, yellow, red, orange, green, purple
@@ -413,7 +413,6 @@ struct ReaderCommands: Commands {
         item("Link", .link)
         item("Redact", .redact)
         Divider()
-        item("整体移动", .move)
         item("Fill & Sign", .fill)
         item("Split Before Current Page", .split)
     }
