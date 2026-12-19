@@ -12,6 +12,7 @@ struct ReaderCloudSettingsView: View {
     @State private var updatingDirectory = false
     @State private var choosingFolder = false
     @State private var choosingBookSource = false
+    @State private var renewingBookSourceID: String?
     @State private var bookSources = [ReaderBookFolder.Location]()
     @State private var removingBookSource: ReaderBookFolder.Location?
     @State private var showMigration = false
@@ -66,6 +67,7 @@ struct ReaderCloudSettingsView: View {
             oldBookLocation = nil
             bookSources = []
             choosingBookSource = false
+            renewingBookSourceID = nil
             removingBookSource = nil
             showMigration = false
             showDirectHistory = false
@@ -92,10 +94,16 @@ struct ReaderCloudSettingsView: View {
     private var bookSourceSettings: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Book Sources").font(.headline)
-            Text("Browse original books in iCloud Drive or another folder. New imports still go to your work directory.")
+            Text("Browse books in iCloud Drive or another folder. Select a source as a destination when importing books.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(bookSources) { source in
                 LabeledContent {
+                    if !source.writable {
+                        Button("Authorize Writing…") {
+                            renewingBookSourceID = source.id
+                            choosingBookSource = true
+                        }
+                    }
                     Button("Disconnect") { removingBookSource = source }
                 } label: {
                     Text(verbatim: source.name)
@@ -104,17 +112,20 @@ struct ReaderCloudSettingsView: View {
                     }
                 }
             }
-            Button("Add Book Source…") { choosingBookSource = true }
+            Button("Add Book Source…") {
+                renewingBookSourceID = nil
+                choosingBookSource = true
+            }
         }
         .disabled(updatingDirectory)
         .fileImporter(isPresented: $choosingBookSource, allowedContentTypes: [.folder]) { result in
             let revision = cloud.libraryRevision
+            let sourceID = renewingBookSourceID
             do {
                 let access = ReaderImportSource(try result.get())
                 Task {
                     await updateBookSources(revision) {
-                        try await ReaderLibrary.shared.addBookCategory(access.url.lastPathComponent, folder: access.url,
-                                                                       writable: false)
+                        try await ReaderLibrary.shared.authorizeBookSource(access.url, renewing: sourceID)
                     }
                     withExtendedLifetime(access) {}
                 }
@@ -150,6 +161,8 @@ struct ReaderCloudSettingsView: View {
     private var workDirectorySettings: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("工作目录").font(.headline)
+            Text("Choose the same Synomancer folder in iCloud Drive on each device to sync book files.")
+                .font(.caption).foregroundStyle(.secondary)
             if let workDirectory {
                 Text(verbatim: workDirectory.path(percentEncoded: false))
                     .font(.caption).textSelection(.enabled)
@@ -215,7 +228,7 @@ struct ReaderCloudSettingsView: View {
             let directory = try await ReaderLibrary.shared.workDirectory()
             let old = directory == nil ? try? await ReaderLibrary.shared.bookFolderLocation() : nil
             let legacy = try await ReaderLibrary.shared.hasReadOnlyShelf()
-            let sources = try await ReaderLibrary.shared.bookFolderLocations().filter { !$0.writable }
+            let sources = try await ReaderLibrary.shared.bookFolderLocations().filter(\.isExternalSource)
             guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
             workDirectory = directory
             oldBookLocation = old

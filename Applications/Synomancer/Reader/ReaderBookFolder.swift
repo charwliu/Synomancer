@@ -38,6 +38,7 @@ enum ReaderBookFolder {
         let bookmark: Data
         var url: URL?
         var writable = true
+        var isExternalSource = false
         var siblingInbox: URL?
         var displayName: String { id.isEmpty ? String(appLocalized: "Inbox") : name }
         var destination: URL? { id.isEmpty ? siblingInbox ?? url?.appending(path: "Inbox") : url }

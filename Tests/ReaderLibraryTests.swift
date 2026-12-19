@@ -611,7 +611,8 @@ struct ReaderLibraryTests {
         let sourceBook = try await reopened.openBookFolderEntry(entry)
         let readingURL = try await reopened.originalForReading(sourceBook)
         precondition(readingURL.resolvingSymlinksInPath() == sourceFile.resolvingSymlinksInPath())
-        let nextWorkspace = root.appending(path: "Next Workspace", directoryHint: .isDirectory)
+        // Model the local URL of an iCloud Drive folder without using a live account.
+        let nextWorkspace = root.appending(path: "Mobile Documents/Synomancer", directoryHint: .isDirectory)
         try manager.createDirectory(at: nextWorkspace, withIntermediateDirectories: true)
         try await reopened.setWorkDirectory(nextWorkspace)
         let retainedSource = try await reopened.bookFolderLocations().first { $0.id == sourceLocation.id }
@@ -621,6 +622,54 @@ struct ReaderLibraryTests {
         let sourceContents = try manager.contentsOfDirectory(atPath: source.path)
         precondition(sourceContents == [sourceFile.lastPathComponent])
         print("PASS read-only book source stays in place after switching the local work directory")
+
+        do {
+            try await reopened.authorizeBookSource(root, renewing: sourceLocation.id)
+            preconditionFailure("Renewing a book source accepted a different directory")
+        } catch ReaderFailure.storage {}
+        try await reopened.authorizeBookSource(source, renewing: sourceLocation.id)
+        let writableLocations = try await reopened.importLocations()
+        let authorized = writableLocations.first { $0.id == sourceLocation.id }
+        precondition(authorized?.isExternalSource == true && authorized?.writable == true)
+        let sourceAfterRenewal = try await reopened.originalForReading(sourceBook)
+        precondition(sourceAfterRenewal == readingURL)
+        let categoryImport = root.appending(path: "To Source.pdf")
+        try makePDF(categoryImport, pages: 4)
+        guard let categoryPlan = try await reopened.previewImports([ReaderImportSource(categoryImport)]),
+              let categoryItem = categoryPlan.items.first else { preconditionFailure("Missing import preview") }
+        let categoryBook = try await reopened.confirmImport(categoryPlan, item: categoryItem, category: sourceLocation.id)
+        let categoryFile = try await reopened.originalForReading(categoryBook)
+        precondition(categoryFile.deletingLastPathComponent().resolvingSymlinksInPath() == source.resolvingSymlinksInPath())
+
+        let incoming = root.appending(path: "Across Devices.pdf")
+        try makePDF(incoming, pages: 5)
+        let sharedBook = try await reopened.importBook(from: incoming)
+        let published = try await reopened.originalForReading(sharedBook)
+        let expectedShared = nextWorkspace.appending(path: "Inbox/Across Devices.pdf")
+        precondition(published.resolvingSymlinksInPath() == expectedShared.resolvingSymlinksInPath())
+        let revisedFile = root.appending(path: "Shared Revision.pdf")
+        try makePDF(revisedFile, pages: 6)
+        let pages = ReaderPDFAnchor.originalPages(count: 6)
+        let revision = try await reopened.savePDFRevision(from: revisedFile, bookID: sharedBook.id, expectedParent: nil, pages: pages)
+        let publishedRevision = try await reopened.file(for: revision)
+        let peer = ReaderLibrary(root: root.appending(path: "Peer Catalog", directoryHint: .isDirectory))
+        try await peer.setWorkDirectory(nextWorkspace)
+        let records = try await reopened.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data([1])) }
+        _ = try await peer.applyCloudCatalogPage(records, account: "shared-workspace", checkpoint: Data([1]))
+        guard let peerBook = try await peer.readingState(for: sharedBook.id)?.book else {
+            preconditionFailure("Missing book from peer catalog")
+        }
+        let peerOriginal = try await peer.originalForReading(peerBook)
+        let peerRevision = try await peer.synchronizedFolderRevision(revision.id, for: sharedBook.generation)
+        precondition(peerOriginal == published && peerRevision == publishedRevision)
+
+        let finalWorkspace = root.appending(path: "Final Workspace", directoryHint: .isDirectory)
+        try manager.createDirectory(at: finalWorkspace, withIntermediateDirectories: true)
+        try await reopened.setWorkDirectory(finalWorkspace)
+        let categoryAfterMove = try await reopened.originalForReading(categoryBook)
+        precondition(categoryAfterMove == categoryFile)
+        precondition(!manager.fileExists(atPath: finalWorkspace.appending(path: "Book Categories").path))
+        print("PASS writable external source keeps its ID and files, and two local catalogs find books and revisions in a shared workspace")
     }
 
     private static func checkClosedBookGeneration(root: URL, first: URL, second: URL) async throws {

@@ -1148,6 +1148,16 @@
         }
       }
     },
+    "Authorize Writing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权写入…"
+          }
+        }
+      }
+    },
     "Back" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1511,12 +1521,12 @@
         }
       }
     },
-    "Browse original books in iCloud Drive or another folder. New imports still go to your work directory." : {
+    "Browse books in iCloud Drive or another folder. Select a source as a destination when importing books." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "浏览 iCloud Drive 或其他目录中的原件。新导入的书仍收进工作目录。"
+            "value" : "浏览 iCloud Drive 或其他目录中的书籍。导入时可选择书籍来源作为存储位置。"
           }
         }
       }
@@ -16398,6 +16408,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "清除标记"
+          }
+        }
+      }
+    },
+    "Choose the folder already linked to this book source." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择此书籍来源原先关联的目录。"
+          }
+        }
+      }
+    },
+    "Choose the same Synomancer folder in iCloud Drive on each device to sync book files." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在每台设备上选择 iCloud Drive 中同一个 Synomancer 目录，即可同步书籍文件。"
           }
         }
       }
@@ -31508,18 +31538,18 @@
         }
       }
     },
-    "请在「设置 → 书库」选择本地工作目录。设置完成后将继续导入。" : {
+    "请在「设置 → 书库」选择工作目录。设置完成后将继续导入。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please select a local work directory in \"Settings → Library\". Import will continue after settings are complete."
+            "value" : "Please select a work directory in \"Settings → Library\". Import will continue after settings are complete."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请在「设置 → 书库」选择本地工作目录。设置完成后将继续导入。"
+            "value" : "请在「设置 → 书库」选择工作目录。设置完成后将继续导入。"
           }
         }
       }
@@ -33662,18 +33692,18 @@
         }
       }
     },
-    "请选择本机或外接磁盘上的工作目录。" : {
+    "选择本机、外接磁盘或 iCloud Drive 中的可写工作目录。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose a work directory on this device or an external drive."
+            "value" : "Choose a writable work folder on this device, on an external drive, or in iCloud Drive."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请选择本机或外接磁盘上的工作目录。"
+            "value" : "选择本机、外接磁盘或 iCloud Drive 中的可写工作目录。"
           }
         }
       }

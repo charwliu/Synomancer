@@ -212,6 +212,9 @@ final class ReaderDatabase {
             CREATE TABLE IF NOT EXISTS reader_read_only_book_locations (
                 id TEXT PRIMARY KEY NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reader_external_book_locations (
+                id TEXT PRIMARY KEY NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reader_inbox_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1)
             );
@@ -510,9 +513,11 @@ final class ReaderDatabase {
 
     func categoryLocations() throws -> [ReaderBookFolder.Location] {
         try withStatement("""
-            SELECT locations.id, name, bookmark, sources.id IS NULL
+            SELECT locations.id, name, bookmark, sources.id IS NULL,
+                   sources.id IS NOT NULL OR external.id IS NOT NULL
             FROM reader_book_locations AS locations
             LEFT JOIN reader_read_only_book_locations AS sources ON sources.id = locations.id
+            LEFT JOIN reader_external_book_locations AS external ON external.id = locations.id
             ORDER BY name
             """) { statement in
             var result = [ReaderBookFolder.Location]()
@@ -521,7 +526,9 @@ final class ReaderDatabase {
                 case SQLITE_ROW:
                     guard let id = text(statement, 0), let name = text(statement, 1),
                           let bookmark = data(statement, 2) else { throw failure }
-                    result.append(.init(id: id, name: name, bookmark: bookmark, writable: sqlite3_column_int(statement, 3) != 0))
+                    result.append(.init(id: id, name: name, bookmark: bookmark,
+                                        writable: sqlite3_column_int(statement, 3) != 0,
+                                        isExternalSource: sqlite3_column_int(statement, 4) != 0))
                 case SQLITE_DONE: return result
                 default: throw failure
                 }
@@ -529,7 +536,7 @@ final class ReaderDatabase {
         }
     }
 
-    func addCategory(_ name: String, bookmark: Data, writable: Bool) throws {
+    func addCategory(_ name: String, bookmark: Data, writable: Bool, external: Bool = false) throws {
         let id = UUID().uuidString
         try transaction {
             try withStatement("INSERT INTO reader_book_locations VALUES (?, ?, ?)") {
@@ -544,12 +551,39 @@ final class ReaderDatabase {
                     guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
                 }
             }
+            if external { try markExternalBookSource(id) }
+        }
+    }
+
+    func authorizeExternalBookSource(_ source: ReaderBookFolder.Location, bookmark: Data) throws {
+        try transaction {
+            guard source.isExternalSource, try categoryLocations().contains(source) else {
+                throw ReaderBookFolder.Failure.unavailable
+            }
+            try withStatement("UPDATE reader_book_locations SET bookmark = ? WHERE id = ?") {
+                try bind(bookmark, at: 1, $0)
+                try bind(source.id, at: 2, $0)
+                guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+            }
+            try markExternalBookSource(source.id)
+            try withStatement("DELETE FROM reader_read_only_book_locations WHERE id = ?") {
+                try bind(source.id, at: 1, $0)
+                guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+            }
+        }
+    }
+
+    private func markExternalBookSource(_ id: String) throws {
+        try withStatement("INSERT OR IGNORE INTO reader_external_book_locations VALUES (?)") {
+            try bind(id, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
         }
     }
 
     func removeCategory(_ id: UUID) throws {
         try transaction {
             for sql in ["DELETE FROM reader_read_only_book_locations WHERE id=?",
+                        "DELETE FROM reader_external_book_locations WHERE id=?",
                         "DELETE FROM reader_book_locations WHERE id=?",
                         "DELETE FROM reader_inbox_moves WHERE category=?",
                         "DELETE FROM reader_book_migrations WHERE category=?",

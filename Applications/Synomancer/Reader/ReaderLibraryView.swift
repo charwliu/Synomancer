@@ -536,7 +536,7 @@ struct ReaderLibraryView: View {
             }) { batch in
                 VStack(alignment: .leading, spacing: 14) {
                     Text("设置工作目录").font(.headline)
-                    Text("请在「设置 → 书库」选择本地工作目录。设置完成后将继续导入。")
+                    Text("请在「设置 → 书库」选择工作目录。设置完成后将继续导入。")
                     Button("打开设置…") {
                         importsAwaitingWorkDirectory.append(batch)
                         openingWorkDirectorySettings = true

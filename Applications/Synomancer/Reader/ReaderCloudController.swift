@@ -179,6 +179,9 @@ final class ReaderCloudController {
 
     func file(for revision: ReaderPDFRevision, library: ReaderLibrary, account: UUID? = nil) async throws -> URL {
         try await readingFile(.revision(revision.id), account: account ?? libraryRevision) {
+            if revision.folderBacked == true,
+               let url = try await library.synchronizedFolderRevision(revision.id,
+                   for: .init(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)) { return url }
             do { return try await library.file(for: revision) }
             catch ReaderFailure.missingBook {
                 guard revision.folderBacked != true, try await library.isPDFRevisionOnCloud(revision.id) else { throw ReaderBookFolder.Failure.fileUnavailable }
@@ -191,6 +194,8 @@ final class ReaderCloudController {
 
     func file(for edition: ReaderDerivedEPUB, library: ReaderLibrary, account: UUID? = nil) async throws -> URL {
         try await readingFile(.revision(edition.id), account: account ?? libraryRevision) {
+            if edition.folderBacked == true,
+               let url = try await library.synchronizedFolderRevision(edition.id, for: edition.generation) { return url }
             do { return try await library.file(for: edition) }
             catch ReaderFailure.missingBook {
                 guard edition.folderBacked != true, try await library.isEPUBRevisionOnCloud(edition.id) else { throw ReaderBookFolder.Failure.fileUnavailable }
