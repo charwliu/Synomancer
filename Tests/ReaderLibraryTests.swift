@@ -730,6 +730,18 @@ struct ReaderLibraryTests {
         try await reopened.setWorkDirectory(newWorkDirectory)
         let afterMovingNotes = try await reopened.originalForReading(sharedBook)
         precondition(afterMovingNotes == managedOriginal)
+        let localPDF = newWorkDirectory.appending(path: "Local Book.pdf")
+        try makePDF(localPDF, pages: 19)
+        let localListing = try expect(await reopened.localBookWorkspaceListing())
+        let localRoot = try expect(localListing.root)
+        let localEntry = try expect(localListing.entries.first { $0.filename == "Local Book.pdf" })
+        precondition(localRoot.resolvingSymlinksInPath() == newWorkDirectory.resolvingSymlinksInPath())
+        let openedLocal = try await reopened.openLocalBookWorkspaceEntry(localEntry, from: localRoot)
+        precondition(openedLocal.source.url.resolvingSymlinksInPath() == localPDF.resolvingSymlinksInPath())
+        let syncedListing = try expect(await reopened.bookFolderListing())
+        precondition(syncedListing.root?.resolvingSymlinksInPath() ==
+                     container.appending(path: "Documents/Books").resolvingSymlinksInPath())
+        precondition(!syncedListing.entries.contains { $0.filename == "Local Book.pdf" })
 
         let resumed = ReaderLocation(pageIndex: 3)
         try await reopened.savePosition(resumed, for: sharedBook.id, reachedEnd: false, readingEditionID: revision.id)

@@ -1148,6 +1148,11 @@ actor ReaderLibrary {
         try bookFolderLocations().filter(\.writable)
     }
 
+    func primaryBookFolderConfiguration() throws -> (configured: Bool, synced: Bool) {
+        let database = try store()
+        return (try database.bookFolderBookmark() != nil, try database.iCloudBookDirectoryBookmark() != nil)
+    }
+
     func bookFolderLocations() throws -> [ReaderBookFolder.Location] {
         let database = try store()
         var result = try database.categoryLocations()
@@ -6360,6 +6365,43 @@ actor ReaderLibrary {
                 try database.finishMove(move)
             }
         }
+    }
+
+    private func localBookWorkspace() throws -> ReaderImportSource? {
+        if let directory = try storedWorkDirectory() { return ReaderImportSource(directory) }
+        #if os(iOS)
+        if customRoot == nil {
+            let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                        appropriateFor: nil, create: true)
+            return ReaderImportSource(directory)
+        }
+        #endif
+        return nil
+    }
+
+    func localBookWorkspaceListing() async throws -> ReaderBookFolder.Listing? {
+        let partition = partitionRevision
+        guard let workspace = try localBookWorkspace() else { return nil }
+        let listing = try await workspace.coordinatedRead { url, checkCancellation in
+            try ReaderBookFolder.list(in: url, checkCancellation: checkCancellation)
+        }
+        try Task.checkCancellation()
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        return listing
+    }
+
+    func openLocalBookWorkspaceEntry(_ entry: ReaderBookFolder.Entry, from root: URL) async throws -> ReaderDirectBook {
+        let partition = partitionRevision
+        guard let workspace = try localBookWorkspace(),
+              workspace.url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath() else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        let url = try ReaderBookFolder.file(entry.relativePath, in: workspace.url)
+        let storage = customRoot?.appending(path: "Direct Reading", directoryHint: .isDirectory)
+        let book = try await Self.openDirect(ReaderImportSource(url, folderAccess: workspace), storage: storage)
+        try Task.checkCancellation()
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        return book
     }
 
     func bookFolderListing(location: String = "") async throws -> ReaderBookFolder.Listing? {

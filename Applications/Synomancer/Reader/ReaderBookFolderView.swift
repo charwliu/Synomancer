@@ -3,11 +3,12 @@ import UniformTypeIdentifiers
 
 struct ReaderBookFolderView: View {
     let library: ReaderLibrary
-    let location: String
+    let location: String?
     let categories: [ReaderBookFolder.Location]
     let query: String
     let formatFilter: String
     let openSettings: () -> Void
+    let openDirect: (ReaderDirectBook) -> Void
     let open: (ReaderBook) -> Void
 
     private struct MoveRequest {
@@ -58,7 +59,7 @@ struct ReaderBookFolderView: View {
                     .disabled(work != nil)
                     if listing.writable {
                         HStack {
-                            if location.isEmpty { Toggle("只看 Inbox", isOn: $inboxOnly) }
+                            if location == "" { Toggle("只看 Inbox", isOn: $inboxOnly) }
                             Spacer()
                             Button("登记所选（\(selection.count)）") { registerSelected() }
                                 .disabled(selection.isEmpty)
@@ -99,9 +100,15 @@ struct ReaderBookFolderView: View {
                                     run {
                                         opening = entry.id
                                         defer { opening = nil }
-                                        let book = try await library.openBookFolderEntry(entry)
-                                        try Task.checkCancellation()
-                                        open(book)
+                                        if location == nil, let root = listing.root {
+                                            let book = try await library.openLocalBookWorkspaceEntry(entry, from: root)
+                                            try Task.checkCancellation()
+                                            openDirect(book)
+                                        } else {
+                                            let book = try await library.openBookFolderEntry(entry)
+                                            try Task.checkCancellation()
+                                            open(book)
+                                        }
                                         try await refresh()
                                     }
                                 } label: {
@@ -119,7 +126,8 @@ struct ReaderBookFolderView: View {
                                         }
                                         Spacer()
                                         if entry.requiresDownload {
-                                            Label("下载后登记", systemImage: "icloud.and.arrow.down").font(.caption)
+                                            Label(location == nil ? "待下载" : "下载后登记",
+                                                  systemImage: "icloud.and.arrow.down").font(.caption)
                                         } else if listing.writable {
                                             Text(entry.registered ? "已登记" : "待登记").font(.caption)
                                         }
@@ -156,11 +164,15 @@ struct ReaderBookFolderView: View {
                 ContentUnavailableView {
                     Label("Book Folder", systemImage: "folder")
                 } description: {
-                    Text(location.isEmpty
-                         ? "在设置中选择工作目录后，新书将收进工作目录下的 Inbox。"
-                         : "分类目录暂不可用。请检查文件提供方或切换到主目录。")
+                    if location == nil {
+                        Text("请在设置中选择工作目录。")
+                    } else if location == "" {
+                        Text("请在设置中检查书库的存储位置。")
+                    } else {
+                        Text("分类目录暂不可用。请检查文件提供方或切换到主目录。")
+                    }
                 } actions: {
-                    if location.isEmpty {
+                    if location == nil || location == "" {
                         Button("在设置中选择工作目录…", action: openSettings).disabled(work != nil)
                         if readOnlyShelf {
                             Button("核验并重新授权旧书架…") { renewingShelf = true }.disabled(work != nil)
@@ -240,8 +252,11 @@ struct ReaderBookFolderView: View {
 
     private func refresh() async throws {
         let updated: ReaderBookFolder.Listing?
-        readOnlyShelf = try await library.hasReadOnlyShelf()
-        do { updated = try await library.bookFolderListing(location: location) }
+        readOnlyShelf = location == "" ? try await library.hasReadOnlyShelf() : false
+        do {
+            if let location { updated = try await library.bookFolderListing(location: location) }
+            else { updated = try await library.localBookWorkspaceListing() }
+        }
         catch {
             if !Task.isCancelled { listing = nil }
             throw error

@@ -310,6 +310,7 @@ struct ReaderLibraryView: View {
     @State private var excerptToSave: ReaderExcerptSaveRequest?
     @State private var libraryShelf: Shelf? = .all
     @State private var bookFolderLocations = [ReaderBookFolder.Location]()
+    @State private var primaryBookFolder = (configured: false, synced: false)
     @State private var bookFoldersExpanded = true
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
@@ -378,7 +379,7 @@ struct ReaderLibraryView: View {
 
     private enum Shelf: Hashable {
         case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, knowledge, para, collection(String)
-        case bookFolder(String)
+        case bookFolder(String?)
 
         var isBookFolder: Bool {
             if case .bookFolder = self { return true }
@@ -864,6 +865,7 @@ struct ReaderLibraryView: View {
         selectedBooks.removeAll()
         libraryShelf = .all
         bookFolderLocations.removeAll()
+        primaryBookFolder = (false, false)
         pendingDeletion = nil
         creatingCollection = false
         editingEditions = nil
@@ -1188,7 +1190,12 @@ struct ReaderLibraryView: View {
     private var libraryRows: some View {
         shelf("All Books", icon: "books.vertical", tag: .all)
         DisclosureGroup(isExpanded: $bookFoldersExpanded) {
-            shelf("主目录", icon: "folder", tag: .bookFolder(""))
+            shelf("主目录", icon: "folder", tag: .bookFolder(nil))
+            if primaryBookFolder.synced {
+                shelf("同步目录", icon: "icloud", tag: .bookFolder(""))
+            } else if primaryBookFolder.configured {
+                shelf("本机书库", icon: "books.vertical", tag: .bookFolder(""))
+            }
             ForEach(bookFolderLocations.filter { !$0.id.isEmpty }) { location in
                 shelf(.bookFolder(location.id)) {
                     Label { Text(verbatim: location.displayName) } icon: { Image(systemName: "folder") }
@@ -1297,12 +1304,17 @@ struct ReaderLibraryView: View {
             if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
                 ReaderBookFolderView(library: library, location: location, categories: bookFolderLocations,
                                      query: query, formatFilter: formatFilter,
-                                     openSettings: openAppSettings) { book in
+                                     openSettings: openAppSettings, openDirect: { book in
+                    guard account == cloud.libraryRevision else { return }
+                    readingTabs.open(book)
+                    controls.show()
+                    ReaderRecentBooks.shared.record(book)
+                }) { book in
                     guard account == cloud.libraryRevision else { return }
                     open(book)
                     perform {}
                 }
-                .id("\(account)/\(location)")
+                .id("\(account)/\(location ?? "workspace")")
             } else {
                 ProgressView()
             }
@@ -2020,6 +2032,8 @@ struct ReaderLibraryView: View {
         case .downloaded: String(appLocalized: "Downloaded")
         case .deleted: String(appLocalized: "Trash")
         case .notes: String(appLocalized: "Notes")
+        case .bookFolder(nil): String(appLocalized: "主目录")
+        case .bookFolder(""): primaryBookFolder.synced ? String(appLocalized: "同步目录") : String(appLocalized: "本机书库")
         case .bookFolder: String(appLocalized: "书籍目录")
         case .knowledge: String(appLocalized: "知识库")
         case .para: String(appLocalized: "PARA 分组")
@@ -2338,14 +2352,16 @@ struct ReaderLibraryView: View {
         if snapshotRevision != revision { await recoverPDFEdits(in: library, libraryRevision: revision) }
         let latest = try await library.snapshot()
         let locations = try? await library.bookFolderLocations()
+        let primary = try? await library.primaryBookFolderConfiguration()
         guard snapshotRequest == request, revision == cloud.libraryRevision, !Task.isCancelled else { return }
         snapshot = latest
         snapshotLibrary = library
+        if let primary { primaryBookFolder = primary }
         if let locations {
             bookFolderLocations = locations
-            if case .bookFolder(let location) = filter, !location.isEmpty,
-               !locations.contains(where: { $0.id == location }) {
-                filter = .bookFolder("")
+            if case .bookFolder(let location?) = filter,
+               location.isEmpty ? primary?.configured == false : !locations.contains(where: { $0.id == location }) {
+                filter = .bookFolder(nil)
             }
         }
         revalidateActiveCitation(in: latest.books)
