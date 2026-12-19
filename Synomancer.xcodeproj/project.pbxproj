@@ -14,7 +14,6 @@
 		01DF0FE62C92CB2700267DCC /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FE52C92CB2700267DCC /* Logging */; };
 		01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FEE2C92CBBB00267DCC /* Alamofire */; };
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
-		A50000000000000000000012 /* Qwen3TTS in Frameworks */ = {isa = PBXBuildFile; platformFilter = ios; productRef = A50000000000000000000011 /* Qwen3TTS */; };
 		BC0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */; };
 		BC0000000000000000000005 /* Tools/BookTeXService/TeXRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */; };
 		BC0000000000000000000006 /* Tools/BookTeXService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */; };
@@ -77,6 +76,8 @@
 		CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Applications/Synomancer/Services/CodeReview.swift; sourceTree = SOURCE_ROOT; };
 		CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/CodeCheckService/Service.swift; sourceTree = SOURCE_ROOT; };
 		CD0000000000000000000007 /* CodeCheckService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; path = CodeCheckService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
+		A60000000000000000000001 /* Project.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Project.xcconfig; path = Configurations/Project.xcconfig; sourceTree = SOURCE_ROOT; };
+		A60000000000000000000002 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = App.xcconfig; path = Configurations/App.xcconfig; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -117,7 +118,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				A40000000000000000000004 /* HuggingFace in Frameworks */,
-				A50000000000000000000012 /* Qwen3TTS in Frameworks */,
 				01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */,
 				01DDD72B2CAAA865004F1211 /* BeanCountTax in Frameworks */,
 				01B9AFFA2CA78C8600C1712D /* AsyncAlgorithms in Frameworks */,
@@ -153,6 +153,8 @@
 				01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */,
 				01C628872C927A3D0009E8A0 /* Applications */,
 				01C627AC2C9279660009E8A0 /* Libraries */,
+				A60000000000000000000001 /* Project.xcconfig */,
+				A60000000000000000000002 /* App.xcconfig */,
 				0169ABA92C7C249D00F166DA /* Products */,
 				013CD7832C7C312700B4746C /* Frameworks */,
 				0151CBBD30D262FD00546E1D /* Recovered References */,
@@ -228,7 +230,6 @@
 			name = Synomancer;
 			packageProductDependencies = (
 				A40000000000000000000003 /* HuggingFace */,
-				A50000000000000000000011 /* Qwen3TTS */,
 				01DF0FE52C92CB2700267DCC /* Logging */,
 				01DF0FEE2C92CBBB00267DCC /* Alamofire */,
 				01B9AFF52CA78B0500C1712D /* Synogging */,
@@ -308,7 +309,6 @@
 			);
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
-				A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
 				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
 				A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */,
@@ -418,233 +418,73 @@
 /* Begin XCBuildConfiguration section */
 		01198B942C92A5E600BA8CA3 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				BUILD_LIBRARY_FOR_DISTRIBUTION = NO;
 				CODE_SIGN_ENTITLEMENTS = Applications/Synomancer/Synomancer.entitlements;
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "Applications/Synomancer/Synomancer-iOS.entitlements";
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Applications/Synomancer/Synomancer-iOS.entitlements";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
-				DEVELOPMENT_ASSET_PATHS = "\"Applications/Synomancer/Preview Content\"";
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_PREVIEWS = YES;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "Synomancer-Info.plist";
-				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
-				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
-				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
-				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
-				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				KS_BUILD = "$(SRCROOT)/../kernstride/cmake-build-release";
 				KS_LLVM_ROOT = /opt/llvm/23.1;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 27.2;
-				MARKETING_VERSION = 1.0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				READER_APS_ENVIRONMENT = development;
-				READER_CLOUD_ENVIRONMENT = Development;
 				SDKROOT = auto;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
-				SWIFT_EMIT_LOC_STRINGS = YES;
+				SUPPORTED_PLATFORMS = "macosx xros xrsimulator";
 				"SWIFT_INCLUDE_PATHS[sdk=macosx*]" = "$(inherited) $(SRCROOT)/Libraries/ResearchHTTP";
-				SWIFT_STRICT_CONCURRENCY = complete;
-				SWIFT_UPCOMING_FEATURE_GLOBAL_CONCURRENCY = NO;
-				SWIFT_UPCOMING_FEATURE_REGION_BASED_ISOLATION = NO;
-				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				"TARGETED_DEVICE_FAMILY[sdk=xros*]" = 7;
+				"TARGETED_DEVICE_FAMILY[sdk=xrsimulator*]" = 7;
 				XROS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Debug;
 		};
 		01198B952C92A5E600BA8CA3 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				BUILD_LIBRARY_FOR_DISTRIBUTION = NO;
 				CODE_SIGN_ENTITLEMENTS = Applications/Synomancer/Synomancer.entitlements;
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "Applications/Synomancer/Synomancer-iOS.entitlements";
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Applications/Synomancer/Synomancer-iOS.entitlements";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
-				DEVELOPMENT_ASSET_PATHS = "\"Applications/Synomancer/Preview Content\"";
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_PREVIEWS = YES;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = "Synomancer-Info.plist";
-				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
-				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
-				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
-				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
-				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				KS_BUILD = "$(SRCROOT)/../kernstride/cmake-build-release";
 				KS_LLVM_ROOT = /opt/llvm/23.1;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 27.2;
-				MARKETING_VERSION = 1.0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				READER_APS_ENVIRONMENT = development;
-				READER_CLOUD_ENVIRONMENT = Development;
 				SDKROOT = auto;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
-				SWIFT_EMIT_LOC_STRINGS = YES;
+				SUPPORTED_PLATFORMS = "macosx xros xrsimulator";
 				"SWIFT_INCLUDE_PATHS[sdk=macosx*]" = "$(inherited) $(SRCROOT)/Libraries/ResearchHTTP";
-				SWIFT_STRICT_CONCURRENCY = complete;
-				SWIFT_UPCOMING_FEATURE_GLOBAL_CONCURRENCY = NO;
-				SWIFT_UPCOMING_FEATURE_REGION_BASED_ISOLATION = NO;
-				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
+				"TARGETED_DEVICE_FAMILY[sdk=xros*]" = 7;
+				"TARGETED_DEVICE_FAMILY[sdk=xrsimulator*]" = 7;
 				XROS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Release;
 		};
 		0169ABCB2C7C249E00F166DA /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000001 /* Project.xcconfig */;
 			buildSettings = {
-				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
-				BUILD_LIBRARY_FOR_DISTRIBUTION = YES;
-				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
-				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "c++23";
-				CLANG_ENABLE_MODULES = YES;
-				CLANG_ENABLE_OBJC_ARC = YES;
-				CLANG_ENABLE_OBJC_WEAK = YES;
-				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
-				CLANG_WARN_BOOL_CONVERSION = YES;
-				CLANG_WARN_COMMA = YES;
-				CLANG_WARN_CONSTANT_CONVERSION = YES;
-				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
-				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
-				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
-				CLANG_WARN_EMPTY_BODY = YES;
-				CLANG_WARN_ENUM_CONVERSION = YES;
-				CLANG_WARN_INFINITE_RECURSION = YES;
-				CLANG_WARN_INT_CONVERSION = YES;
-				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
-				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
-				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
-				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
-				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
-				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
-				CLANG_WARN_STRICT_PROTOTYPES = YES;
-				CLANG_WARN_SUSPICIOUS_MOVE = YES;
-				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
-				CLANG_WARN_UNREACHABLE_CODE = YES;
-				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				COPY_PHASE_STRIP = NO;
-				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
-				GCC_C_LANGUAGE_STANDARD = c23;
 				GCC_DYNAMIC_NO_PIC = NO;
-				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
-				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
-				GCC_WARN_UNDECLARED_SELECTOR = YES;
-				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
-				GCC_WARN_UNUSED_FUNCTION = YES;
-				GCC_WARN_UNUSED_VARIABLE = YES;
-				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
-				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
-				SWIFT_OBJC_INTEROP_MODE = objcxx;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				SWIFT_STRICT_CONCURRENCY = complete;
-				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
 		};
 		0169ABCC2C7C249E00F166DA /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000001 /* Project.xcconfig */;
 			buildSettings = {
-				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
-				BUILD_LIBRARY_FOR_DISTRIBUTION = YES;
-				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
-				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "c++23";
-				CLANG_ENABLE_MODULES = YES;
-				CLANG_ENABLE_OBJC_ARC = YES;
-				CLANG_ENABLE_OBJC_WEAK = YES;
-				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
-				CLANG_WARN_BOOL_CONVERSION = YES;
-				CLANG_WARN_COMMA = YES;
-				CLANG_WARN_CONSTANT_CONVERSION = YES;
-				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
-				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
-				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
-				CLANG_WARN_EMPTY_BODY = YES;
-				CLANG_WARN_ENUM_CONVERSION = YES;
-				CLANG_WARN_INFINITE_RECURSION = YES;
-				CLANG_WARN_INT_CONVERSION = YES;
-				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
-				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
-				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
-				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
-				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
-				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
-				CLANG_WARN_STRICT_PROTOTYPES = YES;
-				CLANG_WARN_SUSPICIOUS_MOVE = YES;
-				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
-				CLANG_WARN_UNREACHABLE_CODE = YES;
-				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				COPY_PHASE_STRIP = NO;
-				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
-				GCC_C_LANGUAGE_STANDARD = c23;
-				GCC_NO_COMMON_BLOCKS = YES;
-				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
-				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
-				GCC_WARN_UNDECLARED_SELECTOR = YES;
-				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
-				GCC_WARN_UNUSED_FUNCTION = YES;
-				GCC_WARN_UNUSED_VARIABLE = YES;
-				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = NO;
-				MTL_FAST_MATH = YES;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_OBJC_INTEROP_MODE = objcxx;
-				SWIFT_STRICT_CONCURRENCY = complete;
-				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};
@@ -768,10 +608,6 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/BeanCountTax;
 		};
-		A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Libraries/Qwen3ASR;
-		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -844,11 +680,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */;
 			productName = HuggingFace;
-		};
-		A50000000000000000000011 /* Qwen3TTS */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */;
-			productName = Qwen3TTS;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

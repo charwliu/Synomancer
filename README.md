@@ -61,6 +61,10 @@
 
 ## 构建
 
+在 Xcode 中打开 `Synomancer.xcodeproj` 构建 macOS 版，打开 `Synomancer-iPad.xcodeproj` 构建 iPad 版。两个工程共用应用源码，各自解析 SwiftPM 依赖。`mlx-swift` 和 `Qwen3TTS` 由 iPad 工程解析。
+
+### macOS
+
 将 KernStride 和 Synomancer 放在同一父目录中。需要 Apple Silicon、macOS 27.2 及以上、Xcode 与 Metal 工具链、CMake、Ninja 和 LLVM 23。先按照 KernStride README 配置依赖。在 Synomancer 目录下执行以下命令。
 
 ```sh
@@ -71,7 +75,7 @@ cmake --build ../kernstride/cmake-build-release --target ks_chat kernstride
 xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-Release \
   -configuration Release -destination 'platform=macOS' \
   -derivedDataPath .build/DerivedData \
-  -clonedSourcePackagesDirPath .build/SourcePackages \
+  -clonedSourcePackagesDirPath .build/SourcePackages/Mac \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
@@ -79,6 +83,20 @@ xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-Release \
 `.build/DerivedData/Build/Products/Release/Synomancer.app`。
 Xcode 的 Embed KernStride 阶段复制本地库、着色器所在的二进制、媒体程序和 LLVM 运行库。
 可用 `KS_BUILD` 和 `KS_LLVM_ROOT` 覆盖构建目录及工具链路径。安装到日常使用的账户时，请保留原签名团队并去掉 `CODE_SIGNING_ALLOWED=NO`。
+
+### iPad
+
+使用 `Synomancer-iPad.xcodeproj` 的 `Synomancer-Release` scheme。命令行构建可使用：
+
+```sh
+xcodebuild -project Synomancer-iPad.xcodeproj -scheme Synomancer-Release \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -derivedDataPath .build/DerivedData/iPad \
+  -clonedSourcePackagesDirPath .build/SourcePackages/iPad \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+构建产物位于 `.build/DerivedData/iPad/Build/Products/Release-iphoneos/Synomancer.app`。构建可安装的版本时，去掉 `CODE_SIGNING_ALLOWED=NO`，并在本机的 `Configurations/Signing.local.xcconfig` 中设置 `DEVELOPMENT_TEAM`。
 
 ## 初次使用
 
