@@ -723,7 +723,7 @@ final class ReaderPDFNavigationView: PDFView {
     var readingSidebarOffset: CGFloat = 0
     private var usesSidebarWidthForFit = false
     #endif
-    private var readingViewportIsActive = true
+    private(set) var readingViewportIsActive = true
     var isRestoringReadingPage: Bool { pendingRestore != nil }
     private var observesPositionScroll = false
     private var positionUpdateScheduled = false

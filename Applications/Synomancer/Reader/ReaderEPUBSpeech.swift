@@ -66,15 +66,18 @@ final class ReaderEPUBSpeech {
     private let end: Position?
     private let linearSections: [Bool]
     private let language: String?
+    private let pageEnd: (ReaderEPUBChapter, Int) -> Int?
     private let loadChapter: @MainActor (Int) async throws -> ReaderEPUBChapter
     private var cachedChapter: Chapter?
 
     init(start: Position, end: Position?, publication: any ReaderReflowPublication, currentChapter: ReaderEPUBChapter,
+         pageEnd: @escaping (ReaderEPUBChapter, Int) -> Int? = { _, _ in nil },
          loadChapter: @escaping @MainActor (Int) async throws -> ReaderEPUBChapter) {
         self.start = start
         self.end = end
         self.linearSections = publication.spine.map(\.isLinear)
         self.language = publication.language
+        self.pageEnd = pageEnd
         self.loadChapter = loadChapter
         self.cachedChapter = Chapter(currentChapter, language: publication.language)
     }
@@ -127,7 +130,11 @@ final class ReaderEPUBSpeech {
                     languageIndex += 1
                     continue
                 }
-                let to = min(limit, run.end)
+                var to = min(limit, run.end)
+                if let boundary = pageEnd(chapter.value, from), from < boundary, boundary < to {
+                    let character = chapter.source.rangeOfComposedCharacterSequence(at: boundary)
+                    to = min(to, character.location == boundary ? boundary : NSMaxRange(character))
+                }
                 let text = chapter.source.substring(with: NSRange(from..<to))
                     .replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
                 if !text.allSatisfy(\.isWhitespace) {

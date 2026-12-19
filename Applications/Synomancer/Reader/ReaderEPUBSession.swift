@@ -2885,17 +2885,75 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                 in chapter: ReaderEPUBChapter) {
         guard let package, let chapterLoader else { return }
         speechError = nil
-        let source = ReaderEPUBSpeech(start: start, end: end, publication: package, currentChapter: chapter) { index in
+        let revision = sessionID
+        var prepared: (layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?)?
+        var began = false
+        let source = ReaderEPUBSpeech(start: start, end: end, publication: package, currentChapter: chapter,
+                                      pageEnd: { [weak self] chapter, offset in
+            guard let self, self.sessionID == revision,
+                  let target = narrationLayout(for: chapter, prepared: prepared) else { return nil }
+            prepared = target
+            guard let index = target.layout.pageIndex(forLogicalOffset: offset) else { return nil }
+            return target.layout.logicalRange(onPage: index)?.upperBound
+        }) { index in
             try await chapterLoader.chapter(at: index)
         }
         do {
-            try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onEmpty: { [weak self] in
+            try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onSegmentStarted: { [weak self] position in
+                defer { began = true }
+                guard let self, self.sessionID == revision else { return }
+                self.followNarration(at: position, prepared: prepared, starting: !began)
+            }, onEmpty: { [weak self] in
                 self?.speechError = String(localized: "There is no readable text at this position.")
             }, onInterrupted: { [weak self] in
                 self?.speechError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
             })
         }
         catch { speechError = error.localizedDescription }
+    }
+
+    private func narrationLayout(for chapter: ReaderEPUBChapter,
+                                 prepared: (layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?)?)
+        -> (layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?)? {
+        let section = chapter.spineIndex
+        if let layout, layout.chapter.spineIndex == section { return (layout, fixedSpread) }
+        if let layout = fixedSpread?.layouts[section] { return (layout, fixedSpread) }
+        if let continuation = visibleContinuation, continuation.layout.chapter.spineIndex == section {
+            return (continuation.layout, nil)
+        }
+        if let layout = continuousCache[section] { return (layout, nil) }
+        if let prepared, prepared.layout.chapter.spineIndex == section, prepared.layout.configuration == layoutConfiguration {
+            return prepared
+        }
+        guard let package else { return nil }
+        return try? layout(for: chapter, package: package, plan: spreadPlan(for: chapter))
+    }
+
+    private func followNarration(at position: SpeechReadingStream.Position,
+                                 prepared: (layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?)?, starting: Bool) {
+        guard ready, acceptsPageArrows, selectionDrag == nil, pendingRestoration == nil,
+              let chapter = retainedChapter(for: position.section)
+                ?? prepared.flatMap({ $0.layout.chapter.spineIndex == position.section ? $0.layout.chapter : nil }),
+              let (target, spread) = narrationLayout(for: chapter, prepared: prepared),
+              let index = target.pageIndex(forLogicalOffset: position.offset) else { return }
+        if target === layout, index == pageIndex { return }
+        if fixedSpread?.layouts[position.section] === target { return }
+        if visibleContinuation?.layout === target, index == 0 { return }
+        if starting, let viewport = narrationViewport, viewport.presentation == presentation,
+           viewport.pages.contains(where: { $0.layout === target && $0.index == index }) { return }
+        cancelNavigation()
+        pageTurnRight = nil
+        if target === layout {
+            setPage(index, reading: true, preservingSelection: true)
+        } else {
+            companionTask?.cancel()
+            zoomFocus = nil
+            if selectedSpine == nil { clearSelection() }
+            install(target, spread: spread, at: Address(section: position.section, offset: position.offset))
+            selection = selectedSpine?.range(in: position.section)
+            if spread == nil { loadCompanionIfNeeded(spreadPlan(for: chapter), for: position.section) }
+            publish(reading: true)
+        }
     }
 
     func stopReading() { SpeechSynthesizer.shared.stopReading(for: speechID) }

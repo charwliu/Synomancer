@@ -214,6 +214,7 @@ struct SpeechPlaybackTests {
         let selectedEnd = Position(section: 1, offset: 2)
         let documentEnd = Position(section: 1, offset: secondText.utf16.count)
         var loads: [Position] = []
+        var playbackStarts: [Position] = []
         var interruptions = 0
 
         func play(from position: Position, through endpoint: Position) throws {
@@ -228,7 +229,7 @@ struct SpeechPlaybackTests {
                 default: return nil
                 }
             }
-            try speech.read(source, for: owner, onEmpty: { preconditionFailure("The fixture has readable text") },
+            try speech.read(source, for: owner, onSegmentStarted: { playbackStarts.append($0) }, onEmpty: { preconditionFailure("The fixture has readable text") },
                             onInterrupted: { interruptions += 1 })
         }
 
@@ -254,8 +255,10 @@ struct SpeechPlaybackTests {
         try await wait("The initial passage was not submitted") { voice.utterances.count == 1 }
         let first = voice.utterances[0]
         try await confirmPause(first)
+        precondition(playbackStarts.isEmpty)
         speech.continueReading(for: owner)
         speech.continueReading(for: owner)
+        precondition(playbackStarts == [start])
         precondition(voice.resumes == 1 && !speech.isReaderPaused && voice.utterances.count == 1)
         voice.emit(.paused, first)
         for _ in 0..<10 { await Task.yield() }
@@ -321,9 +324,14 @@ struct SpeechPlaybackTests {
         try await wait("Continuing at the chapter boundary did not read the next text") { voice.utterances.count == boundaryCount + 2 }
         precondition(voice.resumes == beforeBoundaryResume && voice.utterances.last?.speechString == secondText)
         let stopped = voice.utterances[boundaryCount + 1]
+        precondition(playbackStarts == [start])
+        voice.emit(.started, stopped)
+        try await wait("The next page only follows playback start") { playbackStarts == [start, next] }
         speech.stopReading(for: owner)
+        voice.emit(.started, stopped)
         voice.emit(.cancelled, stopped)
         for _ in 0..<10 { await Task.yield() }
+        precondition(playbackStarts == [start, next])
         precondition(interruptions == 2 && !speech.isReading(for: owner) && loads == [start, chapterEnd])
 
         try speech.read([.init(text: "只朗读这个 OCR 选区。", language: nil)], for: owner,

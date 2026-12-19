@@ -3888,7 +3888,20 @@ struct ReaderPDFView: View {
             return
         }
         do {
-            try speech.read(source.stream(), for: speechID, onEmpty: { operationError = empty }, onInterrupted: interrupted)
+            var narratedPage: Int?
+            try speech.read(source.stream(), for: speechID, onSegmentStarted: { position in
+                guard pdfView.readingViewportIsActive, !showingPages,
+                      self.document === document, pdfView.document === document,
+                      position.section != narratedPage, (0..<document.pageCount).contains(position.section),
+                      let page = document.page(at: position.section) else { return }
+                let first = narratedPage == nil
+                narratedPage = position.section
+                // Keep the start of the passage and the other half of a visible spread in place.
+                let keepVisiblePage = first || (pdfView.displayMode.readerShowsSpread && !pdfView.displayMode.readerIsContinuous)
+                guard pdfView.readingFocusPage !== page,
+                      !keepVisiblePage || !pdfView.isReadingPageVisible(page) else { return }
+                navigate { pdfView.go(toAdjacentReaderPage: page, viewport: nil) }
+            }, onEmpty: { operationError = empty }, onInterrupted: interrupted)
         } catch { operationError = error.localizedDescription }
     }
 

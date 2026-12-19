@@ -30,6 +30,7 @@ final class ReaderPDFSpeech {
     private let document: PDFDocument
     private let recognition: [Int: [ReaderPDFRecognizedLine]]
     private let firstPage: Int
+    private let lastPage: Int
     private let start: Start?
     private let selection: PDFSelection?
     private var cachedPage: (index: Int, paragraphs: [String])?
@@ -66,6 +67,7 @@ final class ReaderPDFSpeech {
             self.start = .recognized(line: line, offset: offset)
         }
         guard (0..<document.pageCount).contains(firstPage) else { return nil }
+        self.lastPage = self.selection?.pages.map(document.index(for:)).max() ?? document.pageCount - 1
     }
 
     func stream() -> SpeechReadingStream {
@@ -73,16 +75,16 @@ final class ReaderPDFSpeech {
     }
 
     func segment(after position: Position) throws -> Segment? {
-        let last = selection == nil ? document.pageCount - 1 : firstPage
-        guard (firstPage...last).contains(position.section) else { return nil }
-        for index in position.section...last {
+        guard (firstPage...lastPage).contains(position.section) else { return nil }
+        for index in position.section...lastPage {
             try Task.checkCancellation()
             let paragraphs: [String]
             if let cachedPage, cachedPage.index == index { paragraphs = cachedPage.paragraphs }
             else {
                 let text: String
-                if let selection { text = ReaderPDFTranslation.text(for: selection) }
-                else if let page = document.page(at: index) {
+                if let selection {
+                    text = selectedText(on: index, in: selection)
+                } else if let page = document.page(at: index) {
                     text = Self.text(on: page, index: index, recognition: recognition[index] ?? [], start: index == firstPage ? start : nil)
                 }
                 else { throw ReaderFailure.storage(String(localized: "The PDF page could not be opened.")) }
@@ -101,6 +103,18 @@ final class ReaderPDFSpeech {
                            end: .init(section: index, offset: next + 1))
         }
         return nil
+    }
+
+    private func selectedText(on index: Int, in selection: PDFSelection) -> String {
+        if firstPage == lastPage { return ReaderPDFTranslation.text(for: selection) }
+        guard let page = document.page(at: index) else { return "" }
+        let fragments = (0..<selection.numberOfTextRanges(on: page)).compactMap {
+            page.selection(for: selection.range(at: $0, on: page))
+        }
+        guard !fragments.isEmpty else { return "" }
+        let pageSelection = PDFSelection(document: document)
+        pageSelection.add(fragments)
+        return ReaderPDFTranslation.text(for: pageSelection)
     }
 
     private static func firstSelectedPoint(_ selection: PDFSelection, in document: PDFDocument) -> (page: Int, offset: Int)? {

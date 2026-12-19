@@ -36,12 +36,13 @@ struct ReaderEPUBReadingSurface: View {
 @MainActor
 final class SpeechSynthesizer {
     static let shared = SpeechSynthesizer()
-    var onRead: ((SpeechReadingStream, UUID) -> Void)?
+    var onRead: ((SpeechReadingStream, UUID, ((SpeechReadingStream.Position) -> Void)?) -> Void)?
 
     func read(_ stream: SpeechReadingStream, for owner: UUID,
+              onSegmentStarted: ((SpeechReadingStream.Position) -> Void)? = nil,
               onEmpty: @escaping () -> Void, onInterrupted: @escaping () -> Void) throws {
         guard let onRead else { preconditionFailure("Unexpected narration request") }
-        onRead(stream, owner)
+        onRead(stream, owner, onSegmentStarted)
     }
 
     func stopReading(for owner: UUID) {}
@@ -121,6 +122,22 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkPDFOutlinePersistence(in: root)
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-narration" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try checkPDFSpeech(in: root)
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--epub-narration" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkNativeEPUBSpeech(in: root)
+            try await checkNativeEPUBSpeechLanguages(in: root)
+            try await checkNarrationPageFollowing(in: root)
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-zoom-viewport" {
@@ -2503,6 +2520,18 @@ struct ReaderLibraryTests {
         let excerpt = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
                                                   selection: selection, origin: .selection))
         precondition(excerpt == "左二。右一", excerpt)
+        let secondPage = document.page(at: 1)!
+        let secondText = secondPage.string! as NSString
+        let mixedSelection = PDFSelection(document: document)
+        mixedSelection.add(left)
+        mixedSelection.add(secondPage.selection(for: secondText.range(of: "下一"))!)
+        let mixedReader = ReaderPDFSpeech(document: document, recognition: [:], selection: mixedSelection, origin: .selection)!
+        let chosenFirst = try mixedReader.segment(after: mixedReader.stream().position)!
+        let chosenSecond = try mixedReader.segment(after: chosenFirst.end)!
+        precondition(chosenFirst.text == "左二。" && chosenFirst.start.section == 0)
+        precondition(chosenSecond.text == "下一" && chosenSecond.start.section == 1)
+        let beyondSelection = try mixedReader.segment(after: chosenSecond.end)
+        precondition(beyondSelection == nil)
         let continuation = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
                                                        selection: selection, origin: .fromSelection))
         precondition(continuation == "左二。右一。右二。下一页。", continuation)
@@ -10397,6 +10426,7 @@ struct ReaderLibraryTests {
         try checkSharedChineseWords(in: root)
         try await checkNativeEPUBSpeech(in: root)
         try await checkNativeEPUBSpeechLanguages(in: root)
+        try await checkNarrationPageFollowing(in: root)
         try await checkMarkdownPreviewReading()
         try await checkReaderAIHistory(in: root.appending(path: "AI History"))
         try checkNativeEPUBCombinedText(in: root)
@@ -11112,7 +11142,7 @@ struct ReaderLibraryTests {
                                                     visible: CGRect(x: 0, y: 0, width: 2, height: 2), tableOffset: nil)
         let presentation = session.presentation
         var streams: [SpeechReadingStream] = []
-        SpeechSynthesizer.shared.onRead = { stream, owner in
+        SpeechSynthesizer.shared.onRead = { stream, owner, _ in
             precondition(owner == session.speechID)
             streams.append(stream)
         }
@@ -11133,6 +11163,71 @@ struct ReaderLibraryTests {
         session.readAloud()
         precondition(streams.count == 1 && session.speechError != nil && positions == 0)
         print("Native ebook narration used the first visible grapheme during a chapter crossing and rejected the old viewport")
+    }
+
+    @MainActor
+    private static func checkNarrationPageFollowing(in root: URL) async throws {
+        let paragraph = String(repeating: "朗读继续向前，直到这一页的最后一行。", count: 60)
+        let file = try makeEPUB(in: root, name: "Narration Page Following",
+                               chapterMarkup: "<html><body><p>\(paragraph)</p></body></html>",
+                               notesMarkup: "<html><body><p>新的一章开始了。</p></body></html>", notesLinear: true)
+        let library = ReaderLibrary(root: root.appending(path: "Narration Following Library"))
+        let book = try await library.importBook(from: file)
+        for flow: ReaderWebAppearance.Flow in [.paginated, .scrolled] {
+            let session = ReaderEPUBSession(library: library, readingLease: nil)
+            defer { session.stop(); SpeechSynthesizer.shared.onRead = nil }
+            session.setViewport(CGSize(width: 340, height: 290))
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                               appearance: .init(flow: flow, columns: .single),
+                               location: { _, _, _ in }, restored: nil, external: { _ in })
+            guard let layout = session.layout, layout.pages.count > 2 else {
+                preconditionFailure("Narration fixture must span multiple pages")
+            }
+            var stream: SpeechReadingStream?
+            var didPlay: ((SpeechReadingStream.Position) -> Void)?
+            SpeechSynthesizer.shared.onRead = { input, owner, callback in
+                precondition(owner == session.speechID)
+                stream = input
+                didPlay = callback
+            }
+            session.readAloudFromContext(at: 0, on: layout)
+            let narration = stream!
+            let first = try await narration.load(narration.position)!
+            didPlay?(first.start)
+            let second = try await narration.load(first.end)!
+            precondition(session.layout === layout && session.pageIndex == 0)
+            precondition(first.end == second.start && layout.pageIndex(forLogicalOffset: second.start.offset) == 1)
+            didPlay?(second.start)
+            precondition(session.layout === layout && session.pageIndex == 1)
+            didPlay?(second.start)
+            precondition(session.pageIndex == 1)
+
+            var cursor = second.end
+            var spoken = first.text + second.text
+            while let segment = try await narration.load(cursor) {
+                let presentation = session.presentation
+                let index = session.pageIndex
+                if segment.start.section == 0 {
+                    spoken += segment.text
+                    let expected = layout.pageIndex(forLogicalOffset: segment.start.offset)
+                    precondition(expected == layout.pageIndex(forLogicalOffset: segment.end.offset - 1))
+                    precondition(session.presentation == presentation && session.pageIndex == index)
+                    didPlay?(segment.start)
+                    precondition(session.pageIndex == expected)
+                } else {
+                    precondition(session.layout === layout && segment.text == "新的一章开始了。")
+                    session.acceptsPageArrows = false
+                    didPlay?(segment.start)
+                    precondition(session.layout === layout && session.presentation == presentation)
+                    session.acceptsPageArrows = true
+                    didPlay?(segment.start)
+                    precondition(session.layout?.chapter.spineIndex == 1 && session.pageIndex == 0)
+                }
+                cursor = segment.end
+            }
+            precondition(spoken == paragraph && cursor.section == 1)
+        }
+        print("EPUB narration split a paragraph at rendered page boundaries and followed actual playback across pages and chapters in both reading modes")
     }
 
     @MainActor
