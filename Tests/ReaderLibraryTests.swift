@@ -162,6 +162,18 @@ struct ReaderLibraryTests {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
             try checkPDFSpeech(in: root)
+            let fixture = figureNarrationFixture()
+            try checkPDFFigureNarration(in: fixture, pageIndex: 1)
+            let fixtureChapter = try checkPDFChapterArtworkNarration(in: fixture, pageIndex: 2)
+            precondition(fixtureChapter == "After.")
+            if CommandLine.arguments.count >= 4 {
+                let page = Int(CommandLine.arguments[3])!
+                let sample = PDFDocument(url: URL(fileURLWithPath: CommandLine.arguments[2]))!
+                try checkPDFFigureNarration(in: sample, pageIndex: page - 1)
+                for chapter in CommandLine.arguments.dropFirst(4) {
+                    _ = try checkPDFChapterArtworkNarration(in: sample, pageIndex: Int(chapter)! - 1)
+                }
+            }
             return
         }
         if CommandLine.arguments.dropFirst().first == "--epub-narration" {
@@ -36277,6 +36289,69 @@ struct ReaderLibraryTests {
             "<< /Limits [0 0] /Nums [0 << /S /r /St 4 >>] >>",
             "<< /Limits [2 2] /Nums [2 << /S /A /P <FEFF9644> >>] >>",
         ])
+    }
+
+    private static func figureNarrationFixture() -> PDFDocument {
+        func stream(_ body: String) -> String {
+            "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
+        }
+        return PDFDocument(data: makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 8 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 280] /Resources << /Font << /F 11 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /StructParents 0 /Contents 7 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /StructParents 1 /Contents 12 0 R >>",
+            stream("BT /F 12 Tf 50 220 Td (Before.) Tj ET"),
+            stream("/Figure <</MCID 0>> BDC 30 30 50 50 re f EMC"),
+            "<< /Type /StructTreeRoot /K [9 0 R 13 0 R] /ParentTree 10 0 R >>",
+            "<< /Type /StructElem /S /Figure /P 8 0 R /Pg 4 0 R /K 0 /Alt (Illustration) >>",
+            "<< /Nums [0 [9 0 R] 1 [13 0 R]] >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            stream("/Figure <</MCID 0>> BDC 30 245 20 20 re f EMC BT /F 12 Tf 50 220 Td (After.) Tj ET"),
+            "<< /Type /StructElem /S /Figure /P 8 0 R /Pg 5 0 R /K 0 /Alt (Chapter artwork) >>",
+        ]))!
+    }
+
+    @MainActor
+    private static func checkPDFFigureNarration(in document: PDFDocument, pageIndex: Int) throws {
+        precondition(pageIndex > 0 && pageIndex + 1 < document.pageCount)
+        let figure = document.page(at: pageIndex)!
+        precondition(figure.string?.trimmingCharacters(in: .whitespacesAndNewlines) == "\u{FFFC}")
+        let previous = document.page(at: pageIndex - 1)!
+        let selection = previous.selection(for: previous.bounds(for: .cropBox))!
+        let reader = ReaderPDFSpeech(document: document, recognition: [:], selection: selection, origin: .fromSelection)!
+        var cursor = reader.stream().position
+        precondition(cursor.section == pageIndex - 1)
+        while let segment = try reader.segment(after: cursor) {
+            precondition(segment.end > cursor)
+            precondition(segment.start.section != pageIndex && !segment.text.contains("\u{FFFC}"))
+            if segment.start.section > pageIndex {
+                precondition(segment.start.section == pageIndex + 1)
+                print("PDF narration skipped illustration-only page \(pageIndex + 1) and continued to the next page")
+                return
+            }
+            cursor = segment.end
+        }
+        preconditionFailure("PDF narration did not continue after the illustration")
+    }
+
+    @MainActor
+    private static func checkPDFChapterArtworkNarration(in document: PDFDocument, pageIndex: Int) throws -> String {
+        let page = document.page(at: pageIndex)!
+        precondition(page.string?.contains("\u{FFFC}") == true)
+        let selection = page.selection(for: page.bounds(for: .cropBox))!
+        let reader = ReaderPDFSpeech(document: document, recognition: [:], selection: selection, origin: .selection)!
+        var cursor = reader.stream().position
+        var spoken: [String] = []
+        while let segment = try reader.segment(after: cursor) {
+            precondition(segment.start.section == pageIndex && segment.end > cursor)
+            precondition(!segment.text.contains("\u{FFFC}"))
+            spoken.append(segment.text)
+            cursor = segment.end
+        }
+        precondition(!spoken.isEmpty)
+        print("PDF narration kept the text on chapter page \(pageIndex + 1) and omitted its figure markers")
+        return spoken.joined(separator: " ")
     }
 
     private static func makeClassicPDF(_ objects: [String]) -> Data {

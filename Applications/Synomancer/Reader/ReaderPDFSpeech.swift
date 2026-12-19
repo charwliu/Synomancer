@@ -143,19 +143,30 @@ final class ReaderPDFSpeech {
     }
 
     private static func pagePassages(_ passages: [ReaderPDFTaggedSelection.Passage], on page: PDFPage) -> [Passage] {
-        passages.map { part in
+        passages.compactMap { part in
+            guard let text = spokenText(part.text) else { return nil }
             let bounds = part.ranges.flatMap { _, range in
                 (page.selection(for: NSRange(range))?.selectionsByLine() ?? []).map { $0.bounds(for: page) }
             }
-            return Passage(text: part.text, bounds: bounds.filter { !$0.isEmpty })
+            return Passage(text: text, bounds: bounds.filter { !$0.isEmpty })
         }
     }
 
     private static func pagePassages(_ passages: [Passage], rotation: Int) -> [Passage] {
         // The displayed-coordinate reflection is its own inverse.
-        passages.map { Passage(text: $0.text, bounds: $0.bounds.compactMap {
-            ReaderPDFTranslation.displayed($0, rotation: rotation)
-        }) }
+        passages.compactMap { passage in
+            guard let text = spokenText(passage.text) else { return nil }
+            return Passage(text: text, bounds: passage.bounds.compactMap {
+                ReaderPDFTranslation.displayed($0, rotation: rotation)
+            })
+        }
+    }
+
+    private static func spokenText(_ text: String) -> String? {
+        // PDFKit exposes tagged figures as object replacement characters, including on image-only pages.
+        let spoken = text.replacingOccurrences(of: "\u{FFFC}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return spoken.isEmpty ? nil : spoken
     }
 
     private static func firstSelectedPoint(_ selection: PDFSelection, in document: PDFDocument) -> (page: Int, offset: Int)? {
