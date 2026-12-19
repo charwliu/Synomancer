@@ -276,8 +276,9 @@ enum ReaderPDFTranslation {
         columns(in: lines).flatMap { $0 }
     }
 
-    static func searchColumns(on page: PDFPage) -> [[[Line]]] {
-        columns(in: readingLines(on: page, pageIndex: 0)).map(paragraphLines)
+    static func searchColumns(on page: PDFPage, keepsWrappedSpanningRows: Bool = false) -> [[[Line]]] {
+        columns(in: readingLines(on: page, pageIndex: 0), keepsWrappedSpanningRows: keepsWrappedSpanningRows)
+            .map(paragraphLines)
     }
 
     static func recognitionParagraphs(_ lines: [ReaderPDFRecognizedLine], rotation: Int) -> [[ReaderPDFRecognizedLine]] {
@@ -457,7 +458,7 @@ enum ReaderPDFTranslation {
             && min(a.height, b.height) >= height * 0.68
     }
 
-    private static func columns(in lines: [Line]) -> [[Line]] {
+    private static func columns(in lines: [Line], keepsWrappedSpanningRows: Bool = false) -> [[Line]] {
         let placed = lines.compactMap { line in line.bounds.map { (line, $0) } }
         guard placed.count == lines.count, placed.count >= 2 else { return [lines] }
         if let gutter = separatingGutter(in: placed.map { $0.1 }) {
@@ -482,8 +483,19 @@ enum ReaderPDFTranslation {
 
         var result: [[Line]] = []
         var left: [Line] = [], right: [Line] = [], spanning: [Line] = []
+        func spansGutter(_ bounds: CGRect) -> Bool {
+            bounds.minX < gutter && bounds.maxX > gutter
+        }
         for row in rows {
-            if row.contains(where: { $0.1.minX < gutter && $0.1.maxX > gutter }) {
+            // Adjacent columns elsewhere on the page can make a short final line
+            // of full-width prose look like the first line of a column.
+            let wrapsSpanningRow = if keepsWrappedSpanningRows, row.count == 1,
+               let before = spanning.last, let bounds = before.bounds, spansGutter(bounds),
+               let end = before.sourceRange?.upperBound, let after = row.first?.0,
+               !after.startsParagraph, after.sourceRange?.lowerBound == end {
+                continues(before, after, normalAdvance: 0)
+            } else { false }
+            if wrapsSpanningRow || row.contains(where: { spansGutter($0.1) }) {
                 if !left.isEmpty { result.append(left); left.removeAll() }
                 if !right.isEmpty { result.append(right); right.removeAll() }
                 spanning.append(contentsOf: row.map { $0.0 })

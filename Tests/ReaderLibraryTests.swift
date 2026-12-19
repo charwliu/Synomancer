@@ -5309,6 +5309,7 @@ struct ReaderLibraryTests {
         let initialDocument = PDFDocument(url: input)!
         let pages = ReaderPDFAnchor.originalPages(count: initialDocument.pageCount)
         let page = initialDocument.page(at: 0)!
+        try checkPDFWrappedParagraphAboveColumns()
         try await checkGroupedPDFEdits(in: root)
         try checkPDFAnnotationReviewMetadata(book: book)
         try await checkPDFAnnotationReviewExport(in: root)
@@ -6451,8 +6452,22 @@ struct ReaderLibraryTests {
 
     private static func checkPDFBodyTextSample(at url: URL) throws {
         guard let document = PDFDocument(url: url), let page = (0..<document.pageCount).lazy.compactMap({ document.page(at: $0) })
-            .first(where: { $0.string?.contains("级别来自走势的递归结构") == true }) else {
+            .first(where: { $0.string?.contains("级别不是人为指定的时间长度") == true }) else {
             preconditionFailure("Sample page was missing")
+        }
+        if let framework = (0..<document.pageCount).lazy.compactMap({ document.page(at: $0) })
+            .first(where: { $0.string?.contains("其基本链条参见图 1-1") == true }) {
+            try checkPDFParagraphBoundaries(on: framework, expected: [
+                ("缠论首先是一套走势的几何分类方法", "缠论的递归分析链”。"),
+                ("这条链包含三层：", "这条链包含三层："),
+                ("1. 形态学", "走势中枢和走势类型。"),
+                ("2. 动力学", "背驰后的转折级别。"),
+                ("3. 操作学", "多级别联立和仓位节奏。"),
+                ("分析不能跳过前置结构", "也不能把普通回调叫第三类买点。"),
+                ("缠浪衔接", "给出融合方法。"),
+                ("图 1-1 展示输入数据", "形态条件。")
+            ])
+            print("Original PDF opening paragraphs and three numbered items have independent edit bounds")
         }
         try checkPDFParagraphBoundaries(on: page, expected: [
             ("2. 级别、周期与当下性", "2. 级别、周期与当下性"),
@@ -6471,6 +6486,51 @@ struct ReaderLibraryTests {
         let preview = rows[0].spans.map(\.text).joined()
         precondition(preview.contains("没有中枢") && preview.contains("没有背驰") && preview.contains("被否定"))
         print("Original PDF body text headings, list items and paragraphs are independently editable")
+    }
+
+    private static func checkPDFWrappedParagraphAboveColumns() throws {
+        let data = NSMutableData()
+        let consumer = try expect(CGDataConsumer(data: data))
+        var paper = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let context = try expect(CGContext(consumer: consumer, mediaBox: &paper, nil))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 13, nil)
+        func draw(_ text: String, x: CGFloat, y: CGFloat) {
+            let content = NSAttributedString(string: text, attributes: [.font: font])
+            context.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(CTLineCreateWithAttributedString(content), context)
+        }
+
+        context.beginPDFPage(nil)
+        let first = "The diagram describes the full sequence and the links in the analysis"
+        let last = "chain."
+        draw(first, x: 75, y: 350)
+        draw(last, x: 55, y: 335)
+        draw("A separate indented paragraph:", x: 75, y: 310)
+        draw("1. First numbered item", x: 73, y: 290)
+        draw("with a wrapped continuation.", x: 80, y: 275)
+        draw("2. Second numbered item.", x: 73, y: 258)
+        draw("Left column heading", x: 55, y: 210)
+        draw("Left column details.", x: 55, y: 194)
+        draw("Right column heading", x: 355, y: 210)
+        draw("Right column details.", x: 355, y: 194)
+        context.endPDFPage()
+        context.closePDF()
+
+        let document = try expect(PDFDocument(data: data as Data))
+        let page = try expect(document.page(at: 0))
+        let blocks = ReaderPDFBodyText.paragraphs(on: page)
+        let source = try expect(document.findString(last).last)
+        let point = CGPoint(x: source.bounds(for: page).midX, y: source.bounds(for: page).midY)
+        let block = try expect(blocks.first { $0.bounds.contains(point) })
+        let selection = try expect(block.selection(at: point, on: page))
+        precondition(selection.source.string == first + " " + last && selection.lines.count == 2)
+        try checkPDFParagraphBoundaries(on: page, expected: [
+            ("A separate indented paragraph:", "A separate indented paragraph:"),
+            ("1. First numbered item", "with a wrapped continuation."),
+            ("2. Second numbered item.", "2. Second numbered item."),
+            ("Left column heading", "Left column details."),
+            ("Right column heading", "Right column details.")
+        ])
     }
 
     private static func checkPDFParagraphBoundaries(on page: PDFPage, expected: [(String, String)]) throws {

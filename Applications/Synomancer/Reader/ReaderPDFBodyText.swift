@@ -63,7 +63,7 @@ enum ReaderPDFBodyText {
 
     static func paragraphs(on page: PDFPage) -> [Paragraph] {
         guard page.rotation == 0 else { return [] }
-        return ReaderPDFTranslation.searchColumns(on: page).flatMap { column in
+        return ReaderPDFTranslation.searchColumns(on: page, keepsWrappedSpanningRows: true).flatMap { column in
             column.flatMap { rows in
                 var blocks: [[ReaderPDFTranslation.Line]] = []
                 for row in rows {
@@ -89,12 +89,11 @@ enum ReaderPDFBodyText {
 
     private static func continuesEditingParagraph(_ next: ReaderPDFTranslation.Line, after previous: ReaderPDFTranslation.Line,
                                                   first: ReaderPDFTranslation.Line) -> Bool {
-        let bulletMarkers: Set<Character> = ["•", "‣", "◦", "▪", "▫", "●", "○", "∙"]
-        if let marker = next.text.first, bulletMarkers.contains(marker) { return false }
+        if startsListItem(next.text) { return false }
         guard let before = previous.bounds, let current = next.bounds else { return true }
         let height = max(before.height, current.height)
         guard min(before.height, current.height) >= height * 0.83 else { return false }
-        if let marker = first.text.first, bulletMarkers.contains(marker) {
+        if startsListItem(first.text) {
             let advance = current.midY - before.midY
             let markerX = first.bounds?.minX ?? before.minX
             let endsSentence = previous.text.last.map { ".!?。！？；;".contains($0) } ?? false
@@ -102,6 +101,17 @@ enum ReaderPDFBodyText {
             return advance < height * 1.55 && current.minX >= markerX
         }
         return true
+    }
+
+    private static func startsListItem(_ text: String) -> Bool {
+        guard let first = text.first else { return false }
+        if "•‣◦▪▫●○∙".contains(first) { return true }
+        guard first.isNumber else { return false }
+        let suffix = text.drop(while: \.isNumber)
+        guard let marker = suffix.first else { return false }
+        let content = suffix.dropFirst()
+        if "、）".contains(marker) { return !content.isEmpty }
+        return ".)．".contains(marker) && content.first?.isWhitespace == true
     }
 
     static func selections(for ranges: [Range<Int>], on page: PDFPage) -> [PDFSelection]? {
