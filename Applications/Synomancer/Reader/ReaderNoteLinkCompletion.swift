@@ -54,37 +54,41 @@ struct ReaderNoteLinkCompletion {
     }
 
     func choices(origin: ReaderNoteRevision, notes: [ReaderPersonalNote], notebooks: [ReaderNotebook]) -> [Choice] {
-        let scope = notes.filter { $0.current.isPrivate == origin.isPrivate }
-        let named = scope.map { note in
-            let shelf = notebooks.first(where: { $0.id == note.notebookID })?.name ?? ReaderNotebook.defaultNotebook.name
-            return (note: note, shelf: shelf, keys: note.current.linkAliases
-                    + [note.displayTitle, shelf + "/" + note.displayTitle, note.id.uuidString]
-                    + (note.current.declaredMarkdownPath.map { [$0] } ?? []))
+        struct Candidate {
+            let note: ReaderPersonalNote
+            let shelf: String
+            let title: String
+            let path: String?
+            let rank: Int
         }
+        let shelves = Dictionary(notebooks.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let term = ReaderNoteWikiLink.pathKey(query)
-        let matching = named.filter { entry in
-            if anchor != nil, term.isEmpty { return entry.note.id == origin.noteID }
-            return term.isEmpty || entry.keys.contains { ReaderNoteWikiLink.pathKey($0).contains(term) }
+        var counts: [String: Int] = [:]
+        var ranked: [Candidate] = []
+        for note in notes where note.current.isPrivate == origin.isPrivate {
+            let shelf = shelves[note.notebookID] ?? ReaderNotebook.defaultNotebook.name
+            let names = note.linkNames(shelf: shelf)
+            // Count each destination once, even when an alias repeats its title or path.
+            for key in names.keys { counts[key, default: 0] += 1 }
+            if anchor != nil, term.isEmpty, note.id != origin.noteID { continue }
+            let rank: Int
+            if names.keys.contains(term) { rank = 0 }
+            else if term.isEmpty || names.keys.contains(where: { $0.hasPrefix(term) }) { rank = 1 }
+            else if names.keys.contains(where: { $0.contains(term) }) { rank = 2 }
+            else { continue }
+            ranked.append(Candidate(note: note, shelf: shelf, title: names.title, path: names.path, rank: rank))
         }
-        let ranked = matching.sorted { left, right in
-            let a = left.keys.map(ReaderNoteWikiLink.pathKey)
-            let b = right.keys.map(ReaderNoteWikiLink.pathKey)
-            if a.contains(term) != b.contains(term) { return a.contains(term) }
-            if a.contains(where: { $0.hasPrefix(term) }) != b.contains(where: { $0.hasPrefix(term) }) {
-                return a.contains { $0.hasPrefix(term) }
-            }
-            let order = left.note.displayTitle.localizedStandardCompare(right.note.displayTitle)
+        ranked.sort { left, right in
+            if left.rank != right.rank { return left.rank < right.rank }
+            let order = left.title.localizedStandardCompare(right.title)
             if order != .orderedSame { return order == .orderedAscending }
             return (left.shelf, left.note.id.uuidString) < (right.shelf, right.note.id.uuidString)
         }
 
         var choices: [Choice] = []
         for entry in ranked {
-            let noteReference = Self.referenceName(title: entry.note.displayTitle, shelf: entry.shelf, id: entry.note.id,
-                                                   path: entry.note.current.declaredMarkdownPath) { name in
-                let key = ReaderNoteWikiLink.pathKey(name)
-                return named.count(where: { $0.keys.contains { ReaderNoteWikiLink.pathKey($0) == key } }) == 1
-            }
+            let noteReference = Self.referenceName(title: entry.title, shelf: entry.shelf, id: entry.note.id,
+                                                   path: entry.path) { counts[ReaderNoteWikiLink.pathKey($0)] == 1 }
             choices += self.choices(in: entry.note, shelf: entry.shelf, reference: noteReference, limit: 40 - choices.count)
             if choices.count == 40 { break }
         }
@@ -146,10 +150,28 @@ struct ReaderNoteLinkCompletion {
     }
 }
 
+extension ReaderPersonalNote {
+    func linkNames(shelf: String) -> (title: String, aliases: [String], path: String?, keys: Set<String>) {
+        let title = displayTitle
+        let lines = current.linkFrontMatter
+        let aliases = ReaderNoteRevision.linkAliases(in: lines)
+        let path = ReaderNoteRevision.declaredMarkdownPath(in: lines)
+        var keys = Set(aliases.map(ReaderNoteWikiLink.pathKey))
+        keys.insert(ReaderNoteWikiLink.pathKey(title))
+        keys.insert(ReaderNoteWikiLink.pathKey(shelf + "/" + title))
+        keys.insert(ReaderNoteWikiLink.pathKey(id.uuidString))
+        if let path { keys.insert(ReaderNoteWikiLink.pathKey(path)) }
+        return (title, aliases, path, keys)
+    }
+}
+
 extension ReaderNoteRevision {
-    var declaredMarkdownPath: String? {
+    var declaredMarkdownPath: String? { Self.declaredMarkdownPath(in: linkFrontMatter) }
+    var linkAliases: [String] { Self.linkAliases(in: linkFrontMatter) }
+
+    fileprivate static func declaredMarkdownPath(in lines: [Substring]) -> String? {
         let key = "path:"
-        guard let line = linkFrontMatter.first(where: { $0.hasPrefix(key) }),
+        guard let line = lines.first(where: { $0.hasPrefix(key) }),
               let path = Self.cleanedScalar(String(line.dropFirst(key.count))),
               path.lowercased().hasSuffix(".md"), path.utf8.count <= 1024,
               path.rangeOfCharacter(from: CharacterSet(charactersIn: "\\:#^[]").union(.controlCharacters)) == nil,
@@ -160,8 +182,7 @@ extension ReaderNoteRevision {
     }
 
     /// Accept the common Markdown front matter scalar, inline list, and indented list forms.
-    var linkAliases: [String] {
-        let lines = linkFrontMatter
+    fileprivate static func linkAliases(in lines: [Substring]) -> [String] {
         guard let key = lines.firstIndex(where: { $0.hasPrefix("aliases:") }) else { return [] }
         let value = ReaderNoteWikiLink.trim(lines[key].dropFirst(8))
         if value.hasPrefix("["), value.hasSuffix("]") {
@@ -175,12 +196,23 @@ extension ReaderNoteRevision {
         }
     }
 
-    private var linkFrontMatter: [Substring] {
+    fileprivate var linkFrontMatter: [Substring] {
         guard source.starts(with: "---".utf8) else { return [] }
-        let lines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard lines.first.map(ReaderNoteWikiLink.trim) == "---",
-              let end = lines.dropFirst().firstIndex(where: { ["---", "..."].contains(ReaderNoteWikiLink.trim($0)) }) else { return [] }
-        return Array(lines[1..<end])
+        var remaining = markdown[...]
+        guard let first = remaining.firstIndex(where: \.isNewline),
+              ReaderNoteWikiLink.trim(remaining[..<first]) == "---" else { return [] }
+        remaining = remaining[remaining.index(after: first)...]
+        var lines: [Substring] = []
+        while !remaining.isEmpty {
+            let end = remaining.firstIndex(where: \.isNewline) ?? remaining.endIndex
+            let line = remaining[..<end]
+            let trimmed = ReaderNoteWikiLink.trim(line)
+            if trimmed == "---" || trimmed == "..." { return lines }
+            guard end != remaining.endIndex else { break }
+            lines.append(line)
+            remaining = remaining[remaining.index(after: end)...]
+        }
+        return []
     }
 
     private static func inlineLinkAliases(_ value: Substring) -> [String] {

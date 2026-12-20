@@ -3011,14 +3011,18 @@ extension ReaderDatabase {
             try execute("DELETE FROM reader_note_search_scope")
             let attachments = try read(.noteAttachment, as: ReaderNoteAttachment.self)
             let byID = Dictionary(uniqueKeysWithValues: attachments.map { ($0.id, $0) })
-            let referencesByRevision = Dictionary(uniqueKeysWithValues: revisions.map {
-                ($0.id, ReaderNoteAttachmentReference.read($0.markdown))
-            })
-            let keys = Dictionary(uniqueKeysWithValues: revisions.map {
-                let references = referencesByRevision[$0.id] ?? []
+            // Keep keys for hidden notes so changing scope doesn't discard their index.
+            var keys: [UUID: String] = [:]
+            var referencesByRevision: [UUID: [ReaderNoteAttachmentReference]] = [:]
+            for revision in revisions {
+                try Task.checkCancellation()
+                let references = ReaderNoteAttachmentReference.read(revision.markdown)
+                if !references.isEmpty, visible.contains(revision.id) {
+                    referencesByRevision[revision.id] = references
+                }
                 let stamps = references.compactMap { byID[$0.id]?.revision.id.uuidString }.sorted().joined(separator: ".")
-                return ($0.id, "3:\($0.id.uuidString):\(stamps)")
-            })
+                keys[revision.id] = "3:\(revision.id.uuidString):\(stamps)"
+            }
             let units = try pruneNoteSearchRevisions(keeping: Set(keys.values))
             var visibleUnits: [Int: (ReaderNoteRevision, [ReaderNoteAttachmentReference])] = [:]
             try withStatement("INSERT INTO reader_note_search_scope (unit) VALUES (?1)") { scope in

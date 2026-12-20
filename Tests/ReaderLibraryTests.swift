@@ -385,6 +385,12 @@ struct ReaderLibraryTests {
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkMarkdownMath()
             try await checkPersonalNotes(in: root)
+            try await checkStableNoteLinks(in: root)
+            try await checkWikiLinkCompletion(in: root)
+            try await checkNoteLinks(in: root)
+            try await checkNoteGraph(in: root)
+            try await checkNoteLinkPreviews(in: root)
+            try await checkNoteEmbeds(in: root)
             try await checkMarkdownWorkspace(in: root)
             return
         }
@@ -10935,12 +10941,20 @@ struct ReaderLibraryTests {
         let caret = ("前文 [[外港#到" as NSString).length
         let origin = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "航海记录",
                                                          source: Data(draft.utf8))
+        for title in ["A Quay", "Quay West", "Quay"] {
+            let body = title == "Quay" ? "---\naliases: [quay, ./Quay.md]\n...\nBody" : "Body"
+            _ = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                   title: title, source: Data(body.utf8))
+        }
         let snapshot = try await library.personalNoteShelf()
         func complete(_ query: String, source: ReaderNoteRevision = origin) -> [ReaderNoteLinkCompletion.Choice] {
             let position = NSRange(location: query.utf16.count, length: 0)
             return ReaderNoteLinkCompletion(in: query, selection: [position])?
                 .choices(origin: source, notes: snapshot.notes, notebooks: snapshot.notebooks) ?? []
         }
+        let quays = complete("[[QUAY")
+        precondition(quays.map(\.label) == ["Quay", "Quay West", "A Quay"])
+        precondition(quays.first?.reference == "[[Quay]]")
         precondition(target.linkAliases == ["外港", "North, Dock"])
         precondition(complete("[[North, D").map(\.destination.noteID) == [target.noteID])
         precondition(complete("[[内港").map(\.destination.notebook) == [dock.name])

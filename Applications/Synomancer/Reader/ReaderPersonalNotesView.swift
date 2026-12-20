@@ -147,6 +147,7 @@ struct ReaderPersonalNotesView: View {
     }
 
     var body: some View {
+        let request = searchRequest
         navigation
         .onAppear {
             if let tab = workspace?.tab, tab != .library {
@@ -203,7 +204,7 @@ struct ReaderPersonalNotesView: View {
         }
         .task { await openLibrary() }
         .task(id: cloud.progressRevision) { await refresh() }
-        .task(id: searchRequest) { [request = searchRequest] in
+        .task(id: request) {
             do {
                 try await Task.sleep(for: .milliseconds(160))
                 await search(request)
@@ -918,9 +919,10 @@ struct ReaderPersonalNotesView: View {
     }
 
     private var noteList: some View {
-        let request = searchRequest
+        let visible = visibleNotes
+        let request = searchRequest(in: visible)
         let results = searchResults.flatMap { $0.request == request ? $0 : nil }
-        let matches = visibleNotes.filter { request == nil || results?.hits[$0.id] != nil }
+        let matches = request == nil ? visible : visible.filter { results?.hits[$0.id] != nil }
         let shown = scope == .inbox ? matches.sorted {
             (inbox[$0.id]?.captured ?? .distantPast) > (inbox[$1.id]?.captured ?? .distantPast)
         } : sort.ordered(matches)
@@ -1206,10 +1208,12 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
-    private var searchRequest: SearchRequest? {
+    private var searchRequest: SearchRequest? { searchRequest(in: visibleNotes) }
+
+    private func searchRequest(in notes: @autoclosure () -> [ReaderPersonalNote]) -> SearchRequest? {
         let normalized = ReaderSearchText.normalize(query)
         guard library != nil, !normalized.isEmpty else { return nil }
-        return .init(query: normalized, revisions: Set(visibleNotes.flatMap { $0.versions.map(\.id) }),
+        return .init(query: normalized, revisions: Set(notes().lazy.flatMap { $0.versions.lazy.map(\.id) }),
                      attachments: attachmentSearchRevisions)
     }
 

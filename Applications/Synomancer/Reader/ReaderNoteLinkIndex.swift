@@ -194,6 +194,7 @@ struct ReaderNoteLinks: Sendable {
     struct Space {
         let notes: [ReaderPersonalNote]
         let notebooks: [ReaderNotebook]
+        private let shelfNames: [UUID: String]
         private let labels: [UUID: [String]]
         private let byName: [String: [ReaderPersonalNote]]
         private let byMention: [String: [ReaderPersonalNote]]
@@ -203,21 +204,20 @@ struct ReaderNoteLinks: Sendable {
             self.notes = notes
             self.notebooks = notebooks
             byID = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
-            let shelfNames = Dictionary(uniqueKeysWithValues: notebooks.map { ($0.id, $0.name) })
+            shelfNames = Dictionary(uniqueKeysWithValues: notebooks.map { ($0.id, $0.name) })
             var labels: [UUID: [String]] = [:]
             var byName: [String: [ReaderPersonalNote]] = [:]
             var byMention: [String: [ReaderPersonalNote]] = [:]
             for note in notes {
-                let title = note.displayTitle
                 let shelf = shelfNames[note.notebookID] ?? ReaderNotebook.defaultNotebook.name
-                let aliases = note.current.linkAliases.map(ReaderNoteWikiLink.trim).filter { !$0.isEmpty }
-                let names = (note.current.title.isEmpty ? [] : [title]) + aliases
+                let links = note.linkNames(shelf: shelf)
+                let aliases = links.aliases.map(ReaderNoteWikiLink.trim).filter { !$0.isEmpty }
+                let names = (note.current.title.isEmpty ? [] : [links.title]) + aliases
                 labels[note.id] = names
                 for name in Set(names.map(ReaderNoteWikiLink.key)) {
                     byMention[name, default: []].append(note)
                 }
-                let paths = note.current.declaredMarkdownPath.map { [$0] } ?? []
-                for name in Set((aliases + [title, shelf + "/" + title, note.id.uuidString] + paths).map(ReaderNoteWikiLink.pathKey)) {
+                for name in links.keys {
                     byName[name, default: []].append(note)
                 }
             }
@@ -263,7 +263,7 @@ struct ReaderNoteLinks: Sendable {
         private func targets(named name: String) -> [UUID] { byName[name, default: []].map(\.id) }
 
         private func shelf(for note: ReaderPersonalNote) -> String {
-            notebooks.first(where: { $0.id == note.notebookID })?.name ?? ReaderNotebook.defaultNotebook.name
+            shelfNames[note.notebookID] ?? ReaderNotebook.defaultNotebook.name
         }
     }
 }

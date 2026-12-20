@@ -132,9 +132,7 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
             guard note.current.isPrivate == isPrivate else { return [] }
             let notebook = notebooks.first { $0.id == note.notebookID }?.name ?? ReaderNotebook.defaultNotebook.name
             let title = note.displayTitle
-            let aliases = [title, notebook + "/" + title, note.id.uuidString] + note.current.linkAliases
-                + (note.current.declaredMarkdownPath.map { [$0] } ?? [])
-            guard query.isEmpty ? note.id == origin : aliases.contains(where: { Self.pathKey($0) == query }) else { return [] }
+            guard query.isEmpty ? note.id == origin : note.linkNames(shelf: notebook).keys.contains(query) else { return [] }
             let revision = note.current
             guard let anchor else {
                 return [Destination(id: .init(revision: revision.id, sourceBytes: nil), noteID: note.id,

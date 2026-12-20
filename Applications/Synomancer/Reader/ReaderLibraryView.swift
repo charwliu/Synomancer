@@ -1733,7 +1733,8 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private var booksView: some View {
-        if visibleBooks.isEmpty {
+        let books = visibleBooks
+        if books.isEmpty {
             ContentUnavailableView {
                 Label(query.isEmpty && formatFilter.isEmpty && !downloadedOnly ? "No Books" : "No Matching Books",
                       systemImage: "books.vertical")
@@ -1746,14 +1747,14 @@ struct ReaderLibraryView: View {
             }
         } else if thumbnails {
             ReaderShelfGrid {
-                ForEach(visibleBooks) { book in
+                ForEach(books) { book in
                     reorderable(book) { shelfCard(book) }
                 }
             }
         } else if let collectionID = activeCollection {
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(visibleBooks) { book in
+                    ForEach(books) { book in
                         HStack(spacing: 8) {
                             libraryRow(book)
                             if !selectingBooks {
@@ -1774,7 +1775,7 @@ struct ReaderLibraryView: View {
                 .padding(.horizontal, 16)
             }
         } else {
-            List(visibleBooks, rowContent: libraryRow)
+            List(books, rowContent: libraryRow)
         }
     }
 
@@ -2139,16 +2140,19 @@ struct ReaderLibraryView: View {
     }
 
     private var visibleBooks: [ReaderBook] {
-        let members = Dictionary(uniqueKeysWithValues: snapshot.entries.filter { $0.collectionID == activeCollection }
-            .map { ($0.bookID, $0.position) })
+        guard filter?.isBookFolder != true, !organizing else { return [] }
+        var members: [String: Data] = [:]
+        if let collection = activeCollection {
+            for entry in snapshot.entries where entry.collectionID == collection {
+                members[entry.bookID] = entry.position
+            }
+        }
         return snapshot.books.filter { book in
-            guard query.isEmpty || book.title.localizedStandardContains(query)
+            guard (book.removedAt != nil) == (filter == .deleted),
+                  formatFilter.isEmpty || book.format.rawValue == formatFilter,
+                  !downloadedOnly || snapshot.localBooks.contains(book.id),
+                  query.isEmpty || book.title.localizedStandardContains(query)
                     || book.author.localizedStandardContains(query) else { return false }
-            guard formatFilter.isEmpty || book.format.rawValue == formatFilter else { return false }
-            guard !downloadedOnly || snapshot.localBooks.contains(book.id) else { return false }
-            if filter == .deleted { return book.removedAt != nil }
-            if filter?.isBookFolder == true || organizing { return false }
-            guard book.removedAt == nil else { return false }
             switch filter {
             case .reading: return book.status == .reading
             case .ebooks: return book.format != .pdf
