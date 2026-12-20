@@ -21,6 +21,7 @@ struct ReaderUnifiedNotesWorkspace {
     let libraryDetail: AnyView
     let showNotes: () -> Void
     let newCollection: () -> Void
+    let libraryCreationItems: AnyView
     let creatingCollection: Bool
     let isLibraryTrashSelected: Bool
     let openLibraryTrash: () -> Void
@@ -738,6 +739,8 @@ struct ReaderPersonalNotesView: View {
                         sidebarCreation = nil
                         workspace.newCollection()
                     }
+                    Divider()
+                    workspace.libraryCreationItems
                 }
             } label: {
                 Image(systemName: "command")

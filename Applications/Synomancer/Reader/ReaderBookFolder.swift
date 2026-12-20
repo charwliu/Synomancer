@@ -260,6 +260,18 @@ enum ReaderBookFolder {
         let message: String
     }
 
+    enum ListingScope: String, Hashable {
+        case all, books, inbox
+
+        func includes(_ entry: Entry) -> Bool {
+            switch self {
+            case .all: true
+            case .books: !entry.inInbox
+            case .inbox: entry.inInbox
+            }
+        }
+    }
+
     struct Listing: Sendable {
         let name: String
         var entries: [Entry]

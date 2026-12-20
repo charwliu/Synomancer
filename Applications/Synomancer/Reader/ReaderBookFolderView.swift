@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ReaderBookFolderView: View {
     let library: ReaderLibrary
     let location: String?
+    let scope: ReaderBookFolder.ListingScope
     let categories: [ReaderBookFolder.Location]
     let query: String
     let formatFilter: String
@@ -29,8 +30,9 @@ struct ReaderBookFolderView: View {
     @State private var error: String?
 
     private var entries: [ReaderBookFolder.Entry] {
-        (listing?.entries ?? []).filter {
-            (!inboxOnly || $0.inInbox) && (query.isEmpty || $0.relativePath.localizedStandardContains(query)) &&
+        let filter = inboxOnly ? ReaderBookFolder.ListingScope.inbox : scope
+        return (listing?.entries ?? []).filter {
+            filter.includes($0) && (query.isEmpty || $0.relativePath.localizedStandardContains(query)) &&
                 (formatFilter.isEmpty || $0.format.rawValue == formatFilter)
         }
     }
@@ -40,26 +42,30 @@ struct ReaderBookFolderView: View {
             if let listing {
                 VStack(spacing: 0) {
                     HStack {
-                        Label(listing.name, systemImage: "folder")
+                        Label(scope == .inbox ? String(appLocalized: "收件箱") : listing.name, systemImage: "folder")
                             .font(.headline)
                             .lineLimit(1)
                         Spacer()
                         Button("Refresh Books", systemImage: "arrow.clockwise") { run { try await refresh() } }
                             .labelStyle(.iconOnly)
                             .help("Refresh Books")
-                        Menu("Book Folder", systemImage: "ellipsis.circle") {
-                            Button("在设置中选择工作目录…", action: openSettings)
-                            if readOnlyShelf {
-                                Button("核验并重新授权旧书架…", systemImage: "folder") { renewingShelf = true }
+                        if !ReaderLibrary.usesFixedIPadWorkDirectory || readOnlyShelf {
+                            Menu("Book Folder", systemImage: "ellipsis.circle") {
+                                if !ReaderLibrary.usesFixedIPadWorkDirectory {
+                                    Button("在设置中选择工作目录…", action: openSettings)
+                                }
+                                if readOnlyShelf {
+                                    Button("核验并重新授权旧书架…", systemImage: "folder") { renewingShelf = true }
+                                }
                             }
+                            .labelStyle(.iconOnly)
                         }
-                        .labelStyle(.iconOnly)
                     }
                     .padding()
                     .disabled(work != nil)
                     if listing.writable {
                         HStack {
-                            if location == "" { Toggle("只看 Inbox", isOn: $inboxOnly) }
+                            if location == "", scope == .all { Toggle("只看 Inbox", isOn: $inboxOnly) }
                             Spacer()
                             Button("登记所选（\(selection.count)）") { registerSelected() }
                                 .disabled(selection.isEmpty)
@@ -164,7 +170,9 @@ struct ReaderBookFolderView: View {
                 ContentUnavailableView {
                     Label("Book Folder", systemImage: "folder")
                 } description: {
-                    if location == nil {
+                    if location == nil && ReaderLibrary.usesFixedIPadWorkDirectory {
+                        Text("暂时无法读取「文件 → 在我的 iPad 上 → Synomancer」。")
+                    } else if location == nil {
                         Text("请在设置中选择工作目录。")
                     } else if location == "" {
                         Text("请在设置中检查书库的存储位置。")
@@ -173,7 +181,9 @@ struct ReaderBookFolderView: View {
                     }
                 } actions: {
                     if location == nil || location == "" {
-                        Button("在设置中选择工作目录…", action: openSettings).disabled(work != nil)
+                        if !ReaderLibrary.usesFixedIPadWorkDirectory {
+                            Button("在设置中选择工作目录…", action: openSettings).disabled(work != nil)
+                        }
                         if readOnlyShelf {
                             Button("核验并重新授权旧书架…") { renewingShelf = true }.disabled(work != nil)
                         }

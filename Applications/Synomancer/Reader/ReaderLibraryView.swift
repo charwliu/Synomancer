@@ -312,6 +312,7 @@ struct ReaderLibraryView: View {
     @State private var bookFolderLocations = [ReaderBookFolder.Location]()
     @State private var primaryBookFolder = (configured: false, synced: false)
     @State private var bookFoldersExpanded = true
+    @State private var syncedFoldersExpanded = true
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
@@ -380,11 +381,17 @@ struct ReaderLibraryView: View {
     private enum Shelf: Hashable {
         case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, knowledge, para, collection(String)
         case bookFolder(String?)
+        case syncFolder(ReaderBookFolder.ListingScope)
 
-        var isBookFolder: Bool {
-            if case .bookFolder = self { return true }
-            return false
+        var bookFolderSelection: (location: String?, scope: ReaderBookFolder.ListingScope)? {
+            switch self {
+            case .bookFolder(let location): (location, .all)
+            case .syncFolder(let scope): ("", scope)
+            default: nil
+            }
         }
+
+        var isBookFolder: Bool { bookFolderSelection != nil }
     }
 
     private enum BookInspectorSection: Hashable { case details, ai }
@@ -1073,7 +1080,11 @@ struct ReaderLibraryView: View {
 
     private func importComparison(_ source: ReaderImportSource) async throws -> ReaderBook {
         let revision = cloud.libraryRevision
+        if let directory = try ReaderLibrary.fixedIPadWorkDirectory() {
+            try await ReaderLibrary.shared.prepareWorkDirectory(at: directory)
+        }
         if try await ReaderLibrary.shared.importLocations().isEmpty {
+            if ReaderLibrary.usesFixedIPadWorkDirectory { throw ReaderBookFolder.Failure.unavailable }
             openAppSettings()
             throw ReaderFailure.storage("请在「设置 → 书库」选择工作目录，再导入对照书籍。")
         }
@@ -1133,6 +1144,7 @@ struct ReaderLibraryView: View {
             showsNotes: filter == .notes, column: $libraryCompactColumn,
             libraryNavigation: AnyView(unifiedLibraryNavigation), libraryDetail: AnyView(libraryDetail),
             showNotes: { showShelf(.notes) }, newCollection: beginCollectionCreation,
+            libraryCreationItems: AnyView(libraryCreationItems),
             creatingCollection: creatingCollection,
             isLibraryTrashSelected: filter == .deleted,
             openLibraryTrash: { showShelf(.deleted) },
@@ -1192,7 +1204,12 @@ struct ReaderLibraryView: View {
         DisclosureGroup(isExpanded: $bookFoldersExpanded) {
             shelf("主目录", icon: "folder", tag: .bookFolder(nil))
             if primaryBookFolder.synced {
-                shelf("同步目录", icon: "icloud", tag: .bookFolder(""))
+                DisclosureGroup(isExpanded: $syncedFoldersExpanded) {
+                    shelf("书籍", icon: "books.vertical", tag: .syncFolder(.books))
+                    shelf("收件箱", icon: "tray", tag: .syncFolder(.inbox))
+                } label: {
+                    Label("同步目录", systemImage: "icloud")
+                }
             } else if primaryBookFolder.configured {
                 shelf("本机书库", icon: "books.vertical", tag: .bookFolder(""))
             }
@@ -1300,9 +1317,10 @@ struct ReaderLibraryView: View {
             }
             .id(account)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else if case .bookFolder(let location) = filter {
+        } else if let shelf = filter?.bookFolderSelection {
             if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
-                ReaderBookFolderView(library: library, location: location, categories: bookFolderLocations,
+                ReaderBookFolderView(library: library, location: shelf.location, scope: shelf.scope,
+                                     categories: bookFolderLocations,
                                      query: query, formatFilter: formatFilter,
                                      openSettings: openAppSettings, openDirect: { book in
                     guard account == cloud.libraryRevision else { return }
@@ -1314,7 +1332,7 @@ struct ReaderLibraryView: View {
                     open(book)
                     perform {}
                 }
-                .id("\(account)/\(location ?? "workspace")")
+                .id("\(account)/\(shelf.location ?? "workspace")/\(shelf.scope.rawValue)")
             } else {
                 ProgressView()
             }
@@ -1489,21 +1507,10 @@ struct ReaderLibraryView: View {
             Button("Open Book", systemImage: "folder", action: openBooksCommand)
             #endif
             Button("Import Books", systemImage: "square.and.arrow.down", action: importBooksCommand)
-            Menu("新建", systemImage: "plus") {
-                ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
-                    Button(category.label) { beginGroupCreation(category) }
-                }
-                Button("归档") { beginGroupCreation(nil) }
-                if ReaderKnowledgeView.supported {
-                    Button("知识库") {
-                        showShelf(.knowledge)
-                        knowledgeID = nil
-                        knowledgeCreation = UUID()
-                    }
-                }
+            if !usesSeparateReadingPage {
+                Menu("新建", systemImage: "plus") { libraryCreationItems }
+                    .accessibilityIdentifier("ReaderLibraryCreateMenu")
             }
-            .accessibilityIdentifier("ReaderLibraryCreateMenu")
-            .disabled(snapshotRevision != cloud.libraryRevision)
             if !organizing && filter?.isBookFolder != true {
                 if selectingBooks { selectedBookActions }
                 Button(selectingBooks ? "Done Selecting" : "Select Books",
@@ -1538,6 +1545,23 @@ struct ReaderLibraryView: View {
         // NSSearchToolbarItem can relayout the window while updating its initial width constraints.
         if !organizing { ToolbarItem(placement: .primaryAction) { librarySearchField } }
         #endif
+    }
+
+    private var libraryCreationItems: some View {
+        Group {
+            ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
+                Button(category.label) { beginGroupCreation(category) }
+            }
+            Button("归档") { beginGroupCreation(nil) }
+            if ReaderKnowledgeView.supported {
+                Button("知识库") {
+                    showShelf(.knowledge)
+                    knowledgeID = nil
+                    knowledgeCreation = UUID()
+                }
+            }
+        }
+        .disabled(snapshotRevision != cloud.libraryRevision)
     }
 
     #if os(macOS)
@@ -2033,8 +2057,11 @@ struct ReaderLibraryView: View {
         case .deleted: String(appLocalized: "Trash")
         case .notes: String(appLocalized: "Notes")
         case .bookFolder(nil): String(appLocalized: "主目录")
-        case .bookFolder(""): primaryBookFolder.synced ? String(appLocalized: "同步目录") : String(appLocalized: "本机书库")
+        case .bookFolder(""): String(appLocalized: "本机书库")
         case .bookFolder: String(appLocalized: "书籍目录")
+        case .syncFolder(.books): String(appLocalized: "书籍")
+        case .syncFolder(.inbox): String(appLocalized: "收件箱")
+        case .syncFolder: String(appLocalized: "同步目录")
         case .knowledge: String(appLocalized: "知识库")
         case .para: String(appLocalized: "PARA 分组")
         case .collection(let id):
@@ -2348,6 +2375,19 @@ struct ReaderLibraryView: View {
         let revision = cloud.libraryRevision
         let request = UUID()
         snapshotRequest = request
+        if snapshotRevision != revision, let directory = try ReaderLibrary.fixedIPadWorkDirectory() {
+            do {
+                if try await ReaderLibrary.shared.prepareWorkDirectory(at: directory), revision == cloud.libraryRevision {
+                    NotificationCenter.default.post(name: .readerNoteConnectionsChanged, object: nil)
+                    NotificationCenter.default.post(name: .readerWorkDirectoryChanged, object: nil)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard revision == cloud.libraryRevision, !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
+        }
         let library = try await ReaderLibrary.shared.currentLibrary()
         if snapshotRevision != revision { await recoverPDFEdits(in: library, libraryRevision: revision) }
         let latest = try await library.snapshot()
@@ -2356,7 +2396,14 @@ struct ReaderLibraryView: View {
         guard snapshotRequest == request, revision == cloud.libraryRevision, !Task.isCancelled else { return }
         snapshot = latest
         snapshotLibrary = library
-        if let primary { primaryBookFolder = primary }
+        if let primary {
+            primaryBookFolder = primary
+            if case .syncFolder = filter, !primary.synced {
+                filter = .bookFolder(nil)
+            } else if case .bookFolder("") = filter, primary.synced {
+                filter = .syncFolder(.books)
+            }
+        }
         if let locations {
             bookFolderLocations = locations
             if case .bookFolder(let location?) = filter,
@@ -2491,6 +2538,9 @@ struct ReaderLibraryView: View {
         var plan = approved
         if plan == nil {
             do {
+                if let directory = try ReaderLibrary.fixedIPadWorkDirectory() {
+                    try await ReaderLibrary.shared.prepareWorkDirectory(at: directory)
+                }
                 plan = try await ReaderLibrary.shared.previewImports(batch.sources)
                 guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
                 if let plan, plan.items.contains(where: { $0.inPlace == nil || $0.existing != nil }) {
@@ -2498,7 +2548,11 @@ struct ReaderLibraryView: View {
                     importPreview = plan
                     return
                 }
-                if plan == nil { setupBatch = batch; return }
+                if plan == nil {
+                    if ReaderLibrary.usesFixedIPadWorkDirectory { throw ReaderBookFolder.Failure.unavailable }
+                    setupBatch = batch
+                    return
+                }
             } catch {
                 guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
                 importFailure = ImportFailure(messages: [error.localizedDescription], retry: batch.sources, opening: batch.opening,

@@ -171,7 +171,10 @@ struct ReaderCloudSettingsView: View {
     private var workDirectorySettings: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("工作目录").font(.headline)
-            if let workDirectory {
+            if ReaderLibrary.usesFixedIPadWorkDirectory {
+                Text("文件 → 在我的 iPad 上 → Synomancer")
+                    .font(.caption).textSelection(.enabled)
+            } else if let workDirectory {
                 Text(verbatim: workDirectory.userVisiblePath)
                     .font(.caption).textSelection(.enabled)
                 #if os(macOS)
@@ -186,12 +189,17 @@ struct ReaderCloudSettingsView: View {
             if usesICloudBookDirectory {
                 Text("The work folder stores Notes and Translations. Books and Inbox are in Synomancer’s iCloud Drive folder.")
                     .font(.caption).foregroundStyle(.secondary)
+            } else if ReaderLibrary.usesFixedIPadWorkDirectory {
+                Text("书籍、待登记文件、笔记和翻译分别存放在 Books、Inbox、Notes 和 Translations。")
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("新书收进 Inbox，和 Books 同级。普通笔记和翻译稿分别使用 Notes 和 Translations。切换时保留原文件。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Button(workDirectory == nil ? "选择工作目录…" : "更换工作目录…") { choosingFolder = true }
-                .disabled(updatingDirectory)
+            if !ReaderLibrary.usesFixedIPadWorkDirectory {
+                Button(workDirectory == nil ? "选择工作目录…" : "更换工作目录…") { choosingFolder = true }
+                    .disabled(updatingDirectory)
+            }
             if readOnlyShelf {
                 Button("核验并重新授权旧书架…") { renewingShelf = true }
                     .disabled(updatingDirectory)
@@ -238,6 +246,13 @@ struct ReaderCloudSettingsView: View {
 
     private func refreshLocation(_ revision: UUID) async {
         do {
+            if let directory = try ReaderLibrary.fixedIPadWorkDirectory() {
+                if try await ReaderLibrary.shared.prepareWorkDirectory(at: directory), revision == cloud.libraryRevision {
+                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                    NotificationCenter.default.post(name: .readerNoteConnectionsChanged, object: nil)
+                    NotificationCenter.default.post(name: .readerWorkDirectoryChanged, object: nil)
+                }
+            }
             let directory = try await ReaderLibrary.shared.workDirectory()
             let managed = try await ReaderLibrary.shared.iCloudBookDirectory() != nil
             let old = directory == nil && !managed ? try? await ReaderLibrary.shared.bookFolderLocation() : nil
@@ -280,7 +295,8 @@ private struct ReaderDirectHistoryView: View {
             Text("选择原件核验内容。确认后将阅读记录、批注和修订加入当前书库，保留原文件与旧记录。")
                 .font(.callout).foregroundStyle(.secondary)
             if needsDirectory {
-                Text("首次入库前请在「设置 → 书库」选择工作目录。").foregroundStyle(.secondary)
+                Text(ReaderLibrary.usesFixedIPadWorkDirectory ? "书库目录暂不可用，请稍后重试。"
+                     : "首次入库前请在「设置 → 书库」选择工作目录。").foregroundStyle(.secondary)
             }
             List(entries) { item in
                 HStack {

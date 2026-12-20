@@ -7,6 +7,9 @@ import ImageIO
 import PDFKit
 import Synchronization
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 final class ReaderImportSource: Sendable {
     let url: URL
@@ -5023,6 +5026,30 @@ actor ReaderLibrary {
         try store().workDirectoryBookmark().map(ReaderMarkdownWorkspace.resolve)
     }
 
+    @MainActor
+    static var usesFixedIPadWorkDirectory: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
+    @MainActor
+    static func fixedIPadWorkDirectory() throws -> URL? {
+        guard usesFixedIPadWorkDirectory else { return nil }
+        return try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                           appropriateFor: nil, create: true)
+    }
+
+    @discardableResult
+    func prepareWorkDirectory(at directory: URL) async throws -> Bool {
+        let target = directory.resolvingSymlinksInPath().standardizedFileURL
+        guard try storedWorkDirectory()?.resolvingSymlinksInPath().standardizedFileURL != target else { return false }
+        try await setWorkDirectory(directory)
+        return true
+    }
+
     func iCloudBookDirectory() throws -> URL? {
         try store().iCloudBookDirectoryBookmark().map(ReaderMarkdownWorkspace.resolve)
     }
@@ -6367,7 +6394,8 @@ actor ReaderLibrary {
         }
     }
 
-    private func localBookWorkspace() throws -> ReaderImportSource? {
+    private func localBookWorkspace() async throws -> ReaderImportSource? {
+        if let directory = try await Self.fixedIPadWorkDirectory() { return ReaderImportSource(directory) }
         if let directory = try storedWorkDirectory() { return ReaderImportSource(directory) }
         #if os(iOS)
         if customRoot == nil {
@@ -6381,7 +6409,7 @@ actor ReaderLibrary {
 
     func localBookWorkspaceListing() async throws -> ReaderBookFolder.Listing? {
         let partition = partitionRevision
-        guard let workspace = try localBookWorkspace() else { return nil }
+        guard let workspace = try await localBookWorkspace() else { return nil }
         let listing = try await workspace.coordinatedRead { url, checkCancellation in
             try ReaderBookFolder.list(in: url, checkCancellation: checkCancellation)
         }
@@ -6392,7 +6420,7 @@ actor ReaderLibrary {
 
     func openLocalBookWorkspaceEntry(_ entry: ReaderBookFolder.Entry, from root: URL) async throws -> ReaderDirectBook {
         let partition = partitionRevision
-        guard let workspace = try localBookWorkspace(),
+        guard let workspace = try await localBookWorkspace(),
               workspace.url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath() else {
             throw ReaderBookFolder.Failure.unavailable
         }
