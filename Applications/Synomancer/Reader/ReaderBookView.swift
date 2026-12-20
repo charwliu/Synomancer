@@ -8,6 +8,8 @@ struct ReaderBookView: View {
 
     let bookID: String
     let positionWriter: ReaderReadingPositionWriter
+    // The route knows the format before the catalog, file or reading session is ready.
+    var openingTab: ReaderTabs.Book? = nil
     var initialLocation: ReaderLocation? = nil
     var translationSource: TranslationSource? = nil
     var canWritePosition: (() -> Bool)? = nil
@@ -61,6 +63,9 @@ struct ReaderBookView: View {
                     reflow(file: file, book: book, editionID: editionID)
                         .id(editionID ?? book.generation.key)
                 }
+            } else if let openingTab, openingTab.format == .epub, ReaderPresentation.usesFullReader {
+                catalogReader(loadedRevision == cloud.libraryRevision ? catalogPreview : nil, epubTitle: openingTab.title)
+                    .environment(\.colorScheme, .light)
             } else if loadedRevision == cloud.libraryRevision, let catalogPreview {
                 catalogReader(catalogPreview)
             } else {
@@ -147,24 +152,31 @@ struct ReaderBookView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func catalogReader(_ preview: ReaderLibrary.ReadingPreview) -> some View {
-        ReaderSidebarLayout(section: $reflowSidebar, sections: [.bookmarks, .annotations],
-                            usesFullReader: ReaderPresentation.usesFullReader) {
+    private func catalogReader(_ preview: ReaderLibrary.ReadingPreview?, epubTitle: String? = nil) -> some View {
+        let epub = epubTitle != nil
+        return ReaderSidebarLayout(section: $reflowSidebar, sections: [.bookmarks, .annotations],
+                                   publicationTitle: epubTitle, isEPUB: epub,
+                                   showsPublicationNavigationButtons: !epub, showsPublicationBackButton: epub,
+                                   showsPublicationTabStrip: !epub, usesFullReader: ReaderPresentation.usesFullReader) {
             openingBook
         } panel: { section, _ in
-            VStack(spacing: 0) {
-                if section == .annotations {
-                    ReaderBookHighlightsPreview(marks: preview.marks)
-                } else {
-                    ReaderBookmarkPanel(bookmarks: preview.bookmarks).content()
+            if let preview {
+                VStack(spacing: 0) {
+                    if section == .annotations {
+                        ReaderBookHighlightsPreview(marks: preview.marks)
+                    } else {
+                        ReaderBookmarkPanel(bookmarks: preview.bookmarks).content()
+                    }
+                    Text("Open the book to go to a saved location.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(10)
                 }
-                Text("Open the book to go to a saved location.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(10)
             }
         } tools: {
-            ReaderSidebarToggle(section: $reflowSidebar, defaultSection: .bookmarks)
+            if preview != nil {
+                ReaderSidebarToggle(section: $reflowSidebar, defaultSection: .bookmarks)
+            }
         }
     }
 

@@ -98,15 +98,12 @@ struct ReaderEPUBFixedPageCurl: UIViewRepresentable {
         let paper: UIColor
         let draw: (CGContext) -> Void
 
-        func snapshot() -> UIImage {
-            let scale = min(1, 600 / viewport.width)
+        func snapshot(scale: CGFloat) -> UIImage {
             let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
+            format.scale = min(scale, 4096 / max(viewport.width, viewport.height))
             format.opaque = true
-            let size = CGSize(width: viewport.width * scale, height: viewport.height * scale)
-            return UIGraphicsImageRenderer(size: size, format: format).image { rendering in
+            return UIGraphicsImageRenderer(size: viewport, format: format).image { rendering in
                 let context = rendering.cgContext
-                context.scaleBy(x: scale, y: scale)
                 context.setFillColor(UIColor.systemBackground.cgColor)
                 context.fill(CGRect(origin: .zero, size: viewport))
                 draw(context)
@@ -144,9 +141,9 @@ struct ReaderEPUBFixedPageCurl: UIViewRepresentable {
             guard previous.sections != next.sections else { return }
             curl?.finish()
             guard let turnRight else { return }
-            let overlay = ReaderWebPageCurl(image: previous.snapshot(), covering: self)
+            let overlay = ReaderWebPageCurl(image: previous.snapshot(scale: traitCollection.displayScale), covering: self)
             curl = overlay
-            overlay?.reveal(next.snapshot(), sweep: turnRight ? .left : .right, paper: next.paper)
+            overlay?.reveal(next.snapshot(scale: traitCollection.displayScale), sweep: turnRight ? .left : .right, paper: next.paper)
         }
     }
 }

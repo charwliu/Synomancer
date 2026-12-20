@@ -2999,6 +2999,19 @@ final class ReaderEPUBLayout {
                 offset += visible.length
             } else {
                 guard allowClippedLine || !placed.isEmpty else { break }
+                // A tall inline image can make Core Text reject the entire first line.
+                // Try the text before it as a unit before falling back to a single glyph.
+                if mode == .horizontal, placed.isEmpty, let image = layoutText.attachments(in: range).first,
+                   image.layoutOffset > offset {
+                    let prefix = CTFramesetterCreateFrame(setter, CFRange(location: offset, length: image.layoutOffset - offset),
+                                                          CTFrameGetPath(frame), nil)
+                    let fitted = CTFrameGetVisibleStringRange(prefix)
+                    if fitted.location == offset, fitted.length > 0 {
+                        columns.append(framedColumn(prefix, in: rect, mode: mode))
+                        offset += fitted.length
+                        continue
+                    }
+                }
                 // An unusually large glyph or attachment may not fit in an empty frame.
                 // Consume its entire cluster once and let drawing clip it to the column.
                 let cluster = string.rangeOfComposedCharacterSequence(at: offset)
@@ -3789,12 +3802,18 @@ private struct ReaderEPUBLayoutText {
             let nextBlock = path.last.map { step in
                 chapter.element(at: Array(path.dropLast()) + [step + 2])?.isBlock == true
             } ?? false
+            // An image between two block siblings occupies its own line even when
+            // the enclosing div also contains the figure title and source credit.
+            let betweenBlocks = nextBlock && path.last.map { step in
+                guard let previous = chapter.element(at: Array(path.dropLast()) + [step - 2]) else { return false }
+                return previous.isBlock && previous.range.upperBound == sourceOffset
+            } == true
             let followsParagraph = sourceOffset < originalText.length && originalText.character(at: sourceOffset) == 0x0a
                 && container.map { $0.isBlock && $0.range.lowerBound > sourceOffset } == true
             let style = css.declarations(for: element)
             let speech = ReaderEPUBLayout.ImageSpeech.authored(for: element, in: chapter, css: css)
             let block = container.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
-                || container?.name == "figure" || style["display"] == "block" || (followsParagraph && nextBlock)
+                || container?.name == "figure" || style["display"] == "block" || betweenBlocks || (followsParagraph && nextBlock)
             // Before the first source character of a new block, the image can share that
             // character's paragraph, but it must never extend the preceding paragraph.
             let position = followsParagraph && !block ? sourceOffset + 1 : sourceOffset
@@ -3819,7 +3838,12 @@ private struct ReaderEPUBLayoutText {
                         continue
                     }
                 }
-                let scale = min(1, limit.width / original.width, limit.height / original.height)
+                func maximum(_ property: String, relativeTo available: CGFloat) -> CGFloat {
+                    guard let value = ReaderEPUBFixedPage.length(style[property], relative: available), value > 0 else { return available }
+                    return min(value, available)
+                }
+                let scale = min(1, maximum("max-width", relativeTo: limit.width) / original.width,
+                                maximum("max-height", relativeTo: limit.height) / original.height)
                 let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
                 insertion = .image(reference, size, speech: speech, link: Self.imageLink(element, in: chapter))
             } else {

@@ -83,6 +83,7 @@ private struct ReaderTitlebarControlRegion: NSViewRepresentable {
 struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     @Binding var windowWidth: CGFloat
     let immersive: Bool
+    let isEPUB: Bool
     let showsWorkspaceTitle: Bool
     let showsTabs: Bool
     var revealControls: (() -> Void)? = nil
@@ -90,6 +91,12 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     @State private var titlebarHeight: CGFloat = 0
     @State private var isFullScreen = false
     @State private var ebookTheme: ReaderWebAppearance.Theme?
+
+    // The native title bar inherits the window appearance even with a custom toolbar background.
+    private var epubColorScheme: ColorScheme? {
+        guard isEPUB else { return nil }
+        return !isFullScreen && ebookTheme == .dark ? .dark : .light
+    }
 
     private var toolbarBackground: AnyShapeStyle {
         if let ebookTheme { return AnyShapeStyle(Color(cgColor: ReaderEPUBTypography.background(ebookTheme))) }
@@ -118,6 +125,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
             .toolbarColorScheme(ebookTheme.map { $0 == .dark ? .dark : .light }, for: .windowToolbar)
             .toolbarBackgroundVisibility(immersive && ebookTheme == nil ? .hidden : .visible, for: .windowToolbar)
             .toolbar { readingToolbar }
+            .preferredColorScheme(epubColorScheme)
     }
 
     @ToolbarContentBuilder
@@ -280,8 +288,16 @@ struct ReaderWindowButtons: NSViewRepresentable {
                 return
             }
             guard immersionMonitor == nil else { return }
-            immersionMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved]) { [weak self] event in
-                guard let self, let window, window.isKeyWindow, event.window === window else { return event }
+            immersionMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved, .mouseEntered]) { [weak self] event in
+                guard let self, let window, window.isKeyWindow else { return event }
+                if event.window !== window {
+                    if event.type != .keyDown, window.styleMask.contains(.fullScreen),
+                       let toolbarWindow = window.standardWindowButton(.closeButton)?.window,
+                       toolbarWindow === event.window {
+                        revealControls?()
+                    }
+                    return event
+                }
                 // In full screen, let focused controls and the window's exit command handle Escape.
                 if event.type == .keyDown, event.keyCode == 53, !window.styleMask.contains(.fullScreen),
                    event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
@@ -291,7 +307,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
                 if event.type == .mouseMoved, let content = window.contentView {
                     let top = content.convert(content.bounds, to: nil).maxY
                     // Leave an activation strip even when the toolbar is hidden beyond the safe area.
-                    if event.locationInWindow.y >= min(window.contentLayoutRect.maxY, top - 12),
+                    if event.locationInWindow.y >= min(window.contentLayoutRect.maxY, top) - 12,
                        event.locationInWindow.y < top {
                         revealControls?()
                     }

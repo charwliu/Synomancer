@@ -16,6 +16,9 @@ enum SynomancerLauncher {
     @MainActor
     static func main() {
         AppInterfaceLanguageSettings.shared.language.applyPlatformLanguage()
+        #if os(macOS)
+        NSWindow.allowsAutomaticWindowTabbing = false
+        #endif
         SynomancerApp.main()
     }
 }
@@ -38,7 +41,6 @@ struct SynomancerApp: App {
                 .appInterfaceLocale()
                 .onAppear {
                     PanelShortcut.shared.activate { panelManager.togglePanel() }
-                    NSWindow.allowsAutomaticWindowTabbing = false
                 }
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onOpenURL(perform: openBookInReader)

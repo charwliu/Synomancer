@@ -756,6 +756,7 @@ struct ReaderLibraryView: View {
         .environment(\.readerUsesNativeEbookTitlebar, ebookWindowID != nil)
         .modifier(ReaderPDFWindowAppearance(active: isPDFReader))
         .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
+                                            isEPUB: isEPUBReader,
                                             showsWorkspaceTitle: ebookWindowID == nil && showsWorkspaceTitle,
                                             showsTabs: ebookWindowID == nil && snapshotRevision == cloud.libraryRevision,
                                             revealControls: ebookWindowID == nil ? nil : { controls.show() }) {
@@ -994,8 +995,9 @@ struct ReaderLibraryView: View {
         return readingTabs.books.contains { $0.id == id && $0.format == .pdf }
     }
 
-    private var canExitReaderFullScreen: Bool {
-        if isPDFReader { return true }
+    private var canExitReaderFullScreen: Bool { isPDFReader || isEPUBReader }
+
+    private var isEPUBReader: Bool {
         guard ebookWindowID != nil, case .book(let id) = selection else { return false }
         return readingTabs.books.contains { $0.id == id && $0.format == .epub }
     }
@@ -1055,7 +1057,7 @@ struct ReaderLibraryView: View {
     @ViewBuilder
     private func readingPane(_ book: ReaderTabs.Book) -> some View {
         if let direct = book.direct {
-            ReaderBookView(bookID: direct.book.id, positionWriter: positionWriter, direct: direct)
+            ReaderBookView(bookID: direct.book.id, positionWriter: positionWriter, openingTab: book, direct: direct)
                 .id(direct.book.id)
                 .environment(\.readerPDFRevisionWrites, nil)
                 .environment(\.readerBookAI, nil)
@@ -1077,7 +1079,7 @@ struct ReaderLibraryView: View {
                 readingTabs.chooseComparison(in: book.id)
             }, importComparison: importComparison)
         } else {
-            ReaderBookView(bookID: book.id, positionWriter: positionWriter,
+            ReaderBookView(bookID: book.id, positionWriter: positionWriter, openingTab: book,
                            editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)
         }
     }

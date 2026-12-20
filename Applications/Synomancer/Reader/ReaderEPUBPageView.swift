@@ -733,12 +733,11 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             curl?.finish()
             guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
                   previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
-            let renderer = UIGraphicsImageRenderer(size: .init(width: min(600, bounds.width),
-                                                               height: bounds.height * min(1, 600 / bounds.width)))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = min(traitCollection.displayScale, 4096 / max(bounds.width, bounds.height))
+            let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
             func snapshot(_ value: ReaderEPUBPageView) -> UIImage {
                 renderer.image { context in
-                    let scale = min(1, 600 / bounds.width)
-                    context.cgContext.scaleBy(x: scale, y: scale)
                     value.draw(in: context.cgContext)
                 }
             }

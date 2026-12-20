@@ -198,6 +198,12 @@ struct ReaderPDFScrollAxis {
         return remaining <= 1
     }
 
+    // Use the same physical pixels when landing and when PDFKit lays the page out again.
+    func constrainedPixel(_ offset: CGFloat, scale: CGFloat) -> CGFloat {
+        let clamped = min(max(start, end), max(min(start, end), offset))
+        return (clamped * scale).rounded() / scale
+    }
+
     func offset(at position: Double) -> CGFloat? {
         guard hasTravel, position.isFinite else { return nil }
         return start + (end - start) * CGFloat(min(1, max(0, position)))

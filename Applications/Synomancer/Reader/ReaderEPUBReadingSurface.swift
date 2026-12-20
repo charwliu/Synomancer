@@ -7,6 +7,7 @@ import UIKit
 #endif
 
 extension EnvironmentValues {
+    @Entry var readerEPUBWindowTurn = false
     @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
     @Entry var readerSearchEPUBHighlight: ReaderAction<String>? = nil
     @Entry var readerEPUBPageBookmarks: ReaderEPUBPageBookmarks? = nil
@@ -30,6 +31,7 @@ struct ReaderEPUBReadingSurface: View {
     let acceptsArrows: Bool
     let pageMode: Bool
     @ObservedObject private var speech = SpeechSynthesizer.shared
+    @Environment(\.readerEPUBWindowTurn) private var windowTurn
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -172,13 +174,14 @@ struct ReaderEPUBReadingSurface: View {
             .overlay {
                 let scene = transitionScene(viewport: geometry.size)
                 #if os(iOS)
-                ReaderInteractivePageCurl(scene: scene, canTurn: canStartPageTurn) { right in
+                ReaderInteractivePageCurl(scene: scene, windowTurn: windowTurn, canTurn: canStartPageTurn,
+                                          configureCommands: { session.animatePageTurn = $0 }) { right in
                     await transitionDestination(right: right, viewport: geometry.size)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 #elseif os(macOS)
-                ReaderSlidingPageTurn(scene: scene, animate: session.curlsPages && !reduceMotion,
+                ReaderSlidingPageTurn(scene: scene, animate: session.curlsPages && !reduceMotion, windowTurn: windowTurn,
                                       canTurn: canStartPageTurn, directTurn: session.turnFromEdge,
                                       configureCommands: { session.animatePageTurn = $0 },
                                       tracksPagePaint: pageMode && !session.fixed,
@@ -1752,11 +1755,7 @@ struct ReaderEPUBReadingSurface: View {
                          highlights: markup.highlights,
                          rubyMatch: isCurrent ? session.rubySearchMatch : nil)
         }
-        #if os(iOS)
-        let background = UIColor.systemBackground.cgColor
-        #else
-        let background = NSColor.windowBackgroundColor.cgColor
-        #endif
+        let background = paperColor
         let paper = paperBounds.intersection(viewportBounds)
         guard !paper.isEmpty, !paper.isNull else { return nil }
         return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: paper, paperColor: paperColor,
@@ -1765,7 +1764,8 @@ struct ReaderEPUBReadingSurface: View {
             context.fill(CGRect(origin: canvasOrigin, size: canvas))
             for sheet in sheets {
                 context.saveGState()
-                context.translateBy(x: sheet.origin.x, y: sheet.origin.y)
+                let origin = ReaderPageTurnMotion.pixelAligned(sheet.origin, scale: displayScale)
+                context.translateBy(x: origin.x, y: origin.y)
                 if let clip = sheet.placement.clip { context.clip(to: clip) }
                 sheet.placement.layout.draw(page: sheet.placement.index, in: context, selection: sheet.selection,
                                             highlights: sheet.highlights, rubyMatch: sheet.rubyMatch,

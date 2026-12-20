@@ -97,6 +97,7 @@ struct ReaderLibraryTests {
         if CommandLine.arguments.dropFirst().first == "--epub-chapters" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
+            try checkNativeEPUBTallIllustration(in: root)
             try checkEPUBListInsets(in: root, sample: CommandLine.arguments.dropFirst(2).first)
             try await checkNativeEPUBChapterJumps(in: root)
             return
@@ -133,6 +134,7 @@ struct ReaderLibraryTests {
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-vertical-paging" {
+            checkPDFNavigation()
             try await checkPDFVerticalPaging()
             try await checkPDFContinuousPageSteps()
             return
@@ -4657,6 +4659,13 @@ struct ReaderLibraryTests {
         precondition(book.pages(at: 0) == 0...0 && book.pages(containing: 4) == 3...4)
         precondition(book.pages(at: book.fraction(for: 4)) == 3...4 && book.pages(at: 1) == 7...7)
         precondition(book.pages(at: .nan) == nil)
+        for position: CGFloat in [29.388, 29.626, 29.363, -0.26] {
+            let axis = ReaderPDFScrollAxis(start: position, end: position, viewport: 1024)
+            let landing = axis.constrainedPixel(position, scale: 2)
+            precondition(landing * 2 == (landing * 2).rounded())
+            precondition(axis.constrainedPixel(landing, scale: 2) == landing,
+                         "The follow-up PDF layout must not undo the pixel-aligned turn")
+        }
         let oriented = ReaderPDFScrollAxis(start: 1000, end: 0, viewport: 250)
         precondition(oriented.visibleFraction == 0.2 && oriented.position(from: 250) == 0.75)
         precondition(oriented.offset(at: 0.25) == 750 && oriented.position(from: 1050) == 0)
@@ -11556,6 +11565,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBAuthoredHeadingBreak(in: root)
         try checkNativeEPUBParagraphBeforeImage(in: root)
+        try checkNativeEPUBTallIllustration(in: root)
         try checkNativeEPUBTranslation(in: root)
         try checkSharedChineseWords(in: root)
         try await checkNativeEPUBSpeech(in: root)
@@ -14711,6 +14721,36 @@ struct ReaderLibraryTests {
         precondition(secondLine.midY > firstLine.midY && layout.visibleText(onPage: 0) == chapter.text.string)
         precondition(chapter.logicalRange(for: chapter.selector(for: second)!) == second)
         print("Native EPUB author-authored block subtitle wraps without changing its source anchor")
+    }
+
+    private static func checkNativeEPUBTallIllustration(in root: URL) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let image = root.appending(path: "Portrait chart.png")
+        let bitmap = FormulaBitmap.make(size: .init(width: 600, height: 1500))
+        bitmap.setFillColor(CGColor(gray: 0.3, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 600, height: 1500))
+        let output = CGImageDestinationCreateWithURL(image as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(output, bitmap.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(output))
+        let title = "Annual earnings and projections"
+        for inline in [false, true] {
+            let markup = inline ? "<p>\(title)<img src=\"cover.png\"/></p>"
+                : "<div><p>\(title)</p><img style=\"max-height:70%;max-width:66%\" src=\"cover.png\"/><p>Source</p></div>"
+            let file = try makeEPUB(in: root, name: "Portrait chart \(inline)",
+                                    chapterMarkup: "<html><body>\(markup)<p>Next paragraph</p></body></html>", coverImage: image)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            for width in [940, 2560] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: width, height: 980), appearance: .init(columns: .double)))
+                let texts = layout.pages.indices.map { layout.visibleText(onPage: $0) }
+                precondition(texts.first?.contains(title) == true && texts.joined() == chapter.text.string)
+                let images = layout.pages.indices.flatMap { layout.illustrationsToDecode(onPage: $0) }
+                precondition(images.count == 1)
+                if !inline { precondition(images[0].maxSize <= 980 * 3 * 7 / 10) }
+            }
+        }
+        print("Tall illustrations preserve figure titles, body text and a single chart after resizing")
     }
 
     private static func checkNativeEPUBParagraphBeforeImage(in root: URL) throws {

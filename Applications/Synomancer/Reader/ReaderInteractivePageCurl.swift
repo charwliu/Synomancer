@@ -6,13 +6,16 @@ import UIKit
 /// Handles drags that start on the sheet itself. Ordinary swipes and button taps keep their own routes.
 struct ReaderInteractivePageCurl: UIViewRepresentable {
     let scene: ReaderPageTurnScene?
+    let windowTurn: Bool
     let canTurn: (Bool) -> Bool
+    let configureCommands: (((Bool) -> Bool)?) -> Void
     let destination: (Bool) async -> ReaderPageTurnDestination?
 
     func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateUIView(_ surface: Surface, context: Context) {
-        surface.configure(scene, canTurn: canTurn, destination: destination)
+        surface.configure(scene, windowTurn: windowTurn, canTurn: canTurn, destination: destination)
+        configureCommands(scene == nil || !windowTurn ? nil : { [weak surface] right in surface?.turn(right) ?? false })
     }
 
     final class Surface: UIView, UIGestureRecognizerDelegate {
@@ -30,6 +33,10 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
 
         private let pan = UIPanGestureRecognizer()
         private let underneath = UIImageView()
+        private var windowTurn = false
+        private var windowImage: CGImage?
+        private var revealingLivePage = false
+        private var canvas: UIView { windowImage != nil ? (window ?? self) : self }
         private var scene: ReaderPageTurnScene?
         private var canTurn: ((Bool) -> Bool)?
         private var destination: ((Bool) async -> ReaderPageTurnDestination?)?
@@ -51,7 +58,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             underneath.contentMode = .scaleToFill
             underneath.isHidden = true
             underneath.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            addSubview(underneath)
+            underneath.isUserInteractionEnabled = false
             pan.maximumNumberOfTouches = 1
             pan.delegate = self
             pan.addTarget(self, action: #selector(didPan))
@@ -59,18 +66,25 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
+        override func willMove(toWindow newWindow: UIWindow?) {
+            if newWindow !== window { reset() }
+            super.willMove(toWindow: newWindow)
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if pan.view !== window {
                 pan.view?.removeGestureRecognizer(pan)
                 window?.addGestureRecognizer(pan)
             }
-            if window == nil { reset() }
+
         }
 
-        func configure(_ next: ReaderPageTurnScene?, canTurn: @escaping (Bool) -> Bool,
+        func configure(_ next: ReaderPageTurnScene?, windowTurn: Bool, canTurn: @escaping (Bool) -> Bool,
                        destination: @escaping (Bool) async -> ReaderPageTurnDestination?) {
-            if scene?.identity != next?.identity || scene?.viewport != next?.viewport { reset() }
+            if (!revealingLivePage && scene?.identity != next?.identity) || scene?.viewport != next?.viewport
+                || self.windowTurn != windowTurn || next == nil { reset() }
+            self.windowTurn = windowTurn
             scene = next
             self.canTurn = canTurn
             self.destination = destination
@@ -98,32 +112,79 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             return bounds.intersects(convert(view.bounds, from: view))
         }
 
+        func turn(_ right: Bool) -> Bool {
+            if grab != nil { return true }
+            guard windowTurn, let scene, canTurn?(right) == true else { return false }
+            let edge = CGPoint(x: right ? scene.paper.maxX : scene.paper.minX, y: scene.paper.maxY * 0.9)
+            return begin(Grab(origin: edge, right: right), command: true)
+        }
+
+        private func begin(_ candidate: Grab, command: Bool) -> Bool {
+            guard let scene, let window, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return false }
+            let scale = traitCollection.displayScale
+            let host: UIView = windowTurn ? window : self
+            let area = host.bounds
+            let origin = ReaderPageTurnMotion.pixelAligned(convert(bounds, to: host).origin, scale: scale)
+            let shot: CGImage?
+            if windowTurn {
+                let format = UIGraphicsImageRendererFormat()
+                format.opaque = true
+                format.preferredRange = .standard
+                format.scale = scale
+                var captured = false
+                let image = UIGraphicsImageRenderer(bounds: area, format: format).image { _ in
+                    captured = window.drawHierarchy(in: area, afterScreenUpdates: false)
+                }
+                shot = captured ? image.cgImage : nil
+            } else {
+                shot = scene.snapshot(scale: scale)
+            }
+            guard let shot, let renderer = ReaderCurlMetalSurface(paper: scene.paperColor, image: shot, frame: area)
+            else { return false }
+            windowImage = windowTurn ? shot : nil
+            let edge = windowTurn ? CGPoint(x: candidate.right ? area.maxX : area.minX, y: candidate.origin.y + origin.y)
+                                  : candidate.origin
+            grab = Grab(origin: edge, right: candidate.right)
+            underneath.frame = area
+            underneath.backgroundColor = UIColor(cgColor: scene.paperColor)
+            underneath.image = UIImage(cgImage: shot, scale: scale, orientation: .up)
+            underneath.isHidden = false
+            host.addSubview(underneath)
+            renderer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            host.addSubview(renderer)
+            self.renderer = renderer
+            frame(at: command ? edge : pan.location(in: host))
+            preparing = Task { [weak self] in
+                guard let self else { return }
+                let next = await destination?(candidate.right)
+                guard !Task.isCancelled, grab != nil else { return }
+                preparing = nil
+                guard let next else { reset(); return }
+                if command {
+                    revealingLivePage = true
+                    guard next.commit() else { reset(); return }
+                    settle(commit: true)
+                } else {
+                    let prepared = windowImage.map {
+                        next.scene.framed(in: $0, size: area.size, pageOrigin: origin)
+                    } ?? next.scene
+                    guard let image = prepared.snapshot(scale: scale) else { reset(); return }
+                    target = next
+                    underneath.image = UIImage(cgImage: image, scale: scale, orientation: .up)
+                    if pendingCompletion { settle(commit: true) }
+                }
+            }
+            return true
+        }
+
         @objc private func didPan() {
             switch pan.state {
             case .began:
-                guard let candidate, let scene, let shot = scene.snapshot(),
-                      let renderer = ReaderCurlMetalSurface(paper: scene.paperColor, image: shot, frame: bounds) else { return }
-                grab = candidate
-                underneath.frame = bounds
-                underneath.backgroundColor = UIColor(cgColor: scene.paperColor)
-                underneath.isHidden = false
-                renderer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                addSubview(renderer)
-                self.renderer = renderer
-                frame(at: pan.location(in: self))
-                preparing = Task { [weak self] in
-                    guard let self else { return }
-                    let next = await destination?(candidate.right)
-                    guard !Task.isCancelled, grab != nil else { return }
-                    target = next
-                    if let snapshot = next?.scene.snapshot() { underneath.image = UIImage(cgImage: snapshot) }
-                    preparing = nil
-                    if pendingCompletion { settle(commit: next != nil) }
-                }
+                if let candidate { _ = begin(candidate, command: false) }
             case .changed:
-                frame(at: pan.location(in: self))
+                frame(at: pan.location(in: canvas))
             case .ended:
-                frame(at: pan.location(in: self))
+                frame(at: pan.location(in: canvas))
                 guard let grab, let scene else { reset(); return }
                 let sign: CGFloat = grab.right ? -1 : 1
                 let distance = sign * (finger.x - grab.origin.x)
@@ -141,14 +202,15 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         private func frame(at point: CGPoint) {
             guard let renderer, let scene, let grab else { return }
             finger = point
-            renderer.present(ReaderPageCurlMesh(viewport: scene.viewport, paper: scene.paper, anchor: grab.origin, touch: point))
+            let paper = windowImage == nil ? scene.paper : canvas.bounds
+            renderer.present(ReaderPageCurlMesh(viewport: canvas.bounds.size, paper: paper, anchor: grab.origin, touch: point))
         }
 
         private func settle(commit: Bool) {
             guard let grab, settlement == nil else { if self.grab == nil { reset() }; return }
             pendingCompletion = false
             let endpoint = commit
-                ? CGPoint(x: grab.right ? -bounds.width * 1.25 : bounds.width * 2.25, y: grab.origin.y)
+                ? CGPoint(x: grab.right ? -canvas.bounds.width * 1.25 : canvas.bounds.width * 2.25, y: grab.origin.y)
                 : grab.origin
             settlement = Settlement(from: finger, to: endpoint, commit: commit)
             let link = CADisplayLink(target: self, selector: #selector(animate(_:)))
@@ -162,6 +224,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
                 settlement.start = link.timestamp
                 self.settlement = settlement
             }
+            if revealingLivePage { underneath.isHidden = true }
             let progress = min(1, (link.targetTimestamp - (settlement.start ?? link.timestamp)) / (settlement.commit ? 0.25 : 0.20))
             let eased = 1 - pow(1 - progress, 3)
             frame(at: CGPoint(x: settlement.from.x + (settlement.to.x - settlement.from.x) * eased,
@@ -192,6 +255,9 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             grab = nil
             renderer?.removeFromSuperview()
             renderer = nil
+            underneath.removeFromSuperview()
+            windowImage = nil
+            revealingLivePage = false
             underneath.image = nil
             underneath.isHidden = true
         }

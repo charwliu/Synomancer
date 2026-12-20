@@ -346,6 +346,7 @@ struct ReaderReflowBookView: View {
                 .environment(\.readerUsesSharedPaper, true)
                 .environment(\.readerEPUBBookmarkNavigatorIsOpen, isTabActive && editsDesktopBookmarks && sidebarSection == .bookmarks)
                 #endif
+                .environment(\.readerEPUBWindowTurn, book.format == .epub && usesFullReader && sidebarSection == nil)
                 .environment(\.readerEPUBPageBookmarks, pageBookmarks)
                 .environment(\.readerEbookProgressOverlayVisible, !immersive && !progressInFooter && position != nil)
                 .environment(\.readerEditEPUBHighlightNote, ReaderAction(owner: commandOwner) {

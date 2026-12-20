@@ -1709,6 +1709,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     func clearContinuousReadingStep() {
         steppedContinuousPage = nil
+        clearTurnCover()
     }
     #endif
 
@@ -2253,7 +2254,46 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
+    // PDFKit updates visiblePages before it has painted the full-resolution tiles.
+    // Keep a single, non-interactive cover only for discrete turns, never during a pan.
+    #if os(macOS)
+    private var turnCover: CALayer?
+    #else
+    private var turnCover: UIView?
+    #endif
+    private var turnCoverRemoval: Task<Void, Never>?
+    private var coveredViewport: CGRect?
+
+    private func clearTurnCover() {
+        turnCoverRemoval?.cancel()
+        turnCoverRemoval = nil
+        #if os(macOS)
+        turnCover?.removeFromSuperlayer()
+        #else
+        turnCover?.removeFromSuperview()
+        #endif
+        turnCover = nil
+        coveredViewport = nil
+    }
+
+    private var turnViewport: CGRect? {
+        #if os(macOS)
+        scrollView?.contentView.bounds
+        #else
+        scrollView?.bounds
+        #endif
+    }
+
+    private func releaseTurnCover(after delay: Duration) {
+        coveredViewport = turnViewport
+        turnCoverRemoval = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            self?.clearTurnCover()
+        }
+    }
+
     func go(toAdjacentReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
+        clearTurnCover()
         #if os(macOS)
         if displayMode.readerIsContinuous {
             // Keep the current zoom and let PDFKit update its visible-page state.
@@ -2264,10 +2304,43 @@ final class ReaderPDFNavigationView: PDFView {
                     alignRestoredPage(page, at: nil)
                 }
             }
+            // Draw the destination at the settled zoom instead of exposing PDFKit's
+            // thumbnail. The native view continues painting underneath it.
+            if let layer, window != nil, isReadingPageVisible(page),
+               let image = revisionViewportImage(forPageTurn: true) {
+                let cover = CALayer()
+                cover.frame = bounds
+                cover.contents = image
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.addSublayer(cover)
+                CATransaction.commit()
+                turnCover = cover
+                releaseTurnCover(after: .milliseconds(110))
+            }
             return
+        }
+        #else
+        if usesStablePageTurns, window != nil, let scroll = scrollView,
+           let viewport, !isDraggingPageTurn, !isZoomingReadingViewport {
+            let target = pageOffset(for: page, in: scroll, viewport: viewport)
+            // A completed swipe has already shown its destination.
+            if hypot(target.x - scroll.contentOffset.x, target.y - scroll.contentOffset.y) > 1,
+               let cover = snapshotView(afterScreenUpdates: false) {
+                cover.frame = bounds
+                cover.isUserInteractionEnabled = false
+                cover.accessibilityElementsHidden = true
+                turnCover = cover
+            }
         }
         #endif
         go(toReaderPage: page, viewport: viewport)
+        #if os(iOS)
+        if let turnCover {
+            addSubview(turnCover)
+            releaseTurnCover(after: .milliseconds(65))
+        }
+        #endif
     }
 
     func go(toReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport? = nil) {
@@ -2527,6 +2600,7 @@ final class ReaderPDFNavigationView: PDFView {
     #endif
 
     private func schedulePositionUpdate() {
+        if let coveredViewport, coveredViewport != turnViewport { clearTurnCover() }
         #if os(iOS)
         guard !isDraggingPageTurn else { return }
         constrainPageOffset()
@@ -2981,6 +3055,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        clearTurnCover()
         window?.acceptsMouseMovedEvents = true
         lastLayout = nil
         sidebarResize = nil
@@ -3336,7 +3411,7 @@ final class ReaderPDFNavigationView: PDFView {
         let axes = pageAxes(for: page, in: scroll)
         let pixelScale = max(1, traitCollection.displayScale)
         func offset(for axis: ReaderPDFScrollAxis, fraction: Double) -> CGFloat {
-            ((axis.offset(at: fraction) ?? axis.start) * pixelScale).rounded() / pixelScale
+            axis.constrainedPixel(axis.offset(at: fraction) ?? axis.start, scale: pixelScale)
         }
         return CGPoint(x: offset(for: axes.horizontal, fraction: viewport?.horizontalFraction ?? 0),
                        y: offset(for: axes.vertical, fraction: viewport?.verticalFraction ?? 0))
@@ -3364,8 +3439,15 @@ final class ReaderPDFNavigationView: PDFView {
         let offset = scroll.contentOffset
         let y = usesSpreadPageTurns && !isAppNavigation && (scroll.isDragging || scroll.isDecelerating)
             ? spreadScrollY ?? offset.y : offset.y
-        moveToPageOffset(CGPoint(x: min(axes.horizontal.end, max(axes.horizontal.start, offset.x)),
-                                 y: min(axes.vertical.end, max(axes.vertical.start, y))), in: scroll)
+        let scale = max(1, traitCollection.displayScale)
+        func constrain(_ offset: CGFloat, _ axis: ReaderPDFScrollAxis) -> CGFloat {
+            if !axis.hasTravel || offset < axis.start || offset > axis.end {
+                return axis.constrainedPixel(offset, scale: scale)
+            }
+            return offset
+        }
+        moveToPageOffset(CGPoint(x: constrain(offset.x, axes.horizontal),
+                                 y: constrain(y, axes.vertical)), in: scroll)
     }
 
     private func updatePageMargins(in scroll: UIScrollView) {
@@ -3535,7 +3617,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { cancelPageTurnDrag() }
+        if window == nil { clearTurnCover(); cancelPageTurnDrag() }
         scheduleRestoreIfLaidOut()
     }
 

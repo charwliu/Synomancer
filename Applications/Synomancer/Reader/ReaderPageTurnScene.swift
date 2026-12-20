@@ -10,7 +10,29 @@ struct ReaderPageTurnScene {
     let background: CGColor
     let draw: (CGContext) -> Void
 
-    func snapshot(scale displayScale: CGFloat = 1.5, maximumDimension: CGFloat = 1500) -> CGImage? {
+    // During an interactive turn the destination has not been committed yet.
+    // Keep the reader chrome in the same image and replace only the page inside it.
+    func framed(in windowImage: CGImage, size: CGSize, pageOrigin: CGPoint) -> Self {
+        let frame = CGRect(origin: .zero, size: size)
+        return Self(identity: identity, viewport: size, paper: frame, paperColor: paperColor,
+                    background: background) { context in
+            context.saveGState()
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(windowImage, in: frame)
+            context.restoreGState()
+            context.saveGState()
+            context.translateBy(x: pageOrigin.x, y: pageOrigin.y)
+            let area = CGRect(origin: .zero, size: viewport)
+            context.clip(to: area)
+            context.setFillColor(background)
+            context.fill(area)
+            draw(context)
+            context.restoreGState()
+        }
+    }
+
+    func snapshot(scale displayScale: CGFloat, maximumDimension: CGFloat = 4096) -> CGImage? {
         guard viewport.width > 0, viewport.height > 0 else { return nil }
         let scale = min(displayScale, maximumDimension / max(viewport.width, viewport.height))
         let width = Int(ceil(viewport.width * scale))
@@ -34,6 +56,10 @@ struct ReaderPageTurnDestination {
 }
 
 enum ReaderPageTurnMotion {
+    static func pixelAligned(_ point: CGPoint, scale: CGFloat) -> CGPoint {
+        CGPoint(x: (point.x * scale).rounded() / scale, y: (point.y * scale).rounded() / scale)
+    }
+
     enum SlideAction { case follow, complete, rebound }
 
     struct SlideThresholds {

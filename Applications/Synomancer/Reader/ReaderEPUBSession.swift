@@ -102,9 +102,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     let textIndex = ReaderSearchSession()
     var toggleReadingControls: (() -> Void)?
     var acceptsPageArrows = true
-    #if os(macOS)
     @ObservationIgnored var animatePageTurn: ((Bool) -> Bool)?
-    #endif
     private(set) var outline: [ReaderReflowOutlineItem] = []
     private(set) var pages: [ReaderReflowOutlineItem] = []
     private(set) var progress: ReaderReflowProgress?
@@ -801,9 +799,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func turnFromEdge(_ right: Bool) {
-        #if os(macOS)
         if animatePageTurn?(right) == true { return }
-        #endif
         turn(forward: right != (progress?.rightToLeft == true), right: right)
     }
 
