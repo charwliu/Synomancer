@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 struct ReaderHandoffRequest: Identifiable {
@@ -87,6 +88,7 @@ struct ReaderBookView: View {
             error = ReaderFailure.externalBookChanged.localizedDescription
             return nil
         }
+        ReaderHandoff.log.notice("Reader accepted reading position")
         return request.payload.location
     }
 

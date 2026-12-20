@@ -21,7 +21,16 @@ final class ReaderCloudController {
     private(set) var status: String?
     private(set) var bookStorageError: String?
     private(set) var bookStorageRevision = UUID()
-    private var bookStorageReady = false
+    private(set) var pendingBookSources = [String]()
+    private(set) var sourceSyncIssue: String?
+    private var bookStorageReady = false {
+        didSet {
+            if !bookStorageReady {
+                pendingBookSources = []
+                sourceSyncIssue = nil
+            }
+        }
+    }
     private(set) var libraryRevision = UUID()
     private(set) var progressRevision = UUID()
     var downloading: Set<String> {
@@ -124,6 +133,17 @@ final class ReaderCloudController {
                 let session = try await sessionForAccount(token)
                 await prepareBookStorage(account: session.account, token: token)
                 guard generation == token else { return }
+                if bookStorageReady {
+                    do {
+                        let paths = try await ReaderLibrary.shared.syncBookSources(account: session.account)
+                        guard generation == token else { return }
+                        pendingBookSources = paths
+                        sourceSyncIssue = nil
+                    } catch {
+                        guard generation == token else { return }
+                        sourceSyncIssue = error.localizedDescription
+                    }
+                }
                 let result = try await session.synchronize()
                 guard generation == token else { return }
                 if retryNotBefore.map({ $0 <= .now }) ?? true { resetRetry() }

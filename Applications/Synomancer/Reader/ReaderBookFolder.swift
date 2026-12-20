@@ -32,6 +32,43 @@ enum ReaderBookFolder {
         }
     }
 
+    // Only a path relative to the user's iCloud Drive is portable. Picker grants stay local.
+    static func drivePath(_ url: URL) -> String? {
+        let parts = url.standardizedFileURL.pathComponents
+        guard url.isFileURL, let index = parts.firstIndex(of: "com~apple~CloudDocs"),
+              parts[..<index].suffix(2) == ["Library", "Mobile Documents"] else { return nil }
+        return parts.dropFirst(index + 1).joined(separator: "/").precomposedStringWithCanonicalMapping
+    }
+
+    // Each installation owns one file so a device without grants never clears another's sources.
+    static func sharedSources(in directory: URL, device: UUID, local: Set<String>) throws -> [String] {
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let own = directory.appendingPathComponent(device.uuidString + ".json")
+        let data = try JSONEncoder().encode(local.sorted())
+        if (try? Data(contentsOf: own)) != data {
+            try data.write(to: own, options: .atomic)
+        }
+        var pending = Set<String>()
+        for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            guard file != own, file.pathExtension == "json",
+                  UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil else { continue }
+            if let values = try? file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey, .fileSizeKey]) {
+                if values.ubiquitousItemDownloadingStatus == .notDownloaded {
+                    try? manager.startDownloadingUbiquitousItem(at: file)
+                    continue
+                }
+                if (values.fileSize ?? 0) > 1_048_576 { continue }
+            }
+            guard let bytes = try? Data(contentsOf: file),
+                  let paths = try? JSONDecoder().decode([String].self, from: bytes) else { continue }
+            for path in paths where !path.hasPrefix("/") && !path.split(separator: "/").contains("..") {
+                pending.insert(path)
+            }
+        }
+        return pending.subtracting(local).sorted()
+    }
+
     struct Location: Identifiable, Equatable, Sendable {
         let id: String
         let name: String

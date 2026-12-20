@@ -1194,6 +1194,21 @@ actor ReaderLibrary {
         try store().addCategory(name, bookmark: bookmark, writable: writable)
     }
 
+    func syncBookSources(account: String) throws -> [String] {
+        guard partition == account, let root = try iCloudBookDirectory() else {
+            throw ReaderFailure.cloudAccountChanged
+        }
+        let key = "readerBookSourceDevice"
+        let device = UserDefaults.standard.string(forKey: key).flatMap(UUID.init(uuidString:)) ?? UUID()
+        UserDefaults.standard.set(device.uuidString, forKey: key)
+        let paths = try bookFolderLocations().filter(\.isExternalSource).compactMap {
+            $0.url.flatMap(ReaderBookFolder.drivePath)
+        }
+        return try ReaderBookFolder.sharedSources(
+            in: root.deletingLastPathComponent().appendingPathComponent("BookSources", isDirectory: true),
+            device: device, local: Set(paths))
+    }
+
     func authorizeBookSource(_ folder: URL, renewing sourceID: String? = nil) throws {
         let access = ReaderImportSource(folder)
         defer { withExtendedLifetime(access) {} }

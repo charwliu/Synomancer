@@ -89,6 +89,7 @@ struct ReaderLibraryTests {
         }
         if CommandLine.arguments.dropFirst().first == "--direct-open" {
             checkReaderWindowIDs()
+            checkHandoffDelivery()
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkDirectOpen(in: root)
@@ -589,6 +590,19 @@ struct ReaderLibraryTests {
         precondition(padCloudFolder.userVisiblePath == cloudRootLabel + "/共享书库")
         precondition(appCloudInbox.userVisiblePath == cloudRootLabel + "/Synomancer/Inbox")
         precondition(localFolder.userVisiblePath == localFolder.path)
+        precondition(ReaderBookFolder.drivePath(macCloudRoot.appending(path: "Books")) == "Books")
+        precondition(ReaderBookFolder.drivePath(padCloudFolder) == "共享书库")
+        precondition(ReaderBookFolder.drivePath(appCloudInbox) == nil)
+        precondition(ReaderBookFolder.drivePath(localFolder) == nil)
+        let sources = root.appending(path: "SourceSettings", directoryHint: .isDirectory)
+        let mac = UUID(), pad = UUID()
+        let publishedSources = try ReaderBookFolder.sharedSources(in: sources, device: mac, local: ["Books"])
+        let pending = try ReaderBookFolder.sharedSources(in: sources, device: pad, local: [])
+        let connected = try ReaderBookFolder.sharedSources(in: sources, device: pad, local: ["Books"])
+        let disconnected = try ReaderBookFolder.sharedSources(in: sources, device: mac, local: [])
+        let cleared = try ReaderBookFolder.sharedSources(in: sources, device: pad, local: [])
+        precondition(publishedSources.isEmpty && pending == ["Books"] && connected.isEmpty)
+        precondition(disconnected == ["Books"] && cleared.isEmpty)
 
         let manager = FileManager.default
         let workspace = root.appending(path: "Workspace", directoryHint: .isDirectory)
@@ -2458,6 +2472,28 @@ struct ReaderLibraryTests {
         precondition(tabs.selection == thirdNewTab && tabs.noteTitles.isEmpty)
         tabs.close(thirdNewTab)
         precondition(tabs.selection == .book(first.id) && tabs.order == [.book(first.id)])
+    }
+
+    @MainActor
+    private static func checkHandoffDelivery() {
+        let queue = ReaderHandoffQueue()
+        let account = UUID()
+        let activity = NSUserActivity(activityType: ReaderHandoff.activityType)
+        precondition(!queue.receive(activity, account: account))
+        let book = ReaderBook(id: String(repeating: "a", count: 64), format: .pdf,
+                              bytes: 100, addedAt: Date(), title: "PDF", author: "")
+        let location = ReaderLocation(pageIndex: 8, pdfPageID: UUID().uuidString)
+        let payload = ReaderHandoff(book: book, location: location)!
+        payload.publish(to: activity)
+        precondition(queue.receive(activity, account: account))
+        activity.userInfo = [:]
+        precondition(queue.take(for: account) == [payload])
+        precondition(queue.take(for: account).isEmpty)
+        payload.publish(to: activity)
+        precondition(queue.receive(activity, account: account))
+        precondition(queue.take(for: UUID()).isEmpty)
+        precondition(queue.take(for: account).isEmpty)
+        print("PASS reading Handoff before window creation, single delivery and account isolation")
     }
 
     private static func checkReaderHandoff() {

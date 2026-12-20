@@ -9,6 +9,7 @@
 #if os(macOS)
 import SwiftUI
 import Carbon
+import OSLog
 import AsyncAlgorithms
 
 final actor Printer {
@@ -22,6 +23,34 @@ final actor Printer {
 
 @MainActor
 class PanelManager: NSObject, NSApplicationDelegate {
+    private let readingHandoffs = ReaderHandoffQueue()
+    private var readerWindowAction: OpenWindowAction?
+
+    func connectReaderWindows(_ action: OpenWindowAction) {
+        readerWindowAction = action
+        deliverReadingHandoffs()
+    }
+
+    private func deliverReadingHandoffs() {
+        guard let readerWindowAction else { return }
+        let account = ReaderCloudController.shared.libraryRevision
+        for payload in readingHandoffs.take(for: account) {
+            ReaderLibraryPresentation.shared.routeHandoff(payload, account: account, using: readerWindowAction)
+        }
+    }
+
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        guard userActivity.activityType == ReaderHandoff.activityType else { return false }
+        guard readingHandoffs.receive(userActivity, account: ReaderCloudController.shared.libraryRevision) else {
+            ReaderHandoff.log.error("AppKit delivered an invalid reading activity")
+            return false
+        }
+        ReaderHandoff.log.notice("AppKit received reading activity")
+        deliverReadingHandoffs()
+        return true
+    }
+
     var targetApplication: NSRunningApplication?
     var lastPrintApplication: NSRunningApplication?
     var panel: FloatingPanel!

@@ -1,7 +1,9 @@
 import Foundation
+import OSLog
 
 /// Portable edition identity and a viewport anchor. Window IDs and file URLs are device-local.
 struct ReaderHandoff: Codable, Equatable, Sendable {
+    static let log = Logger(subsystem: "com.synomancer.notebook", category: "ReadingHandoff")
     static let activityType = "com.synomancer.reading"
     private static let key = "readingPosition"
     private static let limit = 32 * 1024
@@ -63,3 +65,23 @@ struct ReaderHandoff: Codable, Equatable, Sendable {
         self = value
     }
 }
+
+#if os(macOS)
+/// The Dock can deliver an activity before SwiftUI creates a window. Consume it
+/// once from the app scene, even if the library window has been closed.
+@MainActor
+final class ReaderHandoffQueue {
+    private var requests: [(ReaderHandoff, UUID)] = []
+
+    func receive(_ activity: NSUserActivity, account: UUID) -> Bool {
+        guard let payload = ReaderHandoff(activity: activity) else { return false }
+        requests.append((payload, account))
+        return true
+    }
+
+    func take(for account: UUID) -> [ReaderHandoff] {
+        defer { requests.removeAll() }
+        return requests.compactMap { $0.1 == account ? $0.0 : nil }
+    }
+}
+#endif

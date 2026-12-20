@@ -40,6 +40,7 @@ struct SynomancerApp: App {
             ReaderLibraryView()
                 .appInterfaceLocale()
                 .onAppear {
+                    panelManager.connectReaderWindows(openWindow)
                     PanelShortcut.shared.activate { panelManager.togglePanel() }
                 }
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
@@ -65,6 +66,9 @@ struct SynomancerApp: App {
         .defaultLaunchBehavior(.presented)
         .windowToolbarStyle(.unified)
         .handlesExternalEvents(matching: ["*"])
+        .onChange(of: scenePhase, initial: true) {
+            if scenePhase == .active { panelManager.connectReaderWindows(openWindow) }
+        }
         .commands {
             Menus()
             ReaderCommands()

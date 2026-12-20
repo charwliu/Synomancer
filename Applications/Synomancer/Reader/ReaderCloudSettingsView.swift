@@ -13,6 +13,7 @@ struct ReaderCloudSettingsView: View {
     @State private var updatingDirectory = false
     @State private var choosingFolder = false
     @State private var choosingBookSource = false
+    @State private var requestedDrivePath: String?
     @State private var renewingBookSourceID: String?
     @State private var bookSources = [ReaderBookFolder.Location]()
     @State private var removingBookSource: ReaderBookFolder.Location?
@@ -65,12 +66,17 @@ struct ReaderCloudSettingsView: View {
                 Button("Sync Now", action: cloud.syncNow).disabled(cloud.isSyncing)
             }
         }
+        #if os(iOS)
+        // The settings Form hosts this entire stack in a single row.
+        .buttonStyle(.borderless)
+        #endif
         .task(id: cloud.libraryRevision) {
             guard showsWorkDirectory else { return }
             workDirectory = nil
             usesICloudBookDirectory = false
             oldBookLocation = nil
             bookSources = []
+            requestedDrivePath = nil
             choosingBookSource = false
             renewingBookSourceID = nil
             removingBookSource = nil
@@ -79,6 +85,7 @@ struct ReaderCloudSettingsView: View {
             renewingShelf = false
             readOnlyShelf = false
             await refreshLocation(cloud.libraryRevision)
+            if cloud.enabled { cloud.requestSync() }
         }
         .onChange(of: cloud.bookStorageRevision) {
             guard showsWorkDirectory else { return }
@@ -110,6 +117,7 @@ struct ReaderCloudSettingsView: View {
                 LabeledContent {
                     if !source.writable {
                         Button("Authorize Writing…") {
+                            requestedDrivePath = nil
                             renewingBookSourceID = source.id
                             choosingBookSource = true
                         }
@@ -122,7 +130,23 @@ struct ReaderCloudSettingsView: View {
                     }
                 }
             }
+            if cloud.enabled {
+                if let issue = cloud.sourceSyncIssue {
+                    Text(verbatim: issue).font(.caption).foregroundStyle(.orange)
+                }
+                ForEach(cloud.pendingBookSources, id: \.self) { path in
+                    VStack(alignment: .leading) {
+                        Text(verbatim: path.isEmpty ? "iCloud Drive" : "iCloud Drive/" + path)
+                        Button("在此设备上选择并授权同一目录…") {
+                            renewingBookSourceID = nil
+                            requestedDrivePath = path
+                            choosingBookSource = true
+                        }
+                    }
+                }
+            }
             Button("Add Book Source…") {
+                requestedDrivePath = nil
                 renewingBookSourceID = nil
                 choosingBookSource = true
             }
@@ -133,6 +157,10 @@ struct ReaderCloudSettingsView: View {
             let sourceID = renewingBookSourceID
             do {
                 let access = ReaderImportSource(try result.get())
+                if let requestedDrivePath, ReaderBookFolder.drivePath(access.url) != requestedDrivePath {
+                    folderIssue = String(appLocalized: "Choose the folder already linked to this book source.")
+                    return
+                }
                 Task {
                     await updateBookSources(revision) {
                         try await ReaderLibrary.shared.authorizeBookSource(access.url, renewing: sourceID)
@@ -161,6 +189,7 @@ struct ReaderCloudSettingsView: View {
         do {
             try await update()
             guard revision == cloud.libraryRevision else { return }
+            cloud.requestSync()
             await refreshLocation(revision)
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         } catch {

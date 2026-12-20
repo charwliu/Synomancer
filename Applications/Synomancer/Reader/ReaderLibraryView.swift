@@ -1,3 +1,4 @@
+import OSLog
 import CoreTransferable
 import Observation
 import SwiftUI
@@ -167,6 +168,7 @@ final class ReaderLibraryPresentation {
     }
 
     func routeHandoff(_ payload: ReaderHandoff, account: UUID, using openWindow: OpenWindowAction?) {
+        ReaderHandoff.log.notice("Routing to reading window")
         let request = ReadingRequest.handoff(.init(payload: payload, account: account))
         if let openWindow {
             Self.deliver(request, to: ReaderWindow.bookID(payload.generation, account: account), using: openWindow)
@@ -2492,6 +2494,7 @@ struct ReaderLibraryView: View {
     }
 
     private func continueReading(_ activity: NSUserActivity) {
+        ReaderHandoff.log.notice("SwiftUI received reading activity")
         guard let payload = ReaderHandoff(activity: activity) else {
             error = ReaderFailure.invalidCloudData.localizedDescription
             return
@@ -2513,12 +2516,14 @@ struct ReaderLibraryView: View {
                 throw ReaderFailure.missingBook
             }
             guard payload.matches(book) else { throw ReaderFailure.externalBookChanged }
+            ReaderHandoff.log.notice("Matched catalog edition and queued reading position")
             handoffInbox.pending = request
             readingTabs.open(book)
             readingTabs.replacePrimaryPDF(in: book.id, with: book)
         } catch is CancellationError {
             return
         } catch {
+            ReaderHandoff.log.error("Could not resolve catalog edition: \(String(describing: error), privacy: .private)")
             if incomingReading?.id == request.id { self.error = error.localizedDescription }
         }
     }
