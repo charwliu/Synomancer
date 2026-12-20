@@ -174,15 +174,14 @@ struct ReaderTabs {
         let availableByID = Dictionary(available.lazy.filter { $0.removedAt == nil }.map { ($0.id, $0) },
                                        uniquingKeysWith: { first, _ in first })
         books = books.compactMap { tab in
-            if tab.direct != nil { return tab }
-            guard let book = availableByID[tab.id] else { return nil }
+            guard let book = tab.direct?.book ?? availableByID[tab.id] else { return nil }
             var comparison = tab.comparison
             if book.format != .pdf || (tab.comparisonID.map { availableByID[$0]?.format != .pdf } ?? false) {
                 comparison = .none
             }
             let replacement = tab.replacementPDFID.flatMap { availableByID[$0] }.flatMap { $0.format == .pdf ? $0 : nil }
-            return Book(id: book.id, title: replacement?.title ?? book.title, format: book.format,
-                        comparison: comparison, replacementPDFID: replacement?.id)
+            return Book(id: tab.id, title: replacement?.title ?? book.title, format: book.format,
+                        comparison: comparison, replacementPDFID: replacement?.id, direct: tab.direct)
         }
         let openIDs = Set(books.map(\.id))
         order.removeAll { tab in

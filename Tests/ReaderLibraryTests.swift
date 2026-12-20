@@ -3654,7 +3654,29 @@ struct ReaderLibraryTests {
                 }
             }
         }
-        print("Mixed portrait, landscape and rotated spreads fit with and without a separate cover.")
+        // Check live layers immediately, before a deferred viewport update can hide a gap.
+        let host = try expect(view.documentView)
+        view.scrollToPositionFraction(0)
+        for direction in [-1, 1] {
+            for _ in 0..<30 {
+                view.panReadingViewport(by: CGSize(width: 0, height: CGFloat(direction) * 67))
+                for page in view.visiblePages {
+                    let paper = view.convert(page.bounds(for: .cropBox), from: page).standardized
+                    guard paper.intersection(view.bounds).height > 10 else { continue }
+                    let aligned = host.subviews.contains { child in
+                        guard let layer = child.layer else { return false }
+                        let actual = view.convert(layer.frame, from: host)
+                        return abs(actual.midX - paper.midX) < 1 && abs(actual.midY - paper.midY) < 1
+                    }
+                    guard aligned else {
+                        print("Spread separated while panning", document.index(for: page), paper)
+                        exit(EXIT_FAILURE)
+                    }
+                }
+                await Task.yield()
+            }
+        }
+        print("Mixed spreads stay aligned during scrolling and paging with and without a separate cover.")
     }
 
     @MainActor
@@ -38663,6 +38685,14 @@ struct ReaderLibraryTests {
         tabs.reconcile(with: [imported])
         precondition(tabs.books.count == 2 && tabs.selection == .book(direct.id) && imported.id == direct.book.id)
         precondition(imported.location == nil)
+        tabs.chooseComparison(in: direct.id)
+        tabs.setComparison(imported, in: direct.id)
+        tabs.reconcile(with: [imported])
+        precondition(tabs.bookToResume?.direct?.id == direct.id && tabs.bookToResume?.comparisonID == imported.id)
+        tabs.reconcile(with: [])
+        precondition(tabs.bookToResume?.direct?.id == direct.id && tabs.bookToResume?.comparisonID == nil)
+        tabs.open(imported)
+        tabs.open(reopened)
         let pages = ReaderPDFAnchor.originalPages(count: 2)
         let pending = try await direct.library.queuePDFEdit(.rotate([pages[0]], 90), input: original, inserted: nil,
                                                            scope: direct.book.generation, expectedParent: nil, pages: pages)

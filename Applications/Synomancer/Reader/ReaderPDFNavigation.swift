@@ -439,6 +439,8 @@ final class ReaderPDFNavigationView: PDFView {
     private var measuringSpread = false
     private var arrangingSpreads = false
     private var shiftedPages: Set<CALayer> = []
+    private weak var spreadHost: CALayer?
+    private var spreadObservation: NSKeyValueObservation?
     #if os(macOS)
     private var spreadLines: [CALayer] = []
     #endif
@@ -512,6 +514,20 @@ final class ReaderPDFNavigationView: PDFView {
         return nearest ? candidate : nil
     }
 
+    // PDFKit can replace page layers after the scroll notification, including
+    // during event tracking. Align replacements in the same display transaction.
+    private func observeSpreadLayers(_ host: CALayer?) {
+        guard host !== spreadHost else { return }
+        spreadHost = host
+        spreadObservation = host?.observe(\.sublayers) { [weak self] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.alignSpreads() }
+            } else {
+                Task { @MainActor [weak self] in self?.alignSpreads() }
+            }
+        }
+    }
+
     private func alignSpreads() {
         guard !arrangingSpreads else { return }
         arrangingSpreads = true
@@ -535,7 +551,11 @@ final class ReaderPDFNavigationView: PDFView {
             }
             shiftedPages = active
         }
-        guard displayMode == .twoUpContinuous, let host = documentView else { return }
+        guard displayMode == .twoUpContinuous, let host = documentView else {
+            observeSpreadLayers(nil)
+            return
+        }
+        observeSpreadLayers(host.layer)
         for child in host.subviews {
             #if os(macOS)
             guard let layer = child.layer else { continue }
@@ -2740,6 +2760,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     @objc private func positionBoundsChanged() {
+        if displayMode == .twoUpContinuous { alignSpreads() }
         updateAnnotationSurface(redraw: false)
         schedulePositionUpdate()
     }
@@ -2752,6 +2773,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     private func schedulePositionUpdate() {
         #if os(iOS)
+        if displayMode == .twoUpContinuous { alignSpreads() }
         guard !isDraggingPageTurn else { return }
         constrainPageOffset()
         if let scrollView, scrollView.isDragging || scrollView.isDecelerating {
@@ -2764,7 +2786,6 @@ final class ReaderPDFNavigationView: PDFView {
             guard let self else { return }
             positionUpdateScheduled = false
             guard observesPositionScroll else { return }
-            alignSpreads()
             #if os(iOS)
             guard !isDraggingPageTurn else { return }
             #endif

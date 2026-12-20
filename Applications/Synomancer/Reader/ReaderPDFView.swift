@@ -641,14 +641,11 @@ struct ReaderPDFView: View {
                 splitOptions.navigationSection.wrappedValue = newValue
                 return
             }
-            if newValue != nil { showsLocalLayout = false }
             #endif
             localSidebarSection = newValue
         }
     }
     #if os(macOS)
-    @State private var showsLocalLayout = false
-    private var layoutSidebar: Binding<Bool> { splitOptions?.showsSidebar ?? $showsLocalLayout }
     @State private var showsAI = false
     @State private var pdfPropertiesHeight: CGFloat = 0
     @State private var lastNavigationSection: ReaderSidebarSection = .contents
@@ -1143,9 +1140,9 @@ struct ReaderPDFView: View {
                 sidebarSection = sidebarSection == section ? nil : section
             }
         }
-        if sidebarSection?.isPDFNavigation == true || layoutSidebar.wrappedValue {
+        if sidebarSection?.isPDFNavigation == true || splitOptions?.showsSidebar.wrappedValue == true {
             menu[.hidePanel] = {
-                layoutSidebar.wrappedValue = false
+                splitOptions?.showsSidebar.wrappedValue = false
                 if sidebarSection?.isPDFNavigation == true { sidebarSection = nil }
             }
         }
@@ -1372,9 +1369,7 @@ struct ReaderPDFView: View {
             readerToolbar
         }
         #if os(macOS)
-        .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarPosition: toolbarPosition,
-                                   layoutPanel: splitOptions == nil && showsLocalLayout && !showingPages
-                                       ? AnyView(pdfLayoutOptions) : nil)
+        .reportingPDFSidebarInsets(to: { pdfSidebarInsets = $0 }, toolbarPosition: toolbarPosition)
         #endif
         #if os(iOS)
         .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isTabActive
@@ -4724,7 +4719,7 @@ struct ReaderPDFView: View {
     private var pdfSidebarButton: some View {
         let isShowing = sidebarSection?.isPDFNavigation == true
         return Button("Reader Sidebar", systemImage: "sidebar.leading") {
-            layoutSidebar.wrappedValue = false
+            splitOptions?.showsSidebar.wrappedValue = false
             sidebarSection = isShowing ? nil : lastNavigationSection
         }
         .foregroundStyle(isShowing ? Color.accentColor : .primary)
@@ -4735,13 +4730,13 @@ struct ReaderPDFView: View {
     }
 
     private var pdfLeadingTools: some View {
-        let layoutVisible = layoutSidebar.wrappedValue
+        let layoutVisible = splitOptions?.showsSidebar.wrappedValue == true
         return HStack(spacing: 8) {
             pdfSidebarButton.disabled(showingPages)
             pageThumbnailsButton.help("Page Thumbnails")
             Button {
                 if !layoutVisible { sidebarSection = nil }
-                layoutSidebar.wrappedValue = !layoutVisible
+                splitOptions?.showsSidebar.wrappedValue = !layoutVisible
             } label: {
                 Label("Page Layout", systemImage: "book")
                     .padding(5)
@@ -4750,7 +4745,7 @@ struct ReaderPDFView: View {
             .accessibilityIdentifier("ReaderPDFPageLayout")
             .accessibilityAddTraits(layoutVisible ? .isSelected : [])
             .help(layoutVisible ? "Hide Layout Sidebar" : "Show Layout Sidebar")
-            .disabled(showingPages)
+            .disabled(showingPages || splitOptions == nil)
             Button {
                 customZoom = zoomPercentage.map { String($0) } ?? ""
                 showingZoomOptions.toggle()
@@ -5250,7 +5245,7 @@ struct ReaderPDFView: View {
             #if os(macOS)
             controls?.show()
             selectedPageIDs = activePageID.map { [$0] } ?? []
-            layoutSidebar.wrappedValue = false
+            splitOptions?.showsSidebar.wrappedValue = false
             if pane != nil { sidebarSection = nil }
             if let responder = pdfView.window?.firstResponder as? NSView, responder.isDescendant(of: pdfView) {
                 pdfView.window?.makeFirstResponder(nil)
@@ -5821,7 +5816,7 @@ struct ReaderPDFView: View {
     private func presentOutlineTitle(_ change: OutlineTitleEdit) {
         guard canEditOutline else { return }
         #if os(macOS)
-        layoutSidebar.wrappedValue = false
+        splitOptions?.showsSidebar.wrappedValue = false
         #endif
         outlineDestination = nil
         sidebarSection = .contents

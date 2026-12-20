@@ -172,7 +172,8 @@ struct ReaderPDFSplitView: View {
     }
 
     private var primary: ReaderBook? {
-        books.first { $0.id == tab.primaryPDFID && $0.removedAt == nil }
+        if let direct = tab.direct, tab.replacementPDFID == nil { return direct.book }
+        return books.first { $0.id == tab.primaryPDFID && $0.removedAt == nil }
     }
 
     private var isSplit: Bool { tab.comparison != .none }
@@ -483,13 +484,15 @@ struct ReaderPDFSplitView: View {
 
     private func paneDocument(_ side: ReaderPDFSplitFocus.Side, bookID: String, initialLocation: ReaderLocation?,
                               context: ReaderPDFPaneContext) -> some View {
-        ReaderBookView(bookID: bookID, positionWriter: positionWriter,
+        let direct = side == .primary && tab.replacementPDFID == nil ? tab.direct : nil
+        return ReaderBookView(bookID: direct?.book.id ?? bookID, positionWriter: positionWriter,
                               initialLocation: initialLocation,
                               canWritePosition: { context.isReading }, onViewportLocation: { location in
             if side == .primary && primaryPosition != location { primaryPosition = location }
             if side == .comparison && comparisonPosition != location { comparisonPosition = location }
-        })
-        .id(bookID)
+        }, direct: direct)
+        .readerDocumentScope(direct: direct)
+        .id(direct?.book.id ?? bookID)
         .environment(\.readerTabIsActive, context.isReading)
         .environment(\.readerPDFPane, isSplit ? context : nil)
         #if os(iOS)

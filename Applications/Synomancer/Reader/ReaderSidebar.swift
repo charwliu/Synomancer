@@ -168,7 +168,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerWindowIsFullScreen) private var windowIsFullScreen
     @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
-    private var localPDFLayoutPanel: AnyView?
     private var pdfSidebarInsetsChanged: ((ReaderPDFSidebarInsets) -> Void)?
     private var toolbarPosition: ReaderPDFToolbarPosition = .top
     #endif
@@ -247,9 +246,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     #if os(macOS)
     func reportingPDFSidebarInsets(to report: @escaping (ReaderPDFSidebarInsets) -> Void,
-                                   toolbarPosition: ReaderPDFToolbarPosition, layoutPanel: AnyView?) -> Self {
+                                   toolbarPosition: ReaderPDFToolbarPosition) -> Self {
         var layout = self
-        layout.localPDFLayoutPanel = layoutPanel
         layout.pdfSidebarInsetsChanged = report
         layout.toolbarPosition = toolbarPosition
         return layout
@@ -257,14 +255,12 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var pdfReaderColumn: some View {
         let modeTools = isActive && publishesSplitToolbar ? documentToolOptions : nil
-        let showPanel = showsLocalPanel && isVisible && width > 0
-        let layoutPanel = showPanel ? localPDFLayoutPanel : nil
-        let localSection = showPanel ? section : nil
+        let localSection = showsLocalPanel && isVisible && width > 0 ? section : nil
         let leadingSection = usesLeadingDocumentPanel ? localSection : nil
         let trailingSection = usesLeadingDocumentPanel ? nil : localSection
         let properties = isVisible && width > 0 ? documentProperties : nil
         var insets = pdfSidebarInsets
-        if leadingSection != nil || layoutPanel != nil { insets.leading = sidebarWidth + resizeHandleOutset }
+        if leadingSection != nil { insets.leading = sidebarWidth + resizeHandleOutset }
         if trailingSection != nil { insets.trailing += sidebarWidth + resizeHandleOutset }
         if properties != nil { insets.trailing += chatWidth.width(in: width) }
 
@@ -279,13 +275,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             }
             .onChange(of: insets, initial: true) { _, insets in pdfSidebarInsetsChanged?(insets) }
             .overlay(alignment: .leading) {
-                if let layoutPanel {
-                    HStack(spacing: -resizeHandleOverlap) {
-                        layoutPanel.frame(width: sidebarWidth)
-                        resizeHandle(leading: true)
-                    }
-                    .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
-                } else if let leadingSection {
+                if let leadingSection {
                     panelColumn(leadingSection, leading: true)
                         .background { ReaderPDFOverlayRegion().accessibilityHidden(true) }
                 }

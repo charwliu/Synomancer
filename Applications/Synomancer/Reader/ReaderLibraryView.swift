@@ -1056,20 +1056,6 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private func readingPane(_ book: ReaderTabs.Book) -> some View {
-        if let direct = book.direct {
-            ReaderBookView(bookID: direct.book.id, positionWriter: positionWriter, openingTab: book, direct: direct)
-                .id(direct.book.id)
-                .environment(\.readerPDFRevisionWrites, nil)
-                .environment(\.readerBookAI, nil)
-                .environment(\.saveReaderNoteExcerpt, nil)
-                .environment(\.readerAINoteCitationRequest, nil)
-        } else {
-            libraryReadingPane(book)
-        }
-    }
-
-    @ViewBuilder
-    private func libraryReadingPane(_ book: ReaderTabs.Book) -> some View {
         if book.format == .pdf, supportsPDFComparison {
             ReaderPDFSplitView(tab: book, books: snapshot.books, positionWriter: positionWriter, setComparison: { secondary in
                 readingTabs.setComparison(secondary, in: book.id)
@@ -1078,6 +1064,10 @@ struct ReaderLibraryView: View {
             }, chooseComparison: {
                 readingTabs.chooseComparison(in: book.id)
             }, importComparison: importComparison)
+        } else if let direct = book.direct {
+            ReaderBookView(bookID: direct.book.id, positionWriter: positionWriter, openingTab: book, direct: direct)
+                .id(direct.book.id)
+                .readerDocumentScope(direct: direct)
         } else {
             ReaderBookView(bookID: book.id, positionWriter: positionWriter, openingTab: book,
                            editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)

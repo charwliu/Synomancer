@@ -582,3 +582,20 @@ private struct TranslationPassageReader: View {
         }
     }
 }
+
+extension View {
+    // Direct files use their own reading library. Only their pane opts out of
+    // catalog actions, so a library PDF beside them keeps its normal services.
+    @ViewBuilder
+    func readerDocumentScope(direct: ReaderDirectBook?) -> some View {
+        if direct != nil {
+            self
+                .environment(\.readerPDFRevisionWrites, nil)
+                .environment(\.readerBookAI, nil)
+                .environment(\.saveReaderNoteExcerpt, nil)
+                .environment(\.readerAINoteCitationRequest, nil)
+        } else {
+            self
+        }
+    }
+}
