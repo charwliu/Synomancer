@@ -6418,6 +6418,32 @@ actor ReaderLibrary {
         return listing
     }
 
+    func folderCoverPreview(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> Data? {
+        guard !entry.requiresDownload, entry.format == .pdf || entry.format == .epub,
+              let root = listing.root else { return nil }
+        let access: ReaderImportSource
+        if let bookmark = entry.bookmark {
+            guard let folder = try linkedBookFolder(entry.location), folder.bookmark == bookmark,
+                  folder.siblingInbox == listing.siblingInbox else { return nil }
+            access = folder.access
+        } else {
+            guard let workspace = try await localBookWorkspace() else { return nil }
+            access = workspace
+        }
+        guard access.url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath(),
+              let file = listing.url(for: entry), !ReaderBookFolder.placeholder(file) else { return nil }
+        return try await ReaderImportSource(file, folderAccess: access).coordinatedRead { url, checkCancellation in
+            try checkCancellation()
+            try ReaderBookFolder.validateFile(url)
+            if entry.format == .epub {
+                return ReaderEPUBImport.readCoverPreview(in: try ReaderEPUBPackage(file: url))
+            }
+            guard let document = PDFDocument(url: url), !document.isEncrypted, !document.isLocked,
+                  document.allowsCopying else { return nil }
+            return document.page(at: 0)?.pageRef.flatMap(Self.pdfCover)
+        }
+    }
+
     func openLocalBookWorkspaceEntry(_ entry: ReaderBookFolder.Entry, from root: URL) async throws -> ReaderDirectBook {
         let partition = partitionRevision
         guard let workspace = try await localBookWorkspace(),

@@ -28,6 +28,11 @@ enum ReaderEPUBImport {
 
     @concurrent
     static func coverPreview(in package: ReaderEPUBPackage) async -> Data? {
+        readCoverPreview(in: package)
+    }
+
+    // Folder thumbnails must finish reading resources inside the coordinated file access.
+    static func readCoverPreview(in package: ReaderEPUBPackage) -> Data? {
         for reference in package.coverReferences {
             guard !Task.isCancelled else { return nil }
             if let cover = preview(reference, in: package) { return cover }

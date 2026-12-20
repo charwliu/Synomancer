@@ -123,53 +123,15 @@ struct ReaderKnowledgeView: View {
     @State private var work: Task<Void, Never>?
 
     var body: some View {
-        VStack(alignment: .leading) {
-            HStack {
-                if editing || base != nil {
-                    Button(editing ? "取消" : "返回") {
-                        if editing { editing = false } else { select(nil) }
-                        issue = nil
-                    }
-                }
-                Text(editing ? "编辑知识库" : base?.name ?? "知识库").font(.headline).lineLimit(1)
-                Spacer()
-                if work != nil { ProgressView().controlSize(.small) }
-                if editing {
-                    Button("保存") {
-                        run {
-                            guard let scope else { return }
-                            let value = try await library.saveKnowledge(scope: scope, previous: base, name: name, members: members)
-                            try await reload()
-                            select(value)
-                        }
-                    }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
-            if editing {
-                editor
-            } else if let base {
-                detail(base)
+        ReaderWorkspaceColumns(showsDetail: editing || base != nil) {
+            baseList.disabled(editing || indexTask != nil)
+        } detail: { split in
+            if editing || base != nil {
+                basePane(split: split)
             } else {
-                HStack {
-                    Button("刷新") { run { try await reload() } }
-                }
-                TextField("按名称查找知识库", text: $baseQuery).textFieldStyle(.roundedBorder)
-                List(bases.filter { baseQuery.isEmpty || $0.name.localizedStandardContains(baseQuery) }) { value in
-                    Button { select(value) } label: {
-                        HStack {
-                            Text(verbatim: value.name)
-                            Spacer()
-                            Text("\(value.entries.count) 个成员").foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                }.overlay {
-                    if bases.isEmpty && work == nil { Text("还没有知识库").foregroundStyle(.secondary) }
-                }
+                ContentUnavailableView("选择知识库", systemImage: "books.vertical")
             }
         }
-        .padding()
         .disabled(work != nil)
         .task {
             guard scope == nil else { return }
@@ -257,6 +219,79 @@ struct ReaderKnowledgeView: View {
         }
     }
 
+    private var baseList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("知识库").font(.headline)
+                Spacer()
+                if work != nil { ProgressView().controlSize(.small) }
+                Button("刷新", systemImage: "arrow.clockwise") {
+                    run {
+                        try await reload()
+                        if let base {
+                            let updated = bases.first { $0.id == base.id }
+                            if updated != base { select(updated) }
+                        }
+                    }
+                }.labelStyle(.iconOnly)
+            }
+            .padding(.horizontal, 12)
+            if !editing, base == nil, let issue {
+                Text(verbatim: issue).foregroundStyle(.orange).padding(.horizontal, 12)
+            }
+            TextField("按名称查找知识库", text: $baseQuery)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 12)
+            List(bases.filter { baseQuery.isEmpty || $0.name.localizedStandardContains(baseQuery) }) { value in
+                ReaderWorkspaceSidebarRow(selected: value.id == base?.id, action: {
+                    if value.id != base?.id { select(value) }
+                }) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: value.name).font(.headline).lineLimit(2)
+                        Text("\(value.entries.count) 个成员").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }.overlay {
+                if bases.isEmpty && work == nil { Text("还没有知识库").foregroundStyle(.secondary) }
+            }
+        }
+        .padding(.top, 12)
+    }
+
+    private func basePane(split: Bool) -> some View {
+        VStack(alignment: .leading) {
+            HStack {
+                if editing || (!split && base != nil) {
+                    Button(editing ? "取消" : "返回") {
+                        if editing { editing = false } else { select(nil) }
+                        issue = nil
+                    }
+                }
+                Text(editing ? "编辑知识库" : base?.name ?? "知识库").font(.headline).lineLimit(1)
+                Spacer()
+                if work != nil { ProgressView().controlSize(.small) }
+                if editing {
+                    Button("保存") {
+                        run {
+                            guard let scope else { return }
+                            let value = try await library.saveKnowledge(scope: scope, previous: base, name: name, members: members)
+                            try await reload()
+                            select(value)
+                        }
+                    }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
+            if editing {
+                editor
+            } else if let base {
+                detail(base)
+            }
+        }
+        .padding()
+    }
+
     private var editor: some View {
         VStack(alignment: .leading) {
             TextField("知识库名称", text: $name)
@@ -284,16 +319,24 @@ struct ReaderKnowledgeView: View {
         })) { Text(verbatim: title) }
     }
 
+    @ViewBuilder
+    private func baseActions(_ value: ReaderKnowledgeBase) -> some View {
+        Button("问答历史") { asking = true }
+        Button("从收藏加入…") { choosingCollection = true }
+        if let openPARA { Button("加入 PARA 分组") { openPARA(.knowledge(value.id)) } }
+        Button("导出目录…") { exporting = true }
+        Button("删除", role: .destructive) { deleting = true }
+    }
+
     private func detail(_ value: ReaderKnowledgeBase) -> some View {
         VStack {
             HStack {
                 Button("编辑成员和名称") { edit() }
-                Button("问答历史") { asking = true }
-                Button("从收藏加入…") { choosingCollection = true }
-                if let openPARA { Button("加入 PARA 分组") { openPARA(.knowledge(value.id)) } }
-                Button("导出目录…") { exporting = true }
-                Spacer()
-                Button("删除", role: .destructive) { deleting = true }
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    HStack { baseActions(value) }.fixedSize()
+                    Menu("更多", systemImage: "ellipsis.circle") { baseActions(value) }
+                }
             }.disabled(indexTask != nil)
             if indexTask != nil {
                 HStack {

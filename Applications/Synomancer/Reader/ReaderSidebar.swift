@@ -1695,6 +1695,34 @@ struct ReaderPageBookmarkButton: View {
     }
 }
 
+/// Let the label and row whitespace toggle the same binding as the native chevron.
+/// Keep the action on the label so taps on children never toggle their parent.
+struct ReaderSidebarDisclosureLabel: View {
+    let title: LocalizedStringKey
+    var icon: String? = nil
+    @Binding var isExpanded: Bool
+    var isSectionHeader = false
+
+    var body: some View {
+        Button {
+            withAnimation { isExpanded.toggle() }
+        } label: {
+            Group {
+                if let icon {
+                    Label(title, systemImage: icon)
+                } else {
+                    Text(title)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: isSectionHeader ? nil : 32, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        // Include the list's vertical insets in the button without growing the row.
+        .padding(.vertical, isSectionHeader ? 0 : -4)
+    }
+}
+
 struct ReaderSidebarCreationField: View {
     let prompt: LocalizedStringKey
     let identifier: String

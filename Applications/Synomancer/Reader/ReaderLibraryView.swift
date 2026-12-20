@@ -316,7 +316,6 @@ struct ReaderLibraryView: View {
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
-    @SceneStorage("reader.library.sidebar.paraExpanded") private var paraExpanded = true
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #else
@@ -1164,9 +1163,13 @@ struct ReaderLibraryView: View {
     @ViewBuilder
     private var unifiedLibraryNavigation: some View {
         resumeOpenBooksButton
-        Section("Library", isExpanded: $libraryExpanded) {
+        Section(isExpanded: $libraryExpanded) {
             libraryRows
-            DisclosureGroup("Collections", isExpanded: $collectionsExpanded) { collectionRows }
+            DisclosureGroup(isExpanded: $collectionsExpanded) { collectionRows } label: {
+                ReaderSidebarDisclosureLabel(title: "Collections", isExpanded: $collectionsExpanded)
+            }
+        } header: {
+            ReaderSidebarDisclosureLabel(title: "Library", isExpanded: $libraryExpanded, isSectionHeader: true)
         }
     }
 
@@ -1214,7 +1217,7 @@ struct ReaderLibraryView: View {
                     shelf("书籍", icon: "books.vertical", tag: .syncFolder(.books))
                     shelf("收件箱", icon: "tray", tag: .syncFolder(.inbox))
                 } label: {
-                    Label("同步目录", systemImage: "icloud")
+                    ReaderSidebarDisclosureLabel(title: "同步目录", icon: "icloud", isExpanded: $syncedFoldersExpanded)
                 }
             } else if primaryBookFolder.configured {
                 shelf("本机书库", icon: "books.vertical", tag: .bookFolder(""))
@@ -1225,19 +1228,15 @@ struct ReaderLibraryView: View {
                 }
             }
         } label: {
-            Label("书籍目录", systemImage: "folder")
+            ReaderSidebarDisclosureLabel(title: "书籍目录", icon: "folder", isExpanded: $bookFoldersExpanded)
         }
         if ReaderKnowledgeView.supported {
             shelf("知识库", icon: "books.vertical", tag: .knowledge)
         }
-        DisclosureGroup(isExpanded: $paraExpanded) {
-            paraShelf("项目", icon: "folder", category: .project)
-            paraShelf("领域", icon: "square.grid.2x2", category: .area)
-            paraShelf("资源", icon: "books.vertical", category: .resource)
-            paraShelf("归档", icon: "archivebox", category: nil)
-        } label: {
-            Label("PARA 分组", systemImage: "square.grid.2x2")
+        ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
+            paraShelf(category)
         }
+        paraShelf(nil)
         shelf("Continue Reading", icon: "book", tag: .reading)
         shelf("Ebooks", icon: "book.closed", tag: .ebooks)
         shelf("PDFs", icon: "doc.richtext", tag: .pdf)
@@ -1296,6 +1295,9 @@ struct ReaderLibraryView: View {
             }
         }
             .navigationTitle(shelfTitle)
+            // Folder headers sit above the scrolling list or grid. Keep the iPad
+            // navigation bar at one height when switching shelves and layouts.
+            .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .automatic)
             .toolbar { libraryToolbar }
             .inspector(isPresented: $showsLibraryInspector) {
                 bookInspector(visibleBooks.first { $0.id == inspectedBookID })
@@ -1326,7 +1328,8 @@ struct ReaderLibraryView: View {
         } else if let shelf = filter?.bookFolderSelection {
             if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
                 ReaderBookFolderView(library: library, location: shelf.location, scope: shelf.scope,
-                                     categories: bookFolderLocations,
+                                     categories: bookFolderLocations, thumbnails: thumbnails,
+                                     booksByID: Dictionary(snapshot.books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
                                      query: query, formatFilter: formatFilter,
                                      openSettings: openAppSettings, openDirect: { book in
                     guard account == cloud.libraryRevision else { return }
@@ -1524,9 +1527,13 @@ struct ReaderLibraryView: View {
                     selectingBooks.toggle()
                     if !selectingBooks { selectedBooks.removeAll() }
                 }.disabled(!selectingBooks && visibleBooks.isEmpty)
+            }
+            if !organizing {
                 Button(thumbnails ? "List View" : "Grid View", systemImage: thumbnails ? "list.bullet" : "square.grid.2x2") {
                     thumbnails.toggle()
                 }
+            }
+            if !organizing && filter?.isBookFolder != true {
                 Menu("Sort", systemImage: "arrow.up.arrow.down") {
                     Picker("Sort", selection: Binding(get: { sort }, set: { sort = $0 })) {
                         ForEach(Sort.allCases.filter { $0 != .manual || activeCollection != nil }, id: \.self) {
@@ -1556,17 +1563,18 @@ struct ReaderLibraryView: View {
     private var libraryCreationItems: some View {
         Group {
             ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
-                Button(category.label) { beginGroupCreation(category) }
+                Button { beginGroupCreation(category) } label: { paraLabel(category) }
             }
-            Button("归档") { beginGroupCreation(nil) }
+            Button { beginGroupCreation(nil) } label: { paraLabel(nil) }
             if ReaderKnowledgeView.supported {
-                Button("知识库") {
+                Button("知识库", systemImage: "books.vertical") {
                     showShelf(.knowledge)
                     knowledgeID = nil
                     knowledgeCreation = UUID()
                 }
             }
         }
+        .labelStyle(.titleAndIcon)
         .disabled(snapshotRevision != cloud.libraryRevision)
     }
 
@@ -1694,14 +1702,10 @@ struct ReaderLibraryView: View {
                 }
             }
         } else if thumbnails {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 245), spacing: 24)], spacing: 28) {
-                    ForEach(visibleBooks) { book in
-                        reorderable(book) { shelfCard(book) }
-                    }
+            ReaderShelfGrid {
+                ForEach(visibleBooks) { book in
+                    reorderable(book) { shelfCard(book) }
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 22)
             }
         } else if let collectionID = activeCollection {
             ScrollView {
@@ -1734,24 +1738,7 @@ struct ReaderLibraryView: View {
     private func shelfCard(_ book: ReaderBook) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Button { choose(book) } label: {
-                Color.clear.aspectRatio(0.74, contentMode: .fit)
-                    .overlay(alignment: .bottom) {
-                        if let data = book.coverPreview, let image = coverImage(data) {
-                            image.resizable().scaledToFit()
-                                .clipShape(.rect(cornerRadius: 5))
-                                .shadow(color: .black.opacity(0.17), radius: 5, y: 3)
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(book.format.rawValue.uppercased()).font(.caption.monospaced())
-                                Text(book.title).font(.title3.weight(.semibold)).lineLimit(5)
-                                Spacer(minLength: 0)
-                                if !book.author.isEmpty { Text(book.author).font(.caption).lineLimit(2) }
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 6))
-                        }
-                    }
+                ReaderShelfCover(title: book.title, author: book.author, format: book.format, coverPreview: book.coverPreview)
                     .overlay(alignment: .topTrailing) {
                         if selectingBooks { selectionIcon(book).padding(8) }
                     }
@@ -1832,22 +1819,13 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private func cover(for book: ReaderBook) -> some View {
-        if let data = book.coverPreview, let image = coverImage(data) {
+        if let data = book.coverPreview, let image = ReaderShelfCover.coverImage(data) {
             image.resizable().scaledToFit()
         } else {
             Image(systemName: book.format == .pdf ? "doc.richtext" : "book.closed")
                 .font(.system(size: 39))
                 .foregroundStyle(.secondary)
         }
-    }
-
-    private func coverImage(_ data: Data) -> Image? {
-        guard ReaderPublicationMetadata.isDisplayableCover(data) else { return nil }
-        #if os(macOS)
-        return NSImage(data: data).map(Image.init(nsImage:))
-        #else
-        return UIImage(data: data).map(Image.init(uiImage:))
-        #endif
     }
 
     @ViewBuilder
@@ -1994,12 +1972,22 @@ struct ReaderLibraryView: View {
         paraRequest = .init(member: member)
     }
 
-    private func paraShelf(_ title: LocalizedStringKey, icon: String, category: ReaderPARA.Category?) -> some View {
+    @ViewBuilder
+    private func paraLabel(_ category: ReaderPARA.Category?) -> some View {
+        switch category {
+        case .project: Label("项目", systemImage: "folder")
+        case .area: Label("领域", systemImage: "square.grid.2x2")
+        case .resource: Label("资源", systemImage: "books.vertical")
+        case nil: Label("归档", systemImage: "archivebox")
+        }
+    }
+
+    private func paraShelf(_ category: ReaderPARA.Category?) -> some View {
         ReaderWorkspaceSidebarRow(selected: filter == .para && paraRequest.member == nil && paraRequest.category == category,
                                   action: {
             showShelf(.para)
             paraRequest = .init(member: nil, category: category)
-        }) { Label(title, systemImage: icon) }
+        }) { paraLabel(category) }
     }
 
     private func finishAssignment() {
@@ -2602,6 +2590,28 @@ struct ReaderLibraryView: View {
     }
 }
 
+struct ReaderWorkspaceColumns<Items: View, Detail: View>: View {
+    let showsDetail: Bool
+    @ViewBuilder var items: () -> Items
+    @ViewBuilder var detail: (_ split: Bool) -> Detail
+
+    var body: some View {
+        GeometryReader { geometry in
+            if geometry.size.width >= 620 {
+                HStack(spacing: 0) {
+                    items().frame(width: min(285, geometry.size.width * 0.36))
+                    Divider()
+                    detail(true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else if showsDetail {
+                detail(false)
+            } else {
+                items()
+            }
+        }
+    }
+}
+
 struct ReaderWorkspaceSidebarRow<LabelContent: View>: View {
     let selected: Bool
     let action: () -> Void
@@ -2780,6 +2790,57 @@ private struct ReaderJournalView: View {
         .onChange(of: cloud.libraryRevision) { dismiss() }
         #if os(macOS)
         .frame(minWidth: 440, minHeight: 480)
+        #endif
+    }
+}
+
+struct ReaderShelfGrid<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 245), spacing: 24)], spacing: 28) {
+                content()
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 22)
+        }
+    }
+}
+
+struct ReaderShelfCover: View {
+    let title: String
+    let author: String
+    let format: ReaderFormat
+    let coverPreview: Data?
+
+    var body: some View {
+        Color.clear.aspectRatio(0.74, contentMode: .fit)
+            .overlay(alignment: .bottom) {
+                if let data = coverPreview, let image = Self.coverImage(data) {
+                    image.resizable().scaledToFit()
+                        .clipShape(.rect(cornerRadius: 5))
+                        .shadow(color: .black.opacity(0.17), radius: 5, y: 3)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(format.rawValue.uppercased()).font(.caption.monospaced())
+                        Text(title).font(.title3.weight(.semibold)).lineLimit(5)
+                        Spacer(minLength: 0)
+                        if !author.isEmpty { Text(author).font(.caption).lineLimit(2) }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 6))
+                }
+            }
+    }
+
+    static func coverImage(_ data: Data) -> Image? {
+        guard ReaderPublicationMetadata.isDisplayableCover(data) else { return nil }
+        #if os(macOS)
+        return NSImage(data: data).map(Image.init(nsImage:))
+        #else
+        return UIImage(data: data).map(Image.init(uiImage:))
         #endif
     }
 }

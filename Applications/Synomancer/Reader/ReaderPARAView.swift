@@ -96,47 +96,36 @@ struct ReaderPARAView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                if draft != nil || knowledge != nil || selected != nil {
-                    Button("返回", systemImage: "chevron.left") { back() }
-                } else if request.member != nil, let finishAssignment {
-                    Button("返回", systemImage: "chevron.left", action: finishAssignment)
+        Group {
+            if usesSidebarCategory {
+                ReaderWorkspaceColumns(showsDetail: draft != nil || group != nil || manifest != nil || knowledge != nil) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(browserCategory?.label ?? "归档").font(.headline)
+                            Spacer()
+                            if work != nil { ProgressView().controlSize(.small) }
+                            Button("刷新", systemImage: "arrow.clockwise") { run { try await load() } }
+                                .labelStyle(.iconOnly)
+                        }
+                        .padding(.horizontal, 12)
+                        if group == nil, draft == nil, let issue {
+                            Text(verbatim: issue).font(.callout).foregroundStyle(.orange).padding(.horizontal, 12)
+                        }
+                        if let catalog { browser(catalog) }
+                    }
+                    .padding(.top, 12)
+                    .disabled(draft != nil || manifest != nil || knowledge != nil)
+                } detail: { split in
+                    if group != nil || draft != nil || manifest != nil || knowledge != nil {
+                        groupPane(split: split)
+                    } else {
+                        ContentUnavailableView("选择分组", systemImage: "square.grid.2x2")
+                    }
                 }
-                Text(manifest != nil ? "核对项目清单" : knowledge?.name ?? draft.map { _ in "编辑分组" } ?? group?.details.name ?? "PARA 分组")
-                    .font(.title2.bold()).lineLimit(1)
-                Spacer()
-                if work != nil { ProgressView().controlSize(.small) }
-                if let manifest, let group {
-                    Button("导出 JSON…") { export(manifest, group: group) }.buttonStyle(.borderedProminent)
-                } else if draft != nil {
-                    Button("保存") {
-                        if let draft { save(draft.group, expected: draft.expectedVersion) }
-                    }.buttonStyle(.borderedProminent)
-                } else {
-                    Button("刷新", systemImage: "arrow.clockwise") { run { try await load() } }
-                        .labelStyle(.iconOnly)
-                    if !embedded { Button("完成") { dismiss() } }
-                }
-            }
-            if let issue { Text(verbatim: issue).font(.callout).foregroundStyle(.orange) }
-            if let manifest {
-                manifestPreview(manifest)
-            } else if let knowledge {
-                knowledgePanel(knowledge)
-            } else if let draft {
-                @Bindable var session = draft
-                editor($session.group, session: draft)
-                    .id(ObjectIdentifier(draft))
-            } else if let group {
-                detail(group)
-            } else if let catalog {
-                browser(catalog)
             } else {
-                Spacer()
+                groupPane(split: false)
             }
         }
-        .padding()
         .disabled(work != nil)
         .interactiveDismissDisabled(!embedded && (work != nil || draft != nil))
         #if os(macOS)
@@ -207,6 +196,50 @@ struct ReaderPARAView: View {
         }
     }
 
+    private func groupPane(split: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if draft != nil || knowledge != nil || manifest != nil || (!split && selected != nil) {
+                    Button("返回", systemImage: "chevron.left") { back() }
+                } else if request.member != nil, let finishAssignment {
+                    Button("返回", systemImage: "chevron.left", action: finishAssignment)
+                }
+                Text(manifest != nil ? "核对项目清单" : knowledge?.name ?? draft.map { _ in "编辑分组" } ?? group?.details.name ?? "PARA 分组")
+                    .font(.title2.bold()).lineLimit(1)
+                Spacer()
+                if work != nil { ProgressView().controlSize(.small) }
+                if let manifest, let group {
+                    Button("导出 JSON…") { export(manifest, group: group) }.buttonStyle(.borderedProminent)
+                } else if draft != nil {
+                    Button("保存") {
+                        if let draft { save(draft.group, expected: draft.expectedVersion) }
+                    }.buttonStyle(.borderedProminent)
+                } else if !split {
+                    Button("刷新", systemImage: "arrow.clockwise") { run { try await load() } }
+                        .labelStyle(.iconOnly)
+                    if !embedded { Button("完成") { dismiss() } }
+                }
+            }
+            if let issue { Text(verbatim: issue).font(.callout).foregroundStyle(.orange) }
+            if let manifest {
+                manifestPreview(manifest)
+            } else if let knowledge {
+                knowledgePanel(knowledge)
+            } else if let draft {
+                @Bindable var session = draft
+                editor($session.group, session: draft)
+                    .id(ObjectIdentifier(draft))
+            } else if let group {
+                detail(group)
+            } else if let catalog {
+                browser(catalog)
+            } else {
+                Spacer()
+            }
+        }
+        .padding()
+    }
+
     private func browser(_ catalog: ReaderPARA.Catalog) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let member = request.member {
@@ -244,10 +277,12 @@ struct ReaderPARAView: View {
                             }
                             Spacer()
                             Text("\(item.members.count) 项").foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
+                            if !usesSidebarCategory { Image(systemName: "chevron.right") }
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }.padding(.vertical, 4)
+                .listRowBackground(selected == item.id ? Color.accentColor.opacity(0.16) : Color.clear)
+                .accessibilityAddTraits(selected == item.id ? .isSelected : [])
             }.overlay {
                 if filtered.isEmpty { ContentUnavailableView("暂无分组", systemImage: "square.grid.2x2") }
             }
@@ -549,6 +584,9 @@ struct ReaderPARAView: View {
         let loaded = try await library.paraCatalog(scope: scope)
         guard account == cloud.libraryRevision, !Task.isCancelled else { return }
         catalog = loaded
+        if usesSidebarCategory, let selected, !filtered.contains(where: { $0.id == selected }) {
+            self.selected = nil
+        }
         if let group { category = group.details.archived ? nil : group.details.category }
         knowledge = nil
         results = nil

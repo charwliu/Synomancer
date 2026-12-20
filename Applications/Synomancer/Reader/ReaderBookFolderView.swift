@@ -6,6 +6,8 @@ struct ReaderBookFolderView: View {
     let location: String?
     let scope: ReaderBookFolder.ListingScope
     let categories: [ReaderBookFolder.Location]
+    let thumbnails: Bool
+    let booksByID: [String: ReaderBook]
     let query: String
     let formatFilter: String
     let openSettings: () -> Void
@@ -19,6 +21,7 @@ struct ReaderBookFolderView: View {
 
     @State private var stopping: ReaderBookFolder.MoveIssue?
     @State private var moveRequest: MoveRequest?
+    @State private var listingRevision = UUID()
     @State private var listing: ReaderBookFolder.Listing?
     @Environment(\.scenePhase) private var scenePhase
     @State private var readOnlyShelf = false
@@ -90,79 +93,17 @@ struct ReaderBookFolderView: View {
                     if entries.isEmpty {
                         ContentUnavailableView(query.isEmpty && formatFilter.isEmpty ? "No Books in This Folder" : "No Matching Books",
                                                systemImage: "books.vertical")
+                    } else if thumbnails {
+                        ReaderShelfGrid {
+                            ForEach(entries) { entry in
+                                folderCard(entry, in: listing)
+                            }
+                        }
+                        .disabled(work != nil)
                     } else {
                         List(entries) { entry in
-                            HStack {
-                                if listing.writable && !entry.registered {
-                                    Button {
-                                        if !selection.insert(entry.id).inserted { selection.remove(entry.id) }
-                                    } label: {
-                                        Image(systemName: selection.contains(entry.id) ? "checkmark.circle.fill" : "circle")
-                                    }
-                                    .accessibilityLabel("选择待登记书籍")
-                                    .buttonStyle(.plain)
-                                }
-                                Button {
-                                    run {
-                                        opening = entry.id
-                                        defer { opening = nil }
-                                        if location == nil, let root = listing.root {
-                                            let book = try await library.openLocalBookWorkspaceEntry(entry, from: root)
-                                            try Task.checkCancellation()
-                                            openDirect(book)
-                                        } else {
-                                            let book = try await library.openBookFolderEntry(entry)
-                                            try Task.checkCancellation()
-                                            open(book)
-                                        }
-                                        try await refresh()
-                                    }
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: entry.format == .pdf ? "doc.richtext" : "book.closed")
-                                            .foregroundStyle(.secondary)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(entry.title).lineLimit(2)
-                                            if let url = listing.url(for: entry) {
-                                                Text(verbatim: url.userVisiblePath)
-                                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                            } else if !entry.parent.isEmpty {
-                                                Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                            }
-                                        }
-                                        Spacer()
-                                        if entry.requiresDownload {
-                                            Label(location == nil ? "待下载" : "下载后登记",
-                                                  systemImage: "icloud.and.arrow.down").font(.caption)
-                                        } else if listing.writable {
-                                            Text(entry.registered ? "已登记" : "待登记").font(.caption)
-                                        }
-                                        if opening == entry.id {
-                                            ProgressView().controlSize(.small).accessibilityLabel("Opening book")
-                                        } else {
-                                            Text(entry.format.rawValue.uppercased()).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .contentShape(.rect)
-                                }
-                                .buttonStyle(.plain)
-                                let targets = categories.filter {
-                                    $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
-                                }
-                                if listing.writable && entry.registered && !targets.isEmpty {
-                                    Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
-                                        ForEach(targets) { category in
-                                            Button(category.displayName) {
-                                                moveRequest = MoveRequest(entry: entry, category: category)
-                                            }.disabled(category.url == nil)
-                                        }
-                                    }
-                                    .labelStyle(.iconOnly)
-                                    .fixedSize()
-                                    .help("移动到其他存储位置")
-                                }
-                            }
-                            .disabled(work != nil)
+                            folderRow(entry, in: listing)
+                                .disabled(work != nil)
                         }
                     }
                 }
@@ -243,6 +184,141 @@ struct ReaderBookFolderView: View {
         }
     }
 
+    private func folderCard(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
+        let book = entry.fingerprint.flatMap { booksByID[$0] }
+        return VStack(alignment: .leading, spacing: 7) {
+            Button { openEntry(entry, in: listing) } label: {
+                FolderCover(library: library, listing: listing, entry: entry, book: book)
+                    .id(listingRevision)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(entry.title)
+            Text(entry.title).lineLimit(2).font(.headline)
+            if !entry.parent.isEmpty {
+                Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            HStack(spacing: 5) {
+                selectionButton(entry, in: listing)
+                entryStatus(entry, in: listing)
+                Spacer(minLength: 0)
+                moveMenu(entry, in: listing)
+            }
+            .font(.caption)
+        }
+        .padding(5)
+        .background(selection.contains(entry.id) ? Color.accentColor.opacity(0.13) : Color.clear,
+                    in: .rect(cornerRadius: 8))
+        .help(entry.relativePath)
+    }
+
+    private struct FolderCover: View {
+        let library: ReaderLibrary
+        let listing: ReaderBookFolder.Listing
+        let entry: ReaderBookFolder.Entry
+        let book: ReaderBook?
+        @State private var preview: Data?
+
+        var body: some View {
+            ReaderShelfCover(title: book?.title ?? entry.title, author: book?.author ?? "",
+                             format: entry.format, coverPreview: book?.coverPreview ?? preview)
+                .task {
+                    guard book?.coverPreview == nil, !entry.requiresDownload else { return }
+                    preview = try? await library.folderCoverPreview(for: entry, in: listing)
+                }
+        }
+    }
+
+    private func folderRow(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
+        HStack {
+            selectionButton(entry, in: listing)
+            Button { openEntry(entry, in: listing) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: entry.format == .pdf ? "doc.richtext" : "book.closed")
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.title).font(.headline).lineLimit(2)
+                        if let url = listing.url(for: entry) {
+                            Text(verbatim: url.userVisiblePath)
+                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        } else if !entry.parent.isEmpty {
+                            Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    entryStatus(entry, in: listing)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            moveMenu(entry, in: listing)
+        }
+    }
+
+    @ViewBuilder
+    private func entryStatus(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
+        if entry.requiresDownload {
+            Label(location == nil ? "待下载" : "下载后登记",
+                  systemImage: "icloud.and.arrow.down").font(.caption)
+        } else if listing.writable {
+            Text(entry.registered ? "已登记" : "待登记").font(.caption)
+        }
+        if opening == entry.id {
+            ProgressView().controlSize(.small).accessibilityLabel("Opening book")
+        } else {
+            Text(entry.format.rawValue.uppercased()).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func selectionButton(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
+        if listing.writable && !entry.registered {
+            Button {
+                if !selection.insert(entry.id).inserted { selection.remove(entry.id) }
+            } label: {
+                Image(systemName: selection.contains(entry.id) ? "checkmark.circle.fill" : "circle")
+            }
+            .accessibilityLabel("选择待登记书籍")
+            .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private func moveMenu(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
+        let targets = categories.filter {
+            $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
+        }
+        if listing.writable && entry.registered && !targets.isEmpty {
+            Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
+                ForEach(targets) { category in
+                    Button(category.displayName) {
+                        moveRequest = MoveRequest(entry: entry, category: category)
+                    }.disabled(category.url == nil)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .fixedSize()
+            .help("移动到其他存储位置")
+        }
+    }
+
+    private func openEntry(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) {
+        run {
+            opening = entry.id
+            defer { opening = nil }
+            if location == nil, let root = listing.root {
+                let book = try await library.openLocalBookWorkspaceEntry(entry, from: root)
+                try Task.checkCancellation()
+                openDirect(book)
+            } else {
+                let book = try await library.openBookFolderEntry(entry)
+                try Task.checkCancellation()
+                open(book)
+            }
+            try await refresh()
+        }
+    }
+
     private func registerSelected() {
         let chosen = entries.filter { selection.contains($0.id) && !$0.registered }
         run {
@@ -274,6 +350,7 @@ struct ReaderBookFolderView: View {
         try Task.checkCancellation()
         selection.removeAll()
         if updated?.writable != true { inboxOnly = false }
+        listingRevision = UUID()
         listing = updated
     }
 

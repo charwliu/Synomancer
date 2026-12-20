@@ -330,27 +330,24 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    @ViewBuilder
     private var unifiedNotePane: some View {
-        GeometryReader { geometry in
-            if scope == .stickies {
-                stickyBoard
-            } else if geometry.size.width >= 620 {
-                HStack(spacing: 0) {
-                    noteShelf.frame(width: min(285, geometry.size.width * 0.36))
-                    Divider()
-                    selectedNoteEditor.frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else if selection != nil, compactColumn == .detail {
+        if scope == .stickies {
+            stickyBoard
+        } else {
+            ReaderWorkspaceColumns(showsDetail: selection != nil && compactColumn == .detail) {
+                noteShelf
+            } detail: { split in
                 selectedNoteEditor
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        Button("Notes", systemImage: "chevron.backward") { compactColumn = .content }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(.bar)
+                        if !split {
+                            Button("Notes", systemImage: "chevron.backward") { compactColumn = .content }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(.bar)
+                        }
                     }
-            } else {
-                noteShelf
             }
         }
     }
@@ -432,10 +429,16 @@ struct ReaderPersonalNotesView: View {
             List {
                 stickyLink
                 workspace.libraryNavigation
-                Section("Notes", isExpanded: $notesExpanded) {
+                Section(isExpanded: $notesExpanded) {
                     scopeRows
-                    DisclosureGroup("Notebooks", isExpanded: $notebooksExpanded) { notebookRows }
-                    DisclosureGroup("Tags", isExpanded: $tagsExpanded) { tagRows }
+                    DisclosureGroup(isExpanded: $notebooksExpanded) { notebookRows } label: {
+                        ReaderSidebarDisclosureLabel(title: "Notebooks", isExpanded: $notebooksExpanded)
+                    }
+                    DisclosureGroup(isExpanded: $tagsExpanded) { tagRows } label: {
+                        ReaderSidebarDisclosureLabel(title: "Tags", isExpanded: $tagsExpanded)
+                    }
+                } header: {
+                    ReaderSidebarDisclosureLabel(title: "Notes", isExpanded: $notesExpanded, isSectionHeader: true)
                 }
             }
             .onChange(of: sidebarCreation) { _, creation in
@@ -721,27 +724,30 @@ struct ReaderPersonalNotesView: View {
 
             Divider()
             Menu {
-                Button("Notebook", systemImage: "book.closed") {
-                    notesExpanded = true
-                    notebooksExpanded = true
-                    sidebarCreation = .notebook
-                }
-                    .disabled(library == nil)
-                Button("Tag", systemImage: "tag") {
-                    notesExpanded = true
-                    tagsExpanded = true
-                    sidebarCreation = .tag
-                }
-                    .disabled(library == nil)
-                if let workspace {
-                    Divider()
-                    Button("收藏夹", systemImage: "folder.badge.plus") {
-                        sidebarCreation = nil
-                        workspace.newCollection()
+                Group {
+                    Button("Notebook", systemImage: "book.closed") {
+                        notesExpanded = true
+                        notebooksExpanded = true
+                        sidebarCreation = .notebook
                     }
-                    Divider()
-                    workspace.libraryCreationItems
+                    .disabled(library == nil)
+                    Button("Tag", systemImage: "tag") {
+                        notesExpanded = true
+                        tagsExpanded = true
+                        sidebarCreation = .tag
+                    }
+                    .disabled(library == nil)
+                    if let workspace {
+                        Divider()
+                        Button("收藏夹", systemImage: "folder.badge.plus") {
+                            sidebarCreation = nil
+                            workspace.newCollection()
+                        }
+                        Divider()
+                        workspace.libraryCreationItems
+                    }
                 }
+                .labelStyle(.titleAndIcon)
             } label: {
                 Image(systemName: "command")
                     .font(.system(size: 14, weight: .medium))

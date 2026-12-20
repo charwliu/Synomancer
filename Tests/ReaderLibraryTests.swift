@@ -747,6 +747,8 @@ struct ReaderLibraryTests {
         let localRoot = try expect(localListing.root)
         let localEntry = try expect(localListing.entries.first { $0.filename == "Local Book.pdf" })
         precondition(localRoot.resolvingSymlinksInPath() == newWorkDirectory.resolvingSymlinksInPath())
+        let localCover = try expect(await reopened.folderCoverPreview(for: localEntry, in: localListing))
+        precondition(ReaderPublicationMetadata.isDisplayableCover(localCover))
         let openedLocal = try await reopened.openLocalBookWorkspaceEntry(localEntry, from: localRoot)
         precondition(openedLocal.source.url.resolvingSymlinksInPath() == localPDF.resolvingSymlinksInPath())
         let syncedBooks = container.appending(path: "Documents/Books")
@@ -39480,7 +39482,18 @@ struct ReaderLibraryTests {
         precondition(empty == nil)
         try await library.linkBookFolder(folder)
         let reopened = ReaderLibrary(root: storage)
-        let entries = try await reopened.bookFolderListing()!.entries
+        let listing = try expect(await reopened.bookFolderListing())
+        let entries = listing.entries
+        for entry in entries {
+            let cover = try expect(await reopened.folderCoverPreview(for: entry, in: listing))
+            precondition(ReaderPublicationMetadata.isDisplayableCover(cover))
+            var placeholder = entry
+            placeholder.requiresDownload = true
+            let skipped = try await reopened.folderCoverPreview(for: placeholder, in: listing)
+            precondition(skipped == nil)
+        }
+        let beforeOpening = try await reopened.snapshot()
+        precondition(beforeOpening.books.isEmpty)
         precondition(Set(entries.map(\.relativePath)) == [ebook.lastPathComponent, "Nested/Original.PDF"])
         let ebookBook = try await reopened.openBookFolderEntry(entries.first { $0.format == .epub }!)
         let linked = try await reopened.openBookFolderEntry(entries.first { $0.format == .pdf }!)
