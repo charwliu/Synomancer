@@ -1,26 +1,20 @@
 import Foundation
 
-enum ReaderWindowKind: Hashable {
-    case pdf, ebooks
+enum ReaderWindow {
+    static let libraryID = "reader-library"
+    // Keep the existing SwiftUI scene identifier for all standalone readers.
+    static let readingGroupID = "reader-ebooks"
 
-    init(format: ReaderFormat) {
-        self = format == .pdf ? .pdf : .ebooks
+    static func canOpen(_ url: URL) -> Bool {
+        url.isFileURL && ReaderFormat(rawValue: url.pathExtension.lowercased()) != nil
     }
 
-    init?(url: URL) {
-        guard url.isFileURL, let format = ReaderFormat(rawValue: url.pathExtension.lowercased()) else { return nil }
-        self.init(format: format)
-    }
-
-    var id: String {
-        switch self {
-        case .pdf: "reader-library"
-        case .ebooks: "reader-ebooks"
-        }
-    }
-
-    static func ebookFileID(_ url: URL) -> String {
+    static func fileID(_ url: URL) -> String {
         "file:" + url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    static func bookID(_ generation: ReaderBookGeneration, account: UUID) -> String {
+        account.uuidString + ":" + generation.key
     }
 }
 

@@ -112,12 +112,11 @@ struct ReaderBookToolbar: View {
 }
 
 struct ReaderLibraryBackButton: View {
-    var dark = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            ReaderRoundButtonLabel(symbol: "chevron.backward", dark: dark)
+            ReaderRoundButtonLabel(symbol: "chevron.backward")
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Back")
@@ -131,6 +130,7 @@ struct ReaderTabBar: View {
     let select: (ReaderTabs.Selection) -> Void
     let close: (ReaderTabs.Selection) -> Void
     var showsLibraryTab = true
+    var standalone = false
     var usesWindowTitlebar = false
     var usesCompactWindowTitlebar = false
     var comparisonTitle: ((String) -> String?)? = nil
@@ -139,7 +139,9 @@ struct ReaderTabBar: View {
 
     var body: some View {
         Group {
-            if usesWindowTitlebar {
+            if standalone {
+                EmptyView()
+            } else if usesWindowTitlebar {
                 Group {
                     if usesCompactWindowTitlebar {
                         // Keep the native toolbar item small enough for AppKit to leave it visible.

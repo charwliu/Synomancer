@@ -371,9 +371,10 @@ struct ReaderWindowButtons: NSViewRepresentable {
         }
 
         private func isBlankTitlebar(at point: CGPoint, in window: NSWindow) -> Bool {
-            guard let toolbar = window.toolbar, toolbar.isVisible, let content = window.contentView else { return false }
-            let top = content.convert(content.bounds, to: nil).maxY
-            guard point.y >= window.contentLayoutRect.maxY, point.y < top else { return false }
+            // Standalone PDFs can have a native title bar without an NSToolbar.
+            // Its title sits above the content view unless full-size content is enabled.
+            guard window.styleMask.contains(.titled), let content = window.contentView,
+                  point.y >= window.contentLayoutRect.maxY, point.y < window.frame.height else { return false }
 
             let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
             let systemButtons = buttons.compactMap { window.standardWindowButton($0) }
@@ -383,6 +384,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
             let hitRole = (window.accessibilityHitTest(window.convertPoint(toScreen: point)) as? any NSAccessibilityProtocol)?.accessibilityRole()
             if hitRole == .popUpButton || hitRole == .menuButton { return false }
 
+            guard let toolbar = window.toolbar, toolbar.isVisible else { return true }
             return !(toolbar.visibleItems ?? []).contains { item in
                 guard let view = item.view, view.convert(view.bounds, to: nil).contains(point) else { return false }
                 // The SwiftUI tab host can extend past the controls into the empty title bar.

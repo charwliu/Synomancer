@@ -88,7 +88,7 @@ struct ReaderLibraryTests {
             return
         }
         if CommandLine.arguments.dropFirst().first == "--direct-open" {
-            checkReaderWindowKinds()
+            checkReaderWindowIDs()
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkDirectOpen(in: root)
@@ -2395,7 +2395,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkReaderTabs(first: ReaderBook, second: ReaderBook) {
-        checkReaderWindowKinds()
+        checkReaderWindowIDs()
         var tabs = ReaderTabs()
         precondition(tabs.selection == .library)
         precondition(tabs.bookToResume == nil)
@@ -2460,23 +2460,25 @@ struct ReaderLibraryTests {
         precondition(tabs.selection == .book(first.id) && tabs.order == [.book(first.id)])
     }
 
-    private static func checkReaderWindowKinds() {
-        precondition(ReaderWindowKind(format: .pdf) == .pdf)
-        for format in [ReaderFormat.epub, .azw3, .mobi] {
-            precondition(ReaderWindowKind(format: format) == .ebooks)
-            let url = URL(fileURLWithPath: "/tmp/Book.\(format.rawValue.uppercased())")
-            precondition(ReaderWindowKind(url: url) == .ebooks)
+    private static func checkReaderWindowIDs() {
+        precondition(ReaderWindow.libraryID != ReaderWindow.readingGroupID)
+        for format in ReaderFormat.allCases {
+            let ext = format.rawValue.uppercased()
+            let url = URL(fileURLWithPath: "/tmp/Book." + ext)
+            precondition(ReaderWindow.canOpen(url))
+            let id = ReaderWindow.fileID(url)
+            precondition(id != ReaderWindow.libraryID)
+            precondition(id == ReaderWindow.fileID(URL(fileURLWithPath: "/tmp/./Book." + ext)))
+            precondition(id != ReaderWindow.fileID(URL(fileURLWithPath: "/tmp/Other." + ext)))
         }
-        precondition(ReaderWindowKind(url: URL(fileURLWithPath: "/tmp/Document.PDF")) == .pdf)
-        precondition(ReaderWindowKind(url: URL(fileURLWithPath: "/tmp/Notes.txt")) == nil)
-        precondition(ReaderWindowKind(url: URL(string: "https://example.com/Document.pdf")!) == nil)
-        precondition(ReaderWindowKind.pdf.id != ReaderWindowKind.ebooks.id)
-        precondition(ReaderWindowKind.pdf.id == "reader-library")
-        let ebook = URL(fileURLWithPath: "/tmp/Book.epub")
-        precondition(ReaderWindowKind.ebookFileID(ebook)
-            == ReaderWindowKind.ebookFileID(URL(fileURLWithPath: "/tmp/./Book.epub")))
-        precondition(ReaderWindowKind.ebookFileID(ebook)
-            != ReaderWindowKind.ebookFileID(URL(fileURLWithPath: "/tmp/Other.epub")))
+        precondition(!ReaderWindow.canOpen(URL(fileURLWithPath: "/tmp/Notes.txt")))
+        precondition(!ReaderWindow.canOpen(URL(string: "https://example.com/Document.pdf")!))
+        let account = UUID()
+        let scope = ReaderBookGeneration(bookID: String(repeating: "a", count: 64), number: 0)
+        let id = ReaderWindow.bookID(scope, account: account)
+        precondition(id == ReaderWindow.bookID(scope, account: account))
+        precondition(id != ReaderWindow.bookID(scope, account: UUID()))
+        precondition(id != ReaderWindow.bookID(.init(bookID: scope.bookID, number: 1), account: account))
     }
 
     @MainActor

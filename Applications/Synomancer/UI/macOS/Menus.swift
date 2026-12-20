@@ -23,17 +23,12 @@ extension FocusedValues {
 
 struct Menus: Commands {
    @FocusedValue(\.readerPrint) var readerPrint
-   @Environment(\.openWindow) private var openWindow
 
    var body: some Commands {
        CommandGroup(replacing: .printItem) {
            Button(String(appLocalized: "Print…")) { readerPrint?() }
                .keyboardShortcut("p", modifiers: .command)
                .disabled(readerPrint == nil)
-       }
-       CommandGroup(after: .windowArrangement) {
-           Button(String(appLocalized: "Library")) { openWindow(id: "reader-library") }
-               .keyboardShortcut("l", modifiers: [.command, .option])
        }
   }
 }

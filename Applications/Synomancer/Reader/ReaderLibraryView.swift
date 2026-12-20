@@ -133,46 +133,49 @@ private extension View {
 @Observable
 final class ReaderLibraryPresentation {
     static let shared = ReaderLibraryPresentation()
-    #if os(macOS)
-    private var ebooks: [String: ReaderLibraryPresentation] = [:]
+    var workspaceID = UUID()
+    private var readers: [String: ReaderLibraryPresentation] = [:]
     private var readingWindows: [String: Int] = [:]
     private var lastReadingWindow: String?
     var openBookCount: Int { readingWindows.values.reduce(0, +) }
     var requestsImportPicker = false
 
-    static func ebook(_ id: String) -> ReaderLibraryPresentation {
-        if let window = shared.ebooks[id] { return window }
+    static func reader(_ id: String) -> ReaderLibraryPresentation {
+        if let window = shared.readers[id] { return window }
         let window = ReaderLibraryPresentation()
-        shared.ebooks[id] = window
+        shared.readers[id] = window
         return window
     }
 
     @discardableResult
     static func open(_ url: URL, using openWindow: OpenWindowAction) -> Bool {
-        guard let kind = ReaderWindowKind(url: url) else { return false }
-        let ebookID = kind == .ebooks ? ReaderWindowKind.ebookFileID(url) : nil
-        let destination = ebookID.map(ebook) ?? shared
-        destination.enqueue(ReaderImportSource(url))
-        reveal(ebookID ?? kind.id, using: openWindow)
+        guard canOpen(url) else { return false }
+        let source = ReaderImportSource(url)
+        let id = ReaderWindow.fileID(url)
+        reader(id).enqueue(source)
+        reveal(id, using: openWindow)
         return true
     }
 
-    static func route(_ request: ReadingRequest, for book: ReaderBook, account: UUID, using openWindow: OpenWindowAction) {
-        let kind = ReaderWindowKind(format: book.format)
-        if kind == .pdf {
-            ReaderLibraryPresentation.shared.enqueue(request)
-            ReaderLibraryPresentation.reveal(kind.id, using: openWindow)
+    static func route(_ request: ReadingRequest, for book: ReaderBook, account: UUID,
+                      workspaceID: UUID? = nil, using openWindow: OpenWindowAction) {
+        // An original can be read alongside its catalog revision. Comparisons
+        // and citations belong to the window of their primary catalog book.
+        let id: String
+        if case .original(let original, _) = request {
+            id = ReaderWindow.fileID(original.source.url)
         } else {
-            let id = account.uuidString + ":" + book.generation.key
-            ReaderLibraryPresentation.ebook(id).enqueue(request)
-            ReaderLibraryPresentation.reveal(id, using: openWindow)
+            id = ReaderWindow.bookID(book.generation, account: account)
         }
+        let destination = reader(id)
+        if let workspaceID { destination.workspaceID = workspaceID }
+        destination.enqueue(request)
+        reveal(id, using: openWindow)
     }
 
     static func reveal(_ window: String, using openWindow: OpenWindowAction) {
         shared.lastReadingWindow = window
-        if window == ReaderWindowKind.pdf.id { openWindow(id: window) }
-        else { openWindow(id: ReaderWindowKind.ebooks.id, value: window) }
+        openWindow(id: ReaderWindow.readingGroupID, value: window)
     }
 
     static var windowToResume: String? {
@@ -185,9 +188,21 @@ final class ReaderLibraryPresentation {
         if count > 0 { shared.lastReadingWindow = window }
     }
 
-    static func closeEbook(_ id: String, presentation: ReaderLibraryPresentation) {
-        if shared.ebooks[id] === presentation { shared.ebooks[id] = nil }
+    static func closeReader(_ id: String, presentation: ReaderLibraryPresentation) {
+        guard shared.readers[id] === presentation else { return }
+        shared.readers[id] = nil
         updateOpenBooks(0, in: id)
+    }
+
+    #if os(iOS)
+    static func existingReader(_ id: String) -> ReaderLibraryPresentation? {
+        shared.readers[id]
+    }
+
+    static func workspace(_ id: UUID) -> ReaderLibraryPresentation {
+        let presentation = reader(id.uuidString)
+        if presentation.workspaceID != id { presentation.workspaceID = id }
+        return presentation
     }
     #endif
 
@@ -201,10 +216,11 @@ final class ReaderLibraryPresentation {
         case comparison(ReaderBook, ReaderBook)
         case citation(ReaderCitedEditionPresentation, ReaderSourceCitation)
         case note(UUID, account: UUID)
+        case para(ReaderPARA.Member?, account: UUID)
     }
 
     static func canOpen(_ url: URL) -> Bool {
-        ReaderWindowKind(url: url) != nil
+        ReaderWindow.canOpen(url)
     }
 
     func enqueue(_ url: URL) -> Bool {
@@ -260,11 +276,10 @@ struct ReaderLibraryView: View {
     #endif
     var onClose: (() -> Void)? = nil
     var presentation = ReaderLibraryPresentation.shared
-    #if os(macOS)
-    var ebookWindowID: String? = nil
+    var readingWindowID: String? = nil
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
-    #endif
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @State private var cloud = ReaderCloudController.shared
     @State private var noteDrafts = ReaderNoteDrafts()
     @State private var noteActionOwner = UUID()
@@ -475,22 +490,37 @@ struct ReaderLibraryView: View {
         snapshotRevision == cloud.libraryRevision ? readingTabs : ReaderTabs()
     }
 
-    private var isReadingWindow: Bool {
-        #if os(macOS)
-        ebookWindowID != nil
+    private var isReadingWindow: Bool { readingWindowID != nil }
+
+    private var usesReadingWindows: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows
         #else
-        false
+        true
         #endif
     }
 
-    #if os(macOS)
-    private var readingWindowID: String { ebookWindowID ?? ReaderWindowKind.pdf.id }
+    private var libraryPresentation: ReaderLibraryPresentation {
+        #if os(iOS)
+        ReaderLibraryPresentation.workspace(presentation.workspaceID)
+        #else
+        .shared
+        #endif
+    }
 
-    private var ebookWindowTitle: String? {
-        guard ebookWindowID != nil, case .book(let id) = selection else { return nil }
+    private func revealLibrary() {
+        #if os(iOS)
+        saveReadingPositionsBeforeSuspension()
+        openWindow(id: ReaderWindow.libraryID, value: presentation.workspaceID)
+        #else
+        openWindow(id: ReaderWindow.libraryID)
+        #endif
+    }
+
+    private var readingWindowTitle: String? {
+        guard readingWindowID != nil, case .book(let id) = selection else { return nil }
         return readingTabs.books.first { $0.id == id }?.title
     }
-    #endif
 
     private var isImmersive: Bool {
         #if os(macOS)
@@ -502,7 +532,14 @@ struct ReaderLibraryView: View {
     private var usesSeparateReadingPage: Bool { ReaderPresentation.usesFullReader }
 
     private var tabBar: ReaderTabBar? {
-        guard usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
+        #if os(iOS)
+        if isReadingWindow {
+            return ReaderTabBar(tabs: readingTabs, select: { selection in
+                if selection == .library { revealLibrary() }
+            }, close: { readingTabs.close($0) }, showsLibraryTab: false, standalone: true)
+        }
+        #endif
+        guard !isReadingWindow, usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
               !readingTabs.books.isEmpty else { return nil }
         return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) },
                             showsLibraryTab: !usesSeparateReadingPage)
@@ -606,7 +643,7 @@ struct ReaderLibraryView: View {
             #if os(macOS)
             if isReadingWindow {
                 ReaderLibraryPresentation.shared.requestsImportPicker = true
-                openWindow(id: "reader-library")
+                openWindow(id: ReaderWindow.libraryID)
                 return
             }
             #endif
@@ -753,13 +790,13 @@ struct ReaderLibraryView: View {
                 if !Task.isCancelled, account == cloud.libraryRevision { self.error = error.localizedDescription }
             }
         }
-        .environment(\.readerUsesNativeEbookTitlebar, ebookWindowID != nil)
+        .environment(\.readerUsesNativeEbookTitlebar, isReadingWindow && !isPDFReader)
         .modifier(ReaderPDFWindowAppearance(active: isPDFReader))
         .modifier(ReaderWindowReadingChrome(windowWidth: $windowWidth, immersive: isImmersive,
                                             isEPUB: isEPUBReader,
-                                            showsWorkspaceTitle: ebookWindowID == nil && showsWorkspaceTitle,
-                                            showsTabs: ebookWindowID == nil && snapshotRevision == cloud.libraryRevision,
-                                            revealControls: ebookWindowID == nil ? nil : { controls.show() }) {
+                                            showsWorkspaceTitle: isPDFReader || (!isReadingWindow && showsWorkspaceTitle),
+                                            showsTabs: readingWindowID == nil && snapshotRevision == cloud.libraryRevision,
+                                            revealControls: readingWindowID == nil ? nil : { controls.show() }) {
             HStack(spacing: 6) {
                 windowLibraryTab
                 windowTabs
@@ -777,16 +814,6 @@ struct ReaderLibraryView: View {
         .onChange(of: isPDFReader, initial: true) { _, readingPDF in
             if readingPDF { controls.show() }
         }
-        .onChange(of: readingTabs.books.count, initial: true) { previous, current in
-            ReaderLibraryPresentation.updateOpenBooks(current, in: readingWindowID)
-            if let ebookWindowID, previous > 0, current == 0, directOpenTask == nil {
-                dismissWindow(id: ReaderWindowKind.ebooks.id, value: ebookWindowID)
-            }
-        }
-        .onDisappear {
-            if let ebookWindowID { ReaderLibraryPresentation.closeEbook(ebookWindowID, presentation: presentation) }
-            else { ReaderLibraryPresentation.updateOpenBooks(0, in: readingWindowID) }
-        }
         .onChange(of: presentation.requestsImportPicker, initial: true) {
             if !isReadingWindow, presentation.requestsImportPicker {
                 presentation.requestsImportPicker = false
@@ -797,6 +824,21 @@ struct ReaderLibraryView: View {
         .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
         .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         #endif
+        .onChange(of: readingTabs.books.count, initial: true) { previous, current in
+            guard let readingWindowID else { return }
+            ReaderLibraryPresentation.updateOpenBooks(current, in: readingWindowID)
+            if previous > 0, current == 0, directOpenTask == nil {
+                dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
+            }
+        }
+        .onDisappear {
+            if let readingWindowID { ReaderLibraryPresentation.closeReader(readingWindowID, presentation: presentation) }
+        }
+        .onChange(of: error) { previous, current in
+            if let readingWindowID, previous != nil, current == nil, readingTabs.books.isEmpty, directOpenTask == nil {
+                dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
+            }
+        }
         .onChange(of: selection) { _, value in
             if value.showsWorkspace { controls.show() }
         }
@@ -819,15 +861,11 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private var titledWorkspace: some View {
-        #if os(macOS)
-        if ebookWindowID != nil {
-            workspace.navigationTitle(ebookWindowTitle ?? String(appLocalized: "Ebook"))
+        if readingWindowID != nil {
+            workspace.navigationTitle(readingWindowTitle ?? String(appLocalized: "Ebook"))
         } else {
             workspace
         }
-        #else
-        workspace
-        #endif
     }
 
     private func resetLibraryAccount() {
@@ -901,11 +939,11 @@ struct ReaderLibraryView: View {
         }
         .sheet(item: $checkingFiles) { book in
             ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision) { original in
-                #if os(macOS)
-                route(.original(original, account: cloud.libraryRevision), for: book)
-                #else
-                readingTabs.open(original)
-                #endif
+                if usesReadingWindows {
+                    route(.original(original, account: cloud.libraryRevision), for: book)
+                } else {
+                    readingTabs.open(original)
+                }
             }
         }
         .sheet(item: $editingEditions) { book in
@@ -998,7 +1036,7 @@ struct ReaderLibraryView: View {
     private var canExitReaderFullScreen: Bool { isPDFReader || isEPUBReader }
 
     private var isEPUBReader: Bool {
-        guard ebookWindowID != nil, case .book(let id) = selection else { return false }
+        guard readingWindowID != nil, case .book(let id) = selection else { return false }
         return readingTabs.books.contains { $0.id == id && $0.format == .epub }
     }
 
@@ -1191,23 +1229,14 @@ struct ReaderLibraryView: View {
     }
 
     private var resumeOpenBooksButton: some View {
-        #if os(macOS)
-        let count = ReaderLibraryPresentation.shared.openBookCount
-        #else
-        let count = openBookTabs.books.count
-        #endif
+        let count = usesReadingWindows ? ReaderLibraryPresentation.shared.openBookCount : openBookTabs.books.count
         return Button {
-            #if os(macOS)
-            guard let window = ReaderLibraryPresentation.windowToResume else { return }
-            if window == ReaderWindowKind.pdf.id {
-                if let book = openBookTabs.bookToResume { readingTabs.select(.book(book.id)) }
-            } else {
+            if usesReadingWindows {
+                guard let window = ReaderLibraryPresentation.windowToResume else { return }
                 ReaderLibraryPresentation.reveal(window, using: openWindow)
+            } else if let book = openBookTabs.bookToResume {
+                readingTabs.select(.book(book.id))
             }
-            #else
-            guard let book = openBookTabs.bookToResume else { return }
-            readingTabs.select(.book(book.id))
-            #endif
         } label: {
             HStack {
                 Label("\(count) Open Books", systemImage: "books.vertical.fill")
@@ -1343,8 +1372,12 @@ struct ReaderLibraryView: View {
                                      query: query, formatFilter: formatFilter,
                                      openSettings: openAppSettings, openDirect: { book in
                     guard account == cloud.libraryRevision else { return }
-                    readingTabs.open(book)
-                    controls.show()
+                    if usesReadingWindows {
+                        route(.original(book, account: account), for: book.book)
+                    } else {
+                        readingTabs.open(book)
+                        controls.show()
+                    }
                     ReaderRecentBooks.shared.record(book)
                 }) { book in
                     guard account == cloud.libraryRevision else { return }
@@ -1432,13 +1465,11 @@ struct ReaderLibraryView: View {
     }
 
     private func openSavedNote(_ id: UUID) {
-        #if os(macOS)
         if isReadingWindow {
-            ReaderLibraryPresentation.shared.enqueue(.note(id, account: cloud.libraryRevision))
-            openWindow(id: "reader-library")
+            libraryPresentation.enqueue(.note(id, account: cloud.libraryRevision))
+            revealLibrary()
             return
         }
-        #endif
         if !selection.showsWorkspace { readingTabs.select(.library) }
         requestedNote = id
         showShelf(.notes)
@@ -1632,11 +1663,11 @@ struct ReaderLibraryView: View {
                 }
                 if supportsPDFComparison, ids.count == 2, pdfs.count == 2 {
                     Button("Read Side by Side", systemImage: "rectangle.split.2x1") {
-                        #if os(macOS)
-                        route(.comparison(pdfs[0], pdfs[1]), for: pdfs[0])
-                        #else
-                        readingTabs.compare(pdfs[0], with: pdfs[1])
-                        #endif
+                        if usesReadingWindows {
+                            route(.comparison(pdfs[0], pdfs[1]), for: pdfs[0])
+                        } else {
+                            readingTabs.compare(pdfs[0], with: pdfs[1])
+                        }
                     }
                 }
                 if pdfs.count >= 2, pdfs.count == ids.count {
@@ -1976,6 +2007,11 @@ struct ReaderLibraryView: View {
     }
 
     private func showPARA(_ member: ReaderPARA.Member?) {
+        if isReadingWindow {
+            libraryPresentation.enqueue(.para(member, account: cloud.libraryRevision))
+            revealLibrary()
+            return
+        }
         let origin = filter
         showShelf(.para)
         paraOrigin = origin
@@ -2133,18 +2169,17 @@ struct ReaderLibraryView: View {
     }
 
     private func open(_ book: ReaderBook) {
-        #if os(macOS)
-        route(.book(book), for: book)
-        #else
-        readingTabs.open(book)
-        #endif
+        if usesReadingWindows {
+            route(.book(book), for: book)
+        } else {
+            readingTabs.open(book)
+        }
     }
 
-    #if os(macOS)
     private func route(_ request: ReaderLibraryPresentation.ReadingRequest, for book: ReaderBook) {
-        ReaderLibraryPresentation.route(request, for: book, account: cloud.libraryRevision, using: openWindow)
+        ReaderLibraryPresentation.route(request, for: book, account: cloud.libraryRevision,
+                                        workspaceID: presentation.workspaceID, using: openWindow)
     }
-    #endif
 
     private func revalidateActiveCitation(in books: [ReaderBook]) {
         guard let request = noteCitationRequest, let scope = request.reference.source.bookScope,
@@ -2184,11 +2219,11 @@ struct ReaderLibraryView: View {
             return
         }
         let resolved = ReaderSourceCitation(source: edition.source, target: reference.target)
-        #if os(macOS)
-        route(.citation(presentation, resolved), for: edition.book)
-        #else
-        showCitation(presentation, resolved: resolved, fallbackTab: sourceTab)
-        #endif
+        if usesReadingWindows {
+            route(.citation(presentation, resolved), for: edition.book)
+        } else {
+            showCitation(presentation, resolved: resolved, fallbackTab: sourceTab)
+        }
     }
 
     private func showCitation(_ presentation: ReaderCitedEditionPresentation, resolved: ReaderSourceCitation,
@@ -2480,7 +2515,15 @@ struct ReaderLibraryView: View {
                 do {
                     let direct = try await ReaderLibrary.openDirect(source)
                     try Task.checkCancellation()
+                    #if os(iOS)
+                    if usesReadingWindows {
+                        route(.original(direct, account: cloud.libraryRevision), for: direct.book)
+                    } else {
+                        readingTabs.open(direct)
+                    }
+                    #else
                     readingTabs.open(direct)
+                    #endif
                     controls.show()
                     ReaderRecentBooks.shared.record(direct)
                 } catch is CancellationError { return }
@@ -2508,6 +2551,8 @@ struct ReaderLibraryView: View {
             case .citation(let citation, let resolved):
                 guard citation.account == cloud.libraryRevision else { continue }
                 showCitation(citation, resolved: resolved, fallbackTab: selection)
+            case .para(let member, let account):
+                if account == cloud.libraryRevision { showPARA(member) }
             case .note(let id, let account):
                 if account == cloud.libraryRevision { openSavedNote(id) }
             }
@@ -2576,7 +2621,7 @@ struct ReaderLibraryView: View {
                                                                         moveExisting: moving.contains(item.id))
                 imported = true
                 if batch.opening, revision == cloud.libraryRevision, !Task.isCancelled {
-                    readingTabs.open(book)
+                    open(book)
                     controls.show()
                     if let url = try? await ReaderLibrary.shared.originalForReading(book), revision == cloud.libraryRevision {
                         ReaderRecentBooks.shared.record(url, id: book.id)

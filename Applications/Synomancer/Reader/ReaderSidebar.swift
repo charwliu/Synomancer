@@ -662,11 +662,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 #if os(iOS)
                 if let tabBar {
                     ReaderLibraryBackButton { tabBar.select(.library) }
-                    if !showsPublicationTabStrip { tabBar.navigationMenu }
+                    if !showsPublicationTabStrip && !tabBar.standalone { tabBar.navigationMenu }
                 }
                 #endif
             } else {
-                if let tabBar { tabBar.navigationMenu }
+                if let tabBar, !tabBar.standalone { tabBar.navigationMenu }
                 if let navigationToggle { navigationToggle }
             }
             if showsPublicationNavigationButtons {
@@ -783,7 +783,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 if tabBar.showsLibraryTab {
                     Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
                 } else {
-                    ReaderLibraryBackButton(dark: usesGroupedDocumentToolbar) { tabBar.select(.library) }
+                    ReaderLibraryBackButton { tabBar.select(.library) }
                 }
             }
             #endif

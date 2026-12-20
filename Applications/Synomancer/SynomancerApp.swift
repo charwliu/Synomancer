@@ -36,7 +36,7 @@ struct SynomancerApp: App {
     var body: some Scene {
         let locale = AppInterfaceLanguageSettings.shared.language.locale
 #if os(macOS)
-        Window(String(appLocalized: "Library"), id: ReaderWindowKind.pdf.id) {
+        Window(String(appLocalized: "Library"), id: ReaderWindow.libraryID) {
             ReaderLibraryView()
                 .appInterfaceLocale()
                 .onAppear {
@@ -60,6 +60,7 @@ struct SynomancerApp: App {
                 }
                 .onChange(of: scenePhase, refreshReaderWhenActive)
         }
+        .keyboardShortcut("l", modifiers: [.command, .option])
         .defaultSize(width: 940, height: 690)
         .defaultLaunchBehavior(.presented)
         .windowToolbarStyle(.unified)
@@ -70,9 +71,9 @@ struct SynomancerApp: App {
         }
         .environment(\.locale, locale)
 
-        WindowGroup(String(appLocalized: "Ebook"), id: ReaderWindowKind.ebooks.id, for: String.self) { $id in
+        WindowGroup(String(appLocalized: "Ebook"), id: ReaderWindow.readingGroupID, for: String.self) { $id in
             if let id {
-                ReaderLibraryView(presentation: ReaderLibraryPresentation.ebook(id), ebookWindowID: id)
+                ReaderLibraryView(presentation: ReaderLibraryPresentation.reader(id), readingWindowID: id)
                     .appInterfaceLocale()
                     .onOpenURL(perform: openBookInReader)
             }
@@ -98,8 +99,18 @@ struct SynomancerApp: App {
         .environment(\.locale, locale)
 
 #elseif os(iOS)
-        WindowGroup {
-            ReaderWorkspaceScene()
+        WindowGroup(id: ReaderWindow.libraryID, for: UUID.self) { $id in
+            ReaderWorkspaceScene(presentation: ReaderLibraryPresentation.workspace(id))
+                .appInterfaceLocale()
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        } defaultValue: {
+            UUID()
+        }
+        .handlesExternalEvents(matching: ["*"])
+        .environment(\.locale, locale)
+
+        WindowGroup(String(appLocalized: "Ebook"), id: ReaderWindow.readingGroupID, for: String.self) { $id in
+            ReaderDocumentScene(id: id)
                 .appInterfaceLocale()
         }
         .environment(\.locale, locale)
@@ -133,9 +144,24 @@ struct SynomancerApp: App {
 }
 
 #if os(iOS)
+private struct ReaderDocumentScene: View {
+    let id: String?
+    @State private var fallbackWorkspaceID = UUID()
+
+    var body: some View {
+        // A restored scene ID alone cannot renew account or file access. Keep the
+        // fallback workspace queue separate from requests for this document.
+        if let id, let presentation = ReaderLibraryPresentation.existingReader(id) {
+            ReaderLibraryView(presentation: presentation, readingWindowID: id)
+        } else {
+            ReaderWorkspaceScene(presentation: ReaderLibraryPresentation.workspace(fallbackWorkspaceID))
+        }
+    }
+}
+
 private struct ReaderWorkspaceScene: View {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var presentation = ReaderLibraryPresentation()
+    let presentation: ReaderLibraryPresentation
     @State private var showingLibrary = false
     @State private var showingChat = false
     @State private var queuedBooks: [ReaderImportSource] = []
@@ -163,6 +189,9 @@ private struct ReaderWorkspaceScene: View {
             }
         }
         .onOpenURL(perform: openBookInLibrary)
+        .onDisappear {
+            ReaderLibraryPresentation.closeReader(presentation.workspaceID.uuidString, presentation: presentation)
+        }
         .task { await LocalChatAPIServer.shared.restore() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { ReaderCloudController.shared.requestSync() }
