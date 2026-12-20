@@ -133,7 +133,6 @@ private extension View {
 @Observable
 final class ReaderLibraryPresentation {
     static let shared = ReaderLibraryPresentation()
-    var workspaceID = UUID()
     private var readers: [String: ReaderLibraryPresentation] = [:]
     var requestsImportPicker = false
 
@@ -155,7 +154,7 @@ final class ReaderLibraryPresentation {
     }
 
     static func route(_ request: ReadingRequest, for book: ReaderBook, account: UUID,
-                      workspaceID: UUID? = nil, using openWindow: OpenWindowAction) {
+                      using openWindow: OpenWindowAction) {
         // An original can be read alongside its catalog revision. Comparisons
         // and citations belong to the window of their primary catalog book.
         let id: String
@@ -164,12 +163,20 @@ final class ReaderLibraryPresentation {
         } else {
             id = ReaderWindow.bookID(book.generation, account: account)
         }
-        deliver(request, to: id, workspaceID: workspaceID, using: openWindow)
+        deliver(request, to: id, using: openWindow)
     }
 
-    static func deliver(_ request: ReadingRequest, to id: String, workspaceID: UUID?, using openWindow: OpenWindowAction) {
+    func routeHandoff(_ payload: ReaderHandoff, account: UUID, using openWindow: OpenWindowAction?) {
+        let request = ReadingRequest.handoff(.init(payload: payload, account: account))
+        if let openWindow {
+            Self.deliver(request, to: ReaderWindow.bookID(payload.generation, account: account), using: openWindow)
+        } else {
+            enqueue(request)
+        }
+    }
+
+    private static func deliver(_ request: ReadingRequest, to id: String, using openWindow: OpenWindowAction) {
         let destination = reader(id)
-        if let workspaceID { destination.workspaceID = workspaceID }
         destination.enqueue(request)
         reveal(id, using: openWindow)
     }
@@ -186,12 +193,6 @@ final class ReaderLibraryPresentation {
     #if os(iOS)
     static func existingReader(_ id: String) -> ReaderLibraryPresentation? {
         shared.readers[id]
-    }
-
-    static func workspace(_ id: UUID) -> ReaderLibraryPresentation {
-        let presentation = reader(id.uuidString)
-        if presentation.workspaceID != id { presentation.workspaceID = id }
-        return presentation
     }
     #endif
 
@@ -488,18 +489,10 @@ struct ReaderLibraryView: View {
         #endif
     }
 
-    private var libraryPresentation: ReaderLibraryPresentation {
-        #if os(iOS)
-        ReaderLibraryPresentation.workspace(presentation.workspaceID)
-        #else
-        .shared
-        #endif
-    }
-
     private func revealLibrary() {
         #if os(iOS)
         saveReadingPositionsBeforeSuspension()
-        openWindow(id: ReaderWindow.libraryID, value: presentation.workspaceID)
+        openWindow(id: ReaderWindow.libraryID, value: ReaderWindow.libraryWorkspaceID)
         #else
         openWindow(id: ReaderWindow.libraryID)
         #endif
@@ -1432,7 +1425,7 @@ struct ReaderLibraryView: View {
 
     private func openSavedNote(_ id: UUID) {
         if isReadingWindow {
-            libraryPresentation.enqueue(.note(id, account: cloud.libraryRevision))
+            ReaderLibraryPresentation.shared.enqueue(.note(id, account: cloud.libraryRevision))
             revealLibrary()
             return
         }
@@ -1974,7 +1967,7 @@ struct ReaderLibraryView: View {
 
     private func showPARA(_ member: ReaderPARA.Member?) {
         if isReadingWindow {
-            libraryPresentation.enqueue(.para(member, account: cloud.libraryRevision))
+            ReaderLibraryPresentation.shared.enqueue(.para(member, account: cloud.libraryRevision))
             revealLibrary()
             return
         }
@@ -2143,8 +2136,7 @@ struct ReaderLibraryView: View {
     }
 
     private func route(_ request: ReaderLibraryPresentation.ReadingRequest, for book: ReaderBook) {
-        ReaderLibraryPresentation.route(request, for: book, account: cloud.libraryRevision,
-                                        workspaceID: presentation.workspaceID, using: openWindow)
+        ReaderLibraryPresentation.route(request, for: book, account: cloud.libraryRevision, using: openWindow)
     }
 
     private func revalidateActiveCitation(in books: [ReaderBook]) {
@@ -2504,14 +2496,7 @@ struct ReaderLibraryView: View {
             error = ReaderFailure.invalidCloudData.localizedDescription
             return
         }
-        let request = ReaderHandoffRequest(payload: payload, account: cloud.libraryRevision)
-        if usesReadingWindows {
-            let id = ReaderWindow.bookID(payload.generation, account: request.account)
-            ReaderLibraryPresentation.deliver(.handoff(request), to: id, workspaceID: presentation.workspaceID,
-                                              using: openWindow)
-        } else {
-            presentation.enqueue(.handoff(request))
-        }
+        presentation.routeHandoff(payload, account: cloud.libraryRevision, using: usesReadingWindows ? openWindow : nil)
     }
 
     private func openHandoff(_ request: ReaderHandoffRequest) async {

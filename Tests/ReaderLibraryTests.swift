@@ -2494,6 +2494,14 @@ struct ReaderLibraryTests {
     private static func checkReaderWindowIDs() {
         checkReaderHandoff()
         precondition(ReaderWindow.libraryID != ReaderWindow.readingGroupID)
+        var sessions = ReaderWindow.LibrarySessions()
+        precondition(sessions.claim("library", open: ["library"]) == "library")
+        // Restoring a second scene must retain the existing (possibly backgrounded) library.
+        let open: Set<String> = ["library", "duplicate", "pdf", "epub"]
+        precondition(sessions.claim("duplicate", open: open) == "library")
+        precondition(sessions.claim("library", open: open) == "library")
+        precondition(sessions.claim("reopened", open: ["pdf", "epub", "reopened"]) == "reopened")
+        precondition(sessions.claim("other", open: ["reopened", "other"]) == "reopened")
         for format in ReaderFormat.allCases {
             let ext = format.rawValue.uppercased()
             let url = URL(fileURLWithPath: "/tmp/Book." + ext)
@@ -2509,6 +2517,8 @@ struct ReaderLibraryTests {
         let scope = ReaderBookGeneration(bookID: String(repeating: "a", count: 64), number: 0)
         let id = ReaderWindow.bookID(scope, account: account)
         precondition(id == ReaderWindow.bookID(scope, account: account))
+        let another = ReaderBookGeneration(bookID: String(repeating: "b", count: 64), number: 0)
+        precondition(id != ReaderWindow.bookID(another, account: account))
         precondition(id != ReaderWindow.bookID(scope, account: UUID()))
         precondition(id != ReaderWindow.bookID(.init(bookID: scope.bookID, number: 1), account: account))
     }

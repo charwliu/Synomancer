@@ -2,6 +2,20 @@ import Foundation
 
 enum ReaderWindow {
     static let libraryID = "reader-library"
+    // Preserve the UUID scene value type used by earlier iPad releases.
+    static let libraryWorkspaceID = UUID(uuidString: "2A5E0D46-0A46-4E3D-8A2D-B0648EAE0BF7")!
+
+    struct LibrarySessions {
+        private(set) var owner: String?
+
+        // A suspended session still owns the library until iPadOS discards it.
+        mutating func claim(_ session: String, open: Set<String>) -> String {
+            if let owner, open.contains(owner) { return owner }
+            owner = session
+            return session
+        }
+    }
+
     // Keep the existing SwiftUI scene identifier for all standalone readers.
     static let readingGroupID = "reader-ebooks"
 

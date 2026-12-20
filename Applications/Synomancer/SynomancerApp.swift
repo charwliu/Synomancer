@@ -100,11 +100,16 @@ struct SynomancerApp: App {
 
 #elseif os(iOS)
         WindowGroup(id: ReaderWindow.libraryID, for: UUID.self) { $id in
-            ReaderWorkspaceScene(presentation: ReaderLibraryPresentation.workspace(id))
+            ReaderWorkspaceScene()
+                .onAppear {
+                    if UIDevice.current.userInterfaceIdiom == .pad, id != ReaderWindow.libraryWorkspaceID {
+                        id = ReaderWindow.libraryWorkspaceID
+                    }
+                }
                 .appInterfaceLocale()
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         } defaultValue: {
-            UUID()
+            ReaderWindow.libraryWorkspaceID
         }
         .handlesExternalEvents(matching: ["*"])
         .environment(\.locale, locale)
@@ -146,22 +151,70 @@ struct SynomancerApp: App {
 #if os(iOS)
 private struct ReaderDocumentScene: View {
     let id: String?
-    @State private var fallbackWorkspaceID = UUID()
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
 
     var body: some View {
-        // A restored scene ID alone cannot renew account or file access. Keep the
-        // fallback workspace queue separate from requests for this document.
+        // A restored scene ID alone cannot renew account or file access.
         if let id, let presentation = ReaderLibraryPresentation.existingReader(id) {
             ReaderLibraryView(presentation: presentation, readingWindowID: id)
+        } else if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
+            ProgressView().task {
+                openWindow(id: ReaderWindow.libraryID, value: ReaderWindow.libraryWorkspaceID)
+                dismissWindow()
+            }
         } else {
-            ReaderWorkspaceScene(presentation: ReaderLibraryPresentation.workspace(fallbackWorkspaceID))
+            ReaderWorkspaceScene()
+        }
+    }
+}
+
+// System-created and restored windows can bypass openWindow(value:). Only the
+// owner mounts the library and consumes its shared file and navigation queues.
+private struct LibrarySessionProbe: UIViewRepresentable {
+    let admitted: () -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.admitted = admitted
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        private static var sessions = ReaderWindow.LibrarySessions()
+        var admitted: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let scene = window?.windowScene else { return }
+            Task { @MainActor [weak self] in
+                guard let self, window?.windowScene === scene, let admitted else { return }
+                self.admitted = nil
+                let app = UIApplication.shared
+                let session = scene.session
+                let open = app.openSessions
+                let owner = Self.sessions.claim(session.persistentIdentifier, open: Set(open.map(\.persistentIdentifier)))
+                guard owner != session.persistentIdentifier,
+                      let existing = open.first(where: { $0.persistentIdentifier == owner }) else {
+                    admitted()
+                    return
+                }
+                app.activateSceneSession(for: .init(session: existing))
+                app.requestSceneSessionDestruction(session, options: nil, errorHandler: nil)
+            }
         }
     }
 }
 
 private struct ReaderWorkspaceScene: View {
     @Environment(\.scenePhase) private var scenePhase
-    let presentation: ReaderLibraryPresentation
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @State private var ownsLibrary = false
+    private let presentation = ReaderLibraryPresentation.shared
     @State private var showingLibrary = false
     @State private var showingChat = false
     @State private var queuedBooks: [ReaderImportSource] = []
@@ -169,18 +222,17 @@ private struct ReaderWorkspaceScene: View {
     var body: some View {
         Group {
             if UIDevice.current.userInterfaceIdiom == .pad {
-                ReaderLibraryView(onOpenChat: { showingChat = true }, presentation: presentation)
-                    .fullScreenCover(isPresented: $showingChat, onDismiss: enqueueQueuedBooks) {
-                        ApplicationEntry()
-                            .safeAreaInset(edge: .top, spacing: 0) {
-                                HStack {
-                                    Button("Library", systemImage: "chevron.left") { showingChat = false }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                            }
-                    }
+                if ownsLibrary || !supportsMultipleWindows {
+                    library
+                } else {
+                    ProgressView()
+                        .background(LibrarySessionProbe { ownsLibrary = true })
+                        .onContinueUserActivity(ReaderHandoff.activityType) { activity in
+                            guard let payload = ReaderHandoff(activity: activity) else { return }
+                            presentation.routeHandoff(payload, account: ReaderCloudController.shared.libraryRevision,
+                                                      using: openWindow)
+                        }
+                }
             } else {
                 ApplicationEntry()
                     .fullScreenCover(isPresented: $showingLibrary) {
@@ -189,13 +241,25 @@ private struct ReaderWorkspaceScene: View {
             }
         }
         .onOpenURL(perform: openBookInLibrary)
-        .onDisappear {
-            ReaderLibraryPresentation.closeReader(presentation.workspaceID.uuidString, presentation: presentation)
-        }
         .task { await LocalChatAPIServer.shared.restore() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { ReaderCloudController.shared.requestSync() }
         }
+    }
+
+    private var library: some View {
+        ReaderLibraryView(onOpenChat: { showingChat = true }, presentation: presentation)
+            .fullScreenCover(isPresented: $showingChat, onDismiss: enqueueQueuedBooks) {
+                ApplicationEntry()
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        HStack {
+                            Button("Library", systemImage: "chevron.left") { showingChat = false }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                    }
+            }
     }
 
     private func openBookInLibrary(_ url: URL) {
