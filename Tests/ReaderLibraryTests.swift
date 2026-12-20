@@ -158,6 +158,15 @@ struct ReaderLibraryTests {
             try checkPDFLabelSelection(sample: sample)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-annotation-snapshots" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let original = root.appending(path: "First.pdf")
+            try makePDF(original, pages: 2)
+            try await checkPDFAnnotationSnapshots(in: root, original: original)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-annotation-sidebar" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -3470,7 +3479,7 @@ struct ReaderLibraryTests {
                 var selected: Int?
                 // The viewport may still report the preceding page when the last hit is visible.
                 for (forward, expected) in [(true, last), (true, first), (false, last), (true, first), (true, pages[1])] {
-                    guard let target = ReaderPDFMatchNavigation.next(in: pages, selected: selected, visible: last - 1, forward: forward),
+                    guard let target = ReaderPDFMatchNavigation.next(in: pages, id: \.self, selected: selected, visible: last - 1, forward: forward),
                           target == expected, let page = pdf.page(at: target),
                           let hit = results[target]?.first, let selection = ReaderPDFNativeSearch.selection(for: hit, on: page) else {
                         throw ReaderFailure.storage("Could not resolve the indexed PDF selection")
@@ -3504,6 +3513,21 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFSearchWrap(in root: URL) async throws {
+        // Compare against the navigation rules even if a new query removed the selected page.
+        for hits in [[], [3], [1, 3, 7, 9]] as [[Int]] {
+            for selected: Int? in [nil, 0, 1, 3, 6, 9, 10] {
+                for visible in 0...10 {
+                    let pivot = selected.flatMap { hits.contains($0) ? $0 : nil } ?? visible
+                    let next = hits.first { $0 > pivot } ?? hits.first
+                    let previous = hits.last { $0 < pivot } ?? hits.last
+                    precondition(ReaderPDFMatchNavigation.next(in: hits, id: \.self, selected: selected,
+                                                               visible: visible, forward: true) == next)
+                    precondition(ReaderPDFMatchNavigation.next(in: hits, id: \.self, selected: selected,
+                                                               visible: visible, forward: false) == previous)
+                }
+            }
+        }
+
         _ = NSApplication.shared
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = root.appending(path: "Search Wrap.pdf")
@@ -6292,8 +6316,8 @@ struct ReaderLibraryTests {
         doc.page(at: 0)!.addAnnotation(ReaderPDFAnnotations.annotation(for: square)!)
         let note = marks.first { $0.kind == .note }!
         doc.page(at: 0)!.addAnnotation(ReaderPDFAnnotations.annotation(for: note)!)
-        let completed = ReaderPDFAnnotations.reviewsForExport([square, note], pages: pages, defaults: [:])
-        let bytes = try ReaderPDFAnnotations.committedRepresentation(of: doc, pages: pages, provisional: [],
+        let completed = ReaderPDFAnnotations.reviewsForExport([square, note], order: .init(pages), defaults: [:])
+        let bytes = try ReaderPDFAnnotations.committedRepresentation(of: doc, order: .init(pages), provisional: [],
                                                                      replacingWith: [], reviews: completed)
         let imported = PDFDocument(data: bytes)!
         let page = imported.page(at: 0)!
@@ -6304,15 +6328,15 @@ struct ReaderLibraryTests {
         precondition(review.states[target] == .init(completed: true, author: square.reviewer, date: date))
         var reopened = square
         reopened.completed = false
-        let open = ReaderPDFAnnotations.reviewsForExport([reopened], pages: pages, defaults: [:])
-        let reopenedBytes = try ReaderPDFAnnotations.committedRepresentation(of: imported, pages: pages, provisional: [],
+        let open = ReaderPDFAnnotations.reviewsForExport([reopened], order: .init(pages), defaults: [:])
+        let reopenedBytes = try ReaderPDFAnnotations.committedRepresentation(of: imported, order: .init(pages), provisional: [],
                                                                              replacingWith: [], reviews: open)
         let reopenedPDF = PDFDocument(data: reopenedBytes)!
         let reloaded = ReaderPDFAnnotations.originals(on: reopenedPDF.page(at: 0)!, index: 0, scope: book.generation).map(\.mark)
         precondition(reloaded.count == 2 && reloaded.first { $0.kind == .rectangle }?.completed == false)
         let reopenedReview = ReaderPDFAnnotations.reviewReplies(on: reopenedPDF.page(at: 0)!)
         precondition(reopenedReview.parents.count == 1)
-        let flatBytes = try ReaderPDFAnnotations.committedRepresentation(of: doc, pages: pages, provisional: [],
+        let flatBytes = try ReaderPDFAnnotations.committedRepresentation(of: doc, order: .init(pages), provisional: [],
             replacingWith: [], options: [.burnInAnnotationsOption: true], reviews: completed)
         precondition(PDFDocument(data: flatBytes)?.page(at: 0)?.annotations.isEmpty == true)
         let secondSource = root.appending(path: "Second review source.pdf")
@@ -6607,7 +6631,7 @@ struct ReaderLibraryTests {
         let index = min(3, ids.count - 1)
         let count = pdf.outlineRoot?.numberOfChildren ?? 0
         print("Testing outline addition on \(ids.count) pages with \(count) top-level entries")
-        try ReaderPDFAnnotations.writeSnapshot(pdf, to: input, pages: ids, manifest: [], formSource: source)
+        try ReaderPDFAnnotations.writeSnapshot(pdf, to: input, order: .init(ids), manifest: [], formSource: source)
         let edit = try await library.queuePDFEdit(.outline(.add(label: title, pageID: ids[index])), input: input,
                                                   inserted: nil, scope: book.generation, expectedParent: nil, pages: ids)
         print("Queued outline addition")
@@ -7495,7 +7519,7 @@ struct ReaderLibraryTests {
             try await library.applyPDFMarkEdits([.init(before: mark, after: moved)], for: legacy.id)
             movedMarks.append(moved)
         }
-        let reviews = ReaderPDFAnnotations.reviewsForExport(movedMarks, pages: pages, defaults: [:])
+        let reviews = ReaderPDFAnnotations.reviewsForExport(movedMarks, order: .init(pages), defaults: [:])
         let bytes = try ReaderPDFExportData.representation(of: target, reviews: reviews)
         if let exportedTo { try bytes.write(to: exportedTo) }
         let exported = PDFDocument(data: bytes)!
@@ -7702,7 +7726,7 @@ struct ReaderLibraryTests {
         precondition(manifest.count == 2 && manifest.first { $0.id == updated.id }?.version == edited.version)
         let url = try await restarted.file(for: committed)
         guard let pdf = PDFDocument(url: url) else { preconditionFailure("Missing prepared file") }
-        let baked = ReaderPDFAnnotations.detachSnapshot(manifest, from: pdf, pages: committed.pages)
+        let baked = ReaderPDFAnnotations.detachSnapshot(manifest, from: pdf, order: .init(committed.pages))
         precondition(baked[updated.id]?.contents == updated.contents && baked[retained.id]?.contents == retained.contents)
         precondition(pdf.page(at: 1)?.annotations.allSatisfy { $0.contents != updated.contents } == true)
         let afterDelete = try await restarted.pendingCloudChanges()
@@ -7728,7 +7752,7 @@ struct ReaderLibraryTests {
         func verifyExport(_ presentation: ReaderPDFAnnotationPresentation, from source: URL,
                           expectedFirst: String?) throws {
             guard let document = PDFDocument(url: source) else { throw ReaderFailure.unsupportedPDFEdit }
-            let detached = ReaderPDFAnnotations.detachSnapshot(manifest, from: document, pages: committed.pages)
+            let detached = ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: .init(committed.pages))
             let provisional = manifest.filter { presentation.waitingFor.contains($0.id) }
             for item in provisional {
                 let index = committed.pages.firstIndex(of: item.pageID)!
@@ -7743,7 +7767,7 @@ struct ReaderLibraryTests {
             field.fieldName = "SnapshotExportValue"
             field.widgetStringValue = "Current form text"
             document.page(at: 0)?.addAnnotation(field)
-            let bytes = try ReaderPDFAnnotations.committedRepresentation(of: document, pages: committed.pages,
+            let bytes = try ReaderPDFAnnotations.committedRepresentation(of: document, order: .init(committed.pages),
                 provisional: provisional, replacingWith: presentation.committedWhileWaiting, formSource: source)
             guard let exported = PDFDocument(data: bytes), let first = exported.page(at: 0), let second = exported.page(at: 1) else {
                 throw ReaderFailure.unsupportedPDFEdit
@@ -7756,7 +7780,7 @@ struct ReaderLibraryTests {
                 precondition(live.count == 1 && live.first === temporary && temporary.contents == updated.contents)
                 let wrongPage = ReaderPDFEmbeddedAnnotation(id: entry.id, pageID: committed.pages[0], version: entry.version)
                 do {
-                    _ = try ReaderPDFAnnotations.committedRepresentation(of: document, pages: committed.pages,
+                    _ = try ReaderPDFAnnotations.committedRepresentation(of: document, order: .init(committed.pages),
                         provisional: [wrongPage], replacingWith: presentation.committedWhileWaiting, formSource: source)
                     preconditionFailure("A provisional annotation manifest with the wrong page was exported")
                 } catch ReaderFailure.unsupportedPDFEdit {}
@@ -7812,7 +7836,7 @@ struct ReaderLibraryTests {
         let rebased = try contents.catalog.restoring(generations: [book.id: 1])
         guard let newRevision = rebased.revisions.first, let newManifest = newRevision.embeddedAnnotations,
               let sameFile = PDFDocument(url: url) else { preconditionFailure("Missing restored manifest") }
-        let rebasedBaked = ReaderPDFAnnotations.detachSnapshot(newManifest, from: sameFile, pages: newRevision.pages)
+        let rebasedBaked = ReaderPDFAnnotations.detachSnapshot(newManifest, from: sameFile, order: .init(newRevision.pages))
         precondition(rebasedBaked.count == 2 && rebasedBaked[updated.id] == nil)
         precondition(rebased.records.filter { $0.kind == .pdfMark }.allSatisfy { record in
             newManifest.contains { $0.id == record.id }
@@ -36445,7 +36469,7 @@ struct ReaderLibraryTests {
         }
         guard let from = ids.indices.first(where: { link(in: pdf, from: $0) != nil }),
               let to = link(in: pdf, from: from) else { preconditionFailure("Expected a chapter link") }
-        let bytes = try ReaderPDFAnnotations.committedRepresentation(of: pdf, pages: ids, provisional: [],
+        let bytes = try ReaderPDFAnnotations.committedRepresentation(of: pdf, order: .init(ids), provisional: [],
                                                                      replacingWith: [], formSource: source)
         guard case .extracted(let copy) = try await ReaderPDFEditing.exportPages(
             .extract([ids[from], ids[to]]), source: bytes, pageIDs: ids
@@ -36455,7 +36479,7 @@ struct ReaderLibraryTests {
 
         let input = root.appending(path: "Input.pdf")
         let insertion = root.appending(path: "Append.pdf")
-        try ReaderPDFAnnotations.writeSnapshot(pdf, to: input, pages: ids, manifest: [], formSource: source)
+        try ReaderPDFAnnotations.writeSnapshot(pdf, to: input, order: .init(ids), manifest: [], formSource: source)
         try ReaderPDFExportData.writeSnapshot(of: pair, to: insertion)
         let edit = try await library.queuePDFEdit(.insert(after: ids.last!), input: input, inserted: insertion,
                                                   scope: book.generation, expectedParent: nil, pages: ids)
@@ -37089,7 +37113,7 @@ struct ReaderLibraryTests {
             _ = rule.update(fields, previous: &previous)
             precondition(first.widgetStringValue == amount && result.widgetStringValue == total)
             let snapshot = root.appending(path: "Filled-\(position).pdf")
-            try ReaderPDFAnnotations.writeSnapshot(document, to: snapshot, pages: pages, manifest: [],
+            try ReaderPDFAnnotations.writeSnapshot(document, to: snapshot, order: .init(pages), manifest: [],
                                                    formSource: document.documentURL)
             if position == 0 {
                 do {
@@ -37312,7 +37336,7 @@ struct ReaderLibraryTests {
         fields[2].buttonWidgetState = .onState
         let pages = ReaderPDFAnchor.originalPages(count: document.pageCount)
         let edited = root.appending(path: "Form Snapshot.pdf")
-        try ReaderPDFAnnotations.writeSnapshot(document, to: edited, pages: pages, manifest: [], formSource: original)
+        try ReaderPDFAnnotations.writeSnapshot(document, to: edited, order: .init(pages), manifest: [], formSource: original)
         let edit = try await library.queuePDFEdit(.saveForm, input: edited, inserted: nil, scope: book.generation,
                                                   expectedParent: nil, pages: pages)
         let revision = try await library.commitPDFEdit(edit).revision
@@ -37592,7 +37616,7 @@ struct ReaderLibraryTests {
                                 bounds: .init(x: 105, y: 66, width: 24, height: 24), kind: .note, contents: "New note")
         page.addAnnotation(ReaderPDFAnnotations.annotation(for: new)!)
         let input = try ReaderPDFAnnotations.committedRepresentation(
-            of: document, pages: pages, provisional: [], replacingWith: [], formSource: source,
+            of: document, order: .init(pages), provisional: [], replacingWith: [], formSource: source,
             originalNotes: .init(file: source, pages: pages, scope: scope))
         let text = ReaderPDFRecognizedLine(pageID: pages[0], text: "Scanned text", bounds: .init(x: 20, y: 150, width: 90, height: 15))
         let result = try ReaderPDFTextLayer.write(into: input, lines: [0: [text]])

@@ -1490,15 +1490,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let onPrimaryPage = layout.chapter.spineIndex == section
         guard let candidate = onPrimaryPage ? layout : visibleContinuation?.layout,
               candidate.chapter.spineIndex == section else { return false }
+        return bookmarkOffset(location, in: candidate, page: onPrimaryPage ? pageIndex : 0) != nil
+    }
+
+    private func bookmarkOffset(_ location: ReaderLocation, in layout: ReaderEPUBLayout, page: Int) -> Int? {
         let offset: Int
-        if let exact = resolved(location, in: candidate.chapter) {
+        if let exact = resolved(location, in: layout.chapter) {
             offset = exact.offset
         } else if let fraction = location.sectionProgression, (0...1).contains(fraction) {
-            offset = Int((fraction * Double(candidate.chapter.text.length)).rounded())
+            offset = Int((fraction * Double(layout.chapter.text.length)).rounded())
         } else {
-            return false
+            return nil
         }
-        return candidate.pageIndex(forLogicalOffset: offset) == (onPrimaryPage ? pageIndex : 0)
+        return layout.pageIndex(forLogicalOffset: offset) == page ? offset : nil
     }
 
     func bookmarkLocation(for leaf: ReaderEPUBLayout.BookmarkLeaf, in layout: ReaderEPUBLayout) -> ReaderLocation? {
@@ -1534,10 +1538,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 for leaf in leaves where leaf.section == section { result[leaf, default: []].insert(bookmark.id) }
                 continue
             }
-            guard let offset = resolved(location, in: chapter)?.offset
-                ?? location.sectionProgression.flatMap({ fraction in
-                    (0...1).contains(fraction) ? Int((fraction * Double(chapter.text.length)).rounded()) : nil
-                }), layout.pageIndex(forLogicalOffset: offset) == page else { continue }
+            guard let offset = bookmarkOffset(location, in: layout, page: page) else { continue }
             for leaf in leaves where leaf.section == section && offset >= leaf.start {
                 if offset < leaf.end || offset == leaf.end && leaf.end == chapter.text.length {
                     result[leaf, default: []].insert(bookmark.id)

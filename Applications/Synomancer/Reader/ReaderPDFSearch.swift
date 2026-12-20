@@ -2,15 +2,28 @@ import Foundation
 import PDFKit
 
 enum ReaderPDFMatchNavigation {
-    // A continuous or two-page viewport can report a different page from the selected hit.
-    static func next(in pages: [Int], selected: Int?, visible: Int, forward: Bool) -> Int? {
+    // One row per matching page in increasing page order. Prefer the selected
+    // hit over the viewport, which can report the other half of a spread.
+    static func next<Page>(in pages: [Page], id: KeyPath<Page, Int>, selected: Int?,
+                           visible: Int, forward: Bool) -> Page? {
         guard !pages.isEmpty else { return nil }
-        if let selected, let index = pages.firstIndex(of: selected) {
-            let offset = forward ? 1 : pages.count - 1
-            return pages[(index + offset) % pages.count]
+        func lowerBound(_ page: Int) -> Int {
+            var low = 0, high = pages.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if pages[mid][keyPath: id] < page { low = mid + 1 } else { high = mid }
+            }
+            return low
         }
-        return forward ? (pages.first { $0 > visible } ?? pages.first)
-                       : (pages.last { $0 < visible } ?? pages.last)
+        var pivot = selected ?? visible
+        var index = lowerBound(pivot)
+        if pivot != visible, index == pages.count || pages[index][keyPath: id] != pivot {
+            pivot = visible
+            index = lowerBound(pivot)
+        }
+        if !forward { return index == 0 ? pages.last : pages[index - 1] }
+        if index < pages.count, pages[index][keyPath: id] == pivot { index += 1 }
+        return index == pages.count ? pages.first : pages[index]
     }
 
     // PDFKit sometimes gives an offscreen page a valid text range but empty bounds.

@@ -1070,27 +1070,34 @@ enum ReaderPDFAnnotations {
                              kind: .textBox, contents: text, textStyle: style)
     }
 
-    static func writeSnapshot(_ document: PDFDocument, to url: URL, pages: [String],
+    static func writeSnapshot(_ document: PDFDocument, to url: URL, order: ReaderPDFPageOrder,
                               manifest: [ReaderPDFEmbeddedAnnotation], formSource: URL? = nil,
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
         try ReaderPDFExportData.writeSnapshot(of: document, to: url, formSource: formSource, insertedPages: insertedPages)
         guard !manifest.isEmpty else { return }
-        guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: pages),
+        guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
               let written = PDFDocument(url: url), written.pageCount == document.pageCount
         else { throw ReaderFailure.unsupportedPDFEdit }
 
         // PDFKit can drop /NM when serializing pages that have been reordered.
-        let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0) })
         var repairs: [Int: [Int: String]] = [:]
         var repairedAnnotations: [String: PDFAnnotation] = [:]
         for (pageID, entries) in Dictionary(grouping: manifest, by: \.pageID) {
-            guard let index = indices[pageID], let page = written.page(at: index),
+            guard let index = order.indices[pageID], let page = written.page(at: index),
                   let sourcePage = document.page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
             let actual = page.annotations
+            let existingNames = Set(actual.compactMap { $0.value(forAnnotationKey: .name) as? String })
+            let missing = entries.filter { !existingNames.contains($0.name) }
+            guard !missing.isEmpty else { continue }
             let expected = sourcePage.annotations
-            for item in entries where !actual.contains(where: { $0.value(forAnnotationKey: .name) as? String == item.name }) {
-                guard let position = expected.firstIndex(where: { $0.value(forAnnotationKey: .name) as? String == item.name })
-                else { throw ReaderFailure.unsupportedPDFEdit }
+            var positions: [String: Int] = [:]
+            for (index, annotation) in expected.enumerated() {
+                if let name = annotation.value(forAnnotationKey: .name) as? String, positions[name] == nil {
+                    positions[name] = index
+                }
+            }
+            for item in missing {
+                guard let position = positions[item.name] else { throw ReaderFailure.unsupportedPDFEdit }
                 let original = expected[position]
                 let matches = actual.indices.filter {
                     repairs[index]?[$0] == nil && actual[$0].value(forAnnotationKey: .name) == nil
@@ -1112,7 +1119,7 @@ enum ReaderPDFAnnotations {
             let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
             let repaired = try ReaderPDFExportData.restoringAnnotationNames(in: bytes, names: repairs)
             guard let proof = PDFDocument(data: repaired) else { throw ReaderFailure.unsupportedPDFEdit }
-            let checked = detachSnapshot(manifest, from: proof, pages: pages)
+            let checked = detachSnapshot(manifest, from: proof, order: order)
             guard checked.count == manifest.count, repairedAnnotations.allSatisfy({ id, original in
                 checked[id].map { sameAnnotation($0, original) } == true
             }) else { throw ReaderFailure.unsupportedPDFEdit }
@@ -1130,11 +1137,11 @@ enum ReaderPDFAnnotations {
     }
 
     static func detachSnapshot(_ manifest: [ReaderPDFEmbeddedAnnotation], from document: PDFDocument,
-                               pages: [String]) -> [String: PDFAnnotation] {
+                               order: ReaderPDFPageOrder) -> [String: PDFAnnotation] {
+        guard !manifest.isEmpty else { return [:] }
         var detached: [String: PDFAnnotation] = [:]
-        let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0) })
         for (pageID, entries) in Dictionary(grouping: manifest, by: \.pageID) {
-            guard let index = indices[pageID], let page = document.page(at: index) else { continue }
+            guard let index = order.indices[pageID], let page = document.page(at: index) else { continue }
             let ids = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.id) })
             for annotation in page.annotations {
                 guard let name = annotation.value(forAnnotationKey: .name) as? String,
@@ -1150,7 +1157,7 @@ enum ReaderPDFAnnotations {
         return detached
     }
 
-    static func committedRepresentation(of document: PDFDocument, pages: [String], provisional: [ReaderPDFEmbeddedAnnotation],
+    static func committedRepresentation(of document: PDFDocument, order: ReaderPDFPageOrder, provisional: [ReaderPDFEmbeddedAnnotation],
                                         replacingWith marks: [ReaderPDFMark], options: [PDFDocumentWriteOption: Any] = [:],
                                         formSource: URL? = nil, originalNotes: ReaderPDFOriginalNotes? = nil,
                                         authoredStamps: [String: AuthoredStamp] = [:],
@@ -1162,13 +1169,13 @@ enum ReaderPDFAnnotations {
         // PDFKit can retain removed annotations in the view's accessibility tree.
         let workspace = try ReaderBackupWorkspace()
         let source = workspace.directory.appending(path: "Source.pdf")
-        try writeSnapshot(document, to: source, pages: pages, manifest: provisional, formSource: formSource)
+        try writeSnapshot(document, to: source, order: order, manifest: provisional, formSource: formSource)
         guard let copy = PDFDocument(url: source), copy.pageCount == document.pageCount,
-              detachSnapshot(provisional, from: copy, pages: pages).count == provisional.count else {
+              detachSnapshot(provisional, from: copy, order: order).count == provisional.count else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         for mark in marks {
-            guard let index = ReaderPDFAnchor.index(in: pages, id: mark.pageID, legacyIndex: mark.pageIndex),
+            guard let index = order.index(for: mark),
                   let page = copy.page(at: index),
                   let annotation = self.annotation(for: mark, on: page, authoredStamp: authoredStamps[mark.id]) else { continue }
             page.addAnnotation(annotation)
@@ -1220,12 +1227,10 @@ enum ReaderPDFAnnotations {
         let date: Date?
     }
 
-    static func reviewsForExport(_ marks: [ReaderPDFMark], pages: [String], defaults: [String: Review]) -> [Int: [String: Review]] {
-        let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0) })
+    static func reviewsForExport(_ marks: [ReaderPDFMark], order: ReaderPDFPageOrder, defaults: [String: Review]) -> [Int: [String: Review]] {
         var result: [Int: [String: Review]] = [:]
         for mark in marks {
-            let page = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
-            guard let index = indices[page] else { continue }
+            guard let index = order.index(for: mark) else { continue }
             let original = defaults[mark.id]
             guard let completed = mark.completed ?? original?.completed else { continue }
             let matchingOriginal = original?.completed == completed ? original : nil

@@ -6115,8 +6115,8 @@ struct ReaderPDFView: View {
         }
         if canExtractText && !ocrResults.pages.counts.isEmpty {
             let scans = Dictionary(grouping: ocrResults.matches, by: \.pageID)
-            for (index, id) in pageIDs.enumerated() {
-                guard let first = ocrResults.pages.first[id] else { continue }
+            for (id, first) in ocrResults.pages.first {
+                guard let index = pageOrder.indices[id] else { continue }
                 counts[index, default: 0] += ocrResults.pages.counts[id] ?? 0
                 rows[index, default: []].append(contentsOf: (scans[id] ?? [first]).map(SearchResult.scan))
             }
@@ -6134,11 +6134,11 @@ struct ReaderPDFView: View {
     }
 
     private func stepSearch(_ pages: [SearchPage], forward: Bool, proxy: ScrollViewProxy) {
-        guard let target = ReaderPDFMatchNavigation.next(in: pages.map(\.id), selected: selectedSearchPage,
+        guard let target = ReaderPDFMatchNavigation.next(in: pages, id: \.id, selected: selectedSearchPage,
                                                          visible: pageIndex, forward: forward),
-              let result = pages.first(where: { $0.id == target })?.items.first else { return }
+              let result = target.items.first else { return }
         reveal(result)
-        proxy.scrollTo(target, anchor: .top)
+        proxy.scrollTo(target.id, anchor: .top)
     }
 
     private func searchPageControls(_ pages: [SearchPage], proxy: ScrollViewProxy) -> some View {
@@ -9873,7 +9873,7 @@ struct ReaderPDFView: View {
         chapterTitles = ReaderPDFChapterTitles(document: document)
         pageOrder = newOrder
         snapshotAnnotations = ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
-                                                                   from: document, pages: pageIDs)
+                                                                   from: document, order: newOrder)
         pendingSnapshotAnnotations = []
         committedWhileWaiting = []
         jumpHistory.retainPages(pageIDs)
@@ -11613,15 +11613,16 @@ struct ReaderPDFView: View {
             }
         }
         let provisional = (revision?.embeddedAnnotations ?? []).filter { pendingSnapshotAnnotations.contains($0.id) }
-        let reviews = ReaderPDFAnnotations.reviewsForExport(marks + committedWhileWaiting, pages: pageIDs,
+        let exportMarks = marks + committedWhileWaiting
+        let reviews = ReaderPDFAnnotations.reviewsForExport(exportMarks, order: pageOrder,
                                                             defaults: originalReviewStates)
-        let authoredNotes = (marks + committedWhileWaiting).filter { $0.isStickyNote && $0.nativeOriginID != nil }
+        let authoredNotes = exportMarks.filter { $0.isStickyNote && $0.nativeOriginID != nil }
         let originalNotes = authoredNotes.isEmpty ? nil : ReaderPDFOriginalNotes(
             file: file, pages: pageIDs, scope: book.generation,
             editedStyles: authoredNotes.reduce(into: [:]) { $0[$1.id] = $1.noteStyle },
             editedBounds: authoredNotes.reduce(into: [:]) { $0[$1.id] = $1.bounds })
         let representation = {
-            try ReaderPDFAnnotations.committedRepresentation(of: document, pages: self.pageIDs, provisional: provisional,
+            try ReaderPDFAnnotations.committedRepresentation(of: document, order: self.pageOrder, provisional: provisional,
                                                                replacingWith: self.committedWhileWaiting, options: options,
                                                                formSource: document.documentURL, originalNotes: originalNotes,
                                                                authoredStamps: self.authoredStamps, reviews: reviews)
@@ -11850,7 +11851,7 @@ struct ReaderPDFView: View {
         defer {
             for (page, annotation) in detached { page.addAnnotation(annotation) }
         }
-        try ReaderPDFAnnotations.writeSnapshot(document, to: url, pages: pageIDs, manifest: fallback,
+        try ReaderPDFAnnotations.writeSnapshot(document, to: url, order: pageOrder, manifest: fallback,
                                                formSource: document.documentURL)
     }
 

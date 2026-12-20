@@ -712,7 +712,7 @@ actor ReaderLibrary {
                   !document.isEncrypted, document.pageCount == revision.pages.count
             else { throw ReaderBackupError.invalidArchive }
             let manifest = revision.embeddedAnnotations ?? []
-            guard ReaderPDFAnnotations.detachSnapshot(manifest, from: document, pages: revision.pages).count == manifest.count
+            guard manifest.isEmpty || ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: .init(revision.pages)).count == manifest.count
             else { throw ReaderBackupError.invalidArchive }
         }
         let database = try store()
@@ -1960,10 +1960,11 @@ actor ReaderLibrary {
                 else { throw ReaderFailure.missingBook }
                 guard book.pdfRevisionID == expectedParent else { throw ReaderFailure.pdfRevisionChanged }
                 guard try database.pendingPDFEdits(for: scope.bookID).isEmpty else { throw ReaderFailure.pdfEditPending }
+                let order = ReaderPDFPageOrder(pages)
                 if !fallback.isEmpty {
                     guard let parent = expectedParent, let revision = try pdfRevision(parent, for: book.id),
                           Set(fallback).isSubset(of: Set(revision.embeddedAnnotations ?? [])),
-                          ReaderPDFEmbeddedAnnotation.valid(fallback, on: pages)
+                          ReaderPDFEmbeddedAnnotation.valid(fallback, on: order)
                     else { throw ReaderFailure.unsupportedPDFEdit }
                 }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -1982,7 +1983,7 @@ actor ReaderLibrary {
                                                          recoversInkOutsideBounds: book.nativePDFInkGeometryAdopted == true,
                                                          includesShapeGeometry: book.nativePDFShapeGeometryAdopted == true)
                 }
-                let manifest = try embedPDFAnnotations(in: document, pages: pages, scope: scope,
+                let manifest = try embedPDFAnnotations(in: document, order: order, scope: scope,
                                                        fallback: fallback, database: database, original: original)
                 var identity: ReaderFileIdentity
                 if manifest.isEmpty && fallback.isEmpty {
@@ -1990,7 +1991,7 @@ actor ReaderLibrary {
                 } else {
                     let annotated = directory.appending(path: "Annotated Input.pdf")
                     try withExtendedLifetime(original) {
-                        try ReaderPDFAnnotations.writeSnapshot(document, to: annotated, pages: pages, manifest: manifest)
+                        try ReaderPDFAnnotations.writeSnapshot(document, to: annotated, order: order, manifest: manifest)
                     }
                     try Self.syncPDFEditFile(annotated)
                     try FileManager.default.removeItem(at: inputTarget)
@@ -2040,25 +2041,24 @@ actor ReaderLibrary {
         }
     }
 
-    private func embedPDFAnnotations(in document: PDFDocument, pages: [String], scope: ReaderBookGeneration,
+    private func embedPDFAnnotations(in document: PDFDocument, order: ReaderPDFPageOrder, scope: ReaderBookGeneration,
                                      fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
                                      original: PDFDocument? = nil, excluding: Set<String> = [],
                                      didEmbed: (ReaderPDFMark) -> Void = { _ in })
         throws -> [ReaderPDFEmbeddedAnnotation] {
-        let embedded = ReaderPDFAnnotations.detachSnapshot(fallback, from: document, pages: pages)
+        let embedded = ReaderPDFAnnotations.detachSnapshot(fallback, from: document, order: order)
         let presentation = try pdfAnnotationPresentation(for: scope, embedded: fallback.filter { embedded[$0.id] != nil },
                                                          database: database)
-        let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0) })
         let authored = original.map { ReaderPDFAnnotations.originalStamps(in: $0, scope: scope) } ?? [:]
         var manifest = fallback.filter { presentation.waitingFor.contains($0.id) && !excluding.contains($0.id) }
         for item in manifest {
-            if let index = indices[item.pageID], let annotation = embedded[item.id] {
+            if let index = order.indices[item.pageID], let annotation = embedded[item.id] {
                 document.page(at: index)?.addAnnotation(annotation)
             }
         }
         for mark in presentation.marks where !excluding.contains(mark.id) {
             let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
-            guard let index = indices[pageID], let page = document.page(at: index),
+            guard let index = order.indices[pageID], let page = document.page(at: index),
                   let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, authoredStamp: authored[mark.id])
             else { continue }
             let version = try database.versionPDFAnnotation(mark.id)
@@ -2237,11 +2237,11 @@ actor ReaderLibrary {
             }
             insertedPages = repairs
         }
-        let pageIDs = Set(pages)
-        let manifest = (edit.embeddedAnnotations ?? []).filter { pageIDs.contains($0.pageID) }
+        let order = ReaderPDFPageOrder(pages)
+        let manifest = (edit.embeddedAnnotations ?? []).filter { order.indices[$0.pageID] != nil }
         // Copied PDFKit widgets can resolve their field names through the inserted document until serialization.
         if case .outline(.add(let label, let pageID, let after)) = edit.command, let outlineEntries,
-           let index = pages.firstIndex(of: pageID),
+           let index = order.indices[pageID],
            let data = try? ReaderPDFExportData.insertingOutline(in: input, title: label.trimmingCharacters(in: .whitespacesAndNewlines),
                                                                pageIndex: index, after: after, expected: outlineEntries) {
             try data.write(to: output, options: .atomic)
@@ -2249,7 +2249,7 @@ actor ReaderLibrary {
             try FileManager.default.copyItem(at: input, to: output)
         } else {
             try withExtendedLifetime(inserted) {
-                try ReaderPDFAnnotations.writeSnapshot(document, to: output, pages: pages, manifest: manifest,
+                try ReaderPDFAnnotations.writeSnapshot(document, to: output, order: order, manifest: manifest,
                                                        insertedPages: insertedPages)
             }
         }
@@ -2257,8 +2257,8 @@ actor ReaderLibrary {
         if let outlineEntries, outlineEntries != ReaderPDFEditing.outlineEntries(in: reopened) {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: pages),
-              ReaderPDFAnnotations.detachSnapshot(manifest, from: reopened, pages: pages).count == manifest.count
+        guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
+              ReaderPDFAnnotations.detachSnapshot(manifest, from: reopened, order: order).count == manifest.count
         else { throw ReaderFailure.unsupportedPDFEdit }
         let (hash, size) = try Self.hashBookFile(output)
         try Self.syncPDFEditFile(output)
@@ -2492,9 +2492,12 @@ actor ReaderLibrary {
               let document = PDFDocument(url: stage), !document.isEncrypted,
               document.pageCount == revision.pages.count else { throw ReaderFailure.invalidCloudData }
         let manifest = revision.embeddedAnnotations ?? []
-        guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: revision.pages),
-              ReaderPDFAnnotations.detachSnapshot(manifest, from: document, pages: revision.pages).count == manifest.count
-        else { throw ReaderFailure.invalidCloudData }
+        if !manifest.isEmpty {
+            let order = ReaderPDFPageOrder(revision.pages)
+            guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
+                  ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: order).count == manifest.count
+            else { throw ReaderFailure.invalidCloudData }
+        }
         try Task.checkCancellation()
         try FileManager.default.moveItem(at: stage, to: target)
         return target
@@ -2598,13 +2601,14 @@ actor ReaderLibrary {
                                                              includesShapeGeometry: current.nativePDFShapeGeometryAdopted == true)
                     }
                 }
+                let order = ReaderPDFPageOrder(pages)
                 var marks: [ReaderPDFMark] = []
-                _ = try embedPDFAnnotations(in: document, pages: pages, scope: book.generation,
+                _ = try embedPDFAnnotations(in: document, order: order, scope: book.generation,
                                             fallback: revision?.embeddedAnnotations ?? [], database: database,
                                             original: original, excluding: originalReviews.replies) {
                     marks.append($0)
                 }
-                for (page, states) in ReaderPDFAnnotations.reviewsForExport(marks, pages: pages, defaults: originalReviews.states) {
+                for (page, states) in ReaderPDFAnnotations.reviewsForExport(marks, order: order, defaults: originalReviews.states) {
                     reviews[pageOffset + page] = states
                 }
                 pageOffset += pages.count

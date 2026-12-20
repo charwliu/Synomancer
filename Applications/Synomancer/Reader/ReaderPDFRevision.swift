@@ -33,10 +33,16 @@ struct ReaderPDFEmbeddedAnnotation: Codable, Hashable, Sendable {
     }
 
     static func valid(_ entries: [Self], on pages: [String]) -> Bool {
-        let pageIDs = Set(pages)
-        return Set(entries.map(\.id)).count == entries.count
-            && Set(entries.map(\.name)).count == entries.count
-            && entries.allSatisfy { $0.isValid && pageIDs.contains($0.pageID) }
+        entries.isEmpty || valid(entries, on: ReaderPDFPageOrder(pages))
+    }
+
+    static func valid(_ entries: [Self], on order: ReaderPDFPageOrder) -> Bool {
+        var ids = Set<String>()
+        var names = Set<String>()
+        return entries.allSatisfy {
+            $0.isValid && order.indices[$0.pageID] != nil &&
+                ids.insert($0.id).inserted && names.insert($0.name).inserted
+        }
     }
 }
 
