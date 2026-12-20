@@ -287,7 +287,13 @@ struct ReaderPersonalNotesView: View {
                     .navigationSplitViewColumnWidth(min: 175, ideal: 220)
             } detail: {
                 if workspace.showsNotes {
-                    unifiedNotePane.navigationTitle(scopeTitle)
+                    unifiedNotePane
+                        .navigationTitle(scopeTitle)
+                        #if os(iOS)
+                        // The list and editor share this bar. A large list title
+                        // reserves an empty second row above the editor too.
+                        .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .automatic)
+                        #endif
                 } else {
                     workspace.libraryDetail
                 }
@@ -425,31 +431,31 @@ struct ReaderPersonalNotesView: View {
     }
 
     private func unifiedSidebar(_ workspace: ReaderUnifiedNotesWorkspace) -> some View {
-        ScrollViewReader { proxy in
-            List {
-                stickyLink
-                workspace.libraryNavigation
-                Section(isExpanded: $notesExpanded) {
-                    scopeRows
-                    DisclosureGroup(isExpanded: $notebooksExpanded) { notebookRows } label: {
-                        ReaderSidebarDisclosureLabel(title: "Notebooks", isExpanded: $notebooksExpanded)
+        sidebarWithHeader {
+            ScrollViewReader { proxy in
+                List {
+                    workspace.libraryNavigation
+                    Section(isExpanded: $notesExpanded) {
+                        scopeRows
+                        DisclosureGroup(isExpanded: $notebooksExpanded) { notebookRows } label: {
+                            ReaderSidebarDisclosureLabel(title: "Notebooks", isExpanded: $notebooksExpanded)
+                        }
+                        DisclosureGroup(isExpanded: $tagsExpanded) { tagRows } label: {
+                            ReaderSidebarDisclosureLabel(title: "Tags", isExpanded: $tagsExpanded)
+                        }
+                    } header: {
+                        ReaderSidebarDisclosureLabel(title: "Notes", isExpanded: $notesExpanded, isSectionHeader: true)
                     }
-                    DisclosureGroup(isExpanded: $tagsExpanded) { tagRows } label: {
-                        ReaderSidebarDisclosureLabel(title: "Tags", isExpanded: $tagsExpanded)
-                    }
-                } header: {
-                    ReaderSidebarDisclosureLabel(title: "Notes", isExpanded: $notesExpanded, isSectionHeader: true)
+                }
+                .onChange(of: sidebarCreation) { _, creation in
+                    if let creation { proxy.scrollTo(creation, anchor: .center) }
+                }
+                .onChange(of: workspace.creatingCollection) { _, creating in
+                    if creating { proxy.scrollTo(ReaderSidebarCreation.collection, anchor: .center) }
                 }
             }
-            .onChange(of: sidebarCreation) { _, creation in
-                if let creation { proxy.scrollTo(creation, anchor: .center) }
-            }
-            .onChange(of: workspace.creatingCollection) { _, creating in
-                if creating { proxy.scrollTo(ReaderSidebarCreation.collection, anchor: .center) }
-            }
+            .listStyle(.sidebar)
         }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) { newNoteButton }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if workspace.showsNotes { notesSyncStatus }
         }
@@ -461,30 +467,50 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
-    private var stickyLink: some View {
-        scopeLink(.stickies) { Label(stickyBoardTitle, systemImage: "note") }
+    private func sidebarWithHeader<Rows: View>(@ViewBuilder rows: () -> Rows) -> some View {
+        let selected = (workspace?.showsNotes ?? true) && scope == .stickies
+        return VStack(spacing: 0) {
+            newNoteButton
+            Button {
+                scope = .stickies
+                compactColumn = .content
+                workspace?.showNotes()
+            } label: {
+                Label(stickyBoardTitle, systemImage: "note")
+                    .labelStyle(.titleAndIcon)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .background(selected ? Color.accentColor.opacity(0.16) : Color.clear,
+                        in: .rect(cornerRadius: 8))
+            .padding(.horizontal, 10)
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("ReaderStickyNotes")
+            rows().clipped()
+        }
     }
 
     private var notesSidebar: some View {
-        ScrollViewReader { proxy in
-            List(selection: $scope) {
-                stickyLink
-                Button(action: returnToLibrary) {
-                    Label("Library", systemImage: "books.vertical")
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("ReturnToLibraryFromNotes")
+        sidebarWithHeader {
+            ScrollViewReader { proxy in
+                List(selection: $scope) {
+                    Button(action: returnToLibrary) {
+                        Label("Library", systemImage: "books.vertical")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("ReturnToLibraryFromNotes")
 
-                Section("Notes") { scopeRows }
-                Section("Notebooks") { notebookRows }
-                Section("Tags") { tagRows }
-            }
-            .onChange(of: sidebarCreation) { _, creation in
-                if let creation { proxy.scrollTo(creation, anchor: .center) }
+                    Section("Notes") { scopeRows }
+                    Section("Notebooks") { notebookRows }
+                    Section("Tags") { tagRows }
+                }
+                .onChange(of: sidebarCreation) { _, creation in
+                    if let creation { proxy.scrollTo(creation, anchor: .center) }
+                }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { newNoteButton }
         .safeAreaInset(edge: .bottom, spacing: 0) { notesSyncStatus }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ReaderSidebarFooter(isTrashSelected: scope == .recentlyDeleted, openTrash: openNotesTrash,
@@ -987,26 +1013,41 @@ struct ReaderPersonalNotesView: View {
     private func noteLinks(_ note: ReaderPersonalNote, matches: [ReaderNoteSearchHit]?) -> some View {
         if let matches {
             ForEach(matches) { hit in
+                noteLink(note, hit: hit)
+            }
+        } else {
+            noteLink(note)
+        }
+    }
+
+    private func noteLink(_ note: ReaderPersonalNote, hit: ReaderNoteSearchHit? = nil) -> some View {
+        Group {
+            if let hit {
                 Button { openSearchHit(hit, in: note) } label: {
                     noteRow(note, hit: hit)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .contextMenu { noteActions(note) }
+            } else if workspace != nil {
+                ReaderWorkspaceSidebarRow(selected: selection == note.id, action: {
+                    changeSelection(note.id)
+                    if selection == note.id { compactColumn = .detail }
+                }) {
+                    noteRow(note)
+                }
+            } else {
+                NavigationLink(value: note.id) { noteRow(note) }
             }
-        } else if workspace != nil {
-            ReaderWorkspaceSidebarRow(selected: selection == note.id, action: {
-                changeSelection(note.id)
-                if selection == note.id { compactColumn = .detail }
-            }) {
-                noteRow(note)
-            }
-            .contextMenu { noteActions(note) }
-        } else {
-            NavigationLink(value: note.id) { noteRow(note) }
-                .contextMenu { noteActions(note) }
         }
+        .contextMenu { noteActions(note) }
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                deleteNoteButton(note)
+            }
+        }
+        #endif
     }
 
     private func prepareInbox(_ note: ReaderPersonalNote, kind: ReaderLibrary.InboxAction.Kind) {
@@ -1084,6 +1125,10 @@ struct ReaderPersonalNotesView: View {
                 .disabled(note.notebookID == notebook.id)
             }
         }
+        deleteNoteButton(note)
+    }
+
+    private func deleteNoteButton(_ note: ReaderPersonalNote) -> some View {
         Button("Delete", systemImage: "trash", role: .destructive) {
             editOrganization { library in
                 try await drafts.flushBeforeAppend(to: note.id)

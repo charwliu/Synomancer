@@ -135,9 +135,6 @@ final class ReaderLibraryPresentation {
     static let shared = ReaderLibraryPresentation()
     var workspaceID = UUID()
     private var readers: [String: ReaderLibraryPresentation] = [:]
-    private var readingWindows: [String: Int] = [:]
-    private var lastReadingWindow: String?
-    var openBookCount: Int { readingWindows.values.reduce(0, +) }
     var requestsImportPicker = false
 
     static func reader(_ id: String) -> ReaderLibraryPresentation {
@@ -173,25 +170,13 @@ final class ReaderLibraryPresentation {
         reveal(id, using: openWindow)
     }
 
-    static func reveal(_ window: String, using openWindow: OpenWindowAction) {
-        shared.lastReadingWindow = window
+    private static func reveal(_ window: String, using openWindow: OpenWindowAction) {
         openWindow(id: ReaderWindow.readingGroupID, value: window)
-    }
-
-    static var windowToResume: String? {
-        if let window = shared.lastReadingWindow, shared.readingWindows[window] != nil { return window }
-        return shared.readingWindows.keys.sorted().first
-    }
-
-    static func updateOpenBooks(_ count: Int, in window: String) {
-        shared.readingWindows[window] = count > 0 ? count : nil
-        if count > 0 { shared.lastReadingWindow = window }
     }
 
     static func closeReader(_ id: String, presentation: ReaderLibraryPresentation) {
         guard shared.readers[id] === presentation else { return }
         shared.readers[id] = nil
-        updateOpenBooks(0, in: id)
     }
 
     #if os(iOS)
@@ -484,10 +469,6 @@ struct ReaderLibraryView: View {
 
     private var selection: ReaderTabs.Selection {
         snapshotRevision == cloud.libraryRevision ? tabState.selection : .library
-    }
-
-    private var openBookTabs: ReaderTabs {
-        snapshotRevision == cloud.libraryRevision ? readingTabs : ReaderTabs()
     }
 
     private var isReadingWindow: Bool { readingWindowID != nil }
@@ -826,7 +807,6 @@ struct ReaderLibraryView: View {
         #endif
         .onChange(of: readingTabs.books.count, initial: true) { previous, current in
             guard let readingWindowID else { return }
-            ReaderLibraryPresentation.updateOpenBooks(current, in: readingWindowID)
             if previous > 0, current == 0, directOpenTask == nil {
                 dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
             }
@@ -1202,7 +1182,6 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private var unifiedLibraryNavigation: some View {
-        resumeOpenBooksButton
         Section(isExpanded: $libraryExpanded) {
             libraryRows
             DisclosureGroup(isExpanded: $collectionsExpanded) { collectionRows } label: {
@@ -1226,31 +1205,6 @@ struct ReaderLibraryView: View {
         } header: {
             ReaderSidebarDisclosureLabel(title: "知识库", isExpanded: $knowledgeExpanded, isSectionHeader: true)
         }
-    }
-
-    private var resumeOpenBooksButton: some View {
-        let count = usesReadingWindows ? ReaderLibraryPresentation.shared.openBookCount : openBookTabs.books.count
-        return Button {
-            if usesReadingWindows {
-                guard let window = ReaderLibraryPresentation.windowToResume else { return }
-                ReaderLibraryPresentation.reveal(window, using: openWindow)
-            } else if let book = openBookTabs.bookToResume {
-                readingTabs.select(.book(book.id))
-            }
-        } label: {
-            HStack {
-                Label("\(count) Open Books", systemImage: "books.vertical.fill")
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .disabled(count == 0)
-        .accessibilityIdentifier("LibraryOpenBooks")
     }
 
     @ViewBuilder
