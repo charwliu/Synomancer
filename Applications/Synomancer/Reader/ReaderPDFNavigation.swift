@@ -432,6 +432,29 @@ private final class ReaderPDFAnnotationSurface: NSView {
 }
 #endif
 
+/// Scroll events can arrive faster than the display. Keep visual feedback at
+/// frame rate, but avoid publishing every intermediate point to Handoff and storage.
+struct ReaderPDFScrollFrames {
+    private var dirty = false
+    private var pendingPosition = false
+    private var lastCapture: CFTimeInterval?
+
+    mutating func schedule() { dirty = true }
+
+    mutating func next(at time: CFTimeInterval) -> (redraw: Bool, capture: Bool) {
+        guard dirty else {
+            let capture = pendingPosition
+            self = .init()
+            return (false, capture)
+        }
+        dirty = false
+        let capture = lastCapture.map { time - $0 >= 0.1 } ?? true
+        if capture { lastCapture = time }
+        pendingPosition = !capture
+        return (true, capture)
+    }
+}
+
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
     // PDFKit centers every page in a fixed-width column. Keep its row positions,
@@ -993,7 +1016,16 @@ final class ReaderPDFNavigationView: PDFView {
     private(set) var readingViewportIsActive = true
     var isRestoringReadingPage: Bool { pendingRestore != nil }
     private var observesPositionScroll = false
-    private var positionUpdateScheduled = false
+    private var scrollFrames = ReaderPDFScrollFrames()
+    private var scrollTask: Task<Void, Never>?
+    static let readingScrollCapture = Notification.Name("ReaderPDFReadingScrollCapture")
+
+    private func stopScrollFrames() {
+        scrollTask?.cancel()
+        scrollTask = nil
+        scrollFrames = .init()
+    }
+
     private weak var positionScrollView: ReaderPDFNativeScrollView?
     private var nativeVerticalIndicator = false
     #if os(macOS)
@@ -2698,6 +2730,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func observePositionScroll(_ enabled: Bool) {
+        if !enabled { stopScrollFrames() }
         observesPositionScroll = enabled
         bindPositionScroll()
         if enabled { prefetchPDFPages() } else { pageBuffer.reset() }
@@ -2761,7 +2794,6 @@ final class ReaderPDFNavigationView: PDFView {
 
     @objc private func positionBoundsChanged() {
         if displayMode == .twoUpContinuous { alignSpreads() }
-        updateAnnotationSurface(redraw: false)
         schedulePositionUpdate()
     }
     #else
@@ -2780,25 +2812,54 @@ final class ReaderPDFNavigationView: PDFView {
             updatePageDrag()
         }
         #endif
-        guard observesPositionScroll, !positionUpdateScheduled else { return }
-        positionUpdateScheduled = true
-        Task { [weak self] in
-            guard let self else { return }
-            positionUpdateScheduled = false
-            guard observesPositionScroll else { return }
-            #if os(iOS)
-            guard !isDraggingPageTurn else { return }
-            #endif
-            NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
-            #if os(macOS)
-            if fitMode == .width, pendingRestore == nil, !isFitting,
-               steppedContinuousPage == nil, let page = readingFocusPage {
-                if page !== currentFitReference { fitWidthIfNeeded(on: page) }
-                if fitWidthBeforeSidebarResize == nil { alignRestoredPage(page, at: nil) }
+        guard observesPositionScroll, window != nil else { return }
+        scrollFrames.schedule()
+        guard scrollTask == nil else { return }
+        // Display links can stop ticking when a window is occluded. Fit and
+        // restore must still run, so use the screen rate as a work budget.
+        #if os(macOS)
+        let fps = window?.screen?.maximumFramesPerSecond ?? 60
+        #else
+        let fps = window?.windowScene?.screen.maximumFramesPerSecond ?? 60
+        #endif
+        let interval = Duration.seconds(1.0 / Double(fps > 0 ? fps : 60))
+        scrollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let deadline = ContinuousClock.now.advanced(by: interval)
+                guard self?.updateScrollFrame() == true else { return }
+                try? await Task.sleep(until: deadline, clock: .continuous)
             }
-            refreshViewportHover?()
-            #endif
         }
+    }
+
+    private func updateScrollFrame() -> Bool {
+        let frame = scrollFrames.next(at: CACurrentMediaTime())
+        if !frame.redraw { scrollTask = nil }
+        publishScrollFrame(redraw: frame.redraw, capture: frame.capture)
+        return frame.redraw
+    }
+
+    private func publishScrollFrame(redraw: Bool, capture: Bool) {
+        #if os(iOS)
+        guard !isDraggingPageTurn else { return }
+        #else
+        if redraw { updateAnnotationSurface(redraw: false) }
+        #endif
+        // Sample the live viewport, including on the first idle frame. Never
+        // replay an old location after a page jump or a document change.
+        if capture {
+            NotificationCenter.default.post(name: Self.readingScrollCapture, object: self)
+        }
+        guard redraw else { return }
+        NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
+        #if os(macOS)
+        if fitMode == .width, pendingRestore == nil, !isFitting,
+           steppedContinuousPage == nil, let page = readingFocusPage {
+            if page !== currentFitReference { fitWidthIfNeeded(on: page) }
+            if fitWidthBeforeSidebarResize == nil { alignRestoredPage(page, at: nil) }
+        }
+        refreshViewportHover?()
+        #endif
     }
 
     var positionScrollMetrics: ReaderPDFScrollMetrics? {
@@ -3227,6 +3288,8 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        stopScrollFrames()
+        if window != nil { schedulePositionUpdate() }
         pageBuffer.reset()
         window?.acceptsMouseMovedEvents = true
         lastLayout = nil
@@ -3746,6 +3809,8 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        stopScrollFrames()
+        if window != nil { schedulePositionUpdate() }
         if window == nil { pageBuffer.reset(); cancelPageTurnDrag() }
         scheduleRestoreIfLaidOut()
     }

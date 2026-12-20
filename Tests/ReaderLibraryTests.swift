@@ -4948,6 +4948,24 @@ struct ReaderLibraryTests {
     }
 
     private static func checkPDFNavigation() {
+        var frames = ReaderPDFScrollFrames()
+        for _ in 0..<20 { frames.schedule() }
+        precondition(frames.next(at: 0) == (true, true))
+        for tick in 1...9 {
+            frames.schedule()
+            frames.schedule()
+            precondition(frames.next(at: Double(tick) / 100) == (true, false))
+        }
+        frames.schedule()
+        precondition(frames.next(at: 0.11) == (true, true))
+        frames.schedule()
+        precondition(frames.next(at: 0.12) == (true, false))
+        precondition(frames.next(at: 0.13) == (false, true))
+        precondition(frames.next(at: 0.14) == (false, false))
+        frames.schedule()
+        precondition(frames.next(at: 0.15) == (true, true))
+        print("PASS PDF scroll frame coalescing, periodic capture and final idle position")
+
         let viewport = CGSize(width: 800, height: 640)
         let tallRow = CGSize(width: 500, height: 800)
         precondition(ReaderPDFFitMode.width.factor(current: 1, row: tallRow, viewport: viewport) == 1.6)

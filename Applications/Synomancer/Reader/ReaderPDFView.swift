@@ -536,6 +536,24 @@ private struct ReaderPDFColorWheel: NSViewRepresentable {
 }
 #endif
 
+// Only overlay bodies observe per-frame geometry. The PDF host needs to
+// relayout when the scroll rail appears or disappears, not as its thumb moves.
+@MainActor @Observable
+private final class ReaderPDFScrollGeometry {
+    var metrics: ReaderPDFScrollMetrics? {
+        didSet {
+            if (metrics == nil) != (oldValue == nil) { hasMetrics = metrics != nil }
+        }
+    }
+    private(set) var hasMetrics = false
+    var corners: [Int: CGRect] = [:]
+}
+
+private struct ReaderPDFScrollOverlay<Content: View>: View {
+    let content: () -> Content
+    var body: some View { content() }
+}
+
 struct ReaderPDFView: View {
     let file: URL
     let book: ReaderBook
@@ -590,7 +608,7 @@ struct ReaderPDFView: View {
     @State private var waitingForFirstFrame = false
     @State private var chapterTitles: ReaderPDFChapterTitles?
     @State private var pageIndex = 0
-    @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
+    @State private var scrollGeometry = ReaderPDFScrollGeometry()
     #if os(macOS)
     @State private var menuResize: GridResizeRequest?
     @AppStorage("reader.pdf.gridShowsPageSize") private var gridShowsPageSize = false
@@ -603,7 +621,6 @@ struct ReaderPDFView: View {
     @State private var finishRevisionPreview: Task<Void, Never>?
     #endif
     @AppStorage("reader.pdf.showsFirstPageAlone") private var showsFirstPageAlone = false
-    @State private var bookmarkCorners: [Int: CGRect] = [:]
     @State private var password = ""
     @State private var locked = false
     @State private var invalidPassword = false
@@ -1706,8 +1723,7 @@ struct ReaderPDFView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView)) { _ in
             let metrics = pdfView.positionScrollMetrics
-            if positionScrollMetrics != metrics { positionScrollMetrics = metrics }
-            captureReadingScroll()
+            if scrollGeometry.metrics != metrics { scrollGeometry.metrics = metrics }
             refreshPageLinkHighlights()
             #if os(macOS)
             refreshSidebarPageBounds()
@@ -1716,6 +1732,9 @@ struct ReaderPDFView: View {
             #endif
             refreshBookmarkCorners()
             scheduleComparisonSync()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.readingScrollCapture, object: pdfView)) { _ in
+            captureReadingScroll()
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
             guard let positionWriter, event.object as? ReaderReadingPositionWriter === positionWriter else { return }
@@ -1894,7 +1913,7 @@ struct ReaderPDFView: View {
                 refreshBookmarkCornersAfterLayout()
             }
             #endif
-            .overlay { pageBookmarkMarkers }
+            .overlay { ReaderPDFScrollOverlay { pageBookmarkMarkers } }
             .onChange(of: pageIndex) { refreshBookmarkCornersAfterLayout() }
             .onChange(of: documentFingerprint) { refreshBookmarkCornersAfterLayout() }
             .onAppear(perform: refreshBookmarkCornersAfterLayout)
@@ -3206,7 +3225,7 @@ struct ReaderPDFView: View {
                     #if os(macOS)
                     .overlay(alignment: .trailing) {
                         if verticalPositionRailWidth > 0, let document {
-                            positionRail(for: document)
+                            ReaderPDFScrollOverlay { positionRail(for: document) }
                                 .frame(maxHeight: .infinity)
                                 .background {
                                     Color(nsColor: ReaderPDFNavigationView.readingBackgroundColor)
@@ -3237,13 +3256,13 @@ struct ReaderPDFView: View {
                     }
                     .overlay(alignment: .trailing) {
                         if showsPageEdgeControls, !usesCompactPositionFooter, !immersive, let document {
-                            positionRail(for: document)
+                            ReaderPDFScrollOverlay { positionRail(for: document) }
                         }
                     }
                     .overlay(alignment: .bottom) {
                         if (usesCompactPositionFooter || immersive),
                            let document, document.pageCount > 0 {
-                            compactPositionFooter(for: document, hidesWhenIdle: immersive)
+                            ReaderPDFScrollOverlay { compactPositionFooter(for: document, hidesWhenIdle: immersive) }
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
@@ -3277,7 +3296,7 @@ struct ReaderPDFView: View {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
         #endif
         let corners = pdfView.visibleBookmarkCorners(size: ReaderPageBookmarkButton.size)
-        if bookmarkCorners != corners { bookmarkCorners = corners }
+        if scrollGeometry.corners != corners { scrollGeometry.corners = corners }
     }
 
     #if os(macOS)
@@ -3625,8 +3644,8 @@ struct ReaderPDFView: View {
         #endif
         if available, isTabActive, !showingPages, drawTool == nil, !choosingOCRRegion, let toolbar = bookmarkToolbar {
             ZStack {
-                ForEach(bookmarkCorners.keys.sorted(), id: \.self) { index in
-                    if let corner = bookmarkCorners[index] {
+                ForEach(scrollGeometry.corners.keys.sorted(), id: \.self) { index in
+                    if let corner = scrollGeometry.corners[index] {
                         let ids = bookmarks(onPage: index)
                         #if os(macOS)
                         let showsUnmarked = true
@@ -3668,7 +3687,7 @@ struct ReaderPDFView: View {
     #endif
 
     private func hasPositionRail(_ stops: ReaderPDFPageStops) -> Bool {
-        mode.readerIsContinuous ? positionScrollMetrics != nil : stops.count > 1
+        mode.readerIsContinuous ? scrollGeometry.hasMetrics : stops.count > 1
     }
 
     private func pageStops(for document: PDFDocument) -> ReaderPDFPageStops {
@@ -3683,7 +3702,7 @@ struct ReaderPDFView: View {
     @ViewBuilder
     private func positionRail(for document: PDFDocument) -> some View {
         let stops = pageStops(for: document)
-        let scroll = mode.readerIsContinuous ? positionScrollMetrics : nil
+        let scroll = mode.readerIsContinuous ? scrollGeometry.metrics : nil
         #if os(macOS)
         let visible = true
         #else
@@ -3713,7 +3732,7 @@ struct ReaderPDFView: View {
         let trailingControlWidth: CGFloat = showsOptions ? 48 : 0
         return VStack(spacing: 0) {
             if hasPositionRail(stops), let pages = stops.pages(containing: pageIndex) {
-                let fraction = mode.readerIsContinuous ? positionScrollMetrics?.fraction : nil
+                let fraction = mode.readerIsContinuous ? scrollGeometry.metrics?.fraction : nil
                 ReaderEbookProgressBar(position: pdfProgressPosition(pages, in: document, fraction: fraction),
                                        preview: { value in
                                            guard let target = stops.pages(at: value) else { return nil }
@@ -4081,8 +4100,8 @@ struct ReaderPDFView: View {
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      pane: showingPages ? nil : pane,
                                      turnWithArrow: keyboardTurn, pansPDF: (pane?.isVisible ?? isTabActive) && !showingPages && pansPDF,
-                                     bookmarkCorners: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
-                                         ? Array(bookmarkCorners.values) : [],
+                                     bookmarkGeometry: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
+                                         ? scrollGeometry : nil,
                                      zoomBook: usesFullReader ? book.generation : nil,
                                      didNavigate: { readerDidNavigate() })
         #else
@@ -12894,7 +12913,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let pane: ReaderPDFPaneContext?
     let turnWithArrow: ((Bool) -> Void)?
     let pansPDF: Bool
-    let bookmarkCorners: [CGRect]
+    let bookmarkGeometry: ReaderPDFScrollGeometry?
     let zoomBook: ReaderBookGeneration?
     let didNavigate: () -> Void
 
@@ -12906,7 +12925,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var didNavigate: (() -> Void)?
         var turnWithArrow: ((Bool) -> Void)?
         private var pansPDF = false
-        private var bookmarkCorners: [CGRect] = []
+        private var bookmarkGeometry: ReaderPDFScrollGeometry?
         private var panPoint: CGPoint?
         private var positionMouseDown = false
         private var monitor: Any?
@@ -12940,13 +12959,13 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
 
         func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
                     turnWithArrow: ((Bool) -> Void)?,
-                    pansPDF: Bool, bookmarkCorners: [CGRect]) {
+                    pansPDF: Bool, bookmarkGeometry: ReaderPDFScrollGeometry?) {
             self.view = view
             self.pane = pane
             self.didNavigate = didNavigate
             self.turnWithArrow = turnWithArrow
             self.pansPDF = pansPDF
-            self.bookmarkCorners = bookmarkCorners
+            self.bookmarkGeometry = bookmarkGeometry
             if !pansPDF { endPan() }
             if pansPDF { endNoteDrag() }
             view.updateViewportCursor = { [weak self, weak view] point in
@@ -13493,7 +13512,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                ReaderPDFOverlayRegion.Region.contains(view.convert(point, to: nil), in: content) { return true }
             let bottom = view.isFlipped ? view.bounds.maxY - point.y : point.y - view.bounds.minY
             let top = view.bounds.height - bottom
-            return bookmarkCorners.contains { $0.contains(CGPoint(x: point.x, y: top)) }
+            return bookmarkGeometry?.corners.values.contains { $0.contains(CGPoint(x: point.x, y: top)) } == true
         }
 
         private func receive(_ event: NSEvent) {
@@ -13576,7 +13595,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         if view.isInMarkupMode != erasing { view.isInMarkupMode = erasing }
         context.coordinator.zoomBook = zoomBook
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
-                                   turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkCorners: bookmarkCorners)
+                                   turnWithArrow: turnWithArrow, pansPDF: pansPDF, bookmarkGeometry: bookmarkGeometry)
     }
 
     static func dismantleNSView(_ view: ReaderPDFNavigationView, coordinator: Coordinator) {
