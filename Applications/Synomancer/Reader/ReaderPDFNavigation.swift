@@ -434,6 +434,153 @@ private final class ReaderPDFAnnotationSurface: NSView {
 
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
+    // PDFKit centers every page in a fixed-width column. Keep its row positions,
+    // but move each live page and its coordinate system together toward the spine.
+    private var measuringSpread = false
+    private var arrangingSpreads = false
+    private var shiftedPages: Set<CALayer> = []
+    #if os(macOS)
+    private var spreadLines: [CALayer] = []
+    #endif
+
+    private func spreadFrame(_ page: PDFPage) -> (native: CGRect, paper: CGRect, partner: PDFPage, seam: CGRect)? {
+        guard !measuringSpread, displayMode == .twoUpContinuous,
+              let document, page.document === document else { return nil }
+        measuringSpread = true
+        defer { measuringSpread = false }
+        let index = document.index(for: page)
+        let start = displaysAsBook ? 1 : 0
+        guard index >= start, index < document.pageCount else { return nil }
+        let other = (index - start).isMultiple(of: 2) ? index + 1 : index - 1
+        guard other < document.pageCount, let partner = document.page(at: other) else { return nil }
+        let native = super.convert(page.bounds(for: displayBox), from: page).standardized
+        let facing = super.convert(partner.bounds(for: displayBox), from: partner).standardized
+        guard !native.isEmpty, !facing.isEmpty, abs(native.midX - facing.midX) > 1 else { return nil }
+        let center = (native.midX + facing.midX) / 2
+        let midY = native.union(facing).midY
+        let left = center - (native.width + facing.width) / 2
+        let x = native.midX < facing.midX ? left : left + facing.width
+        let paper = CGRect(x: x, y: midY - native.height / 2, width: native.width, height: native.height)
+        let height = min(native.height, facing.height)
+        let seam = CGRect(x: left + (native.midX < facing.midX ? native.width : facing.width),
+                          y: midY - height / 2, width: 0, height: height)
+        return (native, paper, partner, seam)
+    }
+
+    private func spreadOffset(_ page: PDFPage) -> CGPoint {
+        guard let frame = spreadFrame(page) else { return .zero }
+        return CGPoint(x: frame.paper.minX - frame.native.minX, y: frame.paper.minY - frame.native.minY)
+    }
+
+    override func convert(_ point: CGPoint, from page: PDFPage) -> CGPoint {
+        let offset = spreadOffset(page)
+        let result = super.convert(point, from: page)
+        return CGPoint(x: result.x + offset.x, y: result.y + offset.y)
+    }
+
+    override func convert(_ point: CGPoint, to page: PDFPage) -> CGPoint {
+        let offset = spreadOffset(page)
+        return super.convert(CGPoint(x: point.x - offset.x, y: point.y - offset.y), to: page)
+    }
+
+    override func convert(_ rect: CGRect, from page: PDFPage) -> CGRect {
+        let offset = spreadOffset(page)
+        // PDFKit can implement the rect conversion through the point overload.
+        let previous = measuringSpread
+        measuringSpread = true
+        defer { measuringSpread = previous }
+        return super.convert(rect, from: page).offsetBy(dx: offset.x, dy: offset.y)
+    }
+
+    override func convert(_ rect: CGRect, to page: PDFPage) -> CGRect {
+        let offset = spreadOffset(page)
+        // PDFKit can implement the rect conversion through the point overload.
+        let previous = measuringSpread
+        measuringSpread = true
+        defer { measuringSpread = previous }
+        return super.convert(rect.offsetBy(dx: -offset.x, dy: -offset.y), to: page)
+    }
+
+    override func page(for point: CGPoint, nearest: Bool) -> PDFPage? {
+        guard !measuringSpread, displayMode == .twoUpContinuous,
+              let candidate = super.page(for: point, nearest: true),
+              let frame = spreadFrame(candidate) else {
+            return super.page(for: point, nearest: nearest)
+        }
+        if frame.paper.contains(point) { return candidate }
+        if let facing = spreadFrame(frame.partner), facing.paper.contains(point) { return frame.partner }
+        return nearest ? candidate : nil
+    }
+
+    private func alignSpreads() {
+        guard !arrangingSpreads else { return }
+        arrangingSpreads = true
+        defer { arrangingSpreads = false }
+        #if os(macOS)
+        var used = 0
+        defer {
+            while spreadLines.count > used { spreadLines.removeLast().removeFromSuperlayer() }
+        }
+        #endif
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        var active: Set<CALayer> = []
+        defer {
+            for layer in shiftedPages.subtracting(active) {
+                var transform = layer.affineTransform()
+                transform.tx = 0
+                transform.ty = 0
+                layer.setAffineTransform(transform)
+            }
+            shiftedPages = active
+        }
+        guard displayMode == .twoUpContinuous, let host = documentView else { return }
+        for child in host.subviews {
+            #if os(macOS)
+            guard let layer = child.layer else { continue }
+            #else
+            let layer = child.layer
+            #endif
+            // PDFKit resets page frames while scrolling. Translate the backing layer
+            // from its untransformed position so repeated layouts cannot accumulate drift.
+            var transform = layer.affineTransform()
+            guard CATransform3DIsAffine(layer.transform),
+                  shiftedPages.contains(layer) || (transform.tx == 0 && transform.ty == 0) else { continue }
+            let native = layer.frame.offsetBy(dx: -transform.tx, dy: -transform.ty)
+            let bounds = convert(native, from: host)
+            guard let page = super.page(for: CGPoint(x: bounds.midX, y: bounds.midY), nearest: true),
+                  let frame = spreadFrame(page),
+                  abs(frame.native.width - bounds.width) < 1,
+                  abs(frame.native.height - bounds.height) < 1,
+                  abs(frame.native.midX - bounds.midX) < 1,
+                  abs(frame.native.midY - bounds.midY) < 1 else { continue }
+            let target = host.convert(frame.paper, from: self)
+            transform.tx = target.minX - native.minX
+            transform.ty = target.minY - native.minY
+            if layer.affineTransform() != transform { layer.setAffineTransform(transform) }
+            active.insert(layer)
+            #if os(macOS)
+            // iPad already draws a divider for the current spread.
+            guard frame.paper.midX < frame.seam.minX, let root = host.layer else { continue }
+            if spreadLines.count == used {
+                let line = CALayer()
+                line.backgroundColor = NSColor(white: 0.65, alpha: 1).cgColor
+                line.zPosition = 2
+                spreadLines.append(line)
+            }
+            let line = spreadLines[used]
+            used += 1
+            if line.superlayer !== root { root.addSublayer(line) }
+            let scale = window?.backingScaleFactor ?? 1
+            var seam = frame.seam
+            seam.origin.x = (seam.origin.x * scale).rounded() / scale
+            seam.size.width = 1 / scale
+            line.frame = host.convert(seam, from: self)
+            #endif
+        }
+    }
+
     static let readingViewportDidChange = Notification.Name("ReaderPDFReadingViewportDidChange")
     private var formCalculation: ReaderPDFEditing.FormCalculation?
     private var calculationFields: [String: PDFAnnotation] = [:]
@@ -701,6 +848,8 @@ final class ReaderPDFNavigationView: PDFView {
     private var chooseMarkupColor: ((ReaderPDFAnnotations.MarkupColor) -> Void)?
     #endif
     private(set) var fitMode: ReaderPDFFitMode?
+    private weak var spreadDocument: PDFDocument?
+    private var spreadHeight: (count: Int, box: PDFDisplayBox, height: CGFloat)?
     private var fitNeedsUpdate = false
     private(set) var isFitting = false
     // PDFView implements the scale-factor delegate selector itself and forwards it to its delegate.
@@ -1657,6 +1806,8 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func configureReadingLayout(_ mode: PDFDisplayMode) {
+        spreadHeight = nil
+        defer { alignSpreads() }
         pageBuffer.reset()
         #if os(macOS)
         steppedContinuousPage = nil
@@ -2318,12 +2469,14 @@ final class ReaderPDFNavigationView: PDFView {
                     alignRestoredPage(page, at: nil)
                 }
             }
+            alignSpreads()
             pageBuffer.present(page, in: self, viewport: viewport)
             return
         }
         #endif
         go(toReaderPage: page, viewport: viewport)
         #if os(iOS)
+        alignSpreads()
         if usesStablePageTurns { pageBuffer.present(page, in: self, viewport: viewport) }
         #endif
     }
@@ -2403,24 +2556,13 @@ final class ReaderPDFNavigationView: PDFView {
         } else if usesSidebarWidthForFit {
             viewport.width = readingSidebarInsets.visibleWidth(in: viewport.width)
         }
-        // PDFKit's continuous row can include the margins of wider pages.
-        if displayMode.readerIsContinuous {
-            if !displayMode.readerShowsSpread {
-                let box = page.bounds(for: displayBox)
-                let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
-                return fitMode.factor(current: 1, row: size, viewport: viewport).map(boundedScale)
-            }
-            if let row = sidebarPageBounds(containing: page) {
-                return fitMode.factor(current: scaleFactor, row: row.size, viewport: viewport).map(boundedScale)
-            }
+        if displayMode.readerIsContinuous && !displayMode.readerShowsSpread {
+            let box = page.bounds(for: displayBox)
+            let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
+            return fitMode.factor(current: 1, row: size, viewport: viewport).map(boundedScale)
         }
         #endif
         #if os(iOS)
-        if usesSpreadPageTurns {
-            guard let factor = fitMode.factor(current: scaleFactor, row: pageGroupRect(for: page).size,
-                                              viewport: viewport) else { return nil }
-            return boundedScale(factor)
-        }
         if continuousReadingMode == .singlePage {
             // In horizontal continuous mode PDFKit's row spans the entire document.
             let box = page.bounds(for: displayBox)
@@ -2429,9 +2571,32 @@ final class ReaderPDFNavigationView: PDFView {
             return fitMode.factor(current: 1, row: size, viewport: viewport).map(boundedScale)
         }
         #endif
-        guard let factor = fitMode.factor(current: scaleFactor, row: rowSize(for: page), viewport: viewport)
+        // PDFKit reserves two fixed columns even on a portrait pair or a lone cover.
+        // Fitting just the visible paper would clip wider pages on the next turn.
+        var row = rowSize(for: page)
+        if displayMode == .twoUpContinuous, fitMode == .page, let document, scaleFactor > 0 {
+            row.height = max(row.height, tallestSpread(in: document) * scaleFactor)
+        }
+        guard let factor = fitMode.factor(current: scaleFactor, row: row, viewport: viewport)
         else { return nil }
         return boundedScale(factor)
+    }
+
+    // Keep one scale for buffered turns, including a landscape pair followed by portrait pages.
+    private func tallestSpread(in document: PDFDocument) -> CGFloat {
+        let count = document.pageCount
+        if spreadDocument === document, let cached = spreadHeight, cached.count == count,
+           cached.box == displayBox { return cached.height }
+        var height: CGFloat = 0
+        for index in 0..<count {
+            guard let page = document.page(at: index) else { continue }
+            let box = page.bounds(for: displayBox)
+            height = max(height, page.rotation.isMultiple(of: 180) ? box.height : box.width)
+        }
+        if displaysPageBreaks { height += pageBreakMargins.top + pageBreakMargins.bottom }
+        spreadDocument = document
+        spreadHeight = (count, displayBox, height)
+        return height
     }
 
     private var fitViewportSize: CGSize {
@@ -2599,6 +2764,7 @@ final class ReaderPDFNavigationView: PDFView {
             guard let self else { return }
             positionUpdateScheduled = false
             guard observesPositionScroll else { return }
+            alignSpreads()
             #if os(iOS)
             guard !isDraggingPageTurn else { return }
             #endif
@@ -3065,6 +3231,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layout() {
         super.layout()
+        alignSpreads()
         if let scrollView, scrollView.automaticallyAdjustsContentInsets {
             // Use the same full PDF viewport with the native toolbar shown or hidden.
             scrollView.automaticallyAdjustsContentInsets = false
@@ -3564,6 +3731,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        alignSpreads()
         if let drag = pageTurnDrag,
            drag.scroll !== scrollView || drag.viewportSize != drag.scroll.bounds.size || drag.origin.document !== document {
             cancelPageTurnDrag()

@@ -3590,7 +3590,76 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFMixedSpreads() async throws {
+        let document = PDFDocument()
+        for index in 0..<9 {
+            let landscape = (3...6).contains(index)
+            let box = CGRect(x: 0, y: 0, width: landscape ? 600 : 400, height: landscape ? 400 : 600)
+            let page = PDFPage()
+            page.setBounds(box, for: .mediaBox)
+            page.setBounds(box, for: .cropBox)
+            if index == 7 { page.rotation = 90 }
+            document.insert(page, at: index)
+        }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 980, height: 390),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { view.pageBuffer.reset(); window.close() }
+        view.document = document
+        view.observePositionScroll(true)
+        defer { view.observePositionScroll(false) }
+        for cover in [false, true] {
+            view.displaysAsBook = cover
+            view.configureReadingLayout(.twoUpContinuous)
+            let stops = ReaderPDFPageStops(pageCount: document.pageCount, spread: true, cover: cover)
+            for fit in [ReaderPDFFitMode.width, .page] {
+                view.go(toReaderPage: document.page(at: fit == .width ? 0 : 4)!)
+                view.fit(fit)
+                view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(60))
+                let initial = view.scaleFactor
+                for index in 0..<document.pageCount {
+                    let pages = try expect(stops.pages(containing: index))
+                    guard index == pages.lowerBound else { continue }
+                    view.go(toAdjacentReaderPage: document.page(at: index)!, viewport: nil)
+                    view.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(40))
+                    let host = try expect(view.documentView)
+                    var left: CGRect?
+                    for number in pages {
+                        let page = document.page(at: number)!
+                        let paper = view.convert(page.bounds(for: .cropBox), from: page).standardized
+                        if let left, abs(left.maxX - paper.minX) > 0.01 || abs(left.midY - paper.midY) > 0.01 {
+                            print("Unexpected spread gap or alignment", number, left, paper)
+                            exit(EXIT_FAILURE)
+                        }
+                        left = paper
+                        let point = CGPoint(x: paper.midX, y: paper.midY)
+                        let rendered = host.subviews.contains { child in
+                            guard let layer = child.layer else { return false }
+                            let actual = view.convert(layer.frame, from: host)
+                            return abs(actual.midX - paper.midX) < 1 && abs(actual.midY - paper.midY) < 1
+                        }
+                        guard rendered, view.page(for: point, nearest: false) === page,
+                              abs(view.scaleFactor - initial) < 0.001, paper.minX >= -1,
+                              paper.maxX <= view.bounds.width + 1, paper.width > 0,
+                              fit == .width || paper.height <= view.bounds.height + 1 else {
+                            print("Mixed spread failed", number, cover, fit, paper, view.bounds, initial, view.scaleFactor, rendered)
+                            exit(EXIT_FAILURE)
+                        }
+                    }
+                }
+            }
+        }
+        print("Mixed portrait, landscape and rotated spreads fit with and without a separate cover.")
+    }
+
+    @MainActor
     private static func checkPDFVerticalPaging() async throws {
+        try await checkPDFMixedSpreads()
         let document = PDFDocument()
         for index in 0..<6 {
             let paper = CGRect(x: 0, y: 0, width: index < 2 ? 400 : 580, height: index < 2 ? 600 : 730)
