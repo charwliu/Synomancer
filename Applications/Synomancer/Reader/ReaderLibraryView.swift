@@ -327,6 +327,14 @@ struct ReaderLibraryView: View {
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
     @SceneStorage("reader.knowledge.sidebar.expanded") private var knowledgeExpanded = true
+    @SceneStorage("reader.para.sidebar.expanded") private var paraExpanded = true
+    @SceneStorage("reader.para.projects.expanded") private var projectsExpanded = false
+    @SceneStorage("reader.para.areas.expanded") private var areasExpanded = false
+    @SceneStorage("reader.para.resources.expanded") private var resourcesExpanded = false
+    @SceneStorage("reader.para.archives.expanded") private var archivesExpanded = false
+    @State private var organization = ReaderOrganizationSidebar()
+    @State private var organizationRefresh = UUID()
+    @State private var knowledgeRouteID = UUID()
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #else
@@ -376,7 +384,7 @@ struct ReaderLibraryView: View {
     @State private var showingBackup = false
     @State private var shelfDrafts = ReaderShelfDrafts()
     @State private var knowledgeID: UUID?
-    @State private var knowledgeCreation: UUID?
+    @State private var creatingKnowledge = false
     @State private var paraRequest = ReaderPARAView.Request(member: nil)
     @State private var paraOrigin: Shelf?
     @State private var showingRecoveredNotes = false
@@ -717,7 +725,7 @@ struct ReaderLibraryView: View {
             }
             if current != .knowledge {
                 knowledgeID = nil
-                knowledgeCreation = nil
+                creatingKnowledge = false
             }
             if current == .notes, let previous, previous != .notes { previousShelf = previous }
         }
@@ -731,6 +739,22 @@ struct ReaderLibraryView: View {
             }
         }
         .task { cloud.restore() }
+        .onReceive(NotificationCenter.default.publisher(for: .readerOrganizationChanged).receive(on: RunLoop.main)) { _ in
+            if !isReadingWindow { organizationRefresh = UUID() }
+        }
+        .task(id: !isReadingWindow && snapshotRevision == cloud.libraryRevision ? organizationRefresh : nil) {
+            guard !isReadingWindow, snapshotRevision == cloud.libraryRevision else { return }
+            let account = cloud.libraryRevision
+            do {
+                let names = try await ReaderLibrary.shared.organizationSidebar()
+                guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+                if organization != names { organization = names }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled, account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
+        }
     }
 
     private var readerContent: some View {
@@ -865,8 +889,10 @@ struct ReaderLibraryView: View {
         approvedImports = nil
         importPreview = nil
         shelfDrafts = ReaderShelfDrafts()
+        organization = .init()
+        organizationRefresh = UUID()
         knowledgeID = nil
-        knowledgeCreation = nil
+        creatingKnowledge = false
         paraRequest = .init(member: nil)
         paraOrigin = nil
         checkingFiles = nil
@@ -1135,7 +1161,7 @@ struct ReaderLibraryView: View {
         NavigationSplitView(preferredCompactColumn: $libraryCompactColumn) {
             List(selection: Binding(get: { filter }, set: { filter = $0 })) {
                 Section("Library") { libraryRows }
-                knowledgeSection
+                organizationNavigation
                 Section("Collections") {
                     collectionRows
                     Button("New Collection", systemImage: "plus", action: beginCollectionCreation)
@@ -1174,7 +1200,8 @@ struct ReaderLibraryView: View {
     private var unifiedWorkspace: ReaderUnifiedNotesWorkspace {
         ReaderUnifiedNotesWorkspace(
             showsNotes: filter == .notes, column: $libraryCompactColumn,
-            libraryNavigation: AnyView(unifiedLibraryNavigation), libraryDetail: AnyView(libraryDetail),
+            libraryNavigation: AnyView(unifiedLibraryNavigation), organizationNavigation: AnyView(organizationNavigation),
+            libraryDetail: AnyView(libraryDetail),
             showNotes: { showShelf(.notes) }, newCollection: beginCollectionCreation,
             libraryCreationItems: AnyView(libraryCreationItems),
             creatingCollection: creatingCollection,
@@ -1197,20 +1224,33 @@ struct ReaderLibraryView: View {
         } header: {
             ReaderSidebarDisclosureLabel(title: "Library", isExpanded: $libraryExpanded, isSectionHeader: true)
         }
-        knowledgeSection
     }
 
-    private var knowledgeSection: some View {
-        Section(isExpanded: $knowledgeExpanded) {
-            if ReaderKnowledgeView.supported {
-                shelf("All Knowledge Bases", icon: "books.vertical", tag: .knowledge)
+    @ViewBuilder
+    private var organizationNavigation: some View {
+        if ReaderKnowledgeView.supported {
+            Section(isExpanded: $knowledgeExpanded) {
+                ReaderWorkspaceSidebarRow(selected: filter == .knowledge && knowledgeID == nil,
+                                          action: { openKnowledge(nil) }) {
+                    Label("All Knowledge Bases", systemImage: "books.vertical")
+                }
+                ForEach(organization.bases) { base in
+                    ReaderWorkspaceSidebarRow(selected: filter == .knowledge && knowledgeID == base.id,
+                                              action: { openKnowledge(base.id) }) {
+                        Label { Text(verbatim: base.name).lineLimit(1) } icon: { Image(systemName: "book.closed") }
+                    }
+                }
+            } header: {
+                ReaderSidebarDisclosureLabel(title: "知识库", isExpanded: $knowledgeExpanded, isSectionHeader: true)
             }
-            ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
-                paraShelf(category)
-            }
-            paraShelf(nil)
+        }
+        Section(isExpanded: $paraExpanded) {
+            paraShelf(.project, expanded: $projectsExpanded)
+            paraShelf(.area, expanded: $areasExpanded)
+            paraShelf(.resource, expanded: $resourcesExpanded)
+            paraShelf(nil, expanded: $archivesExpanded)
         } header: {
-            ReaderSidebarDisclosureLabel(title: "知识库", isExpanded: $knowledgeExpanded, isSectionHeader: true)
+            ReaderSidebarDisclosureLabel(title: "PARA", isExpanded: $paraExpanded, isSectionHeader: true)
         }
     }
 
@@ -1312,13 +1352,15 @@ struct ReaderLibraryView: View {
             let account = cloud.libraryRevision
             Group {
                 if filter == .knowledge {
-                    ReaderKnowledgeView(account: account, initialBaseID: knowledgeID,
-                                        startsNew: knowledgeCreation != nil, drafts: shelfDrafts, open: openMember)
-                        .id(knowledgeCreation ?? knowledgeID)
+                    ReaderKnowledgeView(account: account, initialBaseID: knowledgeID, selectionChanged: { id in
+                        knowledgeID = id
+                        creatingKnowledge = false
+                    }, startsNew: creatingKnowledge, drafts: shelfDrafts, open: openMember)
+                        .id(knowledgeRouteID)
                         .accessibilityIdentifier("LibraryKnowledgeShelf")
                 } else {
                     ReaderPARAView(request: paraRequest, account: account, drafts: shelfDrafts,
-                                   finishAssignment: finishAssignment, open: openMember)
+                                   finishAssignment: finishAssignment, selectionChanged: selectGroup, open: openMember)
                         .id(paraRequest.id)
                         .accessibilityIdentifier("LibraryPARAShelf")
                 }
@@ -1570,9 +1612,8 @@ struct ReaderLibraryView: View {
             Button { beginGroupCreation(nil) } label: { paraLabel(nil) }
             if ReaderKnowledgeView.supported {
                 Button("知识库", systemImage: "books.vertical") {
-                    showShelf(.knowledge)
-                    knowledgeID = nil
-                    knowledgeCreation = UUID()
+                    openKnowledge(nil)
+                    creatingKnowledge = true
                 }
             }
         }
@@ -1989,12 +2030,36 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func paraShelf(_ category: ReaderPARA.Category?) -> some View {
-        ReaderWorkspaceSidebarRow(selected: filter == .para && paraRequest.member == nil && paraRequest.category == category,
-                                  action: {
-            showShelf(.para)
-            paraRequest = .init(member: nil, category: category)
-        }) { paraLabel(category) }
+    private func selectGroup(_ id: UUID?) {
+        paraRequest.groupID = id
+        paraRequest.startsNew = false
+        guard id != nil else { return }
+        switch paraRequest.category {
+        case .project: projectsExpanded = true
+        case .area: areasExpanded = true
+        case .resource: resourcesExpanded = true
+        case nil: archivesExpanded = true
+        }
+    }
+
+    private func paraShelf(_ category: ReaderPARA.Category?, expanded: Binding<Bool>) -> some View {
+        let active = filter == .para && paraRequest.member == nil && paraRequest.category == category
+        return DisclosureGroup(isExpanded: expanded) {
+            ForEach(organization.groups[category] ?? []) { group in
+                ReaderWorkspaceSidebarRow(selected: active && paraRequest.groupID == group.id, action: {
+                    showShelf(.para)
+                    paraRequest = .init(member: nil, category: category, groupID: group.id)
+                }) {
+                    Label { Text(verbatim: group.name).lineLimit(1) } icon: { Image(systemName: "folder") }
+                }
+            }
+        } label: {
+            ReaderWorkspaceSidebarRow(selected: active && (paraRequest.groupID == nil || !expanded.wrappedValue), action: {
+                withAnimation { expanded.wrappedValue.toggle() }
+                showShelf(.para)
+                paraRequest = .init(member: nil, category: category)
+            }) { paraLabel(category) }
+        }
     }
 
     private func finishAssignment() {
@@ -2005,8 +2070,9 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func openKnowledge(_ id: UUID) {
-        knowledgeCreation = nil
+    private func openKnowledge(_ id: UUID?) {
+        knowledgeRouteID = UUID()
+        creatingKnowledge = false
         knowledgeID = id
         showShelf(.knowledge)
     }
@@ -2025,7 +2091,8 @@ struct ReaderLibraryView: View {
     }
 
     private func showShelf(_ shelf: Shelf) {
-        if shelf == .knowledge || shelf == .para { knowledgeExpanded = true }
+        if shelf == .knowledge { knowledgeExpanded = true }
+        if shelf == .para { paraExpanded = true }
         if shelf == .para, paraRequest.member != nil {
             paraRequest = .init(member: nil)
             paraOrigin = nil

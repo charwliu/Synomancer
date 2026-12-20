@@ -134,6 +134,37 @@ enum ReaderPARA {
     }
 }
 
+/// Names only. Sidebar navigation must not load note bodies, book files or search indexes.
+struct ReaderOrganizationSidebar: Sendable, Equatable {
+    struct Item: Identifiable, Sendable, Equatable {
+        let id: UUID
+        let name: String
+    }
+
+    var bases: [Item] = []
+    var groups: [ReaderPARA.Category?: [Item]] = [:]
+}
+
+extension Notification.Name {
+    static let readerOrganizationChanged = Self("Synomancer.readerOrganizationChanged")
+}
+
+extension ReaderLibrary {
+    func organizationSidebar() throws -> ReaderOrganizationSidebar {
+        let db = try knowledgeDatabase(researchLocation().scope)
+        return try db.transaction {
+            var result = ReaderOrganizationSidebar()
+            result.bases = try db.knowledgeBases().map { .init(id: $0.id, name: $0.name) }
+            for group in try db.paraGroups() {
+                let details = group.details
+                let category = details.archived ? nil : details.category
+                result.groups[category, default: []].append(.init(id: details.id, name: details.name))
+            }
+            return result
+        }
+    }
+}
+
 struct ReaderComparison: Sendable {
     struct Material: Hashable, Identifiable, Sendable {
         let member: ReaderPARA.Member

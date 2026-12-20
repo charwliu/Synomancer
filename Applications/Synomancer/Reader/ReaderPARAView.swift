@@ -44,6 +44,7 @@ struct ReaderPARAView: View {
             let member: ReaderPARA.Member?
             let category: ReaderPARA.Category?
             let startsNew: Bool
+            let groupID: UUID?
         }
 
         let id = UUID()
@@ -51,7 +52,10 @@ struct ReaderPARAView: View {
         var scope: UUID?
         var category: ReaderPARA.Category? = .project
         var startsNew = false
-        var draftKey: DraftKey { .init(member: member, category: member == nil ? category : nil, startsNew: startsNew) }
+        var groupID: UUID?
+        var draftKey: DraftKey {
+            .init(member: member, category: member == nil ? category : nil, startsNew: startsNew, groupID: groupID)
+        }
     }
 
     let request: Request
@@ -59,6 +63,7 @@ struct ReaderPARAView: View {
     var drafts: ReaderShelfDrafts?
     private var embedded: Bool { drafts != nil }
     var finishAssignment: (() -> Void)?
+    var selectionChanged: ((UUID?) -> Void)?
     let open: (ReaderPARA.Destination) -> Void
     private let library = ReaderLibrary.shared
     private let cloud = ReaderCloudController.shared
@@ -172,6 +177,7 @@ struct ReaderPARAView: View {
         }
         .onAppear {
             category = request.category
+            selected = request.groupID
             if let saved = drafts?.groups.removeValue(forKey: request.draftKey) {
                 draft = saved
                 category = saved.group.details.category
@@ -183,8 +189,18 @@ struct ReaderPARAView: View {
             }
             run { try await load() }
         }
+        .onChange(of: selected) { _, id in
+            if usesSidebarCategory { selectionChanged?(id) }
+        }
         .onDisappear {
-            if let draft, account == cloud.libraryRevision { drafts?.groups[request.draftKey] = draft }
+            if let draft, account == cloud.libraryRevision {
+                var target = request
+                if usesSidebarCategory {
+                    target.startsNew = draft.expectedVersion == nil
+                    target.groupID = target.startsNew ? nil : draft.group.id
+                }
+                drafts?.groups[target.draftKey] = draft
+            }
             work?.cancel()
         }
         .onChange(of: cloud.libraryRevision) {

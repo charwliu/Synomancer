@@ -87,6 +87,7 @@ struct ReaderKnowledgeView: View {
     }
     let account: UUID
     let initialBaseID: UUID?
+    let selectionChanged: (UUID?) -> Void
     var startsNew = false
     let drafts: ReaderShelfDrafts
     let open: (ReaderPARA.Destination) -> Void
@@ -138,7 +139,7 @@ struct ReaderKnowledgeView: View {
             run {
                 try await reload()
                 if let index = drafts.knowledge.lastIndex(where: {
-                    startsNew ? $0.base == nil : (initialBaseID == nil || initialBaseID == $0.base?.id)
+                    startsNew ? $0.base == nil : (initialBaseID != nil && initialBaseID == $0.base?.id)
                 }) {
                     let saved = drafts.knowledge.remove(at: index)
                     base = saved.base
@@ -161,6 +162,7 @@ struct ReaderKnowledgeView: View {
             indexTask?.cancel()
         }
         .onChange(of: cloud.libraryRevision) { work?.cancel(); indexTask?.cancel() }
+        .onChange(of: base?.id) { _, id in selectionChanged(id) }
         .onChange(of: query) { results = nil }
         .onChange(of: searchFilter) { results = nil }
         .sheet(isPresented: $choosingCollection) {

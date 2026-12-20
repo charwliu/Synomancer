@@ -18,6 +18,7 @@ struct ReaderUnifiedNotesWorkspace {
     let showsNotes: Bool
     let column: Binding<NavigationSplitViewColumn>
     let libraryNavigation: AnyView
+    let organizationNavigation: AnyView
     let libraryDetail: AnyView
     let showNotes: () -> Void
     let newCollection: () -> Void
@@ -460,6 +461,7 @@ struct ReaderPersonalNotesView: View {
                     } header: {
                         ReaderSidebarDisclosureLabel(title: "Notes", isExpanded: $notesExpanded, isSectionHeader: true)
                     }
+                    workspace.organizationNavigation
                 }
                 .onChange(of: sidebarCreation) { _, creation in
                     if let creation { proxy.scrollTo(creation, anchor: .center) }

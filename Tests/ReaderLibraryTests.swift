@@ -40181,7 +40181,41 @@ extension ReaderLibraryTests {
         print("PASS PARA back discards changes and reopening preserves the saved version")
     }
 
+    private static func checkOrganizationSidebar() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "研究资料", members: [])
+        var created = [ReaderPARA.Group]()
+        for category in ReaderPARA.Category.allCases {
+            let group = ReaderPARA.Group(details: .init(id: UUID(), category: category, name: "同名"),
+                                         members: [.knowledge(base.id)])
+            created.append(try await library.savePARA(scope: scope, group: group, expected: nil))
+        }
+        var sidebar = try await library.organizationSidebar()
+        precondition(sidebar.bases == [.init(id: base.id, name: base.name)])
+        for group in created {
+            precondition(sidebar.groups[group.details.category] == [.init(id: group.id, name: "同名")])
+        }
+        var project = created.first { $0.details.category == .project }!
+        project.details.name = "已改名"
+        project = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
+        project.details.archived = true
+        project = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
+        sidebar = try await library.organizationSidebar()
+        precondition(sidebar.groups[.project] == nil && sidebar.groups[nil] == [.init(id: project.id, name: "已改名")])
+        project.details.archived = false
+        _ = try await library.savePARA(scope: scope, group: project, expected: project.details.version)
+        try await library.deleteKnowledge(scope: scope, base: base)
+        sidebar = try await library.organizationSidebar()
+        precondition(sidebar.bases.isEmpty && sidebar.groups[nil] == nil)
+        precondition(sidebar.groups[.project]?.first?.id == project.id)
+        print("PASS independent knowledge and PARA sidebar entries, rename, archive, restore and removal")
+    }
+
     private static func checkPARA() async throws {
+        try await checkOrganizationSidebar()
         try await checkPARAEditorExit()
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

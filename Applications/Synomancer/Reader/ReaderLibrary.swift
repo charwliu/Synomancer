@@ -6853,7 +6853,7 @@ extension ReaderLibrary {
     func savePARA(scope: UUID, group: ReaderPARA.Group, expected: UUID?,
                   origins: [ReaderPARA.Member: ReaderPARA.ArchiveOrigin] = [:]) throws -> ReaderPARA.Group {
         let db = try knowledgeDatabase(scope)
-        return try db.transaction {
+        let result: ReaderPARA.Group = try db.transaction {
             var saved = group
             saved.details.name = group.details.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !saved.details.name.isEmpty, saved.details.name.utf8.count <= 240,
@@ -6888,6 +6888,8 @@ extension ReaderLibrary {
             try db.writePARA(saved)
             return saved
         }
+        NotificationCenter.default.post(name: .readerOrganizationChanged, object: nil)
+        return result
     }
 
     func assemblyNotes(scope: UUID, project: ReaderPARA.Group, includeArchives: Bool = false, includeProjects: Bool = false) throws -> [ReaderPersonalNote] {
@@ -7442,7 +7444,7 @@ extension ReaderLibrary {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, clean.utf8.count <= 240 else { throw ReaderKnowledgeError("请输入有效的知识库名称。") }
         let available = Set(try knowledgeCatalog(scope: scope).1.map(\.id))
-        return try db.transaction {
+        let result: ReaderKnowledgeBase = try db.transaction {
             let bases = try db.knowledgeBases()
             if let previous, !bases.contains(previous) { throw ReaderKnowledgeError("知识库已变化，请刷新。") }
             guard !bases.contains(where: { $0.name == clean && $0.id != previous?.id }) else {
@@ -7466,6 +7468,8 @@ extension ReaderLibrary {
             try db.writeKnowledge(base, id: base.id)
             return base
         }
+        NotificationCenter.default.post(name: .readerOrganizationChanged, object: nil)
+        return result
     }
 
     func deleteKnowledge(scope: UUID, base: ReaderKnowledgeBase) throws {
@@ -7476,6 +7480,7 @@ extension ReaderLibrary {
             try db.putKnowledgeState("answers." + base.id.uuidString, [ReaderKnowledgeQuestion.Saved]())
             try db.putKnowledgeState("search." + base.id.uuidString, ReaderKnowledgeQuestion.Search(query: "", filter: .init()))
         }
+        NotificationCenter.default.post(name: .readerOrganizationChanged, object: nil)
     }
 
     private struct KnowledgeSource {
