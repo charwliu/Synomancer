@@ -39620,7 +39620,47 @@ struct ReaderLibraryTests {
         print("PASS read-only shelf renewal, expired bookmark, per-file state, stale preview, rollback, upgrade and retained reading history")
     }
 
+    private static func checkFolderBrowsing(in root: URL) async throws {
+        let fm = FileManager.default
+        let folder = root.appending(path: "Source")
+        let inbox = root.appending(path: "Inbox")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        for id in 0..<1000 {
+            try Data().write(to: folder.appending(path: "Book \(id).pdf"))
+        }
+        try Data().write(to: inbox.appending(path: "Incoming.epub"))
+        var visits = 0
+        let incoming = try ReaderBookFolder.list(in: folder, siblingInbox: inbox, browsing: .inbox) { visits += 1 }
+        precondition(visits == 1 && incoming.entries.map(\.relativePath) == ["Inbox/Incoming.epub"])
+        let outgoing = try ReaderBookFolder.list(in: folder, siblingInbox: inbox, browsing: .books) {}
+        precondition(outgoing.entries.count == 1000 && outgoing.entries.allSatisfy { !$0.inInbox })
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        try await library.linkBookFolder(folder)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let eager = try await library.bookFolderListing()!
+        let scan = clock.now
+        let names = try await library.bookFolderListing(browsing: .all)!
+        let reopen = clock.now
+        let cached = try await library.cachedBookFolderListing(location: "", scope: .all)
+        let end = clock.now
+        precondition(names.entries.map(\.id) == eager.entries.map(\.id) && names.entries.count == 1000)
+        precondition(names.entries.allSatisfy(\.needsInspection) && cached?.entries == names.entries)
+        let wrongScope = try await library.cachedBookFolderListing(location: "", scope: .inbox)
+        precondition(wrongScope == nil)
+        try fm.removeItem(at: folder.appending(path: "Book 1.pdf"))
+        let refreshed = try await library.bookFolderListing(browsing: .all)!
+        precondition(refreshed.entries.count == 999)
+        try await library.unlinkBookFolder()
+        let revoked = try await library.cachedBookFolderListing(location: "", scope: .all)
+        precondition(revoked == nil)
+        print("PASS 1000 local filenames, eager", start.duration(to: scan), "browse", scan.duration(to: reopen),
+              "cached", reopen.duration(to: end), "scope isolation, refresh and revocation")
+    }
+
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try await checkFolderBrowsing(in: root.appending(path: "Browse"))
         try await checkShelfRenewal(in: root.appending(path: "Renewal"))
         try await checkChangedBookPreview(in: root.appending(path: "Replaced"))
         try await checkExternalChanges(in: root.appending(path: "External"))
@@ -39761,7 +39801,14 @@ struct ReaderLibraryTests {
         precondition(newBook.id == opened.id)
         let savedEntry = try await active.bookFolderListing()!.entries.first { $0.filename == "External.pdf" }!
         precondition(savedEntry.registered)
+        let browsing = try await active.bookFolderListing(browsing: .all)!
+        let deferred = browsing.entries.first { $0.filename == "External.pdf" }!
+        precondition(deferred.needsInspection && !deferred.registered && deferred.fingerprint == nil)
+        let verified = try await active.inspectBookFolderEntry(deferred)
+        precondition(verified.registered && verified.identity == savedEntry.identity && verified.fingerprint == newBook.id)
         try makePDF(external, pages: 6)
+        let changed = try await active.inspectBookFolderEntry(deferred)
+        precondition(!changed.registered && changed.fingerprint == nil && !changed.needsInspection)
         let changedEntry = try await active.bookFolderListing()!.entries.first { $0.filename == "External.pdf" }!
         precondition(!changedEntry.registered)
         let invalid = outside.appending(path: "Invalid.pdf")

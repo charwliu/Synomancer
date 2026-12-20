@@ -99,6 +99,7 @@ actor ReaderLibrary {
     private var partitionRevision = UUID() {
         didSet {
             bookFolders.removeAll()
+            folderPreviews.removeAll()
             verifiedFiles.removeAll()
             mismatchedFiles.removeAll()
             NotificationCenter.default.post(name: Self.partitionChanged, object: nil)
@@ -106,7 +107,15 @@ actor ReaderLibrary {
     }
     private var database: ReaderDatabase?
     private var changingWorkDirectory = false
+    private struct FolderPreview {
+        let grant: UUID
+        let scope: ReaderBookFolder.ListingScope
+        let listing: ReaderBookFolder.Listing
+    }
+    private var folderPreviews = [FolderPreview]()
+
     private struct FolderAccess: Sendable {
+        let grant = UUID()
         let bookmark: Data
         let access: ReaderImportSource
         let location: String
@@ -6438,7 +6447,7 @@ actor ReaderLibrary {
     }
 
     func folderCoverPreview(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> Data? {
-        guard !entry.requiresDownload, entry.format == .pdf || entry.format == .epub,
+        guard !entry.needsInspection, !entry.requiresDownload, entry.format == .pdf || entry.format == .epub,
               let root = listing.root else { return nil }
         let access: ReaderImportSource
         if let bookmark = entry.bookmark {
@@ -6477,7 +6486,52 @@ actor ReaderLibrary {
         return book
     }
 
-    func bookFolderListing(location: String = "") async throws -> ReaderBookFolder.Listing? {
+    // Only a display snapshot. Never use a previous grant or skip a fresh directory scan.
+    func cachedBookFolderListing(location: String, scope: ReaderBookFolder.ListingScope) throws -> ReaderBookFolder.Listing? {
+        guard let folder = bookFolders[location],
+              let preview = folderPreviews.first(where: { $0.grant == folder.grant && $0.scope == scope }),
+              try linkedBookFolder(location)?.grant == folder.grant else { return nil }
+        return preview.listing
+    }
+
+    func inspectBookFolderEntry(_ entry: ReaderBookFolder.Entry) async throws -> ReaderBookFolder.Entry {
+        try Task.checkCancellation()
+        guard entry.needsInspection else { return entry }
+        guard let folder = bookFolders[entry.location], folder.bookmark == entry.bookmark else {
+            throw ReaderBookFolder.Failure.unavailable
+        }
+        var result = entry
+        result.needsInspection = false
+        let file = try folder.file(entry.relativePath)
+        result.requiresDownload = ReaderBookFolder.placeholder(file)
+        guard !result.requiresDownload, let expected = entry.expectedFingerprint else { return result }
+
+        let identity = try ReaderBookFolder.FileIdentity(file)
+        let target = ReaderFileIdentity(fingerprint: expected, bytes: identity.bytes)
+        let stamp = try VerifiedFile(file, target)
+        if mismatchedFiles[file] == stamp { return result }
+        if verifiedFiles[file] != stamp {
+            let source = ReaderImportSource(file, folderAccess: folder.access)
+            let actual = try await source.coordinatedRead { url, check in
+                guard try VerifiedFile(url, target) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+                return try Self.hashBookFile(url, checkCancellation: check).0
+            }
+            try Task.checkCancellation()
+            guard bookFolders[entry.location]?.grant == folder.grant,
+                  try VerifiedFile(file, target) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+            guard actual == expected else {
+                mismatchedFiles[file] = stamp
+                return result
+            }
+            verifiedFiles[file] = stamp
+        }
+        result.registered = true
+        result.identity = stamp.identity
+        result.fingerprint = expected
+        return result
+    }
+
+    func bookFolderListing(location: String = "", browsing scope: ReaderBookFolder.ListingScope? = nil) async throws -> ReaderBookFolder.Listing? {
         let partition = partitionRevision
         let database = try store()
         let unresolved = try recoverPublications()
@@ -6504,14 +6558,20 @@ actor ReaderLibrary {
         let writable = try location.isEmpty ? database.inboxEnabled() : database.categoryLocations().contains { $0.id == location && $0.writable }
         let paths = writable ? try database.inboxPaths(pending: false) : [:]
         var listing = try await folder.access.coordinatedRead { url, checkCancellation in
-            var result = try ReaderBookFolder.list(in: url, siblingInbox: folder.siblingInbox, checkCancellation: checkCancellation)
+            var result = try ReaderBookFolder.list(in: url, siblingInbox: folder.siblingInbox,
+                                                   browsing: scope, checkCancellation: checkCancellation)
             result.writable = writable
             for index in result.entries.indices {
                 try checkCancellation()
                 let entry = result.entries[index]
                 result.entries[index].bookmark = folder.bookmark
                 result.entries[index].location = location
-                if !entry.requiresDownload, let id = paths[ReaderBookFolder.Reference(location, entry.relativePath).key],
+                let id = paths[ReaderBookFolder.Reference(location, entry.relativePath).key]
+                if entry.needsInspection {
+                    result.entries[index].expectedFingerprint = id
+                    continue
+                }
+                if !entry.requiresDownload, let id,
                    let file = try? ReaderBookFolder.file(entry.relativePath, in: url, siblingInbox: folder.siblingInbox) {
                     if let identity = try? ReaderBookFolder.FileIdentity(file),
                        (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == id,
@@ -6530,12 +6590,26 @@ actor ReaderLibrary {
         listing.moveIssues = moveIssues
         listing.unresolved = unresolved
         // Only resume publications that reached the journaled target. Other external files wait for the user.
-        guard writable, location.isEmpty else { return listing }
+        if writable, location.isEmpty, !pending.isEmpty {
+            try await resumeInboxPublications(&listing, pending: pending, folder: folder, partition: partition)
+        }
+        if let scope, bookFolders[location]?.grant == folder.grant {
+            folderPreviews.removeAll { $0.grant == folder.grant && $0.scope == scope }
+            folderPreviews.insert(.init(grant: folder.grant, scope: scope, listing: listing), at: 0)
+            if folderPreviews.count > 3 { folderPreviews.removeLast() }
+        }
+        return listing
+    }
+
+    private func resumeInboxPublications(_ listing: inout ReaderBookFolder.Listing, pending: [String: String],
+                                         folder: FolderAccess, partition: UUID) async throws {
         for index in listing.entries.indices {
             let entry = listing.entries[index]
             guard entry.inInbox, !entry.requiresDownload, !entry.registered, let fingerprint = pending[entry.relativePath] else { continue }
+            if entry.needsInspection, ReaderBookFolder.placeholder(try folder.file(entry.relativePath)) { continue }
             do {
                 _ = try await openBookFolderEntry(entry, expected: fingerprint)
+                listing.entries[index].needsInspection = false
                 listing.entries[index].registered = true
                 listing.entries[index].fingerprint = fingerprint
                 let url = try folder.file(entry.relativePath)
@@ -6544,7 +6618,6 @@ actor ReaderLibrary {
             try Task.checkCancellation()
             guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         }
-        return listing
     }
 
     func openBookFolderEntry(_ entry: ReaderBookFolder.Entry, expected: String? = nil) async throws -> ReaderBook {

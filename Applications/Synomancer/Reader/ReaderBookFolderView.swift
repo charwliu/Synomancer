@@ -22,6 +22,8 @@ struct ReaderBookFolderView: View {
     @State private var stopping: ReaderBookFolder.MoveIssue?
     @State private var moveRequest: MoveRequest?
     @State private var listingRevision = UUID()
+    @State private var refreshTrigger = UUID()
+    @State private var loading = true
     @State private var listing: ReaderBookFolder.Listing?
     @Environment(\.scenePhase) private var scenePhase
     @State private var readOnlyShelf = false
@@ -34,7 +36,9 @@ struct ReaderBookFolderView: View {
 
     private var entries: [ReaderBookFolder.Entry] {
         let filter = inboxOnly ? ReaderBookFolder.ListingScope.inbox : scope
-        return (listing?.entries ?? []).filter {
+        guard let listing else { return [] }
+        if filter == .all, query.isEmpty, formatFilter.isEmpty { return listing.entries }
+        return listing.entries.filter {
             filter.includes($0) && (query.isEmpty || $0.relativePath.localizedStandardContains(query)) &&
                 (formatFilter.isEmpty || $0.format.rawValue == formatFilter)
         }
@@ -90,23 +94,26 @@ struct ReaderBookFolderView: View {
                         }
                         .padding(.horizontal)
                     }
-                    if entries.isEmpty {
+                    let visible = entries
+                    if visible.isEmpty {
                         ContentUnavailableView(query.isEmpty && formatFilter.isEmpty ? "No Books in This Folder" : "No Matching Books",
                                                systemImage: "books.vertical")
                     } else if thumbnails {
                         ReaderShelfGrid {
-                            ForEach(entries) { entry in
-                                folderCard(entry, in: listing)
+                            ForEach(visible) { entry in
+                                InspectedEntry(library: library, entry: entry, revision: listingRevision) { folderCard($0, in: listing) }
                             }
                         }
                         .disabled(work != nil)
                     } else {
-                        List(entries) { entry in
-                            folderRow(entry, in: listing)
+                        List(visible) { entry in
+                            InspectedEntry(library: library, entry: entry, revision: listingRevision) { folderRow($0, in: listing) }
                                 .disabled(work != nil)
                         }
                     }
                 }
+            } else if loading {
+                ProgressView()
             } else {
                 ContentUnavailableView {
                     Label("Book Folder", systemImage: "folder")
@@ -166,21 +173,52 @@ struct ReaderBookFolderView: View {
         }
         .onChange(of: query) { selection.removeAll() }
         .onChange(of: formatFilter) { selection.removeAll() }
-        .onAppear { run { try await refresh() } }
+        .task(id: refreshTrigger) {
+            guard work == nil else { return }
+            if listing == nil, let location {
+                let cached = try? await library.cachedBookFolderListing(location: location, scope: scope)
+                guard !Task.isCancelled, work == nil else { return }
+                listing = cached
+            }
+            guard work == nil else { return }
+            do { try await refresh(automatic: true) }
+            catch is CancellationError {}
+            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
         .onChange(of: scenePhase) {
-            if scenePhase == .active { run { try await refresh() } }
+            if scenePhase == .active { refreshTrigger = UUID() }
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderBookFolder.changed)) { _ in
-            if scenePhase == .active && selection.isEmpty && moveRequest == nil { run { try await refresh() } }
+            if scenePhase == .active && selection.isEmpty && moveRequest == nil { refreshTrigger = UUID() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
-            run { try await refresh() }
+            if work == nil { refreshTrigger = UUID() }
         }
         .onDisappear { work?.cancel() }
         .alert("Book Folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(error ?? "")
+        }
+    }
+
+    // SwiftUI starts these tasks only for visible rows and the grid's prefetch window.
+    private struct InspectedEntry<Content: View>: View {
+        let library: ReaderLibrary
+        let entry: ReaderBookFolder.Entry
+        let revision: UUID
+        let content: (ReaderBookFolder.Entry) -> Content
+        @State private var inspected: (revision: UUID, entry: ReaderBookFolder.Entry)?
+
+        var body: some View {
+            let current = inspected.flatMap { $0.revision == revision ? $0.entry : nil }
+            content(current ?? entry)
+                .task(id: revision) {
+                    guard entry.needsInspection, current == nil,
+                          let updated = try? await library.inspectBookFolderEntry(entry),
+                          !Task.isCancelled else { return }
+                    inspected = (revision, updated)
+                }
         }
     }
 
@@ -222,8 +260,8 @@ struct ReaderBookFolderView: View {
         var body: some View {
             ReaderShelfCover(title: book?.title ?? entry.title, author: book?.author ?? "",
                              format: entry.format, coverPreview: book?.coverPreview ?? preview)
-                .task {
-                    guard book?.coverPreview == nil, !entry.requiresDownload else { return }
+                .task(id: entry.needsInspection) {
+                    guard !entry.needsInspection, book?.coverPreview == nil, !entry.requiresDownload else { return }
                     preview = try? await library.folderCoverPreview(for: entry, in: listing)
                 }
         }
@@ -238,12 +276,8 @@ struct ReaderBookFolderView: View {
                         .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.title).font(.headline).lineLimit(2)
-                        if let url = listing.url(for: entry) {
-                            Text(verbatim: url.userVisiblePath)
-                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        } else if !entry.parent.isEmpty {
-                            Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
+                        Text(verbatim: listing.displayPath(for: entry))
+                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                     Spacer()
                     entryStatus(entry, in: listing)
@@ -260,7 +294,7 @@ struct ReaderBookFolderView: View {
         if entry.requiresDownload {
             Label(location == nil ? "待下载" : "下载后登记",
                   systemImage: "icloud.and.arrow.down").font(.caption)
-        } else if listing.writable {
+        } else if listing.writable && !entry.needsInspection {
             Text(entry.registered ? "已登记" : "待登记").font(.caption)
         }
         if opening == entry.id {
@@ -272,7 +306,7 @@ struct ReaderBookFolderView: View {
 
     @ViewBuilder
     private func selectionButton(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
-        if listing.writable && !entry.registered {
+        if listing.writable && !entry.registered && !entry.needsInspection {
             Button {
                 if !selection.insert(entry.id).inserted { selection.remove(entry.id) }
             } label: {
@@ -285,20 +319,22 @@ struct ReaderBookFolderView: View {
 
     @ViewBuilder
     private func moveMenu(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
-        let targets = categories.filter {
-            $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
-        }
-        if listing.writable && entry.registered && !targets.isEmpty {
-            Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
-                ForEach(targets) { category in
-                    Button(category.displayName) {
-                        moveRequest = MoveRequest(entry: entry, category: category)
-                    }.disabled(category.url == nil)
-                }
+        if listing.writable && entry.registered {
+            let targets = categories.filter {
+                $0.writable && (entry.location != $0.id || (entry.location.isEmpty && !entry.inInbox))
             }
-            .labelStyle(.iconOnly)
-            .fixedSize()
-            .help("移动到其他存储位置")
+            if !targets.isEmpty {
+                Menu("移动到其他存储位置", systemImage: "folder.badge.plus") {
+                    ForEach(targets) { category in
+                        Button(category.displayName) {
+                            moveRequest = MoveRequest(entry: entry, category: category)
+                        }.disabled(category.url == nil)
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .fixedSize()
+                .help("移动到其他存储位置")
+            }
         }
     }
 
@@ -336,18 +372,27 @@ struct ReaderBookFolderView: View {
         }
     }
 
-    private func refresh() async throws {
+    private func refresh(automatic: Bool = false) async throws {
+        defer { if !Task.isCancelled { loading = false } }
         let updated: ReaderBookFolder.Listing?
-        readOnlyShelf = location == "" ? try await library.hasReadOnlyShelf() : false
         do {
-            if let location { updated = try await library.bookFolderListing(location: location) }
+            readOnlyShelf = location == "" ? try await library.hasReadOnlyShelf() : false
+            if let location { updated = try await library.bookFolderListing(location: location, browsing: scope) }
             else { updated = try await library.localBookWorkspaceListing() }
         }
         catch {
-            if !Task.isCancelled { listing = nil }
+            guard !Task.isCancelled, !automatic || work == nil else { throw CancellationError() }
+            listing = nil
             throw error
         }
         try Task.checkCancellation()
+        if automatic && (work != nil || !selection.isEmpty || moveRequest != nil) { return }
+        if loading, listing != nil, listing?.entries == updated?.entries,
+           listing?.root == updated?.root, listing?.siblingInbox == updated?.siblingInbox,
+           listing?.writable == updated?.writable {
+            listing = updated
+            return
+        }
         selection.removeAll()
         if updated?.writable != true { inboxOnly = false }
         listingRevision = UUID()
@@ -356,6 +401,7 @@ struct ReaderBookFolderView: View {
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard work == nil else { return }
+        refreshTrigger = UUID()
         work = Task {
             defer { work = nil }
             do { try await action() }

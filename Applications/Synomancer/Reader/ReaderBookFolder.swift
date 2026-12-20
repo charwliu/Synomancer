@@ -284,6 +284,9 @@ enum ReaderBookFolder {
         var requiresDownload = false
         var fingerprint: String?
         var identity: FileIdentity?
+        // Directory browsing can publish names before inspecting individual files.
+        var needsInspection = false
+        var expectedFingerprint: String?
         var inInbox: Bool { location.isEmpty && relativePath.hasPrefix("Inbox/") }
 
         var id: String { relativePath }
@@ -317,6 +320,15 @@ enum ReaderBookFolder {
         var writable = false
         var moveIssues = [MoveIssue]()
         var unresolved = 0
+
+        // Display only. File operations must validate every component with file(_:in:siblingInbox:).
+        func displayPath(for entry: Entry) -> String {
+            if let siblingInbox, entry.inInbox {
+                return siblingInbox.appending(path: String(entry.relativePath.dropFirst("Inbox/".count)),
+                                              directoryHint: .notDirectory).userVisiblePath
+            }
+            return root?.appending(path: entry.relativePath, directoryHint: .notDirectory).userVisiblePath ?? entry.relativePath
+        }
 
         func url(for entry: Entry) -> URL? {
             guard let root else { return nil }
@@ -443,12 +455,20 @@ enum ReaderBookFolder {
     }
 
     static func list(in folder: URL, siblingInbox: URL? = nil, revisions: Bool = false,
-                     checkCancellation: () throws -> Void) throws -> Listing {
+                     browsing scope: ListingScope? = nil, checkCancellation: () throws -> Void) throws -> Listing {
+        if scope == .inbox, let siblingInbox {
+            let inbox = try list(in: siblingInbox, browsing: .all, checkCancellation: checkCancellation)
+            let entries = inbox.entries.map {
+                Entry(relativePath: "Inbox/" + $0.relativePath, format: $0.format, needsInspection: true)
+            }
+            return Listing(name: folder.lastPathComponent, entries: entries, root: folder, siblingInbox: siblingInbox)
+        }
         // iCloud may mark the individual files in .Synomancer-Revisions as hidden.
         // Only the dedicated revision lookup should see those files.
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !revisions { options.insert(.skipsHiddenFiles) }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .ubiquitousItemDownloadingStatusKey]
+        var keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        if scope == nil { keys.insert(.ubiquitousItemDownloadingStatusKey) }
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
               FileManager.default.isReadableFile(atPath: folder.path),
               let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
@@ -464,14 +484,15 @@ enum ReaderBookFolder {
             let path = file.standardizedFileURL.pathComponents
             guard path.starts(with: prefix), path.count > prefix.count else { continue }
             let relative = path.dropFirst(prefix.count).joined(separator: "/")
-            if siblingInbox != nil && relative.hasPrefix("Inbox/") { continue }
+            if (siblingInbox != nil || scope == .books) && relative.hasPrefix("Inbox/") { continue }
+            if scope == .inbox && !relative.hasPrefix("Inbox/") { continue }
             entries.append(.init(relativePath: relative, format: format,
-                                 requiresDownload: placeholder(file)))
+                                 requiresDownload: scope == nil && placeholder(file), needsInspection: scope != nil))
         }
-        if let siblingInbox {
-            let inbox = try list(in: siblingInbox, checkCancellation: checkCancellation)
+        if let siblingInbox, scope != .books {
+            let inbox = try list(in: siblingInbox, browsing: scope, checkCancellation: checkCancellation)
             entries += inbox.entries.map {
-                .init(relativePath: "Inbox/" + $0.relativePath, format: $0.format, requiresDownload: $0.requiresDownload)
+                .init(relativePath: "Inbox/" + $0.relativePath, format: $0.format, requiresDownload: $0.requiresDownload, needsInspection: $0.needsInspection)
             }
         }
         entries.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
