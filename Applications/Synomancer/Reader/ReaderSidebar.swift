@@ -526,6 +526,14 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         }
     }
 
+    private var pinsEPUBHeader: Bool {
+        #if os(iOS)
+        usesFullReader && isEPUB && UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     private func publicationHeader(_ title: String) -> some View {
         let feedback = usesFullReader && isActive ? bookToolbar?.bookmarkFeedback?.title : nil
         let status = feedback ?? (controlsVisible ? publicationReadingStatus : nil)
@@ -542,7 +550,17 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         return Group {
             if usesFullReader || controlsVisible {
                 ViewThatFits(in: .horizontal) {
-                    if let trailingTitle {
+                    if pinsEPUBHeader {
+                        // Measure only the controls when choosing the layout. A transient
+                        // book title in place of the page count must not select the scroll view.
+                        ReaderSpreadTitlebarLayout(fitsNarrowWindows: true, pinsTitles: true) {
+                            leadingControls
+                            publicationPageTitle(leadingTitle).monospacedDigit()
+                            if let trailingTitle { publicationPageTitle(trailingTitle).monospacedDigit() }
+                            trailingControls
+                        }
+                        .transaction { $0.animation = nil }
+                    } else if let trailingTitle {
                         ReaderSpreadTitlebarLayout(fitsNarrowWindows: usesPublicationPopovers) {
                             leadingControls
                             publicationPageTitle(leadingTitle)
@@ -710,7 +728,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     private var publicationTools: some View {
         HStack(spacing: 12) {
             tools()
-            if let bookToolbar {
+            if !pinsEPUBHeader, let bookToolbar {
                 if usesFullReader {
                     bookToolbar.otherActions
                     if showsPublicationBookmarkButton && showsPublicationHeaderBookmarkButton {
@@ -1486,18 +1504,28 @@ private struct ReaderPublicationNavigator<Content: View>: View {
 private struct ReaderSpreadTitlebarLayout: Layout {
     private let spacing: CGFloat = 12
     var fitsNarrowWindows = false
+    var pinsTitles = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let controlsWidth = max(subviews[0].sizeThatFits(.unspecified).width, subviews[3].sizeThatFits(.unspecified).width)
-        let minimum = 2 * (controlsWidth + spacing + (fitsNarrowWindows ? 8 : 72))
+        let navigation = subviews[0].sizeThatFits(.unspecified).width
+        let tools = subviews[subviews.count - 1].sizeThatFits(.unspecified).width
+        let titleWidth: CGFloat = fitsNarrowWindows ? 8 : 72
+        let minimum = 2 * (max(navigation, tools) + spacing + titleWidth)
         return CGSize(width: max(proposal.width ?? 0, minimum), height: 44)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let navigationWidth = subviews[0].sizeThatFits(.unspecified).width
-        let toolsWidth = subviews[3].sizeThatFits(.unspecified).width
+        let tools = subviews[subviews.count - 1]
+        let toolsWidth = tools.sizeThatFits(.unspecified).width
         subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
-        subviews[3].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+        tools.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+        if subviews.count == 3 {
+            let inset = max(navigationWidth, toolsWidth) + spacing
+            placeTitle(subviews[1], near: bounds.midX, y: bounds.midY,
+                       between: bounds.minX + inset, and: bounds.maxX - inset)
+            return
+        }
         placeTitle(subviews[1], near: bounds.minX + bounds.width / 4, y: bounds.midY,
                    between: bounds.minX + navigationWidth + spacing, and: bounds.midX - spacing / 2)
         placeTitle(subviews[2], near: bounds.maxX - bounds.width / 4, y: bounds.midY,
@@ -1507,7 +1535,8 @@ private struct ReaderSpreadTitlebarLayout: Layout {
     private func placeTitle(_ title: LayoutSubview, near center: CGFloat, y: CGFloat,
                             between left: CGFloat, and right: CGFloat) {
         let width = min(title.sizeThatFits(.unspecified).width, max(0, right - left))
-        let x = min(max(center - width / 2, left), right - width)
+        // Keep the center independent of the current title or remaining page count.
+        let x = pinsTitles ? (left + right - width) / 2 : min(max(center - width / 2, left), right - width)
         title.place(at: CGPoint(x: x, y: y), anchor: .leading, proposal: ProposedViewSize(width: width, height: 44))
     }
 }

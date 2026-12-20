@@ -102,7 +102,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
     let textIndex = ReaderSearchSession()
     var toggleReadingControls: (() -> Void)?
     var acceptsPageArrows = true
-    @ObservationIgnored var animatePageTurn: ((Bool) -> Bool)?
+    enum TurnSource { case edgeTap, keyboard }
+    @ObservationIgnored var animatePageTurn: ((Bool, TurnSource) -> Bool)?
     private(set) var outline: [ReaderReflowOutlineItem] = []
     private(set) var pages: [ReaderReflowOutlineItem] = []
     private(set) var progress: ReaderReflowProgress?
@@ -799,12 +800,20 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func turnFromEdge(_ right: Bool) {
-        if animatePageTurn?(right) == true { return }
+        turnPage(right, source: .edgeTap)
+    }
+
+    func turnFromKeyboard(_ right: Bool) {
+        turnPage(right, source: .keyboard)
+    }
+
+    private func turnPage(_ right: Bool, source: TurnSource) {
+        if animatePageTurn?(right, source) == true { return }
         turn(forward: right != (progress?.rightToLeft == true), right: right)
     }
 
     func turnWithArrow(_ right: Bool) {
-        if !hasTextSelection, selectionDrag == nil { turnFromEdge(right) }
+        if !hasTextSelection, selectionDrag == nil { turnFromKeyboard(right) }
     }
 
     private func turn(forward advance: Bool, right: Bool? = nil) {

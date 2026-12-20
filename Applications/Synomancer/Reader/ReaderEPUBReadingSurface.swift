@@ -155,13 +155,21 @@ struct ReaderEPUBReadingSurface: View {
                         fixedPage(layout, viewport: geometry.size)
                     } else if pageMode {
                         ZStack(alignment: .topLeading) {
-                            page(layout, index: session.pageIndex)
+                            pageContent(layout, index: session.pageIndex)
                             if let continuation = session.visibleContinuation {
-                                page(continuation.layout, index: 0, crop: continuation.frame, joinsSpread: true)
+                                pageContent(continuation.layout, index: 0, crop: continuation.frame, joinsSpread: true)
                                     .position(x: continuation.frame.midX, y: continuation.frame.midY)
                             }
                         }
                         .frame(width: layout.pages[session.pageIndex].size.width, height: layout.pages[session.pageIndex].size.height)
+                        .overlay {
+                            // Both leaves use spread coordinates. The next chapter's
+                            // crop is the text column, inset from the physical page.
+                            bookmarkCorners(in: layout, page: session.pageIndex, crop: nil)
+                            if let continuation = session.visibleContinuation {
+                                bookmarkCorners(in: continuation.layout, page: 0, crop: nil)
+                            }
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         continuous(layout)
@@ -183,7 +191,9 @@ struct ReaderEPUBReadingSurface: View {
                 #elseif os(macOS)
                 ReaderSlidingPageTurn(scene: scene, animate: session.curlsPages && !reduceMotion, windowTurn: windowTurn,
                                       canTurn: canStartPageTurn, directTurn: session.turnFromEdge,
-                                      configureCommands: { session.animatePageTurn = $0 },
+                                      configureCommands: { command in
+                                          session.animatePageTurn = command.map { turn in { right, _ in turn(right) } }
+                                      },
                                       tracksPagePaint: pageMode && !session.fixed,
                                       paintedPresentation: paintedPresentation) { right in
                     await transitionDestination(right: right, viewport: geometry.size)
@@ -292,7 +302,7 @@ struct ReaderEPUBReadingSurface: View {
                padHighlightShare == nil, padDictionary == nil, padDictionaryFallback == nil {
                 ReaderEPUBPageKeyboard(presentation: session.presentation,
                                        spaceTurnsRight: session.progress?.rightToLeft != true,
-                                       turn: session.turnFromEdge)
+                                       turn: session.turnFromKeyboard)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -370,6 +380,11 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func page(_ layout: ReaderEPUBLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false) -> some View {
+        pageContent(layout, index: index, crop: crop, joinsSpread: joinsSpread)
+            .overlay { bookmarkCorners(in: layout, page: index, crop: crop) }
+    }
+
+    private func pageContent(_ layout: ReaderEPUBLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false) -> some View {
         let continuous = crop != nil && !joinsSpread
         var page = ReaderEPUBPageView(layout: layout, index: index, viewportCrop: crop)
         let markup = pageMarkup(in: layout)
@@ -525,7 +540,6 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         return page
-            .overlay { bookmarkCorners(in: layout, page: index, crop: crop) }
             .background {
                 GeometryReader { geometry in
                     // Page frames use uncropped page coordinates for selection and reading positions.

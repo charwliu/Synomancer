@@ -8,14 +8,16 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
     let scene: ReaderPageTurnScene?
     let windowTurn: Bool
     let canTurn: (Bool) -> Bool
-    let configureCommands: (((Bool) -> Bool)?) -> Void
+    let configureCommands: (((Bool, ReaderEPUBSession.TurnSource) -> Bool)?) -> Void
     let destination: (Bool) async -> ReaderPageTurnDestination?
 
     func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateUIView(_ surface: Surface, context: Context) {
         surface.configure(scene, windowTurn: windowTurn, canTurn: canTurn, destination: destination)
-        configureCommands(scene == nil || !windowTurn ? nil : { [weak surface] right in surface?.turn(right) ?? false })
+        configureCommands(scene == nil || !windowTurn ? nil : { [weak surface] right, source in
+            surface?.turn(right, source: source) ?? false
+        })
     }
 
     final class Surface: UIView, UIGestureRecognizerDelegate {
@@ -112,14 +114,15 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             return bounds.intersects(convert(view.bounds, from: view))
         }
 
-        func turn(_ right: Bool) -> Bool {
+        func turn(_ right: Bool, source: ReaderEPUBSession.TurnSource) -> Bool {
             if grab != nil { return true }
             guard windowTurn, let scene, canTurn?(right) == true else { return false }
             let edge = CGPoint(x: right ? scene.paper.maxX : scene.paper.minX, y: scene.paper.maxY * 0.9)
-            return begin(Grab(origin: edge, right: right), command: true)
+            return begin(Grab(origin: edge, right: right), source: source)
         }
 
-        private func begin(_ candidate: Grab, command: Bool) -> Bool {
+        private func begin(_ candidate: Grab, source: ReaderEPUBSession.TurnSource?) -> Bool {
+            let command = source != nil
             guard let scene, let window, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return false }
             let scale = traitCollection.displayScale
             let host: UIView = windowTurn ? window : self
@@ -141,6 +144,11 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             }
             guard let shot, let renderer = ReaderCurlMetalSurface(paper: scene.paperColor, image: shot, frame: area)
             else { return false }
+            // Edge taps fold horizontally, so the header never crosses into the body.
+            // Leave it live while the full-window mesh turns. Drags can fold diagonally.
+            if source == .edgeTap, windowTurn {
+                renderer.fixedHeaderHeight = origin.y - area.minY
+            }
             windowImage = windowTurn ? shot : nil
             let edge = windowTurn ? CGPoint(x: candidate.right ? area.maxX : area.minX, y: candidate.origin.y + origin.y)
                                   : candidate.origin
@@ -180,7 +188,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         @objc private func didPan() {
             switch pan.state {
             case .began:
-                if let candidate { _ = begin(candidate, command: false) }
+                if let candidate { _ = begin(candidate, source: nil) }
             case .changed:
                 frame(at: pan.location(in: canvas))
             case .ended:
@@ -310,6 +318,7 @@ private final class ReaderCurlMetalSurface: MTKView, MTKViewDelegate {
     private let texture: any MTLTexture
     private var backside: SIMD4<Float>
     private var mesh: ReaderPageCurlMesh?
+    var fixedHeaderHeight: CGFloat = 0
 
     init?(paper: CGColor, image: CGImage, frame: CGRect) {
         guard let pipelines = Self.pipelines,
@@ -347,6 +356,13 @@ private final class ReaderCurlMetalSurface: MTKView, MTKViewDelegate {
                   bytes.baseAddress.flatMap { pipelines.device.makeBuffer(bytes: $0, length: bytes.count) }
               }), let command = pipelines.queue.makeCommandBuffer(),
               let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+        if fixedHeaderHeight > 0, bounds.height > fixedHeaderHeight {
+            let texture = drawable.texture
+            let top = Int((fixedHeaderHeight * CGFloat(texture.height) / bounds.height).rounded())
+            if top < texture.height {
+                encoder.setScissorRect(MTLScissorRect(x: 0, y: top, width: texture.width, height: texture.height - top))
+            }
+        }
         encoder.setVertexBuffer(buffer, offset: 0, index: 0)
         encoder.setRenderPipelineState(pipelines.shadow)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.vertices.count)

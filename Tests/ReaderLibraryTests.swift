@@ -15517,10 +15517,29 @@ struct ReaderLibraryTests {
             preconditionFailure("The second chapter must start in the trailing column")
         }
         precondition(opening.layout.visibleText(onPage: 0).hasPrefix("Chapter Two"))
+        var turnSources: [ReaderEPUBSession.TurnSource] = []
+        session.animatePageTurn = { _, source in
+            turnSources.append(source)
+            return true
+        }
+        session.turnFromEdge(false)
+        session.turnFromEdge(true)
+        session.turnWithArrow(true)
+        session.turnFromKeyboard(false)
+        session.animatePageTurn = nil
+        precondition(turnSources == [.edgeTap, .edgeTap, .keyboard, .keyboard])
         #if os(macOS)
         let host = session.layout!
         precondition(host.bookmarkLeaves(onPage: 0).map(\.section) == [0])
         let leaf = opening.layout.bookmarkLeaves(onPage: 0).first!
+        let spread = CGRect(origin: .zero, size: host.pages[0].size)
+        let left = try expect(host.bookmarkLeaves(onPage: 0).first)
+        guard opening.frame.minY > 0, opening.frame.maxX < spread.maxX,
+              host.bookmarkEdge(for: left, in: spread) == spread.midX,
+              opening.layout.bookmarkEdge(for: leaf, in: spread) == spread.maxX else {
+            print("Chapter-opening bookmarks must use the full spread edges")
+            exit(EXIT_FAILURE)
+        }
         let location = session.bookmarkLocation(for: leaf, in: opening.layout)!
         let savedBookmark = ReaderBookmark(bookID: entry.id, location: location, title: "Chapter Two")
         precondition(session.showsBookmark(location))
