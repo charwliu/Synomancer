@@ -49,6 +49,7 @@ struct ReaderPersonalNotesView: View {
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var compactEditorToolbar = false
     @AppStorage("reader.notes.sort") private var sort = ReaderNoteSort.modified
     @SceneStorage("reader.notes.sidebar.expanded") private var notesExpanded = true
     @Environment(\.scenePhase) private var scenePhase
@@ -290,8 +291,11 @@ struct ReaderPersonalNotesView: View {
                     unifiedNotePane
                         .navigationTitle(scopeTitle)
                         #if os(iOS)
-                        // The list and editor share this bar. A large list title
-                        // reserves an empty second row above the editor too.
+                        // Measure the shared navigation column, not just the editor.
+                        // Keep room for the title before UIKit starts hiding it.
+                        .onGeometryChange(for: Bool.self) { $0.size.width < 720 } action: {
+                            compactEditorToolbar = $0
+                        }
                         .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .automatic)
                         #endif
                 } else {
@@ -345,6 +349,15 @@ struct ReaderPersonalNotesView: View {
                 noteShelf
             } detail: { split in
                 selectedNoteEditor
+                    #if os(iOS)
+                    .toolbar {
+                        if !split {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button("Notes", systemImage: "chevron.backward") { compactColumn = .content }
+                            }
+                        }
+                    }
+                    #else
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if !split {
                             Button("Notes", systemImage: "chevron.backward") { compactColumn = .content }
@@ -354,6 +367,7 @@ struct ReaderPersonalNotesView: View {
                                 .background(.bar)
                         }
                     }
+                    #endif
             }
         }
     }
@@ -1497,7 +1511,8 @@ struct ReaderPersonalNotesView: View {
     @ViewBuilder
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
-            ReaderNoteEditor(showsAI: $showsAI, showsLinks: $showsLinks, editing: editing, versions: note.versions, searchFocus: searchFocus,
+            ReaderNoteEditor(showsAI: $showsAI, showsLinks: $showsLinks, compactToolbar: compactEditorToolbar,
+                             editing: editing, versions: note.versions, searchFocus: searchFocus,
                              drafts: drafts, returnedPosition: $returnedPosition,
                              openNoteLink: { openNoteLink($0, markdown: $1, from: id) },
                              previewNoteLink: { previewNoteLink($0, markdown: $1, from: id) },
@@ -2884,6 +2899,7 @@ private struct ReaderNoteEditor: View {
     #endif
     @Binding var showsAI: Bool
     @Binding var showsLinks: Bool
+    let compactToolbar: Bool
     @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @State private var exportError: String?
     @State private var citationFailure: CitationFailure?
@@ -2936,15 +2952,25 @@ private struct ReaderNoteEditor: View {
 
     private var gitRevision: String? { recordedGitCommit ?? editing.base.gitCommit }
 
+    private var usesNavigationToolbar: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack { editModeButton; Spacer(); actions }
-                VStack(alignment: .leading) { editModeButton; actions }
+            if !usesNavigationToolbar {
+                ViewThatFits(in: .horizontal) {
+                    HStack { editModeButton; Spacer(); HStack { editorActions } }
+                    VStack(alignment: .leading) { editModeButton; HStack { editorActions } }
+                }
+                .padding(12)
+                .background(.bar)
+                Divider()
             }
-            .padding(12)
-            .background(.bar)
-            Divider()
             if versions.count > 1 { versionPicker }
             assemblySources
             comparisonSources
@@ -2993,6 +3019,20 @@ private struct ReaderNoteEditor: View {
             .padding(10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS)
+        .toolbar {
+            if usesNavigationToolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    editModeButton
+                    if compactToolbar {
+                        Menu("More", systemImage: "ellipsis") { editorActions }
+                    } else {
+                        editorActions
+                    }
+                }
+            }
+        }
+        #endif
         .alert("Could Not Edit Linked Note", isPresented: Binding(
             get: { editing.linkCompletionError != nil }, set: { if !$0 { editing.linkCompletionError = nil } }
         )) {
@@ -3715,65 +3755,64 @@ private struct ReaderNoteEditor: View {
         let binding: UUID?
     }
 
-    private var actions: some View {
-        HStack {
-            formatMenu
-            Button("Undo", systemImage: "arrow.uturn.backward") { editing.undoManager.undo() }
-                .labelStyle(.iconOnly)
-                .disabled(!canEditBody)
-            Button("Redo", systemImage: "arrow.uturn.forward") { editing.undoManager.redo() }
-                .labelStyle(.iconOnly)
-                .disabled(!canEditBody)
-            Button { editing.flush() } label: { Label("Save", systemImage: "checkmark") }
-                .disabled(!editing.hasEdits || editing.saving)
-                .keyboardShortcut("s", modifiers: .command)
-            if !editing.base.isPrivate {
-                Button(action: { exportNote() }) { Label("Export Note", systemImage: "square.and.arrow.up") }
-                    .labelStyle(.iconOnly)
-                    .disabled(attaching || preparingExport)
-            }
-            Menu("Add Attachment", systemImage: "paperclip") {
-                Button("Choose Files…", systemImage: "folder") { choosingAttachments = true }
-                #if os(iOS)
-                Button("Choose Photo…", systemImage: "photo") { choosingPhoto = true }
-                #endif
-            }
+    @ViewBuilder
+    private var editorActions: some View {
+        formatMenu
+        Button("Undo", systemImage: "arrow.uturn.backward") { editing.undoManager.undo() }
             .labelStyle(.iconOnly)
-            .disabled(attaching)
-            if let markdownFolder {
-                Menu("Markdown File", systemImage: "doc.text") {
-                    Button("Copy Markdown Filename", systemImage: "document.on.document") {
-                        Clipboard.shared.setString(ReaderMarkdownWorkspace.filename(for: editing.base.noteID))
-                    }
-                    #if os(macOS)
-                    Button("Show Markdown in Finder", systemImage: "folder") {
-                        let file = markdownFolder.appending(path: ReaderMarkdownWorkspace.filename(for: editing.base.noteID))
-                        NSWorkspace.shared.activateFileViewerSelecting([file])
-                    }
-                    #endif
-                    if let gitCommit = gitRevision {
-                        Button("Copy Git Revision") { Clipboard.shared.setString(gitCommit) }
-                    }
-                }
-                .labelStyle(.iconOnly)
-            }
-            Button("Note Links", systemImage: "link") {
-                showsLinks.toggle()
-                if showsLinks { showsAI = false }
-            }
+            .disabled(!canEditBody)
+        Button("Redo", systemImage: "arrow.uturn.forward") { editing.undoManager.redo() }
             .labelStyle(.iconOnly)
-            .help("Note Links")
-            .accessibilityIdentifier("OpenNoteLinks")
-            .accessibilityValue(showsLinks ? "Shown" : "Hidden")
-            Button("Local Note Graph", systemImage: "point.3.connected.trianglepath.dotted", action: openGraph)
+            .disabled(!canEditBody)
+        Button { editing.flush() } label: { Label("Save", systemImage: "checkmark") }
+            .disabled(!editing.hasEdits || editing.saving)
+            .keyboardShortcut("s", modifiers: .command)
+        if !editing.base.isPrivate {
+            Button(action: { exportNote() }) { Label("Export Note", systemImage: "square.and.arrow.up") }
                 .labelStyle(.iconOnly)
-                .accessibilityIdentifier("OpenLocalNoteGraph")
-            Button("AI", systemImage: "sparkles") {
-                showsAI.toggle()
-                if showsAI { showsLinks = false }
-            }
-                .accessibilityValue(showsAI ? "Shown" : "Hidden")
+                .disabled(attaching || preparingExport)
         }
+        Menu("Add Attachment", systemImage: "paperclip") {
+            Button("Choose Files…", systemImage: "folder") { choosingAttachments = true }
+            #if os(iOS)
+            Button("Choose Photo…", systemImage: "photo") { choosingPhoto = true }
+            #endif
+        }
+        .labelStyle(.iconOnly)
+        .disabled(attaching)
+        if let markdownFolder {
+            Menu("Markdown File", systemImage: "doc.text") {
+                Button("Copy Markdown Filename", systemImage: "document.on.document") {
+                    Clipboard.shared.setString(ReaderMarkdownWorkspace.filename(for: editing.base.noteID))
+                }
+                #if os(macOS)
+                Button("Show Markdown in Finder", systemImage: "folder") {
+                    let file = markdownFolder.appending(path: ReaderMarkdownWorkspace.filename(for: editing.base.noteID))
+                    NSWorkspace.shared.activateFileViewerSelecting([file])
+                }
+                #endif
+                if let gitCommit = gitRevision {
+                    Button("Copy Git Revision") { Clipboard.shared.setString(gitCommit) }
+                }
+            }
+            .labelStyle(.iconOnly)
+        }
+        Button("Note Links", systemImage: "link") {
+            showsLinks.toggle()
+            if showsLinks { showsAI = false }
+        }
+        .labelStyle(.iconOnly)
+        .help("Note Links")
+        .accessibilityIdentifier("OpenNoteLinks")
+        .accessibilityValue(showsLinks ? "Shown" : "Hidden")
+        Button("Local Note Graph", systemImage: "point.3.connected.trianglepath.dotted", action: openGraph)
+            .labelStyle(.iconOnly)
+            .accessibilityIdentifier("OpenLocalNoteGraph")
+        Button("AI", systemImage: "sparkles") {
+            showsAI.toggle()
+            if showsAI { showsLinks = false }
+        }
+        .accessibilityValue(showsAI ? "Shown" : "Hidden")
     }
 
     private var formatMenu: some View {
