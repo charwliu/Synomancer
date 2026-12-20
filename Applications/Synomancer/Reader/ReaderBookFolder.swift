@@ -405,12 +405,17 @@ enum ReaderBookFolder {
         return lstat(url.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
     }
 
-    static func list(in folder: URL, siblingInbox: URL? = nil, checkCancellation: () throws -> Void) throws -> Listing {
+    static func list(in folder: URL, siblingInbox: URL? = nil, revisions: Bool = false,
+                     checkCancellation: () throws -> Void) throws -> Listing {
+        // iCloud may mark the individual files in .Synomancer-Revisions as hidden.
+        // Only the dedicated revision lookup should see those files.
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+        if !revisions { options.insert(.skipsHiddenFiles) }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .ubiquitousItemDownloadingStatusKey]
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
               FileManager.default.isReadableFile(atPath: folder.path),
               let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
-                                                         options: [.skipsHiddenFiles, .skipsPackageDescendants])
+                                                         options: options)
         else { throw Failure.unavailable }
         let prefix = folder.standardizedFileURL.pathComponents
         var entries = [Entry]()

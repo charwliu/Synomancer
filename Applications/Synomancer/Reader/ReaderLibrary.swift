@@ -5807,7 +5807,7 @@ actor ReaderLibrary {
                 }
                 if expected.revision != nil,
                    let history = try? ReaderBookFolder.file(ReaderBookFolder.revisionFolder, in: root),
-                   let revisions = try? ReaderBookFolder.list(in: history, checkCancellation: { try Task.checkCancellation() }) {
+                   let revisions = try? ReaderBookFolder.list(in: history, revisions: true, checkCancellation: { try Task.checkCancellation() }) {
                     files += revisions.entries.map { .init(relativePath: ReaderBookFolder.revisionFolder + "/" + $0.relativePath, format: $0.format) }
                 }
                 for file in files where file.format == expected.format {

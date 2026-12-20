@@ -39162,6 +39162,29 @@ struct ReaderLibraryTests {
         precondition(revision.folderBacked == true && published.deletingLastPathComponent().lastPathComponent == ReaderBookFolder.revisionFolder)
         let history = try await origin.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data([2])) }
         _ = try await peer.applyCloudCatalogPage(history, account: "peer", checkpoint: Data([2]))
+        // A second device receives the catalog and an iCloud-hidden revision,
+        // but has no device-local binding for the selected revision yet.
+        let syncRoot = root.appending(path: "SyncedBooks")
+        let revisions = syncRoot.appending(path: ReaderBookFolder.revisionFolder)
+        try fm.createDirectory(at: revisions, withIntermediateDirectories: true)
+        let synced = ReaderLibrary(root: root.appending(path: "SyncedDevice"))
+        try await synced.linkBookFolder(syncRoot, writable: true)
+        _ = try await synced.applyCloudCatalogPage(records, account: "synced", checkpoint: Data([1]))
+        _ = try await synced.applyCloudCatalogPage(history, account: "synced", checkpoint: Data([2]))
+        var hidden = revisions.appending(path: published.lastPathComponent)
+        try fm.copyItem(at: published, to: hidden)
+        var attributes = URLResourceValues()
+        attributes.isHidden = true
+        try hidden.setResourceValues(attributes)
+        let visible = try ReaderBookFolder.list(in: syncRoot, checkCancellation: {})
+        let resolved = try await synced.synchronizedFolderRevision(revision.id, for: book.generation)
+        let current = try await synced.readingState(for: book.id)
+        guard visible.entries.isEmpty, resolved?.standardizedFileURL == hidden.standardizedFileURL,
+              current?.book.pdfRevisionID == revision.id, current?.book.location == received.book.location else {
+            print("Hidden revision did not resolve independently of the book listing")
+            exit(EXIT_FAILURE)
+        }
+        print("PASS hidden synchronized revision resolves without changing selection or reading position")
         let partial = try await peer.fileAvailability(book.generation)
         precondition(partial.original.state == .verified && partial.revision?.state == .missing &&
                      partial.revision?.cloudAsset == false && !partial.ready)
