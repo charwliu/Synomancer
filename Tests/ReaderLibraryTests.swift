@@ -95,6 +95,15 @@ struct ReaderLibraryTests {
             try await checkDirectOpen(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--reader-bookmarks" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            checkPDFBookmarkLookup()
+            try await checkNativeEPUBStandaloneIllustration(in: root)
+            try await checkNativeEPUBChapterOpening(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--epub-chapters" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -4945,6 +4954,22 @@ struct ReaderLibraryTests {
             precondition(pixels[0..<3].allSatisfy { $0 == 0 })
         }
         print("Mac PDF slide rendered Retina pixels, offset crop boxes, and four page rotations")
+    }
+
+    private static func checkPDFBookmarkLookup() {
+        let ids = ReaderPDFAnchor.originalPages(count: 4)
+        let order = ReaderPDFPageOrder([ids[2], ids[0], ids[1]])
+        let old = ReaderLocation(pageIndex: 2)
+        let moved = ReaderLocation(pageIndex: 0, pdfPageID: ids[2])
+        let removed = ReaderLocation(pageIndex: 0, pdfPageID: ids[3])
+        precondition(order.index(for: old) == 0 && order.index(for: moved) == 0)
+        precondition(order.index(for: removed) == nil && order.indices[ids[0]] == 1)
+        let bookmarks = [old, moved, removed].map { ReaderBookmark(bookID: "test", location: $0, title: "Page") }
+        let list = ReaderBookmarkList(bookmarks)
+        precondition(list.pdfIDsByPage[ids[2]] == [bookmarks[0].id, bookmarks[1].id])
+        precondition(list.pdfIDsByPage[ids[3]] == [bookmarks[2].id])
+        precondition(ReaderBookmarkList([bookmarks[1]]).pdfIDsByPage[ids[2]] == [bookmarks[1].id])
+        print("PASS PDF bookmark lookup across legacy, reordered and removed pages")
     }
 
     private static func checkPDFNavigation() {
@@ -15546,8 +15571,9 @@ struct ReaderLibraryTests {
         let leafBookmarks = leaves.map { leaf in
             ReaderBookmark(bookID: entry.id, location: shortSession.bookmarkLocation(for: leaf, in: beforeInsert)!, title: "Page")
         }
+        let byLeaf = shortSession.bookmarkIDs(on: leaves, in: beforeInsert, page: 0, bookmarks: leafBookmarks)
         for (leaf, bookmark) in zip(leaves, leafBookmarks) {
-            precondition(shortSession.bookmarkIDs(on: leaf, in: beforeInsert, page: 0, bookmarks: leafBookmarks) == [bookmark.id])
+            precondition(byLeaf[leaf] == [bookmark.id])
         }
         #endif
         let afterInsert = try await shortSession.previewPageTurn(right: true)
@@ -15643,7 +15669,7 @@ struct ReaderLibraryTests {
         let location = session.bookmarkLocation(for: leaf, in: opening.layout)!
         let savedBookmark = ReaderBookmark(bookID: entry.id, location: location, title: "Chapter Two")
         precondition(session.showsBookmark(location))
-        precondition(session.bookmarkIDs(on: leaf, in: opening.layout, page: 0, bookmarks: [savedBookmark]) == [savedBookmark.id])
+        precondition(session.bookmarkIDs(on: [leaf], in: opening.layout, page: 0, bookmarks: [savedBookmark])[leaf] == [savedBookmark.id])
         #endif
         let forward = try await session.previewPageTurn(right: true)
         precondition(forward?.layout.chapter.spineIndex == 1 && forward?.index == 1 && session.commitPageTurn(forward!))

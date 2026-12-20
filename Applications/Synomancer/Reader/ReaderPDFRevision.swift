@@ -116,6 +116,26 @@ struct ReaderFileIdentity: Codable, Equatable, Sendable {
     }
 }
 
+/// Keep the ordered IDs and their reverse lookup together across revision changes.
+struct ReaderPDFPageOrder: Sendable {
+    let ids: [String]
+    let indices: [String: Int]
+
+    init(_ ids: [String]) {
+        self.ids = ids
+        indices = Dictionary(ids.enumerated().lazy.map { ($0.element, $0.offset) },
+                             uniquingKeysWith: { first, _ in first })
+    }
+
+    func index(for location: ReaderLocation) -> Int? {
+        ReaderPDFAnchor.pageID(for: location).flatMap { indices[$0] }
+    }
+
+    func index(for mark: ReaderPDFMark) -> Int? {
+        indices[mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)]
+    }
+}
+
 enum ReaderPDFAnchor {
     static func originalID(at index: Int) -> String { "original-\(index)" }
 

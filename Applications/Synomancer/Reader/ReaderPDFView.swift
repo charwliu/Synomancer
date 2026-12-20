@@ -845,7 +845,8 @@ struct ReaderPDFView: View {
     @State private var notesExportFormat: ReaderMarkdownNotes.Format = .markdown
     @State private var operationError: String?
     @State private var revision: ReaderPDFRevision?
-    @State private var pageIDs: [String] = []
+    @State private var pageOrder = ReaderPDFPageOrder([])
+    private var pageIDs: [String] { pageOrder.ids }
     @State private var selectedPageIDs: Set<String> = []
     @State private var activePageID: String?
     @State private var savingRevision = false
@@ -1558,7 +1559,7 @@ struct ReaderPDFView: View {
     }
 
     private func insertPDF(_ data: Data, after page: String) throws {
-        guard pageIDs.contains(page), let source = PDFDocument(data: data), source.pageCount > 0,
+        guard pageOrder.indices[page] != nil, let source = PDFDocument(data: data), source.pageCount > 0,
               !ReaderPDFEditing.isProtected(source), source.allowsDocumentAssembly else {
             throw ReaderFailure.unsupportedPDFEdit
         }
@@ -1850,12 +1851,12 @@ struct ReaderPDFView: View {
         guard var toolbar = bookToolbar else { return nil }
         if let document, let visiblePages = pageStops(for: document).pages(containing: pageIndex) {
             let visibleIDs = visiblePages.compactMap { pageIDs.indices.contains($0) ? pageIDs[$0] : nil }
-            let bookmarksByPage = Dictionary(grouping: bookmarkPanel?.bookmarks ?? []) {
-                ReaderPDFAnchor.pageID(for: $0.location)
-            }
-            let chosenPage = [activePageID].compactMap { $0 }.filter { visibleIDs.contains($0) } + visibleIDs
-            if let id = chosenPage.first(where: { bookmarksByPage[$0] != nil }) {
-                toolbar.bookmarkIDs = Set((bookmarksByPage[id] ?? []).map(\.id))
+            if let bookmarks = bookmarkPanel?.list.pdfIDsByPage {
+                if let activePageID, visibleIDs.contains(activePageID), let ids = bookmarks[activePageID] {
+                    toolbar.bookmarkIDs = ids
+                } else if let ids = visibleIDs.lazy.compactMap({ bookmarks[$0] }).first {
+                    toolbar.bookmarkIDs = ids
+                }
             }
         }
         if let onAddBookmark {
@@ -1868,7 +1869,7 @@ struct ReaderPDFView: View {
     }
 
     private func bookmarkDetails(at location: ReaderLocation) -> (chapter: String?, page: Int?) {
-        guard let index = ReaderPDFAnchor.index(in: pageIDs, id: location.pdfPageID, legacyIndex: location.pageIndex),
+        guard let index = pageOrder.index(for: location),
               let page = document?.page(at: index) else { return (nil, nil) }
         let chapter = chapterTitles?.title(at: index, on: page, point: location.pdfPagePoint)
         return (chapter, index + 1)
@@ -3631,8 +3632,7 @@ struct ReaderPDFView: View {
 
     private func bookmarks(onPage index: Int) -> Set<String> {
         guard pageIDs.indices.contains(index), let bookmarkPanel else { return [] }
-        let pageID = pageIDs[index]
-        return Set(bookmarkPanel.bookmarks.filter { ReaderPDFAnchor.pageID(for: $0.location) == pageID }.map(\.id))
+        return bookmarkPanel.list.pdfIDsByPage[pageIDs[index]] ?? []
     }
 
     @ViewBuilder
@@ -3642,7 +3642,7 @@ struct ReaderPDFView: View {
         #else
         let available = UIDevice.current.userInterfaceIdiom == .pad && tools == .read
         #endif
-        if available, isTabActive, !showingPages, drawTool == nil, !choosingOCRRegion, let toolbar = bookmarkToolbar {
+        if available, isTabActive, !showingPages, drawTool == nil, !choosingOCRRegion, let toolbar = bookToolbar {
             ZStack {
                 ForEach(scrollGeometry.corners.keys.sorted(), id: \.self) { index in
                     if let corner = scrollGeometry.corners[index] {
@@ -3653,11 +3653,9 @@ struct ReaderPDFView: View {
                         let showsUnmarked = !isImmersivePDF && !selectedText
                         #endif
                         if showsUnmarked || !ids.isEmpty {
-                            ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: toolbar.canBookmark) {
-                                if !ids.isEmpty {
-                                    toolbar.removeBookmarks(ids)
-                                } else if let document, let page = document.page(at: index),
-                                          let location = pageLocation(at: index, in: document, point: pdfView.readingPagePoint(on: page)) {
+                            ReaderPageBookmarkButton(ids: ids, enabled: toolbar.canBookmark, remove: toolbar.removeBookmarks) {
+                                if let document, let page = document.page(at: index),
+                                   let location = pageLocation(at: index, in: document, point: pdfView.readingPagePoint(on: page)) {
                                     #if os(macOS)
                                     controls?.show()
                                     sidebarSection = .bookmarks
@@ -4140,7 +4138,7 @@ struct ReaderPDFView: View {
         guard isTabActive, let saveReaderNoteExcerpt, let document, !document.isLocked else { return }
         let page: PDFPage?
         if let mark {
-            page = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex).flatMap { document.page(at: $0) }
+            page = pageOrder.index(for: mark).flatMap { document.page(at: $0) }
         } else {
             page = pdfView.readingCurrentPage
         }
@@ -4514,13 +4512,11 @@ struct ReaderPDFView: View {
         switch section {
         case .contents: outline(didNavigate: didNavigate)
         case .bookmarks:
-            let pageOrder = Dictionary(pageIDs.enumerated().map { ($0.element, $0.offset) },
-                                       uniquingKeysWith: { first, _ in first })
             #if os(macOS)
             bookmarkPanel?.content(afterSelection: didNavigate, editsOnClick: true,
-                                   pageOrder: pageOrder, publicationDetails: bookmarkDetails)
+                                   pageOrder: pageOrder.indices, publicationDetails: bookmarkDetails)
             #else
-            bookmarkPanel?.content(afterSelection: didNavigate, pageOrder: pageOrder, publicationDetails: bookmarkDetails)
+            bookmarkPanel?.content(afterSelection: didNavigate, pageOrder: pageOrder.indices, publicationDetails: bookmarkDetails)
             #endif
         case .annotations: marksPanel(didNavigate: didNavigate)
         case .ai: aiPanel
@@ -5200,7 +5196,7 @@ struct ReaderPDFView: View {
 
     #if os(iOS)
     private func historyPage(for direction: ReaderPDFJumpHistory.Direction) -> Int? {
-        guard let target = jumpHistory.target(for: direction), let index = pageIDs.firstIndex(of: target.pageID) else { return nil }
+        guard let target = jumpHistory.target(for: direction), let index = pageOrder.indices[target.pageID] else { return nil }
         return index + 1
     }
     #endif
@@ -5812,7 +5808,7 @@ struct ReaderPDFView: View {
     }
 
     private func addOutlineEntry() {
-        guard canEditOutline, let activePageID, let index = pageIDs.firstIndex(of: activePageID),
+        guard canEditOutline, let activePageID, let index = pageOrder.indices[activePageID],
               let page = document?.page(at: index) else { return }
         // Capture the PDF selection before the outline field takes focus.
         let selection = canExtractText ? (pdfView.selectedReaderWord ?? pdfView.currentSelection?.string) : nil
@@ -6469,7 +6465,7 @@ struct ReaderPDFView: View {
     }
 
     private func revealOCRResult(pageID: String, regions: [CGRect]) {
-        guard canExtractText, let index = pageIDs.firstIndex(of: pageID),
+        guard canExtractText, let index = pageOrder.indices[pageID],
               let page = document?.page(at: index) else { return }
         let boxes = regions.map { $0.intersection(page.bounds(for: .cropBox)) }.filter { !$0.isEmpty }
         revealSearchResult(on: page, region: boxes.first) {
@@ -6485,7 +6481,7 @@ struct ReaderPDFView: View {
         } label: {
             VStack(alignment: .leading) {
                 Text(excerpt).lineLimit(3)
-                if let index = pageIDs.firstIndex(of: pageID) {
+                if let index = pageOrder.indices[pageID] {
                     Text("OCR · Page \(index + 1)").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -6506,7 +6502,7 @@ struct ReaderPDFView: View {
         }
         if exact, canAnnotate {
             Button("Highlight Text") {
-                guard let index = pageIDs.firstIndex(of: pageID) else { return }
+                guard let index = pageOrder.indices[pageID] else { return }
                 let highlights = regions.enumerated().map { offset, bounds in
                     ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageID, bounds: bounds,
                                   kind: .highlight, contents: offset == 0 ? text : "")
@@ -6786,7 +6782,7 @@ struct ReaderPDFView: View {
 
     private func submitVertexShape() {
         guard canAnnotate, let tool = drawTool, tool.placesVertices, let drawingPage,
-              let index = pageIDs.firstIndex(of: drawingPage), let page = document?.page(at: index) else { return }
+              let index = pageOrder.indices[drawingPage], let page = document?.page(at: index) else { return }
         let points = drawingSamples.map { pdfView.convert(viewPoint($0), to: page) }
         let geometry = ReaderPDFVertexShape(points: points, closed: tool.closesVertices,
                                            isFreeformCloud: tool.isCloud ? true : nil)
@@ -6902,7 +6898,7 @@ struct ReaderPDFView: View {
     private var pageContentSelectionOverlay: some View {
         let regions = pageContentTool == .redact ? redactionRegions : pageContentRegions
         let preview = regions.enumerated().compactMap { offset, region -> (Int, CGRect)? in
-            guard let index = pageIDs.firstIndex(of: region.pageID), let page = document?.page(at: index),
+            guard let index = pageOrder.indices[region.pageID], let page = document?.page(at: index),
                   pdfView.visiblePages.contains(where: { $0 === page }) else { return nil }
             let frame = annotationFrame(region.bounds, on: page)
             return frame.isEmpty ? nil : (offset, frame)
@@ -6956,7 +6952,7 @@ struct ReaderPDFView: View {
     private func moveDraftPageLink(at index: Int, to frame: CGRect) {
         guard pageContentTool == .link, canEditBodyText, pageContentRegions.indices.contains(index) else { return }
         let region = pageContentRegions[index]
-        guard let pageIndex = pageIDs.firstIndex(of: region.pageID), let page = document?.page(at: pageIndex),
+        guard let pageIndex = pageOrder.indices[region.pageID], let page = document?.page(at: pageIndex),
               let bounds = linkBounds(for: frame, on: page) else { return }
         pageContentRegions[index] = .init(pageID: region.pageID, bounds: bounds)
     }
@@ -7072,7 +7068,7 @@ struct ReaderPDFView: View {
     }
 
     private func selectedPageImage() -> (PageImageSelection, PDFPage, ReaderPDFPageContent.PlacedImage)? {
-        guard let selection = pageImageSelection, let index = pageIDs.firstIndex(of: selection.pageID),
+        guard let selection = pageImageSelection, let index = pageOrder.indices[selection.pageID],
               let page = document?.page(at: index),
               let image = pageImages(on: page, index: index).first(where: { $0.id == selection.imageID }) else { return nil }
         return (selection, page, image)
@@ -7192,7 +7188,7 @@ struct ReaderPDFView: View {
 
     private func preparePageImageDrag(_ selection: PageImageSelection, page: PDFPage,
                                       image: ReaderPDFPageContent.PlacedImage) -> PageImageDragPreview? {
-        guard let document, let index = pageIDs.firstIndex(of: selection.pageID) else { return nil }
+        guard let document, let index = pageOrder.indices[selection.pageID] else { return nil }
         let original = document.documentURL.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
         let source = original.flatMap { try? ReaderPDFPageContent.documentWithoutImage(selection.imageID, at: index, in: $0) }
             ?? document.dataRepresentation().flatMap {
@@ -7742,7 +7738,7 @@ struct ReaderPDFView: View {
             let regions = pageContentRegions
             performEdit(.link(.init(regions: regions, destination: linkDestination)), onSuccess: {
                 guard tools == .edit, isTabActive, let region = regions.last,
-                      let index = pageIDs.firstIndex(of: region.pageID), let page = document?.page(at: index) else { return }
+                      let index = pageOrder.indices[region.pageID], let page = document?.page(at: index) else { return }
                 let links = page.annotations.filter { $0.type == "Link" && $0.bounds.insetBy(dx: -0.1, dy: -0.1).contains(region.bounds) }
                 guard let inserted = links.last else { return }
                 pageContentTool = nil
@@ -7753,7 +7749,7 @@ struct ReaderPDFView: View {
                 switch linkDestination {
                 case .page(let id):
                     pageLinkIsWeb = false
-                    pageLinkNumber = pageIDs.firstIndex(of: id).map { String($0 + 1) } ?? ""
+                    pageLinkNumber = pageOrder.indices[id].map { String($0 + 1) } ?? ""
                 case .web(let url):
                     pageLinkIsWeb = true
                     pageLinkURL = url.absoluteString
@@ -7767,7 +7763,7 @@ struct ReaderPDFView: View {
               linkDestination != savedPageLinkDestination else { return }
         let region = ReaderPDFPageContent.Region(pageID: target.pageID, bounds: target.bounds)
         performEdit(.link(.init(regions: [region], destination: linkDestination, replacing: target)), onSuccess: {
-            guard selectedPageLink == target, let index = pageIDs.firstIndex(of: target.pageID),
+            guard selectedPageLink == target, let index = pageOrder.indices[target.pageID],
                   let page = document?.page(at: index) else { return }
             let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == target.bounds }
             guard !matches.isEmpty else { return }
@@ -7897,7 +7893,7 @@ struct ReaderPDFView: View {
 
     private func showRedactionMatch(_ index: Int) {
         guard redactionMatches.indices.contains(index), let match = redactionMatches[index].first,
-              let pageIndex = pageIDs.firstIndex(of: match.pageID), let document,
+              let pageIndex = pageOrder.indices[match.pageID], let document,
               let page = document.page(at: pageIndex) else { return }
         redactionMatchIndex = index
         jumpToConfirmedTarget(.page(page, region: match.bounds), in: document)
@@ -8012,7 +8008,7 @@ struct ReaderPDFView: View {
     }
 
     private func bodyTextEditingPage(for draft: BodyTextDraft) -> PDFPage? {
-        pageIDs.firstIndex(of: draft.pageID).flatMap { document?.page(at: $0) }
+        pageOrder.indices[draft.pageID].flatMap { document?.page(at: $0) }
     }
 
     private func pageLink(at location: CGPoint) -> (ReaderPDFPageContent.ExistingLink, PDFPage, PDFAnnotation)? {
@@ -8055,7 +8051,7 @@ struct ReaderPDFView: View {
     }
 
     private var directPageLinkFrame: CGRect? {
-        guard let target = selectedPageLink, let index = pageIDs.firstIndex(of: target.pageID),
+        guard let target = selectedPageLink, let index = pageOrder.indices[target.pageID],
               let page = document?.page(at: index), pdfView.visiblePages.contains(where: { $0 === page }) else { return nil }
         return annotationFrame(pendingPageLinkBounds ?? target.bounds, on: page)
     }
@@ -8140,7 +8136,7 @@ struct ReaderPDFView: View {
     }
 
     private func moveSelectedPageLink(to frame: CGRect) {
-        guard canEditBodyText, let target = selectedPageLink, let index = pageIDs.firstIndex(of: target.pageID),
+        guard canEditBodyText, let target = selectedPageLink, let index = pageOrder.indices[target.pageID],
               let page = document?.page(at: index) else { return }
         guard let bounds = linkBounds(for: frame, on: page), bounds != target.bounds else { return }
         let region = ReaderPDFPageContent.Region(pageID: target.pageID, bounds: bounds)
@@ -8253,7 +8249,7 @@ struct ReaderPDFView: View {
     }
 
     private func prepareBodyTextMovePreview(_ draft: BodyTextDraft, on page: PDFPage) -> BodyTextMovePreview? {
-        guard let document = page.document, let index = pageIDs.firstIndex(of: draft.pageID) else { return nil }
+        guard let document = page.document, let index = pageOrder.indices[draft.pageID] else { return nil }
         let edit = ReaderPDFBodyText.Edit(pageID: draft.pageID, original: draft.original, text: bodyText,
             frame: draft.initialFrame, style: bodyTextStyle, alignment: bodyTextAlignment)
         let data = document.documentURL.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
@@ -8317,7 +8313,7 @@ struct ReaderPDFView: View {
             let next: (() -> Void)? = if paragraph != nil {
                 {
                     guard editsBodyText, !pansPDF, isTabActive, canEditBodyText,
-                          let index = pageIDs.firstIndex(of: pageID), let page = self.document?.page(at: index) else { return }
+                          let index = pageOrder.indices[pageID], let page = self.document?.page(at: index) else { return }
                     beginBodyTextEdit(at: point, on: page, pageID: pageID)
                 }
             } else { nil }
@@ -8486,7 +8482,7 @@ struct ReaderPDFView: View {
         let destination = CGPoint(x: draft.frame.minX + 1, y: draft.frame.maxY - firstLineHeight / 2)
         finishBodyText(save: true) {
             guard offersBodyTextSelection, !editsBodyText, canEditBodyText,
-                  let index = pageIDs.firstIndex(of: draft.pageID), let page = document?.page(at: index),
+                  let index = pageOrder.indices[draft.pageID], let page = document?.page(at: index),
                   bodyTextParagraph(at: destination, on: page) != nil else { return }
             beginBodyTextEdit(at: destination, on: page, pageID: draft.pageID)
             showsBodyTextEntryOutline = false
@@ -8509,7 +8505,7 @@ struct ReaderPDFView: View {
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("ReaderPDFEditingSurface"))
                 .updating($resizingBodyText) { _, side, _ in side = fromLeft ? -1 : 1 }
                 .onChanged { value in
-                    guard var draft = bodyTextDraft, let index = pageIDs.firstIndex(of: draft.pageID),
+                    guard var draft = bodyTextDraft, let index = pageOrder.indices[draft.pageID],
                           let page = document?.page(at: index), page.rotation == 0 else { return }
                     if savesOnDrop && draft.frame == draft.initialFrame && bodyTextMovePreview?.id != draft.id {
                         bodyTextMovePreview = prepareBodyTextMovePreview(draft, on: page)
@@ -9410,7 +9406,7 @@ struct ReaderPDFView: View {
             return
         }
         let byPage = Dictionary(grouping: marks.filter(\.kind.isTextMarkup)) { mark in
-            ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex)
+            pageOrder.index(for: mark)
         }
         var paragraphs: [Int: [ReaderPDFAnnotations.MarkupParagraph]] = [:]
         var excerpts: [String: String] = [:]
@@ -9447,8 +9443,7 @@ struct ReaderPDFView: View {
             return ReaderPDFAnnotations.matchesSearch(query, mark: mark, allowsCopying: canExtractText,
                 excerpt: mark.nativeOriginID == nil ? mark.contents : annotationExcerpts[mark.id])
         }
-        let indices = Dictionary(uniqueKeysWithValues: pageIDs.enumerated().map { ($1, $0) })
-        let byPage = Dictionary(grouping: visible) { indices[$0.pageID ?? ReaderPDFAnchor.originalID(at: $0.pageIndex)] ?? Int.max }
+        let byPage = Dictionary(grouping: visible) { pageOrder.index(for: $0) ?? Int.max }
         return byPage.keys.sorted().map { index in
             let onPage = byPage[index] ?? []
             let byID = Dictionary(uniqueKeysWithValues: onPage.map { ($0.id, $0) })
@@ -9483,10 +9478,11 @@ struct ReaderPDFView: View {
         .disabled(!canChangeAnnotationStatus)
         Divider()
         if saveReaderNoteExcerpt != nil {
+            let missingPage = pageOrder.index(for: mark) == nil
             Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
-                .disabled(ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) == nil)
+                .disabled(missingPage)
             Button("加入收件箱", systemImage: "tray.and.arrow.down") { saveExcerpt(mark: mark, inbox: true) }
-                .disabled(ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) == nil)
+                .disabled(missingPage)
         }
         if mark.hasEditableText {
             Button("Edit Annotation Text") {
@@ -9781,7 +9777,7 @@ struct ReaderPDFView: View {
     }
 
     private func annotationPage(for mark: ReaderPDFMark) -> PDFPage? {
-        ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex).flatMap { document?.page(at: $0) }
+        pageOrder.index(for: mark).flatMap { document?.page(at: $0) }
     }
 
     private var annotationTypeOptions: some View {
@@ -9794,7 +9790,7 @@ struct ReaderPDFView: View {
     }
 
     private func revealAnnotation(_ mark: ReaderPDFMark) -> Bool {
-        guard let document, let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
+        guard let document, let index = pageOrder.index(for: mark),
               let page = document.page(at: index) else { return false }
         let pageBounds = page.bounds(for: pdfView.displayBox)
         guard let region = renderedMarks[mark.id]?.bounds.intersection(pageBounds) ?? mark.navigationRegion(in: pageBounds),
@@ -9836,12 +9832,13 @@ struct ReaderPDFView: View {
                               selectedBook: ReaderBook? = nil, keepingViewport: Bool = false,
                               bodyTextPreviewPageID: String? = nil) {
         let viewport = keepingViewport ? currentViewport(includingPagedScroll: true) : nil
+        let newOrder = ReaderPDFPageOrder(revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount))
         #if os(macOS)
         var previewID: UUID?
         clearRevisionPreview()
         let bodyTextReplacement = bodyTextPreviewPageID.flatMap { id -> (page: PDFPage, body: PDFPage)? in
-            guard let previousIndex = pageIDs.firstIndex(of: id), let page = self.document?.page(at: previousIndex),
-                  let index = revision?.pages.firstIndex(of: id), let updated = document.page(at: index) else { return nil }
+            guard let previousIndex = pageOrder.indices[id], let page = self.document?.page(at: previousIndex),
+                  revision != nil, let index = newOrder.indices[id], let updated = document.page(at: index) else { return nil }
             return (page, updated)
         }
         if viewport != nil, let preview = captureRevisionPreview(replacing: bodyTextReplacement) {
@@ -9874,7 +9871,7 @@ struct ReaderPDFView: View {
         self.document = document
         annotationParagraphs = [:]
         chapterTitles = ReaderPDFChapterTitles(document: document)
-        pageIDs = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
+        pageOrder = newOrder
         snapshotAnnotations = ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
                                                                    from: document, pages: pageIDs)
         pendingSnapshotAnnotations = []
@@ -9972,9 +9969,9 @@ struct ReaderPDFView: View {
         }
         if let pane { pane.focus.attach(pdfView, to: pane.side) }
         updateZoomPercentage()
-        let viewportIndex = viewport.flatMap { pageIDs.firstIndex(of: $0.pageID) }
+        let viewportIndex = viewport.flatMap { pageOrder.indices[$0.pageID] }
         let index = viewportIndex ?? preferred.flatMap {
-            ReaderPDFAnchor.index(in: pageIDs, id: $0.pdfPageID, legacyIndex: $0.pageIndex)
+            pageOrder.index(for: $0)
         }
         let target = index ?? ReaderPDFAnchor.nearbyIndex(in: pageIDs, location: preferred)
         storeCurrentPage()
@@ -10130,19 +10127,18 @@ struct ReaderPDFView: View {
 
     private func goThroughHistory(back: Bool) {
         let direction: ReaderPDFJumpHistory.Direction = back ? .backward : .forward
-        guard let target = jumpHistory.target(for: direction), let index = pageIDs.firstIndex(of: target.pageID),
+        guard let target = jumpHistory.target(for: direction), let index = pageOrder.indices[target.pageID],
               let document, let page = document.page(at: index) else { return }
         jumpToConfirmedTarget(.history(target, page: page, fingerprint: documentFingerprint), in: document,
                               traversal: (direction, target))
     }
 
     private func go(toID id: String) {
-        if let index = pageIDs.firstIndex(of: id) { go(to: index) }
+        if let index = pageOrder.indices[id] { go(to: index) }
     }
 
     private func index(for position: ReaderLocation) -> Int? {
-        guard let index = ReaderPDFAnchor.index(in: pageIDs, id: position.pdfPageID, legacyIndex: position.pageIndex)
-        else {
+        guard let index = pageOrder.index(for: position) else {
             operationError = String(appLocalized: "That page was removed from the current PDF revision.")
             return nil
         }
@@ -10485,7 +10481,7 @@ struct ReaderPDFView: View {
     private func cancelSearchJump() {
         guard let jump = pendingJump, jump.isSearch else { return }
         guard let origin = jump.origin, let document, pdfView.document === document,
-              let index = pageIDs.firstIndex(of: origin.pageID), let page = document.page(at: index) else {
+              let index = pageOrder.indices[origin.pageID], let page = document.page(at: index) else {
             pendingJump = nil
             pdfView.cancelReadingRestore(notify: false)
             return
@@ -10963,7 +10959,7 @@ struct ReaderPDFView: View {
     private func submitDrawing() {
         defer { clearDrawingSamples() }
         guard canAnnotate, let drawTool, let drawingPage,
-              let index = pageIDs.firstIndex(of: drawingPage), let page = document?.page(at: index),
+              let index = pageOrder.indices[drawingPage], let page = document?.page(at: index),
               let start = drawingSamples.first, let end = drawingSamples.last else { return }
         let crop = page.bounds(for: .cropBox)
         let viewBounds = rectangle(from: start, to: end)
@@ -11442,7 +11438,7 @@ struct ReaderPDFView: View {
             if pendingSnapshotAnnotations != presentation.waitingFor {
                 for item in manifest {
                     guard let annotation = snapshotAnnotations[item.id],
-                          let index = pageIDs.firstIndex(of: item.pageID),
+                          let index = pageOrder.indices[item.pageID],
                           let page = document.page(at: index) else { continue }
                     let visible = page.annotations.contains { $0 === annotation }
                     if presentation.waitingFor.contains(item.id) {
@@ -11485,7 +11481,7 @@ struct ReaderPDFView: View {
                 #else
                 let presentationMark = mark
                 #endif
-                guard let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
+                guard let index = pageOrder.index(for: mark),
                       let page = document.page(at: index),
                       let annotation = authoredAnnotation(for: presentationMark, on: page) else { continue }
                 attachRenderedAnnotation(annotation, for: presentationMark, to: page)
@@ -11692,7 +11688,7 @@ struct ReaderPDFView: View {
     private func exportNotes(_ format: ReaderMarkdownNotes.Format) {
         guard !writingMarks else { return }
         let entries = (marks + committedWhileWaiting).map { mark in
-            (mark, ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex))
+            (mark, pageOrder.index(for: mark))
         }.sorted {
             ($0.1 ?? Int.max, $0.0.createdAt, $0.0.id) < ($1.1 ?? Int.max, $1.0.createdAt, $1.0.id)
         }.map { mark, index in

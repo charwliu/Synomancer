@@ -686,7 +686,7 @@ final class ReaderEPUBLayout {
 
     var followingContinuation: Continuation? { pages.last?.continuation }
 
-    struct BookmarkLeaf {
+    struct BookmarkLeaf: Hashable {
         let section: Int
         let start: Int
         let end: Int

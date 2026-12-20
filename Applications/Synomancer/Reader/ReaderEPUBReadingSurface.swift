@@ -557,15 +557,15 @@ struct ReaderEPUBReadingSurface: View {
         if let pageBookmarks {
             let surface = crop ?? CGRect(origin: .zero, size: layout.pages[index].size)
             let size = ReaderPageBookmarkButton.size
+            let leaves = layout.bookmarkLeaves(onPage: index)
+            let idsByLeaf = session.bookmarkIDs(on: leaves, in: layout, page: index, bookmarks: pageBookmarks.bookmarks)
             ZStack {
-                ForEach(layout.bookmarkLeaves(onPage: index), id: \.right) { leaf in
+                ForEach(leaves, id: \.right) { leaf in
                     if let edge = layout.bookmarkEdge(for: leaf, in: surface), edge >= size.width + 8 {
-                        let ids = session.bookmarkIDs(on: leaf, in: layout, page: index, bookmarks: pageBookmarks.bookmarks)
+                        let ids = idsByLeaf[leaf] ?? []
                         if pageBookmarks.showsUnmarked || !ids.isEmpty {
-                            ReaderPageBookmarkButton(marked: !ids.isEmpty, enabled: pageBookmarks.canChange) {
-                                if !ids.isEmpty {
-                                    pageBookmarks.remove(ids)
-                                } else if let location = session.bookmarkLocation(for: leaf, in: layout) {
+                            ReaderPageBookmarkButton(ids: ids, enabled: pageBookmarks.canChange, remove: pageBookmarks.remove) {
+                                if let location = session.bookmarkLocation(for: leaf, in: layout) {
                                     pageBookmarks.add(location)
                                 }
                             }

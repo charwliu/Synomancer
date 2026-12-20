@@ -463,6 +463,23 @@ struct ReaderBookmark: Codable, Identifiable, Equatable, Sendable {
     var hasCustomTitle: Bool?
 }
 
+/// Rebuild only when the book's bookmark list changes. PDF page IDs survive reordering.
+struct ReaderBookmarkList: Sendable {
+    let items: [ReaderBookmark]
+    let pdfIDsByPage: [String: Set<String>]
+
+    init(_ items: [ReaderBookmark]) {
+        self.items = items
+        var ids: [String: Set<String>] = [:]
+        for bookmark in items {
+            if let page = ReaderPDFAnchor.pageID(for: bookmark.location) {
+                ids[page, default: []].insert(bookmark.id)
+            }
+        }
+        pdfIDsByPage = ids
+    }
+}
+
 struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
         case highlight, underline, squiggly, strikeOut, note, ink, rectangle, ellipse, arrow, textBox, stamp, signature

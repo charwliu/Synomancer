@@ -1520,21 +1520,31 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return location
     }
 
-    func bookmarkIDs(on leaf: ReaderEPUBLayout.BookmarkLeaf, in layout: ReaderEPUBLayout,
-                     page: Int, bookmarks: [ReaderBookmark]) -> Set<String> {
-        Set(bookmarks.compactMap { bookmark in
+    /// Resolve each anchor once, even when two leaves share the same chapter.
+    func bookmarkIDs(on leaves: [ReaderEPUBLayout.BookmarkLeaf], in layout: ReaderEPUBLayout,
+                     page: Int, bookmarks: [ReaderBookmark]) -> [ReaderEPUBLayout.BookmarkLeaf: Set<String>] {
+        guard !leaves.isEmpty, !bookmarks.isEmpty else { return [:] }
+        let chapter = layout.chapter
+        var result: [ReaderEPUBLayout.BookmarkLeaf: Set<String>] = [:]
+        for bookmark in bookmarks {
             let location = bookmark.location
-            guard (location.publicationRevision == nil || location.publicationRevision == revision),
-                  section(for: location) == leaf.section else { return nil }
-            if layout.chapter.isFixedPage || leaf.section != layout.chapter.spineIndex { return bookmark.id }
-            let chapter = layout.chapter
+            guard location.publicationRevision == nil || location.publicationRevision == revision,
+                  let section = section(for: location), leaves.contains(where: { $0.section == section }) else { continue }
+            if chapter.isFixedPage || section != chapter.spineIndex {
+                for leaf in leaves where leaf.section == section { result[leaf, default: []].insert(bookmark.id) }
+                continue
+            }
             guard let offset = resolved(location, in: chapter)?.offset
                 ?? location.sectionProgression.flatMap({ fraction in
                     (0...1).contains(fraction) ? Int((fraction * Double(chapter.text.length)).rounded()) : nil
-                }), layout.pageIndex(forLogicalOffset: offset) == page else { return nil }
-            guard offset >= leaf.start, offset < leaf.end || offset == leaf.end && leaf.end == chapter.text.length else { return nil }
-            return bookmark.id
-        })
+                }), layout.pageIndex(forLogicalOffset: offset) == page else { continue }
+            for leaf in leaves where leaf.section == section && offset >= leaf.start {
+                if offset < leaf.end || offset == leaf.end && leaf.end == chapter.text.length {
+                    result[leaf, default: []].insert(bookmark.id)
+                }
+            }
+        }
+        return result
     }
 
     func chapterTitle(for location: ReaderLocation) -> String? {

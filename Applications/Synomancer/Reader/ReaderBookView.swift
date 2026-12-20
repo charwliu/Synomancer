@@ -41,7 +41,11 @@ struct ReaderBookView: View {
     @State private var catalogPreview: ReaderLibrary.ReadingPreview?
     @State private var catalogUpdate = UUID()
     @State private var reflowSidebar: ReaderSidebarSection?
-    @State private var bookmarks: [ReaderBookmark] = []
+    @State private var bookmarkList = ReaderBookmarkList([])
+    private var bookmarks: [ReaderBookmark] {
+        get { bookmarkList.items }
+        nonmutating set { bookmarkList = ReaderBookmarkList(newValue) }
+    }
     @State private var bookmarkToRename: String?
     @State private var selectedBookmark: String?
     @State private var changingBookmark = false
@@ -177,7 +181,7 @@ struct ReaderBookView: View {
                             return
                         }
                         book = state.book
-                        bookmarks = state.bookmarks
+                        if bookmarks != state.bookmarks { bookmarks = state.bookmarks }
                     } else {
                         closeReader()
                         error = ReaderFailure.missingBook.localizedDescription
@@ -218,7 +222,7 @@ struct ReaderBookView: View {
                     if section == .annotations {
                         ReaderBookHighlightsPreview(marks: preview.marks)
                     } else {
-                        ReaderBookmarkPanel(bookmarks: preview.bookmarks).content()
+                        ReaderBookmarkPanel(list: .init(preview.bookmarks)).content()
                     }
                     Text("Open the book to go to a saved location.")
                         .font(.caption)
@@ -301,7 +305,7 @@ struct ReaderBookView: View {
     }
 
     private var bookmarkPanel: ReaderBookmarkPanel {
-        ReaderBookmarkPanel(bookmarks: bookmarks, select: { bookmark in
+        ReaderBookmarkPanel(list: bookmarkList, select: { bookmark in
             jump = ReaderBookmark(bookID: bookmark.bookID, location: bookmark.location, title: bookmark.title)
         }, remove: { bookmark in
             Task {

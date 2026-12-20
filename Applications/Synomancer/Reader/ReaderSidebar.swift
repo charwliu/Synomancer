@@ -1543,7 +1543,8 @@ private struct ReaderSpreadTitlebarLayout: Layout {
 
 @MainActor
 struct ReaderBookmarkPanel {
-    let bookmarks: [ReaderBookmark]
+    let list: ReaderBookmarkList
+    var bookmarks: [ReaderBookmark] { list.items }
     var select: ((ReaderBookmark) -> Void)?
     var remove: ((ReaderBookmark) -> Void)?
     var removeMultiple: (@MainActor (Set<String>) async throws -> Void)?
@@ -1665,15 +1666,22 @@ struct ReaderPageBookmarkButton: View {
     static let size = CGSize(width: 44, height: 44)
     #endif
 
-    let marked: Bool
+    let ids: Set<String>
     let enabled: Bool
-    let action: () -> Void
+    let remove: (Set<String>) -> Void
+    let add: () -> Void
+    private var marked: Bool { !ids.isEmpty }
+
+    private func toggle() {
+        if marked { remove(ids) } else { add() }
+    }
+
     #if os(macOS)
     @State private var hovering = false
     #endif
 
     var body: some View {
-        Button(action: action) {
+        Button(action: toggle) {
             Image(systemName: marked ? "bookmark.fill" : "bookmark")
                 .font(.system(size: 21, weight: .medium))
                 .foregroundStyle(marked ? Color.red : Color.blue)
