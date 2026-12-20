@@ -316,6 +316,7 @@ struct ReaderLibraryView: View {
     @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
+    @SceneStorage("reader.knowledge.sidebar.expanded") private var knowledgeExpanded = true
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #else
@@ -1109,6 +1110,7 @@ struct ReaderLibraryView: View {
         NavigationSplitView(preferredCompactColumn: $libraryCompactColumn) {
             List(selection: Binding(get: { filter }, set: { filter = $0 })) {
                 Section("Library") { libraryRows }
+                knowledgeSection
                 Section("Collections") {
                     collectionRows
                     Button("New Collection", systemImage: "plus", action: beginCollectionCreation)
@@ -1171,6 +1173,21 @@ struct ReaderLibraryView: View {
         } header: {
             ReaderSidebarDisclosureLabel(title: "Library", isExpanded: $libraryExpanded, isSectionHeader: true)
         }
+        knowledgeSection
+    }
+
+    private var knowledgeSection: some View {
+        Section(isExpanded: $knowledgeExpanded) {
+            if ReaderKnowledgeView.supported {
+                shelf("All Knowledge Bases", icon: "books.vertical", tag: .knowledge)
+            }
+            ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
+                paraShelf(category)
+            }
+            paraShelf(nil)
+        } header: {
+            ReaderSidebarDisclosureLabel(title: "知识库", isExpanded: $knowledgeExpanded, isSectionHeader: true)
+        }
     }
 
     private var resumeOpenBooksButton: some View {
@@ -1230,13 +1247,6 @@ struct ReaderLibraryView: View {
         } label: {
             ReaderSidebarDisclosureLabel(title: "书籍目录", icon: "folder", isExpanded: $bookFoldersExpanded)
         }
-        if ReaderKnowledgeView.supported {
-            shelf("知识库", icon: "books.vertical", tag: .knowledge)
-        }
-        ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
-            paraShelf(category)
-        }
-        paraShelf(nil)
         shelf("Continue Reading", icon: "book", tag: .reading)
         shelf("Ebooks", icon: "book.closed", tag: .ebooks)
         shelf("PDFs", icon: "doc.richtext", tag: .pdf)
@@ -2018,6 +2028,7 @@ struct ReaderLibraryView: View {
     }
 
     private func showShelf(_ shelf: Shelf) {
+        if shelf == .knowledge || shelf == .para { knowledgeExpanded = true }
         if shelf == .para, paraRequest.member != nil {
             paraRequest = .init(member: nil)
             paraOrigin = nil
