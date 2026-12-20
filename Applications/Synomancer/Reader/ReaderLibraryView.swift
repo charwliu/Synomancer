@@ -764,7 +764,15 @@ struct ReaderLibraryView: View {
                 windowTabs
             }
         })
-        .onExitCommand { controls.show() }
+        .onExitCommand {
+            if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+            if canExitReaderFullScreen,
+               let window = NSApp.keyWindow, window.styleMask.contains(.fullScreen),
+               window.attachedSheet == nil {
+                window.toggleFullScreen(nil)
+            }
+            controls.show()
+        }
         .onChange(of: isPDFReader, initial: true) { _, readingPDF in
             if readingPDF { controls.show() }
         }
@@ -984,6 +992,12 @@ struct ReaderLibraryView: View {
     private var isPDFReader: Bool {
         guard case .book(let id) = selection else { return false }
         return readingTabs.books.contains { $0.id == id && $0.format == .pdf }
+    }
+
+    private var canExitReaderFullScreen: Bool {
+        if isPDFReader { return true }
+        guard ebookWindowID != nil, case .book(let id) = selection else { return false }
+        return readingTabs.books.contains { $0.id == id && $0.format == .epub }
     }
 
     private var windowTabs: some View {

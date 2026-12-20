@@ -25,20 +25,23 @@ struct ReaderRoundButtonLabel: View {
     let symbol: String
     var dark = false
     var ink: Color? = nil
+    var showsBackground = true
 
     var body: some View {
         let colors: [Color] = dark ? [Color(white: 0.24), Color(white: 0.15)] : [.white, Color(white: 0.94)]
         Image(systemName: symbol)
             .font(.system(size: 19, weight: .semibold))
-            .foregroundStyle(ink ?? (dark ? .white : .black))
+            .foregroundStyle(ink ?? (showsBackground ? (dark ? .white : .black) : .primary))
             .frame(width: Self.diameter, height: Self.diameter)
             .background {
-                Circle()
-                    .fill(.linearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
-                    .overlay {
-                        Circle().strokeBorder((dark ? Color.white : .black).opacity(0.16), lineWidth: 0.5)
-                    }
-                    .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                if showsBackground {
+                    Circle()
+                        .fill(.linearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+                        .overlay {
+                            Circle().strokeBorder((dark ? Color.white : .black).opacity(0.16), lineWidth: 0.5)
+                        }
+                        .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                }
             }
             .contentShape(.rect)
     }

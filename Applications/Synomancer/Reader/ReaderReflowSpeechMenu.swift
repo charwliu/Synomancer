@@ -65,6 +65,7 @@ struct ReaderSpeechMenuItems: View {
 struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
     let session: Session
     var round = false
+    var showsRoundBackground = true
     @ObservedObject private var speech = SpeechSynthesizer.shared
 
     var body: some View {
@@ -74,7 +75,7 @@ struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
             ReaderSpeechMenuItems(actions: session.readingActions)
         } label: {
             if round {
-                ReaderRoundButtonLabel(symbol: symbol).accessibilityLabel("Read Aloud")
+                ReaderRoundButtonLabel(symbol: symbol, showsBackground: showsRoundBackground).accessibilityLabel("Read Aloud")
             } else {
                 Label("Read Aloud", systemImage: symbol)
             }

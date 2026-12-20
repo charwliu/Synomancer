@@ -187,6 +187,7 @@ struct ReaderReflowBookView: View {
             : [.contents, .bookmarks, .annotations]) + (canOpenAI ? [.ai] : [])
         let layout = ReaderSidebarLayout(section: $sidebarSection, sections: sections,
                                          publicationTitle: book.title, publicationTheme: appearance.theme,
+                                         isEPUB: book.format == .epub,
                                          publicationPosition: publicationNavigatorPosition,
                                          publicationDeletion: publicationDeletion,
                                          publicationSearch: usesFullReader,
@@ -518,7 +519,8 @@ struct ReaderReflowBookView: View {
                 sidebarSection = sidebarSection == .ai ? nil : .ai
             } label: {
                 if usesFullReader && !usesFlatTitlebarTools {
-                    ReaderRoundButtonLabel(symbol: "sparkles").accessibilityLabel("AI")
+                    ReaderRoundButtonLabel(symbol: "sparkles", showsBackground: showsToolbarButtonBackground)
+                        .accessibilityLabel("AI")
                 } else {
                     Label("AI", systemImage: "sparkles")
                 }
@@ -538,7 +540,8 @@ struct ReaderReflowBookView: View {
                 .accessibilityLabel("Read Aloud")
                 .accessibilityIdentifier("ReaderEPUBReadAloud")
         } else {
-            ReaderReflowSpeechMenu(session: session, round: usesFullReader && !usesFlatTitlebarTools)
+            ReaderReflowSpeechMenu(session: session, round: usesFullReader && !usesFlatTitlebarTools,
+                                   showsRoundBackground: showsToolbarButtonBackground)
         }
         if !usesFullReader {
             Button("Appearance", systemImage: "textformat.size") { showingAppearance.toggle() }
@@ -547,6 +550,14 @@ struct ReaderReflowBookView: View {
             Menu("Jump History", systemImage: "arrow.turn.up.left") { historyActions }
                 .disabled(!session.canGoBack && !session.canGoForward)
         }
+    }
+
+    private var showsToolbarButtonBackground: Bool {
+        #if os(iOS)
+        !usesFullReader
+        #else
+        true
+        #endif
     }
 
     private var usesFlatTitlebarTools: Bool {
@@ -558,7 +569,12 @@ struct ReaderReflowBookView: View {
     }
 
     private var publicationReadingOptions: some View {
-        HStack(spacing: 3) {
+        #if os(iOS)
+        let appearanceArrowEdge = Edge.top
+        #else
+        let appearanceArrowEdge = Edge.bottom
+        #endif
+        return HStack(spacing: 3) {
             Button {
                 sidebarSection = nil
                 showingAppearance.toggle()
@@ -571,7 +587,7 @@ struct ReaderReflowBookView: View {
             .accessibilityLabel("Appearance")
             .accessibilityIdentifier("ReaderEPUBAppearance")
             .help("Appearance")
-            .popover(isPresented: $showingAppearance, arrowEdge: .bottom) {
+            .popover(isPresented: $showingAppearance, arrowEdge: appearanceArrowEdge) {
                 appearanceMenu
                     #if os(iOS)
                     .presentationCompactAdaptation(.popover)

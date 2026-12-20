@@ -4,6 +4,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var readerPDFToolbarVisible = true
+    @Entry var readerWindowIsFullScreen = false
     @Entry var readerWindowWidth: CGFloat = 0
     @Entry var readerWindowTitlebarHeight: CGFloat = 0
     @Entry var readerUsesNativeEbookTitlebar = false
@@ -87,6 +88,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     var revealControls: (() -> Void)? = nil
     @ViewBuilder let tabs: () -> Tabs
     @State private var titlebarHeight: CGFloat = 0
+    @State private var isFullScreen = false
     @State private var ebookTheme: ReaderWebAppearance.Theme?
 
     private var toolbarBackground: AnyShapeStyle {
@@ -96,13 +98,17 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .environment(\.readerWindowIsFullScreen, isFullScreen)
             .environment(\.readerWindowWidth, windowWidth)
             .environment(\.readerWindowTitlebarHeight, titlebarHeight)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
             .background {
                 ReaderWindowButtons(hidden: immersive, compactTitlebar: showsTabs,
                                     supportsTitlebarMouseActions: !immersive,
-                                    titlebarHeightChanged: { titlebarHeight = $0 }, revealControls: revealControls)
+                                    titlebarChanged: { height, fullScreen in
+                                        titlebarHeight = height
+                                        isFullScreen = fullScreen
+                                    }, revealControls: revealControls)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
@@ -136,7 +142,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
     let hidden: Bool
     let compactTitlebar: Bool
     var supportsTitlebarMouseActions = false
-    var titlebarHeightChanged: ((CGFloat) -> Void)?
+    var titlebarChanged: ((CGFloat, Bool) -> Void)?
     var revealControls: (() -> Void)?
 
     func makeNSView(context: Context) -> Attachment { Attachment() }
@@ -146,22 +152,23 @@ struct ReaderWindowButtons: NSViewRepresentable {
         view.setButtonsHidden(hidden)
         view.setTitlebarMouseActions(supportsTitlebarMouseActions)
         view.setImmersionReveal(hidden ? revealControls : nil)
-        view.titlebarHeightChanged = titlebarHeightChanged
-        view.updateTitlebarHeight()
+        view.titlebarChanged = titlebarChanged
+        view.updateTitlebar()
     }
 
     static func dismantleNSView(_ view: Attachment, coordinator: ()) {
         view.restoreToolbarStyle()
-        view.titlebarHeightChanged = nil
+        view.titlebarChanged = nil
         view.setTitlebarMouseActions(false)
         view.setImmersionReveal(nil)
         view.setButtonsHidden(false)
     }
 
     final class Attachment: NSView {
-        var titlebarHeightChanged: ((CGFloat) -> Void)?
+        var titlebarChanged: ((CGFloat, Bool) -> Void)?
         private var contentLayoutObservation: NSKeyValueObservation?
         private var titlebarHeight: CGFloat?
+        private var fullScreen = false
         private var compactTitlebar = false
         private var originalToolbarStyle: NSWindow.ToolbarStyle?
         private var hidesButtons = false
@@ -175,6 +182,11 @@ struct ReaderWindowButtons: NSViewRepresentable {
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if window !== newWindow {
+                if let window {
+                    for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                        NotificationCenter.default.removeObserver(self, name: name, object: window)
+                    }
+                }
                 contentLayoutObservation = nil
                 restoreToolbarStyle()
                 titlebarHeight = nil
@@ -192,10 +204,16 @@ struct ReaderWindowButtons: NSViewRepresentable {
             setButtonsHidden(hidesButtons)
             setTitlebarMouseActions(enablesTitlebarMouseActions)
             setImmersionReveal(revealControls)
-            contentLayoutObservation = window?.observe(\.contentLayoutRect) { [weak self] _, _ in
-                Task { @MainActor in self?.updateTitlebarHeight() }
+            if let window, titlebarChanged != nil {
+                for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                    NotificationCenter.default.addObserver(self, selector: #selector(fullScreenChanged(_:)),
+                                                           name: name, object: window)
+                }
             }
-            updateTitlebarHeight()
+            contentLayoutObservation = window?.observe(\.contentLayoutRect) { [weak self] _, _ in
+                Task { @MainActor in self?.updateTitlebar() }
+            }
+            updateTitlebar()
         }
 
         func restoreToolbarStyle() {
@@ -217,15 +235,21 @@ struct ReaderWindowButtons: NSViewRepresentable {
             if toolbar.displayMode != .iconOnly { toolbar.displayMode = .iconOnly }
         }
 
-        func updateTitlebarHeight() {
-            guard let window, let content = window.contentView, titlebarHeightChanged != nil else { return }
+        @objc private func fullScreenChanged(_ notification: Notification) {
+            updateTitlebar()
+        }
+
+        func updateTitlebar() {
+            guard let window, let content = window.contentView, titlebarChanged != nil else { return }
             let top = content.convert(content.bounds, to: nil).maxY
             let height = max(0, top - window.contentLayoutRect.maxY)
-            guard titlebarHeight != height else { return }
+            let isFullScreen = window.styleMask.contains(.fullScreen)
+            guard titlebarHeight != height || fullScreen != isFullScreen else { return }
             titlebarHeight = height
+            fullScreen = isFullScreen
             Task { @MainActor [weak self] in
-                guard let self, titlebarHeight == height else { return }
-                titlebarHeightChanged?(height)
+                guard let self, titlebarHeight == height, fullScreen == isFullScreen else { return }
+                titlebarChanged?(height, isFullScreen)
             }
         }
 
@@ -258,7 +282,8 @@ struct ReaderWindowButtons: NSViewRepresentable {
             guard immersionMonitor == nil else { return }
             immersionMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved]) { [weak self] event in
                 guard let self, let window, window.isKeyWindow, event.window === window else { return event }
-                if event.type == .keyDown, event.keyCode == 53,
+                // In full screen, let focused controls and the window's exit command handle Escape.
+                if event.type == .keyDown, event.keyCode == 53, !window.styleMask.contains(.fullScreen),
                    event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                     revealControls?()
                     return nil

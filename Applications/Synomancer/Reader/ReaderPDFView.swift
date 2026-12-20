@@ -4219,7 +4219,8 @@ struct ReaderPDFView: View {
             ReaderSpeechMenuItems(actions: readingActions)
         } label: {
             if round {
-                ReaderRoundButtonLabel(symbol: symbol, dark: true).accessibilityLabel("Read Aloud")
+                ReaderRoundButtonLabel(symbol: symbol, dark: true, showsBackground: !usesFullReader)
+                    .accessibilityLabel("Read Aloud")
             } else {
                 Label("Read Aloud", systemImage: symbol)
                     #if os(macOS)
@@ -4624,7 +4625,11 @@ struct ReaderPDFView: View {
                 }
                 #else
                 iPadContentToolButtons
-                editingActions(includesPageChanges: true)
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    cancelPageExportButton
+                } else {
+                    editingActions(includesPageChanges: true)
+                }
                 #endif
             case .fillAndSign:
                 textToolButton
@@ -5118,7 +5123,8 @@ struct ReaderPDFView: View {
                 #endif
             } label: {
                 if round {
-                    ReaderRoundButtonLabel(symbol: "sparkles", dark: true).accessibilityLabel("AI")
+                    ReaderRoundButtonLabel(symbol: "sparkles", dark: true, showsBackground: !usesFullReader)
+                        .accessibilityLabel("AI")
                 } else {
                     Label("AI", systemImage: "sparkles")
                 }
@@ -5583,13 +5589,18 @@ struct ReaderPDFView: View {
     #endif
 
     @ViewBuilder
+    private var cancelPageExportButton: some View {
+        if preparingPageExport != nil {
+            Button("Cancel Page Export", systemImage: "xmark") { preparingPageExport?.cancel() }
+        }
+    }
+
+    @ViewBuilder
     private func editingActions(includesPageChanges: Bool) -> some View {
         #if os(iOS)
         Button("Page Thumbnails", systemImage: "square.grid.2x2") { showPageThumbnails() }
         #endif
-        if preparingPageExport != nil {
-            Button("Cancel Page Export", systemImage: "xmark") { preparingPageExport?.cancel() }
-        }
+        cancelPageExportButton
         if canManagePages && includesPageChanges {
             Button("Insert Pages from PDF", systemImage: "folder") { importPDF(after: activePageID) }
                 .disabled(revisionIsBusy)

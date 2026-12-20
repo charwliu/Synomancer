@@ -9,57 +9,73 @@ struct ReaderWebAppearanceView: View {
 
     var body: some View {
         Form {
-            if showsPageTurnEffect {
-                Picker("Page Turn Effect", selection: Binding(
-                    get: { appearance.pageTurnEffect ?? .curl },
-                    set: { appearance.pageTurnEffect = $0 }
-                )) {
-                    #if os(macOS)
-                    Text("Slide").tag(ReaderWebAppearance.PageTurnEffect.curl)
-                    #else
-                    Text("Page Curl").tag(ReaderWebAppearance.PageTurnEffect.curl)
-                    #endif
-                    Text("Instant").tag(ReaderWebAppearance.PageTurnEffect.instant)
-                }
-                .disabled(!fixed && appearance.flow == .scrolled)
-            }
-            if fixed {
-                if showsFixedSpreads {
-                    Picker("Page Layout", selection: $appearance.columns) {
-                        Text("Automatic").tag(ReaderWebAppearance.Columns.automatic)
-                        Text("Single Page").tag(ReaderWebAppearance.Columns.single)
-                        Text("Two Pages").tag(ReaderWebAppearance.Columns.double)
-                    }
-                }
-                Picker("Page Zoom", selection: $appearance.fixedZoom) {
-                    Text("Fit Page").tag(ReaderWebAppearance.FixedZoom.fitPage)
-                    Text("Fit Width").tag(ReaderWebAppearance.FixedZoom.fitWidth)
-                    Text("Actual Size").tag(ReaderWebAppearance.FixedZoom.actualSize)
-                }
-                if readingPanels { Button("Exit Panel Reading", action: resetMagnification) }
-                else { Button("Reset Zoom", action: resetMagnification) }
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                settings.listRowBackground(Color.clear)
             } else {
-                Picker("Theme", selection: $appearance.theme) {
-                    Text("Light").tag(ReaderWebAppearance.Theme.light)
-                    Text("Paper").tag(ReaderWebAppearance.Theme.paper)
-                    Text("Dark").tag(ReaderWebAppearance.Theme.dark)
-                }
-                Picker("Page Flow", selection: $appearance.flow) {
-                    Text("Page Turning").tag(ReaderWebAppearance.Flow.paginated)
-                    Text("Continuous Scroll").tag(ReaderWebAppearance.Flow.scrolled)
-                }
-                Picker("Columns", selection: $appearance.columns) {
-                    Text("Automatic").tag(ReaderWebAppearance.Columns.automatic)
-                    Text("One Column").tag(ReaderWebAppearance.Columns.single)
-                    Text("Two Columns").tag(ReaderWebAppearance.Columns.double)
-                }
-                .disabled(appearance.flow == .scrolled)
-                typography
-                Button("Restore Book Typography") { appearance.restorePublicationTypography() }
+                settings
             }
+            #else
+            settings
+            #endif
         }
         .formStyle(.grouped)
+        #if os(iOS)
+        .scrollContentBackground(UIDevice.current.userInterfaceIdiom == .pad ? .hidden : .automatic)
+        #endif
         .frame(minWidth: 320, minHeight: fixed ? 100 : 430)
+    }
+
+    @ViewBuilder
+    private var settings: some View {
+        if showsPageTurnEffect {
+            Picker("Page Turn Effect", selection: Binding(
+                get: { appearance.pageTurnEffect ?? .curl },
+                set: { appearance.pageTurnEffect = $0 }
+            )) {
+                #if os(macOS)
+                Text("Slide").tag(ReaderWebAppearance.PageTurnEffect.curl)
+                #else
+                Text("Page Curl").tag(ReaderWebAppearance.PageTurnEffect.curl)
+                #endif
+                Text("Instant").tag(ReaderWebAppearance.PageTurnEffect.instant)
+            }
+            .disabled(!fixed && appearance.flow == .scrolled)
+        }
+        if fixed {
+            if showsFixedSpreads {
+                Picker("Page Layout", selection: $appearance.columns) {
+                    Text("Automatic").tag(ReaderWebAppearance.Columns.automatic)
+                    Text("Single Page").tag(ReaderWebAppearance.Columns.single)
+                    Text("Two Pages").tag(ReaderWebAppearance.Columns.double)
+                }
+            }
+            Picker("Page Zoom", selection: $appearance.fixedZoom) {
+                Text("Fit Page").tag(ReaderWebAppearance.FixedZoom.fitPage)
+                Text("Fit Width").tag(ReaderWebAppearance.FixedZoom.fitWidth)
+                Text("Actual Size").tag(ReaderWebAppearance.FixedZoom.actualSize)
+            }
+            if readingPanels { Button("Exit Panel Reading", action: resetMagnification) }
+            else { Button("Reset Zoom", action: resetMagnification) }
+        } else {
+            Picker("Theme", selection: $appearance.theme) {
+                Text("Light").tag(ReaderWebAppearance.Theme.light)
+                Text("Paper").tag(ReaderWebAppearance.Theme.paper)
+                Text("Dark").tag(ReaderWebAppearance.Theme.dark)
+            }
+            Picker("Page Flow", selection: $appearance.flow) {
+                Text("Page Turning").tag(ReaderWebAppearance.Flow.paginated)
+                Text("Continuous Scroll").tag(ReaderWebAppearance.Flow.scrolled)
+            }
+            Picker("Columns", selection: $appearance.columns) {
+                Text("Automatic").tag(ReaderWebAppearance.Columns.automatic)
+                Text("One Column").tag(ReaderWebAppearance.Columns.single)
+                Text("Two Columns").tag(ReaderWebAppearance.Columns.double)
+            }
+            .disabled(appearance.flow == .scrolled)
+            typography
+            Button("Restore Book Typography") { appearance.restorePublicationTypography() }
+        }
     }
 
     private var showsPageTurnEffect: Bool {
