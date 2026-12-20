@@ -57,18 +57,24 @@ final class ConversationStore {
     }
     
     func deleteDailyConversations(_ date: Date) {
-        stopGenerate()
-        Task {
-            DispatchQueue.main.async { [self] in
+        // Match the sidebar's updatedAt grouping, including days with a DST change.
+        guard let day = Calendar.current.dateInterval(of: .day, for: date) else { return }
+        let isSelected = selectedConversation.map { day.start <= $0.updatedAt && $0.updatedAt < day.end } ?? false
+        if isSelected { stopGenerate() }
+        do {
+            try swiftDataService.deleteConversations(updatedIn: day)
+            if isSelected {
                 selectedConversation = nil
                 messages = []
             }
-            try? swiftDataService.deleteConversations()
-            try? await loadConversations()
+            conversations = try swiftDataService.fetchConversations()
+        } catch {
+            if conversationState != .loading {
+                conversationState = .error(message: error.localizedDescription)
+            }
         }
     }
-    
-    
+
     #if os(macOS)
     private struct ConversationChanged: LocalizedError {
         var errorDescription: String? { "对话已变化，请重新发起译书。" }

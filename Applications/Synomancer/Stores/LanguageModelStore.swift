@@ -14,19 +14,18 @@ import SwiftData
 final class LanguageModelStore {
     static let shared = LanguageModelStore(swiftDataService: SwiftDataService.shared)
     
-    private var swiftDataService: SwiftDataService
+    private let swiftDataService: SwiftDataService
     private let preferences: UserDefaults
     private var discoveryID = UUID()
-    @MainActor var models: [LanguageModelSD] = []
-    @MainActor var supportsImages = false
-    @MainActor var selectedModel: LanguageModelSD?
+    var models: [LanguageModelSD] = []
+    var supportsImages = false
+    var selectedModel: LanguageModelSD?
     
     init(swiftDataService: SwiftDataService, preferences: UserDefaults = .standard) {
         self.swiftDataService = swiftDataService
         self.preferences = preferences
     }
     
-    @MainActor
     func setModel(model: LanguageModelSD?) {
         if let model, let available = models.first(where: { $0.name == model.name && $0.provider == model.provider }) {
             selectedModel = available
@@ -37,7 +36,6 @@ final class LanguageModelStore {
         supportsImages = selectedModel?.imageSupport ?? false
     }
 
-    @MainActor
     func setModel(modelName: String) {
         setModel(model: models.first(where: { $0.name == modelName }))
     }
@@ -60,10 +58,11 @@ final class LanguageModelStore {
             }
             try Task.checkCancellation()
             guard discoveryID == request else { return }
-            let stored = try swiftDataService.fetchModels()
+            let stored = Dictionary(try swiftDataService.fetchModels().lazy.map { ($0.name, $0) },
+                                    uniquingKeysWith: { first, _ in first })
             var available: [LanguageModelSD] = []
             for local in localModels {
-                let model = stored.first(where: { $0.name == local.id })
+                let model = stored[local.id]
                     ?? LanguageModelSD(name: local.id, imageSupport: local.supportsImages, modelProvider: .kernstride)
                 model.provider = .kernstride
                 model.imageSupport = local.supportsImages
@@ -83,10 +82,7 @@ final class LanguageModelStore {
             AppStore.shared.isReachable = !available.isEmpty
         } catch {
             guard discoveryID == request else { return }
-            models = []
-            selectedModel = nil
-            supportsImages = false
-            AppStore.shared.isReachable = false
+            clearModels()
             throw error
         }
     }
@@ -98,7 +94,7 @@ final class LanguageModelStore {
             guard let host = URL(string: service.baseURL)?.host else { return false }
             return !OpenAIConfiguration.isLoopbackHost(host)
         }
-        return remoteModels(openAIServices: remoteServices, reusing: [])
+        return remoteModels(openAIServices: remoteServices, reusing: [:])
     }
 
     private func remoteConfiguration() throws -> [OpenAIService] {
@@ -106,11 +102,11 @@ final class LanguageModelStore {
     }
 
     private func remoteModels(openAIServices: [OpenAIService],
-                              reusing stored: [LanguageModelSD]) -> [LanguageModelSD] {
-        let openAI = openAIServices.flatMap { service in
+                              reusing stored: [String: LanguageModelSD]) -> [LanguageModelSD] {
+        openAIServices.flatMap { service in
             service.modelIDs.map { id in
                 let name = service.modelName(id)
-                let model = stored.first(where: { $0.name == name })
+                let model = stored[name]
                     ?? LanguageModelSD(name: name, imageSupport: false, modelProvider: .openai)
                 model.provider = .openai
                 model.remoteServiceName = service.name
@@ -119,16 +115,18 @@ final class LanguageModelStore {
                 return model
             }
         }
-        return openAI
+    }
+
+    private func clearModels() {
+        models = []
+        selectedModel = nil
+        supportsImages = false
+        AppStore.shared.isReachable = false
     }
 
     func deleteAllModels() async throws {
-        await MainActor.run {
-            self.models = []
-            self.selectedModel = nil
-            self.supportsImages = false
-            AppStore.shared.isReachable = false
-        }
         try swiftDataService.deleteModels()
+        discoveryID = UUID()
+        clearModels()
     }
 }

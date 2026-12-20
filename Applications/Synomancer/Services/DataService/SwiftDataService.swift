@@ -163,11 +163,16 @@ extension SwiftDataService {
         try modelContext.saveChanges()
     }
 
-    func deleteConversations(_ date: Date) throws {
+    func deleteConversations(updatedIn day: DateInterval) throws {
+        let start = day.start
+        let end = day.end
         let predicate = #Predicate<ConversationSD> {
-            $0.createdAt >= date && $0.createdAt <= date
+            $0.updatedAt >= start && $0.updatedAt < end
         }
-        try modelContext.delete(model: ConversationSD.self, where: predicate)
+        for conversation in try modelContext.fetch(FetchDescriptor(predicate: predicate)) {
+            modelContext.delete(conversation)
+        }
+        try modelContext.saveChanges()
     }
 }
 

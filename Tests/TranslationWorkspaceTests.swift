@@ -154,6 +154,31 @@ struct TranslationWorkspaceTests {
         print("PASS translation relocation preserved source files and refused active jobs and destination conflicts")
         print("PASS separate legacy backup, metadata-only active index, duplicate titles, symlink refusal and new jobs")
         print("PASS migration, restart, partial chapter, external edits, collision, journal replay and broken marker")
+        var illustrated = try Job.Block.split([["One", "Two"], ["Three"], ["Four"]])
+        let image = Data([1, 2, 3])
+        for id in [0, 3] {
+            illustrated[id].structure = Job.Structure(kind: .paragraph, offset: id, png: image)
+        }
+        let sample = Job.Configuration(book: "shared", generation: 1, revision: "A", model: "local", glossary: "")
+        var batch = try await reopened.start(config: sample, title: "Shared", blocks: illustrated, action: UUID())
+        batch = try await reopened.begin(batch)
+        batch = try await reopened.commit(batch, blockID: 0, output: "一", truncated: false)
+        batch = try await reopened.commitChapter(batch, rows: Array(illustrated.dropFirst()), outputs: ["二", "三", "四"])
+        let shared = TranslationWorkspace(db: db, job: batch)
+        let result = try shared.read(0..<4)
+        precondition(result.compactMap(\.translation) == ["一", "二", "三", "四"])
+        precondition(result.compactMap { $0.structure?.png } == [image, image])
+        for id in [0, 1, 3] {
+            try db.transaction { try shared.review(id, previous: nil, text: "edit-\(id)") }
+        }
+        let sparse = try shared.reviewed(ids: [3, 0])
+        precondition(sparse == [0: "edit-0", 3: "edit-3"])
+        let assets = replacement.appendingPathComponent("Shared/assets")
+        let images = try fm.contentsOfDirectory(at: assets, includingPropertiesForKeys: nil)
+        precondition(images.count == 1)
+        try Data([4]).write(to: images[0])
+        do { _ = try shared.read(3..<4); fatalError("Reused stale image") } catch is TranslationFailure {}
+        print("PASS cross-chapter batches, sparse reviews and shared image revalidation")
         guard CommandLine.arguments.count >= 2 else { return }
         let fixture = URL(fileURLWithPath: CommandLine.arguments[1])
         func read<T: Decodable>(_ file: String) throws -> T {

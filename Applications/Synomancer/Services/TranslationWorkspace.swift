@@ -45,6 +45,10 @@ struct TranslationWorkspace {
 
     static func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
 
+    private static func assetName(_ png: Data) -> String {
+        digest(png).map { String(format: "%02x", $0) }.joined()
+    }
+
     static func root(_ db: AgentRunDatabase) throws -> URL? {
         try db.read("SELECT path,bookmark FROM translation_root WHERE id=1", []) { row -> URL in
             if let bookmark = row.blob(1) {
@@ -184,7 +188,7 @@ struct TranslationWorkspace {
                 edits[row.id] = reviewed[row.id]
                 var layout = row.structure
                 if let png = layout?.png {
-                    let asset = Self.digest(png).map { String(format: "%02x", $0) }.joined()
+                    let asset = Self.assetName(png)
                     let path = "assets/" + asset + ".png"
                     if !fm.fileExists(atPath: stage.appendingPathComponent(path).path) { try store(png, path) }
                     assets[row.id] = asset
@@ -284,14 +288,17 @@ struct TranslationWorkspace {
     #endif
 
     func read(_ range: Range<Int>) throws -> [Block] {
+        let decoder = JSONDecoder()
         var rows = try db.read("SELECT block FROM translation_blocks WHERE job=? AND n>=? AND n<? ORDER BY n",
                                [key, .integer(Int64(range.lowerBound)), .integer(Int64(range.upperBound))]) {
-            try JSONDecoder().decode(Block.self, from: $0.blob(0) ?? Data())
+            try decoder.decode(Block.self, from: $0.blob(0) ?? Data())
         }
         guard rows.count == range.count, zip(range, rows).allSatisfy({ $0 == $1.id }) else { throw Self.conflict }
         if range.isEmpty { return [] }
         try access { directory, pages in
             try flush(in: directory)
+            // Share verified bytes only within this read. Later reads must detect external edits.
+            var images = [String: Data]()
             var count = 0
             for page in pages where range.overlaps(page.start..<page.end) {
                 let data = try Data(contentsOf: Self.file(directory, "original/" + page.name))
@@ -308,9 +315,12 @@ struct TranslationWorkspace {
                     guard let source = original[id] else { throw Self.conflict }
                     var row = Block(id: id, unit: meta.unit, source: source, issue: meta.issue, structure: meta.structure)
                     if let asset = page.assets[id] {
-                        let png = try Data(contentsOf: Self.file(directory, "assets/" + asset + ".png"))
-                        guard Self.digest(png).map({ String(format: "%02x", $0) }).joined() == asset else { throw Self.conflict }
-                        row.structure?.png = png
+                        if images[asset] == nil {
+                            let png = try Data(contentsOf: Self.file(directory, "assets/" + asset + ".png"))
+                            guard Self.assetName(png) == asset else { throw Self.conflict }
+                            images[asset] = png
+                        }
+                        row.structure?.png = images[asset]
                     }
                     if id < job.completed {
                         guard let text = draft[id] else { throw Self.conflict }
@@ -330,21 +340,32 @@ struct TranslationWorkspace {
     }
 
     func append(_ rows: [Block]) throws {
-        guard let last = rows.last else { throw Self.conflict }
+        guard !rows.isEmpty, job.completed >= 0, job.completed <= job.total,
+              rows.count <= job.total - job.completed else { throw Self.conflict }
+        let batch = job.completed..<(job.completed + rows.count)
+        guard zip(batch, rows).allSatisfy({ $0 == $1.id }) else { throw Self.conflict }
         let managed = try access { directory, pages -> Bool in
-            for page in pages where page.start <= last.id && page.end > job.completed {
+            var next = batch.lowerBound
+            for page in pages where page.start < batch.upperBound && page.end > batch.lowerBound {
+                guard page.start >= 0, page.start < page.end else { throw Self.conflict }
+                let overlap = batch.clamped(to: page.start..<page.end)
+                guard overlap.lowerBound == next else { throw Self.conflict }
                 let path = "translated/" + page.name
                 let url = try Self.file(directory, path)
                 let old = page.start < job.completed ? try Data(contentsOf: url) : nil
                 var values = try old.map { try Self.parse($0, page: page) } ?? [:]
-                guard values.keys.sorted() == Array(page.start..<max(page.start, job.completed)) else { throw Self.conflict }
-                for row in rows where row.id >= page.start && row.id < page.end {
-                    values[row.id] = row.translation ?? ""
+                let prefix = page.start..<next
+                guard values.count == prefix.count, values.keys.allSatisfy(prefix.contains) else { throw Self.conflict }
+                for id in overlap {
+                    values[id] = rows[id - batch.lowerBound].translation ?? ""
                 }
+                next = overlap.upperBound
                 try queue(directory, path, previous: old, content: Self.render(values, page: page))
             }
+            guard next == batch.upperBound else { throw Self.conflict }
             return true
         } ?? false
+        let encoder = JSONEncoder()
         for row in rows {
             var metadata = row
             if managed {
@@ -352,7 +373,7 @@ struct TranslationWorkspace {
                 metadata.structure?.png = nil
             }
             try db.write("UPDATE translation_blocks SET block=? WHERE job=? AND n=?",
-                         [.blob(try JSONEncoder().encode(metadata)), key, .integer(Int64(row.id))])
+                         [.blob(try encoder.encode(metadata)), key, .integer(Int64(row.id))])
         }
     }
 
@@ -361,10 +382,18 @@ struct TranslationWorkspace {
         return try access { directory, pages in
             try flush(in: directory)
             var edits = [Int: String]()
-            for page in pages where ids.contains(where: { (page.start..<page.end).contains($0) }) {
+            var pending = ids.sorted()[...]
+            for page in pages {
+                guard let first = pending.first else { break }
+                if first >= page.end { continue }
+                guard first >= page.start else { throw Self.conflict }
                 let url = try Self.file(directory, "reviewed/" + page.name)
                 let values = try Self.parse(Data(contentsOf: url), page: page)
-                for (id, value) in values where ids.contains(id) { edits[id] = value }
+                while let id = pending.first, id < page.end {
+                    guard let value = values[id] else { throw Self.conflict }
+                    edits[id] = value
+                    pending.removeFirst()
+                }
             }
             guard ids.count == edits.count else { throw Self.conflict }
             return edits
