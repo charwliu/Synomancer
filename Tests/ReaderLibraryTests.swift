@@ -2460,7 +2460,39 @@ struct ReaderLibraryTests {
         precondition(tabs.selection == .book(first.id) && tabs.order == [.book(first.id)])
     }
 
+    private static func checkReaderHandoff() {
+        let id = String(repeating: "a", count: 64)
+        var pdf = ReaderBook(id: id, format: .pdf, bytes: 100, addedAt: Date(), title: "PDF", author: "")
+        pdf.pdfRevisionID = UUID().uuidString
+        let point = ReaderPDFPagePoint(x: 27, y: 184, displayBox: 1)
+        let page = ReaderLocation(pageIndex: 8, pdfPageID: UUID().uuidString, pdfPagePoint: point)
+        let epub = ReaderBook(id: id, format: .epub, bytes: 100, addedAt: Date(), title: "EPUB", author: "")
+        let chapter = ReaderLocation(selector: "#paragraph", resource: "chapters/2.xhtml", spineID: "ch2",
+                                     quote: "anchor", progression: 0.4, sectionProgression: 0.2)
+        let activity = NSUserActivity(activityType: ReaderHandoff.activityType)
+        precondition(ReaderHandoff(activity: activity) == nil)
+        for (book, location) in [(pdf, page), (epub, chapter)] {
+            let payload = ReaderHandoff(book: book, location: location)!
+            payload.publish(to: activity)
+            precondition(activity.isEligibleForHandoff && !activity.isEligibleForSearch)
+            let received = ReaderHandoff(activity: activity)
+            precondition(received == payload && received?.matches(book) == true)
+            var other = book
+            other.libraryGeneration = 2
+            precondition(!payload.matches(other))
+            precondition(!payload.matches(book.format == .pdf ? epub : pdf))
+        }
+        let revision = ReaderHandoff(book: pdf, location: page)!
+        pdf.pdfRevisionID = nil
+        precondition(!revision.matches(pdf))
+        precondition(ReaderHandoff(book: pdf, location: .init(pageIndex: -1)) == nil)
+        precondition(ReaderHandoff(book: epub, location: page) == nil)
+        activity.userInfo = ["readingPosition": Data([0xff])]
+        precondition(ReaderHandoff(activity: activity) == nil)
+    }
+
     private static func checkReaderWindowIDs() {
+        checkReaderHandoff()
         precondition(ReaderWindow.libraryID != ReaderWindow.readingGroupID)
         for format in ReaderFormat.allCases {
             let ext = format.rawValue.uppercased()

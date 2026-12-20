@@ -1,5 +1,20 @@
 import SwiftUI
 
+struct ReaderHandoffRequest: Identifiable {
+    let id = UUID()
+    let payload: ReaderHandoff
+    let account: UUID
+}
+
+@MainActor @Observable
+final class ReaderHandoffInbox {
+    var pending: ReaderHandoffRequest?
+}
+
+extension EnvironmentValues {
+    @Entry var readerHandoffInbox: ReaderHandoffInbox?
+}
+
 struct ReaderBookView: View {
     private struct PendingResume {
         let request: ReaderPositionRequest
@@ -30,6 +45,12 @@ struct ReaderBookView: View {
     @State private var selectedBookmark: String?
     @State private var changingBookmark = false
     @State private var bookmarkFeedback: ReaderBookmarkFeedback?
+    @Environment(\.readerHandoffInbox) private var handoffInbox
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.appearsActive) private var windowActive
+    #endif
+    @State private var handoffStart: ReaderLocation?
     @State private var lastPosition: ReaderLocation?
     @State private var positionBasis = ReaderPositionBasis()
     @State private var positionBranch = UUID()
@@ -47,13 +68,35 @@ struct ReaderBookView: View {
 
     private var positionKey: String { direct?.id ?? bookID }
 
+    private var outgoingReading: ReaderHandoff? {
+        #if os(macOS)
+        guard windowActive else { return nil }
+        #else
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return nil }
+        #endif
+        guard isActive, scenePhase == .active, handoffInbox != nil, translationSource == nil,
+              loadedRevision == cloud.libraryRevision, file != nil, let book, let lastPosition else { return nil }
+        return ReaderHandoff(book: book, location: lastPosition)
+    }
+
+    private func takeHandoff(for book: ReaderBook) -> ReaderLocation? {
+        guard isActive, translationSource == nil, direct == nil, let request = handoffInbox?.pending,
+              request.account == cloud.libraryRevision, request.payload.generation.bookID == book.id else { return nil }
+        handoffInbox?.pending = nil
+        guard request.payload.matches(book) else {
+            error = ReaderFailure.externalBookChanged.localizedDescription
+            return nil
+        }
+        return request.payload.location
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if loadedRevision == cloud.libraryRevision, let book, let file {
                 if book.format == .pdf {
                     ReaderPDFView(
                         file: file, book: book, jump: jump, library: library,
-                        onLocation: updateLocation, initialLocation: initialLocation, bookmarkPanel: bookmarkPanel,
+                        onLocation: updateLocation, initialLocation: handoffStart ?? initialLocation, bookmarkPanel: bookmarkPanel,
                         readingLease: readingLease, resumeRequest: pendingResume?.request,
                         onPositionRestored: didRestorePDFPosition, onResume: didResumePosition,
                         onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) })
@@ -84,6 +127,14 @@ struct ReaderBookView: View {
             }
         }
         .environment(\.readerBookToolbar, bookToolbar)
+        .userActivity(ReaderHandoff.activityType, element: outgoingReading) { payload, activity in
+            payload.publish(to: activity)
+        }
+        .onChange(of: isActive ? handoffInbox?.pending?.id : nil, initial: true) {
+            guard let book, file != nil, loadedRevision == cloud.libraryRevision,
+                  let location = takeHandoff(for: book) else { return }
+            pendingResume = .init(request: .init(location: location), basis: positionBasis)
+        }
         .task(id: cloud.libraryRevision) { await load() }
         .task(id: bookmarkFeedback) {
             guard let feedback = bookmarkFeedback else { return }
@@ -190,7 +241,7 @@ struct ReaderBookView: View {
         let session = ReaderEPUBSession(library: library, readingLease: readingLease)
         return ReaderReflowBookView(file: file, book: book, jump: jump, session: session, edition: edition,
                              sidebarSection: $reflowSidebar, previewMarks: previewMarks,
-                             initialPosition: initialLocation, onLocation: { location, end, read in
+                             initialPosition: handoffStart ?? initialLocation, onLocation: { location, end, read in
             guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
             updateLocation(location, end, read)
         }, bookmarkPanel: bookmarkPanel, onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) },
@@ -354,6 +405,12 @@ struct ReaderBookView: View {
                 resetNavigation()
                 openingPosition = prepared.book.primaryPosition
             }
+            // Supply the anchor before creating either renderer, avoiding a jump from the saved page.
+            if let location = takeHandoff(for: prepared.book) {
+                handoffStart = location
+                openingPosition = nil
+                beginPositionBranch(.init(current: prepared.book.primaryPosition))
+            }
             readingLease = prepared.lease
             edition = prepared.edition
             file = prepared.file
@@ -397,6 +454,7 @@ struct ReaderBookView: View {
     }
 
     private func resetNavigation() {
+        handoffStart = nil
         lastPosition = nil
         jump = nil
         bookmarkToRename = nil

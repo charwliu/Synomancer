@@ -1,0 +1,65 @@
+import Foundation
+
+/// Portable edition identity and a viewport anchor. Window IDs and file URLs are device-local.
+struct ReaderHandoff: Codable, Equatable, Sendable {
+    static let activityType = "com.synomancer.reading"
+    private static let key = "readingPosition"
+    private static let limit = 32 * 1024
+
+    private var version = 1
+    let generation: ReaderBookGeneration
+    let format: ReaderFormat
+    let revision: String?
+    let location: ReaderLocation
+
+    init?(book: ReaderBook, location: ReaderLocation) {
+        generation = book.generation
+        format = book.format
+        revision = book.format == .pdf ? book.pdfRevisionID : book.epubRevisionID
+        self.location = location
+        guard book.removedAt == nil, valid else { return nil }
+    }
+
+    func matches(_ book: ReaderBook) -> Bool {
+        book.removedAt == nil && generation == book.generation && format == book.format &&
+            revision == (format == .pdf ? book.pdfRevisionID : book.epubRevisionID)
+    }
+
+    private var valid: Bool {
+        guard version == 1, generation.isValid, location.schemaVersion == 1,
+              location.progression.map({ (0...1).contains($0) }) ?? true,
+              location.sectionProgression.map({ (0...1).contains($0) }) ?? true else { return false }
+        switch format {
+        case .pdf:
+            guard let id = ReaderPDFAnchor.pageID(for: location), ReaderPDFAnchor.valid(id),
+                  location.pageIndex.map({ (0..<ReaderPDFRevision.maximumPages).contains($0) }) ?? true else { return false }
+            if let point = location.pdfPagePoint {
+                return point.x.isFinite && point.y.isFinite && (0...4).contains(point.displayBox)
+            }
+            return true
+        case .epub:
+            return location.resource?.isEmpty == false && location.pageIndex == nil
+        default:
+            return false
+        }
+    }
+
+    func publish(to activity: NSUserActivity) {
+        activity.isEligibleForSearch = false
+        activity.isEligibleForPublicIndexing = false
+        guard let data = try? JSONEncoder().encode(self), data.count <= Self.limit else {
+            activity.isEligibleForHandoff = false
+            return
+        }
+        activity.addUserInfoEntries(from: [Self.key: data])
+        activity.requiredUserInfoKeys = [Self.key]
+        activity.isEligibleForHandoff = true
+    }
+
+    init?(activity: NSUserActivity) {
+        guard activity.activityType == Self.activityType,
+              let data = activity.userInfo?[Self.key] as? Data, data.count <= Self.limit,
+              let value = try? JSONDecoder().decode(Self.self, from: data), value.valid else { return nil }
+        self = value
+    }
+}

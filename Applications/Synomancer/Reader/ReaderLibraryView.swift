@@ -164,6 +164,10 @@ final class ReaderLibraryPresentation {
         } else {
             id = ReaderWindow.bookID(book.generation, account: account)
         }
+        deliver(request, to: id, workspaceID: workspaceID, using: openWindow)
+    }
+
+    static func deliver(_ request: ReadingRequest, to id: String, workspaceID: UUID?, using openWindow: OpenWindowAction) {
         let destination = reader(id)
         if let workspaceID { destination.workspaceID = workspaceID }
         destination.enqueue(request)
@@ -197,6 +201,7 @@ final class ReaderLibraryPresentation {
 
     enum ReadingRequest {
         case book(ReaderBook)
+        case handoff(ReaderHandoffRequest)
         case original(ReaderDirectBook, account: UUID)
         case comparison(ReaderBook, ReaderBook)
         case citation(ReaderCitedEditionPresentation, ReaderSourceCitation)
@@ -266,6 +271,8 @@ struct ReaderLibraryView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @State private var cloud = ReaderCloudController.shared
+    @State private var incomingReading: ReaderHandoffRequest?
+    @State private var handoffInbox = ReaderHandoffInbox()
     @State private var noteDrafts = ReaderNoteDrafts()
     @State private var noteActionOwner = UUID()
 #if os(macOS) || os(iOS)
@@ -570,6 +577,10 @@ struct ReaderLibraryView: View {
                 catch is CancellationError { return }
                 catch { self.error = error.localizedDescription }
             }
+            .onContinueUserActivity(ReaderHandoff.activityType, perform: continueReading)
+            .task(id: incomingReading?.id) {
+                if let incomingReading { await openHandoff(incomingReading) }
+            }
             .onChange(of: presentation.generation, initial: true) { openPendingBooks() }
             .onChange(of: snapshotRevision) { openPendingBooks() }
             .onDisappear { directOpenTask?.cancel() }
@@ -686,6 +697,7 @@ struct ReaderLibraryView: View {
                         readingPane(book)
                             .readerPresentationBoundary()
                             .environment(\.readerTabIsActive, isActive)
+                            .environment(\.readerHandoffInbox, isActive ? handoffInbox : nil)
                             .environment(\.readerTabBar, isActive ? tabBar : nil)
                             .environment(\.readerNavigationToggle, usesWideReadingLayout ? ReaderNavigationToggle(
                                 isVisible: showsReadingNavigation, toggle: { showsReadingNavigation.toggle() }) : nil)
@@ -2487,10 +2499,51 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private func continueReading(_ activity: NSUserActivity) {
+        guard let payload = ReaderHandoff(activity: activity) else {
+            error = ReaderFailure.invalidCloudData.localizedDescription
+            return
+        }
+        let request = ReaderHandoffRequest(payload: payload, account: cloud.libraryRevision)
+        if usesReadingWindows {
+            let id = ReaderWindow.bookID(payload.generation, account: request.account)
+            ReaderLibraryPresentation.deliver(.handoff(request), to: id, workspaceID: presentation.workspaceID,
+                                              using: openWindow)
+        } else {
+            presentation.enqueue(.handoff(request))
+        }
+    }
+
+    private func openHandoff(_ request: ReaderHandoffRequest) async {
+        defer { if incomingReading?.id == request.id { incomingReading = nil } }
+        guard request.account == cloud.libraryRevision else { return }
+        do {
+            let payload = request.payload
+            if !snapshot.books.contains(where: payload.matches) {
+                try await cloud.refreshCitationCatalog(account: request.account)
+                try await loadSnapshot()
+            }
+            guard !Task.isCancelled, incomingReading?.id == request.id, request.account == cloud.libraryRevision else { return }
+            guard let book = snapshot.books.first(where: { $0.id == payload.generation.bookID }) else {
+                throw ReaderFailure.missingBook
+            }
+            guard payload.matches(book) else { throw ReaderFailure.externalBookChanged }
+            handoffInbox.pending = request
+            readingTabs.open(book)
+            readingTabs.replacePrimaryPDF(in: book.id, with: book)
+        } catch is CancellationError {
+            return
+        } catch {
+            if incomingReading?.id == request.id { self.error = error.localizedDescription }
+        }
+    }
+
     private func openPendingBooks() {
         guard snapshotRevision == cloud.libraryRevision else { return }
         for request in presentation.takeReadingRequests() {
             switch request {
+            case .handoff(let request):
+                incomingReading = request
             case .original(let original, let account):
                 if account == cloud.libraryRevision { readingTabs.open(original) }
             case .book(let book):

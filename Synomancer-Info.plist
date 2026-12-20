@@ -4,6 +4,10 @@
 <dict>
 	<key>ReaderCloudEnvironment</key>
 	<string>$(READER_CLOUD_ENVIRONMENT)</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>com.synomancer.reading</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

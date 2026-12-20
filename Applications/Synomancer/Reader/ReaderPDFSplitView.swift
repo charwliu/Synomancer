@@ -151,6 +151,7 @@ struct ReaderPDFSplitView: View {
     @Environment(\.readerControls) private var controls
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+    @Environment(\.readerHandoffInbox) private var handoffInbox
     @State private var focus = ReaderPDFSplitFocus()
     @State private var showsLayoutSidebar = false
     @State private var navigationSection: ReaderSidebarSection?
@@ -210,6 +211,11 @@ struct ReaderPDFSplitView: View {
         .onChange(of: isTabActive, initial: true) { _, active in
             focus.isVisible = active
             if active { focus.scheduleSync(from: focus.side) }
+        }
+        .onChange(of: handoffInbox?.pending?.id, initial: true) {
+            if handoffInbox?.pending?.payload.generation.bookID == tab.primaryPDFID {
+                focus.select(.primary, capturingWith: positionWriter)
+            }
         }
         .onChange(of: isSplit) { _, split in
             if !split {
