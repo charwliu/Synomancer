@@ -586,6 +586,8 @@ struct ReaderPDFView: View {
     @State private var pencilOverlay = ReaderPDFPencilOverlay()
     #endif
     @State private var document: PDFDocument?
+    @State private var loadFailed = false
+    @State private var waitingForFirstFrame = false
     @State private var chapterTitles: ReaderPDFChapterTitles?
     @State private var pageIndex = 0
     @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
@@ -951,6 +953,7 @@ struct ReaderPDFView: View {
         let pageID: String
         let original: ReaderPDFBodyText.Line?
         let initialStyle: ReaderPDFTextStyle
+        let sourceLayout: ReaderPDFBodyText.SourceLayout?
         let initialFrame: CGRect
         let clickOffset: CGPoint
         let insertionOffset: Int?
@@ -1566,7 +1569,12 @@ struct ReaderPDFView: View {
                         operationError = error.localizedDescription
                     }
                 }
-                load(selectedBook: upgraded)
+                if let revisionID = book.pdfRevisionID {
+                    preferredPageLocation = initialLocation ?? book.location
+                    await reloadRevision(revisionID, keeping: preferredPageLocation)
+                    guard !Task.isCancelled else { return }
+                }
+                if document == nil { load(selectedBook: upgraded) }
             }
             await refreshPendingPDFEdit()
             if opening, let pendingEdit {
@@ -1634,6 +1642,10 @@ struct ReaderPDFView: View {
             startedResume = available
             resume(request)
         }
+        .onChange(of: tools == .read && !showingPages, initial: true) { _, enabled in
+            pdfView.pageBuffer.setEnabled(enabled)
+            if enabled { pdfView.prefetchPDFPages() }
+        }
         .onAppear { pdfView.setReadingViewportActive(isTabActive) }
         .onChange(of: isTabActive) { _, active in
             pdfView.setReadingViewportActive(active)
@@ -1689,6 +1701,7 @@ struct ReaderPDFView: View {
             if !pdfView.usesStablePageTurns { pdfView.requestFitUpdate() }
             #endif
             storeCurrentPage()
+            pdfView.prefetchPDFPages()
             pdfView.updateOCRCitation()
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView)) { _ in
@@ -1709,6 +1722,8 @@ struct ReaderPDFView: View {
             captureReadingScroll()
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
+            pdfView.pageBuffer.reset()
+            pdfView.prefetchPDFPages()
             #if os(macOS)
             refreshSidebarPageBoundsAfterLayout(centering: true)
             if pageImageSelection != nil { refreshPageImageFrame() }
@@ -1723,7 +1738,7 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
             pdfView.updateReaderWord()
             selectedText = pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false
-            if selectedText { pdfView.clearPassageHighlights() }
+            if selectedText { pdfView.pageBuffer.suspend(); pdfView.clearPassageHighlights() }
         }
         .onChange(of: tools) { oldMode, mode in
             if mode == .annotate, let presets = try? ReaderPDFSignaturePreset.load() {
@@ -1844,7 +1859,7 @@ struct ReaderPDFView: View {
         let surface = platformPDFView
             #if os(macOS)
             .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true,
-                                          vertical: true, turn: turnWithArrow))
+                                          includesVerticalKeys: true, turn: turnWithArrow))
             .overlay {
                 if let preview = revisionPreview {
                     Image(decorative: preview.image, scale: 1)
@@ -3145,6 +3160,14 @@ struct ReaderPDFView: View {
         #endif
     }
 
+    private var openingBackground: Color {
+        #if os(macOS)
+        Color(nsColor: ReaderPDFNavigationView.readingBackgroundColor)
+        #else
+        Color(uiColor: pdfView.backgroundColor)
+        #endif
+    }
+
     private var pdfDocumentContent: some View {
         #if os(iOS)
         let immersive = isImmersivePDF
@@ -3163,7 +3186,11 @@ struct ReaderPDFView: View {
                     }
                 }
             } else if document == nil {
-                ContentUnavailableView("Could Not Read PDF", systemImage: "doc")
+                if loadFailed {
+                    ContentUnavailableView("Could Not Read PDF", systemImage: "doc")
+                } else {
+                    openingBackground
+                }
             } else {
                 pdfSurface
                     #if os(macOS)
@@ -3226,6 +3253,7 @@ struct ReaderPDFView: View {
                         }
                     }
                     #endif
+                    .overlay { if waitingForFirstFrame { openingBackground.transition(.identity) } }
                     .onAppear { pdfView.observePositionScroll(true) }
                     .onDisappear { pdfView.observePositionScroll(false) }
             }
@@ -3829,7 +3857,7 @@ struct ReaderPDFView: View {
     private func stepPositionRail(_ forward: Bool, stops: ReaderPDFPageStops) {
         guard let page = stops.nextPage(from: pageIndex, forward: forward) else { return }
         activatePositionPane()
-        if pdfView.usesStablePageTurns { turnWithArrow(forward) }
+        if mode.readerIsContinuous || pdfView.usesStablePageTurns { turnWithArrow(forward) }
         else { go(to: page) }
     }
 
@@ -3892,8 +3920,10 @@ struct ReaderPDFView: View {
         if mode.readerIsContinuous || pdfView.usesStablePageTurns {
             guard let page = adjacentPDFPage(right) else { return }
             let viewport = viewport ?? pdfView.pageTurnViewport
-            navigate(preservesOCRCitation: true) {
-                pdfView.go(toAdjacentReaderPage: page, viewport: viewport)
+            pdfView.requestPageStep(to: page, viewport: viewport) {
+                navigate(preservesOCRCitation: true) {
+                    pdfView.go(toAdjacentReaderPage: page, viewport: viewport)
+                }
             }
             return
         }
@@ -3918,7 +3948,7 @@ struct ReaderPDFView: View {
     #endif
 
     private func adjacentPDFPage(_ right: Bool) -> PDFPage? {
-        guard let document, let page = pdfView.readingCurrentPage else { return nil }
+        guard let document, let page = pdfView.pageBuffer.requestedPage ?? pdfView.readingCurrentPage else { return nil }
         let current = document.index(for: page)
         guard (0..<document.pageCount).contains(current) else { return nil }
         guard let adjacent = pageStops(for: document).nextPage(from: current, forward: right) else { return nil }
@@ -4201,7 +4231,9 @@ struct ReaderPDFView: View {
                 let keepVisiblePage = first || (pdfView.displayMode.readerShowsSpread && !pdfView.displayMode.readerIsContinuous)
                 guard pdfView.readingFocusPage !== page,
                       !keepVisiblePage || !pdfView.isReadingPageVisible(page) else { return }
-                navigate { pdfView.go(toAdjacentReaderPage: page, viewport: nil) }
+                pdfView.requestPageStep(to: page, viewport: nil) {
+                    navigate { pdfView.go(toAdjacentReaderPage: page, viewport: nil) }
+                }
             }, onEmpty: { operationError = empty }, onInterrupted: interrupted)
         } catch { operationError = error.localizedDescription }
     }
@@ -8139,11 +8171,17 @@ struct ReaderPDFView: View {
         return content.insetBy(dx: -bodyTextEditorPadding, dy: -bodyTextEditorPadding)
     }
 
+    private func keepsOriginalBodyText(_ draft: BodyTextDraft) -> Bool {
+        draft.original?.string == bodyText && draft.initialStyle == bodyTextStyle
+            && draft.frame == draft.initialFrame && bodyTextAlignment == .left
+    }
+
     private var bodyTextGeometryPreview: some View {
         GeometryReader { _ in
             if isTabActive, !showingPages, let draft = savingBodyTextGeometry ?? bodyTextDraft,
                let page = bodyTextEditingPage(for: draft), revisionPreview == nil {
                 let visibleEditor = savingBodyTextGeometry == nil && offersBodyTextSelection && editsBodyText
+                    && !keepsOriginalBodyText(draft)
                 let previewsMove = savingBodyTextGeometry != nil
                     || (offersBodyTextSelection && !editsBodyText && draft.frame != draft.initialFrame)
                 if let preview = bodyTextMovePreview, preview.id == draft.id, visibleEditor || previewsMove,
@@ -8304,12 +8342,13 @@ struct ReaderPDFView: View {
         showsBodyTextEntryOutline = original != nil
         let viewport = annotationFrame(frame, on: page)
         let click = viewPoint(pdfView.convert(point, from: page))
-        let insertionOffset = if let paragraph, let lines = selected?.lines {
-            ReaderPDFBodyText.insertionOffset(at: point, on: page, lines: lines, ranges: paragraph.ranges)
-        } else { nil as Int? }
-        bodyTextDraft = BodyTextDraft(pageID: pageID, original: original, initialStyle: bodyTextStyle, initialFrame: frame,
+        let layout = paragraph.flatMap { paragraph in
+            selected.flatMap { ReaderPDFBodyText.SourceLayout(paragraph: paragraph, lines: $0.lines, page: page) }
+        }
+        bodyTextDraft = BodyTextDraft(pageID: pageID, original: original, initialStyle: bodyTextStyle,
+                                      sourceLayout: layout, initialFrame: frame,
                                       clickOffset: CGPoint(x: click.x - viewport.minX, y: click.y - viewport.minY),
-                                      insertionOffset: insertionOffset, frame: frame)
+                                      insertionOffset: layout?.insertionOffset(atPDFPoint: point), frame: frame)
         if editsBodyText, let draft = bodyTextDraft, original != nil {
             bodyTextMovePreview = prepareBodyTextMovePreview(draft, on: page)
         } else {
@@ -8337,6 +8376,7 @@ struct ReaderPDFView: View {
         let guide = NSFont(name: bodyTextStyle.fontName ?? "", size: fontSize) ?? .systemFont(ofSize: fontSize)
         let width = max(32, frame.width)
         let draft = savingBodyTextGeometry ?? bodyTextDraft
+        if let draft, keepsOriginalBodyText(draft) { return frame }
         let keepsOriginalHeight = bodyText == draft?.original?.string && draft?.frame.width == draft?.initialFrame.width
         let minimumHeight = keepsOriginalHeight ? max(18, frame.height) : 18
         let usedHeight = (bodyText as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
@@ -8359,7 +8399,8 @@ struct ReaderPDFView: View {
             let inner = bodyTextContentFrame(frame)
             let outer = bodyTextOutlineFrame(frame)
             ReaderPDFBodyTextEditor(text: $bodyText, font: font, color: color, alignment: alignment,
-                click: draft.clickOffset, insertionOffset: draft.insertionOffset,
+                showsSource: keepsOriginalBodyText(draft), sourceLayout: draft.sourceLayout,
+                scale: max(pdfView.scaleFactor, 0.01), click: draft.clickOffset, insertionOffset: draft.insertionOffset,
                 save: { finishBodyText(save: true) }, cancel: exitPDFToolMode)
                 .id(draft.id)
                 .frame(width: inner.width, height: inner.height)
@@ -8481,13 +8522,10 @@ struct ReaderPDFView: View {
             if savingBodyTextGeometry == nil, bodyTextMovePreview?.id == draft.id { bodyTextMovePreview = nil }
         }
         guard save else { return }
-        if let original = draft.original {
-            if original.string == bodyText, draft.initialFrame == draft.frame, bodyTextStyle == draft.initialStyle,
-               bodyTextAlignment == .left {
-                onSaved?()
-                return
-            }
-        } else if bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if keepsOriginalBodyText(draft) {
+            onSaved?()
+            return
+        } else if draft.original == nil && bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             onSaved?()
             return
         }
@@ -9751,7 +9789,8 @@ struct ReaderPDFView: View {
     }
 
     private func load(selectedBook: ReaderBook? = nil) {
-        guard let value = PDFDocument(url: file) else { return }
+        guard let value = PDFDocument(url: file) else { loadFailed = true; return }
+        loadFailed = false
         document = value
         locked = value.isLocked
         preferredPageLocation = initialLocation ?? book.location
@@ -9886,7 +9925,8 @@ struct ReaderPDFView: View {
         }
         let canFill = ReaderPDFEditing.allowsFormSaving(protection) && document.allowsFormFieldEntry
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document, readOnly: !canFill)
-        let openingFullReader = pdfView.document == nil && usesFullReader
+        let openingDocument = pdfView.document == nil
+        let openingFullReader = openingDocument && usesFullReader
         pdfView.prepareNavigation {
             pdfView.displaysAsBook = mode.readerShowsSpread && showsFirstPageAlone
             pdfView.configureReadingLayout(mode)
@@ -9894,6 +9934,7 @@ struct ReaderPDFView: View {
             // PDFKit requests page overlays when the document becomes visible.
             pdfView.pageOverlayViewProvider = pencilOverlay
             #endif
+            pdfView.pageBuffer.reset()
             pdfView.document = document
             pdfView.configureFormCalculation(canFill && protection == .calculatedForm
                 ? ReaderPDFEditing.formCalculation(in: document) : nil)
@@ -9929,7 +9970,11 @@ struct ReaderPDFView: View {
         } else {
             readingTarget = .page(page, region: region)
         }
-        pdfView.restoreReadingTarget(readingTarget) { result in
+        waitingForFirstFrame = openingDocument
+        let reveal: (() -> Void)? = openingDocument ? {
+            if pdfView.document === document { waitingForFirstFrame = false }
+        } : nil
+        pdfView.restoreReadingTarget(readingTarget, firstFrameReady: reveal) { result in
             guard pdfView.document === document else { return }
             #if os(macOS)
             if let previewID {
@@ -10112,6 +10157,7 @@ struct ReaderPDFView: View {
     }
 
     private func cancelPendingPageRequest() {
+        pdfView.pageBuffer.cancelRequest()
         pendingJump = nil
         pendingBookmarkJump = nil
         if let request = resumeRequest { finishResume(request, at: nil) }
@@ -11407,6 +11453,7 @@ struct ReaderPDFView: View {
                 annotation.page?.removeAnnotation(annotation)
                 renderedMarks.removeValue(forKey: id)
             }
+            if marks != incomingMarks { pdfView.pageBuffer.suspend() }
             marks = incomingMarks
             selectedAnnotationIDs.formIntersection(incoming.keys)
             if let markFilter, !marks.contains(where: { $0.kind == markFilter }) { self.markFilter = nil }
@@ -12549,6 +12596,9 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
     let font: NSFont
     let color: NSColor
     let alignment: NSTextAlignment
+    let showsSource: Bool
+    let sourceLayout: ReaderPDFBodyText.SourceLayout?
+    let scale: CGFloat
     let click: CGPoint
     let insertionOffset: Int?
     let save: () -> Void
@@ -12583,11 +12633,21 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
         if editor.font != font { editor.font = font }
         if editor.textColor != color { editor.textColor = color }
         if editor.alignment != alignment { editor.alignment = alignment }
-        if editor.insertionPointColor != color { editor.insertionPointColor = color }
+        editor.sourceLayout = showsSource ? sourceLayout : nil
+        editor.sourceScale = scale
+        editor.showsSource = showsSource
+        editor.caretColor = color
+        let insertionColor = showsSource && sourceLayout != nil ? NSColor.clear : color
+        if editor.insertionPointColor != insertionColor { editor.insertionPointColor = insertionColor }
+        editor.needsDisplay = true
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var text: Binding<String>?
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            (notification.object as? Editor)?.needsDisplay = true
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView else { return }
@@ -12596,6 +12656,55 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
     }
 
     final class Editor: NSTextView {
+        var showsSource = false
+        var sourceLayout: ReaderPDFBodyText.SourceLayout?
+        var sourceScale: CGFloat = 1
+        var caretColor = NSColor.textColor
+        private var anchor: Int?
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard showsSource, !hasMarkedText() else { super.draw(dirtyRect); return }
+            // Leave the original PDF and its annotation layers in place.
+            guard let sourceLayout, window?.firstResponder === self else { return }
+            let transform = CGAffineTransform(scaleX: sourceScale, y: sourceScale)
+            let range = selectedRange()
+            if range.length == 0 {
+                var caret = sourceLayout.caret(at: range.location).applying(transform)
+                caret.size.width = 1
+                caretColor.setFill()
+                caret.fill()
+            } else {
+                NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill()
+                for rect in sourceLayout.selection(range) { rect.applying(transform).fill() }
+            }
+        }
+
+        override func characterIndexForInsertion(at point: NSPoint) -> Int {
+            guard let sourceLayout, !hasMarkedText() else { return super.characterIndexForInsertion(at: point) }
+            return min(string.utf16.count, sourceLayout.offset(at: CGPoint(x: point.x / sourceScale, y: point.y / sourceScale)))
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            anchor = nil
+            guard sourceLayout != nil, !hasMarkedText(), event.clickCount == 1,
+                  !event.modifierFlags.contains(.shift) else { super.mouseDown(with: event); return }
+            window?.makeFirstResponder(self)
+            let offset = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+            anchor = offset
+            setSelectedRange(NSRange(location: offset, length: 0))
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let anchor else { super.mouseDragged(with: event); return }
+            let offset = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+            setSelectedRange(NSRange(location: min(offset, anchor), length: abs(offset - anchor)))
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if anchor == nil { super.mouseUp(with: event) }
+            anchor = nil
+        }
+
         var initialClick: CGPoint?
         var initialInsertionOffset: Int?
         var save: (() -> Void)?
@@ -13337,14 +13446,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             if ReaderPDFDeleteShortcut.matches(event), editObject?(.delete) == true {
                 return true
             }
-            guard let turnWithArrow else { return false }
-            let space = key == String(KeyEquivalent.space.character) && !(responder is NSControl)
-            if key == String(KeyEquivalent.leftArrow.character) || key == String(KeyEquivalent.rightArrow.character) {
-                return true
-            }
-            let forward = space || key == String(KeyEquivalent.downArrow.character) || key == String(KeyEquivalent.pageDown.character)
-            let backward = key == String(KeyEquivalent.upArrow.character) || key == String(KeyEquivalent.pageUp.character)
-            guard forward || backward else { return false }
+            guard let turnWithArrow, let key, key.count == 1, let character = key.first else { return false }
+            let directions = ReaderPageArrowKeys.directions(includesVerticalKeys: true,
+                                                           spaceTurnsRight: responder is NSControl ? nil : true)
+            guard let forward = directions[KeyEquivalent(character)] else { return false }
             if !event.isARepeat {
                 pane?.activate()
                 turnWithArrow(forward)
@@ -13421,6 +13526,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     view.clearOCRSelection()
                 }
                 pane?.activate()
+                view.pageBuffer.cancelRequest()
                 if let parent = view.superview, view.hitTest(parent.convert(event.locationInWindow, from: nil)) is NSScroller {
                     didNavigate?()
                 }
@@ -13906,13 +14012,13 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
 
         func moveViewport(_ direction: ReaderPDFPanDirection, in view: ReaderPDFNavigationView) {
             guard !view.isDraggingPageTurn else { return }
-            if view.usesStablePageTurns {
-                guard !view.isZoomingReadingViewport else { return }
+            guard !view.isZoomingReadingViewport else { return }
+            if direction.isHorizontal {
+                turnPage?(direction.advances, view.viewportAfterHorizontalTurn(forward: direction.advances))
+            } else if view.usesStablePageTurns {
                 didNavigate?()
-                if view.panWithinPageGroup(direction) { return }
+                _ = view.panWithinPageGroup(direction)
             }
-            guard direction.isHorizontal else { return }
-            turnPage?(direction.advances, view.viewportAfterHorizontalTurn(forward: direction.advances))
         }
     }
 

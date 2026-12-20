@@ -431,29 +431,32 @@ private struct ReaderPageEdgePointerTracking: NSViewRepresentable {
 struct ReaderPageArrowKeys: ViewModifier {
     let enabled: Bool
     var spaceTurnsRight: Bool? = nil
-    var vertical = false
+    var includesVerticalKeys = false
     let turn: (Bool) -> Void
     @FocusState private var focused: Bool
 
-    private var keys: Set<KeyEquivalent> {
-        var keys: Set<KeyEquivalent> = vertical ? [.upArrow, .downArrow, .pageUp, .pageDown] : [.leftArrow, .rightArrow]
-        if spaceTurnsRight != nil { keys.insert(.space) }
+    static func directions(includesVerticalKeys: Bool, spaceTurnsRight: Bool?) -> [KeyEquivalent: Bool] {
+        var keys: [KeyEquivalent: Bool] = [.leftArrow: false, .rightArrow: true]
+        if includesVerticalKeys {
+            keys[.upArrow] = false
+            keys[.downArrow] = true
+            keys[.pageUp] = false
+            keys[.pageDown] = true
+        }
+        keys[.space] = spaceTurnsRight
         return keys
     }
 
     func body(content: Content) -> some View {
+        let keys = Self.directions(includesVerticalKeys: includesVerticalKeys, spaceTurnsRight: spaceTurnsRight)
         content
             .focusable(enabled)
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(keys: keys, phases: [.down, .repeat]) { press in
-                guard enabled, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
-                    return .ignored
-                }
-                if press.phase == .down {
-                    let forward = vertical ? press.key == .downArrow || press.key == .pageDown : press.key == .rightArrow
-                    turn(press.key == .space ? spaceTurnsRight == true : forward)
-                }
+            .onKeyPress(keys: Set(keys.keys), phases: [.down, .repeat]) { press in
+                guard enabled, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+                      let forward = keys[press.key] else { return .ignored }
+                if press.phase == .down { turn(forward) }
                 return .handled
             }
             .onChange(of: enabled, initial: true) { _, active in focused = active }

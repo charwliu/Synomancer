@@ -133,6 +133,10 @@ struct ReaderLibraryTests {
             try await checkPDFScriptBatch(root: root.appending(path: "Batch"))
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-opening", let path = CommandLine.arguments.dropFirst(2).first {
+            try await checkPDFOpening(URL(fileURLWithPath: path))
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-vertical-paging" {
             checkPDFNavigation()
             try await checkPDFVerticalPaging()
@@ -305,9 +309,14 @@ struct ReaderLibraryTests {
         if CommandLine.arguments.dropFirst().first == "--pdf-body-text" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
-            try await checkPDFBodyText(in: root)
-            if let sample = CommandLine.arguments.dropFirst(2).first {
-                try checkPDFBodyTextSample(at: URL(fileURLWithPath: sample))
+            do {
+                try await checkPDFBodyText(in: root)
+                if let sample = CommandLine.arguments.dropFirst(2).first {
+                    try checkPDFBodyTextSample(at: URL(fileURLWithPath: sample))
+                }
+            } catch {
+                print("PDF body text test failed: \(error)")
+                exit(EXIT_FAILURE)
             }
             return
         }
@@ -3674,7 +3683,131 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFOpening(_ url: URL) async throws {
+        let document = PDFDocument(url: url)!
+        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 940, height: 660),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        defer { view.pageBuffer.reset(); window.close() }
+        view.configureReadingLayout(.singlePageContinuous)
+        view.document = document
+        view.fit(.width)
+        let page = document.page(at: min(document.pageCount - 1, 18))!
+        var reveals = 0
+        view.restoreReadingTarget(.page(page, region: nil), firstFrameReady: { reveals += 1 }) { _ in
+            preconditionFailure("Silent cancellation must not report a restored location")
+        }
+        view.cancelReadingRestore(notify: false)
+        precondition(reveals == 1)
+        var aligned = false
+        view.restoreReadingTarget(.page(page, region: nil), firstFrameReady: {
+            precondition(aligned && view.isReadingPageVisible(page))
+            let layers = view.documentView?.layer?.sublayers ?? []
+            precondition(layers.contains { $0.name == "ReaderPDFBufferedPage" && $0.contents != nil })
+            reveals += 1
+        }) { result in
+            precondition(result == .visible)
+            view.alignRestoredPage(page, at: nil)
+            aligned = true
+        }
+        precondition(reveals == 1)
+        window.orderFrontRegardless()
+        let deadline = ContinuousClock.now + .seconds(8)
+        while reveals == 1 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(reveals == 2 && !view.isRestoringReadingPage)
+        print("PDF opened on buffered page \(document.index(for: page) + 1) after alignment. Silent cancellation released the opening cover.")
+    }
+
+    @MainActor
+    private static func checkPDFPageBuffer() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var box = CGRect(x: 0, y: 0, width: 240, height: 320)
+        let canvas = CGContext(url as CFURL, mediaBox: &box, nil)!
+        for index in 0..<6 {
+            canvas.beginPDFPage(nil)
+            canvas.fill(CGRect(x: 12 + index * 20, y: 260, width: 16, height: 40))
+            canvas.endPDFPage()
+        }
+        canvas.closePDF()
+        try await checkPDFOpening(url)
+        let document = PDFDocument(url: url)!
+        let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 820, height: 680),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { view.pageBuffer.reset(); window.close() }
+        view.document = document
+        view.configureReadingLayout(.singlePageContinuous)
+        view.autoScales = false
+        view.scaleFactor = 2
+        view.layoutSubtreeIfNeeded()
+        let buffer = view.pageBuffer
+        func layers() -> [CALayer] {
+            view.documentView?.layer?.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" } ?? []
+        }
+        let first = document.page(at: 0)!
+        let next = document.page(at: 1)!
+        await buffer.prepare(first, in: view, viewport: nil)
+        view.go(toAdjacentReaderPage: first, viewport: nil)
+        precondition(layers().count == 1)
+        let original = layers()[0]
+        let image = original.contents as! CGImage
+        let bytes = image.dataProvider!.data!
+        let pixels = CFDataGetBytePtr(bytes)!
+        func ink(_ x: Int, _ y: Int) -> Bool {
+            pixels[(y * image.height / 320) * image.bytesPerRow + (x * image.width / 240) * 4] < 64
+        }
+        precondition(ink(20, 40) && !ink(20, 280) && !ink(120, 40))
+        await buffer.prepare(next, in: view, viewport: nil)
+        buffer.stage(next, in: view, viewport: nil)
+        precondition(layers().count == 2)
+        let staged = layers()[1]
+        view.requestPageStep(to: next, viewport: nil) {
+            view.go(toAdjacentReaderPage: next, viewport: nil)
+        }
+        precondition(layers().count == 1 && layers()[0] === staged && original.superlayer == nil)
+        var stale = false
+        view.requestPageStep(to: document.page(at: 5)!, viewport: nil) { stale = true }
+        precondition(buffer.requestedPage != nil && layers()[0] === staged)
+        var committed = false
+        let target = document.page(at: 4)!
+        view.requestPageStep(to: target, viewport: nil) {
+            view.go(toAdjacentReaderPage: target, viewport: nil)
+            committed = true
+        }
+        await buffer.prepare(target, in: view, viewport: nil)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while buffer.requestedPage != nil && ContinuousClock.now < deadline { await Task.yield() }
+        guard buffer.requestedPage == nil else {
+            print("Timed out waiting for the final buffered PDF page request")
+            exit(EXIT_FAILURE)
+        }
+        precondition(committed && !stale && layers().count == 1 && layers()[0] !== staged)
+        view.configureReadingLayout(.twoUpContinuous)
+        view.displaysAsBook = false
+        view.scaleFactor = 1
+        view.layoutSubtreeIfNeeded()
+        precondition(layers().isEmpty)
+        await buffer.prepare(first, in: view, viewport: nil)
+        buffer.stage(first, in: view, viewport: nil)
+        precondition(layers().count == 2)
+        buffer.discardBack()
+        precondition(layers().isEmpty)
+        buffer.setEnabled(false)
+        buffer.present(first, in: view, viewport: nil)
+        precondition(layers().isEmpty)
+    }
+
+    @MainActor
     private static func checkPDFContinuousPageSteps() async throws {
+        try await checkPDFPageBuffer()
         let data = NSMutableData()
         var box = CGRect(x: 0, y: 0, width: 640, height: 1600)
         let canvas = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil)!
@@ -6769,13 +6902,25 @@ struct ReaderLibraryTests {
         let paragraph = paragraphs.first { $0.bounds.contains(CGPoint(x: 54, y: 142)) }!
         precondition(paragraph.bounds.contains(CGPoint(x: 40, y: 120)) && paragraph.ranges.count == 2)
         precondition(!paragraph.bounds.contains(CGPoint(x: 40, y: 74)))
-        let characterBounds = paragraphPage.characterBounds(at: paragraph.ranges[1].lowerBound)
+        let firstCharacter = NSRange(location: paragraph.ranges[1].lowerBound, length: 1)
+        let characterBounds = try expect(paragraphPage.selection(for: firstCharacter)).bounds(for: paragraphPage)
         let click = CGPoint(x: characterBounds.minX + characterBounds.width * 0.25, y: characterBounds.midY)
         let (original, lines) = paragraph.selection(at: click, on: paragraphPage)!
         precondition(original.string == "First wrapped line of this paragraph.")
         precondition(original.paragraphRanges == paragraph.ranges)
-        let caret = ReaderPDFBodyText.insertionOffset(at: click, on: paragraphPage, lines: lines, ranges: paragraph.ranges)
-        precondition(caret == "First wrapped line ".utf16.count)
+        let layout = try expect(ReaderPDFBodyText.SourceLayout(paragraph: paragraph, lines: lines, page: paragraphPage))
+        let caret = layout.insertionOffset(atPDFPoint: click)
+        let local = CGPoint(x: click.x - paragraph.bounds.minX, y: paragraph.bounds.maxY - click.y)
+        let expected = "First wrapped line ".utf16.count
+        let second = layout.caret(at: expected)
+        let first = layout.caret(at: 0)
+        let rects = layout.selection(NSRange(location: 0, length: original.string.utf16.count))
+        guard caret == expected, layout.offset(at: local) == caret,
+              second.midY > first.midY, second.minX < first.minX, rects.count == 2,
+              abs(second.minX + paragraph.bounds.minX - characterBounds.minX) < 0.01 else {
+            print("Expected offset \(expected), got \(caret) and \(layout.offset(at: local)), carets \(first) \(second), selection \(rects)")
+            exit(EXIT_FAILURE)
+        }
         let ink = ReaderPDFBodyText.originalForeground(for: lines[0], on: paragraphPage)!
         precondition(abs(ink.red - 0.15) < 0.02 && abs(ink.green - 0.25) < 0.02 && abs(ink.blue - 0.55) < 0.02)
         let movedParagraph = root.appending(path: "Moved paragraph.pdf")
@@ -6785,6 +6930,39 @@ struct ReaderLibraryTests {
             original: original,
             text: "Edited searchable paragraph", frame: frame,
             style: ReaderPDFTextStyle(fontName: "Helvetica", size: 18, foreground: ink), alignment: .left)
+        let annotated = root.appending(path: "Annotated paragraph.pdf")
+        let markedDocument = PDFDocument(url: input)!
+        let markedPage = markedDocument.page(at: 1)!
+        let kinds: [ReaderPDFMark.Kind] = [.highlight, .underline, .squiggly, .strikeOut]
+        for (kind, word) in zip(kinds, ["First", "wrapped", "this", "paragraph."]) {
+            let rect = markedDocument.findString(word).first { $0.pages.contains { $0 === markedPage } }!.bounds(for: markedPage)
+            let points = [CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY),
+                          CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY)]
+            let mark = ReaderPDFMark(bookID: "qa", pageIndex: 1, pageID: pageID, bounds: rect,
+                                     kind: kind, contents: word, quadrilateralPoints: points)
+            markedPage.addAnnotation(try expect(ReaderPDFAnnotations.annotation(for: mark, on: markedPage)))
+        }
+        try ReaderPDFExportData.writeSnapshot(of: markedDocument, to: annotated)
+        let before = PDFDocument(url: annotated)!
+        let annotations = before.page(at: 1)!.annotations
+        guard annotations.count == kinds.count else {
+            print("Expected \(kinds.count) markup annotations, got \(annotations.count)")
+            exit(EXIT_FAILURE)
+        }
+        let replacement = ReaderPDFBodyText.Edit(pageID: pageID, original: original,
+            text: "First wrapped line of this paragraph!", frame: paragraph.bounds,
+            style: paragraphEdit.style, alignment: .left)
+        try ReaderPDFBodyText.write(replacement, on: 1, into: annotated)
+        let reopened = PDFDocument(url: annotated)!
+        let saved = reopened.page(at: 1)!.annotations
+        guard saved.count == annotations.count, annotations.allSatisfy({ item in
+            saved.contains { $0.type == item.type && $0.bounds == item.bounds
+                && $0.contents == item.contents && $0.quadrilateralPoints == item.quadrilateralPoints }
+        }) else {
+            print("PDF markup changed after editing. Before \(annotations), after \(saved)")
+            exit(EXIT_FAILURE)
+        }
+        print("PDF text replacement kept highlight, underline, squiggly and strikeout annotations and their geometry")
         let (background, removedBounds, baseline) = try ReaderPDFBodyText.dragSource(for: paragraphEdit, at: 1,
                                                                                      in: Data(contentsOf: input))
         let backgroundPage = background.page(at: 1)!

@@ -35,6 +35,83 @@ enum ReaderPDFBodyText {
         }
     }
 
+    /// The editor joins wrapped lines into a single string. Keep the PDF's
+    /// glyph positions separately so entering the editor never reflows it.
+    struct SourceLayout {
+        private struct Row {
+            let start: Int
+            let boxes: [CGRect]
+            let bounds: CGRect
+        }
+
+        let frame: CGRect
+        private let rows: [Row]
+
+        init?(paragraph: Paragraph, lines: [PDFSelection], page: PDFPage) {
+            guard let source = page.string as NSString?, paragraph.ranges.count == lines.count else { return nil }
+            var rows: [Row] = []
+            var joined = ""
+            for (range, line) in zip(paragraph.ranges, lines) {
+                guard range.lowerBound >= 0, range.upperBound <= min(source.length, page.numberOfCharacters),
+                      let text = line.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+                let match = source.range(of: text, options: .literal, range: NSRange(range))
+                guard match.location != NSNotFound else { return nil }
+                if joined.isEmpty { joined = text } else { ReaderTranslationText.append(text, to: &joined) }
+                let bounds = line.bounds(for: page)
+                // PDFKit characterBounds indexes glyphs and may skip line separators.
+                // The saved ranges and the editor both use UTF-16 string offsets.
+                var boxes: [CGRect] = []
+                for character in text {
+                    let length = character.utf16.count
+                    let span = NSRange(location: match.location + boxes.count, length: length)
+                    // Some embedded fonts omit the bounds of spaces or soft hyphens.
+                    // Keep the UTF-16 slot without losing the rest of the paragraph.
+                    let box = page.selection(for: span)?.bounds(for: page) ?? .null
+                    boxes.append(contentsOf: repeatElement(box, count: length))
+                }
+                rows.append(Row(start: joined.utf16.count - match.length, boxes: boxes, bounds: bounds))
+            }
+            guard !rows.isEmpty, !paragraph.bounds.isEmpty else { return nil }
+            frame = paragraph.bounds
+            self.rows = rows
+        }
+
+        // All returned rectangles use a top-left origin relative to the paragraph.
+        private func local(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minX - frame.minX, y: frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+        }
+
+        func insertionOffset(atPDFPoint point: CGPoint) -> Int {
+            offset(at: CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y))
+        }
+
+        func offset(at point: CGPoint) -> Int {
+            let row = rows.min { abs(local($0.bounds).midY - point.y) < abs(local($1.bounds).midY - point.y) }!
+            for (i, box) in row.boxes.enumerated() where !box.isEmpty && point.x < local(box).midX {
+                return row.start + i
+            }
+            return row.start + row.boxes.count
+        }
+
+        func caret(at offset: Int) -> CGRect {
+            let row = rows.last { $0.start <= offset } ?? rows[0]
+            let index = offset - row.start
+            let x = row.boxes.dropFirst(max(0, index)).first { !$0.isEmpty }?.minX ?? row.bounds.maxX
+            return local(CGRect(x: x, y: row.bounds.minY, width: 1, height: row.bounds.height))
+        }
+
+        func selection(_ range: NSRange) -> [CGRect] {
+            guard range.location != NSNotFound, range.length > 0 else { return [] }
+            return rows.compactMap { row in
+                let start = max(0, range.location - row.start)
+                let end = min(row.boxes.count, NSMaxRange(range) - row.start)
+                guard start < end else { return nil }
+                let rect = row.boxes[start..<end].filter { !$0.isEmpty }.reduce(CGRect.null) { $0.union($1) }
+                return rect.isEmpty ? nil : local(rect)
+            }
+        }
+    }
+
     struct Edit: Codable, Sendable {
         let pageID: String
         let original: Line?
@@ -133,24 +210,6 @@ enum ReaderPDFBodyText {
             else { ReaderTranslationText.append(text, to: &result) }
         }
         return result
-    }
-
-    static func insertionOffset(at point: CGPoint, on page: PDFPage, lines: [PDFSelection],
-                                ranges: [Range<Int>]) -> Int? {
-        let character = page.characterIndex(at: point)
-        guard let index = ranges.firstIndex(where: { $0.contains(character) }), lines.indices.contains(index),
-              let source = page.string as NSString?, ranges[index].upperBound <= source.length,
-              let first = lines[index].string?.trimmingCharacters(in: .whitespacesAndNewlines).first else { return nil }
-        let range = ranges[index]
-        let raw = source.substring(with: NSRange(range)) as NSString
-        let visible = raw.range(of: String(first))
-        guard visible.location != NSNotFound else { return nil }
-        var prefix = paragraphText(Array(lines.prefix(index)))
-        if prefix.isEmpty { prefix = String(first) }
-        else { ReaderTranslationText.append(String(first), to: &prefix) }
-        let bounds = page.characterBounds(at: character)
-        let trailing = point.x > bounds.midX ? 1 : 0
-        return prefix.utf16.count - String(first).utf16.count + max(0, character - range.lowerBound - visible.location + trailing)
     }
 
     static func comparable(_ text: String) -> String {

@@ -4,20 +4,13 @@ import PDFKit
 
 extension ReaderPDFNavigationView {
     func revisionViewportImage(hiding replacement: (page: PDFPage, body: PDFPage)? = nil,
-                               moving image: (pixels: CGImage, frame: CGRect)? = nil,
-                               forPageTurn: Bool = false) -> CGImage? {
+                               moving image: (pixels: CGImage, frame: CGRect)? = nil) -> CGImage? {
         guard window != nil, bounds.width > 0, bounds.height > 0, let document else { return nil }
         let pages = visiblePages.filter { $0.document === document }
         guard !pages.isEmpty else { return nil }
-        let scale = window?.backingScaleFactor ?? 1
-        let rectangles = pages.map { page in
-            var frame = visibleSlideRect(for: page)
-            if forPageTurn { frame.origin = ReaderPageTurnMotion.pixelAligned(frame.origin, scale: scale) }
-            return frame
-        }
         let scene = pageScene(identity: UUID(), viewport: bounds.size, pages: pages,
-                              rectangles: rectangles, replacement: replacement, moving: image, forPageTurn: forPageTurn)
-        return scene.snapshot(scale: scale, maximumDimension: forPageTurn ? 4096 : 3072)
+                              rectangles: pages.map { visibleSlideRect(for: $0) }, replacement: replacement, moving: image)
+        return scene.snapshot(scale: window?.backingScaleFactor ?? 1, maximumDimension: 3072)
     }
 
     func imageDragBackground(on page: PDFPage, body: PDFPage, region: CGRect) -> (CGImage, CGRect)? {
@@ -38,19 +31,13 @@ extension ReaderPDFNavigationView {
 
     private func pageScene(identity: UUID, viewport: CGSize, pages: [PDFPage],
                            rectangles: [CGRect], replacement: (page: PDFPage, body: PDFPage)? = nil,
-                           moving image: (pixels: CGImage, frame: CGRect)? = nil, forPageTurn: Bool) -> ReaderPageTurnScene {
+                           moving image: (pixels: CGImage, frame: CGRect)? = nil) -> ReaderPageTurnScene {
         let box = displayBox
         let foreground = pages.map { screenAnnotations(on: $0) }
         let background = backgroundColor.cgColor
         let frame = CGRect(origin: .zero, size: viewport)
         return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: frame,
                                    paperColor: background, background: background) { context in
-            if forPageTurn {
-                // Keep fractional glyph origins when handing the page back to PDFKit.
-                context.setAllowsFontSubpixelPositioning(true)
-                context.setShouldSubpixelPositionFonts(true)
-                context.setShouldSubpixelQuantizeFonts(false)
-            }
             for (index, rect) in rectangles.enumerated() where rect.intersects(frame) && !rect.isEmpty {
                 let page = pages[index]
                 let body = replacement.flatMap { $0.page === page ? $0.body : nil }

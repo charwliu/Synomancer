@@ -63,6 +63,10 @@ struct ReaderPDFIPadContentEditor: View {
         let id = UUID()
         let pageID: String
         let original: ReaderPDFBodyText.Line?
+        let page: PDFPage
+        let sourceLayout: ReaderPDFBodyText.SourceLayout?
+        let initialStyle: ReaderPDFTextStyle
+        var unchanged: Bool { original?.string == text && style == initialStyle && alignment == .left }
         let frame: CGRect
         var text: String
         var style: ReaderPDFTextStyle
@@ -355,7 +359,11 @@ struct ReaderPDFIPadContentEditor: View {
         }
         let crop = page.bounds(for: .cropBox)
         let frame = paragraph?.bounds ?? placement(at: point, in: crop, width: 180, height: 22)
-        textDraft = .init(pageID: pageID, original: source, frame: frame, text: source?.string ?? "", style: style)
+        let layout = paragraph.flatMap { paragraph in
+            selected.flatMap { ReaderPDFBodyText.SourceLayout(paragraph: paragraph, lines: $0.lines, page: page) }
+        }
+        textDraft = .init(pageID: pageID, original: source, page: page, sourceLayout: layout, initialStyle: style,
+                          frame: frame, text: source?.string ?? "", style: style)
     }
 
     private func placement(at point: CGPoint, in crop: CGRect, width: CGFloat, height: CGFloat) -> CGRect {
@@ -427,6 +435,84 @@ struct ReaderPDFIPadContentEditor: View {
         return .init(red: red, green: green, blue: blue, alpha: alpha)
     }
 
+    private struct ParagraphEditor: UIViewRepresentable {
+        @Binding var draft: TextDraft
+
+        final class Editor: UITextView, UITextViewDelegate {
+            var changed: ((String) -> Void)?
+            var source: ReaderPDFBodyText.SourceLayout?
+            var ink = UIColor.black
+
+            override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+                // Show composition text before UIKit starts managing the marked range.
+                if markedText?.isEmpty == false, textColor == .clear {
+                    source = nil
+                    textColor = ink
+                }
+                super.setMarkedText(markedText, selectedRange: selectedRange)
+            }
+
+            private var scale: CGFloat { min(1, bounds.width / max(1, source?.frame.width ?? 1)) }
+
+            override func caretRect(for position: UITextPosition) -> CGRect {
+                guard let source, scale > 0, markedTextRange == nil else { return super.caretRect(for: position) }
+                let index = offset(from: beginningOfDocument, to: position)
+                var caret = source.caret(at: index).applying(.init(scaleX: scale, y: scale))
+                caret.size.width = 2
+                return caret
+            }
+
+            override func closestPosition(to point: CGPoint) -> UITextPosition? {
+                guard let source, scale > 0, markedTextRange == nil else { return super.closestPosition(to: point) }
+                let offset = source.offset(at: CGPoint(x: point.x / scale, y: point.y / scale))
+                return position(from: beginningOfDocument, offset: offset)
+            }
+
+            func textViewDidChange(_ textView: UITextView) { changed?(textView.text) }
+        }
+
+        func makeUIView(context: Context) -> Editor {
+            let editor = Editor()
+            editor.backgroundColor = .clear
+            editor.isScrollEnabled = false
+            editor.textContainerInset = .zero
+            editor.textContainer.lineFragmentPadding = 0
+            editor.delegate = editor
+            return editor
+        }
+
+        func updateUIView(_ view: Editor, context: Context) {
+            view.changed = { draft.text = $0 }
+            guard view.markedTextRange == nil else { return }
+            view.source = draft.unchanged ? draft.sourceLayout : nil
+            if view.text != draft.text { view.text = draft.text }
+            let style = draft.style
+            let font = UIFont(name: style.fontName ?? "", size: style.size) ?? .systemFont(ofSize: style.size)
+            if view.font != font { view.font = font }
+            let ink = style.foreground.map { UIColor(cgColor: $0.cgColor) } ?? .black
+            view.ink = ink
+            let color = draft.unchanged ? UIColor.clear : ink
+            if view.textColor != color { view.textColor = color }
+            let alignment: NSTextAlignment = switch draft.alignment {
+            case .left: .left
+            case .right: .right
+            case .center: .center
+            case .justified: .justified
+            }
+            if view.textAlignment != alignment { view.textAlignment = alignment }
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
+            guard let available = proposal.width, available > 0 else { return nil }
+            let width = min(available, max(1, draft.frame.width))
+            if draft.unchanged {
+                return CGSize(width: width, height: draft.frame.height * width / max(1, draft.frame.width))
+            }
+            let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            return CGSize(width: width, height: measured.height)
+        }
+    }
+
     private struct BodyTextSheet: View {
         @State var draft: TextDraft
         let save: (TextDraft) -> Void
@@ -435,8 +521,31 @@ struct ReaderPDFIPadContentEditor: View {
         var body: some View {
             NavigationStack {
                 Form {
-                    TextEditor(text: $draft.text)
-                        .frame(minHeight: 170)
+                    ParagraphEditor(draft: $draft)
+                        .frame(maxWidth: .infinity, minHeight: 170, alignment: .topLeading)
+                        .background {
+                            Canvas { context, size in
+                                let frame = draft.frame
+                                let scale = min(1, size.width / max(1, frame.width))
+                                let crop = draft.page.bounds(for: .cropBox)
+                                context.withCGContext { cg in
+                                    cg.scaleBy(x: scale, y: -scale)
+                                    cg.clip(to: CGRect(x: 0, y: -frame.height, width: frame.width, height: frame.height))
+                                    cg.translateBy(x: crop.minX - frame.minX, y: crop.minY - frame.maxY)
+                                    if draft.unchanged {
+                                        draft.page.draw(with: .cropBox, to: cg)
+                                    } else {
+                                        for mark in draft.page.annotations where mark.shouldDisplay && mark.bounds.intersects(frame) {
+                                            cg.saveGState()
+                                            mark.draw(with: .cropBox, in: cg)
+                                            cg.restoreGState()
+                                        }
+                                    }
+                                }
+                            }
+                            .background(.white)
+                        }
+                        .clipped()
                         .accessibilityLabel("Page Text")
                     Picker("Font", selection: $draft.style.fontName) {
                         Text("System").tag(nil as String?)
@@ -459,8 +568,11 @@ struct ReaderPDFIPadContentEditor: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { save(draft); dismiss() }
-                            .disabled(draft.original == nil && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Save") {
+                            if !draft.unchanged { save(draft) }
+                            dismiss()
+                        }
+                        .disabled(draft.original == nil && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
