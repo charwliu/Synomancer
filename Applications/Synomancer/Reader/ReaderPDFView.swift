@@ -4696,7 +4696,7 @@ struct ReaderPDFView: View {
         #else
         HStack(spacing: 8) {
             if let tabBar {
-                ReaderLibraryBackButton { tabBar.select(.library) }
+                ReaderLibraryBackButton(followsTheme: true) { tabBar.select(.library) }
             }
             Menu {
                 displayOptionsActions

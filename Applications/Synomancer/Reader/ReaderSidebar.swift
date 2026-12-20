@@ -783,7 +783,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 if tabBar.showsLibraryTab {
                     Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
                 } else {
-                    ReaderLibraryBackButton { tabBar.select(.library) }
+                    ReaderLibraryBackButton(followsTheme: usesGroupedDocumentToolbar) { tabBar.select(.library) }
                 }
             }
             #endif

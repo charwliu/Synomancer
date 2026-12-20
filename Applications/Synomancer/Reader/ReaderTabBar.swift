@@ -112,11 +112,13 @@ struct ReaderBookToolbar: View {
 }
 
 struct ReaderLibraryBackButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var followsTheme = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            ReaderRoundButtonLabel(symbol: "chevron.backward")
+            ReaderRoundButtonLabel(symbol: "chevron.backward", dark: followsTheme && colorScheme == .dark)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Back")
