@@ -130,6 +130,32 @@ struct ReaderPDFRenderingTests {
         let separate = scheduler.open(PDFDocument(url: url)!, owner: other)
         precondition(separate != session)
         scheduler.close(separate, owner: other)
+        let managed = ReaderPDFRenderIdentity(url: url.standardizedFileURL, generation: "a:1", revision: nil, fingerprint: "a")
+        let secondDocument = PDFDocument(url: url)!
+        let shared = scheduler.open(document, owner: owner, verified: managed)
+        precondition(shared != session && scheduler.open(secondDocument, owner: other, verified: managed) == shared)
+        for isolated in [
+            ReaderPDFRenderIdentity(url: managed.url, generation: "a:2", revision: nil, fingerprint: "a"),
+            ReaderPDFRenderIdentity(url: managed.url, generation: "a:1", revision: "r", fingerprint: "b"),
+            ReaderPDFRenderIdentity(url: managed.url, generation: "a:1", revision: nil, fingerprint: "b")
+        ] {
+            let distinct = scheduler.open(secondDocument, owner: other, verified: isolated)
+            precondition(distinct != shared)
+            scheduler.close(distinct, owner: other)
+        }
+        scheduler.close(shared, owner: owner)
+        scheduler.close(shared, owner: other)
+        let scratch = ReaderPDFRenderScheduler(limit: 128, concurrency: 1)
+        let overflow = scratch.recordOverlay(maximum: 256) { capacity in
+            precondition(capacity == 128 && scratch.used == 128)
+            return Data(count: 129)
+        }
+        precondition(overflow == nil && scratch.used == 0 && scratch.peak == 128)
+        let trace = ReaderPDFNavigationTrace(.opening)
+        trace.finish(.confirmed)
+        trace.finish(.cancelled)
+        precondition(trace.outcome == .confirmed)
+        print("Verified PDF sharing, generation isolation, scratch accounting and terminal traces passed.")
         let tiles = ReaderPDFRaster.tiles(size: rect.size, visible: rect)
         precondition(tiles.count == 2 && tiles[0].0.maxX == tiles[1].0.minX)
         precondition(tiles[0].1.maxX == 514 && tiles[1].1.minX == 510)

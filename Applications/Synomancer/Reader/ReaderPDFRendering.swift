@@ -275,6 +275,35 @@ private extension ReaderPDFRenderWorker {
     }
 }
 
+struct ReaderPDFRenderIdentity: Hashable {
+    let url: URL
+    let generation: String
+    let revision: String?
+    let fingerprint: String
+}
+
+/// Separate from page-step hit rates. One trace spans all restore retries
+/// or one gesture, including cancellation, without storing a path or page text.
+@MainActor
+final class ReaderPDFNavigationTrace {
+    enum Kind: Int { case opening, jump, drag }
+    enum Outcome: Int { case confirmed, failed, cancelled, released }
+    private let id = OSSignpostID(log: readerPDFRenderLog)
+    private(set) var outcome: Outcome?
+
+    init(_ kind: Kind) {
+        os_signpost(.begin, log: readerPDFRenderLog, name: "Navigation", signpostID: id, "kind=%d", kind.rawValue)
+    }
+
+    func finish(_ result: Outcome) {
+        guard outcome == nil else { return }
+        outcome = result
+        os_signpost(.end, log: readerPDFRenderLog, name: "Navigation", signpostID: id, "result=%d", result.rawValue)
+    }
+
+    isolated deinit { finish(.cancelled) }
+}
+
 /// One synchronous admission domain for all PDF views. Only metadata and
 /// publication run on the main actor. Quartz draws run on isolated workers.
 @MainActor
@@ -323,6 +352,8 @@ final class ReaderPDFRenderScheduler {
 
     let limit: Int
     private var entries: [ReaderPDFRaster: Entry] = [:]
+    // Keep admission and ranking costs proportional to unfinished work.
+    private var missing = Set<ReaderPDFRaster>()
     private var overlays: [ReaderPDFOverlayKey: Overlay] = [:]
     private(set) var overlayDraws = 0
     private(set) var backgroundOverlayDraws = 0
@@ -411,7 +442,7 @@ final class ReaderPDFRenderScheduler {
     private var idleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     private var foregroundPending: Bool {
-        entries.values.contains { $0.image == nil && !$0.demand.isEmpty }
+        missing.contains { entries[$0]?.demand.isEmpty == false }
             || overlays.values.contains { overlay in
                 overlay.image == nil && overlay.pins.contains { tickets[$0]?.speculative == false }
             }
@@ -439,13 +470,16 @@ final class ReaderPDFRenderScheduler {
         for waiter in pending.values { waiter.resume() }
     }
 
-    // Only identical live PDFKit sessions share resources. A filename is
-    // insufficient proof of a revision or a security boundary.
+    // Unverified documents can share only the same live PDFKit object.
     private final class Session {
         weak var document: PDFDocument?
         var owners = Set<UUID>()
         var workingSets: [UUID: Set<ReaderPDFRaster>] = [:]
-        init(_ document: PDFDocument) { self.document = document }
+        let identity: ReaderPDFRenderIdentity?
+        init(_ document: PDFDocument, identity: ReaderPDFRenderIdentity?) {
+            self.document = document
+            self.identity = identity
+        }
     }
     private var active: [UUID: Session] = [:]
     private(set) var used = 0
@@ -470,9 +504,12 @@ final class ReaderPDFRenderScheduler {
         pressure = monitor
     }
 
-    func open(_ document: PDFDocument, owner: UUID) -> UUID {
-        let id = active.first { $0.value.document === document }?.key ?? UUID()
-        let session = active[id] ?? Session(document)
+    func open(_ document: PDFDocument, owner: UUID, verified: ReaderPDFRenderIdentity? = nil) -> UUID {
+        let identity = !document.isEncrypted && document.documentURL?.standardizedFileURL == verified?.url ? verified : nil
+        let id = active.first { session in
+            session.value.identity == identity && (identity != nil || session.value.document === document)
+        }?.key ?? UUID()
+        let session = active[id] ?? Session(document, identity: identity)
         session.owners.insert(owner)
         active[id] = session
         return id
@@ -533,6 +570,7 @@ final class ReaderPDFRenderScheduler {
 
     private func evict(_ key: ReaderPDFRaster) {
         guard let entry = entries[key], entry.pins.isEmpty, entry.worker == nil else { return }
+        missing.remove(key)
         entries[key] = nil
         used -= key.bytes
     }
@@ -552,6 +590,18 @@ final class ReaderPDFRenderScheduler {
 
     func contains(_ keys: [ReaderPDFRaster]) -> Bool {
         !keys.isEmpty && keys.allSatisfy { entries[$0]?.image != nil }
+    }
+
+    // Synchronous PDFKit recording cannot yield while this scratch lease is held.
+    // Transfer the actual data charge to the ticket in the same actor turn.
+    func recordOverlay(maximum: Int, draw: (Int) -> Data?) -> Data? {
+        let capacity = min(maximum, limit - used)
+        guard capacity > 0 else { return nil }
+        used += capacity
+        peak = max(peak, used)
+        defer { used -= capacity }
+        guard let data = draw(capacity), data.count <= capacity else { return nil }
+        return data
     }
 
     func needsRecording(_ key: ReaderPDFOverlayKey) -> Bool {
@@ -604,14 +654,21 @@ final class ReaderPDFRenderScheduler {
               needed.reduce(0, { $0 + $1.bytes }) + marks.reduce(0, { $0 + $1.bytes }) <= limit - extra else { return nil }
         // Reclaim queued predictions one ticket at a time. In-flight draws
         // stay charged and a prediction overlapping the target can be promoted.
+        // Reclaim invisible predictions first, then our own. Prefer preserving
+        // another visible viewport's next spread when both compete for space.
+        let weightsNow = weights.mapValues { $0() }
+        func reclaimRank(_ ticket: Ticket) -> Int {
+            if weightsNow[ticket.owner] == 0 { return 0 }
+            return ticket.owner == owner ? 1 : 2
+        }
         let victims = tickets.filter { _, ticket in
             ticket.speculative && ticket.keys.contains { key in
                 guard !needed.contains(key), let entry = entries[key] else { return false }
                 return entry.worker == nil && entry.demand.isEmpty
             }
         }.sorted { lhs, rhs in
-            (lhs.value.owner == owner ? 0 : 1, lhs.value.keys.count) <
-                (rhs.value.owner == owner ? 0 : 1, rhs.value.keys.count)
+            (reclaimRank(lhs.value), lhs.value.keys.count) <
+                (reclaimRank(rhs.value), rhs.value.keys.count)
         }
         for (id, _) in victims {
             release(id)
@@ -682,6 +739,7 @@ final class ReaderPDFRenderScheduler {
                 entry.predictor = owner
             }
             entry.lastAccess = tick
+            if entry.image == nil { missing.insert(key) }
             entries[key] = entry
         }
         if speculative, let ticket = tickets[id], complete(ticket) { release(id) }
@@ -752,7 +810,7 @@ final class ReaderPDFRenderScheduler {
         notifyIdle()
     }
 
-    private func dispatchMarkup(allowPrediction: Bool) -> Bool {
+    private func dispatchMarkup(allowPrediction: Bool, paperService: UInt64?) -> Bool {
         var candidate: (ReaderPDFOverlayKey, Overlay, Ticket)?
         for (key, entry) in overlays where entry.recording != nil && !entry.drawing {
             for id in entry.pins {
@@ -763,6 +821,8 @@ final class ReaderPDFRenderScheduler {
                 candidate = (key, entry, ticket)
             }
         }
+        if let ticket = candidate?.2, let paperService,
+           max(serviceFloor, lastService[ticket.owner] ?? 0) > paperService { return false }
         guard let (key, entry, ticket) = candidate, let recording = entry.recording, let worker = free.popLast() else { return false }
         recordService(ticket)
         entry.drawing = true
@@ -792,11 +852,18 @@ final class ReaderPDFRenderScheduler {
         var winner = winner
         defer { notifyIdle() }
         while !free.isEmpty && (!constrained || free.count == workers.count) {
-            let pending = entries.filter { $0.value.image == nil && $0.value.worker == nil && !$0.value.pins.isEmpty }
+            var pending: [ReaderPDFRaster: Entry] = [:]
+            for key in missing {
+                if let entry = entries[key], entry.worker == nil, !entry.pins.isEmpty { pending[key] = entry }
+            }
             let visible = pending.filter { !$0.value.demand.isEmpty }
             // A visible overlay may be the last blocker of an otherwise
             // complete spread. Do not starve it behind a stream of new pages.
-            if dispatchMarkup(allowPrediction: visible.isEmpty && (free.count > 1 || workers.count == 1)) { continue }
+            let paperService = overlays.isEmpty ? nil : visible.values.lazy.flatMap(\.demand).compactMap { id in
+                self.tickets[id].map { max(self.serviceFloor, self.lastService[$0.owner] ?? 0) }
+            }.min()
+            if dispatchMarkup(allowPrediction: visible.isEmpty && (free.count > 1 || workers.count == 1),
+                              paperService: paperService) { continue }
             let candidates = visible.isEmpty ? pending : visible
             guard !visible.isEmpty || free.count > 1 || workers.count == 1 else { break }
             // Rank subscriptions, not keys. Shared work inherits its best
@@ -812,7 +879,7 @@ final class ReaderPDFRenderScheduler {
                                         deadline: ticket.deadline)
                 }
                 let available = candidates.mapValues(\.order)
-                let missing = Set(entries.compactMap { $0.value.image == nil ? $0.key : nil })
+                let missing = self.missing
                 let revision = UUID()
                 ranking = revision
                 rankedTickets = subscriptions
@@ -846,6 +913,7 @@ final class ReaderPDFRenderScheduler {
                 free.append(worker)
                 entry.worker = nil
                 if let image, active[key.session] != nil {
+                    missing.remove(key)
                     entry.image = image
                     // A cancelled draw may finish after its viewport moved away.
                     if entry.pins.isEmpty { evict(key) }

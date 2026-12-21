@@ -10043,6 +10043,12 @@ struct ReaderPDFView: View {
             pdfView.pageOverlayViewProvider = pencilOverlay
             #endif
             pdfView.pageBuffer.reset()
+            if let buffer = pdfView.pageBuffer as? ReaderPDFPageBuffer, !library.opensExternalFile,
+               readingLease?.permitsPDFSharing(source, generation: sourceBook.generation, revision: revision) == true {
+                buffer.bindManagedDocument(document, identity: .init(url: source.standardizedFileURL,
+                    generation: sourceBook.generation.key, revision: revision?.id,
+                    fingerprint: revision?.file.fingerprint ?? sourceBook.id))
+            }
             pdfView.document = document
             pdfView.configureFormCalculation(canFill && protection == .calculatedForm
                 ? ReaderPDFEditing.formCalculation(in: document) : nil)

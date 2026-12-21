@@ -45,6 +45,14 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         self.scheduler = scheduler
     }
 
+    private weak var managedDocument: PDFDocument?
+    private var identity: ReaderPDFRenderIdentity?
+
+    func bindManagedDocument(_ document: PDFDocument, identity: ReaderPDFRenderIdentity) {
+        managedDocument = document
+        self.identity = identity
+    }
+
     private weak var source: PDFDocument?
     private let scheduler: ReaderPDFRenderScheduler
     private weak var nativeDestination: PDFPage?
@@ -204,7 +212,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
     }
 
     private func open(_ document: PDFDocument, in view: PDFView) {
-        session = scheduler.open(document, owner: owner)
+        session = scheduler.open(document, owner: owner, verified: managedDocument === document ? identity : nil)
         scheduler.trackViewport(owner) { [weak view] in
             guard let window = view?.window else { return 0 }
             #if os(macOS)
@@ -283,11 +291,20 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         // every overlay, even if a PDF recording cannot be made.
         let included = plans.values.filter { !speculative || $0.key.transient == nil }
         var recordings: [ReaderPDFOverlayKey: Data] = [:]
-        var remaining = min(2 * 1024 * 1024, budget)
-        for plan in included where remaining > 0 && scheduler.needsRecording(plan.key) {
-            if let recording = plan.recording(box: box), recording.count <= remaining {
-                recordings[plan.key] = recording
-                remaining -= recording.count
+        var remaining = min(2 * 1024 * 1024, budget - scheduler.used)
+        // One recording per visible annotation set. The same immutable drawing commands apply
+        // to each clipped tile of that page.
+        var recorded: [[ObjectIdentifier]: Data] = [:]
+        for plan in included where scheduler.needsRecording(plan.key) {
+            let index = plan.annotations.map(ObjectIdentifier.init)
+            if let data = recorded[index] {
+                recordings[plan.key] = data
+            } else if let data = scheduler.recordOverlay(maximum: min(512 * 1024, remaining), draw: {
+                plan.recording(box: box, maximum: $0)
+            }) {
+                recordings[plan.key] = data
+                recorded[index] = data
+                remaining -= data.count
             }
         }
         return scheduler.reserve(pages, url: url, owner: owner, marks: Set(included.map(\.key)),
@@ -598,6 +615,15 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
 
     /// PDFKit owns mutable annotation objects. Capture only value fields on the
     /// main actor. Custom drawing and embedded appearances get one-use leases.
+    // CGDataConsumer may append a large stream in a single call. Discard
+    // overflow without returning a partial PDF or growing the scratch lease.
+    private final class RecordingSink {
+        var data = Data()
+        let maximum: Int
+        var overflow = false
+        init(_ maximum: Int) { self.maximum = maximum }
+    }
+
     private struct MarkPlan {
         let key: ReaderPDFOverlayKey
         let annotations: [PDFAnnotation]
@@ -657,18 +683,24 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
 
         // PDFKit records only the annotation drawing commands. No live
         // annotation, page, view or original document crosses actors.
-        func recording(box: PDFDisplayBox) -> Data? {
+        func recording(box: PDFDisplayBox, maximum: Int) -> Data? {
             guard annotations.count <= 512 else { return nil }
-            let data = NSMutableData()
+            let output = RecordingSink(maximum)
+            var callbacks = CGDataConsumerCallbacks(putBytes: { info, bytes, count in
+                guard let info else { return 0 }
+                let output = Unmanaged<RecordingSink>.fromOpaque(info).takeUnretainedValue()
+                if count > output.maximum - output.data.count { output.overflow = true }
+                if !output.overflow { output.data.append(bytes.assumingMemoryBound(to: UInt8.self), count: count) }
+                return count
+            }, releaseConsumer: nil)
             var media = key.paper.bounds
-            guard let sink = CGDataConsumer(data: data as CFMutableData),
+            guard let sink = CGDataConsumer(info: Unmanaged.passUnretained(output).toOpaque(), cbks: &callbacks),
                   let context = CGContext(consumer: sink, mediaBox: &media, nil) else { return nil }
             context.beginPDFPage(nil)
             paint(box: box, in: context)
             context.endPDFPage()
             context.closePDF()
-            guard data.length <= 512 * 1024 else { return nil }
-            return data as Data
+            return output.overflow ? nil : output.data
         }
 
         func draw(box: PDFDisplayBox) -> CGImage? {

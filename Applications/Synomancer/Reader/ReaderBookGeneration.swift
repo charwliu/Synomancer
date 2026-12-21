@@ -129,6 +129,21 @@ final class ReaderReadingLease: Sendable {
         Task { try? await library.drainClosedFileCleanup() }
     }
 
+    // Only content-addressed, verified library assets share a render session.
+    // Linked folders, external files and migrated URLs keep per-open isolation.
+    func permitsPDFSharing(_ url: URL, generation: ReaderBookGeneration, revision: ReaderPDFRevision?) -> Bool {
+        guard folderAccess == nil, scope == generation, scope.isValid, url.isFileURL else { return false }
+        let expected: URL
+        if let revision {
+            guard revision.bookID == scope.bookID, (revision.libraryGeneration ?? 0) == scope.number,
+                  revision.file.isValid, revision.folderBacked != true else { return false }
+            expected = root.appending(path: "PDF Revisions").appending(path: revision.file.fingerprint + ".pdf")
+        } else {
+            expected = root.appending(path: "Books").appending(path: scope.originalFilenameStem + ".pdf")
+        }
+        return url.standardizedFileURL == expected.standardizedFileURL
+    }
+
     static func withOpenBooks<Value>(in root: URL, _ body: (Set<ReaderBookGeneration>) throws -> Value) rethrows -> Value {
         try openBooks.withLock { books in try body(Set(books[root]?.keys.map { $0 } ?? [])) }
     }

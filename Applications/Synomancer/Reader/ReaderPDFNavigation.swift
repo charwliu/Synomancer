@@ -1043,6 +1043,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let turnViewport: ReaderPDFPageTurnViewport?
         let rollback: (() -> Void)?
         let firstFrameReady: (() -> Void)?
+        let trace: ReaderPDFNavigationTrace?
         let finish: (ReadingRestoreResult) -> Void
     }
 
@@ -1167,7 +1168,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             CATransaction.commit()
         }
     }
-    private struct PageTurnDrag {
+    @MainActor private struct PageTurnDrag {
+        let trace = ReaderPDFNavigationTrace(.drag)
         let origin: PDFPage
         let destination: PDFPage
         let viewport: ReaderPDFPageTurnViewport
@@ -2029,7 +2031,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
         pendingRestore = ReadingRestore(target: target, document: document, canProceed: canProceed,
                                         followsFit: followsFit, turnViewport: turnViewport, rollback: rollback,
-                                        firstFrameReady: firstFrameReady, finish: finished)
+                                        firstFrameReady: firstFrameReady,
+                                        trace: firstFrameReady != nil ? .init(.opening) : (confirmsNavigation ? .init(.jump) : nil),
+                                        finish: finished)
         scheduleRestoreIfLaidOut()
     }
 
@@ -2040,6 +2044,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         if let restore { rollbackNavigation(restore) }
         pendingRestore = nil
         restoreTask = nil
+        restore?.trace?.finish(.cancelled)
         restore?.firstFrameReady?()
         if notify { restore?.finish(.cancelled) }
     }
@@ -2422,6 +2427,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         if result == .visible, let point = readingPagePoint(on: restore.target.page) {
             confirmedReadingPoint = (restore.target.page, point)
         }
+        restore.trace?.finish(result == .visible ? .confirmed : (result == .cancelled ? .cancelled : .failed))
         restore.finish(result)
         restore.firstFrameReady?()
     }
@@ -3668,6 +3674,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
         if drag.spread == nil, canLand { moveToPageOffset(offset, in: drag.scroll) }
         pageTurnDrag = nil
+        drag.trace.finish(completing ? .released : .cancelled)
         if !completing { pageBuffer.discardBack() }
         if completing {
             turned?(drag.viewport)
