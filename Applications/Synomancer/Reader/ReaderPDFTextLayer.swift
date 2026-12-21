@@ -543,7 +543,10 @@ enum ReaderPDFExportData {
                 guard !links.registeredFields else { throw ReaderFailure.unsupportedPDFEdit }
             }
             _ = try output.restoreButtons(forms, canonicalWidgets: links.replacements)
-            if output.hasChanges { output.normalizePDFKitAnnotations() }
+            // PDFKit can omit /Length on an embedded widget font even when
+            // the form links are already correct. Repair before reopening the
+            // snapshot, including after a registration pass reset the delta.
+            output.normalizePDFKitAnnotations()
         }
         if !insertedPages.links.isEmpty { try output.restorePageLinks(insertedPages.links) }
         if !insertedPages.outlineLinks.isEmpty { try output.restoreMergedOutlineLinks(insertedPages.outlineLinks) }

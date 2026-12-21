@@ -7847,8 +7847,16 @@ struct ReaderLibraryTests {
             field.fieldName = "SnapshotExportValue"
             field.widgetStringValue = "Current form text"
             document.page(at: 0)?.addAnnotation(field)
+            // PDFKit can recover a missing font stream length on read. Check
+            // the serialized snapshot and final export before that can mask it.
+            let snapshotURL = directory.appending(path: "WidgetSnapshot.pdf")
+            try ReaderPDFAnnotations.writeSnapshot(document, to: snapshotURL, order: .init(committed.pages),
+                                                   manifest: provisional, formSource: source)
+            let snapshot = try Data(contentsOf: snapshotURL)
+            precondition(ReaderPDFExportData.normalized(snapshot) == snapshot, "Snapshot still needs PDFKit repairs")
             let bytes = try ReaderPDFAnnotations.committedRepresentation(of: document, order: .init(committed.pages),
                 provisional: provisional, replacingWith: presentation.committedWhileWaiting, formSource: source)
+            precondition(ReaderPDFExportData.normalized(bytes) == bytes, "Export still needs PDFKit repairs")
             guard let exported = PDFDocument(data: bytes), let first = exported.page(at: 0), let second = exported.page(at: 1) else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
