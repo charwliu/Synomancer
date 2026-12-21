@@ -39709,8 +39709,57 @@ struct ReaderLibraryTests {
               "cached", reopen.duration(to: end), "scope isolation, refresh and revocation")
     }
 
+    private static func checkFolderCoverReuse(in root: URL) async throws {
+        func pdf(gray: Int) -> Data {
+            let draw = "\(gray) g 0 0 100 100 re f"
+            return makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+                "<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R >>",
+                "<< /Length \(draw.utf8.count) >>\nstream\n\(draw)\nendstream"
+            ])
+        }
+        let fm = FileManager.default
+        let folder = root.appending(path: "Source")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "Cover.pdf")
+        try pdf(gray: 0).write(to: file)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try fm.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let identity = try ReaderBookFolder.FileIdentity(file)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        try await library.linkBookFolder(folder)
+        let listing = try expect(await library.bookFolderListing(browsing: .all))
+        let entry = try await library.inspectBookFolderEntry(try expect(listing.entries.first))
+        let start = ContinuousClock.now
+        let dark = try expect(await library.folderCoverPreview(for: entry, in: listing))
+        let first = ContinuousClock.now
+        for _ in 0..<20 {
+            let cached = try await library.folderCoverPreview(for: entry, in: listing)
+            precondition(cached == dark)
+        }
+        let elapsed = first.duration(to: .now)
+        let reads = await library.folderCoverReads
+        precondition(reads == 1)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.write(contentsOf: pdf(gray: 1))
+        try handle.close()
+        try fm.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let changed = try ReaderBookFolder.FileIdentity(file)
+        precondition(changed == identity)
+        let light = try expect(await library.folderCoverPreview(for: entry, in: listing))
+        let refreshedReads = await library.folderCoverReads
+        precondition(light != dark && refreshedReads == 2)
+        try await library.unlinkBookFolder()
+        let revoked = try await library.folderCoverPreview(for: entry, in: listing)
+        precondition(revoked == nil)
+        print("PASS PDF cover first", start.duration(to: first), "20 repeats", elapsed,
+              "reads", reads, "same-size in-place rewrite and revocation")
+    }
+
     private static func checkLinkedBookFolder(in root: URL) async throws {
         try await checkFolderBrowsing(in: root.appending(path: "Browse"))
+        try await checkFolderCoverReuse(in: root.appending(path: "Covers"))
         try await checkShelfRenewal(in: root.appending(path: "Renewal"))
         try await checkChangedBookPreview(in: root.appending(path: "Replaced"))
         try await checkExternalChanges(in: root.appending(path: "External"))
@@ -39739,6 +39788,10 @@ struct ReaderLibraryTests {
         for entry in entries {
             let cover = try expect(await reopened.folderCoverPreview(for: entry, in: listing))
             precondition(ReaderPublicationMetadata.isDisplayableCover(cover))
+            let reads = await reopened.folderCoverReads
+            let reused = try await reopened.folderCoverPreview(for: entry, in: listing)
+            let afterReuse = await reopened.folderCoverReads
+            precondition(reused == cover && reads == afterReuse)
             var placeholder = entry
             placeholder.requiresDownload = true
             let skipped = try await reopened.folderCoverPreview(for: placeholder, in: listing)

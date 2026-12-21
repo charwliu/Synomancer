@@ -100,6 +100,7 @@ actor ReaderLibrary {
         didSet {
             bookFolders.removeAll()
             folderPreviews.removeAll()
+            folderCovers.removeAllObjects()
             verifiedFiles.removeAll()
             mismatchedFiles.removeAll()
             NotificationCenter.default.post(name: Self.partitionChanged, object: nil)
@@ -129,25 +130,55 @@ actor ReaderLibrary {
     private var verifiedFiles = [URL: VerifiedFile]()
     private var mismatchedFiles = [URL: VerifiedFile]()
 
-    // Keep this cache local to one library. ctime also catches same-size rewrites
-    // that restore the previous modification date.
-    private struct VerifiedFile: Equatable {
-        let fingerprint: String
+    // Include ctime for same-size rewrites that restore the previous modification date.
+    private struct FileStamp: Equatable {
         let identity: ReaderBookFolder.FileIdentity
         let changed: Int
         let nanos: Int
 
-        init(_ url: URL, _ file: ReaderFileIdentity) throws {
+        init(_ url: URL) throws {
             var info = stat()
             guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
                   FileManager.default.isReadableFile(atPath: url.path) else { throw ReaderBookFolder.Failure.fileUnavailable }
-            guard info.st_size == file.bytes else { throw ReaderBookFolder.Failure.fileChanged }
-            fingerprint = file.fingerprint
-            identity = try ReaderBookFolder.FileIdentity(url)
+            identity = ReaderBookFolder.FileIdentity(info: info)
             changed = info.st_ctimespec.tv_sec
             nanos = info.st_ctimespec.tv_nsec
         }
     }
+
+    private struct VerifiedFile: Equatable {
+        let fingerprint: String
+        let metadata: FileStamp
+
+        init(_ url: URL, _ file: ReaderFileIdentity) throws {
+            metadata = try FileStamp(url)
+            guard metadata.identity.bytes == file.bytes else { throw ReaderBookFolder.Failure.fileChanged }
+            fingerprint = file.fingerprint
+        }
+    }
+
+    private final class FolderCover {
+        let stamp: FileStamp
+        let grant: UUID?
+        let data: Data
+
+        init(stamp: FileStamp, grant: UUID?, data: Data) {
+            self.stamp = stamp
+            self.grant = grant
+            self.data = data
+        }
+    }
+
+    private let folderCovers: NSCache<NSURL, FolderCover> = {
+        let cache = NSCache<NSURL, FolderCover>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
+
+    #if READER_LIBRARY_TESTS
+    private(set) var folderCoverReads = 0
+    #endif
 
     init(root: URL? = nil) {
         customRoot = root
@@ -6449,18 +6480,30 @@ actor ReaderLibrary {
     func folderCoverPreview(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> Data? {
         guard !entry.needsInspection, !entry.requiresDownload, entry.format == .pdf || entry.format == .epub,
               let root = listing.root else { return nil }
+        try Task.checkCancellation()
+        let revision = partitionRevision
+        let grant: UUID?
         let access: ReaderImportSource
         if let bookmark = entry.bookmark {
             guard let folder = try linkedBookFolder(entry.location), folder.bookmark == bookmark,
                   folder.siblingInbox == listing.siblingInbox else { return nil }
+            grant = folder.grant
             access = folder.access
         } else {
             guard let workspace = try await localBookWorkspace() else { return nil }
+            grant = nil
             access = workspace
         }
         guard access.url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath(),
               let file = listing.url(for: entry), !ReaderBookFolder.placeholder(file) else { return nil }
-        return try await ReaderImportSource(file, folderAccess: access).coordinatedRead { url, checkCancellation in
+        let stamp = try FileStamp(file)
+        if let cached = folderCovers.object(forKey: file as NSURL), cached.grant == grant, cached.stamp == stamp {
+            return cached.data
+        }
+        #if READER_LIBRARY_TESTS
+        folderCoverReads += 1
+        #endif
+        let preview: Data? = try await ReaderImportSource(file, folderAccess: access).coordinatedRead { url, checkCancellation in
             try checkCancellation()
             try ReaderBookFolder.validateFile(url)
             if entry.format == .epub {
@@ -6470,6 +6513,13 @@ actor ReaderLibrary {
                   document.allowsCopying else { return nil }
             return document.page(at: 0)?.pageRef.flatMap(Self.pdfCover)
         }
+        try Task.checkCancellation()
+        guard let preview, revision == partitionRevision,
+              grant == nil || bookFolders[entry.location]?.grant == grant,
+              try FileStamp(file) == stamp else { return nil }
+        folderCovers.setObject(FolderCover(stamp: stamp, grant: grant, data: preview),
+                               forKey: file as NSURL, cost: preview.count)
+        return preview
     }
 
     func openLocalBookWorkspaceEntry(_ entry: ReaderBookFolder.Entry, from root: URL) async throws -> ReaderDirectBook {
@@ -6512,6 +6562,7 @@ actor ReaderLibrary {
     }
 
     private func discardFolderPreviews(location: String) {
+        folderCovers.removeAllObjects()
         if let old = bookFolders.removeValue(forKey: location) {
             folderPreviews.removeAll { $0.grant == old.grant }
         }
@@ -6600,7 +6651,7 @@ actor ReaderLibrary {
             verifiedFiles[file] = stamp
         }
         result.registered = true
-        result.identity = stamp.identity
+        result.identity = stamp.metadata.identity
         result.fingerprint = expected
         return result
     }

@@ -274,6 +274,10 @@ enum ReaderBookFolder {
         init(_ url: URL) throws {
             var info = stat()
             guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw Failure.fileUnavailable }
+            self.init(info: info)
+        }
+
+        init(info: stat) {
             device = info.st_dev
             inode = info.st_ino
             created = info.st_birthtimespec.tv_sec
