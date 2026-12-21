@@ -4462,11 +4462,24 @@ struct ReaderLibraryTests {
         stroke.line(to: CGPoint(x: 115, y: 75))
         ink.add(stroke)
         page.addAnnotation(ink)
+        let vertices = ["/PolyLine", "/Polygon"].map { subtype in
+            let shape = PDFAnnotation(bounds: ink.bounds, forType: PDFAnnotationSubtype(rawValue: subtype),
+                                      withProperties: nil)
+            shape.setValue([580, 565, 630, 635, 690, 565], forAnnotationKey: PDFAnnotationKey(rawValue: "/Vertices"))
+            page.addAnnotation(shape)
+            return shape
+        }
         view.updateAnnotationSurface()
         guard let surface = hostDocument.subviews.first(where: { !previousSubviews.contains(ObjectIdentifier($0)) }) else {
             preconditionFailure("Vector annotations must scroll inside the PDFKit document view")
         }
         precondition(view.screenAnnotations(on: page).contains(ink))
+        view.updateAnnotationSurface(redraw: false)
+        for shape in vertices {
+            precondition(!shape.shouldDisplay && view.screenAnnotations(on: page).filter { $0 === shape }.count == 1)
+            view.withVisiblePDFAnnotations { precondition(shape.shouldDisplay) }
+            precondition(!shape.shouldDisplay)
+        }
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
         // Native scroller suppression is dispatched to the main actor.
@@ -4496,8 +4509,10 @@ struct ReaderLibraryTests {
                             && abs((newInkOrigin.y - inkOrigin.y) - (newSurfaceOrigin.y - surfaceOrigin.y)) < 0.5,
                          "Vector annotations must move together with the PDF page on both axes")
         }
-        view.forgetScreenAnnotation(ink)
-        page.removeAnnotation(ink)
+        for annotation in vertices + [ink] {
+            view.forgetScreenAnnotation(annotation)
+            page.removeAnnotation(annotation)
+        }
         view.updateAnnotationSurface()
 
         view.fit(.width)

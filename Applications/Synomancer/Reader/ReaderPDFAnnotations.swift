@@ -239,6 +239,7 @@ private final class ReaderPDFVertexAnnotation: PDFAnnotation {
     static func paint(_ geometry: ReaderPDFVertexShape, style: ReaderPDFShapeStyle, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
+        context.setShouldAntialias(true)
         let path = ReaderPDFAnnotations.vertexOutline(geometry, style: style)
         context.setAlpha(style.opacity)
         if geometry.closed, let fill = style.fill {

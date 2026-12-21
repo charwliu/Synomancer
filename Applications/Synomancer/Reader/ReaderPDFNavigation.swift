@@ -406,6 +406,21 @@ private final class ReaderPDFAnnotationSurface: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: CGPoint) -> NSView? { nil }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
+    // PDFKit can magnify the document without changing page frames. AppKit
+    // supplies the backing scale, so invalidate without scaling the path twice.
+    private var lastPixelScale: CGFloat = 0
+    func refreshPixelScale() {
+        let scale = convertToBacking(NSRect(x: 0, y: 0, width: 1, height: 1)).width
+        guard abs(scale - lastPixelScale) > 0.0001 else { return }
+        lastPixelScale = scale
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: CGRect) {
         let dirtyViewport = bounds.intersection(dirtyRect)
         guard !dirtyViewport.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
@@ -729,7 +744,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private var surfaceAnnotations: [PDFPage: [PDFAnnotation]] = [:]
     private var stackedAnnotationPages: [PDFPage: Set<PDFAnnotation>] = [:]
     private static let surfaceAnnotationTypes: Set<String> = [
-        "Squiggly", "Square", "Circle", "Line", "Ink", "Stamp", "FreeText"
+        "Squiggly", "Square", "Circle", "Line", "PolyLine", "Polygon", "Ink", "Stamp", "FreeText"
     ]
 
     func updateAnnotationSurface(redraw: Bool = true) {
@@ -786,6 +801,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             annotationSurface.frame = host.backingAlignedRect(buffered, options: .alignAllEdgesOutward)
                 .intersection(host.bounds)
         }
+        annotationSurface.refreshPixelScale()
         let changesDisplayBox = annotationSurface.displayBox != displayBox
         annotationSurface.displayBox = displayBox
         let positionedPages = pages.map {
