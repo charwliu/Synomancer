@@ -76,14 +76,14 @@ struct SynomancerApp: App {
         .environment(\.locale, locale)
 
         WindowGroup(String(appLocalized: "Ebook"), id: ReaderWindow.readingGroupID, for: String.self) { $id in
-            if let id {
-                ReaderLibraryView(presentation: ReaderLibraryPresentation.reader(id), readingWindowID: id)
-                    .background(ReaderWindowFrame(id: id))
-                    .appInterfaceLocale()
-                    .onOpenURL(perform: openBookInReader)
-            }
+            ReaderMacDocumentScene(id: id)
+                .id(id)
+                .appInterfaceLocale()
+                .onOpenURL(perform: openBookInReader)
         }
-        .defaultSize(width: 940, height: 760)
+        .defaultWindowPlacement { _, context in
+            ReaderMacWindowSlot.initialPlacement(displayHeight: context.defaultDisplay.bounds.height)
+        }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowToolbarStyle(.unified)
@@ -152,6 +152,37 @@ struct SynomancerApp: App {
     }
     #endif
 }
+
+#if os(macOS)
+private struct ReaderMacDocumentScene: View {
+    let id: String?
+    @State private var admitted: ReaderLibraryPresentation?
+
+    var body: some View {
+        ZStack {
+            if let admitted, let id {
+                ReaderLibraryView(presentation: admitted, readingWindowID: id)
+                    .background(ReaderMacWindowAttachment { window in
+                        admitted.windowSlot.readerMounted(in: window, key: ReaderWindow.frameKey(for: id))
+                    })
+            } else {
+                ProgressView("Opening Book")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(ReaderMacWindowAttachment(preparing: admitted == nil) { window in
+            guard let id, let destination = ReaderLibraryPresentation.existingReader(id),
+                  destination.windowSlot.claim(window, onClose: { [weak destination] in
+                      if let destination { ReaderLibraryPresentation.closeReader(id, presentation: destination) }
+                  }) else {
+                window.close()
+                return
+            }
+            admitted = destination
+        })
+    }
+}
+#endif
 
 #if os(iOS)
 private struct ReaderDocumentScene: View {

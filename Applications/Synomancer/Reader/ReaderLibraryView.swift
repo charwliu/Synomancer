@@ -184,7 +184,13 @@ final class ReaderLibraryPresentation {
     }
 
     private static func reveal(_ window: String, using openWindow: OpenWindowAction) {
+        #if os(macOS)
+        reader(window).windowSlot.reveal(key: ReaderWindow.frameKey(for: window)) {
+            openWindow(id: ReaderWindow.readingGroupID, value: window)
+        }
+        #else
         openWindow(id: ReaderWindow.readingGroupID, value: window)
+        #endif
     }
 
     static func closeReader(_ id: String, presentation: ReaderLibraryPresentation) {
@@ -192,11 +198,14 @@ final class ReaderLibraryPresentation {
         shared.readers[id] = nil
     }
 
-    #if os(iOS)
+    #if os(macOS)
+    let windowSlot = ReaderMacWindowSlot()
+    var hasPendingRequests: Bool { !requests.isEmpty || !readingRequests.isEmpty }
+    #endif
+
     static func existingReader(_ id: String) -> ReaderLibraryPresentation? {
         shared.readers[id]
     }
-    #endif
 
     private var requests: [ReaderImportSource] = []
     private var readingRequests: [ReadingRequest] = []
@@ -466,6 +475,26 @@ struct ReaderLibraryView: View {
 
     private var isReadingWindow: Bool { readingWindowID != nil }
 
+    #if os(macOS)
+    @State private var failedSnapshotRevision: UUID?
+
+    private var shouldCloseEmptyReader: Bool {
+        guard isReadingWindow else { return false }
+        let failed = snapshotRevision != cloud.libraryRevision && failedSnapshotRevision == cloud.libraryRevision
+        return ReaderMacWindowSlot.shouldCloseEmpty(
+            snapshotReady: snapshotRevision == cloud.libraryRevision || failed, hasBooks: !readingTabs.books.isEmpty,
+            pending: !failed && presentation.hasPendingRequests, openingFile: directOpenTask != nil,
+            handoff: incomingReading != nil, showingError: error != nil)
+    }
+
+    private func closeEmptyReaderIfNeeded() {
+        guard shouldCloseEmptyReader, let readingWindowID,
+              ReaderLibraryPresentation.existingReader(readingWindowID) === presentation,
+              let window = presentation.windowSlot.owner, window.attachedSheet == nil else { return }
+        window.performClose(nil)
+    }
+    #endif
+
     private var usesReadingWindows: Bool {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows
@@ -551,9 +580,19 @@ struct ReaderLibraryView: View {
             }
             .task(id: cloud.libraryRevision) {
                 guard snapshotRevision != cloud.libraryRevision else { return }
+                #if os(macOS)
+                let revision = cloud.libraryRevision
+                failedSnapshotRevision = nil
+                #endif
                 do { try await loadSnapshot() }
                 catch is CancellationError { return }
-                catch { self.error = error.localizedDescription }
+                catch {
+                    #if os(macOS)
+                    guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
+                    failedSnapshotRevision = revision
+                    #endif
+                    self.error = error.localizedDescription
+                }
             }
             .onContinueUserActivity(ReaderHandoff.activityType, perform: continueReading)
             .task(id: incomingReading?.id) {
@@ -811,6 +850,19 @@ struct ReaderLibraryView: View {
         .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
         .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         #endif
+        #if os(macOS)
+        .task(id: shouldCloseEmptyReader) {
+            guard shouldCloseEmptyReader else { return }
+            // Let the current SwiftUI update finish applying queued requests.
+            await Task.yield()
+            if !Task.isCancelled { closeEmptyReaderIfNeeded() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { event in
+            guard isReadingWindow, let window = event.object as? NSWindow,
+                  window === presentation.windowSlot.owner else { return }
+            Task { @MainActor in closeEmptyReaderIfNeeded() }
+        }
+        #else
         .onChange(of: readingTabs.books.count, initial: true) { previous, current in
             guard let readingWindowID else { return }
             if previous > 0, current == 0, directOpenTask == nil {
@@ -825,6 +877,7 @@ struct ReaderLibraryView: View {
                 dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
             }
         }
+        #endif
         .onChange(of: selection) { _, value in
             if value.showsWorkspace { controls.show() }
         }
@@ -2555,6 +2608,10 @@ struct ReaderLibraryView: View {
             case .book(let book):
                 if let available = snapshot.books.first(where: { $0.id == book.id && $0.generation == book.generation }) {
                     readingTabs.open(available)
+                } else if isReadingWindow {
+                    #if os(macOS)
+                    error = ReaderFailure.missingBook.localizedDescription
+                    #endif
                 }
             case .comparison(let primary, let secondary):
                 if let first = snapshot.books.first(where: { $0.id == primary.id && $0.generation == primary.generation }),
