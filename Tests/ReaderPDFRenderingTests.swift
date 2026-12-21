@@ -92,6 +92,29 @@ struct ReaderPDFRenderingTests {
     @MainActor
     static func main() async throws {
         checkPresentationBudget()
+        #if PDF_RENDER_WINDOW || os(iOS)
+        if CommandLine.arguments.contains("--compare-ca") {
+            #if os(iOS)
+            let url = URL.cachesDirectory.appending(path: "QA-Book.pdf")
+            let idle = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = idle
+                try? FileManager.default.removeItem(at: url)
+                print("QA cleaned", !FileManager.default.fileExists(atPath: url.path))
+            }
+            #else
+            guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--compare-ca" else {
+                throw CocoaError(.fileReadInvalidFileName)
+            }
+            let url = URL(fileURLWithPath: CommandLine.arguments[2])
+            #endif
+            for legacy in [true, false] {
+                try await benchmark(url, paced: CommandLine.arguments.contains("--paced"), legacy: legacy)
+            }
+            return
+        }
+        #endif
         #if PDF_RENDER_WINDOW && os(macOS)
         if let option = CommandLine.arguments.dropFirst().first, ["--benchmark", "--paced"].contains(option) {
             precondition(CommandLine.arguments.count == 3, "Expected --benchmark fixture.pdf")
@@ -422,46 +445,67 @@ struct ReaderPDFRenderingTests {
         print("20 session closes with ready or in-flight draws released all tickets and charges.")
     }
 
-    #if PDF_RENDER_WINDOW && os(macOS)
+    #if PDF_RENDER_WINDOW || os(iOS)
     /// Measure request to transaction submission, independently of PDFKit's
     /// draw callbacks. Run one fixture per process for peak RSS comparisons.
     @MainActor
-    static func benchmark(_ url: URL, paced: Bool) async throws {
-        _ = NSApplication.shared
+    static func benchmark(_ url: URL, paced: Bool, legacy: Bool = false) async throws {
         guard let document = PDFDocument(url: url), document.pageCount >= 298 else {
-            preconditionFailure("The benchmark requires at least 298 pages")
+            print("The benchmark requires at least 298 readable pages")
+            throw CocoaError(.fileReadCorruptFile)
         }
+        #if os(macOS)
+        _ = NSApplication.shared
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1050, height: 740),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let view = PDFView(frame: window.contentView!.bounds)
         window.contentView = view
+        defer { window.close() }
+        let scale = window.backingScaleFactor
+        #else
+        guard let scene = UIApplication.shared.connectedScenes.first?.delegate as? ReaderPDFTestScene,
+              let host = scene.window?.rootViewController?.view else { throw CancellationError() }
+        let view = PDFView(frame: host.bounds)
+        host.addSubview(view)
+        defer { view.removeFromSuperview() }
+        let scale = view.traitCollection.displayScale
+        #endif
         view.document = document
         view.displayMode = .twoUpContinuous
         view.displaysAsBook = false
         view.autoScales = false
-        let size = document.page(at: 0)!.bounds(for: .cropBox).size
-        view.scaleFactor = min(500 / size.width, 700 / size.height)
+        guard let size = document.page(at: 0)?.bounds(for: .cropBox).size else { throw CocoaError(.fileReadCorruptFile) }
+        view.scaleFactor = min((view.bounds.width - 50) / (2 * size.width), (view.bounds.height - 40) / size.height)
+        #if os(macOS)
         window.orderFrontRegardless()
         view.layoutSubtreeIfNeeded()
-        let buffer = ReaderPDFPageBuffer()
-        defer { buffer.reset(); window.close() }
-        print("PDF pages", document.pageCount, window.backingScaleFactor, view.scaleFactor, "paced", paced)
+        #else
+        view.layoutIfNeeded()
+        #endif
+        let renderer = ReaderPDFPageBuffer()
+        let buffer: any ReaderPDFPageBuffering = legacy ? ReaderPDFLegacyPageBuffer() : renderer
+        defer { buffer.reset() }
+        print(legacy ? "Legacy" : "V1", "PDF pages", document.pageCount, scale, view.scaleFactor, "paced", paced)
         for mode in (paced ? ["sequential"] : ["sequential", "jump", "reverse"]) {
             buffer.reset()
-            var baseline = buffer.metrics
+            var baseline = renderer.metrics
             var times: [Double] = []
+            var confirmed: [Double] = []
+            var hitTimes: [Double] = []
+            var missTimes: [Double] = []
             var hits = 0
             var complete = 0
             for index in 0..<103 {
-                if index == 3 { baseline = buffer.metrics }
+                if index == 3 { baseline = renderer.metrics }
                 let spread = switch mode {
                 case "jump": (index * 43 + 17) % 149
                 case "reverse": 102 - index
                 default: index
                 }
-                let page = document.page(at: spread * 2)!
+                guard let page = document.page(at: spread * 2) else { throw CocoaError(.fileReadCorruptFile) }
                 let start = CACurrentMediaTime()
+                let prior = renderer.metrics
                 var latency: Double?
                 buffer.request(page, in: view, viewport: nil) {
                     CATransaction.begin()
@@ -476,11 +520,29 @@ struct ReaderPDFRenderingTests {
                     await Task.yield()
                 }
                 guard let latency else { throw CancellationError() }
-                let layers = view.documentView?.layer?.sublayers?.filter {
+                while buffer.defersPosition && CACurrentMediaTime() - start < 5 { await Task.yield() }
+                guard !buffer.defersPosition, view.visiblePages.contains(where: { $0 === page }),
+                      view.visiblePages.contains(where: { $0 === document.page(at: spread * 2 + 1) }) else {
+                    print("Incomplete target", mode, spread)
+                    throw CancellationError()
+                }
+                let elapsed = (CACurrentMediaTime() - start) * 1000
+                let hostLayer = view.documentView?.layer
+                let layers = hostLayer?.sublayers?.filter {
                     $0.name == "ReaderPDFBufferedPage" && $0.contents != nil
                 }
                 if index >= 3 {
                     times.append(latency)
+                    if !legacy {
+                        confirmed.append(elapsed)
+                        let result = renderer.metrics
+                        guard result.total == prior.total + 1, result.failures == prior.failures,
+                              result.cancelled == prior.cancelled else { throw CancellationError() }
+                        if result.hits > prior.hits { hitTimes.append(latency) }
+                        else if result.fallbacks == prior.fallbacks && result.mandatory == prior.mandatory {
+                            missTimes.append(latency)
+                        }
+                    }
                     if paced && !hit { print("miss spread", spread, "ms", latency) }
                     if layers?.count == 2 {
                         complete += 1
@@ -496,15 +558,26 @@ struct ReaderPDFRenderingTests {
             times.sort()
             print(mode, "P50", times[49], "P95", times[94], "P99", times[98],
                   "sync", hits, "complete", complete)
-            let result = buffer.metrics
+            guard complete == times.count else { throw CancellationError() }
+            if legacy { continue }
+            for (label, samples) in [("confirmation", confirmed), ("hit submission", hitTimes),
+                                     ("miss submission", missTimes)] where !samples.isEmpty {
+                let sorted = samples.sorted()
+                func percentile(_ p: Int) -> Double { sorted[(sorted.count * p - 1) / 100] }
+                print(label, samples.count, "P50", percentile(50), "P95", percentile(95), "P99", percentile(99))
+            }
+            let result = renderer.metrics
             print("N", result.total - baseline.total, "M", result.mandatory - baseline.mandatory,
                   "R", result.resident - baseline.resident, "H", result.hits - baseline.hits,
                   "F", result.fallbacks - baseline.fallbacks, "cancelled", result.cancelled - baseline.cancelled,
                   "failures", result.failures - baseline.failures, "pending", result.current == nil ? 0 : 1)
-            precondition(complete == times.count, "Incomplete buffered spread")
+            fflush(nil)
         }
     }
 
+    #endif
+
+    #if PDF_RENDER_WINDOW && os(macOS)
     @MainActor
     static func windowCompetition(_ document: PDFDocument, url: URL) async {
         let ledger = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
