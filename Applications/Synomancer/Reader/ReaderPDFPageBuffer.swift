@@ -3,7 +3,37 @@ import QuartzCore
 import os.signpost
 
 @MainActor
-final class ReaderPDFPageBuffer {
+protocol ReaderPDFPageBuffering: AnyObject {
+    var requestedPage: PDFPage? { get }
+    var defersPosition: Bool { get }
+    func setEnabled(_ enabled: Bool)
+    func cancelRequest()
+    func reset()
+    func suspend(keepingPaper: Bool)
+    func discardBack()
+    func scaleChanged(in view: PDFView, prefetch: () -> Void)
+    func refreshVisible(_ page: PDFPage, in view: PDFView)
+    func prefetch(around page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?)
+    func request(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?, commit: @escaping () -> Void)
+    func prepare(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async
+    func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?)
+    func present(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?)
+}
+
+@MainActor
+final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
+    // Freeze the backend for the lifetime of the viewport. Keep the shipped
+    // whole-spread renderer until both hardware acceptance runs are complete.
+    static func make(defaults: UserDefaults = .standard) -> any ReaderPDFPageBuffering {
+        let native = defaults.bool(forKey: "ReaderPDFNativeOnly")
+        if native || defaults.bool(forKey: "ReaderPDFRenderingV1") {
+            return ReaderPDFPageBuffer(nativeOnly: native)
+        }
+        return ReaderPDFLegacyPageBuffer()
+    }
+
+    init(nativeOnly: Bool = false) { self.nativeOnly = nativeOnly }
+
     private weak var source: PDFDocument?
     private let scheduler = ReaderPDFRenderScheduler.shared
     private let owner = UUID()
@@ -41,7 +71,7 @@ final class ReaderPDFPageBuffer {
     private var back: [CALayer] = []
     private var staged: [ReaderPDFRaster]?
     private var stagedMarks: Set<ReaderPDFOverlayKey> = []
-    private let nativeOnly = UserDefaults.standard.bool(forKey: "ReaderPDFNativeOnly")
+    private let nativeOnly: Bool
     private var enabled = true
     private var budget: Int { scheduler.limit }
 
@@ -90,8 +120,6 @@ final class ReaderPDFPageBuffer {
     }
 
     func reset() {
-        cancelRequest()
-        cancelPrefetch()
         suspend()
         scheduler.close(session, owner: owner)
         session = UUID()
@@ -107,7 +135,7 @@ final class ReaderPDFPageBuffer {
         // immutable paper underneath may still serve the next presentation.
         let keep: Set<ReaderPDFRaster> = keepingPaper
             ? Set(visible.values.flatMap { $0.displayed ?? [] }) : []
-        cancelRefresh()
+        cancelRequest()
         cancelPrefetch()
         discardBack()
         for spread in visible.values { retire(spread) }
@@ -190,14 +218,23 @@ final class ReaderPDFPageBuffer {
         return pages
     }
 
-    private func acquire(_ pages: [ReaderPDFRaster], replacing: UUID? = nil) -> UUID? {
-        guard let url = source?.documentURL else { return nil }
-        return scheduler.reserve(pages, url: url, owner: owner, replacing: replacing)
+    private func acquire(_ pages: [ReaderPDFRaster], replacing: UUID? = nil, speculative: Bool = false,
+                         plans: [ReaderPDFRaster: MarkPlan]? = nil) -> UUID? {
+        guard let source, let url = source.documentURL, let first = pages.first,
+              let box = PDFDisplayBox(rawValue: first.box),
+              let plans = plans ?? markPlans(pages, document: source) else { return nil }
+        let stable = plans.values.filter { $0.key.transient == nil }
+        var recordings: [ReaderPDFOverlayKey: Data] = [:]
+        for plan in stable where scheduler.needsRecording(plan.key) {
+            recordings[plan.key] = plan.recording(box: box)
+        }
+        return scheduler.reserve(pages, url: url, owner: owner, marks: Set(stable.map(\.key)),
+                                 speculative: speculative, replacing: replacing, recordings: recordings)
     }
 
     func prefetch(around page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
         guard enabled, !scheduler.constrained, requestedPage == nil, let document = view.document, page.document === document,
-              let url = document.documentURL, let current = plan(page, in: view, viewport: viewport) else { return }
+              let current = plan(page, in: view, viewport: viewport) else { return }
         let stops = stops(view, document)
         let index = document.index(for: page)
         if let previous = lastIndex, previous != index {
@@ -235,7 +272,7 @@ final class ReaderPDFPageBuffer {
         }
         scheduler.retain(Set(plans.joined()), session: session, owner: owner)
         for keys in plans where speculative[keys] == nil && !scheduler.contains(keys) {
-            speculative[keys] = scheduler.reserve(keys, url: url, owner: owner, speculative: true)
+            speculative[keys] = acquire(keys, speculative: true)
         }
     }
 
@@ -253,7 +290,7 @@ final class ReaderPDFPageBuffer {
             || view.document?.documentURL?.isFileURL != true || (pages != nil && plans == nil)
         let hit = pages.map(scheduler.contains) == true && plans?.values.allSatisfy { scheduler.hasOverlay($0.key) } == true
         let request = metrics.begin(mandatory: mandatory, ready: hit)
-        guard !mandatory, let pages, let id = acquire(pages, replacing: superseded) else {
+        guard !mandatory, let pages, let id = acquire(pages, replacing: superseded, plans: plans) else {
             metrics.finish(request, .native)
             commit()
             os_signpost(.end, log: readerPDFRenderLog, name: "PageRequest", signpostID: trace,
@@ -294,7 +331,7 @@ final class ReaderPDFPageBuffer {
     }
 
     func prepare(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async {
-        guard let pages = plan(page, in: view, viewport: viewport), !scheduler.contains(pages),
+        guard let pages = plan(page, in: view, viewport: viewport),
               let id = acquire(pages) else { return }
         let scheduler = scheduler
         defer { scheduler.release(id) }
@@ -351,8 +388,8 @@ final class ReaderPDFPageBuffer {
         return true
     }
 
-    func scaleChanged(in view: PDFView) {
-        cancelRefresh()
+    func scaleChanged(in view: PDFView, prefetch: () -> Void = {}) {
+        cancelRequest()
         cancelPrefetch()
         discardBack()
         scheduler.retain([], session: session, owner: owner)
@@ -408,24 +445,32 @@ final class ReaderPDFPageBuffer {
             key = .init(paper: spec, crop: crop, marks: signatures, transient: nil)
         }
 
+        // PDFKit records only the annotation drawing commands. No live
+        // annotation, page, view or original document crosses actors.
+        func recording(box: PDFDisplayBox) -> Data? {
+            guard key.transient == nil, key.marks.count <= 512 else { return nil }
+            let data = NSMutableData()
+            var media = key.paper.bounds
+            guard let sink = CGDataConsumer(data: data as CFMutableData),
+                  let context = CGContext(consumer: sink, mediaBox: &media, nil) else { return nil }
+            context.beginPDFPage(nil)
+            paint(box: box, in: context)
+            context.endPDFPage()
+            context.closePDF()
+            guard data.length <= 512 * 1024 else { return nil }
+            return data as Data
+        }
+
         func draw(box: PDFDisplayBox) -> CGImage? {
-            let spec = key.paper
-            let crop = key.crop
-            guard let context = CGContext(data: nil, width: Int(crop.width), height: Int(crop.height),
-                                          bitsPerComponent: 8, bytesPerRow: key.stride,
-                                          space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-            context.translateBy(x: -crop.minX, y: crop.maxY - spec.size.height)
-            let size = spec.bounds.size
-            let rotated = !spec.rotation.isMultiple(of: 180)
-            context.scaleBy(x: spec.size.width / (rotated ? size.height : size.width),
-                            y: spec.size.height / (rotated ? size.width : size.height))
+            key.bitmap { paint(box: box, in: $0) }
+        }
+
+        private func paint(box: PDFDisplayBox, in context: CGContext) {
             for annotation in annotations {
                 context.saveGState()
                 annotation.draw(with: box, in: context)
                 context.restoreGState()
             }
-            return context.makeImage()
         }
     }
 
@@ -531,6 +576,7 @@ final class ReaderPDFPageBuffer {
         // A commit can be superseded before CA runs its completion. Bind the
         // evidence to this particular ticket and layer tree, never a page number.
         let old = spread.ticket
+        if let old { scheduler.holdUntilRemoved(old) }
         let candidate = backTicket
         let frames = back.map(\.frame)
         let token = generation

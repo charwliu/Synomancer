@@ -1760,7 +1760,7 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
             pdfView.updateReaderWord()
             selectedText = pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false
-            if selectedText { pdfView.pageBuffer.suspend(); pdfView.clearPassageHighlights() }
+            if selectedText { pdfView.pageBuffer.suspend(keepingPaper: false); pdfView.clearPassageHighlights() }
         }
         .onChange(of: tools) { oldMode, mode in
             if mode == .annotate, let presets = try? ReaderPDFSignaturePreset.load() {

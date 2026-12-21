@@ -17,6 +17,14 @@ struct ReaderPDFRenderingTests {
             return
         }
         #endif
+        let suite = "PDFRenderingTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(false, forKey: "ReaderPDFNativeOnly")
+        defaults.set(false, forKey: "ReaderPDFRenderingV1")
+        precondition(ReaderPDFPageBuffer.make(defaults: defaults) is ReaderPDFLegacyPageBuffer)
+        defaults.set(true, forKey: "ReaderPDFRenderingV1")
+        precondition(ReaderPDFPageBuffer.make(defaults: defaults) is ReaderPDFPageBuffer)
+        defaults.removePersistentDomain(forName: suite)
         checkMetrics()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -99,6 +107,7 @@ struct ReaderPDFRenderingTests {
             precondition(raw[180 * image.bytesPerRow + x * 4] < 50)
             precondition(raw[380 * image.bytesPerRow + x * 4] > 200)
         }
+        try await ReaderPDFMetalTests.run([scheduler.image(left)!, scheduler.image(right)!])
         scheduler.trim()
         precondition(scheduler.contains([left, right]))
         scheduler.retain([left], session: session, owner: owner)
@@ -187,13 +196,21 @@ struct ReaderPDFRenderingTests {
         scheduler.release(next)
         let late = scheduler.reserve([page(4)], url: url, owner: owner, deadline: 3)!
         let early = scheduler.reserve([page(5)], url: url, owner: owner, deadline: 1)!
+        let expired = scheduler.reserve([page(4)], url: url, owner: owner)!
+        var expirations = 0
+        scheduler.whenReady(expired, timeout: .zero) { ok in precondition(!ok); expirations += 1 }
+        precondition(!scheduler.isActive(expired) && scheduler.isActive(late))
         var completed: [Int] = []
         for (id, index) in [(first, 0), (late, 4), (early, 5)] {
             scheduler.whenReady(id) { ok in precondition(ok); completed.append(index) }
         }
         try await scheduler.waitForForeground()
-        precondition(completed == [0, 5, 4] && scheduler.draws == 3)
+        precondition(completed == [0, 5, 4] && scheduler.draws == 3 && expirations == 1)
+        scheduler.holdUntilRemoved(first)
         scheduler.close(session, owner: owner)
+        precondition(scheduler.used == page(0).bytes && scheduler.isActive(first))
+        scheduler.release(first)
+        scheduler.release(first)
         precondition(scheduler.used == 0 && scheduler.peak <= scheduler.limit)
         print("Shared ticket replacement, cancellation, deadline order and background resumption passed.")
     }
@@ -276,10 +293,12 @@ struct ReaderPDFRenderingTests {
         print(url.lastPathComponent, document.pageCount, window.backingScaleFactor, view.scaleFactor)
         for mode in ["sequential", "jump", "reverse"] {
             buffer.reset()
+            var baseline = buffer.metrics
             var times: [Double] = []
             var hits = 0
             var complete = 0
             for index in 0..<103 {
+                if index == 3 { baseline = buffer.metrics }
                 let spread = switch mode {
                 case "jump": (index * 43 + 17) % 149
                 case "reverse": 102 - index
@@ -314,6 +333,11 @@ struct ReaderPDFRenderingTests {
             times.sort()
             print(mode, "P50", times[49], "P95", times[94], "P99", times[98],
                   "sync", hits, "complete", complete)
+            let result = buffer.metrics
+            print("N", result.total - baseline.total, "M", result.mandatory - baseline.mandatory,
+                  "R", result.resident - baseline.resident, "H", result.hits - baseline.hits,
+                  "F", result.fallbacks - baseline.fallbacks, "cancelled", result.cancelled - baseline.cancelled,
+                  "pending", result.current == nil ? 0 : 1)
             precondition(complete == times.count, "Incomplete buffered spread")
         }
     }
@@ -339,6 +363,19 @@ struct ReaderPDFRenderingTests {
             view.documentView?.layer?.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" } ?? []
         }
         let first = document.page(at: 0)!
+        // The shipping renderer has no live-tile refresh. A scale notification
+        // must drop its old layers and request a fresh prefetch exactly once.
+        let legacy: any ReaderPDFPageBuffering = ReaderPDFLegacyPageBuffer()
+        await legacy.prepare(first, in: view, viewport: nil)
+        legacy.present(first, in: view, viewport: nil)
+        precondition(layers().count == 2)
+        var prefetches = 0
+        legacy.scaleChanged(in: view) {
+            precondition(layers().isEmpty)
+            prefetches += 1
+        }
+        precondition(prefetches == 1)
+        legacy.reset()
         await buffer.prepare(first, in: view, viewport: nil)
         buffer.present(first, in: view, viewport: nil)
         let front = layers()
@@ -359,18 +396,29 @@ struct ReaderPDFRenderingTests {
         mark.color = .yellow
         rightPage.addAnnotation(mark)
         buffer.present(first, in: view, viewport: nil)
-        let paper = layers()[1].contents as! CGImage
+        let originalPaper = layers()[1].contents as! CGImage
         let highlighted = layers()[1].sublayers!.first!.contents as! CGImage
-        precondition(highlighted.width < paper.width && highlighted.height < paper.height)
+        precondition(highlighted.width < originalPaper.width && highlighted.height < originalPaper.height)
         buffer.present(first, in: view, viewport: nil)
         precondition((layers()[1].sublayers!.first!.contents as! CGImage) === highlighted)
+        buffer.reset()
+        let beforeReplay = ReaderPDFRenderScheduler.shared.backgroundOverlayDraws
+        await buffer.prepare(first, in: view, viewport: nil)
+        buffer.present(first, in: view, viewport: nil)
+        let paper = layers()[1].contents as! CGImage
+        let replay = layers()[1].sublayers!.first!.contents as! CGImage
+        precondition(ReaderPDFRenderScheduler.shared.backgroundOverlayDraws > beforeReplay)
+        let referenceBytes = highlighted.dataProvider!.data! as Data
+        let actual = replay.dataProvider!.data! as Data
+        precondition(replay.width == highlighted.width && replay.height == highlighted.height)
+        precondition(referenceBytes == actual && actual.contains(where: { $0 != 0 }))
         buffer.suspend(keepingPaper: true)
         precondition(layers().isEmpty)
         mark.color = .green
         await buffer.prepare(first, in: view, viewport: nil)
         buffer.present(first, in: view, viewport: nil)
         precondition((layers()[1].contents as! CGImage) === paper)
-        precondition((layers()[1].sublayers!.first!.contents as! CGImage) !== highlighted)
+        precondition((layers()[1].sublayers!.first!.contents as! CGImage) !== replay)
         rightPage.removeAnnotation(mark)
         buffer.present(first, in: view, viewport: nil)
         precondition(layers()[1].sublayers?.isEmpty != false)
@@ -390,6 +438,22 @@ struct ReaderPDFRenderingTests {
         let takeoverDeadline = ContinuousClock.now + .seconds(5)
         while buffer.defersPosition && ContinuousClock.now < takeoverDeadline { await Task.yield() }
         precondition(!buffer.defersPosition && buffer.metrics.total == 1 && buffer.metrics.cancelled == 1 && buffer.metrics.failures == 0)
+        // Supersede an already submitted hit within one outer transaction.
+        // Both callbacks run after commit. Only the last may publish a position.
+        let prior = buffer.metrics
+        CATransaction.begin()
+        for _ in 0..<2 {
+            buffer.request(last, in: view, viewport: nil) {
+                buffer.present(last, in: view, viewport: nil)
+            }
+            precondition(buffer.defersPosition && buffer.requestedPage == nil)
+        }
+        CATransaction.commit()
+        CATransaction.flush()
+        let finalDeadline = ContinuousClock.now + .seconds(5)
+        while buffer.defersPosition && ContinuousClock.now < finalDeadline { await Task.yield() }
+        precondition(buffer.metrics.cancelled == prior.cancelled + 1 && buffer.metrics.total == prior.total + 1)
+        precondition(buffer.metrics.hits == prior.hits + 1 && buffer.metrics.failures == 0)
         // A jump has retired the first spread. Prepare it again before testing zoom.
         await buffer.prepare(first, in: view, viewport: nil)
         view.go(to: first)
@@ -524,6 +588,29 @@ extension ReaderPDFRenderingTests {
         let deadline = ContinuousClock.now + .seconds(5)
         while count() < 2 && ContinuousClock.now < deadline { await Task.yield() }
         precondition(count() >= 2 && count().isMultiple(of: 2))
+        buffer.reset()
+        let first = document.page(at: 0)!
+        let mark = PDFAnnotation(bounds: CGRect(x: 30, y: 100, width: 110, height: 14),
+                                 forType: .highlight, withProperties: nil)
+        mark.color = .yellow
+        first.addAnnotation(mark)
+        defer { first.removeAnnotation(mark) }
+        let prior = ReaderPDFRenderScheduler.shared.backgroundOverlayDraws
+        await buffer.prepare(first, in: view, viewport: nil)
+        buffer.present(first, in: view, viewport: nil)
+        precondition(count() == 2 && ReaderPDFRenderScheduler.shared.backgroundOverlayDraws > prior)
+        precondition(view.documentView?.layer.sublayers?.contains {
+            $0.name == "ReaderPDFBufferedPage" && $0.sublayers?.first?.contents != nil
+        } == true)
+        buffer.reset()
+        let native = ReaderPDFPageBuffer(nativeOnly: true)
+        var callbacks = 0
+        native.request(first, in: view, viewport: nil) {
+            callbacks += 1
+            native.present(first, in: view, viewport: nil)
+        }
+        precondition(callbacks == 1 && native.metrics.mandatory == 1 && count() == 0)
+        print("iPad background markup and native-only routing passed.")
         print("iPad native PDFView complete spread and continuous scroll passed.")
     }
 }

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mode=${1:-mac}
 out=.build/PDFRenderingTestsQA
 mkdir -p "$out"
-sources=(Applications/Synomancer/Reader/ReaderPDF{Rendering,PageLayout,PageBuffer}.swift Tests/ReaderPDFRenderingTests.swift)
+sources=(Applications/Synomancer/Reader/ReaderPDF{Rendering,PageLayout,PageBuffer,LegacyPageBuffer}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
 case "$mode" in
     mac)
         xcrun swiftc -O -swift-version 6 -D PDF_RENDER_WINDOW "${sources[@]}" -o "$out/WindowTests"

@@ -2478,7 +2478,7 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
-    let pageBuffer = ReaderPDFPageBuffer()
+    let pageBuffer = ReaderPDFPageBuffer.make()
 
     private func openingViewport(for page: PDFPage) -> ReaderPDFPageTurnViewport? {
         if let pageTurnViewport { return pageTurnViewport }
@@ -2494,7 +2494,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func refreshBufferedScale() {
-        pageBuffer.scaleChanged(in: self)
+        pageBuffer.scaleChanged(in: self) { prefetchPDFPages() }
         schedulePositionUpdate()
     }
 
