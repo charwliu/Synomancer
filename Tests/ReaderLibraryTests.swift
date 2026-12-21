@@ -161,6 +161,14 @@ struct ReaderLibraryTests {
             try await checkPDFSearchDocument(URL(fileURLWithPath: CommandLine.arguments[2]), query: CommandLine.arguments[3])
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-confirmed-navigation" {
+            _ = NSApplication.shared
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFSearchRegionNavigation(in: root, navigationOnly: true)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-search-pages" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -3623,7 +3631,7 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
-    private static func checkPDFSearchRegionNavigation(in temporary: URL) async throws {
+    private static func checkPDFSearchRegionNavigation(in temporary: URL, navigationOnly: Bool = false) async throws {
         let url = temporary.appending(path: "Search Regions.pdf")
         var paper = CGRect(x: 0, y: 0, width: 720, height: 1_100)
         guard let context = CGContext(url as CFURL, mediaBox: &paper, nil) else {
@@ -3713,6 +3721,7 @@ struct ReaderLibraryTests {
         try await checkPDFDestinationHistory(view, page: textPage, upper: upper, lower: lower, window: window)
         try await checkPDFBookmarkAndAnnotationAnchors(view, document: document, scanRegion: scanBox,
                                                       source: url, in: temporary)
+        if navigationOnly { return }
         try await checkPDFScrollPositionHandoff(source: url, in: temporary)
         try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
         try await checkPDFReadingEnd(source: url)
@@ -4005,6 +4014,23 @@ struct ReaderLibraryTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         precondition(reveals == 2 && !view.isRestoringReadingPage)
+        let first = try expect(document.page(at: 0))
+        var cancelled = 0
+        view.restoreReadingTarget(.page(first), confirmsNavigation: true) { result in
+            precondition(result == .cancelled)
+            cancelled += 1
+        }
+        precondition(view.defersReadingPosition)
+        let destination = try expect(document.page(at: min(1, document.pageCount - 1)))
+        let jump = await withCheckedContinuation { completion in
+            view.restoreReadingTarget(.page(destination), confirmsNavigation: true) {
+                completion.resume(returning: $0)
+            }
+        }
+        precondition(jump == .visible && cancelled == 1 && !view.defersReadingPosition)
+        precondition(view.isReadingPageVisible(destination))
+        let committed = view.documentView?.layer?.sublayers ?? []
+        precondition(committed.contains { $0.name == "ReaderPDFBufferedPage" && $0.contents != nil })
         print("PDF opened on buffered page \(document.index(for: page) + 1) after alignment. Silent cancellation released the opening cover.")
     }
 
@@ -4913,7 +4939,7 @@ struct ReaderLibraryTests {
         }
         func restore(_ page: PDFPage, region: CGRect? = nil) async throws -> ReaderPDFNavigationView.ReadingRestoreResult? {
             var result: ReaderPDFNavigationView.ReadingRestoreResult?
-            view.restoreReadingPage(page, region: region) { result = $0 }
+            view.restoreReadingTarget(.page(page, region: region), confirmsNavigation: true) { result = $0 }
             for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
             return result
         }
@@ -4980,7 +5006,7 @@ struct ReaderLibraryTests {
         let fingerprint = "PDF navigation fixture"
         func restore(_ target: ReaderPDFNavigationView.ReadingTarget) async throws -> Result? {
             var result: Result?
-            view.restoreReadingTarget(target) { result = $0 }
+            view.restoreReadingTarget(target, confirmsNavigation: true) { result = $0 }
             for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
             return result
         }

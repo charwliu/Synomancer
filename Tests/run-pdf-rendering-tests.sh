@@ -8,13 +8,15 @@ mkdir -p "$out"
 sources=(Applications/Synomancer/Reader/ReaderPDF{Rendering,PageLayout,PageBuffer,LegacyPageBuffer}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
 case "$mode" in
     mac)
-        xcrun swiftc -O -swift-version 6 -D PDF_RENDER_WINDOW "${sources[@]}" -o "$out/WindowTests"
+        flags=(-D PDF_RENDER_WINDOW)
+        if [[ "${2:-}" == "--compare-display" ]]; then flags+=(-D PDF_DISPLAY_QA); fi
+        xcrun swiftc -O -swift-version 6 "${flags[@]}" "${sources[@]}" -o "$out/WindowTests"
         shift || true
         exec "$out/WindowTests" "$@"
         ;;
     simulator) sdk=iphonesimulator; target=arm64-apple-ios18.0-simulator ;;
     device-build) sdk=iphoneos; target=arm64-apple-ios18.0 ;;
-    *) echo "Usage: $0 [mac [--benchmark FILE] | simulator [UDID] | device-build]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mac [--benchmark FILE | --paced FILE | --compare-offscreen --stream-pages --compare-pdf FILE | --compare-display [--stream-pages] [--compare-pdf FILE [--export-frame PATH]] [--three-first]] | simulator [UDID] | device-build]" >&2; exit 2 ;;
 esac
 
 app="$out/$sdk/PDFRenderQA.app"

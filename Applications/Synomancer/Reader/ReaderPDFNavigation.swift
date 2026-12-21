@@ -1024,6 +1024,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let document: PDFDocument
         let canProceed: (() -> Bool)?
         let followsFit: Bool
+        let turnViewport: ReaderPDFPageTurnViewport?
+        let rollback: (() -> Void)?
         let firstFrameReady: (() -> Void)?
         let finish: (ReadingRestoreResult) -> Void
     }
@@ -1048,6 +1050,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     #endif
     private(set) var readingViewportIsActive = true
     var isRestoringReadingPage: Bool { pendingRestore != nil }
+    var defersReadingPosition: Bool { pageBuffer.defersPosition || pendingRestore?.rollback != nil }
     private var observesPositionScroll = false
     private var scrollFrames = ReaderPDFScrollFrames()
     private var scrollTask: Task<Void, Never>?
@@ -1159,6 +1162,22 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let nativePanWasEnabled: Bool
         let spread: SpreadSlide?
     }
+    // Drop missed refreshes instead of queuing stale offsets on a busy main actor.
+    @MainActor
+    private final class PageTurnClock: NSObject {
+        private let stream = AsyncStream<CFTimeInterval>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        @objc private func tick(_ link: CADisplayLink) { stream.continuation.yield(link.targetTimestamp) }
+
+        func run(_ update: (CFTimeInterval) -> Bool) async {
+            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            defer { link.invalidate(); stream.continuation.finish() }
+            for await time in stream.stream {
+                if Task.isCancelled || !update(time) { return }
+            }
+        }
+    }
+
     private var pageTurnDrag: PageTurnDrag?
     private var pageTurnSettle: Task<Void, Never>?
     private var spreadSlideProgress: CGFloat = 0
@@ -1992,30 +2011,42 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     func restoreReadingTarget(_ target: ReadingTarget, canProceed: (() -> Bool)? = nil, notifyOnReplacement: Bool = true,
-                              followsFit: Bool = false, firstFrameReady: (() -> Void)? = nil,
+                              followsFit: Bool = false, confirmsNavigation: Bool = false,
+                              turnViewport: ReaderPDFPageTurnViewport? = nil, firstFrameReady: (() -> Void)? = nil,
                               finished: @escaping (ReadingRestoreResult) -> Void) {
+        cancelReadingRestore(notify: notifyOnReplacement)
+        if confirmsNavigation { pageBuffer.cancelRequest() }
+        let rollback = confirmsNavigation ? capturePageTurnOrigin() : nil
         #if os(macOS)
         if !followsFit { clearContinuousReadingStep() }
         #endif
-        cancelReadingRestore(notify: notifyOnReplacement)
         guard let document, target.page.document === document else {
             firstFrameReady?()
             finished(.unavailable)
             return
         }
         pendingRestore = ReadingRestore(target: target, document: document, canProceed: canProceed,
-                                        followsFit: followsFit, firstFrameReady: firstFrameReady, finish: finished)
+                                        followsFit: followsFit, turnViewport: turnViewport, rollback: rollback,
+                                        firstFrameReady: firstFrameReady, finish: finished)
         scheduleRestoreIfLaidOut()
     }
 
     func cancelReadingRestore(notify: Bool = true) {
         confirmedReadingPoint = nil
         let restore = pendingRestore
-        pendingRestore = nil
         restoreTask?.cancel()
+        if let restore { rollbackNavigation(restore) }
+        pendingRestore = nil
         restoreTask = nil
         restore?.firstFrameReady?()
         if notify { restore?.finish(.cancelled) }
+    }
+
+    private func rollbackNavigation(_ restore: ReadingRestore) {
+        guard let rollback = restore.rollback, document === restore.document,
+              window != nil, !restore.document.isLocked else { return }
+        prepareNavigation(rollback)
+        if let page = readingCurrentPage { pageBuffer.refreshVisible(page, in: self) }
     }
 
     func isReadingPageVisible(_ page: PDFPage, region: CGRect? = nil) -> Bool {
@@ -2140,7 +2171,21 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 }
                 self.layoutReadingViewport()
                 if attempt == 0 || !self.isReadingTargetVisible(restore.target) {
-                    self.revealReadingTarget(restore.target)
+                    if attempt == 0, restore.rollback != nil, self.pageBuffer is ReaderPDFPageBuffer {
+                        // Keep the source visible during a cold jump. Re-plan at
+                        // the final scale after PDFKit resolves the destination.
+                        let result = await self.pageBuffer.prepare(restore.target.page, in: self, viewport: restore.turnViewport)
+                        guard !Task.isCancelled, self.pendingRestore?.id == restore.id else { return }
+                        guard self.document === restore.document, self.canProceed(with: restore) else {
+                            self.restoreTask = nil
+                            return
+                        }
+                        if result == .failed {
+                            self.finishReadingRestore(restore, result: .unavailable)
+                            return
+                        }
+                    }
+                    self.revealReadingTarget(restore.target, viewport: restore.turnViewport)
                     #if os(macOS)
                     if attempt > 0, case .page(let page, let region?) = restore.target,
                        !self.isReadingPageVisible(page, region: region) {
@@ -2149,8 +2194,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                     #endif
                 }
                 // PDFKit can leave visiblePages empty for several layout passes after a document swap.
-                do { try await Task.sleep(for: .milliseconds(delay)) }
-                catch { return }
+                if restore.rollback != nil {
+                    self.layoutReadingViewport()
+                }
+                if restore.rollback == nil || !self.isReadingTargetVisible(restore.target) {
+                    do { try await Task.sleep(for: .milliseconds(delay)) }
+                    catch { return }
+                }
                 guard self.pendingRestore?.id == restore.id, !Task.isCancelled else { return }
                 guard self.canProceed(with: restore) else {
                     self.restoreTask = nil
@@ -2158,12 +2208,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 }
                 self.layoutReadingViewport()
                 if self.document === restore.document, self.isReadingTargetVisible(restore.target) {
-                    if restore.firstFrameReady != nil {
+                    if restore.firstFrameReady != nil || restore.rollback != nil {
                         // PDFKit reports visibility before the page tiles have been painted.
                         let page = restore.target.page
                         let viewport = self.openingViewport(for: page)
                         let confirmed = await self.pageBuffer.presentOpening(page, in: self, viewport: viewport)
                         guard !Task.isCancelled, self.pendingRestore?.id == restore.id else { return }
+                        guard self.canProceed(with: restore) else { self.restoreTask = nil; return }
                         guard confirmed, self.document === restore.document, self.window != nil,
                               self.isReadingTargetVisible(restore.target) else { continue }
                     }
@@ -2175,7 +2226,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
 
-    private func revealReadingTarget(_ target: ReadingTarget) {
+    private func revealReadingTarget(_ target: ReadingTarget, viewport: ReaderPDFPageTurnViewport?) {
         let page = target.page
         switch target {
         case .page(_, let region):
@@ -2187,7 +2238,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 if usesStablePageTurns { refreshFit(preservingReadingPoint: false) }
                 prepareNavigation { go(to: region, on: page) }
             } else {
-                go(toReaderPage: page)
+                go(toReaderPage: page, viewport: viewport)
             }
         case .destination(let destination, _):
             prepareNavigation {
@@ -2363,6 +2414,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     private func finishReadingRestore(_ restore: ReadingRestore, result: ReadingRestoreResult) {
         guard pendingRestore?.id == restore.id else { return }
+        if result != .visible { rollbackNavigation(restore) }
         pendingRestore = nil
         restoreTask = nil
         if result == .visible, let point = readingPagePoint(on: restore.target.page) {
@@ -3496,16 +3548,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private func catchUpSpreadSlide(_ spread: SpreadSlide) {
         let started = CACurrentMediaTime()
         spreadCatchUpTask = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                let fraction = min(1, (CACurrentMediaTime() - started) / 0.08)
+            await PageTurnClock().run { [weak self] time in
+                guard let self else { return false }
+                let fraction = min(1, max(0, (time - started) / 0.08))
                 spreadSlideProgress = CGFloat(fraction) * spreadSlideRequestedProgress
                 spread.move(spreadSlideProgress, in: self)
-                if fraction >= 1 {
-                    spreadCatchUpTask = nil
-                    return
-                }
-                do { try await Task.sleep(for: .milliseconds(8)) }
-                catch { return }
+                if fraction >= 1 { spreadCatchUpTask = nil }
+                return fraction < 1
             }
         }
     }
@@ -3565,11 +3614,12 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
         let releaseTime = CACurrentMediaTime()
         pageTurnSettle = Task { [weak self] in
-            while let self, let drag = pageTurnDrag, !Task.isCancelled {
-                let elapsed = (CACurrentMediaTime() - releaseTime) / duration
+            await PageTurnClock().run { [weak self] time in
+                guard let self, let drag = pageTurnDrag else { return false }
+                let elapsed = max(0, time - releaseTime) / duration
                 if elapsed >= 1 {
                     finishPageTurnDrag(at: end, turned: completing ? turned : nil)
-                    return
+                    return false
                 }
                 let progress = CGFloat(1 - pow(1 - elapsed, 3))
                 if let spread = drag.spread {
@@ -3577,8 +3627,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 } else {
                     moveToPageOffset(interpolatePageOffset(from: start, to: end, progress: progress), in: drag.scroll)
                 }
-                do { try await Task.sleep(for: .milliseconds(8)) }
-                catch { return }
+                return true
             }
         }
     }

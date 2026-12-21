@@ -10079,29 +10079,21 @@ struct ReaderPDFView: View {
         zoomScale = scale.isFinite && scale > 0 && scale <= pdfView.maxScaleFactor ? scale : nil
     }
 
-    private func navigate(recordingJump: Bool = false, recordsReading: Bool = true,
-                          preservesOCRCitation: Bool = false, _ action: () -> Void) {
+    private func navigate(preservesOCRCitation: Bool = false, _ action: () -> Void) {
         pdfView.clearOCRSelection()
         if !preservesOCRCitation { pdfView.clearPassageHighlights() }
-        let origin = recordingJump && !restoring ? currentViewport() : nil
-        if !restoring {
-            if recordsReading { readerDidNavigate(explicitPageChange: true) }
-            else {
-                if pendingJump != nil { cancelPendingPageRequest() }
-                navigationInput.reset()
-            }
-        }
+        if !restoring { readerDidNavigate(explicitPageChange: true) }
         pdfView.prepareNavigation(action)
         storeCurrentPage()
-        if let origin, let destination = currentViewport() {
-            jumpHistory.record(from: origin, to: destination)
-        }
     }
 
     private func go(to index: Int, recordsReading: Bool = true, viewport: ReaderPDFPageTurnViewport? = nil) {
         guard let document, document.pageCount > 0,
               let page = document.page(at: min(max(index, 0), document.pageCount - 1)) else { return }
-        navigate(recordingJump: true, recordsReading: recordsReading) { pdfView.go(toReaderPage: page, viewport: viewport) }
+        cancelPendingPageRequest()
+        restoreVisibleTarget(.page(page), in: document, from: currentViewport(), turnViewport: viewport) { location in
+            if recordsReading, let location { reportJump(location, in: document) }
+        }
     }
 
     private func followInternalLink(_ destination: PDFDestination) {
@@ -10250,6 +10242,7 @@ struct ReaderPDFView: View {
 
     private func restoreVisibleTarget(_ target: ReaderPDFNavigationView.ReadingTarget, in document: PDFDocument,
                                       from origin: ReaderPDFJumpHistory.Viewport?, point: ReaderPDFPagePoint? = nil,
+                                      turnViewport: ReaderPDFPageTurnViewport? = nil,
                                       recordHistory: Bool = true, notifyOnReplacement: Bool = true,
                                       restoresFailedSearch: Bool = false, fromOutline: Bool = false,
                                       finished: @escaping (ReaderLocation?) -> Void) {
@@ -10267,7 +10260,7 @@ struct ReaderPDFView: View {
             #else
             true
             #endif
-        }, notifyOnReplacement: notifyOnReplacement) { result in
+        }, notifyOnReplacement: notifyOnReplacement, confirmsNavigation: true, turnViewport: turnViewport) { result in
             guard result == .visible, pdfView.document === document else {
                 if result == .unavailable {
                     operationError = String(appLocalized: "Could not display the requested PDF page.")
@@ -10324,7 +10317,7 @@ struct ReaderPDFView: View {
 
     @discardableResult
     private func captureReadingScroll() -> Bool {
-        guard !pdfView.pageBuffer.defersPosition, canCaptureReadingPosition, let document, pdfView.document === document,
+        guard !pdfView.defersReadingPosition, canCaptureReadingPosition, let document, pdfView.document === document,
               let location = navigationInput.captureScroll(in: pdfView, pageIDs: pageIDs, fingerprint: documentFingerprint,
                                                            allowingMomentum: allowsReadingMomentum),
               let index = location.pageIndex else { return false }
@@ -10338,7 +10331,7 @@ struct ReaderPDFView: View {
     }
 
     private func storeCurrentPage() {
-        guard !pdfView.pageBuffer.defersPosition else { return }
+        guard !pdfView.defersReadingPosition else { return }
         scheduleComparisonSync()
         guard let document, let page = pdfView.readingCurrentPage,
               let location = pageLocation(at: document.index(for: page), in: document,

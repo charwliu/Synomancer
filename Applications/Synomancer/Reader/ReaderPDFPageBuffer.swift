@@ -40,19 +40,31 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         return ReaderPDFLegacyPageBuffer()
     }
 
-    init(nativeOnly: Bool = false) { self.nativeOnly = nativeOnly }
+    init(nativeOnly: Bool = false, scheduler: ReaderPDFRenderScheduler = .shared) {
+        self.nativeOnly = nativeOnly
+        self.scheduler = scheduler
+    }
 
     private weak var source: PDFDocument?
-    private let scheduler = ReaderPDFRenderScheduler.shared
+    private let scheduler: ReaderPDFRenderScheduler
+    private weak var nativeDestination: PDFPage?
+    private var nativeRequest: UInt64?
     private let owner = UUID()
     private var session = UUID()
     private var generation: UInt64 = 0
     static let didTakeOver = Notification.Name("ReaderPDFPageBuffer.didTakeOver")
     private(set) var metrics = ReaderPDFRenderMetrics()
     private var committing = false
+    private var recovering: UUID?
     private var pendingPresentation: UUID?
-    var defersPosition: Bool { committing || pendingPresentation != nil || waiting != nil }
+    var defersPosition: Bool { committing || nativeRequest != nil || recovering != nil || pendingPresentation != nil || waiting != nil }
 
+    // Transfer the short-lived overlay lease across prepare → stage. A
+    // transient image is evicted immediately when its last pin goes away.
+    private var prepared: UUID?
+    private func releasePrepared() {
+        if let prepared { self.prepared = nil; scheduler.release(prepared) }
+    }
     private var waiting: UUID?
     private var speculative: [[ReaderPDFRaster]: UUID] = [:]
     // Every visible spread owns its own front and pending lease. The staging
@@ -66,8 +78,10 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         var marks: Set<ReaderPDFOverlayKey> = []
         var refresh: UUID?
         var refreshing: [ReaderPDFRaster]?
+        var refreshingMarks: Set<ReaderPDFOverlayKey> = []
     }
     private var primary = Spread()
+    private weak var recoveryView: PDFView?
     private var restoreOrigin: (() -> Void)?
     private var recovery: (spread: Spread, restore: () -> Void)?
     private var visible: [Int: Spread] = [:]
@@ -95,11 +109,14 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
 
     func cancelRequest() {
         generation &+= 1
+        releasePrepared()
+        recovering = nil
         requestedPage = nil
         pendingPresentation = nil
         if !committing {
+            nativeRequest = nil
             metrics.finish(metrics.current, .cancelled)
-            discardRecovery()
+            if recovery != nil { reject(primary, in: recoveryView, navigation: true) }
         }
         if let waiting { scheduler.release(waiting) }
         waiting = nil
@@ -119,6 +136,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
 
     private func cancelRefresh(_ spread: Spread) {
         spread.refreshing = nil
+        spread.refreshingMarks.removeAll()
         if let id = spread.refresh { spread.refresh = nil; scheduler.release(id) }
     }
 
@@ -146,6 +164,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         scheduler.close(session, owner: owner)
         session = UUID()
         source = nil
+        nativeDestination = nil
         lastIndex = nil
         lastTurn = nil
         intervals.removeAll()
@@ -157,6 +176,8 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         // immutable paper underneath may still serve the next presentation.
         let keep: Set<ReaderPDFRaster> = keepingPaper
             ? Set(visible.values.flatMap { $0.displayed ?? [] }) : []
+        // Teardown and permission changes must never reattach old content.
+        discardRecovery()
         cancelRequest()
         cancelPrefetch()
         discardBack()
@@ -258,17 +279,23 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         guard let source, let url = source.documentURL, let first = pages.first,
               let box = PDFDisplayBox(rawValue: first.box),
               let plans = plans ?? markPlans(pages, document: source) else { return nil }
-        let stable = plans.values.filter { $0.key.transient == nil }
+        // Never predict object-local appearances. For visible groups reserve
+        // every overlay, even if a PDF recording cannot be made.
+        let included = plans.values.filter { !speculative || $0.key.transient == nil }
         var recordings: [ReaderPDFOverlayKey: Data] = [:]
-        for plan in stable where scheduler.needsRecording(plan.key) {
-            recordings[plan.key] = plan.recording(box: box)
+        var remaining = min(2 * 1024 * 1024, budget)
+        for plan in included where remaining > 0 && scheduler.needsRecording(plan.key) {
+            if let recording = plan.recording(box: box), recording.count <= remaining {
+                recordings[plan.key] = recording
+                remaining -= recording.count
+            }
         }
-        return scheduler.reserve(pages, url: url, owner: owner, marks: Set(stable.map(\.key)),
+        return scheduler.reserve(pages, url: url, owner: owner, marks: Set(included.map(\.key)),
                                  speculative: speculative, replacing: replacing, recordings: recordings)
     }
 
     func prefetch(around page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
-        guard enabled, !scheduler.constrained, requestedPage == nil, let document = view.document, page.document === document,
+        guard !nativeGroup(page, in: view), enabled, !scheduler.constrained, requestedPage == nil, let document = view.document, page.document === document,
               let current = plan(page, in: view, viewport: viewport) else { return }
         let stops = stops(view, document)
         let index = document.index(for: page)
@@ -311,9 +338,88 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         }
     }
 
+    // PDFKit has no public tile-ready callback. Choose it at group entry
+    // and keep it there. A visible native destination is a navigation result,
+    // never evidence of a buffered hit or a measured first pixel.
+    private func nativeGroup(_ page: PDFPage, in view: PDFView) -> Bool {
+        guard let nativeDestination, let document = view.document, page.document === document,
+              nativeDestination.document === document,
+              let group = stops(view, document).pages(containing: document.index(for: page)) else { return false }
+        return group.contains(document.index(for: nativeDestination))
+    }
+
+    private func nativeLanding(_ page: PDFPage, in view: PDFView, finished: @escaping @MainActor @Sendable (Bool) -> Void) {
+        let token = generation
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self, weak view, weak page] in
+            Task { @MainActor in
+                guard let self, token == self.generation, let view, let page,
+                      view.window != nil, let document = view.document, !document.isLocked,
+                      page.document === document, view.documentView != nil,
+                      let indices = self.stops(view, document).pages(containing: document.index(for: page))
+                else { finished(false); return }
+                finished(view.visiblePages.contains {
+                    indices.contains(document.index(for: $0)) &&
+                        view.convert($0.bounds(for: view.displayBox), from: $0).intersects(view.bounds)
+                })
+            }
+        }
+        #if os(macOS)
+        view.layoutSubtreeIfNeeded()
+        #else
+        view.layoutIfNeeded()
+        #endif
+        CATransaction.commit()
+    }
+
+    private func routeNative(_ page: PDFPage, in view: PDFView, request: UInt64, commit: () -> Void) {
+        guard view.window != nil, let document = view.document, !document.isLocked, page.document === document else {
+            metrics.finish(request, .failed)
+            reject(primary, in: view, navigation: true)
+            return
+        }
+        let prior = view.currentPage
+        let restore = (view as? ReaderPDFViewportRestoring)?.capturePageTurnOrigin() ?? { [weak view] in
+            if let prior { view?.go(to: prior) }
+        }
+        nativeRequest = request
+        nativeDestination = page
+        cancelPrefetch()
+        discardBack()
+        if recovery == nil, primary.ticket != nil {
+            recoveryView = view
+            recovery = (primary, restore)
+            primary.layers.forEach { $0.removeFromSuperlayer() }
+            primary = Spread()
+        }
+        for spread in visible.values where spread !== recovery?.spread { retire(spread) }
+        visible.removeAll()
+        // ReaderPDFView clears prior jump state inside commit. Its nested
+        // cancelRequest must not cancel the very landing we are publishing.
+        committing = true
+        commit()
+        committing = false
+        guard nativeRequest == request else { return }
+        nativeLanding(page, in: view) { [weak self, weak view] valid in
+            guard let self, self.nativeRequest == request else { return }
+            self.nativeRequest = nil
+            self.metrics.finish(request, valid ? .native : .failed)
+            if valid {
+                self.discardRecovery()
+                NotificationCenter.default.post(name: Self.didTakeOver, object: view)
+            } else {
+                self.nativeDestination = nil
+                if self.recovery != nil { self.reject(self.primary, in: view, navigation: true) }
+                else if view?.document === document, !document.isLocked { restore() }
+            }
+        }
+    }
+
     func request(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?, commit: @escaping () -> Void) {
         // A second turn may arrive before the first CA completion. Carry the
         // last confirmed front across that cancellation, never the candidate.
+        nativeDestination = nil
         let previous = recovery
         recovery = nil
         let superseded = waiting
@@ -331,9 +437,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         let hit = pages.map(scheduler.contains) == true && plans?.values.allSatisfy { scheduler.hasOverlay($0.key) } == true
         let request = metrics.begin(mandatory: mandatory, ready: hit)
         guard !mandatory, let pages, let id = acquire(pages, replacing: superseded, plans: plans) else {
-            discardRecovery()
-            metrics.finish(request, .native)
-            commit()
+            routeNative(page, in: view, request: request, commit: commit)
             os_signpost(.end, log: readerPDFRenderLog, name: "PageRequest", signpostID: trace,
                         "native mandatory=%d", mandatory ? 1 : 0)
             return
@@ -355,13 +459,17 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
             self.requestedPage = nil
             defer { self.scheduler.release(id) }
             guard let view, view.document === page.document, view.window != nil else {
+                self.discardRecovery()
                 self.metrics.finish(request, .cancelled)
                 return
             }
             if ready && !hit {
                 self.durations = Array((self.durations + [CACurrentMediaTime() - start]).suffix(32))
             }
-            guard ready else { self.discardRecovery(); self.metrics.finish(request, .failed); return }
+            guard ready else {
+                self.routeNative(page, in: view, request: request, commit: commit)
+                return
+            }
             let origin = view.currentPage
             self.restoreOrigin = (view as? ReaderPDFViewportRestoring)?.capturePageTurnOrigin() ?? { [weak view] in
                 if let origin { view?.go(to: origin) }
@@ -382,14 +490,17 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
     func prepare(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async -> ReaderPDFPreparation {
         guard let document = view.document, page.document === document, view.window != nil,
               !document.isLocked, !Task.isCancelled else { return .failed }
+        releasePrepared()
         if nativeOnly || !enabled || view.currentSelection != nil || document.isEncrypted ||
             document.documentURL?.isFileURL != true { return .native }
-        guard let pages = plan(page, in: view, viewport: viewport) else { return .failed }
+        if nativeGroup(page, in: view) { return .native }
+        nativeDestination = nil
+        guard let pages = plan(page, in: view, viewport: viewport) else { return .native }
         guard let plans = markPlans(pages, document: document) else { return .native }
-        guard let id = acquire(pages, plans: plans) else { return .failed }
+        guard let id = acquire(pages, plans: plans) else { nativeDestination = page; return .native }
         let token = generation
         let scheduler = scheduler
-        defer { scheduler.release(id) }
+        defer { if prepared != id { scheduler.release(id) } }
         let ready: Bool = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 scheduler.whenReady(id) { continuation.resume(returning: $0) }
@@ -397,15 +508,26 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         } onCancel: {
             Task { @MainActor in scheduler.release(id) }
         }
-        guard ready, !Task.isCancelled, token == generation, view.document === document,
+        guard !Task.isCancelled, token == generation, !document.isLocked, view.document === document,
               view.window != nil else { return .failed }
+        guard ready else { nativeDestination = page; return .native }
+        if plans.values.contains(where: { $0.key.transient != nil }) {
+            releasePrepared()
+            prepared = id
+        }
         return .ready
     }
 
     func presentOpening(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async -> Bool {
         switch await prepare(page, in: view, viewport: viewport) {
         case .failed: return false
-        case .native: suspend(); return true
+        case .native:
+            suspend()
+            nativeDestination = page
+            let valid = await withCheckedContinuation { continuation in
+                nativeLanding(page, in: view) { continuation.resume(returning: $0) }
+            }
+            return valid && !Task.isCancelled
         case .ready:
             return await withCheckedContinuation { continuation in
                 present(page, in: view, viewport: viewport) { continuation.resume(returning: $0) }
@@ -414,7 +536,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
     }
 
     func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
-        guard let pages = plan(page, in: view, viewport: viewport) else { discardBack(); return }
+        guard !nativeGroup(page, in: view), let pages = plan(page, in: view, viewport: viewport) else { releasePrepared(); discardBack(); return }
         stage(pages, in: view)
     }
 
@@ -473,6 +595,24 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         let key: ReaderPDFOverlayKey
         let annotations: [PDFAnnotation]
 
+        private static func points(_ annotation: PDFAnnotation) -> [CGPoint] {
+            (annotation.quadrilateralPoints ?? []).map { value in
+                #if os(macOS)
+                value.pointValue
+                #else
+                value.cgPointValue
+                #endif
+            }
+        }
+
+        private static func appearance(_ item: PDFAnnotation) -> ReaderPDFOverlayKey.Appearance {
+            .init(identity: ObjectIdentifier(item), kind: item.type, modified: item.modificationDate,
+                  bounds: item.bounds, contents: item.contents, color: item.color.cgColor.components ?? [],
+                  fill: item.interiorColor?.cgColor.components ?? [], lineWidth: item.border?.lineWidth ?? 0,
+                  font: item.font?.fontName, fontSize: item.font?.pointSize ?? 0,
+                  ink: item.fontColor?.cgColor.components ?? [], points: points(item), stream: item.hasAppearanceStream)
+        }
+
         init?(_ annotations: [PDFAnnotation], spec: ReaderPDFRaster) {
             guard !annotations.isEmpty else { return nil }
             var signatures: [ReaderPDFOverlayKey.Mark] = []
@@ -487,16 +627,10 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
                       let rgb = annotation.color.cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
                                                                   intent: .defaultIntent, options: nil)?.components else {
                     self.annotations = annotations
-                    key = .init(paper: spec, crop: spec.sample, marks: [], transient: UUID())
+                    key = .init(paper: spec, crop: spec.sample, marks: [], transient: annotations.map(Self.appearance))
                     return
                 }
-                let quad = (annotation.quadrilateralPoints ?? []).map { value in
-                    #if os(macOS)
-                    value.pointValue
-                    #else
-                    value.cgPointValue
-                    #endif
-                }
+                let quad = Self.points(annotation)
                 let bounds = annotation.bounds
                 let width = annotation.border?.lineWidth ?? 0
                 let pixels = CGRect(x: bounds.minX * sx, y: spec.size.height - bounds.maxY * sy,
@@ -517,7 +651,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         // PDFKit records only the annotation drawing commands. No live
         // annotation, page, view or original document crosses actors.
         func recording(box: PDFDisplayBox) -> Data? {
-            guard key.transient == nil, key.marks.count <= 512 else { return nil }
+            guard annotations.count <= 512 else { return nil }
             let data = NSMutableData()
             var media = key.paper.bounds
             guard let sink = CGDataConsumer(data: data as CFMutableData),
@@ -559,6 +693,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
     }
 
     private func stage(_ pages: [ReaderPDFRaster], in view: PDFView, reusingVisibleTiles spread: Spread? = nil) {
+        defer { releasePrepared() }
         guard let host = view.documentView, let document = view.document, source === document,
               view.currentSelection == nil else { discardBack(); return }
         #if os(macOS)
@@ -631,6 +766,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
 
     private func present(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?,
                          confirmation: (@MainActor @Sendable (Bool) -> Void)?) {
+        guard nativeRequest == nil, !nativeGroup(page, in: view) else { return }
         cancelRefresh()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -638,6 +774,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         for spread in visible.values where spread !== primary { retire(spread) }
         visible.removeAll()
         if committing, recovery == nil, let restoreOrigin, primary.ticket != nil, backTicket != nil {
+            recoveryView = view
             recovery = (primary, restoreOrigin)
             primary.layers.forEach { $0.removeFromSuperlayer() }
             primary = Spread()
@@ -651,6 +788,25 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         prefetch(around: page, in: view, viewport: viewport)
     }
 
+    private func intact(_ layer: CALayer, spec: ReaderPDFRaster, plan: MarkPlan?) -> Bool {
+        guard let paper = scheduler.image(spec), (layer.contents as AnyObject?) === paper,
+              !layer.isHidden, layer.opacity == 1 else { return false }
+        let children = layer.sublayers ?? []
+        guard let plan else { return children.isEmpty }
+        let visible = plan.key.crop.intersection(spec.region)
+        if visible.isEmpty { return children.isEmpty }
+        guard children.count == 1, let mark = children.first, mark.superlayer === layer,
+              let image = scheduler.overlayImage(plan.key), (mark.contents as AnyObject?) === image,
+              !mark.isHidden, mark.opacity == 1 else { return false }
+        let crop = plan.key.crop
+        let contents = CGRect(x: (visible.minX - crop.minX) / crop.width,
+                              y: (visible.minY - crop.minY) / crop.height,
+                              width: visible.width / crop.width, height: visible.height / crop.height)
+        let expected = Self.overlayFrame(visible, core: spec.region, size: layer.bounds.size)
+        return mark.contentsRect == contents && mark.frame.insetBy(dx: -0.001, dy: -0.001).contains(expected)
+            && expected.insetBy(dx: -0.001, dy: -0.001).contains(mark.frame)
+    }
+
     private func reject(_ spread: Spread, in view: PDFView?, navigation: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -661,11 +817,32 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         let prior = recovery.spread
         guard let view, view.window != nil, let document = view.document, document === source,
               !document.isLocked, let pages = prior.displayed, let index = pages.first?.index,
-              let group = stops(view, document).pages(containing: index),
-              let plans = markPlans(pages, document: document), Set(plans.values.map(\.key)) == prior.marks
+              let group = stops(view, document).pages(containing: index)
         else { retire(prior); return }
+        let recoveryID = UUID()
+        recovering = recoveryID
+        CATransaction.setCompletionBlock { [weak self] in
+            Task { @MainActor in
+                guard let self, self.recovering == recoveryID else { return }
+                self.recovering = nil
+            }
+        }
         recovery.restore()
-        guard let host = view.documentView else { retire(prior); return }
+        // Restore the anchor even when edits make the old pixels unusable.
+        guard let host = view.documentView, view.currentSelection == nil,
+              let plans = markPlans(pages, document: document) else { retire(prior); return }
+        if Set(plans.values.map(\.key)) != prior.marks || prior.layers.count != pages.count ||
+            !zip(prior.layers, pages).allSatisfy({ intact($0, spec: $1, plan: plans[$1]) }) {
+            stage(pages, in: view)
+            retire(prior)
+            guard backTicket != nil else { return }
+            primary = Spread()
+            visible = [group.lowerBound: primary]
+            CATransaction.begin()
+            exchange(primary, in: view)
+            CATransaction.commit()
+            return
+        }
         #if os(macOS)
         guard let root = host.layer else { retire(prior); return }
         #else
@@ -707,9 +884,13 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
                 guard self.generation == token, let view, view.window != nil,
                       let document = view.document, self.source === document, !document.isLocked,
                       let host = view.documentView, let keys = spread.displayed,
-                      spread.layers.count == frames.count, keys.count == frames.count else { return }
+                      spread.layers.count == frames.count, keys.count == frames.count,
+                      view.currentSelection == nil,
+                      let plans = self.markPlans(keys, document: document),
+                      Set(plans.values.map(\.key)) == spread.marks else { return }
                 for (i, layer) in spread.layers.enumerated() {
-                    guard layer.superlayer === host.layer, layer.contents != nil, layer.frame == frames[i],
+                    guard layer.superlayer === host.layer, layer.frame == frames[i],
+                          self.intact(layer, spec: keys[i], plan: plans[keys[i]]),
                           !layer.isHidden, let page = document.page(at: keys[i].index),
                           page.rotation == keys[i].rotation, view.displayBox.rawValue == keys[i].box,
                           page.bounds(for: view.displayBox) == keys[i].bounds else { return }
@@ -776,29 +957,38 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
     }
 
     private func refreshSpread(_ spread: Spread, page: PDFPage, in view: PDFView) {
-        guard let keys = plan(page, in: view, viewport: nil, live: true) else { retire(spread); return }
+        guard !nativeGroup(page, in: view), let keys = plan(page, in: view, viewport: nil, live: true) else { retire(spread); return }
         guard let document = view.document, let plans = markPlans(keys, document: document) else {
             retire(spread)
             return
         }
-        if spread.displayed == keys, spread.marks == Set(plans.values.map(\.key)), align(spread.layers, pages: keys, in: view) { cancelRefresh(spread); return }
-        guard spread.refreshing != keys else { return }
+        if spread.displayed == keys, spread.marks == Set(plans.values.map(\.key)),
+           zip(spread.layers, keys).allSatisfy({ intact($0, spec: $1, plan: plans[$1]) }),
+           align(spread.layers, pages: keys, in: view) {
+            cancelRefresh(spread)
+            return
+        }
+        let marks = Set(plans.values.map(\.key))
+        guard spread.refreshing != keys || spread.refreshingMarks != marks else { return }
         // Pin shared tiles before relinquishing the previous subscription.
         let started = CACurrentMediaTime()
         let resident = scheduler.contains(keys)
         let previousTicket = spread.refresh
         spread.refresh = nil
         spread.refreshing = nil
+        spread.refreshingMarks.removeAll()
         let ticket = acquire(keys, replacing: previousTicket, plans: plans)
         if let previousTicket { scheduler.release(previousTicket) }
         guard let id = ticket else { retire(spread); return }
         if spread === primary, keys.contains(where: { $0.tileSize > 0 }) { cancelPrefetch() }
         spread.refreshing = keys
+        spread.refreshingMarks = marks
         spread.refresh = id
         scheduler.whenReady(id) { [weak self, weak view, weak page, weak spread] ready in
             guard let self, let spread, spread.refresh == id else { return }
             spread.refresh = nil
             spread.refreshing = nil
+            spread.refreshingMarks.removeAll()
             defer { self.scheduler.release(id) }
             guard ready else { self.retire(spread); return }
             guard let view, let page, view.window != nil, self.staged == nil, view.currentSelection == nil,

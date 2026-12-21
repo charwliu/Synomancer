@@ -44,10 +44,10 @@ struct ReaderPDFRenderMetrics {
         if outcome == .failed { failures += 1 }
         if request.mandatory { mandatory += 1; return }
         if request.ready { resident += 1 }
-        if outcome == .native || outcome == .failed {
+        if outcome == .native {
             fallbacks += 1
             if request.ready { residentFallbacks += 1 }
-        } else if request.ready { hits += 1 }
+        } else if outcome == .buffered && request.ready { hits += 1 }
     }
 }
 
@@ -221,7 +221,24 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
     let paper: ReaderPDFRaster
     let crop: CGRect
     let marks: [Mark]
-    let transient: UUID?
+    // Valid only while a live layer pins this appearance. Unlike stable
+    // markup, these entries are evicted as soon as the last lease ends.
+    struct Appearance: Hashable, Sendable {
+        let identity: ObjectIdentifier
+        let kind: String?
+        let modified: Date?
+        let bounds: CGRect
+        let contents: String?
+        let color: [CGFloat]
+        let fill: [CGFloat]
+        let lineWidth: CGFloat
+        let font: String?
+        let fontSize: CGFloat
+        let ink: [CGFloat]
+        let points: [CGPoint]
+        let stream: Bool
+    }
+    let transient: [Appearance]?
     var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
     var bytes: Int { stride * Int(crop.height) }
 }
@@ -282,6 +299,7 @@ final class ReaderPDFRenderScheduler {
     }
 
     private final class Overlay {
+        var predictor: UUID?
         var recording: Data?
         var drawing = false
         var image: CGImage?
@@ -312,7 +330,8 @@ final class ReaderPDFRenderScheduler {
     private var tick: UInt64 = 0
     private var lastService: [UUID: UInt64] = [:]
     private var weights: [UUID: @MainActor () -> Int] = [:]
-    private var ranking = false
+    private var ranking: UUID?
+    private var rankedTickets = Set<UUID>()
 
     func trackViewport(_ owner: UUID, weight: @escaping @MainActor () -> Int) {
         weights[owner] = weight
@@ -335,7 +354,28 @@ final class ReaderPDFRenderScheduler {
                 pool += key.bytes
             }
         }
+        for (key, overlay) in overlays {
+            let bytes = key.bytes + (overlay.recording?.count ?? 0)
+            if let predictor = overlay.predictor {
+                pool += bytes
+                if predictor == owner { consumed += bytes }
+            } else if overlay.pins.isEmpty && !overlay.drawing {
+                pool += bytes
+            }
+        }
         return cost == 0 || consumed + cost <= pool * weight / total
+    }
+
+    // Weighted virtual time, shared by paper and overlay work. Bound the
+    // credit of returning windows to one round. Only waiting owners advance.
+    private var serviceFloor: UInt64 = 0
+    private func recordService(_ ticket: Ticket) {
+        guard !ticket.speculative else { return }
+        let owner = ticket.owner
+        let weight = weights[owner]?() ?? 1
+        let start = max(lastService[owner] ?? 0, serviceFloor)
+        lastService[owner] = start &+ (weight > 1 ? 1 : 2)
+        serviceFloor = start
     }
 
     private struct Subscription: Sendable {
@@ -515,6 +555,8 @@ final class ReaderPDFRenderScheduler {
         overlays[key]?.image == nil && overlays[key]?.recording == nil
     }
 
+    func overlayImage(_ key: ReaderPDFOverlayKey) -> CGImage? { overlays[key]?.image }
+
     func hasOverlay(_ key: ReaderPDFOverlayKey) -> Bool { overlays[key]?.image != nil }
 
     func image(_ key: ReaderPDFRaster) -> CGImage? { entries[key]?.image }
@@ -594,7 +636,15 @@ final class ReaderPDFRenderScheduler {
             sum + (overlays[key] == nil ? key.bytes : 0) + (needsRecording(key) ? recordings[key]?.count ?? 0 : 0)
         }
         let cost = needed.reduce(overlayCost) { $0 + (entries[$1] == nil ? $1.bytes : 0) }
-        guard cost <= limit, !speculative || allowsPrediction(cost, owner: owner) else { return nil }
+        guard cost <= limit else { return nil }
+        if speculative {
+            // Do not let a newly arriving prediction displace foreground
+            // allocations for another viewport still assembling its spread.
+            guard allowsPrediction(cost, owner: owner) else { return nil }
+            if cost > 0, weights.count > 1, tickets.values.contains(where: {
+                !$0.speculative && $0.owner != owner && !complete($0)
+            }) { return nil }
+        }
         if used > limit - cost {
             for key in Array(overlays.keys) where !marks.contains(key) && used > limit - cost {
                 evictOverlay(key)
@@ -610,6 +660,8 @@ final class ReaderPDFRenderScheduler {
         tickets[id] = Ticket(keys: keys, owner: owner, extra: extra, overlays: marks, speculative: speculative, deadline: deadline)
         for key in marks {
             let entry = overlays[key] ?? Overlay()
+            if !speculative { entry.predictor = nil }
+            else if overlays[key] == nil { entry.predictor = owner }
             if needsRecording(key) { entry.recording = recordings[key] }
             entry.pins.insert(id)
             overlays[key] = entry
@@ -676,6 +728,10 @@ final class ReaderPDFRenderScheduler {
     func release(_ id: UUID) {
         guard let ticket = tickets.removeValue(forKey: id) else { return }
         ticket.timeout?.cancel()
+        if rankedTickets.remove(id) != nil && rankedTickets.isEmpty {
+            // Do not stall a new turn behind a stale queue snapshot.
+            ranking = nil
+        }
         let closed = ticket.keys.first.map { active[$0.session] == nil } ?? true
         used -= ticket.extra
         for key in ticket.overlays {
@@ -699,11 +755,13 @@ final class ReaderPDFRenderScheduler {
             for id in entry.pins {
                 guard let ticket = tickets[id], !ticket.speculative || allowPrediction else { continue }
                 if let earlier = candidate?.2,
-                   (earlier.speculative ? 1 : 0, earlier.deadline) <= (ticket.speculative ? 1 : 0, ticket.deadline) { continue }
+                   (earlier.speculative ? 1 : 0, max(serviceFloor, lastService[earlier.owner] ?? 0), earlier.deadline)
+                    <= (ticket.speculative ? 1 : 0, max(serviceFloor, lastService[ticket.owner] ?? 0), ticket.deadline) { continue }
                 candidate = (key, entry, ticket)
             }
         }
         guard let (key, entry, ticket) = candidate, let recording = entry.recording, let worker = free.popLast() else { return false }
+        recordService(ticket)
         entry.drawing = true
         Task(priority: ticket.speculative ? .utility : .userInitiated) {
             let image = await worker.drawMarkup(key, recording: recording)
@@ -727,13 +785,15 @@ final class ReaderPDFRenderScheduler {
     }
 
     private func pump(winner: UUID? = nil) {
-        guard !ranking else { return }
+        guard ranking == nil else { return }
         var winner = winner
         defer { notifyIdle() }
         while !free.isEmpty && (!constrained || free.count == workers.count) {
             let pending = entries.filter { $0.value.image == nil && $0.value.worker == nil && !$0.value.pins.isEmpty }
             let visible = pending.filter { !$0.value.demand.isEmpty }
-            if visible.isEmpty, dispatchMarkup(allowPrediction: free.count > 1 || workers.count == 1) { continue }
+            // A visible overlay may be the last blocker of an otherwise
+            // complete spread. Do not starve it behind a stream of new pages.
+            if dispatchMarkup(allowPrediction: visible.isEmpty && (free.count > 1 || workers.count == 1)) { continue }
             let candidates = visible.isEmpty ? pending : visible
             guard !visible.isEmpty || free.count > 1 || workers.count == 1 else { break }
             // Rank subscriptions, not keys. Shared work inherits its best
@@ -745,15 +805,19 @@ final class ReaderPDFRenderScheduler {
             if subscriptions.count > 1, winner.map(subscriptions.contains) != true {
                 let requests = subscriptions.compactMap { id -> Subscription? in
                     guard let ticket = tickets[id] else { return nil }
-                    return Subscription(id: id, keys: ticket.keys, served: lastService[ticket.owner] ?? 0,
+                    return Subscription(id: id, keys: ticket.keys, served: max(serviceFloor, lastService[ticket.owner] ?? 0),
                                         deadline: ticket.deadline)
                 }
                 let available = candidates.mapValues(\.order)
                 let missing = Set(entries.compactMap { $0.value.image == nil ? $0.key : nil })
-                ranking = true
+                let revision = UUID()
+                ranking = revision
+                rankedTickets = subscriptions
                 Task {
                     let id = await selector.choose(requests, available: available, missing: missing)
-                    ranking = false
+                    guard ranking == revision else { return }
+                    ranking = nil
+                    rankedTickets.removeAll(keepingCapacity: true)
                     pump(winner: id)
                 }
                 break
@@ -767,7 +831,7 @@ final class ReaderPDFRenderScheduler {
             let worker = free.remove(at: slot)
             affinity[ObjectIdentifier(worker)] = key.session
             tick &+= 1
-            lastService[ticket.owner] = tick
+            recordService(ticket)
             draws += 1
             entry.worker = Task(priority: visible.isEmpty ? .utility : .userInitiated) { [weak self] in
                 let image = await worker.draw(key, url: entry.url)

@@ -4,16 +4,37 @@ import UIKit
 #endif
 
 /// See docs/PDFRenderingImplementation.md for the standalone test commands.
-#if !os(iOS)
+#if PDF_DISPLAY_QA && os(macOS)
+@main
+private struct ReaderPDFDisplayRunner {
+    @MainActor
+    static func main() {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            do {
+                try await ReaderPDFRenderingTests.main()
+                exit(EXIT_SUCCESS)
+            } catch {
+                print("Display comparison failed", error)
+                exit(EXIT_FAILURE)
+            }
+        }
+        application.run()
+        exit(EXIT_FAILURE)
+    }
+}
+#endif
+#if !os(iOS) && !PDF_DISPLAY_QA
 @main
 #endif
 struct ReaderPDFRenderingTests {
     @MainActor
     static func main() async throws {
         #if PDF_RENDER_WINDOW && os(macOS)
-        if CommandLine.arguments.dropFirst().first == "--benchmark" {
+        if let option = CommandLine.arguments.dropFirst().first, ["--benchmark", "--paced"].contains(option) {
             precondition(CommandLine.arguments.count == 3, "Expected --benchmark fixture.pdf")
-            try await benchmark(URL(fileURLWithPath: CommandLine.arguments[2]))
+            try await benchmark(URL(fileURLWithPath: CommandLine.arguments[2]), paced: option == "--paced")
             return
         }
         #endif
@@ -107,7 +128,7 @@ struct ReaderPDFRenderingTests {
             precondition(raw[180 * image.bytesPerRow + x * 4] < 50)
             precondition(raw[380 * image.bytesPerRow + x * 4] > 200)
         }
-        try await ReaderPDFMetalTests.run([scheduler.image(left)!, scheduler.image(right)!])
+        try await ReaderPDFMetalTests.run([scheduler.image(left)!, scheduler.image(right)!], fixtureURL: url)
         scheduler.trim()
         precondition(scheduler.contains([left, right]))
         scheduler.retain([left], session: session, owner: owner)
@@ -149,6 +170,7 @@ struct ReaderPDFRenderingTests {
         await stress(document: document, url: url)
         #if PDF_RENDER_WINDOW && os(macOS)
         await windowCheck(document)
+        await windowCompetition(document, url: url)
         #elseif os(iOS)
         try await deviceCheck(document)
         #endif
@@ -202,6 +224,15 @@ struct ReaderPDFRenderingTests {
         scheduler.release(shared)
         scheduler.release(prediction)
         scheduler.release(neighbor)
+        scheduler.trim()
+        let timeout = ContinuousClock.now + .seconds(5)
+        while scheduler.used > 0 && ContinuousClock.now < timeout { await Task.yield() }
+        let foreground = scheduler.reserve([page(0)], url: url, owner: other)!
+        precondition(scheduler.reserve([page(1)], url: url, owner: owner, speculative: true) == nil)
+        try await scheduler.waitForForeground()
+        let resumed = scheduler.reserve([page(1)], url: url, owner: owner, speculative: true)!
+        scheduler.release(resumed)
+        scheduler.release(foreground)
         scheduler.close(session, owner: other)
         scheduler.close(session, owner: hidden)
         scheduler.trim()
@@ -308,10 +339,10 @@ struct ReaderPDFRenderingTests {
     /// Measure request to transaction submission, independently of PDFKit's
     /// draw callbacks. Run one fixture per process for peak RSS comparisons.
     @MainActor
-    static func benchmark(_ url: URL) async throws {
+    static func benchmark(_ url: URL, paced: Bool) async throws {
         _ = NSApplication.shared
         guard let document = PDFDocument(url: url), document.pageCount >= 298 else {
-            preconditionFailure("Expected the text-300 or scan-500 fixture")
+            preconditionFailure("The benchmark requires at least 298 pages")
         }
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1050, height: 740),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -328,8 +359,8 @@ struct ReaderPDFRenderingTests {
         view.layoutSubtreeIfNeeded()
         let buffer = ReaderPDFPageBuffer()
         defer { buffer.reset(); window.close() }
-        print(url.lastPathComponent, document.pageCount, window.backingScaleFactor, view.scaleFactor)
-        for mode in ["sequential", "jump", "reverse"] {
+        print("PDF pages", document.pageCount, window.backingScaleFactor, view.scaleFactor, "paced", paced)
+        for mode in (paced ? ["sequential"] : ["sequential", "jump", "reverse"]) {
             buffer.reset()
             var baseline = buffer.metrics
             var times: [Double] = []
@@ -344,29 +375,36 @@ struct ReaderPDFRenderingTests {
                 }
                 let page = document.page(at: spread * 2)!
                 let start = CACurrentMediaTime()
-                var synchronous = true
-                let (latency, hit): (Double, Bool) = await withCheckedContinuation { continuation in
-                    buffer.request(page, in: view, viewport: nil) {
-                        CATransaction.begin()
-                        CATransaction.setDisableActions(true)
-                        view.go(to: page)
-                        buffer.present(page, in: view, viewport: nil)
-                        CATransaction.commit()
-                        continuation.resume(returning: ((CACurrentMediaTime() - start) * 1000, synchronous))
-                    }
-                    synchronous = false
+                var latency: Double?
+                buffer.request(page, in: view, viewport: nil) {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    view.go(to: page)
+                    buffer.present(page, in: view, viewport: nil)
+                    CATransaction.commit()
+                    latency = (CACurrentMediaTime() - start) * 1000
                 }
+                let hit = latency != nil
+                while latency == nil && buffer.requestedPage != nil && CACurrentMediaTime() - start < 5 {
+                    await Task.yield()
+                }
+                guard let latency else { throw CancellationError() }
                 let layers = view.documentView?.layer?.sublayers?.filter {
                     $0.name == "ReaderPDFBufferedPage" && $0.contents != nil
                 }
                 if index >= 3 {
                     times.append(latency)
+                    if paced && !hit { print("miss spread", spread, "ms", latency) }
                     if layers?.count == 2 {
                         complete += 1
                         if hit { hits += 1 }
                     }
                 }
-                try await Task.sleep(for: mode == "jump" ? .milliseconds(8) : .milliseconds(120))
+                if paced {
+                    try await Task.sleep(for: .seconds(max(0, start + 1 - CACurrentMediaTime())))
+                } else {
+                    try await Task.sleep(for: mode == "jump" ? .milliseconds(8) : .milliseconds(120))
+                }
             }
             times.sort()
             print(mode, "P50", times[49], "P95", times[94], "P99", times[98],
@@ -375,9 +413,53 @@ struct ReaderPDFRenderingTests {
             print("N", result.total - baseline.total, "M", result.mandatory - baseline.mandatory,
                   "R", result.resident - baseline.resident, "H", result.hits - baseline.hits,
                   "F", result.fallbacks - baseline.fallbacks, "cancelled", result.cancelled - baseline.cancelled,
-                  "pending", result.current == nil ? 0 : 1)
+                  "failures", result.failures - baseline.failures, "pending", result.current == nil ? 0 : 1)
             precondition(complete == times.count, "Incomplete buffered spread")
         }
+    }
+
+    @MainActor
+    static func windowCompetition(_ document: PDFDocument, url: URL) async {
+        let ledger = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
+        var windows: [NSWindow] = []
+        var buffers: [ReaderPDFPageBuffer] = []
+        var openings: [Task<Bool, Never>] = []
+        for i in 0..<5 {
+            let window = NSWindow(contentRect: CGRect(x: 50 * i, y: 50 * i, width: 680, height: 440),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let view = PDFView(frame: window.contentView!.bounds)
+            window.contentView = view
+            view.document = i < 3 ? document : PDFDocument(url: url)!
+            view.displayMode = .twoUp
+            view.displaysAsBook = false
+            view.autoScales = false
+            view.scaleFactor = 0.5
+            window.orderFrontRegardless()
+            view.layoutSubtreeIfNeeded()
+            let buffer = ReaderPDFPageBuffer(scheduler: ledger)
+            buffers.append(buffer)
+            windows.append(window)
+            openings.append(Task { @MainActor in
+                let page = view.document!.page(at: 0)!
+                let opened = await buffer.presentOpening(page, in: view, viewport: nil)
+                let layers = view.documentView?.layer?.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" }
+                return opened && layers?.count == 2
+            })
+        }
+        for opening in openings {
+            let confirmed = await opening.value
+            precondition(confirmed)
+        }
+        precondition(ledger.used > 0 && ledger.peak <= ledger.limit)
+        for (buffer, window) in zip(buffers, windows) {
+            buffer.reset()
+            window.close()
+        }
+        let limit = ContinuousClock.now + .seconds(5)
+        while ledger.used > 0 && ContinuousClock.now < limit { await Task.yield() }
+        precondition(ledger.used == 0)
+        print("Five PDF windows opened across three sessions and drained a 96 MiB ledger. Peak bytes", ledger.peak)
     }
 
     @MainActor
@@ -414,6 +496,19 @@ struct ReaderPDFRenderingTests {
         }
         precondition(prefetches == 1)
         legacy.reset()
+        let tiny = ReaderPDFPageBuffer(scheduler: .init(limit: 1, concurrency: 1))
+        var landings = 0
+        tiny.request(first, in: view, viewport: nil) {
+            landings += 1
+            tiny.cancelRequest() // readerDidNavigate clears the previous jump
+            view.go(to: first)
+            tiny.present(first, in: view, viewport: nil)
+        }
+        precondition(tiny.defersPosition && layers().isEmpty)
+        let nativeDeadline = ContinuousClock.now + .seconds(5)
+        while tiny.defersPosition && ContinuousClock.now < nativeDeadline { await Task.yield() }
+        precondition(landings == 1 && tiny.metrics.fallbacks == 1 && tiny.metrics.hits == 0)
+        tiny.reset()
         let cancelled = Task { @MainActor in await buffer.presentOpening(first, in: view, viewport: nil) }
         cancelled.cancel()
         let staleOpening = await cancelled.value
@@ -512,6 +607,77 @@ struct ReaderPDFRenderingTests {
         while buffer.defersPosition && ContinuousClock.now < failureDeadline { await Task.yield() }
         precondition(!buffer.defersPosition && layers() == original && original.count == 2)
         precondition(buffer.metrics.failures == beforeFault.failures + 1 && buffer.metrics.hits == beforeFault.hits)
+        // A submitted B is not the rollback target until CA confirms it.
+        let middle = document.page(at: 2)!
+        let distant = document.page(at: 4)!
+        for fault in ["cancel", "widget", "detach", "overlay", "modified"] {
+            buffer.reset()
+            view.go(to: first)
+            rightPage.addAnnotation(note)
+            let background = ReaderPDFRenderScheduler.shared.backgroundOverlayDraws
+            let opened = await buffer.presentOpening(first, in: view, viewport: nil)
+            precondition(ReaderPDFRenderScheduler.shared.backgroundOverlayDraws > background)
+            let stableFront = layers()
+            precondition(opened && stableFront.count == 2)
+            buffer.refreshVisible(first, in: view)
+            precondition(stableFront.allSatisfy { $0.superlayer != nil })
+            if fault == "overlay" { middle.addAnnotation(mark) }
+            await buffer.prepare(middle, in: view, viewport: nil)
+            let before = buffer.metrics
+            CATransaction.begin()
+            buffer.request(middle, in: view, viewport: nil) {
+                view.go(to: middle)
+                buffer.present(middle, in: view, viewport: nil)
+            }
+            precondition(buffer.defersPosition && layers() != stableFront)
+            if fault == "cancel" {
+                buffer.request(distant, in: view, viewport: nil) {
+                    view.go(to: distant)
+                    buffer.present(distant, in: view, viewport: nil)
+                }
+                buffer.cancelRequest()
+            } else if fault == "widget" {
+                middle.addAnnotation(widget)
+            } else if fault == "overlay" {
+                let overlay = layers().compactMap { $0.sublayers?.first }.first
+                precondition(overlay != nil)
+                overlay?.removeFromSuperlayer()
+            } else {
+                if fault == "modified" { note.color = .purple }
+                layers().last?.removeFromSuperlayer()
+            }
+            CATransaction.commit()
+            CATransaction.flush()
+            let limit = ContinuousClock.now + .seconds(5)
+            while buffer.defersPosition && ContinuousClock.now < limit { await Task.yield() }
+            precondition(!buffer.defersPosition && view.currentPage === first)
+            if fault == "modified" {
+                precondition(layers().count == 2 && layers() != stableFront)
+            } else {
+                precondition(layers() == stableFront)
+            }
+            if fault == "overlay" { middle.removeAnnotation(mark) }
+            precondition(buffer.metrics.hits == before.hits && buffer.metrics.fallbacks == before.fallbacks)
+            precondition(buffer.metrics.failures == before.failures + (fault == "cancel" ? 0 : 1))
+            if fault == "widget" { middle.removeAnnotation(widget) }
+            // Adjacent groups may finish first. Look up the right page by
+            // geometry rather than assuming the order of async insertions.
+            let frame = layers()[1].frame
+            func ink() -> AnyObject? {
+                layers().first { $0.frame == frame }?.sublayers?.first?.contents as AnyObject?
+            }
+            let oldInk = ink()
+            precondition(oldInk != nil)
+            note.color = note.color == .blue ? .red : .blue
+            buffer.refreshVisible(first, in: view)
+            let editedDeadline = ContinuousClock.now + .seconds(5)
+            while (ink() == nil || ink() === oldInk) && ContinuousClock.now < editedDeadline {
+                await Task.yield()
+            }
+            precondition(ink() != nil && ink() !== oldInk)
+            rightPage.removeAnnotation(note)
+        }
+        buffer.reset()
         // A jump has retired the first spread. Prepare it again before testing zoom.
         await buffer.prepare(first, in: view, viewport: nil)
         view.go(to: first)
@@ -685,6 +851,8 @@ extension ReaderPDFRenderingTests {
             callbacks += 1
             native.present(first, in: view, viewport: nil)
         }
+        let nativeDeadline = ContinuousClock.now + .seconds(5)
+        while native.defersPosition && ContinuousClock.now < nativeDeadline { await Task.yield() }
         precondition(callbacks == 1 && native.metrics.mandatory == 1 && count() == 0)
         print("iPad background markup and native-only routing passed.")
         print("iPad native PDFView complete spread and continuous scroll passed.")
