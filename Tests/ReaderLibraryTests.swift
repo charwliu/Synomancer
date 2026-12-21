@@ -614,6 +614,27 @@ struct ReaderLibraryTests {
         precondition(padCloudFolder.userVisiblePath == cloudRootLabel + "/共享书库")
         precondition(appCloudInbox.userVisiblePath == cloudRootLabel + "/Synomancer/Inbox")
         precondition(localFolder.userVisiblePath == localFolder.path)
+        do {
+            let booksLabel = String(appLocalized: "Books")
+            let source = macCloudRoot.appending(path: "Books.localized", directoryHint: .isDirectory)
+            let label = ReaderBookFolder.Location(id: "test", name: "Books.localized", bookmark: Data(),
+                                                  url: source, isExternalSource: true)
+            precondition(label.displayName == booksLabel && label.name == "Books.localized")
+            let duplicate = ReaderBookFolder.Location(id: "test2", name: "Books.localized 2", bookmark: Data(),
+                                                      url: source, isExternalSource: true)
+            precondition(duplicate.displayName == booksLabel + " 2")
+            let custom = ReaderBookFolder.Location(id: "custom", name: "Books.localized", bookmark: Data())
+            precondition(custom.displayName == custom.name)
+            let listing = ReaderBookFolder.Listing(name: source.lastPathComponent, entries: [], root: source)
+            let entry = ReaderBookFolder.Entry(relativePath: "Inbox.localized/A.localized.pdf", format: .pdf)
+            let inboxLabel = String(appLocalized: "Inbox")
+            precondition(listing.displayName == booksLabel && listing.displayParent(for: entry) == inboxLabel)
+            precondition(listing.displayPath(for: entry) == [cloudRootLabel, booksLabel, inboxLabel, entry.filename].joined(separator: "/"))
+            precondition(ReaderBookFolder.drivePath(source) == "Books.localized")
+            precondition(padCloudFolder.appending(path: "Books.localized").userVisiblePath == cloudRootLabel + "/共享书库/" + booksLabel)
+            precondition("Other.localized".userVisibleFolderName(at: nil) == "Other")
+            precondition(".localized".userVisibleFolderName(at: nil) == ".localized")
+        }
         precondition(ReaderBookFolder.drivePath(macCloudRoot.appending(path: "Books")) == "Books")
         precondition(ReaderBookFolder.drivePath(padCloudFolder) == "共享书库")
         precondition(ReaderBookFolder.drivePath(appCloudInbox) == nil)
@@ -3838,7 +3859,13 @@ struct ReaderLibraryTests {
         var moves = 0
         view.scrollReadingLine(down: false) { moves += 1 }
         let above = try expect(view.positionScrollMetrics).fraction
-        try await Task.sleep(for: .milliseconds(60))
+        // Delivery is frame-coalesced. Wait for the actual post-scroll hit test,
+        // including any layout change PDFKit makes during the first frame.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while refreshedPoint != view.convert(pointer, to: page) || refreshedPoint == beforeScroll {
+            guard ContinuousClock.now < deadline else { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
         precondition(refreshedPoint == view.convert(pointer, to: page) && refreshedPoint != beforeScroll,
                      "A stationary pointer must be hit-tested in the viewport after it scrolls")
         view.scrollReadingLine(down: true) { moves += 1 }
@@ -39649,12 +39676,35 @@ struct ReaderLibraryTests {
         precondition(names.entries.allSatisfy(\.needsInspection) && cached?.entries == names.entries)
         let wrongScope = try await library.cachedBookFolderListing(location: "", scope: .inbox)
         precondition(wrongScope == nil)
+        let storage = root.appending(path: "Library")
+        let restart = ReaderLibrary(root: storage)
         try fm.removeItem(at: folder.appending(path: "Book 1.pdf"))
-        let refreshed = try await library.bookFolderListing(browsing: .all)!
+        let diskStart = clock.now
+        let restored = try await restart.cachedBookFolderListing(location: "", scope: .all)
+        let diskEnd = clock.now
+        precondition(restored?.entries == names.entries, "The first frame after restart should not enumerate files")
+        let otherScope = try await restart.cachedBookFolderListing(location: "", scope: .inbox)
+        precondition(otherScope == nil)
+        let refreshed = try await restart.bookFolderListing(browsing: .all)!
         precondition(refreshed.entries.count == 999)
-        try await library.unlinkBookFolder()
-        let revoked = try await library.cachedBookFolderListing(location: "", scope: .all)
-        precondition(revoked == nil)
+        let updated = try await ReaderLibrary(root: storage).cachedBookFolderListing(location: "", scope: .all)
+        precondition(updated?.entries == refreshed.entries)
+        let file = try await restart.folderPreviewURL("", .all)
+        let isolated = try await ReaderLibrary(root: root.appending(path: "Other")).folderPreviewURL("", .all)
+        precondition(file != isolated)
+        try Data("broken".utf8).write(to: file)
+        let recovery = ReaderLibrary(root: storage)
+        let invalid = try await recovery.cachedBookFolderListing(location: "", scope: .all)
+        precondition(invalid == nil)
+        let recovered = try await recovery.bookFolderListing(browsing: .all)
+        precondition(recovered?.entries == refreshed.entries)
+        try await recovery.unlinkBookFolder()
+        let revoked = try await recovery.cachedBookFolderListing(location: "", scope: .all)
+        precondition(revoked == nil && !fm.fileExists(atPath: file.path))
+        try await recovery.linkBookFolder(folder)
+        let reauthorized = try await ReaderLibrary(root: storage).cachedBookFolderListing(location: "", scope: .all)
+        precondition(reauthorized == nil)
+        print("PASS restart", diskStart.duration(to: diskEnd), "corruption fallback, revocation and reauthorization")
         print("PASS 1000 local filenames, eager", start.duration(to: scan), "browse", scan.duration(to: reopen),
               "cached", reopen.duration(to: end), "scope isolation, refresh and revocation")
     }

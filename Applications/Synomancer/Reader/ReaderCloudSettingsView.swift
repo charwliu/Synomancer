@@ -124,7 +124,7 @@ struct ReaderCloudSettingsView: View {
                     }
                     Button("Disconnect") { removingBookSource = source }
                 } label: {
-                    Text(verbatim: source.name)
+                    Text(verbatim: source.displayName)
                     if let url = source.url {
                         Text(verbatim: url.userVisiblePath).textSelection(.enabled)
                     }
@@ -136,7 +136,8 @@ struct ReaderCloudSettingsView: View {
                 }
                 ForEach(cloud.pendingBookSources, id: \.self) { path in
                     VStack(alignment: .leading) {
-                        Text(verbatim: path.isEmpty ? "iCloud Drive" : "iCloud Drive/" + path)
+                        let components = path.split(separator: "/").map { String($0).userVisibleFolderName(at: nil) }
+                        Text(verbatim: ([String(appLocalized: "iCloud Drive")] + components).joined(separator: "/"))
                         Button("在此设备上选择并授权同一目录…") {
                             renewingBookSourceID = nil
                             requestedDrivePath = path

@@ -1244,7 +1244,7 @@ actor ReaderLibrary {
         let bookmark = try ReaderBookFolder.bookmark(for: folder, writable: true)
         if let existing {
             try database.authorizeExternalBookSource(existing, bookmark: bookmark)
-            bookFolders[existing.id] = nil
+            discardFolderPreviews(location: existing.id)
         } else {
             let names = Set(categories.map { $0.name.lowercased() }).union(["inbox"])
             let stem = folder.lastPathComponent
@@ -1260,7 +1260,7 @@ actor ReaderLibrary {
 
     func removeBookCategory(_ id: UUID) throws {
         try store().removeCategory(id)
-        bookFolders[id.uuidString] = nil
+        discardFolderPreviews(location: id.uuidString)
     }
 
     private func containingLocation(_ url: URL, in locations: [ReaderBookFolder.Location]) throws -> ReaderBookFolder.Location? {
@@ -5578,7 +5578,7 @@ actor ReaderLibrary {
             try checkShelf(review)
             try database.renewShelfBookmark(review.bookmark, writable: review.writable)
         }
-        bookFolders[""] = nil
+        discardFolderPreviews(location: "")
     }
 
     private func checkPrimaryLocation(_ folder: URL, siblingInbox: URL? = nil) throws {
@@ -5602,7 +5602,7 @@ actor ReaderLibrary {
         let bookmark = try ReaderBookFolder.bookmark(for: folder, writable: writable)
         if writable { try ReaderBookFolder.withInbox(in: folder) { _ in } }
         try database.setBookFolderBookmark(bookmark, keepFiles: sameFolder, writable: writable)
-        bookFolders[""] = nil
+        discardFolderPreviews(location: "")
     }
 
     func bookFolderLocation() throws -> URL? {
@@ -5614,7 +5614,7 @@ actor ReaderLibrary {
 
     func unlinkBookFolder() throws {
         try store().setBookFolderBookmark(nil, keepFiles: false)
-        bookFolders[""] = nil
+        discardFolderPreviews(location: "")
     }
 
     private func revisionReference(_ id: String, scope: ReaderBookGeneration) throws -> ReaderBookFolder.Reference? {
@@ -6486,12 +6486,86 @@ actor ReaderLibrary {
         return book
     }
 
+    // Local, disposable names only. Grants, file identities and download status never come from disk.
+    private struct FolderNames: Codable {
+        static let byteLimit = 8 * 1024 * 1024
+        let source: Data
+        let paths: [String]
+
+        static func source(for folder: FolderAccess) throws -> Data {
+            let roots = [folder.access.url.path, folder.siblingInbox?.path ?? ""]
+            let digest = Data(SHA256.hash(data: folder.bookmark))
+            return Data(SHA256.hash(data: digest + (try JSONEncoder().encode(roots))))
+        }
+    }
+
+    func folderPreviewURL(_ location: String, _ scope: ReaderBookFolder.ListingScope) throws -> URL {
+        // A snapshot actor has a fixed library root and no partition property.
+        // Use the same account key for that actor and the shared settings actor.
+        let library = try customRoot ?? root()
+        let base = try FileManager.default.url(
+            for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let key = try JSONEncoder().encode([library.standardizedFileURL.path, location, scope.rawValue])
+        let name = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+        return base.appending(path: "Synomancer/FolderNames-v1", directoryHint: .isDirectory)
+            .appending(path: name + ".json", directoryHint: .notDirectory)
+    }
+
+    private func discardFolderPreviews(location: String) {
+        if let old = bookFolders.removeValue(forKey: location) {
+            folderPreviews.removeAll { $0.grant == old.grant }
+        }
+        for scope in ReaderBookFolder.ListingScope.allCases {
+            try? FileManager.default.removeItem(at: folderPreviewURL(location, scope))
+        }
+    }
+
+    private func saveFolderNames(_ listing: ReaderBookFolder.Listing, folder: FolderAccess,
+                                 scope: ReaderBookFolder.ListingScope) throws {
+        let url = try folderPreviewURL(folder.location, scope)
+        let names = try FolderNames(source: FolderNames.source(for: folder), paths: listing.entries.map(\.relativePath))
+        let data = try JSONEncoder().encode(names)
+        guard data.count <= FolderNames.byteLimit else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+
+    private func folderRegistration(_ location: String, database: ReaderDatabase) throws -> (Bool, [String: String]) {
+        let writable = try location.isEmpty ? database.inboxEnabled() : database.categoryLocations().contains { $0.id == location && $0.writable }
+        return (writable, writable ? try database.inboxPaths(pending: false) : [:])
+    }
+
     // Only a display snapshot. Never use a previous grant or skip a fresh directory scan.
     func cachedBookFolderListing(location: String, scope: ReaderBookFolder.ListingScope) throws -> ReaderBookFolder.Listing? {
-        guard let folder = bookFolders[location],
-              let preview = folderPreviews.first(where: { $0.grant == folder.grant && $0.scope == scope }),
-              try linkedBookFolder(location)?.grant == folder.grant else { return nil }
-        return preview.listing
+        guard let folder = try linkedBookFolder(location) else { return nil }
+        if let preview = folderPreviews.first(where: { $0.grant == folder.grant && $0.scope == scope }) {
+            return preview.listing
+        }
+        guard let url = try? folderPreviewURL(location, scope),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= FolderNames.byteLimit,
+              let data = try? Data(contentsOf: url),
+              let names = try? JSONDecoder().decode(FolderNames.self, from: data),
+              names.source == (try FolderNames.source(for: folder)) else { return nil }
+        let (writable, paths) = try folderRegistration(location, database: store())
+        var listing = ReaderBookFolder.Listing(name: folder.access.url.lastPathComponent, entries: [],
+                                               root: folder.access.url, siblingInbox: folder.siblingInbox, writable: writable)
+        var seen = Set<String>()
+        for path in names.paths {
+            try Task.checkCancellation()
+            guard !path.utf8.contains(0),
+                  path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
+                  let format = ReaderFormat(rawValue: (path as NSString).pathExtension.lowercased()),
+                  seen.insert(path).inserted else { return nil }
+            let entry = ReaderBookFolder.Entry(relativePath: path, format: format, bookmark: folder.bookmark,
+                                               location: location, needsInspection: true,
+                                               expectedFingerprint: paths[ReaderBookFolder.Reference(location, path).key])
+            guard scope.includes(entry) else { return nil }
+            listing.entries.append(entry)
+        }
+        return listing
     }
 
     func inspectBookFolderEntry(_ entry: ReaderBookFolder.Entry) async throws -> ReaderBookFolder.Entry {
@@ -6555,8 +6629,7 @@ actor ReaderLibrary {
             guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         }
         guard let folder = try linkedBookFolder(location) else { return nil }
-        let writable = try location.isEmpty ? database.inboxEnabled() : database.categoryLocations().contains { $0.id == location && $0.writable }
-        let paths = writable ? try database.inboxPaths(pending: false) : [:]
+        let (writable, paths) = try folderRegistration(location, database: database)
         var listing = try await folder.access.coordinatedRead { url, checkCancellation in
             var result = try ReaderBookFolder.list(in: url, siblingInbox: folder.siblingInbox,
                                                    browsing: scope, checkCancellation: checkCancellation)
@@ -6594,6 +6667,10 @@ actor ReaderLibrary {
             try await resumeInboxPublications(&listing, pending: pending, folder: folder, partition: partition)
         }
         if let scope, bookFolders[location]?.grant == folder.grant {
+            let previous = folderPreviews.first { $0.grant == folder.grant && $0.scope == scope }
+            if previous?.listing.entries.elementsEqual(listing.entries, by: { $0.relativePath == $1.relativePath }) != true {
+                try? saveFolderNames(listing, folder: folder, scope: scope)
+            }
             folderPreviews.removeAll { $0.grant == folder.grant && $0.scope == scope }
             folderPreviews.insert(.init(grant: folder.grant, scope: scope, listing: listing), at: 0)
             if folderPreviews.count > 3 { folderPreviews.removeLast() }

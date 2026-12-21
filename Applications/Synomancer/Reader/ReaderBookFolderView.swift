@@ -49,7 +49,7 @@ struct ReaderBookFolderView: View {
             if let listing {
                 VStack(spacing: 0) {
                     HStack {
-                        Label(scope == .inbox ? String(appLocalized: "收件箱") : listing.name, systemImage: "folder")
+                        Label(scope == .inbox ? String(appLocalized: "收件箱") : listing.displayName, systemImage: "folder")
                             .font(.headline)
                             .lineLimit(1)
                         Spacer()
@@ -234,7 +234,7 @@ struct ReaderBookFolderView: View {
             .accessibilityLabel(entry.title)
             Text(entry.title).lineLimit(2).font(.headline)
             if !entry.parent.isEmpty {
-                Text(entry.parent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: listing.displayParent(for: entry)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             HStack(spacing: 5) {
                 selectionButton(entry, in: listing)

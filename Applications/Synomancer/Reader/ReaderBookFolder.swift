@@ -77,7 +77,16 @@ enum ReaderBookFolder {
         var writable = true
         var isExternalSource = false
         var siblingInbox: URL?
-        var displayName: String { id.isEmpty ? String(appLocalized: "Inbox") : name }
+        var displayName: String {
+            if id.isEmpty { return String(appLocalized: "Inbox") }
+            guard isExternalSource else { return name }
+            // A second source with the same name gets a numeric suffix at import.
+            if let raw = url?.lastPathComponent, raw.hasSuffix(".localized"), name.hasPrefix(raw + " "),
+               Int(name.dropFirst(raw.count + 1)) != nil {
+                return raw.userVisibleFolderName(at: url) + name.dropFirst(raw.count)
+            }
+            return name.userVisibleFolderName(at: url)
+        }
         var destination: URL? { id.isEmpty ? siblingInbox ?? url?.appending(path: "Inbox") : url }
     }
 
@@ -300,7 +309,7 @@ enum ReaderBookFolder {
         let message: String
     }
 
-    enum ListingScope: String, Hashable {
+    enum ListingScope: String, Hashable, CaseIterable {
         case all, books, inbox
 
         func includes(_ entry: Entry) -> Bool {
@@ -320,6 +329,18 @@ enum ReaderBookFolder {
         var writable = false
         var moveIssues = [MoveIssue]()
         var unresolved = 0
+
+        var displayName: String { name.userVisibleFolderName(at: root) }
+
+        func displayParent(for entry: Entry) -> String {
+            let parent = entry.parent
+            guard parent.contains(".localized") else { return parent }
+            var folder = root
+            return parent.split(separator: "/").map { component in
+                folder = folder?.appending(component: String(component), directoryHint: .isDirectory)
+                return String(component).userVisibleFolderName(at: folder)
+            }.joined(separator: "/")
+        }
 
         // Display only. File operations must validate every component with file(_:in:siblingInbox:).
         func displayPath(for entry: Entry) -> String {
