@@ -288,6 +288,7 @@ struct ReaderLibraryView: View {
     @State private var editingEditions: ReaderBook?
     @State private var editionSwitch: (bookID: String, request: UUID)?
     @State private var snapshot = ReaderLibrarySnapshot()
+    @State private var bookList = ReaderBookList()
     @State private var snapshotLibrary: ReaderLibrary?
     @State private var snapshotRevision: UUID?
     @State private var snapshotRequest = UUID()
@@ -396,21 +397,7 @@ struct ReaderLibraryView: View {
         let library: ReaderLibrary
     }
 
-    private enum Shelf: Hashable {
-        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, knowledge, para, collection(String)
-        case bookFolder(String?)
-        case syncFolder(ReaderBookFolder.ListingScope)
-
-        var bookFolderSelection: (location: String?, scope: ReaderBookFolder.ListingScope)? {
-            switch self {
-            case .bookFolder(let location): (location, .all)
-            case .syncFolder(let scope): ("", scope)
-            default: nil
-            }
-        }
-
-        var isBookFolder: Bool { bookFolderSelection != nil }
-    }
+    private typealias Shelf = ReaderBookList.Shelf
 
     private enum BookInspectorSection: Hashable { case details, ai }
 
@@ -431,19 +418,7 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private enum Sort: String, CaseIterable {
-        case recent, added, title, author, manual
-
-        var name: String {
-            switch self {
-            case .recent: String(appLocalized: "Recently Read")
-            case .added: String(appLocalized: "Recently Added")
-            case .title: String(appLocalized: "Title")
-            case .author: String(appLocalized: "Author")
-            case .manual: String(appLocalized: "Manual")
-            }
-        }
-    }
+    private typealias Sort = ReaderBookList.Sort
 
     private var sort: Sort {
         get { activeCollection == nil ? librarySort : collectionSort }
@@ -732,7 +707,7 @@ struct ReaderLibraryView: View {
         .onChange(of: collections.map(\.id)) { _, ids in
             if let activeCollection, !ids.contains(activeCollection) { filter = .all }
         }
-        .onChange(of: visibleBooks.map(\.id)) { _, visible in
+        .onChange(of: visibleList.ids) { _, visible in
             selectedBooks.formIntersection(visible)
             if filter != .notes, let inspectedBookID, !visible.contains(inspectedBookID) {
                 self.inspectedBookID = nil
@@ -927,6 +902,7 @@ struct ReaderLibraryView: View {
         inspectorSection = .details
         showsLibraryInspector = false
         snapshot = ReaderLibrarySnapshot()
+        bookList = ReaderBookList()
         snapshotLibrary = nil
         selectingBooks = false
         selectedBooks.removeAll()
@@ -1371,7 +1347,7 @@ struct ReaderLibraryView: View {
             if let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision {
                 ReaderBookFolderView(library: library, location: shelf.location, scope: shelf.scope,
                                      categories: bookFolderLocations, thumbnails: thumbnails,
-                                     booksByID: Dictionary(snapshot.books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+                                     snapshot: snapshot,
                                      query: query, formatFilter: formatFilter,
                                      openSettings: openAppSettings, openDirect: { book in
                     guard account == cloud.libraryRevision else { return }
@@ -1682,7 +1658,7 @@ struct ReaderLibraryView: View {
                     Menu("Add to Collection") {
                         ForEach(collections) { collection in
                             Button(collection.name) {
-                                let order = visibleBooks.map(\.id).filter(ids.contains)
+                                let order = visibleList.ids.filter(ids.contains)
                                 perform { try await ReaderLibrary.shared.addBooks(order, to: collection.id) }
                             }
                         }
@@ -1855,7 +1831,7 @@ struct ReaderLibraryView: View {
         guard let collectionID = activeCollection, item.collectionID == collectionID,
               let bookID, !selectingBooks,
               let placement = ReaderCollectionOrder.Placement(dragging: item.bookID, onto: bookID,
-                                                               displayed: visibleBooks.map(\.id)) else { return false }
+                                                               displayed: visibleList.ids) else { return false }
         sort = .manual
         perform { try await ReaderLibrary.shared.moveBook(item.bookID, to: placement, in: collectionID) }
         return true
@@ -2139,43 +2115,12 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private var visibleBooks: [ReaderBook] {
-        guard filter?.isBookFolder != true, !organizing else { return [] }
-        var members: [String: Data] = [:]
-        if let collection = activeCollection {
-            for entry in snapshot.entries where entry.collectionID == collection {
-                members[entry.bookID] = entry.position
-            }
-        }
-        return snapshot.books.filter { book in
-            guard (book.removedAt != nil) == (filter == .deleted),
-                  formatFilter.isEmpty || book.format.rawValue == formatFilter,
-                  !downloadedOnly || snapshot.localBooks.contains(book.id),
-                  query.isEmpty || book.title.localizedStandardContains(query)
-                    || book.author.localizedStandardContains(query) else { return false }
-            switch filter {
-            case .reading: return book.status == .reading
-            case .ebooks: return book.format != .pdf
-            case .pdf: return book.format == .pdf
-            case .wantToRead: return book.status == .wantToRead
-            case .finished: return book.status == .finished
-            case .downloaded: return snapshot.localBooks.contains(book.id)
-            case .collection: return members[book.id] != nil
-            default: return true
-            }
-        }.sorted { lhs, rhs in
-            switch sort {
-            case .recent: return (lhs.lastReadAt ?? lhs.addedAt, lhs.id) > (rhs.lastReadAt ?? rhs.addedAt, rhs.id)
-            case .added: return (lhs.addedAt, lhs.id) > (rhs.addedAt, rhs.id)
-            case .title: return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-            case .author: return lhs.author.localizedStandardCompare(rhs.author) == .orderedAscending
-            case .manual:
-                let left = members[lhs.id] ?? Data()
-                let right = members[rhs.id] ?? Data()
-                return left == right ? lhs.id < rhs.id : left.lexicographicallyPrecedes(right)
-            }
-        }
+    private var visibleList: ReaderBookList.Result {
+        bookList.visible(in: snapshot, filter: filter, sort: sort, query: query,
+                         formatFilter: formatFilter, downloadedOnly: downloadedOnly)
     }
+
+    private var visibleBooks: [ReaderBook] { visibleList.books }
 
     private func beginCollectionCreation() {
         libraryExpanded = true

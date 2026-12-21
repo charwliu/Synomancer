@@ -7,7 +7,7 @@ struct ReaderBookFolderView: View {
     let scope: ReaderBookFolder.ListingScope
     let categories: [ReaderBookFolder.Location]
     let thumbnails: Bool
-    let booksByID: [String: ReaderBook]
+    let snapshot: ReaderLibrarySnapshot
     let query: String
     let formatFilter: String
     let openSettings: () -> Void
@@ -223,7 +223,7 @@ struct ReaderBookFolderView: View {
     }
 
     private func folderCard(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
-        let book = entry.fingerprint.flatMap { booksByID[$0] }
+        let book = entry.fingerprint.flatMap { snapshot.book(id: $0) }
         return VStack(alignment: .leading, spacing: 7) {
             Button { openEntry(entry, in: listing) } label: {
                 FolderCover(library: library, listing: listing, entry: entry, book: book)

@@ -492,6 +492,9 @@ enum ReaderBookFolder {
         // Only the dedicated revision lookup should see those files.
         var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
         if !revisions { options.insert(.skipsHiddenFiles) }
+        // Browsing needs names only. Let the enumerator strip the root once instead
+        // of standardizing and splitting every absolute path in a large library.
+        if scope != nil { options.insert(.producesRelativePathURLs) }
         var keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
         if scope == nil { keys.insert(.ubiquitousItemDownloadingStatusKey) }
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
@@ -500,16 +503,30 @@ enum ReaderBookFolder {
                                                          options: options)
         else { throw Failure.unavailable }
         let prefix = folder.standardizedFileURL.pathComponents
+        let excludeInbox = siblingInbox != nil || scope == .books
         var entries = [Entry]()
         for case let file as URL in files {
             try checkCancellation()
+            if scope != nil, excludeInbox || scope == .inbox, file.hasDirectoryPath, files.level == 1 {
+                let isInbox = file.lastPathComponent == "Inbox"
+                if (excludeInbox && isInbox) || (scope == .inbox && !isInbox) {
+                    files.skipDescendants()
+                    continue
+                }
+            }
             guard let format = ReaderFormat(rawValue: file.pathExtension.lowercased()),
                   let values = try? file.resourceValues(forKeys: keys),
                   values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            let path = file.standardizedFileURL.pathComponents
-            guard path.starts(with: prefix), path.count > prefix.count else { continue }
-            let relative = path.dropFirst(prefix.count).joined(separator: "/")
-            if (siblingInbox != nil || scope == .books) && relative.hasPrefix("Inbox/") { continue }
+            let relative: String
+            let candidate = scope == nil ? nil : file.relativePath
+            if let candidate, !candidate.hasPrefix("/") {
+                relative = candidate
+            } else {
+                let path = file.standardizedFileURL.pathComponents
+                guard path.starts(with: prefix), path.count > prefix.count else { continue }
+                relative = path.dropFirst(prefix.count).joined(separator: "/")
+            }
+            if excludeInbox && relative.hasPrefix("Inbox/") { continue }
             if scope == .inbox && !relative.hasPrefix("Inbox/") { continue }
             entries.append(.init(relativePath: relative, format: format,
                                  requiresDownload: scope == nil && placeholder(file), needsInspection: scope != nil))

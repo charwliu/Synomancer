@@ -1124,16 +1124,148 @@ struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
 }
 
 struct ReaderLibrarySnapshot: Sendable {
-    var books: [ReaderBook] = []
+    private(set) var listRevision = UUID()
+    private(set) var availabilityRevision = UUID()
+    var books: [ReaderBook] = [] {
+        didSet {
+            listRevision = UUID()
+            bookIndex = BookIndex()
+        }
+    }
     var collections: [ReaderCollection] = []
-    var entries: [ReaderCollectionEntry] = []
+    var entries: [ReaderCollectionEntry] = [] { didSet { listRevision = UUID() } }
     var bookmarks: [ReaderBookmark] = []
-    var localBooks: Set<String> = []
+    var localBooks: Set<String> = [] { didSet { availabilityRevision = UUID() } }
     var localOriginals: Set<String> = []
     var linkedOriginals: Set<String> = []
     var booksWithRemovableFiles: Set<String> = []
     var cloudBooks: Set<String> = []
     var hasRecoveredNotes = false
+
+    // Snapshot copies share offsets until their books diverge. Never retain a
+    // second copy of each book or build the index just to render a folder list.
+    final class BookIndex: Sendable {
+        @MainActor fileprivate var offsets: [String: Int]?
+    }
+    private(set) var bookIndex = BookIndex()
+
+    @MainActor
+    func book(id: String) -> ReaderBook? {
+        if bookIndex.offsets == nil {
+            var offsets = [String: Int](minimumCapacity: books.count)
+            // Match the previous first-wins behavior for duplicate IDs.
+            for i in books.indices.reversed() { offsets[books[i].id] = i }
+            bookIndex.offsets = offsets
+        }
+        guard let offset = bookIndex.offsets?[id] else { return nil }
+        return books[offset]
+    }
+}
+
+// One result per window. Toolbar, grid, inspector and selection must agree on book order.
+@MainActor
+final class ReaderBookList {
+    enum Shelf: Hashable {
+        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, knowledge, para, collection(String)
+        case bookFolder(String?)
+        case syncFolder(ReaderBookFolder.ListingScope)
+
+        var bookFolderSelection: (location: String?, scope: ReaderBookFolder.ListingScope)? {
+            switch self {
+            case .bookFolder(let location): (location, .all)
+            case .syncFolder(let scope): ("", scope)
+            default: nil
+            }
+        }
+
+        var isBookFolder: Bool { bookFolderSelection != nil }
+    }
+
+    enum Sort: String, CaseIterable {
+        case recent, added, title, author, manual
+
+        var name: String {
+            switch self {
+            case .recent: String(appLocalized: "Recently Read")
+            case .added: String(appLocalized: "Recently Added")
+            case .title: String(appLocalized: "Title")
+            case .author: String(appLocalized: "Author")
+            case .manual: String(appLocalized: "Manual")
+            }
+        }
+    }
+
+    final class Result {
+        let books: [ReaderBook]
+        let ids: [String]
+
+        init(_ books: [ReaderBook]) {
+            self.books = books
+            ids = books.map(\.id)
+        }
+    }
+
+    private struct Key: Equatable {
+        let revision: UUID
+        let availability: UUID?
+        let filter: Shelf?
+        let sort: Sort
+        let query: String
+        let format: String
+        let locale: Locale
+    }
+
+    private var cached: (key: Key, result: Result)?
+
+    func visible(in snapshot: ReaderLibrarySnapshot, filter: Shelf?, sort: Sort, query: String,
+                 formatFilter: String, downloadedOnly: Bool) -> Result {
+        guard filter?.isBookFolder != true, filter != .knowledge, filter != .para else {
+            cached = nil
+            return Result([])
+        }
+        // File monitoring changes availability independently of book metadata.
+        let needsAvailability = downloadedOnly || filter == .downloaded
+        let key = Key(revision: snapshot.listRevision,
+                      availability: needsAvailability ? snapshot.availabilityRevision : nil,
+                      filter: filter, sort: sort, query: query, format: formatFilter, locale: .current)
+        if let cached, cached.key == key { return cached.result }
+        var members: [String: Data] = [:]
+        if case .collection(let collection) = filter {
+            for entry in snapshot.entries where entry.collectionID == collection {
+                members[entry.bookID] = entry.position
+            }
+        }
+        let books = snapshot.books.filter { book in
+            guard (book.removedAt != nil) == (filter == .deleted),
+                  formatFilter.isEmpty || book.format.rawValue == formatFilter,
+                  !needsAvailability || snapshot.localBooks.contains(book.id),
+                  query.isEmpty || book.title.localizedStandardContains(query)
+                    || book.author.localizedStandardContains(query) else { return false }
+            switch filter {
+            case .reading: return book.status == .reading
+            case .ebooks: return book.format != .pdf
+            case .pdf: return book.format == .pdf
+            case .wantToRead: return book.status == .wantToRead
+            case .finished: return book.status == .finished
+            case .collection: return members[book.id] != nil
+            default: return true
+            }
+        }.sorted { lhs, rhs in
+            switch sort {
+            case .recent: return (lhs.lastReadAt ?? lhs.addedAt, lhs.id) > (rhs.lastReadAt ?? rhs.addedAt, rhs.id)
+            case .added: return (lhs.addedAt, lhs.id) > (rhs.addedAt, rhs.id)
+            case .title: return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            case .author: return lhs.author.localizedStandardCompare(rhs.author) == .orderedAscending
+            case .manual:
+                let left = members[lhs.id] ?? Data()
+                let right = members[rhs.id] ?? Data()
+                return left == right ? lhs.id < rhs.id : left.lexicographicallyPrecedes(right)
+            }
+        }
+        let result = Result(books)
+        cached = (key, result)
+        return result
+    }
 }
 
 struct ReaderCloudProgress: Equatable, Sendable {

@@ -306,6 +306,10 @@ struct ReaderLibraryTests {
             try await checkBackupAfterPermanentDeletion(root: root.appending(path: "Closed Backup"), first: first, second: second)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--book-list" {
+            checkBookList()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -39647,6 +39651,135 @@ struct ReaderLibraryTests {
         print("PASS read-only shelf renewal, expired bookmark, per-file state, stale preview, rollback, upgrade and retained reading history")
     }
 
+    @MainActor
+    private static func checkBookList() {
+        let list = ReaderBookList()
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        var snapshot = ReaderLibrarySnapshot(books: [
+            ReaderBook(id: "a", format: .epub, bytes: 1, addedAt: date, title: "Book 10", author: "Adams"),
+            ReaderBook(id: "b", format: .pdf, bytes: 1, addedAt: date, title: "Book 2", author: "Brown")
+        ])
+        func show(_ shelf: ReaderBookList.Shelf = .all, sort: ReaderBookList.Sort = .title,
+                  query: String = "", format: String = "", local: Bool = false) -> ReaderBookList.Result {
+            list.visible(in: snapshot, filter: shelf, sort: sort, query: query, formatFilter: format, downloadedOnly: local)
+        }
+        let titles = show()
+        precondition(titles.ids == ["b", "a"] && show() === titles)
+        snapshot.localBooks.insert("a")
+        precondition(show() === titles)
+        precondition(show(local: true).ids == ["a"])
+        snapshot.localBooks.insert("b")
+        precondition(show(local: true).ids == ["b", "a"])
+        precondition(show().ids == ["b", "a"])
+        precondition(show(sort: .author).ids == ["a", "b"])
+        precondition(show(query: "brown").ids == ["b"])
+        precondition(show(query: "Book", format: "epub").ids == ["a"])
+        precondition(show(query: "Book", format: "pdf").ids == ["b"])
+        precondition(show(.downloaded).ids == ["b", "a"])
+        snapshot.localBooks.remove("a")
+        precondition(show(.downloaded).ids == ["b"])
+        snapshot.entries = [
+            ReaderCollectionEntry(collectionID: "c", bookID: "a", order: 1, orderKey: Data([1])),
+            ReaderCollectionEntry(collectionID: "c", bookID: "b", order: 2, orderKey: Data([2]))
+        ]
+        precondition(show(.collection("c"), sort: .manual).ids == ["a", "b"])
+        snapshot.entries[0].orderKey = Data([3])
+        precondition(show(.collection("c"), sort: .manual).ids == ["b", "a"])
+        precondition(show(.collection("other"), sort: .manual).ids.isEmpty)
+        precondition(show(.reading).ids.isEmpty)
+        snapshot.books[0].status = .reading
+        precondition(show(.reading).ids == ["a"])
+        snapshot.books[0].removedAt = date
+        precondition(show(.reading).ids.isEmpty && show(.deleted).ids == ["a"])
+        precondition(show(.bookFolder(nil)).ids.isEmpty && show(.para).ids.isEmpty)
+        precondition(show().ids == ["b"])
+        snapshot = ReaderLibrarySnapshot()
+        precondition(show().ids.isEmpty)
+
+        var books = [ReaderBook]()
+        for index in 0..<3000 {
+            let title = "Book " + String((index * 7919) % 3000)
+            books.append(ReaderBook(id: String(index), format: .pdf, bytes: 1, addedAt: date, title: title, author: ""))
+        }
+        snapshot = ReaderLibrarySnapshot(books: books)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = show()
+        let first = clock.now
+        precondition(result.ids.count == 3000 && result.books.first?.title == "Book 0")
+        for _ in 0..<20 { precondition(show() === result) }
+        print("PASS 3000 books, title sort", start.duration(to: first), "20 reused reads", first.duration(to: clock.now),
+              "search, formats, downloads, membership order, status, removal and snapshot replacement")
+
+        checkFolderBookLookup(snapshot)
+    }
+
+    @MainActor
+    private static func checkFolderBookLookup(_ snapshot: ReaderLibrarySnapshot) {
+        // Compare identical visible cards across repeated folder view updates.
+        let ids = snapshot.books.suffix(24).map(\.id)
+        let clock = ContinuousClock()
+        let start = clock.now
+        for _ in 0..<20 {
+            let legacy = Dictionary(snapshot.books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for id in ids { precondition(legacy[id]?.id == id) }
+        }
+        let indexed = clock.now
+        for _ in 0..<20 {
+            for id in ids { precondition(snapshot.book(id: id)?.id == id) }
+        }
+        let end = clock.now
+        precondition(snapshot.book(id: "missing") == nil)
+
+        var copy = snapshot
+        copy.localBooks.insert("0")
+        precondition(copy.bookIndex === snapshot.bookIndex)
+        let first = snapshot.books[0]
+        var duplicate = first
+        duplicate.title = "Later duplicate"
+        copy.books.append(duplicate)
+        precondition(copy.bookIndex !== snapshot.bookIndex && copy.book(id: first.id) == first)
+        copy.books.removeFirst()
+        precondition(copy.book(id: first.id) == duplicate)
+        copy.books.reverse()
+        precondition(copy.book(id: first.id) == duplicate && snapshot.book(id: first.id) == first)
+        copy.books.removeAll()
+        precondition(copy.book(id: first.id) == nil)
+        print("PASS folder lookup, 3000 books, 20 updates x 24 cards, rebuilt", start.duration(to: indexed),
+              "indexed including first lookup", indexed.duration(to: end), "copy isolation, duplicates and removal")
+    }
+
+    private static func checkScopedFolderScan(in root: URL) throws {
+        let fm = FileManager.default
+        let folder = root.appending(path: "Books # %25", directoryHint: .isDirectory)
+        let books = ["Other/Inbox/中文 #? %2F.PDF", "Other/Volume 2.epub", "Other/Volume 10.epub"]
+        let inbox = ["Inbox/One.pdf", "Inbox/Two.epub"]
+        for path in books + inbox + [".hidden.pdf", ".private/Hidden.pdf", "Other/Ignore.txt"] {
+            let file = folder.appending(path: path, directoryHint: .notDirectory)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        try fm.createSymbolicLink(at: folder.appending(path: "Alias.pdf"),
+                                  withDestinationURL: folder.appending(path: books[0]))
+        var allVisits = 0
+        let all = try ReaderBookFolder.list(in: folder, browsing: .all) { allVisits += 1 }
+        let eager = try ReaderBookFolder.list(in: folder) {}
+        precondition(all.entries.map(\.id) == eager.entries.map(\.id))
+        precondition(Set(all.entries.map(\.id)) == Set(books + inbox))
+        for entry in all.entries {
+            let expected = folder.appending(path: entry.relativePath, directoryHint: .notDirectory)
+            precondition(all.url(for: entry)?.path == expected.path && fm.fileExists(atPath: expected.path))
+        }
+        var bookVisits = 0
+        let main = try ReaderBookFolder.list(in: folder, browsing: .books) { bookVisits += 1 }
+        precondition(main.entries.map(\.id) == books && bookVisits == allVisits - inbox.count)
+        var inboxVisits = 0
+        let incoming = try ReaderBookFolder.list(in: folder, browsing: .inbox) { inboxVisits += 1 }
+        precondition(incoming.entries.map(\.id) == inbox && inboxVisits <= allVisits - books.count)
+        print("PASS relative paths, scoped traversal, nested Inbox, hidden files and symlinks",
+              "visits", allVisits, bookVisits, inboxVisits)
+    }
+
     private static func checkFolderBrowsing(in root: URL) async throws {
         let fm = FileManager.default
         let folder = root.appending(path: "Source")
@@ -39758,6 +39891,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkLinkedBookFolder(in root: URL) async throws {
+        try checkScopedFolderScan(in: root.appending(path: "Scoped"))
         try await checkFolderBrowsing(in: root.appending(path: "Browse"))
         try await checkFolderCoverReuse(in: root.appending(path: "Covers"))
         try await checkShelfRenewal(in: root.appending(path: "Renewal"))
