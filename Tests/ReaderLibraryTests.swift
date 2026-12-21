@@ -23359,7 +23359,26 @@ struct ReaderLibraryTests {
                 }
             }
         }
-        print("PASS EPUB whitespace normalization and bidirectional UTF-16 source offsets")
+        var builder = ReaderEPUBTextBuilder()
+        precondition(builder.finish().paragraph(containing: 0) == nil)
+        for (index, value) in ["甲📖", "two", "三"].enumerated() {
+            try builder.append(value, at: [index], preservingWhitespace: false)
+            builder.finishParagraph()
+        }
+        let text = builder.finish()
+        precondition(text.paragraphs == [0..<3, 4..<7, 8..<9])
+        for offset in 0...text.length {
+            let expected = text.paragraphs.first { $0.contains(offset) }
+            precondition(text.paragraph(containing: offset) == expected)
+            for end in offset...text.length {
+                let range = offset..<end
+                let clipped = text.paragraphs.filter { $0.upperBound > offset && $0.lowerBound < end }
+                    .map { $0.clamped(to: range) }
+                precondition(text.paragraphs(in: range) == clipped)
+            }
+        }
+        precondition(text.translationText(in: 1..<6) == "📖\ntw")
+        print("PASS EPUB whitespace normalization, paragraph lookup and bidirectional UTF-16 source offsets")
     }
 
     private static func checkNativeEPUBSharedStylesheets(in root: URL) throws {

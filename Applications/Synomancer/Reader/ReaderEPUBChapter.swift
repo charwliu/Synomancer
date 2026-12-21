@@ -321,7 +321,7 @@ struct ReaderEPUBChapter: Sendable {
     func word(at offset: Int, in bounds: Range<Int>? = nil) -> Range<Int>? {
         let limits = bounds ?? 0..<text.length
         guard limits.contains(offset) else { return nil }
-        let paragraph = text.paragraphs.first { $0.contains(offset) }?.clamped(to: limits) ?? limits
+        let paragraph = text.paragraph(containing: offset)?.clamped(to: limits) ?? limits
         var language: String?
         if var path = text.sourcePoint(at: offset, affinity: .after)?.path {
             while language == nil {

@@ -904,12 +904,10 @@ final class ReaderEPUBLayout {
             }
         }
         let source = chapter.text.string as NSString
-        let paragraphs = chapter.text.paragraphs
         let links = chapter.links(overlapping: visible)
         var blocks: [AccessibilityBlock] = []
         func appendParagraphs(in content: Range<Int>) -> Bool {
-            let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > content.lowerBound }
-            for paragraph in paragraphs[start...] {
+            for paragraph in chapter.text.paragraphs(endingAfter: content.lowerBound) {
                 if paragraph.lowerBound >= content.upperBound { break }
                 let paragraphRange = paragraph.clamped(to: content)
                 let runs = accessibilityTextRuns(in: paragraphRange, links: links)

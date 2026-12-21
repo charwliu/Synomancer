@@ -99,8 +99,26 @@ struct ReaderEPUBText: Sendable {
         return ReaderTranslationText.text(string, paragraphs: paragraphs(in: range))
     }
 
+    // Paragraphs are ordered and disjoint. Skip the chapter prefix without
+    // copying it, including when the offset falls between two paragraphs.
+    func paragraphs(endingAfter offset: Int) -> ArraySlice<Range<Int>> {
+        var lower = 0
+        var upper = paragraphs.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if paragraphs[middle].upperBound <= offset { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return paragraphs[lower...]
+    }
+
+    func paragraph(containing offset: Int) -> Range<Int>? {
+        guard let first = paragraphs(endingAfter: offset).first, first.contains(offset) else { return nil }
+        return first
+    }
+
     func paragraphs(in range: Range<Int>) -> [Range<Int>] {
-        paragraphs.drop(while: { $0.upperBound <= range.lowerBound })
+        paragraphs(endingAfter: range.lowerBound)
             .prefix(while: { $0.lowerBound < range.upperBound })
             .map { $0.clamped(to: range) }
     }
