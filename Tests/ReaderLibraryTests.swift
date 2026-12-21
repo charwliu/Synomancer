@@ -23526,6 +23526,7 @@ struct ReaderLibraryTests {
           p { margin: 0; font-size: 18px; }
           #stanza > span { display: block; }
           #stanza > span:nth-child(even) { text-indent: 1em; }
+          #stanza em { text-indent: 0px; }
           #stanza > span:nth-child(-n + 2) > em:only-child { font-style: italic; }
           #stanza > span:nth-last-child(1) { text-indent: 50px; }
           #story { text-indent: 20px; }
@@ -23533,8 +23534,8 @@ struct ReaderLibraryTests {
           #control > span:last-child { font-size: 45px; }
         </style></head><body>
           <p id="stanza"><span id="one">First line.</span>
-          <span id="two"><em>Second</em> line.</span><span id="three">Third line.</span>
-          <span id="four">Fourth line.</span><script>unused</script></p>
+          <span id="two"><em>Second</em> line.</span><span id="three"><em>Third</em> line.</span>
+          <span id="four"><em>Fourth</em> line.</span><script>unused</script></p>
           <p id="story">A wide estuary stretches across the valley, where the reeds rustle and the last boat drifts towards the harbour.</p>
           <p id="control"><span id="plain">Plain line.</span><script>unused</script></p>
         </body></html>

@@ -263,6 +263,11 @@ struct ReaderEPUBTypography {
 
         // Inline font and language changes keep the enclosing paragraph's metrics.
         var paragraphs: [ParagraphKey: CTParagraphStyle] = [:]
+        // Reflowable text often alternates between a few inline styles. Keep the
+        // lookup bounded even in chapters with many distinct authored styles.
+        var recentAttributes: [(style: Style, mode: ReaderEPUBWritingMode, paragraph: CTParagraphStyle,
+                                values: [NSAttributedString.Key: Any])] = []
+        var nextSlot = 0
         func textAttributes(for style: Style, mode: ReaderEPUBWritingMode,
                             enclosing: Style? = nil) -> [NSAttributedString.Key: Any] {
             let paragraph = enclosing ?? style
@@ -276,10 +281,24 @@ struct ReaderEPUBTypography {
                 resolved = Self.paragraph(key, appearance: appearance)
                 if paragraphs.count < 128 { paragraphs[key] = resolved }
             }
+            if !chapter.fixedMarkup, let cached = recentAttributes.first(where: {
+                $0.paragraph === resolved && $0.mode == mode && $0.style == style
+            }) {
+                return cached.values
+            }
             var attributes = Self.attributes(for: style, mode: mode, appearance: appearance, paragraph: resolved,
                                              fonts: &fontCache, embedded: &embedded)
             if style.direction != paragraph.direction, style.direction != .natural {
                 attributes[.init(kCTWritingDirectionAttributeName as String)] = [style.direction.rawValue]
+            }
+            if !chapter.fixedMarkup {
+                let entry = (style, mode, resolved, attributes)
+                if recentAttributes.count < 4 {
+                    recentAttributes.append(entry)
+                } else {
+                    recentAttributes[nextSlot] = entry
+                    nextSlot = (nextSlot + 1) % recentAttributes.count
+                }
             }
             return attributes
         }
