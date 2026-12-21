@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mode=${1:-mac}
 out=.build/PDFRenderingTestsQA
 mkdir -p "$out"
-sources=(Applications/Synomancer/Reader/ReaderPDF{Rendering,PageLayout,PageBuffer,LegacyPageBuffer}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
+sources=(Applications/Synomancer/Reader/ReaderPDF{Presentation,Rendering,PageLayout,PageBuffer,LegacyPageBuffer}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
 case "$mode" in
     mac)
         flags=(-D PDF_RENDER_WINDOW)
@@ -16,7 +16,7 @@ case "$mode" in
         ;;
     simulator) sdk=iphonesimulator; target=arm64-apple-ios18.0-simulator ;;
     device-build) sdk=iphoneos; target=arm64-apple-ios18.0 ;;
-    *) echo "Usage: $0 [mac [--benchmark FILE | --paced FILE | --compare-offscreen --stream-pages --compare-pdf FILE | --compare-display [--stream-pages] [--compare-pdf FILE [--export-frame PATH]] [--three-first]] | simulator [UDID] | device-build]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mac [--benchmark FILE | --paced FILE | --compare-offscreen --stream-pages --compare-pdf FILE | --compare-display [--stream-pages] [--compare-pdf FILE [--export-frame PATH]] [--three-first] [--screen INDEX] [--follow-display | --low-input]] | simulator [UDID] | device-build]" >&2; exit 2 ;;
 esac
 
 app="$out/$sdk/PDFRenderQA.app"

@@ -1162,27 +1162,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let nativePanWasEnabled: Bool
         let spread: SpreadSlide?
     }
-    // Drop missed refreshes instead of queuing stale offsets on a busy main actor.
-    @MainActor
-    private final class PageTurnClock: NSObject {
-        private let stream = AsyncStream<CFTimeInterval>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        @objc private func tick(_ link: CADisplayLink) { stream.continuation.yield(link.targetTimestamp) }
-
-        func run(_ update: (CFTimeInterval) -> Bool) async {
-            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-            link.add(to: .main, forMode: .common)
-            defer { link.invalidate(); stream.continuation.finish() }
-            for await time in stream.stream {
-                if Task.isCancelled || !update(time) { return }
-            }
-        }
-    }
-
     private var pageTurnDrag: PageTurnDrag?
     private var pageTurnSettle: Task<Void, Never>?
     private var spreadSlideProgress: CGFloat = 0
     private var spreadSlideRequestedProgress: CGFloat = 0
     private var spreadPreparationTask: Task<Void, Never>?
+    private var dragDirty = false
+    private var dragFrameTask: Task<Void, Never>?
     private var spreadCatchUpTask: Task<Void, Never>?
     var isDraggingPageTurn: Bool { pageTurnDrag != nil }
     var usesSpreadPageTurns: Bool { continuousReadingMode == .twoUp }
@@ -2911,25 +2897,15 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard observesPositionScroll, window != nil else { return }
         scrollFrames.schedule()
         guard scrollTask == nil else { return }
-        // Display links can stop ticking when a window is occluded. Fit and
-        // restore must still run, so use the screen rate as a work budget.
-        #if os(macOS)
-        let fps = window?.screen?.maximumFramesPerSecond ?? 60
-        #else
-        let fps = window?.windowScene?.screen.maximumFramesPerSecond ?? 60
-        #endif
-        let interval = Duration.seconds(1.0 / Double(fps > 0 ? fps : 60))
         scrollTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                let deadline = ContinuousClock.now.advanced(by: interval)
-                guard self?.updateScrollFrame() == true else { return }
-                try? await Task.sleep(until: deadline, clock: .continuous)
+            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] target in
+                self?.updateScrollFrame(at: target) == true
             }
         }
     }
 
-    private func updateScrollFrame() -> Bool {
-        let frame = scrollFrames.next(at: CACurrentMediaTime())
+    private func updateScrollFrame(at target: CFTimeInterval) -> Bool {
+        let frame = scrollFrames.next(at: target)
         if !frame.redraw { scrollTask = nil }
         publishScrollFrame(redraw: frame.redraw, capture: frame.capture)
         return frame.redraw
@@ -3548,7 +3524,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private func catchUpSpreadSlide(_ spread: SpreadSlide) {
         let started = CACurrentMediaTime()
         spreadCatchUpTask = Task { [weak self] in
-            await PageTurnClock().run { [weak self] time in
+            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] time in
                 guard let self else { return false }
                 let fraction = min(1, max(0, (time - started) / 0.08))
                 spreadSlideProgress = CGFloat(fraction) * spreadSlideRequestedProgress
@@ -3580,6 +3556,22 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let progress = min(1, max(0, distance / (drag.spread?.travel ?? drag.viewportSize.width)))
         spreadSlideRequestedProgress = progress
         guard spreadPreparationTask == nil, spreadCatchUpTask == nil else { return }
+        dragDirty = true
+        guard dragFrameTask == nil else { return }
+        dragFrameTask = Task { [weak self] in
+            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] _ in
+                guard let self else { return false }
+                guard dragDirty else { dragFrameTask = nil; return false }
+                dragDirty = false
+                applyDragProgress()
+                return true
+            }
+        }
+    }
+
+    private func applyDragProgress() {
+        guard let drag = pageTurnDrag, pageTurnSettle == nil else { return }
+        let progress = spreadSlideRequestedProgress
         if let spread = drag.spread {
             spreadSlideProgress = progress
             spread.move(progress, in: self)
@@ -3590,6 +3582,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     func settlePageTurnDrag(completing: Bool, turned: @escaping (ReaderPDFPageTurnViewport) -> Void) {
         guard let drag = pageTurnDrag, pageTurnSettle == nil else { return }
+        dragFrameTask?.cancel()
+        dragFrameTask = nil
         spreadCatchUpTask?.cancel()
         spreadCatchUpTask = nil
         if completing, let preparation = spreadPreparationTask {
@@ -3614,7 +3608,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
         let releaseTime = CACurrentMediaTime()
         pageTurnSettle = Task { [weak self] in
-            await PageTurnClock().run { [weak self] time in
+            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] time in
                 guard let self, let drag = pageTurnDrag else { return false }
                 let elapsed = max(0, time - releaseTime) / duration
                 if elapsed >= 1 {
@@ -3641,6 +3635,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard let drag = pageTurnDrag else { return }
         spreadPreparationTask?.cancel()
         spreadPreparationTask = nil
+        dragFrameTask?.cancel()
+        dragFrameTask = nil
         spreadCatchUpTask?.cancel()
         spreadCatchUpTask = nil
         pageTurnSettle?.cancel()

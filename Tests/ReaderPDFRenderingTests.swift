@@ -29,8 +29,69 @@ private struct ReaderPDFDisplayRunner {
 @main
 #endif
 struct ReaderPDFRenderingTests {
+    private static func checkPresentationBudget() {
+        typealias Budget = ReaderPDFPresentationBudget
+        var budget = Budget()
+        func publish() -> Budget.Reservation {
+            let token = budget.reserve()!
+            precondition(budget.blocked == .acquiring && budget.slot(for: token) != nil)
+            precondition(budget.publish(token))
+            return token
+        }
+        let a = publish(), b = publish()
+        precondition(budget.completed(a.id) && !budget.completed(a.id))
+        precondition(budget.completed(b.id) && budget.blocked == .presentation)
+        precondition(!budget.end(a.id, .unobserved) && !budget.end(a.id, .presented(0)))
+        precondition(budget.reserve() == nil && budget.end(b.id, .discarded))
+        precondition(!budget.end(b.id, .presented(2)))
+        let c = publish()
+        budget.invalidate()
+        precondition(budget.blocked == .presentation && budget.end(a.id, .presented(1)))
+        precondition(c.generation != budget.generation && budget.end(c.id, .presented(2)))
+        for _ in 0..<2 {
+            let frame = publish()
+            precondition(budget.end(frame.id, .presented(3)))
+        }
+        precondition(budget.blocked == .gpu && budget.completed(c.id))
+        let stale = budget.reserve()!
+        budget.invalidate(screenChanged: true)
+        let replacement = budget.reserve()!
+        budget.cancel(stale)
+        precondition(!budget.publish(stale) && budget.publish(replacement))
+        budget.retire()
+        precondition(budget.outstanding.isEmpty && budget.blocked == .retired)
+        precondition(!budget.end(replacement.id, .presented(4)) && budget.completed(replacement.id))
+
+        budget = Budget()
+        let approved = 0.007...0.010
+        for i in 0...60 { budget.observe(1 + Double(i) / 120) }
+        precondition(budget.limit == 2)
+        for i in 0..<60 { budget.observe(2 + Double(i) / 120, approvedPeriod: approved) }
+        precondition(budget.limit == 2)
+        budget.observe(2.5, approvedPeriod: approved)
+        precondition(budget.limit == 3)
+        let first = publish(), second = publish(), third = publish()
+        for i in 1...30 { budget.observe(2.5 + Double(i) / 60, approvedPeriod: approved) }
+        precondition(budget.limit == 2 && budget.outstanding.count == 3)
+        precondition(budget.completed(first.id) && budget.end(first.id, .presented(4)))
+        precondition(budget.reserve() == nil && budget.end(second.id, .discarded))
+        let pending = budget.reserve()!
+        budget.cancel(pending)
+        precondition(budget.blocked == nil && !budget.publish(pending))
+        precondition(budget.end(third.id, .presented(5)))
+        budget = Budget(experimentalLimit: 3)
+        _ = publish()
+        _ = publish()
+        let revoked = budget.reserve()!
+        budget.resetCadence()
+        precondition(budget.reservation == nil && !budget.publish(revoked))
+        precondition(Budget(pool: 2, experimentalLimit: 3).limit == 2)
+        print("PDF presentation budget, reordered callbacks, stale leases, retirement and cadence passed.")
+    }
+
     @MainActor
     static func main() async throws {
+        checkPresentationBudget()
         #if PDF_RENDER_WINDOW && os(macOS)
         if let option = CommandLine.arguments.dropFirst().first, ["--benchmark", "--paced"].contains(option) {
             precondition(CommandLine.arguments.count == 3, "Expected --benchmark fixture.pdf")

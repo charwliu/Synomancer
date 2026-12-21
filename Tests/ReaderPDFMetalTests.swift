@@ -152,24 +152,6 @@ final class ReaderPDFMetalTests {
 }
 
 #if !targetEnvironment(simulator)
-// Visible-window experiment. Keep drawable acquisition off the main actor.
-// The layer configuration is fixed before the acquisition queue is started.
-private final class ReaderDrawableSource: @unchecked Sendable {
-    struct Lease: @unchecked Sendable { let drawable: CAMetalDrawable }
-    private let layer: CAMetalLayer
-    private let queue = DispatchQueue(label: "PDFRenderQA.nextDrawable", qos: .userInitiated)
-
-    init(_ layer: CAMetalLayer) { self.layer = layer }
-
-    func next() async -> Lease? {
-        await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                autoreleasepool { continuation.resume(returning: layer.nextDrawable().map(Lease.init)) }
-            }
-        }
-    }
-}
-
 extension ReaderPDFMetalTests {
     @MainActor private final class Timing {
         var submit: [Double] = []
@@ -178,6 +160,11 @@ extension ReaderPDFMetalTests {
         var gpu: [Double] = []
         var ready: [Double] = []
         var submitted: [Double] = []
+        var shown: [Int: Double] = [:]
+        var gpuEnd: [Int: Double] = [:]
+        var waits: [Double] = []
+        var commits: [Double] = []
+        var dropped = 0
         var returned = 0
         var completed = 0
         var failed = 0
@@ -189,6 +176,18 @@ extension ReaderPDFMetalTests {
                 return [0.50, 0.95, 0.99].map { p in
                     String(format: "%.3f", sorted[Int(ceil(Double(sorted.count) * p)) - 1] * 1000)
                 }.joined(separator: "/")
+            }
+            let delays = shown.compactMap { index, time in
+                gpuEnd[index].map { time - $0 }
+            }
+            let fps = Double(max(0, shown.count - 1)) / max(0.001, (shown.values.max() ?? 0) - (shown.values.min() ?? 0))
+            let older = commits.enumerated().map { index, commit in
+                shown.filter { $0.key < index + 10 && $0.value > commit }.count
+            }
+            if !commits.isEmpty {
+                print("PDF_QUEUE", label, "wait_ms", summary(waits), "gpu_to_display_ms", summary(delays),
+                      "max_older", older.max() ?? 0, "fps", String(format: "%.2f", fps),
+                      "dropped", dropped, "unobserved", commits.count - shown.count - dropped)
             }
             print("PDF_DISPLAY", label, "frames", submit.count, "submit_ms", summary(submit),
                   "acquire_ms", summary(acquire), "gpu_ms", summary(gpu), "presented", presented.count, "display_ms", summary(presented),
@@ -321,6 +320,12 @@ extension ReaderPDFMetalTests {
         view.wantsLayer = true
         window.level = .floating
         window.center()
+        if let index = CommandLine.arguments.firstIndex(of: "--screen") {
+            guard let value = CommandLine.arguments.dropFirst(index + 1).first, let number = Int(value),
+                  NSScreen.screens.indices.contains(number) else { throw CancellationError() }
+            let bounds = NSScreen.screens[number].visibleFrame
+            window.setFrameOrigin(.init(x: bounds.midX - window.frame.width / 2, y: bounds.midY - window.frame.height / 2))
+        }
         window.orderFrontRegardless()
         defer { window.close() }
         window.displayIfNeeded()
@@ -341,7 +346,37 @@ extension ReaderPDFMetalTests {
         let size = CGSize(width: 1024 / scale, height: 512 / scale)
         let frame = CGRect(x: floor(root.bounds.midX - size.width / 2), y: floor(root.bounds.midY - size.height / 2),
                            width: size.width, height: size.height)
-        print("PDF_DISPLAY device", device.name, "scale", scale, "target input 120 Hz, P50/P95/P99")
+        let args = CommandLine.arguments
+        let hz = args.contains("--follow-display") ? 0 : args.contains("--low-input") ? 40 : 120
+        let ticks = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let display = ReaderPDFDisplayClock()
+        weak var activePresenter: ReaderPDFMetalPresenter?
+        let clock = Task {
+            await display.run(in: window) { time in
+                guard !display.stalled else { ticks.continuation.finish(); return false }
+                activePresenter?.refresh(target: time)
+                ticks.continuation.yield(time)
+                return true
+            }
+        }
+        if hz != 0 { clock.cancel() }
+        defer { clock.cancel(); ticks.continuation.finish() }
+        var iterator = ticks.stream.makeAsyncIterator()
+        func pace(_ start: Double) async throws {
+            if hz == 0 {
+                let now = CACurrentMediaTime()
+                while let target = await iterator.next(isolation: MainActor.shared) {
+                    if target > now { return }
+                }
+                throw CancellationError()
+            }
+            let remaining = 1.0 / Double(hz) - (CACurrentMediaTime() - start)
+            if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+        }
+        #if os(macOS)
+        print("PDF_DISPLAY screen", window.screen?.localizedName ?? "unknown", window.screen?.maximumFramesPerSecond ?? 0)
+        #endif
+        print("PDF_DISPLAY device", device.name, "scale", scale, "input Hz (0=display)", hz, "P50/P95/P99")
         let paper = CALayer()
         paper.frame = frame
         paper.isGeometryFlipped = !root.isGeometryFlipped
@@ -383,8 +418,9 @@ extension ReaderPDFMetalTests {
         }
         baseline.report("CA")
         paper.removeFromSuperlayer()
-        let order = CommandLine.arguments.contains("--three-first") ? [3, 2] : [2, 3]
-        for count in order {
+        var order = [(2, 2, 3), (3, 2, 3), (3, 3, 3), (3, 2, 2)]
+        if args.contains("--three-first") { order.reverse() }
+        for (count, limit, slots) in order {
             let layer = CAMetalLayer()
             layer.device = device
             layer.frame = frame
@@ -402,13 +438,11 @@ extension ReaderPDFMetalTests {
             #endif
             // Render straight into the drawable, no private output copies.
             let probe = try ReaderPDFMetalTests(device: device, images: images, slots: 0)
-            try await probe.measure(layer, stream: stream)
+            let presenter = ReaderPDFMetalPresenter(layer: layer, window: window, queue: probe.queue,
+                                                   slots: slots, experimentalLimit: limit == 3 ? 3 : nil)
+            activePresenter = presenter
+            try await probe.measure(layer, stream: stream, presenter: presenter, limit: limit, slots: slots, pace: pace)
         }
-    }
-
-    private static func pace(_ start: Double) async throws {
-        let remaining = 1.0 / 120 - (CACurrentMediaTime() - start)
-        if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
     }
 
     private static func upload(_ images: [CGImage], device: MTLDevice) throws -> [MTLTexture] {
@@ -470,55 +504,81 @@ extension ReaderPDFMetalTests {
         print("PDF_STREAM_PASS 100 spreads, 52428800 pixels, including seam and marker")
     }
 
-    private func measure(_ layer: CAMetalLayer, stream: PageStream?) async throws {
-        let source = ReaderDrawableSource(layer)
+    private func measure(_ layer: CAMetalLayer, stream: PageStream?, presenter: ReaderPDFMetalPresenter,
+                         limit: Int, slots: Int, pace: (Double) async throws -> Void) async throws {
+        defer { presenter.retire() }
         let timing = Timing()
+        let label = "Metal-pool\(layer.maximumDrawableCount)-limit\(limit)-slots\(slots)"
+        presenter.onDiscard = { id in
+            timing.returned += 1
+            if id > 10 { timing.dropped += 1 }
+        }
+        presenter.onRetire = { missing in
+            if missing > 0 { print("PDF_QUEUE retired", label, "unobserved", missing, "completed", timing.completed) }
+        }
+        // An already cancelled release must not seal the next interaction.
+        let cancelled = Task { @MainActor in
+            try await presenter.submit(phase: .landing) { _, _, _ in
+                preconditionFailure("Encoded a cancelled landing")
+            } completed: { _, _, _ in } presented: { _ in }
+        }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("Accepted a cancelled landing")
+        } catch is CancellationError {}
+        // Each slot owns its uploaded textures until the GPU callback.
+        var resources = [[MTLTexture]?](repeating: nil, count: slots)
         for i in 0..<110 {
             let start = CACurrentMediaTime()
             let pair = try await stream?.next(i)
             let ready = CACurrentMediaTime()
-            guard let lease = await source.next(), let command = queue.makeCommandBuffer() else {
-                throw CancellationError()
-            }
-            let encoding = CACurrentMediaTime()
-            if i >= 10 { timing.acquire.append(encoding - ready) }
-            // A fresh pair per upload. The command buffer retains the GPU
-            // resources until completion, so a new frame cannot overwrite them.
-            let upload = try pair.map { try Self.upload($0, device: queue.device) }
-            encode(UInt32(i + 256), to: lease.drawable.texture, command: command, tiles: upload)
-            lease.drawable.addPresentedHandler { drawable in
-                let time = drawable.presentedTime
-                Task { @MainActor in
-                    timing.returned += 1
-                    if i >= 10, time >= start { timing.presented.append(time - start) }
+            var used = -1
+            let phase: ReaderPDFMetalPresenter.Phase = i == 0 ? .progress : (i == 109 ? .landing : .discrete)
+            let frame = try await presenter.submit(phase: phase) { slot, texture, command in
+                precondition(resources[slot] == nil)
+                used = slot
+                resources[slot] = try pair.map { try Self.upload($0, device: queue.device) } ?? inputs
+                encode(UInt32(i + 256), to: texture, command: command, tiles: resources[slot])
+            } completed: { begin, end, success in
+                resources[used] = nil
+                timing.completed += 1
+                if !success { timing.failed += 1 }
+                if i >= 10, end > begin, begin > 0 {
+                    timing.gpu.append(end - begin)
+                    timing.gpuEnd[i] = end
+                }
+            } presented: { time in
+                timing.returned += 1
+                if i >= 10 {
+                    timing.presented.append(time - start)
+                    timing.shown[i] = time
                 }
             }
-            command.addCompletedHandler { finished in
-                let duration = finished.gpuEndTime - finished.gpuStartTime
-                let ok = finished.status == .completed
-                Task { @MainActor in
-                    timing.completed += 1
-                    if !ok { timing.failed += 1 }
-                    if i >= 10, duration > 0 { timing.gpu.append(duration) }
-                }
-            }
-            command.present(lease.drawable)
-            command.commit()
+            precondition(frame.older < limit)
             if i >= 10 {
-                let end = CACurrentMediaTime()
-                timing.submit.append(end - encoding)
-                timing.submitted.append(end - start)
+                timing.waits.append(frame.admitted - ready)
+                timing.acquire.append(frame.acquired - frame.admitted)
+                timing.submit.append(CACurrentMediaTime() - frame.acquired)
+                timing.submitted.append(frame.committed - start)
+                timing.commits.append(frame.committed)
                 if pair != nil { timing.ready.append(ready - start) }
             }
-            try await Self.pace(start)
+            try await pace(start)
         }
-        let limit = ContinuousClock.now + .seconds(3)
-        while (timing.returned < 110 || timing.completed < 110) && ContinuousClock.now < limit {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while (timing.returned < 110 || timing.completed < 110) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        print("PDF_DISPLAY drawable callbacks", timing.returned, "of 110")
-        timing.report("Metal-\(layer.maximumDrawableCount)")
-        guard timing.completed == 110, timing.failed == 0 else { throw CancellationError() }
+        do {
+            _ = try await presenter.submit(phase: .progress) { _, _, _ in
+                preconditionFailure("Progress overwrote a final frame")
+            } completed: { _, _, _ in } presented: { _ in }
+            preconditionFailure("Accepted progress after release")
+        } catch is CancellationError {}
+        timing.report(label)
+        guard timing.completed == 110, timing.returned == 110, timing.failed == 0, !timing.shown.isEmpty,
+              resources.allSatisfy({ $0 == nil }) else { throw CancellationError() }
     }
 }
 #endif

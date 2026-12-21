@@ -1,0 +1,403 @@
+import QuartzCore
+#if os(macOS)
+import AppKit
+typealias ReaderPDFWindow = NSWindow
+#else
+import UIKit
+typealias ReaderPDFWindow = UIWindow
+#endif
+
+/// A clock lives only for the duration of a burst. A stalled display link
+/// (e.g. an occluded window) must not strand a final position or a rollback.
+@MainActor
+final class ReaderPDFDisplayClock: NSObject {
+    private let ticks = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private var lastTick = CACurrentMediaTime()
+    private(set) var stalled = false
+
+    @objc private func tick(_ link: CADisplayLink) {
+        stalled = false
+        lastTick = CACurrentMediaTime()
+        ticks.continuation.yield(link.targetTimestamp)
+    }
+
+    func run(in window: ReaderPDFWindow?, _ update: (Double) -> Bool) async {
+        let selector = #selector(tick(_:))
+        #if os(macOS)
+        let link = window?.displayLink(target: self, selector: selector)
+        #else
+        let link: CADisplayLink?
+        if #available(iOS 27, *) {
+            link = window?.windowScene?.displayLink(target: self, selector: selector)
+        } else {
+            link = window?.windowScene?.screen.displayLink(withTarget: self, selector: selector)
+        }
+        #endif
+        link?.add(to: .main, forMode: .common)
+        let watchdog = Task {
+            while !Task.isCancelled {
+                try await Task.sleep(for: .milliseconds(250))
+                let now = CACurrentMediaTime()
+                if now - lastTick >= 0.25 {
+                    stalled = true
+                    ticks.continuation.yield(now)
+                }
+            }
+        }
+        defer {
+            watchdog.cancel()
+            link?.invalidate()
+            ticks.continuation.finish()
+        }
+        for await target in ticks.stream {
+            if Task.isCancelled || !update(target) { return }
+        }
+    }
+}
+
+/// One per viewport. Frame IDs never restart on a navigation or screen change.
+/// The GPU and presentation callbacks may arrive in either order.
+struct ReaderPDFPresentationBudget {
+    struct Reservation: Equatable {
+        let id: UInt64
+        let generation: UInt64
+    }
+
+    enum Result { case presented(Double), discarded, unobserved }
+    enum Block { case retired, acquiring, gpu, presentation }
+
+    let pool: Int
+    private(set) var limit: Int
+    private(set) var generation: UInt64 = 0
+    private(set) var reservation: Reservation?
+    private(set) var outstanding = Set<UInt64>()
+    private(set) var retired = false
+    private var sequence: UInt64 = 0
+    private var free: [Int]
+    private var busy: [UInt64: Int] = [:]
+    private var previous: Double?
+    private var samples = 0
+    private var fast = 0
+    private var windows = 0
+    private var profile: ClosedRange<Double>?
+
+    init(pool: Int = 3, slots: Int = 3, experimentalLimit: Int = 2) {
+        precondition((2...3).contains(pool) && (2...3).contains(slots))
+        self.pool = pool
+        limit = min(pool, max(2, experimentalLimit))
+        free = Array(0..<slots)
+    }
+
+    var blocked: Block? {
+        if retired { return .retired }
+        if reservation != nil { return .acquiring }
+        if free.isEmpty { return .gpu }
+        if outstanding.count >= limit { return .presentation }
+        return nil
+    }
+
+    mutating func reserve() -> Reservation? {
+        guard blocked == nil else { return nil }
+        sequence += 1
+        let token = Reservation(id: sequence, generation: generation)
+        reservation = token
+        return token
+    }
+
+    mutating func cancel(_ token: Reservation) {
+        if reservation == token { reservation = nil }
+    }
+
+    func slot(for token: Reservation) -> Int? {
+        guard reservation == token, token.generation == generation, !retired,
+              outstanding.count < limit else { return nil }
+        return free.last
+    }
+
+    mutating func publish(_ token: Reservation) -> Bool {
+        guard let slot = slot(for: token) else { return false }
+        reservation = nil
+        free.removeLast()
+        busy[token.id] = slot
+        outstanding.insert(token.id)
+        return true
+    }
+
+    func inUse(_ id: UInt64) -> Bool { busy[id] != nil || outstanding.contains(id) }
+
+    mutating func completed(_ id: UInt64) -> Bool {
+        guard let slot = busy.removeValue(forKey: id) else { return false }
+        free.append(slot)
+        return true
+    }
+
+    mutating func end(_ id: UInt64, _ result: Result) -> Bool {
+        switch result {
+        case .presented(let time): guard time.isFinite, time > 0 else { return false }
+        case .discarded: break
+        case .unobserved: return false
+        }
+        return outstanding.remove(id) != nil
+    }
+
+    mutating func invalidate(screenChanged: Bool = false) {
+        generation += 1
+        reservation = nil
+        if screenChanged { resetCadence() }
+    }
+
+    mutating func retire() {
+        retired = true
+        invalidate(screenChanged: true)
+        outstanding.removeAll()
+        // Only completed(_:) can release a busy slot.
+    }
+
+    mutating func resetCadence() {
+        profile = nil
+        previous = nil
+        samples = 0
+        windows = 0
+        fast = 0
+        limit = 2
+        if outstanding.count >= limit { reservation = nil }
+    }
+
+    // Approval belongs to the current display and workload. No approved
+    // profile ships by default. A missed/unstable window revokes promotion.
+    mutating func observe(_ target: Double, approvedPeriod: ClosedRange<Double>? = nil) {
+        guard target.isFinite, target > 0, let approvedPeriod,
+              approvedPeriod.upperBound < 1.0 / 60 else { resetCadence(); return }
+        if profile != approvedPeriod {
+            resetCadence()
+            profile = approvedPeriod
+        }
+        defer { previous = target }
+        guard let previous else { return }
+        let interval = target - previous
+        guard interval > 0, interval < 0.1 else { resetCadence(); return }
+        samples += 1
+        if approvedPeriod.contains(interval) { fast += 1 }
+        guard samples == 30 else { return }
+        guard fast == samples else { resetCadence(); return }
+        samples = 0
+        fast = 0
+        windows += 1
+        if windows >= 2 { limit = pool }
+    }
+}
+
+#if !targetEnvironment(simulator)
+import Metal
+
+/// Acquisition can block. Only the immutable layer reference crosses to the
+/// serial acquisition queue. All admission and publication happen on MainActor.
+private final class ReaderPDFDrawableSource: @unchecked Sendable {
+    struct Lease: @unchecked Sendable { let drawable: CAMetalDrawable }
+    private let layer: CAMetalLayer
+    private let queue = DispatchQueue(label: "PDFRendering.nextDrawable", qos: .userInitiated)
+
+    init(_ layer: CAMetalLayer) { self.layer = layer }
+
+    func next() async -> Lease? {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                autoreleasepool { continuation.resume(returning: layer.nextDrawable().map(Lease.init)) }
+            }
+        }
+    }
+}
+
+/// Experimental Metal path. The caller owns the last good picture and falls
+/// back on failure. A frame that has crossed commit can no longer be cancelled.
+@MainActor
+final class ReaderPDFMetalPresenter: NSObject {
+    typealias Token = ReaderPDFPresentationBudget.Reservation
+    struct Submission {
+        let id: UInt64
+        let admitted, acquired, committed: Double
+        let older: Int
+    }
+
+    private let source: ReaderPDFDrawableSource
+    private let queue: MTLCommandQueue
+    private weak var window: ReaderPDFWindow?
+    private var budget: ReaderPDFPresentationBudget
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var acquiring = false
+    private var latest: UInt64 = 0
+    private var finalRequested = false
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+    private let fixedExperiment: Bool
+    private var deadlines: [UInt64: Task<Void, Never>] = [:]
+    var onRetire: (Int) -> Void = { _ in }
+    var onDiscard: (UInt64) -> Void = { _ in }
+
+    func refresh(target: Double, approvedPeriod: ClosedRange<Double>? = nil) {
+        guard !budget.retired, !fixedExperiment else { return }
+        budget.observe(target, approvedPeriod: approvedPeriod)
+        if budget.blocked == nil { wake() }
+    }
+
+    @objc private func screenChanged(_ note: Notification) { invalidate(screenChanged: true) }
+    @objc private func closed(_ note: Notification) { retire() }
+
+    init(layer: CAMetalLayer, window: ReaderPDFWindow, queue: MTLCommandQueue,
+         slots: Int = 3, experimentalLimit: Int? = nil) {
+        fixedExperiment = experimentalLimit != nil
+        self.window = window
+        self.queue = queue
+        source = ReaderPDFDrawableSource(layer)
+        budget = .init(pool: layer.maximumDrawableCount, slots: slots, experimentalLimit: experimentalLimit ?? 2)
+        super.init()
+        let center = NotificationCenter.default
+        #if os(macOS)
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {
+            center.addObserver(self, selector: #selector(screenChanged), name: name, object: window)
+        }
+        center.addObserver(self, selector: #selector(closed), name: NSWindow.willCloseNotification, object: window)
+        center.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didBecomeActiveNotification, object: nil)
+        #else
+        if let scene = window.windowScene {
+            center.addObserver(self, selector: #selector(closed), name: UIScene.didDisconnectNotification, object: scene)
+            center.addObserver(self, selector: #selector(screenChanged), name: UIScene.didActivateNotification, object: scene)
+        }
+        #endif
+        pressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.budget.resetCadence() }
+        }
+        pressure.resume()
+    }
+
+    private func wake() {
+        let pending = waiter
+        waiter = nil
+        pending?.resume()
+    }
+
+    func invalidate(screenChanged: Bool = false) {
+        finalRequested = false
+        budget.invalidate(screenChanged: screenChanged)
+        wake()
+    }
+
+    func retire() {
+        guard !budget.retired else { return }
+        let missing = budget.outstanding.count
+        budget.retire()
+        NotificationCenter.default.removeObserver(self)
+        pressure.cancel()
+        for task in deadlines.values { task.cancel() }
+        deadlines.removeAll()
+        wake()
+        onRetire(missing)
+    }
+
+    private func ended(_ token: Token, result: ReaderPDFPresentationBudget.Result) -> Bool {
+        guard budget.end(token.id, result) else { return false }
+        if !budget.inUse(token.id) { deadlines.removeValue(forKey: token.id)?.cancel() }
+        wake()
+        return budget.generation == token.generation
+    }
+
+    private func waitForRefresh(plan: UInt64, generation: UInt64) async throws {
+        let clock = ReaderPDFDisplayClock()
+        var target: Double?
+        await clock.run(in: window) { target = $0; return false }
+        // A superseded wait cannot retire the new path or reset its cadence.
+        guard !Task.isCancelled, plan == latest, generation == budget.generation,
+              !budget.retired, let target else { throw CancellationError() }
+        guard !clock.stalled else { retire(); throw CancellationError() }
+        refresh(target: target)
+    }
+
+    // Latest plan wins. Replacing a plan invalidates an outstanding
+    // acquisition. Even a cancelled acquisition must return before another starts.
+    enum Phase { case discrete, progress, landing }
+
+    func submit(phase: Phase = .discrete, encode: (Int, MTLTexture, MTLCommandBuffer) throws -> Void,
+                completed: @escaping @MainActor (Double, Double, Bool) -> Void,
+                presented: @escaping @MainActor (Double) -> Void) async throws -> Submission {
+        // A release/cancel seals this interaction until the owner begins
+        // the next navigation with invalidate().
+        try Task.checkCancellation()
+        guard phase == .discrete || !finalRequested else { throw CancellationError() }
+        if phase == .landing { finalRequested = true }
+        latest += 1
+        let plan = latest
+        wake()
+        let generation = budget.generation
+        var attempts = 0
+        var needsTick = phase == .progress
+        while !Task.isCancelled, plan == latest, !budget.retired, generation == budget.generation, window != nil {
+            if needsTick, !acquiring, budget.blocked == nil {
+                try await waitForRefresh(plan: plan, generation: generation)
+                needsTick = false
+                continue
+            }
+            guard !acquiring, let token = budget.reserve() else {
+                needsTick = phase == .progress
+                guard waiter == nil else { throw CancellationError() }
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { waiter = $0 }
+                } onCancel: {
+                    Task { @MainActor [weak self] in self?.wake() }
+                }
+                continue
+            }
+            defer { budget.cancel(token) }
+            let admitted = CACurrentMediaTime()
+            acquiring = true
+            let lease = await source.next()
+            acquiring = false
+            wake()
+            guard plan == latest, let slot = budget.slot(for: token), !Task.isCancelled, window != nil else { break }
+            guard let lease else {
+                budget.cancel(token)
+                attempts += 1
+                guard attempts < 3 else { retire(); break }
+                try await waitForRefresh(plan: plan, generation: generation)
+                continue
+            }
+            let acquired = CACurrentMediaTime()
+            guard let command = queue.makeCommandBuffer() else { throw CancellationError() }
+            try encode(slot, lease.drawable.texture, command)
+            guard !Task.isCancelled, budget.publish(token) else { break }
+            let committed = CACurrentMediaTime()
+            lease.drawable.addPresentedHandler { [weak self] drawable in
+                let time = drawable.presentedTime
+                Task { @MainActor in
+                    // A terminal callback with zero time signals a skipped drawable.
+                    // A missing callback has no such proof and keeps its credit.
+                    if time == 0 {
+                        if self?.ended(token, result: .discarded) == true { self?.onDiscard(token.id) }
+                        return
+                    }
+                    guard time >= committed, self?.ended(token, result: .presented(time)) == true else { return }
+                    presented(time)
+                }
+            }
+            command.addCompletedHandler { [self] buffer in
+                let start = buffer.gpuStartTime, end = buffer.gpuEndTime
+                let success = buffer.status == .completed
+                Task { @MainActor in
+                    guard budget.completed(token.id) else { return }
+                    if !success, ended(token, result: .discarded) { onDiscard(token.id) }
+                    if !budget.inUse(token.id) { deadlines.removeValue(forKey: token.id)?.cancel() }
+                    wake()
+                    completed(start, end, success)
+                }
+            }
+            command.present(lease.drawable)
+            command.commit()
+            deadlines[token.id] = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                self?.retire()
+            }
+            return Submission(id: token.id, admitted: admitted, acquired: acquired,
+                              committed: committed, older: budget.outstanding.count - 1)
+        }
+        throw CancellationError()
+    }
+}
+#endif
