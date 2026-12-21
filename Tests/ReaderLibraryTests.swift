@@ -117,6 +117,7 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try checkEPUBTextSourceOffsets()
             try checkNativeEPUBFonts(in: root)
             try checkNativeEPUBFontKerning(in: root)
             try checkNativeEPUBFontFeatures(in: root)
@@ -12147,6 +12148,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSLogicalSelectors(in: root)
         try await checkNativeEPUBCSSFilteredSiblings(in: root)
         try await checkNativeEPUBCSSLanguageSelectors(in: root)
+        try checkEPUBTextSourceOffsets()
         try checkNativeEPUBSharedStylesheets(in: root)
         try checkNativeEPUBCSSMediaQueries(in: root)
         try checkNativeEPUBVerseIndent(in: root)
@@ -23317,6 +23319,39 @@ struct ReaderLibraryTests {
         let selector = textChapter.selector(for: caption.range)
         precondition(selector.flatMap(textChapter.logicalRange(for:)) == caption.range)
         print("Native CSS attribute selectors positioned SVG artwork and styled fixed XHTML with scoped prefixes and stable links")
+    }
+
+    private static func checkEPUBTextSourceOffsets() throws {
+        let parts = ["  one two three ", " 中文 é e\u{301} 📖 ", "tail  end\t next\r\n line", " words between tags "]
+        func build(tracking: Bool) throws -> ReaderEPUBText {
+            var builder = ReaderEPUBTextBuilder()
+            builder.tracksInlineWhitespace = tracking
+            for (index, value) in parts.enumerated() {
+                try builder.append(value, at: [index], preservingWhitespace: false, sourceOffset: 3)
+            }
+            return builder.finish()
+        }
+        let flow = try build(tracking: false)
+        let fixed = try build(tracking: true)
+        precondition(flow.string == "one two three 中文 é e\u{301} 📖 tail end next line words between tags")
+        precondition(flow.string.utf16.elementsEqual(fixed.string.utf16) && flow.paragraphs == fixed.paragraphs)
+        // The final emoji occupies four UTF-8 bytes but only two UTF-16 units.
+        let endOfEmoji = (flow.string as NSString).range(of: "📖").upperBound
+        let point = ReaderEPUBPoint(path: [1], offset: 3 + parts[1].utf16.count - 1)
+        precondition(flow.sourcePoint(at: endOfEmoji, affinity: .before) == point)
+        precondition(flow.logicalOffset(of: point, affinity: .before) == endOfEmoji)
+        for affinity in [ReaderEPUBAffinity.before, .after] {
+            for offset in 0...flow.length {
+                precondition(flow.sourcePoint(at: offset, affinity: affinity) == fixed.sourcePoint(at: offset, affinity: affinity))
+            }
+            for (index, value) in parts.enumerated() {
+                for offset in 0...value.utf16.count {
+                    let point = ReaderEPUBPoint(path: [index], offset: 3 + offset)
+                    precondition(flow.logicalOffset(of: point, affinity: affinity) == fixed.logicalOffset(of: point, affinity: affinity))
+                }
+            }
+        }
+        print("PASS EPUB whitespace normalization and bidirectional UTF-16 source offsets")
     }
 
     private static func checkNativeEPUBSharedStylesheets(in root: URL) throws {

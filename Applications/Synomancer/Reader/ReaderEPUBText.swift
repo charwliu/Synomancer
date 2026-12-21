@@ -197,39 +197,60 @@ struct ReaderEPUBTextBuilder {
     private var pendingFlowLine = false
 
     mutating func append(_ value: String, at path: [Int], preservingWhitespace: Bool, sourceOffset: Int = 0) throws {
-        let units = value.utf16
-        if preservingWhitespace && !units.isEmpty {
+        guard !value.isEmpty else { return }
+        if preservingWhitespace {
             emitSpace()
             beginParagraph()
-            append(value, count: units.count, source: .init(path: path, range: sourceOffset..<sourceOffset + units.count))
+            let count = value.utf16.count
+            append(value, count: count, source: .init(path: path, range: sourceOffset..<sourceOffset + count))
             mayAddSpace = true
             return
         }
-        var start = units.startIndex
-        var offset = sourceOffset
-        while start < units.endIndex {
-            try Task.checkCancellation()
-            let whitespace = Self.isCollapsible(units[start])
-            var end = start
-            var next = offset
-            repeat {
-                units.formIndex(after: &end)
-                next += 1
-            } while end < units.endIndex && Self.isCollapsible(units[end]) == whitespace
-            let source = ReaderEPUBText.Source(path: path, range: offset..<next)
-            if whitespace {
-                if tracksInlineWhitespace, inlineWhitespace.last?.offset != length || inlineWhitespace.last?.path != path {
-                    inlineWhitespace.append(.init(offset: length, path: path))
+
+        // Collapsible whitespace is ASCII, so every split is a Unicode scalar boundary.
+        // Byte indices are local to this scan. CFI and layout positions stay in UTF-16.
+        var input = value
+        try input.withUTF8 { bytes in
+            var start = 0
+            var offset = sourceOffset
+            while start < bytes.count {
+                try Task.checkCancellation()
+                let whitespace = Self.isCollapsible(bytes[start])
+                var end = start + 1
+                var checkedAt = start
+                while end < bytes.count {
+                    if end - checkedAt >= 4096 {
+                        try Task.checkCancellation()
+                        checkedAt = end
+                    }
+                    if Self.isCollapsible(bytes[end]) == whitespace {
+                        end += 1
+                    } else if !whitespace, !tracksInlineWhitespace, bytes[end] == 0x20,
+                              end + 1 < bytes.count, !Self.isCollapsible(bytes[end + 1]) {
+                        // A single interior space maps one-to-one unless fixed layout tracks it.
+                        end += 2
+                    } else {
+                        break
+                    }
                 }
-                if mayAddSpace { pendingSpace.append(source) }
-            } else {
-                emitSpace()
-                beginParagraph()
-                append(String(decoding: units[start..<end], as: UTF16.self), count: next - offset, source: source)
-                mayAddSpace = true
+                if whitespace {
+                    if tracksInlineWhitespace, inlineWhitespace.last?.offset != length || inlineWhitespace.last?.path != path {
+                        inlineWhitespace.append(.init(offset: length, path: path))
+                    }
+                    let next = offset + (end - start)
+                    if mayAddSpace { pendingSpace.append(.init(path: path, range: offset..<next)) }
+                    offset = next
+                } else {
+                    emitSpace()
+                    beginParagraph()
+                    let run = start == 0 && end == bytes.count ? value : String(decoding: bytes[start..<end], as: UTF8.self)
+                    let count = run.utf16.count
+                    append(run, count: count, source: .init(path: path, range: offset..<offset + count))
+                    offset += count
+                    mayAddSpace = true
+                }
+                start = end
             }
-            start = end
-            offset = next
         }
     }
 
@@ -379,7 +400,7 @@ struct ReaderEPUBTextBuilder {
         length = end
     }
 
-    private static func isCollapsible(_ unit: UInt16) -> Bool {
+    private static func isCollapsible(_ unit: UInt8) -> Bool {
         unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0c || unit == 0x0d
     }
 }
