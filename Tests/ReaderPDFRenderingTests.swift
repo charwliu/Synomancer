@@ -569,7 +569,26 @@ struct ReaderPDFRenderingTests {
         let nativeDeadline = ContinuousClock.now + .seconds(5)
         while tiny.defersPosition && ContinuousClock.now < nativeDeadline { await Task.yield() }
         precondition(landings == 1 && tiny.metrics.fallbacks == 1 && tiny.metrics.hits == 0)
+        // Suppress the actual scroll. Neither backend may acknowledge an offscreen group.
+        window.setContentSize(CGSize(width: 820, height: 310))
+        view.go(to: first)
+        view.layoutSubtreeIfNeeded()
+        let hidden = document.page(at: 6)!
+        precondition(!view.visiblePages.contains(hidden))
+        for target in [tiny, ReaderPDFPageBuffer()] {
+            let prior = target.metrics
+            target.request(hidden, in: view, viewport: nil) {
+                target.present(hidden, in: view, viewport: nil)
+            }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while target.defersPosition && ContinuousClock.now < deadline { await Task.yield() }
+            precondition(!target.defersPosition && target.metrics.failures == prior.failures + 1)
+            precondition(target.metrics.fallbacks == prior.fallbacks + (target === tiny ? 1 : 0))
+            precondition(target.metrics.hits == prior.hits)
+        }
         tiny.reset()
+        window.setContentSize(CGSize(width: 820, height: 680))
+        view.layoutSubtreeIfNeeded()
         let cancelled = Task { @MainActor in await buffer.presentOpening(first, in: view, viewport: nil) }
         cancelled.cancel()
         let staleOpening = await cancelled.value
@@ -626,6 +645,7 @@ struct ReaderPDFRenderingTests {
         buffer.request(document.page(at: 4)!, in: view, viewport: nil) { commits.append(4) }
         buffer.request(last, in: view, viewport: nil) {
             commits.append(6)
+            view.go(to: last)
             buffer.present(last, in: view, viewport: nil)
         }
         let deadline = ContinuousClock.now + .seconds(5)
@@ -668,6 +688,22 @@ struct ReaderPDFRenderingTests {
         while buffer.defersPosition && ContinuousClock.now < failureDeadline { await Task.yield() }
         precondition(!buffer.defersPosition && layers() == original && original.count == 2)
         precondition(buffer.metrics.failures == beforeFault.failures + 1 && buffer.metrics.hits == beforeFault.hits)
+        // A widget added between admission and staging forces native handoff.
+        let beforeWidget = buffer.metrics
+        CATransaction.begin()
+        buffer.request(last, in: view, viewport: nil) {
+            last.addAnnotation(widget)
+            view.go(to: last)
+            buffer.present(last, in: view, viewport: nil)
+        }
+        precondition(buffer.defersPosition && buffer.metrics.total == beforeWidget.total)
+        CATransaction.commit()
+        CATransaction.flush()
+        let widgetDeadline = ContinuousClock.now + .seconds(5)
+        while buffer.defersPosition && ContinuousClock.now < widgetDeadline { await Task.yield() }
+        precondition(!buffer.defersPosition && buffer.metrics.fallbackReasons[.staging] == 1)
+        precondition(buffer.metrics.failures == beforeWidget.failures && buffer.metrics.hits == beforeWidget.hits)
+        last.removeAnnotation(widget)
         // A submitted B is not the rollback target until CA confirms it.
         let middle = document.page(at: 2)!
         let distant = document.page(at: 4)!

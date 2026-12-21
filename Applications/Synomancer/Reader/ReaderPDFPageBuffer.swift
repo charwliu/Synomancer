@@ -348,6 +348,15 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         return group.contains(document.index(for: nativeDestination))
     }
 
+    private func visibleGroup(_ page: PDFPage, in view: PDFView) -> Bool {
+        guard let document = view.document, page.document === document,
+              let indices = stops(view, document).pages(containing: document.index(for: page)) else { return false }
+        return view.visiblePages.contains {
+            indices.contains(document.index(for: $0)) &&
+                view.convert($0.bounds(for: view.displayBox), from: $0).intersects(view.bounds)
+        }
+    }
+
     private func nativeLanding(_ page: PDFPage, in view: PDFView, finished: @escaping @MainActor @Sendable (Bool) -> Void) {
         let token = generation
         CATransaction.begin()
@@ -356,13 +365,9 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
             Task { @MainActor in
                 guard let self, token == self.generation, let view, let page,
                       view.window != nil, let document = view.document, !document.isLocked,
-                      page.document === document, view.documentView != nil,
-                      let indices = self.stops(view, document).pages(containing: document.index(for: page))
+                      page.document === document, view.documentView != nil
                 else { finished(false); return }
-                finished(view.visiblePages.contains {
-                    indices.contains(document.index(for: $0)) &&
-                        view.convert($0.bounds(for: view.displayBox), from: $0).intersects(view.bounds)
-                })
+                finished(self.visibleGroup(page, in: view))
             }
         }
         #if os(macOS)
@@ -373,14 +378,16 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         CATransaction.commit()
     }
 
-    private func routeNative(_ page: PDFPage, in view: PDFView, request: UInt64, commit: () -> Void) {
+    private func routeNative(_ page: PDFPage, in view: PDFView, request: UInt64,
+                             reason: ReaderPDFRenderMetrics.Fallback = .admission,
+                             rollback: (() -> Void)? = nil, commit: () -> Void) {
         guard view.window != nil, let document = view.document, !document.isLocked, page.document === document else {
-            metrics.finish(request, .failed)
+            metrics.finish(request, .failed, fallback: reason)
             reject(primary, in: view, navigation: true)
             return
         }
         let prior = view.currentPage
-        let restore = (view as? ReaderPDFViewportRestoring)?.capturePageTurnOrigin() ?? { [weak view] in
+        let restore = rollback ?? (view as? ReaderPDFViewportRestoring)?.capturePageTurnOrigin() ?? { [weak view] in
             if let prior { view?.go(to: prior) }
         }
         nativeRequest = request
@@ -404,7 +411,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         nativeLanding(page, in: view) { [weak self, weak view] valid in
             guard let self, self.nativeRequest == request else { return }
             self.nativeRequest = nil
-            self.metrics.finish(request, valid ? .native : .failed)
+            self.metrics.finish(request, valid ? .native : .failed, fallback: reason)
             if valid {
                 self.discardRecovery()
                 NotificationCenter.default.post(name: Self.didTakeOver, object: view)
@@ -467,7 +474,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
                 self.durations = Array((self.durations + [CACurrentMediaTime() - start]).suffix(32))
             }
             guard ready else {
-                self.routeNative(page, in: view, request: request, commit: commit)
+                self.routeNative(page, in: view, request: request, reason: .preparation, commit: commit)
                 return
             }
             let origin = view.currentPage
@@ -477,11 +484,11 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
             self.committing = true
             commit()
             self.committing = false
+            let rollback = self.restoreOrigin
             self.restoreOrigin = nil
-            if self.pendingPresentation == nil && self.waiting == nil {
-                self.discardRecovery()
-                self.metrics.finish(request, .native)
-                NotificationCenter.default.post(name: Self.didTakeOver, object: view)
+            if self.metrics.current == request, self.pendingPresentation == nil, self.waiting == nil {
+                // Navigation already ran. Validate the native landing without replaying it.
+                self.routeNative(page, in: view, request: request, reason: .staging, rollback: rollback) {}
             }
         }
     }
@@ -766,11 +773,12 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
 
     private func present(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?,
                          confirmation: (@MainActor @Sendable (Bool) -> Void)?) {
-        guard nativeRequest == nil, !nativeGroup(page, in: view) else { return }
+        guard nativeRequest == nil, !nativeGroup(page, in: view) else { confirmation?(false); return }
         cancelRefresh()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         stage(page, in: view, viewport: viewport)
+        if committing, backTicket == nil { CATransaction.commit(); confirmation?(false); return }
         for spread in visible.values where spread !== primary { retire(spread) }
         visible.removeAll()
         if committing, recovery == nil, let restoreOrigin, primary.ticket != nil, backTicket != nil {
@@ -779,7 +787,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
             primary.layers.forEach { $0.removeFromSuperlayer() }
             primary = Spread()
         }
-        exchange(primary, in: view, navigation: committing, confirmation: confirmation)
+        exchange(primary, in: view, navigation: committing, target: page, confirmation: confirmation)
         if let document = view.document, page.document === document,
            let group = stops(view, document).pages(containing: document.index(for: page)) {
             visible[group.lowerBound] = primary
@@ -854,7 +862,7 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         visible = [group.lowerBound: prior]
     }
 
-    private func exchange(_ spread: Spread, in view: PDFView, navigation: Bool = false,
+    private func exchange(_ spread: Spread, in view: PDFView, navigation: Bool = false, target: PDFPage? = nil,
                           confirmation: (@MainActor @Sendable (Bool) -> Void)? = nil) {
         // A commit can be superseded before CA runs its completion. Bind the
         // evidence to this particular ticket and layer tree, never a page number.
@@ -888,6 +896,10 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
                       view.currentSelection == nil,
                       let plans = self.markPlans(keys, document: document),
                       Set(plans.values.map(\.key)) == spread.marks else { return }
+                if pending || confirmation != nil {
+                    guard let page = target ?? keys.first.flatMap({ document.page(at: $0.index) }),
+                          self.visibleGroup(page, in: view) else { return }
+                }
                 for (i, layer) in spread.layers.enumerated() {
                     guard layer.superlayer === host.layer, layer.frame == frames[i],
                           self.intact(layer, spec: keys[i], plan: plans[keys[i]]),

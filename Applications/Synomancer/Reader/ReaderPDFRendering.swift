@@ -8,6 +8,8 @@ let readerPDFRenderLog = OSLog(subsystem: "Synomancer", category: "PDFRendering"
 /// denominator. Continuous visibility changes have their own counter.
 struct ReaderPDFRenderMetrics {
     enum Outcome { case buffered, native, failed, cancelled }
+    enum Fallback: String { case admission, preparation, staging }
+    private(set) var fallbackReasons: [Fallback: Int] = [:]
     private var sequence: UInt64 = 0
     private var pending: (id: UInt64, mandatory: Bool, ready: Bool)?
     private(set) var total = 0
@@ -36,7 +38,7 @@ struct ReaderPDFRenderMetrics {
         return sequence
     }
 
-    mutating func finish(_ id: UInt64?, _ outcome: Outcome) {
+    mutating func finish(_ id: UInt64?, _ outcome: Outcome, fallback: Fallback? = nil) {
         guard let request = pending, request.id == id else { return }
         pending = nil
         if outcome == .cancelled { cancelled += 1; return }
@@ -44,7 +46,8 @@ struct ReaderPDFRenderMetrics {
         if outcome == .failed { failures += 1 }
         if request.mandatory { mandatory += 1; return }
         if request.ready { resident += 1 }
-        if outcome == .native {
+        if let reason = fallback ?? (outcome == .native ? .admission : nil) {
+            fallbackReasons[reason, default: 0] += 1
             fallbacks += 1
             if request.ready { residentFallbacks += 1 }
         } else if outcome == .buffered && request.ready { hits += 1 }
