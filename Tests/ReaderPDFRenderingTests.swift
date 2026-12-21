@@ -131,6 +131,10 @@ struct ReaderPDFRenderingTests {
         precondition(ReaderPDFPageBuffer.make(defaults: defaults) is ReaderPDFPageBuffer)
         defaults.removePersistentDomain(forName: suite)
         checkMetrics()
+        let depth = ReaderPDFPageBuffer.predictionDepth(intervals:durations:)
+        precondition(depth([], []) == 1 && depth([1, 1, 1], []) == 1)
+        precondition(depth([0.13, 0.14, 0.12], []) == 2)
+        precondition(depth([0.1, 0.1, 0.1], Array(repeating: 0.5, count: 5)) == 3)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         var rect = CGRect(x: 0, y: 0, width: 1024, height: 512)
@@ -279,7 +283,7 @@ struct ReaderPDFRenderingTests {
         try await scheduling(document: document, url: url)
         await stress(document: document, url: url)
         #if PDF_RENDER_WINDOW && os(macOS)
-        await windowCheck(document)
+        try await windowCheck(document)
         await windowCompetition(document, url: url)
         #elseif os(iOS)
         try await deviceCheck(document)
@@ -363,6 +367,25 @@ struct ReaderPDFRenderingTests {
             .init(session: session, index: i, box: Int(CGPDFBox.mediaBox.rawValue),
                   bounds: box, rotation: 0, size: box.size, region: box, sample: box, tileSize: 0, bleed: 0)
         }
+        // Replace the entire ranked queue while the selector is off actor.
+        // No other worker completion can wake the new demand.
+        let gate = scheduler.reserve([page(0)], url: url, owner: owner)!
+        let a = scheduler.reserve([page(1)], url: url, owner: owner)!
+        let b = scheduler.reserve([page(2)], url: url, owner: owner)!
+        await withCheckedContinuation { done in
+            scheduler.whenReady(gate) { ok in precondition(ok); done.resume() }
+        }
+        scheduler.release(gate)
+        let replacement = scheduler.reserve([page(3)], url: url, owner: owner)!
+        scheduler.release(a)
+        scheduler.release(b)
+        let resumed = await withCheckedContinuation { done in
+            scheduler.whenReady(replacement) { done.resume(returning: $0) }
+        }
+        guard resumed else { throw CancellationError() }
+        scheduler.release(replacement)
+        scheduler.trim()
+        let initialDraws = scheduler.draws
         // All admissions happen before the first worker can publish. The
         // replacement must keep page 1 queued but relinquish page 2.
         let first = scheduler.reserve([page(0)], url: url, owner: owner)!
@@ -384,7 +407,7 @@ struct ReaderPDFRenderingTests {
             scheduler.whenReady(id) { ok in precondition(ok); completed.append(index) }
         }
         try await scheduler.waitForForeground()
-        precondition(completed == [0, 5, 4] && scheduler.draws == 3 && expirations == 1)
+        precondition(completed == [0, 5, 4] && scheduler.draws == initialDraws + 3 && expirations == 1)
         scheduler.holdUntilRemoved(first)
         scheduler.close(session, owner: owner)
         precondition(scheduler.used == page(0).bytes && scheduler.isActive(first))
@@ -446,6 +469,48 @@ struct ReaderPDFRenderingTests {
     }
 
     #if PDF_RENDER_WINDOW || os(iOS)
+    // Sample the presentation tree separately from timing runs. This catches
+    // layer replacement and viewport shifts, but cannot attest scanout pixels.
+    @MainActor
+    static func checkStableSpread(_ view: PDFView) async throws {
+        #if os(macOS)
+        let scale = view.window?.backingScaleFactor ?? 1
+        #else
+        let scale = view.traitCollection.displayScale
+        #endif
+        let root = view.documentView?.layer
+        let pages = root?.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" } ?? []
+        guard pages.count == 2 else { throw CancellationError() }
+        let tracked = pages + pages.flatMap { $0.sublayers ?? [] }
+        let originals = tracked.map { $0.contents as AnyObject? }
+        let clock = ReaderPDFDisplayClock()
+        var start: Double?
+        var baseline = [CGRect]()
+        var maximum: CGFloat = 0
+        var samples = 0
+        var finished = false
+        await clock.run(in: view.window) { time in
+            guard !clock.stalled, view.window != nil, pages.allSatisfy({ $0.superlayer === root }) else { return false }
+            var rects = [CGRect]()
+            for (index, layer) in tracked.enumerated() {
+                guard let live = layer.presentation(), live.superlayer != nil,
+                      !live.isHidden, live.opacity == 1, let original = originals[index],
+                      (live.contents as AnyObject?) === original else { return false }
+                rects.append(live.convert(live.bounds, to: nil))
+            }
+            if start == nil { baseline = rects; start = time }
+            for (a, b) in zip(baseline, rects) {
+                maximum = max(maximum, abs(a.minX-b.minX), abs(a.maxX-b.maxX),
+                              abs(a.minY-b.minY), abs(a.maxY-b.maxY))
+            }
+            samples += 1
+            finished = time - (start ?? time) >= 0.5
+            return !finished
+        }
+        print("Presentation samples", samples, "max displacement px", maximum * scale)
+        guard finished, samples >= 2, maximum * scale <= 1 else { throw CancellationError() }
+    }
+
     /// Measure request to transaction submission, independently of PDFKit's
     /// draw callbacks. Run one fixture per process for peak RSS comparisons.
     @MainActor
@@ -544,6 +609,10 @@ struct ReaderPDFRenderingTests {
                         }
                     }
                     if paced && !hit { print("miss spread", spread, "ms", latency) }
+                    if layers?.count != 2 {
+                        print("Missing buffered spread", mode, spread, "ms", latency, "layers", layers?.count ?? 0,
+                              "fallbacks", renderer.metrics.fallbackReasons, "mandatory", renderer.metrics.mandatory)
+                    }
                     if layers?.count == 2 {
                         complete += 1
                         if hit { hits += 1 }
@@ -623,7 +692,7 @@ struct ReaderPDFRenderingTests {
     }
 
     @MainActor
-    static func windowCheck(_ document: PDFDocument) async {
+    static func windowCheck(_ document: PDFDocument) async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 820, height: 680),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -686,8 +755,6 @@ struct ReaderPDFRenderingTests {
             precondition(target.metrics.hits == prior.hits)
         }
         tiny.reset()
-        window.setContentSize(CGSize(width: 820, height: 680))
-        view.layoutSubtreeIfNeeded()
         let cancelled = Task { @MainActor in await buffer.presentOpening(first, in: view, viewport: nil) }
         cancelled.cancel()
         let staleOpening = await cancelled.value
@@ -696,9 +763,19 @@ struct ReaderPDFRenderingTests {
         precondition(opening)
         let front = layers()
         precondition(front.count == 2)
+        if CommandLine.arguments.contains("--stability") { try await checkStableSpread(view) }
         let widget = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 35, height: 18), forType: .widget, withProperties: nil)
+        // A native-only target outside the viewport must not evict the last front.
+        precondition(!view.visiblePages.contains(hidden))
+        hidden.addAnnotation(widget)
+        let rejected = await buffer.presentOpening(hidden, in: view, viewport: nil)
+        precondition(!rejected && layers() == front)
+        hidden.removeAnnotation(widget)
+        window.setContentSize(CGSize(width: 820, height: 680))
+        view.layoutSubtreeIfNeeded()
         let rightPage = document.page(at: 1)!
         rightPage.addAnnotation(widget)
+        precondition(!buffer.stage(first, in: view, viewport: nil) && layers() == front)
         buffer.present(first, in: view, viewport: nil)
         precondition(layers().isEmpty, "A native form must own both halves")
         rightPage.removeAnnotation(widget)
@@ -1010,6 +1087,7 @@ extension ReaderPDFRenderingTests {
         }
         let confirmed = await buffer.presentOpening(document.page(at: 0)!, in: view, viewport: nil)
         precondition(confirmed && count() == 2)
+        if CommandLine.arguments.contains("--stability") { try await checkStableSpread(view) }
         for i in [0, 2, 4, 2, 6, 0] {
             let page = document.page(at: i)!
             await buffer.prepare(page, in: view, viewport: nil)

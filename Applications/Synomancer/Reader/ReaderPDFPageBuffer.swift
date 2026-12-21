@@ -24,7 +24,7 @@ protocol ReaderPDFPageBuffering: AnyObject {
     func request(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?, commit: @escaping () -> Void)
     @discardableResult func prepare(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async -> ReaderPDFPreparation
     func presentOpening(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async -> Bool
-    func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?)
+    @discardableResult func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) -> Bool
     func present(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?)
 }
 
@@ -311,6 +311,15 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
                                  speculative: speculative, replacing: replacing, recordings: recordings)
     }
 
+    static func predictionDepth(intervals: [Double], durations: [Double]) -> Int {
+        guard intervals.count >= 3 else { return 1 }
+        let cadence = max(0.001, intervals.sorted()[intervals.count / 2])
+        let minimum = cadence < 0.25 ? 2 : 1
+        guard durations.count >= 5 else { return minimum }
+        let tail = durations.sorted()[Int(ceil(Double(durations.count) * 0.95)) - 1]
+        return max(minimum, Int(min(3, ceil(tail / cadence))))
+    }
+
     func prefetch(around page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
         guard !nativeGroup(page, in: view), enabled, !scheduler.constrained, requestedPage == nil, let document = view.document, page.document === document,
               let current = plan(page, in: view, viewport: viewport) else { return }
@@ -329,11 +338,9 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         }
         if index != lastIndex { lastTurn = CACurrentMediaTime() }
         lastIndex = index
-        var depth = 1
-        if intervals.count >= 5, durations.count >= 5 {
-            let latency = durations.sorted()[Int(ceil(Double(durations.count) * 0.95)) - 1]
-            depth = Int(min(3, max(1, ceil(latency / max(0.001, intervals.sorted()[intervals.count / 2])))))
-        }
+        // A miss measures only the remaining wait after prediction. During a
+        // fast run, queue one additional spread before a slow pair stalls it.
+        let depth = Self.predictionDepth(intervals: intervals, durations: durations)
         var plans = [current]
         for direction in [forward, !forward] {
             var cursor = index
@@ -469,7 +476,13 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         let current = generation
         waiting = id
         requestedPage = page
-        cancelPrefetch()
+        // Keep the next prediction alive while its predecessor is promoted.
+        if let lastIndex, let document = view.document,
+           stops(view, document).nextPage(from: lastIndex, forward: forward) == document.index(for: page) {
+            if let promoted = speculative.removeValue(forKey: pages) { scheduler.release(promoted) }
+        } else {
+            cancelPrefetch()
+        }
         scheduler.whenReady(id) { [weak self, weak view] ready in
             guard let self, self.generation == current, self.waiting == id else {
                 os_signpost(.end, log: readerPDFRenderLog, name: "PageRequest", signpostID: trace, "superseded")
@@ -546,10 +559,8 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         switch await prepare(page, in: view, viewport: viewport) {
         case .failed: return false
         case .native:
-            suspend()
-            nativeDestination = page
-            let valid = await withCheckedContinuation { continuation in
-                nativeLanding(page, in: view) { continuation.resume(returning: $0) }
+            let valid: Bool = await withCheckedContinuation { continuation in
+                confirmNativeOpening(page, in: view) { continuation.resume(returning: $0) }
             }
             return valid && !Task.isCancelled
         case .ready:
@@ -559,9 +570,22 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         }
     }
 
-    func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
-        guard !nativeGroup(page, in: view), let pages = plan(page, in: view, viewport: viewport) else { releasePrepared(); discardBack(); return }
+    // Keep the last complete spread pinned until PDFKit confirms the destination.
+    private func confirmNativeOpening(_ page: PDFPage, in view: PDFView,
+                                      completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        discardBack()
+        nativeLanding(page, in: view) { [weak self] valid in
+            guard valid, let self else { completion(false); return }
+            self.suspend()
+            self.nativeDestination = page
+            completion(true)
+        }
+    }
+
+    @discardableResult func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) -> Bool {
+        guard !nativeGroup(page, in: view), let pages = plan(page, in: view, viewport: viewport) else { releasePrepared(); discardBack(); return false }
         stage(pages, in: view)
+        return backTicket != nil && staged == pages
     }
 
     private static func overlayFrame(_ rect: CGRect, core: CGRect, size: CGSize) -> CGRect {
@@ -810,7 +834,11 @@ final class ReaderPDFPageBuffer: ReaderPDFPageBuffering {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         stage(page, in: view, viewport: viewport)
-        if committing, backTicket == nil { CATransaction.commit(); confirmation?(false); return }
+        if backTicket == nil, committing || confirmation != nil {
+            CATransaction.commit()
+            if let confirmation { confirmNativeOpening(page, in: view, completion: confirmation) }
+            return
+        }
         for spread in visible.values where spread !== primary { retire(spread) }
         visible.removeAll()
         if committing, recovery == nil, let restoreOrigin, primary.ticket != nil, backTicket != nil {

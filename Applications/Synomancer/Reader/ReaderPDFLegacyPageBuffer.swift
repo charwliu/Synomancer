@@ -237,7 +237,13 @@ final class ReaderPDFLegacyPageBuffer: ReaderPDFPageBuffering {
         return true
     }
 
-    func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
+    @discardableResult func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) -> Bool {
+        stageSheet(page, in: view, viewport: viewport)
+        // Legacy turns allow PDFKit to draw an unbuffered sheet.
+        return true
+    }
+
+    private func stageSheet(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
         guard let pages = plan(page, in: view, viewport: viewport), let host = view.documentView,
               let document = view.document, view.currentSelection == nil else { discardBack(); return }
         #if os(macOS)

@@ -3530,8 +3530,18 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             guard let self else { return }
             let outcome = await pageBuffer.prepare(destination, in: self, viewport: viewport)
             guard !Task.isCancelled, pageTurnDrag?.destination === destination else { return }
-            guard outcome != .failed else { cancelPageTurnDrag(); return }
-            pageBuffer.stage(destination, in: self, viewport: viewport)
+            switch outcome {
+            case .failed:
+                cancelPageTurnDrag()
+                return
+            case .native:
+                pageBuffer.discardBack()
+            case .ready:
+                guard pageBuffer.stage(destination, in: self, viewport: viewport) else {
+                    cancelPageTurnDrag()
+                    return
+                }
+            }
             spreadPreparationTask = nil
             guard pageTurnSettle == nil else { return }
             if let spread {

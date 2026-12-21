@@ -885,7 +885,13 @@ final class ReaderPDFRenderScheduler {
                 rankedTickets = subscriptions
                 Task {
                     let id = await selector.choose(requests, available: available, missing: missing)
-                    guard ranking == revision else { return }
+                    // A replacement may have entered while the old selection
+                    // blocked pump(). If all ranked tickets were cancelled,
+                    // revisit live demand without applying the obsolete winner.
+                    guard ranking == revision else {
+                        if ranking == nil { pump() }
+                        return
+                    }
                     ranking = nil
                     rankedTickets.removeAll(keepingCapacity: true)
                     pump(winner: id)
