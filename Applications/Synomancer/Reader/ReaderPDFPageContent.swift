@@ -171,6 +171,30 @@ enum ReaderPDFPageContent {
         }
     }
 
+    // Resolve the displayed destination from the current PDF, including
+    // native GoTo actions and links stored directly on the annotation.
+    enum LinkTarget: Equatable {
+        case page(Int)
+        case web(URL)
+        case unknown
+
+        init(_ annotation: PDFAnnotation, in document: PDFDocument) {
+            let destination = annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination
+            if let page = destination?.page, page.document === document {
+                let index = document.index(for: page)
+                if (0..<document.pageCount).contains(index) {
+                    self = .page(index + 1)
+                    return
+                }
+            }
+            if let url = (annotation.action as? PDFActionURL)?.url ?? annotation.url {
+                self = .web(url)
+            } else {
+                self = .unknown
+            }
+        }
+    }
+
     struct ExistingLink: Codable, Equatable, Sendable {
         let pageID: String
         let bounds: CGRect

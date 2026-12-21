@@ -6307,6 +6307,10 @@ struct ReaderLibraryTests {
         let reopened = PDFDocument(url: output)!
         let moved = reopened.page(at: 0)!.annotations.filter { ($0.action as? PDFActionURL)?.url == url }
         precondition(moved.count == 1 && moved[0].bounds == changedBounds)
+        precondition(ReaderPDFPageContent.LinkTarget(moved[0], in: reopened) == .web(url))
+        precondition(reopened.page(at: 0)!.annotations.contains {
+            ReaderPDFPageContent.LinkTarget($0, in: reopened) == .page(2)
+        })
         precondition(reopened.page(at: 0)!.annotations.contains {
             (($0.action as? PDFActionGoTo)?.destination ?? $0.destination)?.page === reopened.page(at: 1)
         })
@@ -6317,6 +6321,9 @@ struct ReaderLibraryTests {
         try ReaderPDFPageContent.addLink(update, to: updated, pageIDs: pages)
         let webLinks = updated.page(at: 0)!.annotations.compactMap { ($0.action as? PDFActionURL)?.url }
         precondition(webLinks == [replacement])
+        precondition(updated.page(at: 0)!.annotations.contains {
+            ReaderPDFPageContent.LinkTarget($0, in: updated) == .web(replacement)
+        })
         precondition(updated.page(at: 0)!.annotations.contains { $0.bounds == changedBounds })
         return reopened
     }
@@ -6639,8 +6646,65 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkImportedStickyNote(_ scope: ReaderBookGeneration) throws {
+        let document = PDFDocument()
+        let page = PDFPage()
+        document.insert(page, at: 0)
+        let source = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 24, height: 24),
+                                   forType: .text, withProperties: nil)
+        source.iconType = .comment
+        source.contents = " 便签原文 "
+        source.color = .yellow
+        page.addAnnotation(source)
+        let mark = try expect(ReaderPDFAnnotations.originals(on: page, index: 0, scope: scope).first?.mark)
+        precondition(mark.isStickyNote && mark.nativeOriginID != nil && mark.noteStyle == nil)
+        precondition(mark.effectiveNoteStyle.color == mark.nativeStyle?.color)
+        let reading = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
+        precondition(ReaderPDFAnnotations.usesNoteIcon(reading))
+        let exported = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page))
+        precondition(!ReaderPDFAnnotations.usesNoteIcon(exported))
+        precondition(exported.iconType == .comment && exported.contents == source.contents)
+    }
+
+    private static func checkImportedFreeText(_ scope: ReaderBookGeneration) throws {
+        let document = PDFDocument()
+        let page = PDFPage()
+        document.insert(page, at: 0)
+        let rect = CGRect(x: 10, y: 10, width: 120, height: 15)
+        let source = PDFAnnotation(bounds: rect, forType: .freeText, withProperties: nil)
+        source.contents = "这是一条文字批注。"
+        source.font = NSFont(name: "Helvetica", size: 10)
+        let expected = try expect(NSFont(name: "HannotateSC-W7", size: 10) ?? NSFont(name: "PingFangSC-Regular", size: 10))
+        source.setValue("font-family: '\(expected.fontName)'; font-size: 10pt", forAnnotationKey: .init(rawValue: "/DS"))
+        let border = PDFBorder()
+        border.lineWidth = 0
+        source.border = border
+        source.color = .green
+        source.fontColor = .black
+        page.addAnnotation(source)
+        let mark = try expect(ReaderPDFAnnotations.originals(on: page, index: 0, scope: scope).first?.mark)
+        precondition(mark.nativeStyle?.fontName == expected.fontName)
+        let rendered = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
+        precondition(rendered.bounds == rect && rendered.font?.fontName == expected.fontName)
+        let bitmap = try expect(CGContext(data: nil, width: 720, height: 90, bitsPerComponent: 8,
+            bytesPerRow: 720 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.scaleBy(x: 6, y: 6)
+        bitmap.translateBy(x: -rect.minX, y: -rect.minY)
+        rendered.draw(with: .cropBox, in: bitmap)
+        let pixels = try expect(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        let rows = (0..<90).filter { y in
+            (0..<720).contains { x in pixels[(y * 720 + x) * 4 + 1] < 100 }
+        }
+        let first = try expect(rows.first)
+        let last = try expect(rows.last)
+        precondition(first > 0 && last < 89 && abs(first + last - 89) <= 3)
+    }
+
+    @MainActor
     private static func checkPDFAnnotationGeometry() throws {
         let scope = ReaderBookGeneration(bookID: String(repeating: "a", count: 64), number: 0)
+        try checkImportedStickyNote(scope)
+        try checkImportedFreeText(scope)
         let document = PDFDocument()
         let page = PDFPage()
         let crop = CGRect(x: 0, y: 0, width: 500, height: 500)
@@ -6745,6 +6809,19 @@ struct ReaderLibraryTests {
         precondition(marks.count == 4 && reopenedPage.annotations.allSatisfy(\.hasAppearanceStream))
         let reopenedCallout = try expect(marks.first { $0.callout != nil })
         precondition(abs(reopenedCallout.bounds.width - text.bounds.width) < 0.002)
+        // A 26 pt Helvetica label fits the 138.845 pt interior of a
+        // 141.845 pt imported callout with a 3 pt border.
+        var tight = reopenedCallout
+        tight.contents = "abd Sample"
+        tight.textStyle = .init(fontName: "Helvetica", size: 26)
+        tight.bounds.size = CGSize(width: 141.845, height: 33.854)
+        tight.callout?.width = 3
+        ReaderPDFAnnotations.fitCalloutText(&tight, in: crop)
+        let singleHeight = tight.bounds.height
+        precondition(singleHeight < 48)
+        tight.bounds.size.width -= 5
+        ReaderPDFAnnotations.fitCalloutText(&tight, in: crop)
+        precondition(tight.bounds.height > singleHeight + 20)
         let reopenedGeometry = try expect(reopenedCallout.callout)
         let textGeometry = try expect(text.callout)
         precondition(reopenedGeometry.tip == textGeometry.tip && reopenedGeometry.knee == textGeometry.knee)

@@ -781,6 +781,7 @@ struct ReaderPDFView: View {
     @State private var annotationParagraphs: [Int: [ReaderPDFAnnotations.MarkupParagraph]] = [:]
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
     @State private var authoredStamps: [String: ReaderPDFAnnotations.AuthoredStamp] = [:]
+    @State private var originalTextFonts: [String: String] = [:]
     @State private var originalReviewStates: [String: ReaderPDFAnnotations.Review] = [:]
     @State private var originalReviewReplies: Set<String> = []
     @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
@@ -836,7 +837,6 @@ struct ReaderPDFView: View {
     @State private var pickingPageLinkDestination = false
     @State private var selectedPageLink: ReaderPDFPageContent.ExistingLink?
     @State private var savedPageLinkDestination: ReaderPDFPageContent.Link.Destination?
-    @State private var pageLinkHoverTarget: HoverTarget?
     @GestureState private var pageLinkDrag: (draftIndex: Int?, geometry: PageImageDrag)?
     @State private var pendingPageLinkBounds: CGRect?
     @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
@@ -902,8 +902,7 @@ struct ReaderPDFView: View {
     @State private var queuedNoteEdits: [[ReaderPDFMarkEdit]] = []
     #endif
     @State private var markFilter: ReaderPDFMark.Kind?
-    @AppStorage("readerPDFHighlightsLinksInReading") private var highlightLinksWhileReading = false
-    @State private var visiblePageLinkFrames: [CGRect] = []
+    @State private var visiblePageLinks: [PageLinkHighlight] = []
     @State private var annotationQuery = ""
     @State private var annotationColorFilter: Int?
     #if os(macOS)
@@ -1095,7 +1094,6 @@ struct ReaderPDFView: View {
 
     private var directlySelectedPageTool: PageContentTool? {
         guard offersDirectImageSelection else { return nil }
-        if selectedPageLink != nil { return .link }
         return pageImageSelection == nil ? nil : .image
     }
     #endif
@@ -2015,7 +2013,7 @@ struct ReaderPDFView: View {
             .onChange(of: documentFingerprint) { refreshBookmarkCornersAfterLayout() }
             .onAppear(perform: refreshBookmarkCornersAfterLayout)
             .overlay { pageLinkHighlights }
-            .onChange(of: highlightLinksWhileReading) { refreshPageLinkHighlights() }
+            .onChange(of: showsPageLinkHighlights) { refreshPageLinkHighlights() }
             .onChange(of: tools) { refreshPageLinkHighlights() }
             .onChange(of: pageIndex) { refreshPageLinkHighlights() }
             .onChange(of: documentFingerprint) { refreshPageLinkHighlights() }
@@ -3013,13 +3011,7 @@ struct ReaderPDFView: View {
     }
 
     private func openStickyNote(_ mark: ReaderPDFMark, at point: CGPoint, focusText: Bool) {
-        if let style = mark.noteStyle {
-            noteStyle = style
-        } else if let color = mark.nativeStyle?.color {
-            noteStyle = ReaderPDFNoteStyle(color: color)
-        } else {
-            noteStyle = ReaderPDFNoteStyle()
-        }
+        noteStyle = mark.effectiveNoteStyle
         controls?.show()
         showsNoteProperties = true
         focusesNewStickyNote = focusText
@@ -3044,7 +3036,7 @@ struct ReaderPDFView: View {
         var updated = draft
         if let bounds { updated.bounds = bounds }
         if noteText != draft.contents { updated.contents = contents }
-        updated.noteStyle = noteStyle
+        if !exists || noteStyle != draft.effectiveNoteStyle { updated.noteStyle = noteStyle }
         discardStickyNote()
         guard exists ? updated != draft : !contents.isEmpty else { return }
         // Use the version opened for editing so a concurrent update is detected by the library.
@@ -3587,7 +3579,7 @@ struct ReaderPDFView: View {
             if Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(location) { return .openHand }
         }
         if let frame = directPageLinkFrame, !pickingPageLinkDestination {
-            if let handle = pageImageHandle(at: location, in: frame) { return pageContentCursor(handle) }
+            if let handle = pageImageHandle(at: location, in: frame, handleInset: 3) { return pageContentCursor(handle) }
             if Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(location) { return .openHand }
         }
         if pageContentTool != nil || editsBodyText { return toolCursor }
@@ -4111,9 +4103,7 @@ struct ReaderPDFView: View {
                 }
                 if let frame = liveBodyTextFrame,
                    bodyTextMoveOutline(frame).insetBy(dx: -8, dy: -8).contains(viewPoint(location)) { return false }
-                if let frame = directPageLinkFrame,
-                   Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(location)) { return false }
-                return selectPageLinkDirectly(at: location) || selectBodyTextForMove(at: location) || selectPageImageDirectly(at: location)
+                return selectBodyTextForMove(at: location) || selectPageImageDirectly(at: location)
                     || selectAnnotation(at: location, clickCount: clicks)
             }
         } else if !editsBodyText && (pane?.isVisible ?? isTabActive) && !showingPages
@@ -4124,8 +4114,6 @@ struct ReaderPDFView: View {
         let dragNote: ((CGPoint) -> ReaderPDFNoteDrag?)? = if handlesAnnotationDrag {
             { point in
                 if offersDirectImageSelection, let frame = pageImageFrame,
-                   Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(point)) { return nil }
-                if offersDirectImageSelection, let frame = directPageLinkFrame,
                    Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(point)) { return nil }
                 if offersBodyTextSelection, let frame = liveBodyTextFrame,
                    bodyTextMoveOutline(frame).insetBy(dx: -8, dy: -8).contains(viewPoint(point)) { return nil }
@@ -5395,7 +5383,6 @@ struct ReaderPDFView: View {
         zoomPresetActions
         Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
         Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
-        Toggle("Highlight Links While Reading", isOn: $highlightLinksWhileReading)
     }
 
     private var pageLayoutActions: some View {
@@ -6644,8 +6631,6 @@ struct ReaderPDFView: View {
             pageContentSelectionOverlay
         } else if offersDirectImageSelection, let frame = pageImageFrame {
             directPageImageOverlay(in: frame)
-        } else if offersDirectImageSelection, let frame = directPageLinkFrame {
-            directPageLinkOverlay(in: frame)
         } else if offersBodyTextSelection, let draft = savingBodyTextGeometry {
             bodyTextSelectionFrame(for: draft, editing: false)
         } else if offersBodyTextSelection, let frame = bodyTextViewport {
@@ -6668,11 +6653,25 @@ struct ReaderPDFView: View {
     }
 
     private var showsPageLinkHighlights: Bool {
-        guard isTabActive, !showingPages else { return false }
+        guard tools == .edit, isTabActive, !showingPages else { return false }
         #if os(macOS)
-        if tools == .edit && !pansPDF { return true }
+        return pageContentTool == .link && !pansPDF
+        #else
+        return iPadContentTool == .link
         #endif
-        return tools == .read && highlightLinksWhileReading
+    }
+
+    private struct PageLinkHighlight: Equatable {
+        let frame: CGRect
+        let target: ReaderPDFPageContent.LinkTarget
+
+        var label: Text {
+            switch target {
+            case .web(let url): Text(verbatim: url.absoluteString)
+            case .page(let number): Text("Page \(number)")
+            case .unknown: Text("No Destination")
+            }
+        }
     }
 
     private func annotationFrame(_ bounds: CGRect, on page: PDFPage) -> CGRect {
@@ -6687,40 +6686,58 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var pageLinkHighlights: some View {
-        if showsPageLinkHighlights, !visiblePageLinkFrames.isEmpty {
-            Canvas { context, _ in
-                for frame in visiblePageLinkFrames {
+        if showsPageLinkHighlights, !visiblePageLinks.isEmpty {
+            ZStack {
+                ForEach(visiblePageLinks.indices, id: \.self) { index in
+                    let link = visiblePageLinks[index]
                     #if os(macOS)
-                    if tools == .edit, frame == directPageLinkFrame { continue }
+                    if link.frame != directPageLinkFrame { pageLinkBadge(link) }
+                    #else
+                    pageLinkBadge(link)
                     #endif
-                    context.fill(Path(frame), with: .color(Color.blue.opacity(0.13)))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
     }
 
+    private func pageLinkBadge(_ link: PageLinkHighlight) -> some View {
+        link.label
+            .font(.system(size: min(17, max(8, link.frame.height * 0.48)), weight: .medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .truncationMode(.middle)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 3)
+            .frame(width: link.frame.width, height: link.frame.height)
+            .background(Color.blue.opacity(0.76))
+            .clipped()
+            .position(x: link.frame.midX, y: link.frame.midY)
+    }
+
     private func refreshPageLinkHighlights() {
         guard showsPageLinkHighlights, let document, pdfView.document === document else {
-            if !visiblePageLinkFrames.isEmpty { visiblePageLinkFrames = [] }
+            if !visiblePageLinks.isEmpty { visiblePageLinks = [] }
             return
         }
-        let frames = pdfView.visiblePages.flatMap { page in
-            page.annotations.compactMap { annotation -> CGRect? in
+        let links = pdfView.visiblePages.flatMap { page in
+            page.annotations.compactMap { annotation -> PageLinkHighlight? in
                 guard annotation.type == "Link", !annotation.bounds.isEmpty else { return nil }
-                return annotationFrame(annotation.bounds, on: page)
+                return PageLinkHighlight(frame: annotationFrame(annotation.bounds, on: page),
+                                         target: .init(annotation, in: document))
             }
         }
-        if visiblePageLinkFrames != frames { visiblePageLinkFrames = frames }
+        if visiblePageLinks != links { visiblePageLinks = links }
     }
 
     #if os(macOS)
     @ViewBuilder
     private var bodyTextHoverOutline: some View {
-        if offersBodyTextSelection, let target = pageLinkHoverTarget ?? bodyTextHoverTarget ?? pageImageHoverTarget {
-            let blue = pageLinkHoverTarget != nil || bodyTextHoverTarget == nil
+        if offersBodyTextSelection, let target = bodyTextHoverTarget ?? pageImageHoverTarget {
+            let blue = bodyTextHoverTarget == nil
             ReaderPDFSelectionOutline(pdfView: pdfView) {
                 guard target.page.document === pdfView.document else { return .init(boxes: []) }
                 return .init(boxes: [], solidBoxes: [annotationFrame(target.bounds, on: target.page)], blueOutline: blue)
@@ -6791,7 +6808,7 @@ struct ReaderPDFView: View {
                        }) {
                         noteToEdit = existing
                         noteText = existing.contents
-                        noteStyle = existing.noteStyle ?? ReaderPDFNoteStyle(color: existing.nativeStyle?.color)
+                        noteStyle = existing.effectiveNoteStyle
                     } else {
                         positionedNote = note
                         noteToEdit = nil
@@ -6933,7 +6950,6 @@ struct ReaderPDFView: View {
         redactionQuery = ""
         pageLinkURL = ""
         pageLinkNumber = ""
-        pageLinkHoverTarget = nil
     }
 
     private func selectPageContentTool(_ tool: PageContentTool) {
@@ -7013,6 +7029,9 @@ struct ReaderPDFView: View {
             .overlay {
                 if pageContentTool == .link {
                     ZStack {
+                        if let frame = directPageLinkFrame {
+                            linkRegionOverlay(in: frame, label: draftLinkLabel, onChange: moveSelectedPageLink(to:))
+                        }
                         ForEach(preview, id: \.0) { offset, frame in
                             linkRegionOverlay(in: frame, draftIndex: offset, label: draftLinkLabel) { updatedFrame in
                                 moveDraftPageLink(at: offset, to: updatedFrame)
@@ -7022,8 +7041,10 @@ struct ReaderPDFView: View {
                     }
                 }
             }
-            .onTapGesture {
-                if pageContentTool == .link { pageLinkDestinationFocused = false }
+            .onTapGesture { point in
+                guard pageContentTool == .link else { return }
+                if !pageContentRegions.isEmpty { pageLinkDestinationFocused = false; return }
+                selectPageLink(at: viewPoint(point))
             }
             .onExitCommand(perform: exitPDFToolMode)
             .accessibilityLabel("Select a PDF page region")
@@ -7041,7 +7062,7 @@ struct ReaderPDFView: View {
     private var draftLinkLabel: Text {
         if pageLinkIsWeb {
             let address = pageLinkURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            return Text("to \(address.isEmpty ? "https://" : address)")
+            return Text(verbatim: address.isEmpty ? "https://" : address)
         }
         if case .page? = linkDestination, let number = Int(pageLinkNumber) { return Text("Page \(number)") }
         return Text("No Destination")
@@ -7096,16 +7117,11 @@ struct ReaderPDFView: View {
         .allowsHitTesting(false)
     }
 
-    private func pageImageOutline(_ frame: CGRect?, fillsLink: Bool = false) -> some View {
+    private func pageImageOutline(_ frame: CGRect?) -> some View {
         Canvas { context, _ in
             if let frame {
-                if fillsLink {
-                    context.fill(Path(frame), with: .color(Color.blue.opacity(0.16)))
-                    context.stroke(Path(frame), with: .color(.blue), lineWidth: 1)
-                } else {
-                    context.stroke(Path(Self.drawingOutlineFrame(frame)), with: .color(.accentColor),
-                                   style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-                }
+                context.stroke(Path(Self.drawingOutlineFrame(frame)), with: .color(.accentColor),
+                               style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
                 for (_, point) in Self.edgeHandles(in: frame) {
                     let square = Path(CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
                     context.fill(square, with: .color(.white))
@@ -7352,6 +7368,11 @@ struct ReaderPDFView: View {
             guard pageContentRegions.count < 10_000 else { return }
             pageContentRegions.append(region)
         } else {
+            if tool == .link, selectedPageLink != nil {
+                clearSelectedPageLink()
+                pageLinkURL = ""
+                pageLinkNumber = ""
+            }
             pageContentRegions = [region]
             if tool == .link, !pageLinkDestinationFocused { commitPageLinkDestination() }
             if tool == .image { importingPageImage = true }
@@ -7796,6 +7817,8 @@ struct ReaderPDFView: View {
             guard selectedPageLink == target else { return }
             selectedPageLink = nil
             savedPageLinkDestination = nil
+            pageLinkURL = ""
+            pageLinkNumber = ""
             pageLinkDestinationFocused = false
             refreshPageLinkHighlights()
         })
@@ -7818,11 +7841,10 @@ struct ReaderPDFView: View {
         } else if pageContentTool == .link, canEditBodyText, !pageContentRegions.isEmpty, let linkDestination {
             let regions = pageContentRegions
             performEdit(.link(.init(regions: regions, destination: linkDestination)), onSuccess: {
-                guard tools == .edit, isTabActive, let region = regions.last,
+                guard showsPageLinkHighlights, let region = regions.last,
                       let index = pageOrder.indices[region.pageID], let page = document?.page(at: index) else { return }
                 let links = page.annotations.filter { $0.type == "Link" && $0.bounds.insetBy(dx: -0.1, dy: -0.1).contains(region.bounds) }
                 guard let inserted = links.last else { return }
-                pageContentTool = nil
                 pageContentRegions = []
                 let occurrence = links.filter { $0.bounds == inserted.bounds }.count - 1
                 selectedPageLink = .init(pageID: region.pageID, bounds: inserted.bounds, occurrence: occurrence)
@@ -7850,6 +7872,7 @@ struct ReaderPDFView: View {
             guard !matches.isEmpty else { return }
             selectedPageLink = .init(pageID: target.pageID, bounds: target.bounds, occurrence: matches.count - 1)
             savedPageLinkDestination = linkDestination
+            refreshPageLinkHighlights()
             if !pageLinkDestinationFocused { saveSelectedPageLinkDestination() }
         })
     }
@@ -8058,19 +8081,14 @@ struct ReaderPDFView: View {
             (editsBodyText ? bodyTextOutlineFrame($0) : bodyTextMoveOutline($0)).contains(viewPoint(location))
         } == true
         if showsBodyTextEntryOutline, !insideEditor { showsBodyTextEntryOutline = false }
-        let linkFrame: HoverTarget? = if !insideEditor, offersDirectImageSelection, canEditBodyText,
-            let (target, page, _) = pageLink(at: location), target != selectedPageLink {
-            HoverTarget(page: page, bounds: target.bounds)
-        } else { nil }
-        if pageLinkHoverTarget != linkFrame { pageLinkHoverTarget = linkFrame }
-        let frame: HoverTarget? = if canEditBodyText, !insideEditor, linkFrame == nil,
+        let frame: HoverTarget? = if canEditBodyText, !insideEditor,
             let page = pdfView.page(for: location, nearest: false), page.rotation == 0,
             let paragraph = bodyTextParagraph(at: pdfView.convert(location, to: page), on: page),
             paragraph.ranges != bodyTextDraft?.original?.paragraphRanges || page !== bodyTextEditingPage {
             HoverTarget(page: page, bounds: paragraph.bounds)
         } else { nil }
         if bodyTextHoverTarget != frame { bodyTextHoverTarget = frame }
-        let imageFrame: HoverTarget? = if frame == nil, linkFrame == nil, !insideEditor, offersDirectImageSelection, canEditBodyText,
+        let imageFrame: HoverTarget? = if frame == nil, !insideEditor, offersDirectImageSelection, canEditBodyText,
             let (selection, page, image) = pageImage(at: location), selection != pageImageSelection {
             HoverTarget(page: page, bounds: image.bounds)
         } else { nil }
@@ -8080,7 +8098,6 @@ struct ReaderPDFView: View {
     private func clearBodyTextHover() {
         if bodyTextHoverTarget != nil { bodyTextHoverTarget = nil }
         if pageImageHoverTarget != nil { pageImageHoverTarget = nil }
-        if pageLinkHoverTarget != nil { pageLinkHoverTarget = nil }
         if showsBodyTextEntryOutline { showsBodyTextEntryOutline = false }
     }
 
@@ -8092,7 +8109,7 @@ struct ReaderPDFView: View {
         pageOrder.indices[draft.pageID].flatMap { document?.page(at: $0) }
     }
 
-    private func pageLink(at location: CGPoint) -> (ReaderPDFPageContent.ExistingLink, PDFPage, PDFAnnotation)? {
+    private func pageLink(at location: CGPoint) -> (ReaderPDFPageContent.ExistingLink, PDFAnnotation)? {
         guard let document, let page = pdfView.page(for: location, nearest: false) else { return nil }
         let index = document.index(for: page)
         let point = pdfView.convert(location, to: page)
@@ -8100,55 +8117,52 @@ struct ReaderPDFView: View {
               let annotation = page.annotations.last(where: { $0.type == "Link" && $0.bounds.contains(point) }) else { return nil }
         let matching = page.annotations.filter { $0.type == "Link" && $0.bounds == annotation.bounds }
         guard let occurrence = matching.firstIndex(where: { $0 === annotation }) else { return nil }
-        return (.init(pageID: pageIDs[index], bounds: annotation.bounds, occurrence: occurrence), page, annotation)
+        return (.init(pageID: pageIDs[index], bounds: annotation.bounds, occurrence: occurrence), annotation)
     }
 
-    private func selectPageLinkDirectly(at location: CGPoint) -> Bool {
-        guard offersDirectImageSelection, canEditBodyText else { return false }
-        guard let (target, _, annotation) = pageLink(at: location) else {
-            clearSelectedPageLink()
-            return false
+    private func selectPageLink(at location: CGPoint) {
+        guard showsPageLinkHighlights, canEditBodyText, let document else { return }
+        guard let (target, annotation) = pageLink(at: location) else {
+            if selectedPageLink != nil {
+                clearSelectedPageLink()
+                pageLinkURL = ""
+                pageLinkNumber = ""
+            }
+            pageLinkDestinationFocused = false
+            return
         }
-        if selectedPageLink == target { return true }
+        guard selectedPageLink != target else { pageLinkDestinationFocused = false; return }
         clearSelectedPageLink()
         pageLinkURL = ""
         pageLinkNumber = ""
-        let destination = annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination
-        if let targetPage = destination?.page, let document, pageIDs.indices.contains(document.index(for: targetPage)) {
-            pageLinkIsWeb = false
-            pageLinkNumber = String(document.index(for: targetPage) + 1)
-        } else {
+        switch ReaderPDFPageContent.LinkTarget(annotation, in: document) {
+        case .web(let url):
             pageLinkIsWeb = true
-            pageLinkURL = (annotation.action as? PDFActionURL)?.url?.absoluteString ?? ""
+            pageLinkURL = url.absoluteString
+        case .page(let number):
+            pageLinkIsWeb = false
+            pageLinkNumber = String(number)
+        case .unknown:
+            pageLinkIsWeb = true
         }
-        finishBodyText(save: false)
-        setPageImageSelection(nil)
-        closeAnnotationProperties()
-        clearBodyTextHover()
         selectedPageLink = target
         savedPageLinkDestination = linkDestination
         pdfView.window?.makeFirstResponder(pdfView)
-        return true
     }
 
     private var directPageLinkFrame: CGRect? {
-        guard let target = selectedPageLink, let index = pageOrder.indices[target.pageID],
+        guard showsPageLinkHighlights, let target = selectedPageLink, let index = pageOrder.indices[target.pageID],
               let page = document?.page(at: index), pdfView.visiblePages.contains(where: { $0 === page }) else { return nil }
         return annotationFrame(pendingPageLinkBounds ?? target.bounds, on: page)
     }
 
-    private func directPageLinkOverlay(in frame: CGRect) -> some View {
-        linkRegionOverlay(in: frame, onChange: moveSelectedPageLink(to:))
-            .onExitCommand(perform: exitPDFToolMode)
-    }
-
-    private func linkRegionOverlay(in frame: CGRect, draftIndex: Int? = nil, label: Text? = nil,
+    private func linkRegionOverlay(in frame: CGRect, draftIndex: Int? = nil, label: Text,
                                    onChange: @escaping (CGRect) -> Void) -> some View {
         let outline = Self.drawingOutlineFrame(frame)
         let active = pageLinkDrag.flatMap { $0.draftIndex == draftIndex ? $0.geometry : nil }
         let current = active?.frame ?? frame
         let cornerPadding: CGFloat = 5
-        let handleInset: CGFloat = draftIndex == nil ? 0 : 3
+        let handleInset: CGFloat = 3
         return Color.clear
             .contentShape(.rect)
             .frame(width: outline.width + 2 * cornerPadding, height: outline.height + 2 * cornerPadding)
@@ -8169,13 +8183,7 @@ struct ReaderPDFView: View {
                 .onEnded { value in onChange(pageLinkGeometry(for: frame, drag: value, handleInset: handleInset).frame) },
                 including: canEditBodyText ? .all : .none)
             .position(x: outline.midX, y: outline.midY)
-            .overlay {
-                if let label {
-                    draftPageLinkOutline(current, label: label)
-                } else {
-                    pageImageOutline(current, fillsLink: true)
-                }
-            }
+            .overlay { draftPageLinkOutline(current, label: label) }
             .accessibilityLabel("Move or resize a PDF link")
     }
 
@@ -8508,7 +8516,7 @@ struct ReaderPDFView: View {
             }
             let inner = bodyTextContentFrame(frame)
             let outer = bodyTextOutlineFrame(frame)
-            ReaderPDFBodyTextEditor(text: $bodyText, font: font, color: color, alignment: alignment,
+            ReaderPDFBodyTextEditor(text: $bodyText, pdfView: pdfView, font: font, color: color, alignment: alignment,
                 showsSource: keepsOriginalBodyText(draft), sourceLayout: draft.sourceLayout,
                 scale: max(pdfView.scaleFactor, 0.01), click: draft.clickOffset, insertionOffset: draft.insertionOffset,
                 save: { finishBodyText(save: true) }, cancel: exitPDFToolMode)
@@ -8655,7 +8663,7 @@ struct ReaderPDFView: View {
         let scaledSize = textStyle.size * pdfView.scaleFactor
         let size = callout == nil ? max(6, scaledSize) : scaledSize
         let font = textStyle.fontName.map { Font.custom($0, size: size) } ?? .system(size: size)
-        let padding = callout.map { $0.textHorizontalInset * pdfView.scaleFactor } ?? max(2, 4 * pdfView.scaleFactor)
+        let padding = callout.map { $0.textHorizontalInset(imported: textBoxDraft?.nativeOriginID != nil) * pdfView.scaleFactor } ?? max(2, 4 * pdfView.scaleFactor)
         return TextField("Annotation Text", text: $noteText, axis: .vertical)
             .textFieldStyle(.plain)
             .font(font)
@@ -9056,7 +9064,7 @@ struct ReaderPDFView: View {
             markupTool = mark.kind
             markupColor = color
         default:
-            textStyle = mark.textStyle ?? ReaderPDFTextStyle(fontName: mark.nativeStyle?.fontName,
+            textStyle = mark.textStyle ?? ReaderPDFTextStyle(fontName: originalTextFonts[mark.id] ?? mark.nativeStyle?.fontName,
                 size: mark.fontSize ?? mark.nativeStyle?.fontSize ?? 13,
                 foreground: renderedMarks[mark.id]?.fontColor.flatMap { ReaderPDFAnnotationStyle.Color(Color(nsColor: $0)) })
             showsTextProperties = true
@@ -10006,6 +10014,7 @@ struct ReaderPDFView: View {
         latestRecognition.removeAll()
         protection = ReaderPDFEditing.protection(for: document)
         authoredStamps.removeAll()
+        originalTextFonts.removeAll()
         originalReviewStates.removeAll()
         originalReviewReplies.removeAll()
         removedOriginalAnnotations = false
@@ -10019,16 +10028,16 @@ struct ReaderPDFView: View {
             if includesDrawingAnnotations, let original {
                 authoredStamps = ReaderPDFAnnotations.originalStamps(in: original, scope: book.generation)
             }
-            if revision == nil {
-                removedOriginalAnnotations = ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
-                                                     includesDrawingAnnotations: includesDrawingAnnotations,
-                                                     recoversInkOutsideBounds: sourceBook.nativePDFInkGeometryAdopted == true,
-                                                     includesShapeGeometry: sourceBook.nativePDFShapeGeometryAdopted == true)
-            } else if let original {
-                removedOriginalAnnotations = ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
-                                                     original: original, includesDrawingAnnotations: includesDrawingAnnotations,
-                                                     recoversInkOutsideBounds: sourceBook.nativePDFInkGeometryAdopted == true,
-                                                     includesShapeGeometry: sourceBook.nativePDFShapeGeometryAdopted == true)
+            // A revision needs the source for matching before removing any annotations.
+            if revision == nil || original != nil {
+                var fonts: [String: String] = [:]
+                removedOriginalAnnotations = ReaderPDFAnnotations.removeOriginals(
+                    from: document, pages: pageIDs, scope: book.generation, original: revision == nil ? nil : original,
+                    includesDrawingAnnotations: includesDrawingAnnotations,
+                    recoversInkOutsideBounds: sourceBook.nativePDFInkGeometryAdopted == true,
+                    includesShapeGeometry: sourceBook.nativePDFShapeGeometryAdopted == true,
+                    onOriginalFont: { fonts[$0] = $1 })
+                originalTextFonts = fonts
             }
         }
         let canFill = ReaderPDFEditing.allowsFormSaving(protection) && document.allowsFormFieldEntry
@@ -11308,7 +11317,12 @@ struct ReaderPDFView: View {
                 ReaderPDFAnnotations.fitCalloutText(&note, in: page.bounds(for: .cropBox))
             }
             #if os(iOS)
-            if placingNote && note.isStickyNote { note.noteStyle = noteStyle }
+            if note.isStickyNote {
+                if noteText == original.contents { note.contents = original.contents }
+                note.fontSize = original.fontSize
+                if placingNote && noteStyle != original.effectiveNoteStyle { note.noteStyle = noteStyle }
+                guard note != original else { return }
+            }
             #endif
             persist([note], replacing: original)
         } else if var draft = textBoxDraft {
@@ -11641,7 +11655,13 @@ struct ReaderPDFView: View {
     #endif
 
     private func authoredAnnotation(for mark: ReaderPDFMark, on page: PDFPage) -> PDFAnnotation? {
-        ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true, authoredStamp: authoredStamps[mark.id])
+        // Older imports cached PDFKit's substitute font. Correct the display
+        // copy only, so the stored revision and explicit style edits stay intact.
+        var display = mark
+        if mark.textStyle == nil, let name = originalTextFonts[mark.id] {
+            display.nativeStyle?.fontName = name
+        }
+        return ReaderPDFAnnotations.annotation(for: display, on: page, forReading: true, authoredStamp: authoredStamps[mark.id])
     }
 
     private var annotationSummaryExportMenu: some View {
@@ -12717,6 +12737,7 @@ private struct ReaderPDFImageCropSheet: View {
 
 private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
     @Binding var text: String
+    let pdfView: PDFView
     let font: NSFont
     let color: NSColor
     let alignment: NSTextAlignment
@@ -12751,6 +12772,7 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
 
     func updateNSView(_ editor: Editor, context: Context) {
         context.coordinator.text = $text
+        editor.pdfView = pdfView
         editor.save = save
         editor.cancel = cancel
         if editor.string != text, !editor.hasMarkedText() { editor.string = text }
@@ -12780,11 +12802,23 @@ private struct ReaderPDFBodyTextEditor: NSViewRepresentable {
     }
 
     final class Editor: NSTextView {
+        weak var pdfView: PDFView?
         var showsSource = false
         var sourceLayout: ReaderPDFBodyText.SourceLayout?
         var sourceScale: CGFloat = 1
         var caretColor = NSColor.textColor
         private var anchor: Int?
+
+        override func scrollWheel(with event: NSEvent) {
+            // This editor overlays PDFKit outside its scroll view's responder chain.
+            // Forward the original gesture, including momentum, without moving focus.
+            guard let window, let pdfView, pdfView.window === window,
+                  let scrollView = pdfView.documentView?.enclosingScrollView else {
+                super.scrollWheel(with: event)
+                return
+            }
+            scrollView.scrollWheel(with: event)
+        }
 
         override func draw(_ dirtyRect: NSRect) {
             guard showsSource, !hasMarkedText() else { super.draw(dirtyRect); return }

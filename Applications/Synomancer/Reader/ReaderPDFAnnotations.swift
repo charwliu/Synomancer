@@ -13,6 +13,7 @@ private typealias AnnotationFont = UIFont
 
 private final class ReaderPDFStyledFreeText: PDFAnnotation {
     var rotation = 0
+    var usesOriginalBounds = false
 
     // PDFKit may draw the same annotation on background CA threads.
     // Never change its PDF dictionary, even temporarily, from a draw callback.
@@ -27,11 +28,11 @@ private final class ReaderPDFStyledFreeText: PDFAnnotation {
             context.fill(frame)
         }
         guard let contents, !contents.isEmpty else { return }
-        let text = frame.insetBy(dx: min(5, max(0, (frame.width - 1) / 2)), dy: 0)
+        let text = usesOriginalBounds ? frame : frame.insetBy(dx: min(5, max(0, (frame.width - 1) / 2)), dy: 0)
         let layout = ReaderPDFAnnotationTextLayout(contents, font: font ?? .systemFont(ofSize: 12),
                                                   color: fontColor?.cgColor ?? CGColor(gray: 0, alpha: 1),
                                                   width: text.width)
-        layout.draw(in: text, alignment: alignment, context: context)
+        layout.draw(in: text, alignment: alignment, centerGlyphs: usesOriginalBounds, context: context)
     }
 }
 
@@ -89,9 +90,19 @@ private struct ReaderPDFAnnotationTextLayout {
         self.height = height
     }
 
-    func draw(in frame: CGRect, alignment: NSTextAlignment = .left, context: CGContext) {
+    func draw(in frame: CGRect, alignment: NSTextAlignment = .left, centerGlyphs: Bool = false, context: CGContext) {
         guard !frame.isEmpty else { return }
-        let top = min(frame.maxY, frame.midY + height / 2)
+        var top = min(frame.maxY, frame.midY + height / 2)
+        if centerGlyphs {
+            // A fallback font's typographic descent can extend past a short
+            // imported rectangle. Center visible ink, including punctuation.
+            var ink = CGRect.null
+            for (line, baseline) in lines {
+                let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+                if !bounds.isEmpty { ink = ink.union(bounds.offsetBy(dx: 0, dy: -baseline)) }
+            }
+            if !ink.isEmpty, ink.height <= frame.height { top = frame.midY - ink.midY }
+        }
         let flush: CGFloat = alignment == .center ? 0.5 : alignment == .right ? 1 : 0
         context.clip(to: frame)
         context.textMatrix = .identity
@@ -105,6 +116,7 @@ private struct ReaderPDFAnnotationTextLayout {
 
 private final class ReaderPDFCalloutAnnotation: PDFAnnotation {
     var callout: ReaderPDFCallout?
+    var isImported = false
     var textBounds = CGRect.zero
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
@@ -136,7 +148,8 @@ private final class ReaderPDFCalloutAnnotation: PDFAnnotation {
         }
 
         guard let contents, !contents.isEmpty else { return }
-        let frame = textBounds.insetBy(dx: callout.textHorizontalInset, dy: callout.width / 2)
+        let frame = textBounds.insetBy(dx: callout.textHorizontalInset(imported: isImported),
+                                       dy: callout.width / 2)
         guard !frame.isEmpty else { return }
         let layout = ReaderPDFAnnotationTextLayout(contents, font: font ?? .systemFont(ofSize: 12),
                                                 color: ink, width: frame.width)
@@ -892,7 +905,7 @@ enum ReaderPDFAnnotations {
         let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
         let ink = style.foreground?.cgColor ?? CGColor(gray: 0, alpha: 1)
         let layout = ReaderPDFAnnotationTextLayout(mark.contents, font: font, color: ink,
-                                                width: mark.bounds.width - 2 * callout.textHorizontalInset)
+                                                width: mark.bounds.width - 2 * callout.textHorizontalInset(imported: mark.nativeOriginID != nil))
         let height = min(page.height, max(16, ceil(layout.height) + callout.width + 6))
         let top = min(page.maxY, max(mark.bounds.maxY, page.minY + height))
         let newBounds = CGRect(x: mark.bounds.minX, y: top - height, width: mark.bounds.width, height: height)
@@ -1343,7 +1356,8 @@ enum ReaderPDFAnnotations {
     @discardableResult
     static func removeOriginals(from document: PDFDocument, pages: [String], scope: ReaderBookGeneration,
                                 original: PDFDocument? = nil, includesDrawingAnnotations: Bool = true, drawingsOnly: Bool = false,
-                                recoversInkOutsideBounds: Bool = true, includesShapeGeometry: Bool = true) -> Bool {
+                                recoversInkOutsideBounds: Bool = true, includesShapeGeometry: Bool = true,
+                                onOriginalFont: ((String, String) -> Void)? = nil) -> Bool {
         var changed = false
         for (index, pageID) in pages.enumerated() {
             guard let originalIndex = ReaderPDFAnchor.originalIndex(of: pageID),
@@ -1377,6 +1391,9 @@ enum ReaderPDFAnnotations {
                           abs(existing.bounds.maxX - bounds.maxX) <= 0.002,
                           abs(existing.bounds.maxY - bounds.maxY) <= 0.002 else { continue }
                 }
+                if mark.kind == .textBox, let name = mark.nativeStyle?.fontName, name != annotation.font?.fontName {
+                    onOriginalFont?(mark.id, name)
+                }
                 if let popup = annotation.popup { page.removeAnnotation(popup) }
                 if let offset = originalAnnotations.firstIndex(where: { $0 === annotation }) { removed.insert(offset) }
                 page.removeAnnotation(annotation)
@@ -1391,6 +1408,25 @@ enum ReaderPDFAnnotations {
             }
         }
         return changed
+    }
+
+    // PDFKit may report Helvetica when /DA names an embedded resource such
+    // as /C1. /DS can supply its actual installed PostScript or family name.
+    private static func originalTextFont(_ annotation: PDFAnnotation) -> AnnotationFont? {
+        let fallback = annotation.font
+        guard let style = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/DS")) as? String,
+              style.utf8.count <= 8192 else { return fallback }
+        for property in style.split(separator: ";") {
+            let pair = property.split(separator: ":", maxSplits: 1)
+            guard pair.count == 2, pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "font-family" else { continue }
+            let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'"))
+            for family in pair[1].split(separator: ",") {
+                let name = family.trimmingCharacters(in: trim)
+                guard !name.isEmpty, name.utf8.count <= 128 else { continue }
+                if let font = AnnotationFont(name: name, size: fallback?.pointSize ?? 12) { return font }
+            }
+        }
+        return fallback
     }
 
     private static func originalMark(_ annotation: PDFAnnotation, pageID: String, index: Int,
@@ -1467,11 +1503,12 @@ enum ReaderPDFAnnotations {
             break
         }
         let textBox = kind == .textBox
+        let originalFont = textBox ? originalTextFont(annotation) : nil
         let border = annotation.border
         mark.nativeStyle = ReaderPDFAnnotationStyle(
             color: components(annotation.color), interiorColor: annotation.interiorColor.flatMap(components),
             fontColor: textBox ? annotation.fontColor.flatMap(components) : nil,
-            fontName: textBox ? annotation.font?.fontName : nil, fontSize: textBox ? annotation.font?.pointSize : nil,
+            fontName: originalFont?.fontName, fontSize: originalFont?.pointSize,
             alignment: textBox ? annotation.alignment.rawValue : nil, author: annotation.userName,
             displayed: annotation.shouldDisplay, printed: annotation.shouldPrint,
             noteIcon: kind == .note ? annotation.iconType.rawValue : nil,
@@ -1495,8 +1532,8 @@ enum ReaderPDFAnnotations {
                 mark.callout?.borderLine = line
                 if let inner = Self.insetRectangle(bounds, insets: Self.pdfNumbers("RD", in: dictionary)) { mark.bounds = inner }
                 mark.callout = mark.callout?.attached(to: mark.bounds)
-                mark.textStyle = .init(fontName: annotation.font?.fontName,
-                                       size: min(144, max(4, annotation.font?.pointSize ?? 12)),
+                mark.textStyle = .init(fontName: originalFont?.fontName,
+                                       size: min(144, max(4, originalFont?.pointSize ?? 12)),
                                        foreground: annotation.fontColor.flatMap(components), background: Self.pdfColor("C", in: dictionary))
             }
         } else if subtype == "PolyLine" || subtype == "Polygon" {
@@ -1662,7 +1699,7 @@ enum ReaderPDFAnnotations {
                 _ = rubberStamp.setValue(stamp.text, forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText"))
             }
             annotation = rubberStamp
-        } else if mark.isStickyNote, mark.nativeOriginID == nil || mark.noteStyle != nil {
+        } else if mark.isStickyNote, forReading || mark.nativeOriginID == nil || mark.noteStyle != nil {
             annotation = ReaderPDFStickyNote(bounds: bounds, forType: subtype, withProperties: nil)
         } else if mark.kind == .ink || mark.kind == .signature {
             let pen = ReaderPDFStyledPen(bounds: bounds, forType: subtype, withProperties: nil)
@@ -1679,6 +1716,7 @@ enum ReaderPDFAnnotations {
         } else if let callout = mark.callout?.attached(to: mark.bounds) {
             let text = ReaderPDFCalloutAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
             text.callout = callout
+            text.isImported = mark.nativeOriginID != nil
             text.textBounds = mark.bounds
             annotation = text
         } else if let geometry = mark.vertexShape {
@@ -1695,6 +1733,11 @@ enum ReaderPDFAnnotations {
         } else if let textStyle, subtype == .freeText, page != nil || textStyle.rotation != 0 {
             let text = ReaderPDFStyledFreeText(bounds: bounds, forType: subtype, withProperties: nil)
             text.rotation = textStyle.rotation
+            annotation = text
+        } else if subtype == .freeText, forReading, mark.nativeOriginID != nil,
+                  mark.nativeStyle?.lineWidth == 0 {
+            let text = ReaderPDFStyledFreeText(bounds: bounds, forType: subtype, withProperties: nil)
+            text.usesOriginalBounds = true
             annotation = text
         } else {
             annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)

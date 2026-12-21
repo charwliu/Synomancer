@@ -299,12 +299,14 @@ struct ReaderPDFIPadContentEditor: View {
             guard let occurrence = matching.firstIndex(where: { $0 === link }) else { return }
             let target = ReaderPDFPageContent.ExistingLink(pageID: id, bounds: link.bounds, occurrence: occurrence)
             var next = LinkDraft(region: .init(pageID: id, bounds: link.bounds), original: target)
-            if let action = link.action as? PDFActionURL, let url = action.url {
+            switch ReaderPDFPageContent.LinkTarget(link, in: document) {
+            case .web(let url):
                 next.destination = url.absoluteString
-            } else if let page = link.destination?.page {
+            case .page(let number):
                 next.webpage = false
-                let index = document.index(for: page)
-                if pageIDs.indices.contains(index) { next.destination = String(index + 1) }
+                next.destination = String(number)
+            case .unknown:
+                break
             }
             linkDraft = next
         case .redact: break

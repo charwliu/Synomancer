@@ -586,6 +586,12 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
     var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
     var isStickyNote: Bool { kind == .note && !isInlineNote }
+
+    var effectiveNoteStyle: ReaderPDFNoteStyle {
+        if let noteStyle { return noteStyle }
+        if let color = nativeStyle?.color { return ReaderPDFNoteStyle(color: color) }
+        return ReaderPDFNoteStyle()
+    }
     var displayAuthor: String? {
         let name = (author ?? nativeStyle?.author)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return name?.isEmpty == false ? name : nil
@@ -912,7 +918,11 @@ struct ReaderPDFCallout: Codable, Equatable, Sendable {
     var borderLine: ReaderPDFShapeStyle.Line?
 
     var points: [CGPoint] { [tip, knee, attachment] }
-    var textHorizontalInset: CGFloat { width / 2 + 2 }
+    func textHorizontalInset(imported: Bool) -> CGFloat {
+        // Imported /RD bounds already define the border centerline. Extra
+        // authoring padding can push the last word onto a second line.
+        width / 2 + (imported ? 0 : 2)
+    }
 
     func attached(to bounds: CGRect) -> Self {
         var geometry = self
