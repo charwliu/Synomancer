@@ -104,10 +104,22 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBChapterOpening(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--epub-links" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try await checkNativeEPUBAccessibilityLinks(in: root)
+            try await checkNativeEPUBAccessibleGraphicLinks(in: root)
+            try await checkNativeEPUBAccessibleTableLinks(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--epub-render" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try checkNativeEPUBFonts(in: root)
+            try checkNativeEPUBFontKerning(in: root)
+            try checkNativeEPUBFontFeatures(in: root)
             try checkNativeEPUBSharedStylesheets(in: root)
             try checkNativeEPUBCSSMediaQueries(in: root)
             try await checkNativeEPUBCSSVariables(in: root)
@@ -122,6 +134,7 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try checkNativeEPUBTallIllustration(in: root)
+            try checkNativeEPUBTables(in: root)
             try checkEPUBListInsets(in: root, sample: CommandLine.arguments.dropFirst(2).first)
             try await checkNativeEPUBChapterJumps(in: root)
             return
@@ -16560,6 +16573,7 @@ struct ReaderLibraryTests {
               <p><em id="italic">Italic text.</em></p>
               <p id="cascade" class="cascade">Aα⟂</p>
               <p id="subsets" class="subsets">ABαCD</p>
+              <p id="clusters" style="font-family: 'One Letter'">AAAAZAA&#x301;AA</p>
               <p id="subsetSingle" style="font-family: 'One Letter'">AZ</p></body></html>
             """, to: "OPS/chapter.xhtml")
         try write("""
@@ -16686,6 +16700,15 @@ struct ReaderLibraryTests {
         precondition(shapedFonts(typography.attributed, in: chapter, id: "subsets") == subsetOrder,
                      "Subset ranges must intersect the font cmap and later rules must win overlapping glyphs")
         precondition(shapedFonts(typography.attributed, in: chapter, id: "subsetSingle") == ["Monaco", "Georgia"])
+        // The restricted face covers plain A, but neither the combining accent nor precomposed Á.
+        let clusters = chapter.element(withFragment: "clusters")!.range
+        let clusterFonts = clusters.map { offset in
+            let font = typography.attributed.attribute(fontAttribute, at: offset, effectiveRange: nil) as! CTFont
+            return CTFontCopyPostScriptName(font) as String
+        }
+        precondition(clusterFonts == ["Monaco", "Monaco", "Monaco", "Monaco", "Georgia", "Monaco",
+                                      "Georgia", "Georgia", "Monaco", "Monaco"],
+                     "Respect subset gaps and keep combining marks with their base inside ASCII runs")
         func fonts() throws -> [CTFont] {
             let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
             return ["regular", "bold", "italic"].map { id in
@@ -19927,6 +19950,7 @@ struct ReaderLibraryTests {
                 precondition(previewPages.pageIndex(at: offset) == layout.pageIndex(forLogicalOffset: offset))
             }
             let pageIndices = layout.pages.indices.filter { layout.pages[$0].table != nil }
+            precondition(previewPages.tables.map(\.page) == pageIndices)
             precondition(pageIndices.count > 3)
             precondition(layout.pages[pageIndices[0]].table!.needsHorizontalScroll)
             precondition(layout.pages[pageIndices[0]].table!.fragment.cells.contains { $0.caption && !$0.repeatHeading })
@@ -34305,6 +34329,14 @@ struct ReaderLibraryTests {
             await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: appearance,
                                location: { if $2 { locations.append($0) } }, restored: nil, external: { opened.append($0) })
             let layout = session.layout!
+            let chapter = layout.chapter
+            for offset in 0...chapter.text.length {
+                for affinity in [ReaderEPUBAffinity.before, .after] {
+                    let character = affinity == .before ? offset - 1 : offset
+                    let expected = chapter.elements.last { $0.link != nil && $0.range.contains(character) }?.link
+                    precondition(chapter.link(at: offset, affinity: affinity) == expected)
+                }
+            }
             let index = session.pageIndex
             let visible = CGRect(origin: .zero, size: layout.pages[index].size)
             session.showReadingViewport(visible, for: session.presentation)

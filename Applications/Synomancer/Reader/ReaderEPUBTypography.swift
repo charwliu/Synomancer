@@ -183,11 +183,6 @@ struct ReaderEPUBTypography {
         }
     }
 
-    private struct StyledElement {
-        let element: ReaderEPUBChapter.Element
-        let style: Style
-    }
-
     struct Ruby {
         let source: ReaderEPUBChapter.RubyReading
         let line: CTLine
@@ -288,7 +283,7 @@ struct ReaderEPUBTypography {
             return style
         }
 
-        var styles: [[Int]: Style] = [:]
+        var styles = Dictionary<[Int], Style>(minimumCapacity: chapter.elements.count)
         var combinationScopes: [[Int]: [Int]] = [:]
         var horizontalCandidates: [HorizontalBlock] = []
         var tableAxes: [[Int]: ReaderEPUBTableAxes] = [:]
@@ -298,7 +293,7 @@ struct ReaderEPUBTypography {
         var paragraphPaths = Set<[Int]>()
         let source = chapter.text.string as NSString
         var documentMode = initialStyle.mode
-        var elements: [StyledElement] = []
+        var bodyStyle: Style?
         for element in chapter.elements {
             try Task.checkCancellation()
             let parent = Array(element.path.dropLast())
@@ -338,9 +333,9 @@ struct ReaderEPUBTypography {
                 horizontalCandidates.append(.init(element: element, width: declarations["width"], minWidth: declarations["min-width"],
                                                    maxWidth: declarations["max-width"], em: style.size * scale))
             }
-            elements.append(.init(element: element, style: style))
+            if element.name == "body", bodyStyle == nil { bodyStyle = style }
         }
-        let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? initialStyle
+        let documentStyle = bodyStyle ?? styles[[]] ?? initialStyle
         let mode = documentStyle.mode
         writingMode = mode
         authoredBlockBreaks = blockBreaks.sorted()
@@ -354,34 +349,35 @@ struct ReaderEPUBTypography {
         horizontalBlocks = blocks
         self.tableAxes = tableAxes
         var horizontalPaths = Set(blocks.map(\.element.path))
-        var modeByPath: [[Int]: ReaderEPUBWritingMode] = [:]
-        var stylesByRange: [[Int]: Style] = [:]
+        var modeByPath = Dictionary<[Int], ReaderEPUBWritingMode>(minimumCapacity: chapter.elements.count)
         var defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
         if chapter.fixedMarkup { defaults[Self.localWritingMode] = writingMode.rawValue }
         defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
         let definitionOutput = NSMutableAttributedString(string: chapter.fixedMarkup ? chapter.svgDefinitionText.string : "",
                                                          attributes: defaults)
-        for item in elements {
+        // Reuse the resolved styles. Only previously visited parents have a run mode,
+        // so the root still compares against the document defaults, not its own style.
+        for element in chapter.elements {
             try Task.checkCancellation()
-            let element = item.element
+            guard let style = styles[element.path] else { throw ReaderEPUBError.invalidPackage }
             let parentPath = Array(element.path.dropLast())
-            let parent = stylesByRange[parentPath] ?? documentStyle
-            stylesByRange[element.path] = item.style
+            let inheritedMode = modeByPath[parentPath]
+            let parent = inheritedMode == nil ? documentStyle : styles[parentPath] ?? documentStyle
             if horizontalPaths.contains(parentPath) { horizontalPaths.insert(element.path) }
             let local = chapter.fixedMarkup || tableContent.contains(element.path)
-            let runMode = local ? item.style.mode : horizontalPaths.contains(element.path) ? .horizontal : writingMode
-            let parentMode = modeByPath[parentPath] ?? writingMode
+            let runMode = local ? style.mode : horizontalPaths.contains(element.path) ? .horizontal : writingMode
+            let parentMode = inheritedMode ?? writingMode
             modeByPath[element.path] = runMode
             let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
-            if definitionRange != nil || (!element.range.isEmpty && (item.style != parent || runMode != parentMode)) {
-                var attributes = Self.attributes(for: item.style, mode: runMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+            if definitionRange != nil || (!element.range.isEmpty && (style != parent || runMode != parentMode)) {
+                var attributes = Self.attributes(for: style, mode: runMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
                 if local || horizontalPaths.contains(element.path) { attributes[Self.localWritingMode] = runMode.rawValue }
                 // The inline language and font may change without changing the paragraph's alignment.
                 if let enclosing = Self.paragraphStyle(for: element, in: styles, paragraphs: paragraphPaths) {
                     attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = Self.paragraph(enclosing, appearance: appearance)
-                    if item.style.direction != enclosing.direction, item.style.direction != .natural {
-                        attributes[NSAttributedString.Key(kCTWritingDirectionAttributeName as String)] = [item.style.direction.rawValue]
+                    if style.direction != enclosing.direction, style.direction != .natural {
+                        attributes[NSAttributedString.Key(kCTWritingDirectionAttributeName as String)] = [style.direction.rawValue]
                     }
                 }
                 let target = definitionRange == nil ? output : definitionOutput
@@ -443,11 +439,16 @@ struct ReaderEPUBTypography {
         }
         attributed = NSAttributedString(attributedString: output)
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
+        // Reflowable text never instantiates SVG definitions. Release the style table here.
+        guard chapter.fixedMarkup else {
+            svgTextInstance = { _, _, _ in nil }
+            return
+        }
         // A text instance inherits from <use>. Its stylesheet selectors are scoped to the referenced subtree.
         var instanceChildren: [[Int]: [ReaderEPUBChapter.Element]]?
         svgTextInstance = { instance, root, content in
             let range = root.svgDefinitionRange ?? root.range
-            guard chapter.fixedMarkup, !range.isEmpty else { return nil }
+            guard !range.isEmpty else { return nil }
             func ellipsis(for style: Style) -> NSAttributedString {
                 var attributes = Self.attributes(for: style, mode: style.mode, appearance: appearance,
                                                  fonts: &fontCache, embedded: &embedded)
@@ -1257,25 +1258,52 @@ struct ReaderEPUBTypography {
                 return
             }
             guard let family = value as? FontFamily, family.choices.count > 1 || family.systemFallback != nil else { return }
+            // Ruby and other inline runs can change size within one font family.
+            // Attribute ranges remain valid until the deferred replacements below.
+            var fontRange = NSRange(location: 0, length: 0)
+            var currentFont: CTFont?
+            // A subset earlier in the cascade can override the face used for space metrics.
+            let first = family.choices.first
+            let primaryCoverage = first?.font === family.primaryFace ? first?.coverage : nil
             var offset = range.location
             while offset < NSMaxRange(range) {
                 if offset.isMultiple(of: 256), Task.isCancelled {
                     stop.pointee = true
                     break
                 }
+                // The previous full cluster established this boundary. Look beyond the font
+                // range as a combining mark or variation selector may start the next run.
+                if let primaryCoverage, currentFont === family.primary, offset < NSMaxRange(fontRange) {
+                    let unit = source.character(at: offset)
+                    if (0x20...0x7e).contains(unit), offset + 1 < source.length,
+                       source.character(at: offset + 1) < 0x80,
+                       primaryCoverage.contains(Unicode.Scalar(UInt8(unit))) {
+                        offset += 1
+                        continue
+                    }
+                }
                 let cluster = source.rangeOfComposedCharacterSequence(at: offset)
                 offset = NSMaxRange(cluster)
                 guard cluster.location >= range.location, offset <= NSMaxRange(range) else { continue }
-                let characters = source.substring(with: cluster)
-                let original = characters.unicodeScalars
-                let composed = characters.utf16.count == 1 ? original : characters.precomposedStringWithCanonicalMapping.unicodeScalars
-                let choice = family.choices.first {
-                    original.allSatisfy($0.coverage.contains) || composed.allSatisfy($0.coverage.contains)
+                let choice: FontChoice?
+                if cluster.length == 1, let scalar = Unicode.Scalar(source.character(at: cluster.location)) {
+                    choice = family.choices.first { $0.coverage.contains(scalar) }
+                } else {
+                    // A decomposed accent or emoji sequence must use one face for the whole cluster.
+                    let characters = source.substring(with: cluster)
+                    let original = characters.unicodeScalars
+                    let composed = characters.precomposedStringWithCanonicalMapping.unicodeScalars
+                    choice = family.choices.first {
+                        original.allSatisfy($0.coverage.contains) || composed.allSatisfy($0.coverage.contains)
+                    }
                 }
-                guard let selected = choice?.font ?? family.systemFallback,
-                      let value = text.attribute(fontKey, at: cluster.location, effectiveRange: nil) else { continue }
-                let current = value as! CTFont
-                let font = selected == family.primaryFace ? family.primary : selected
+                guard let selected = choice?.font ?? family.systemFallback else { continue }
+                if cluster.location >= NSMaxRange(fontRange) {
+                    currentFont = text.attribute(fontKey, at: cluster.location, effectiveRange: &fontRange).map { $0 as! CTFont }
+                }
+                guard let current = currentFont else { continue }
+                let font = selected === family.primaryFace || selected == family.primaryFace ? family.primary : selected
+                if font === current { continue }
                 let size = CTFontGetSize(current)
                 let sized = CTFontGetSize(font) == size ? font : CTFontCreateCopyWithAttributes(font, size, nil, nil)
                 if sized != current { changes.append((cluster, sized)) }

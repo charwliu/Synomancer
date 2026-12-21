@@ -468,6 +468,7 @@ final class ReaderEPUBLayout {
     let configuration: Configuration
     let writingMode: ReaderEPUBWritingMode
     let pages: [Page]
+    private let tablePageIndices: [Int]
     let imageDimensions: [ReaderEPUBReference: ImageDimensions]
     let openingLeaf: CGRect?
     private let continuesChapters: Bool
@@ -560,9 +561,11 @@ final class ReaderEPUBLayout {
                 imageSizes[reference.path] = result ?? .zero
                 return result
             }
+            tablePageIndices = []
             pages = [Self.fixedPage(authorPage, text: text.attributed, configuration: configuration)]
         } else if let reference = chapter.imagePage, let dimensions = fixedAuthorSize {
             let image = Self.imagePage(reference, imageSize: dimensions, configuration: configuration)
+            tablePageIndices = []
             pages = [image]
         } else {
             var prefix = previous?.pagesBeforeImageChanges(in: imageDimensions, updatedText: text) ?? []
@@ -619,6 +622,10 @@ final class ReaderEPUBLayout {
                 }
                 pages = rendered.isEmpty ? [Page(size: size, columns: [], layoutRange: 0..<0)] : rendered
             }
+            // Only dedicated table fragments can override the normal page boundary search.
+            // Index the final pages so a reused prefix and a repaginated suffix stay in sync.
+            let laidOutPages = pages
+            tablePageIndices = tables.isEmpty ? [] : laidOutPages.indices.filter { laidOutPages[$0].table != nil }
         }
     }
 
@@ -682,7 +689,7 @@ final class ReaderEPUBLayout {
         guard (0...chapter.text.length).contains(offset), !pages.isEmpty else { return nil }
         let target = text.layoutOffset(forSource: offset, affinity: .after)
         var tablePage: Int?
-        for index in pages.indices {
+        for index in tablePageIndices {
             guard let table = pages[index].table, table.fragment.source.contains(offset) else { continue }
             if table.fragment.readingRanges.contains(where: { $0.contains(target) }) { return index }
             if tablePage == nil { tablePage = index }
@@ -767,8 +774,8 @@ final class ReaderEPUBLayout {
                 text.layoutOffset(forSource: $0, affinity: .after) >= part
             }
         }
-        let tables: [ReaderEbookPosition.ChapterPages.Table] = pages.enumerated().compactMap { index, page in
-            guard let fragment = page.table?.fragment else { return nil }
+        let tables: [ReaderEbookPosition.ChapterPages.Table] = tablePageIndices.compactMap { index in
+            guard let fragment = pages[index].table?.fragment else { return nil }
             let ranges = fragment.readingRanges.map { sourceBoundary($0.lowerBound)..<sourceBoundary($0.upperBound) }
             return .init(page: index, source: fragment.source, visibleText: ranges)
         }
@@ -898,7 +905,7 @@ final class ReaderEPUBLayout {
         }
         let source = chapter.text.string as NSString
         let paragraphs = chapter.text.paragraphs
-        let links = chapter.elements.filter { $0.link != nil && $0.range.overlaps(visible) }
+        let links = chapter.links(overlapping: visible)
         var blocks: [AccessibilityBlock] = []
         func appendParagraphs(in content: Range<Int>) -> Bool {
             let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > content.lowerBound }
@@ -1080,7 +1087,7 @@ final class ReaderEPUBLayout {
 
     func accessibilityTableBlocks(_ fragment: ReaderEPUBTableLayout.Fragment, origin: CGPoint = .zero,
                                   viewport: CGRect? = nil) -> [AccessibilityBlock] {
-        let links = chapter.elements.filter { $0.link != nil && $0.range.overlaps(fragment.source) }
+        let links = chapter.links(overlapping: fragment.source)
         let string = chapter.text.string as NSString
         return fragment.cells.flatMap { cell -> [AccessibilityBlock] in
             guard !cell.repeatHeading, let first = cell.lines.first, let last = cell.lines.last else { return [] }

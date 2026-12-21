@@ -116,13 +116,14 @@ struct ReaderEPUBChapter: Sendable {
         guard !isFixedPage, text.length == 0, formulas.isEmpty else { return nil }
         let illustrations = elements.filter { $0.image != nil }
         guard illustrations.count == 1, let image = illustrations.first, image.name == "img",
-              !elements.contains(where: { $0.link != nil && image.path.starts(with: $0.path) }) else { return nil }
+              !linkIndices.contains(where: { image.path.starts(with: elements[$0].path) }) else { return nil }
         return image
     }
     private let packageSteps: [ReaderEPUBCFI.Step]
     private let elementsByPath: [[Int]: Int]
     private let omittedSelectorElements: [[Int]: Element]
     private let fragments: [String: Int]
+    private let linkIndices: [Int]
     private let hiddenSVGText: [Range<Int>]
     private let searchableBody: [Range<Int>]
     private let kindle: ReaderKF8Publication.Chapter?
@@ -158,10 +159,12 @@ struct ReaderEPUBChapter: Sendable {
         let elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
         self.elementsByPath = elementsByPath
         var fragments: [String: Int] = [:]
+        var linkIndices: [Int] = []
         let body = text.string as NSString
         var rubyPairings: [[Int]: RubyPairing] = [:]
         var readings: [RubyReading] = []
         for (index, element) in elements.enumerated() {
+            if element.link != nil { linkIndices.append(index) }
             if let fragment = element.id ?? (element.name == "a" ? element.attributes["name"] : nil),
                fragments[fragment] == nil {
                 fragments[fragment] = index
@@ -194,6 +197,7 @@ struct ReaderEPUBChapter: Sendable {
             }
         }
         self.fragments = fragments
+        self.linkIndices = linkIndices
         rubyReadings = readings
     }
 
@@ -335,7 +339,13 @@ struct ReaderEPUBChapter: Sendable {
 
     func link(at offset: Int, affinity: ReaderEPUBAffinity) -> Link? {
         let character = affinity == .before ? offset - 1 : offset
-        return elements.last { $0.link != nil && $0.range.contains(character) }?.link
+        // Preserve document order so the last enclosing link still wins for nested markup.
+        guard let index = linkIndices.last(where: { elements[$0].range.contains(character) }) else { return nil }
+        return elements[index].link
+    }
+
+    func links(overlapping range: Range<Int>) -> [Element] {
+        linkIndices.compactMap { elements[$0].range.overlaps(range) ? elements[$0] : nil }
     }
 
     func expandingFormulas(in range: Range<Int>) -> Range<Int> {
