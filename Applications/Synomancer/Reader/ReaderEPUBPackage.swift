@@ -334,6 +334,7 @@ extension ReaderReflowPublication {
 
 struct ReaderEPUBPackage: ReaderReflowPublication {
     let chapterOpenings = ReaderEPUBChapterOpenings()
+    let parsedChapters = ReaderEPUBParsedChapters()
     let stylesheetCache = ReaderEPUBCSS.RuleCache()
     let decodedImages = ReaderEPUBDecodedImages()
     static func openReflow(file: URL, format: ReaderFormat) throws -> any ReaderReflowPublication {
@@ -550,6 +551,14 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         }
         fallbackIDsByPath = targets
         spineContent = try resolveSpineContent()
+    }
+
+    // A cached chapter must not retain the package and its own cache through the lazy CFI loader.
+    func sourceTextLoader(for reference: ReaderEPUBReference, mediaType: String) -> ReaderEPUBCFI.SourceText.Loader {
+        .init { [archive] in
+            guard let data = try archive.data(for: reference.path) else { throw ReaderEPUBError.invalidPackage }
+            return try ReaderEPUBCFI.SourceText(ReaderEPUBMarkup.readChapter(data, mediaType: mediaType))
+        }
     }
 
     func data(for reference: ReaderEPUBReference, limit: Int = ReaderEPUBArchive.resourceLimit) throws -> Data? {

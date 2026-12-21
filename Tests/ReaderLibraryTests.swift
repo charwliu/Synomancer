@@ -23308,12 +23308,25 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Shared external styles", chapterMarkup: markup(16),
                                 notesMarkup: markup(24), notesLinear: true, stylesheet: sheet)
+        weak var cache: ReaderEPUBParsedChapters?
+        do {
+            let probe = try ReaderEPUBPackage(file: file)
+            cache = probe.parsedChapters
+            _ = try probe.chapter(at: 0, using: probe.spine[0].resource)
+            precondition(probe.parsedChapters.chapter(at: 0) == nil)
+            let chapter = try probe.chapter(at: 0)
+            precondition(probe.parsedChapters.chapter(at: 0)?.reference == chapter.reference)
+            let limited = ReaderEPUBParsedChapters()
+            limited.insert(chapter, sourceBytes: 1024 * 1024)
+            precondition(limited.chapter(at: 0) == nil)
+        }
+        precondition(cache == nil, "Lazy CFI sources must not retain the chapter cache")
         let publication = try ReaderEPUBPackage(file: file)
         let chapters = try [0, 1].map { try publication.chapter(at: $0) }
         precondition(chapters[0].stylesheets.count == 1 && chapters[0].stylesheets == chapters[1].stylesheets)
         for width: CGFloat in [400, 800, 400] {
             for index in [0, 1, 0] {
-                let chapter = chapters[index]
+                let chapter = try publication.chapter(at: index)
                 let css = ReaderEPUBCSS(chapter: chapter, publication: publication,
                                         viewport: CGSize(width: width, height: 720))
                 let style = css.declarations(for: chapter.element(withFragment: "probe")!)

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct ReaderEPUBChapter: Sendable {
     static let searchTextVersion = 19
@@ -484,15 +485,44 @@ struct ReaderEPUBChapter: Sendable {
     }
 }
 
+/// Pagination and illustration lookahead also read chapters outside the interactive loader.
+/// Keep a small working set per open publication, without holding the lock during I/O or parsing.
+final class ReaderEPUBParsedChapters: Sendable {
+    private let entries = Mutex<[ReaderEPUBChapter]>([])
+
+    func chapter(at index: Int) -> ReaderEPUBChapter? {
+        entries.withLock { chapters in
+            guard let position = chapters.firstIndex(where: { $0.spineIndex == index }) else { return nil }
+            let chapter = chapters.remove(at: position)
+            chapters.append(chapter)
+            return chapter
+        }
+    }
+
+    func insert(_ chapter: ReaderEPUBChapter, sourceBytes: Int) {
+        // Skip very large documents and markup with unusually dense element trees.
+        guard sourceBytes <= 512 * 1024, chapter.elements.count <= 4096 else { return }
+        entries.withLock { chapters in
+            guard !chapters.contains(where: { $0.spineIndex == chapter.spineIndex }) else { return }
+            if chapters.count == 4 { chapters.removeFirst() }
+            chapters.append(chapter)
+        }
+    }
+}
+
 extension ReaderEPUBPackage {
     func chapter(at spineIndex: Int) throws -> ReaderEPUBChapter {
         guard spine.indices.contains(spineIndex), let resource = contentResource(for: spine[spineIndex]) else {
             throw ReaderEPUBError.invalidPackage
         }
-        return try chapter(at: spineIndex, using: resource)
+        try Task.checkCancellation()
+        if let chapter = parsedChapters.chapter(at: spineIndex) { return chapter }
+        return try chapter(at: spineIndex, using: resource, cache: parsedChapters)
     }
 
-    func chapter(at spineIndex: Int, using resource: Resource) throws -> ReaderEPUBChapter {
+    // Probing fallback candidates must not populate the cache for the resolved spine.
+    func chapter(at spineIndex: Int, using resource: Resource,
+                 cache: ReaderEPUBParsedChapters? = nil) throws -> ReaderEPUBChapter {
         try Task.checkCancellation()
         guard let reference = resource.reference, let data = try data(for: reference) else {
             throw ReaderEPUBError.invalidPackage
@@ -513,12 +543,12 @@ extension ReaderEPUBPackage {
         let fixedPageSize = fixed ? fixedViewportFallback(for: item) : nil
         try builder.read(root, publicationLanguage: language, fixedMarkup: fixed,
                          stylesheetPublication: self, fixedPageSize: fixedPageSize)
-        return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
-                              fixedMarkup: fixed, fixedPageSize: fixedPageSize,
-                              cfiSource: .init {
-            guard let data = try self.data(for: reference) else { throw ReaderEPUBError.invalidPackage }
-            return try ReaderEPUBCFI.SourceText(ReaderEPUBMarkup.readChapter(data, mediaType: mediaType))
-        })
+        let chapter = builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
+                                     fixedMarkup: fixed, fixedPageSize: fixedPageSize,
+                                     cfiSource: sourceTextLoader(for: reference, mediaType: mediaType))
+        try Task.checkCancellation()
+        cache?.insert(chapter, sourceBytes: data.count)
+        return chapter
     }
 }
 
