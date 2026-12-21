@@ -1336,7 +1336,13 @@ struct ReaderEPUBTypography {
                 if font === current { continue }
                 let size = CTFontGetSize(current)
                 let sized = CTFontGetSize(font) == size ? font : CTFontCreateCopyWithAttributes(font, size, nil, nil)
-                if sized != current { changes.append((cluster, sized)) }
+                guard sized != current else { continue }
+                // Keep cluster selection intact, but apply adjacent replacements in one edit.
+                if let last = changes.last, NSMaxRange(last.0) == cluster.location, last.1 === sized {
+                    changes[changes.count - 1].0.length += cluster.length
+                } else {
+                    changes.append((cluster, sized))
+                }
             }
         }
         for (range, font) in changes { text.addAttribute(fontKey, value: font, range: range) }

@@ -16582,7 +16582,7 @@ struct ReaderLibraryTests {
               <p><em id="italic">Italic text.</em></p>
               <p id="cascade" class="cascade">Aα⟂</p>
               <p id="subsets" class="subsets">ABαCD</p>
-              <p id="clusters" style="font-family: 'One Letter'">AAAAZAA&#x301;AA</p>
+              <p id="clusters" style="font-family: 'One Letter'">AAAAZZZA&#x301;AAZZA</p>
               <p id="subsetSingle" style="font-family: 'One Letter'">AZ</p></body></html>
             """, to: "OPS/chapter.xhtml")
         try write("""
@@ -16715,8 +16715,9 @@ struct ReaderLibraryTests {
             let font = typography.attributed.attribute(fontAttribute, at: offset, effectiveRange: nil) as! CTFont
             return CTFontCopyPostScriptName(font) as String
         }
-        precondition(clusterFonts == ["Monaco", "Monaco", "Monaco", "Monaco", "Georgia", "Monaco",
-                                      "Georgia", "Georgia", "Monaco", "Monaco"],
+        precondition(clusterFonts == ["Monaco", "Monaco", "Monaco", "Monaco",
+                                      "Georgia", "Georgia", "Georgia", "Georgia", "Georgia",
+                                      "Monaco", "Monaco", "Georgia", "Georgia", "Monaco"],
                      "Respect subset gaps and keep combining marks with their base inside ASCII runs")
         func fonts() throws -> [CTFont] {
             let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
