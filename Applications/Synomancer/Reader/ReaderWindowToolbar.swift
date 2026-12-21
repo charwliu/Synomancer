@@ -146,6 +146,69 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     }
 }
 
+/// Store global coordinates because native frame autosave can move a restored
+/// window to the active display even when its original display is still present.
+struct ReaderWindowFrame: NSViewRepresentable {
+    let id: String
+
+    func makeNSView(context: Context) -> Attachment {
+        let view = Attachment()
+        view.key = ReaderWindow.frameKey(for: id)
+        return view
+    }
+
+    func updateNSView(_ view: Attachment, context: Context) {}
+
+    final class Attachment: NSView {
+        var key = ""
+
+        private let events = [NSWindow.willCloseNotification, NSWindow.willEnterFullScreenNotification,
+                              NSWindow.willMiniaturizeNotification, NSWindow.didEndLiveResizeNotification]
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if let window {
+                let center = NotificationCenter.default
+                for name in events { center.removeObserver(self, name: name, object: window) }
+                center.removeObserver(self, name: NSApplication.willTerminateNotification, object: nil)
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            if let saved = UserDefaults.standard.string(forKey: key),
+               let frame = Self.restoredFrame(NSRectFromString(saved), screens: NSScreen.screens.map(\.visibleFrame),
+                                              fallback: window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame) {
+                window.setFrame(frame, display: false)
+            }
+            let center = NotificationCenter.default
+            for name in events {
+                center.addObserver(self, selector: #selector(save), name: name, object: window)
+            }
+            center.addObserver(self, selector: #selector(save), name: NSApplication.willTerminateNotification, object: nil)
+        }
+
+        @objc private func save(_ notification: Notification) {
+            guard let window, !window.isMiniaturized,
+                  notification.name == NSWindow.willEnterFullScreenNotification || !window.styleMask.contains(.fullScreen) else { return }
+            UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: key)
+        }
+
+        static func restoredFrame(_ frame: CGRect, screens: [CGRect], fallback: CGRect?) -> CGRect? {
+            guard !frame.isEmpty, frame.minX.isFinite, frame.minY.isFinite,
+                  frame.width.isFinite, frame.height.isFinite else { return nil }
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard let screen = screens.first(where: { $0.contains(center) }) ?? fallback else { return nil }
+            let width = min(frame.width, screen.width)
+            let height = min(frame.height, screen.height)
+            return CGRect(x: min(max(frame.minX, screen.minX), screen.maxX - width),
+                          y: min(max(frame.minY, screen.minY), screen.maxY - height),
+                          width: width, height: height)
+        }
+    }
+}
+
 struct ReaderWindowButtons: NSViewRepresentable {
     let hidden: Bool
     let compactTitlebar: Bool

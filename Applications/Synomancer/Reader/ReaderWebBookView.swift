@@ -363,7 +363,11 @@ struct ReaderReflowBookView: View {
                                        description: Text(error))
                     .background(.background)
             } else if !session.ready {
-                ProgressView("Opening Book")
+                if book.format == .epub {
+                    Color.clear.preference(key: ReaderOpeningCoverPreference.self, value: true)
+                } else {
+                    ProgressView("Opening Book")
+                }
             }
         }
         .overlayPreferenceValue(ReaderPageBookmarkHitRegions.self) { bookmarkHitRegions in

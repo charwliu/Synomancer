@@ -78,6 +78,7 @@ struct SynomancerApp: App {
         WindowGroup(String(appLocalized: "Ebook"), id: ReaderWindow.readingGroupID, for: String.self) { $id in
             if let id {
                 ReaderLibraryView(presentation: ReaderLibraryPresentation.reader(id), readingWindowID: id)
+                    .background(ReaderWindowFrame(id: id))
                     .appInterfaceLocale()
                     .onOpenURL(perform: openBookInReader)
             }

@@ -48,7 +48,9 @@ final class ReaderEPUBChapterOpenings: Sendable {
 
     private struct Entries: Sendable {
         let configuration: ReaderEPUBLayout.Configuration
+        // Background page counting can fill the prefix independently of resumed reading.
         var lastSection = -1
+        var lastResumedSection: Int?
         var openings: [Int: Opening] = [:]
         var illustrationHosts: [Int: Int] = [:]
     }
@@ -58,6 +60,9 @@ final class ReaderEPUBChapterOpenings: Sendable {
     func opening(for chapter: ReaderEPUBChapter, in package: ReaderEPUBPackage,
                  configuration: ReaderEPUBLayout.Configuration) -> Opening? {
         guard configuration.columnCount == 2, chapter.spineIndex > 0 else { return nil }
+        let boundary = configuration.leftPageSection ?? 0
+        guard chapter.spineIndex != boundary else { return nil }
+        let resumed = boundary > 0 && chapter.spineIndex > boundary
         var normalized = configuration
         normalized.appearance.pageTurnEffect = nil
         return entries.withLock { configurations in
@@ -69,8 +74,9 @@ final class ReaderEPUBChapterOpenings: Sendable {
                 index = configurations.count
                 configurations.append(Entries(configuration: normalized))
             }
-            if configurations[index].lastSection < chapter.spineIndex - 1 {
-                let start = configurations[index].lastSection + 1
+            let last = resumed ? (configurations[index].lastResumedSection ?? (boundary - 1)) : configurations[index].lastSection
+            if last < chapter.spineIndex - 1 {
+                let start = last + 1
                 for section in start..<chapter.spineIndex {
                     if Task.isCancelled { break }
                     if configurations[index].illustrationHosts[section] == nil,
@@ -90,7 +96,9 @@ final class ReaderEPUBChapterOpenings: Sendable {
                             }
                         }
                     }
-                    configurations[index].lastSection = section
+                    if Task.isCancelled { break }
+                    if resumed { configurations[index].lastResumedSection = section }
+                    else { configurations[index].lastSection = section }
                 }
             }
             return configurations[index].openings[chapter.spineIndex]
@@ -121,6 +129,11 @@ final class ReaderEPUBLayout {
         var fixedDocumentViewport: CGSize? = nil
         var singleColumnInPortrait = false
         var pageStart: PageStart?
+        var leftPageSection: Int?
+
+        func canJoinPreviousPage(_ section: Int) -> Bool {
+            columnCount != 2 || section != leftPageSection
+        }
         var fixedAnchorPaths: [Int: Set<[Int]>] = [:]
         var focusedRegion: CGRect?
 
@@ -593,7 +606,8 @@ final class ReaderEPUBLayout {
                 var rendered = prefix + before + after
                 if paged, typography.writingMode == .horizontal, let index = rendered.indices.last {
                     if openingLeaf == nil || index > 0 {
-                        Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package, bounds: bounds)
+                        Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package,
+                                                         configuration: configuration, bounds: bounds)
                         rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
                                                                          configuration: configuration, bounds: bounds)
                         if continuesChapters, rendered[index].continuation == nil {
@@ -2662,10 +2676,11 @@ final class ReaderEPUBLayout {
     }
 
     private static func appendFollowingIllustration(to page: inout Page, after chapter: ReaderEPUBChapter,
-                                                     in package: any ReaderReflowPublication, bounds: [CGRect]) {
+                                                     in package: any ReaderReflowPublication, configuration: Configuration, bounds: [CGRect]) {
         guard chapter.text.length > 0, page.table == nil, page.continuedCaption == nil,
               page.followingIllustration == nil, let epub = package as? ReaderEPUBPackage,
               let section = epub.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { epub.spine[$0].isLinear }),
+              configuration.canJoinPreviousPage(section),
               let following = try? epub.chapter(at: section), let element = following.standaloneIllustration,
               let reference = element.image, let original = try? imageSize(reference, in: epub) else { return }
         let column = bounds[0]
@@ -2703,6 +2718,7 @@ final class ReaderEPUBLayout {
         }
         guard let leaf = remainingTableColumns(in: page, bounds: bounds).last,
               let section = package.spine.indices.dropFirst(imageSection + 1).first(where: { package.spine[$0].isLinear }),
+              configuration.canJoinPreviousPage(section),
               let following = try? package.chapter(at: section), !following.isFixedPage,
               let first = following.elements.first(where: { !$0.range.isEmpty && $0.isBlock && !["html", "body", "section", "div"].contains($0.name) }),
               first.name == "p",
@@ -2723,6 +2739,7 @@ final class ReaderEPUBLayout {
               page.columns.allSatisfy({ bounds[0].contains($0.bounds) }),
               let leaf = remainingTableColumns(in: page, bounds: bounds).last, leaf == bounds[1],
               let section = package.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { package.spine[$0].isLinear }),
+              configuration.canJoinPreviousPage(section),
               let following = try? package.chapter(at: section), !following.isFixedPage,
               following.standaloneIllustration == nil,
               let images = try? measureImages(reflowImages(in: following), in: package),

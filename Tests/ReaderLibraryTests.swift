@@ -2604,7 +2604,15 @@ struct ReaderLibraryTests {
         precondition(id == ReaderWindow.bookID(scope, account: account))
         let another = ReaderBookGeneration(bookID: String(repeating: "b", count: 64), number: 0)
         precondition(id != ReaderWindow.bookID(another, account: account))
-        precondition(id != ReaderWindow.bookID(scope, account: UUID()))
+        let relaunched = ReaderWindow.bookID(scope, account: UUID())
+        precondition(id != relaunched)
+        #if os(macOS)
+        let frameKey = ReaderWindow.frameKey(for: id)
+        precondition(frameKey == ReaderWindow.frameKey(for: relaunched))
+        precondition(frameKey != ReaderWindow.frameKey(for: ReaderWindow.bookID(another, account: account)))
+        let external = ReaderWindow.frameKey(for: "file:/tmp/Book.epub")
+        precondition(!external.contains("Book.epub") && external != ReaderWindow.frameKey(for: "file:/tmp/Other.epub"))
+        #endif
         precondition(id != ReaderWindow.bookID(.init(bookID: scope.bookID, number: 1), account: account))
     }
 
@@ -15626,8 +15634,8 @@ struct ReaderLibraryTests {
                                 initialPosition: ReaderLocation(resource: illustration.reference.path, sectionProgression: 0),
                                 appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
         for _ in 0..<300 where imageSession.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
-        precondition(imageSession.layout?.followingIllustrationSection == 1)
-        precondition(imageSession.ebookFooter?.pages.map(\.number) == [1, 2])
+        precondition(imageSession.layout?.chapter.spineIndex == 1 && imageSession.layout?.openingLeaf == nil)
+        precondition(imageSession.ebookFooter?.pages.map(\.number) == [2, 3])
 
         shortSession.setViewport(shorter.viewport)
         await shortSession.open(file: file, book: entry, edition: nil, initialPosition: nil,
@@ -15759,6 +15767,21 @@ struct ReaderLibraryTests {
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size),
                                         for: session.presentation)
         }
+        #if os(macOS)
+        let resumed = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { resumed.stop() }
+        resumed.setViewport(CGSize(width: 960, height: 630))
+        await resumed.open(file: file, book: entry, edition: nil, initialPosition: location,
+                           appearance: .init(columns: .double), location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(resumed.ready && resumed.layout?.chapter.spineIndex == 1 && resumed.pageIndex == 0)
+        precondition(resumed.layout?.openingLeaf == nil && resumed.showsBookmark(location))
+        let prior = try await resumed.previewPageTurn(right: false)
+        precondition(prior?.layout.chapter.spineIndex == 0 && prior?.layout.followingContinuation == nil)
+        precondition(resumed.commitPageTurn(prior!))
+        let again = try await resumed.previewPageTurn(right: true)
+        precondition(again?.layout.chapter.spineIndex == 1 && again?.index == 0)
+        precondition(again?.layout.logicalRange(onPage: 0)?.lowerBound == 0)
+        #endif
         print("Native EPUB used the empty column for the next chapter and preserved the numbered reading order")
     }
 

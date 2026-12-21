@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import CryptoKit
+#endif
 
 enum ReaderWindow {
     static let libraryID = "reader-library"
@@ -18,6 +21,17 @@ enum ReaderWindow {
 
     // Keep the existing SwiftUI scene identifier for all standalone readers.
     static let readingGroupID = "reader-ebooks"
+
+    #if os(macOS)
+    static func frameKey(for id: String) -> String {
+        // The leading catalog revision is a new UUID on each launch. Keep the
+        // generation, or the complete file identifier for an external book.
+        let parts = id.split(separator: ":", maxSplits: 1)
+        let stableID = parts.count == 2 && UUID(uuidString: String(parts[0])) != nil ? String(parts[1]) : id
+        let digest = SHA256.hash(data: Data(stableID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "Reader.windowFrame." + digest
+    }
+    #endif
 
     static func canOpen(_ url: URL) -> Bool {
         url.isFileURL && ReaderFormat(rawValue: url.pathExtension.lowercased()) != nil

@@ -157,6 +157,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var chapter: ReaderEPUBChapter?
     private var address: Address?
     private var viewport = CGSize.zero
+    private var openingSection: Int?
     private var rotationPageStart: ReaderEPUBLayout.Configuration.PageStart?
     private var appearance = ReaderWebAppearance()
     private var fixedMagnification: CGFloat = 1
@@ -446,13 +447,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             try Task.checkCancellation()
             guard id == sessionID else { return }
-            let restoredOpening = try await enclosingSpread(for: opening, chapter: chapter, in: package)
-            try Task.checkCancellation()
-            guard id == sessionID else { return }
-            address = restoredOpening?.address ?? opening
+            // Start the resumed chapter on the left without paginating earlier chapters.
+            if package is ReaderEPUBPackage, !chapter.isFixedPage, opening.section > 0 {
+                openingSection = opening.section
+            }
+            address = opening
             exactOpeningPosition = exact != nil
-            self.chapter = restoredOpening?.chapter ?? chapter
-            rebuild()
+            self.chapter = chapter
+            rebuild(openingBook: true)
             if !readOnly {
                 if edition == nil, book.coverPreview == nil, let epub = package as? ReaderEPUBPackage, !epub.coverReferences.isEmpty {
                     recoverCover(in: epub, for: book.generation)
@@ -488,7 +490,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         rebuild()
     }
 
-    private func rebuild() {
+    private func rebuild(openingBook: Bool = false) {
         guard let package, let chapter, let address, viewport.width > 0, viewport.height > 0 else { return }
         companionTask?.cancel()
         do {
@@ -506,7 +508,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 }
                 exactOpeningPosition = false
                 didRestorePosition = nil
-                if !readOnly { Task { await reloadMarks() } }
+                // open() awaits marks itself unless the viewport arrives later.
+                if !openingBook, !readOnly { Task { await reloadMarks() } }
             }
             publish(reading: false, notifyingLocation: pendingJumpOrigin == nil)
             if spread == nil { loadCompanionIfNeeded(plan, for: address.section) }
@@ -554,6 +557,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         book = nil
         layout = nil
         address = nil
+        openingSection = nil
         rotationPageStart = nil
         pendingJumpOrigin = nil
         ready = false
@@ -611,7 +615,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         #endif
         return .init(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification,
                      singleColumnInPortrait: singleColumnInPortrait, pageStart: rotationPageStart,
-                     fixedAnchorPaths: fixedIndexAnchorPaths)
+                     leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
     }
 
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
@@ -730,7 +734,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             return
         }
         let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: appearance,
-                                                          fixedAnchorPaths: fixedIndexAnchorPaths)
+                                                          leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
         if continuousConfiguration != configuration {
             let writingMode = continuousWritingMode ?? current.writingMode
             clearContinuousLayouts()
@@ -1152,25 +1156,6 @@ final class ReaderEPUBSession: ReaderReflowSession {
               let (layout, _) = try? layout(for: preceding, package: package, plan: nil),
               layout.followingIllustrationSection == section else { return target }
         return preceding
-    }
-
-    private func enclosingSpread(for address: Address, chapter: ReaderEPUBChapter,
-                                 in package: any ReaderReflowPublication) async throws -> (address: Address, chapter: ReaderEPUBChapter)? {
-        guard let epub = package as? ReaderEPUBPackage, layoutConfiguration.columnCount == 2, !chapter.isFixedPage,
-              let (current, _) = try? layout(for: chapter, package: package, plan: nil) else { return nil }
-        let opening = epub.chapterOpenings.opening(for: chapter, in: epub, configuration: current.configuration)
-        let host: Int?
-        if current.openingLeaf != nil, current.pageIndex(forLogicalOffset: address.offset) == 0 {
-            host = opening?.host
-        } else {
-            host = epub.chapterOpenings.illustrationHost(for: address.section, configuration: current.configuration)
-        }
-        guard let host, let previous = try? await self.chapter(for: host),
-              let (layout, _) = try? layout(for: previous, package: package, plan: nil),
-              let offset = layout.logicalRange(onPage: layout.pages.count - 1)?.lowerBound,
-              layout.followingIllustrationSection == address.section
-                  || layout.followingContinuation?.layout.chapter.spineIndex == address.section else { return nil }
-        return (Address(section: host, offset: offset), previous)
     }
 
     private func enqueue(_ operation: @escaping @MainActor (ReaderEPUBSession, UUID, UUID) async throws -> Void) {

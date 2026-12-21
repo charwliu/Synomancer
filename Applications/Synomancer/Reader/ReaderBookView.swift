@@ -16,6 +16,16 @@ extension EnvironmentValues {
     @Entry var readerHandoffInbox: ReaderHandoffInbox?
 }
 
+/// Both loading stages request a single cover in the reader window's coordinate space.
+struct ReaderOpeningCoverPreference: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        let requested = nextValue()
+        value = value || requested
+    }
+}
+
 struct ReaderBookView: View {
     private struct PendingResume {
         let request: ReaderPositionRequest
@@ -132,6 +142,21 @@ struct ReaderBookView: View {
                 openingBook
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlayPreferenceValue(ReaderOpeningCoverPreference.self) { requested in
+            if requested, let cover = openingCover {
+                ReaderShelfCover(title: cover.title, author: cover.author, format: cover.format,
+                                 coverPreview: cover.coverPreview)
+                    .frame(maxWidth: 440, maxHeight: 600)
+                    .padding(32)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Opening Book")
+                    .accessibilityValue(Text(verbatim: cover.title))
+                    .transition(.identity)
+                    .transaction { $0.animation = nil }
+            }
+        }
         .environment(\.readerBookToolbar, bookToolbar)
         .userActivity(ReaderHandoff.activityType, element: outgoingReading) { payload, activity in
             payload.publish(to: activity)
@@ -193,6 +218,15 @@ struct ReaderBookView: View {
         }
     }
 
+    private var openingCover: ReaderBook? {
+        let preview = loadedRevision == cloud.libraryRevision ? catalogPreview?.book : nil
+        let prepared = loadedRevision == cloud.libraryRevision ? book : nil
+        let source = direct?.book ?? translationSource?.book
+        guard let candidate = source ?? preview ?? prepared, candidate.format == .epub else { return nil }
+        if let prepared, prepared.generation != candidate.generation { return prepared }
+        return candidate
+    }
+
     private var openingBook: some View {
         Group {
             if let error {
@@ -203,6 +237,8 @@ struct ReaderBookView: View {
                 } actions: {
                     Button("Try Again") { Task { await load() } }
                 }
+            } else if openingCover != nil {
+                Color.clear.preference(key: ReaderOpeningCoverPreference.self, value: true)
             } else {
                 ProgressView("Opening Book")
             }
