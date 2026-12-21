@@ -489,6 +489,89 @@ private struct ReaderPDFColorChoices: View {
     }
 }
 
+/// Keep the visual selection in PDFKit's scrolling document. SwiftUI retains
+/// the gesture targets, but scrolling never waits for a SwiftUI layout pass.
+private struct ReaderPDFSelectionOutline: NSViewRepresentable {
+    struct Handle: Equatable {
+        let point: CGPoint
+        var round = false
+    }
+
+    struct Geometry: Equatable {
+        var boxes: [CGRect]
+        var handles: [Handle] = []
+        var markup = false
+        var handleSize: CGFloat = 9
+    }
+
+    let pdfView: PDFView
+    let geometry: @MainActor () -> Geometry
+
+    final class Outline: NSView {
+        var geometry = Geometry(boxes: [])
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.setShouldAntialias(true)
+            context.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            context.setLineWidth(geometry.markup ? 1 : 1.5)
+            context.setLineDash(phase: 0, lengths: geometry.markup ? [4, 3] : [5, 3])
+            for box in geometry.boxes { context.stroke(box) }
+            context.setLineDash(phase: 0, lengths: [])
+            context.setStrokeColor(NSColor.systemBlue.cgColor)
+            context.setFillColor(NSColor.white.cgColor)
+            let radius = geometry.handleSize / 2
+            for handle in geometry.handles {
+                let rect = CGRect(origin: handle.point, size: .zero).insetBy(dx: -radius, dy: -radius)
+                if handle.round { context.addEllipse(in: rect) } else { context.addRect(rect) }
+                context.drawPath(using: .fillStroke)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Outline { Outline(frame: .zero) }
+    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let outline = context.coordinator
+        guard let host = pdfView.documentView else { outline.removeFromSuperview(); return }
+        // Compute and convert in one pass. A cached viewport rect may already
+        // be obsolete by the time SwiftUI calls updateNSView.
+        var shape = geometry()
+        var area = shape.boxes.reduce(CGRect.null) { $0.union($1) }
+        for handle in shape.handles { area = area.union(CGRect(origin: handle.point, size: .zero)) }
+        guard !area.isNull else { outline.removeFromSuperview(); return }
+        area = area.insetBy(dx: -6, dy: -6)
+        var viewport = area
+        if !pdfView.isFlipped { viewport.origin.y = pdfView.bounds.height - area.maxY }
+        let frame = host.convert(viewport, from: pdfView).standardized
+        shape.boxes = shape.boxes.map { $0.offsetBy(dx: -area.minX, dy: -area.minY) }
+        shape.handles = shape.handles.map {
+            Handle(point: CGPoint(x: $0.point.x - area.minX, y: $0.point.y - area.minY), round: $0.round)
+        }
+        if outline.superview !== host {
+            outline.removeFromSuperview()
+            outline.wantsLayer = true
+            host.addSubview(outline, positioned: .above, relativeTo: nil)
+            outline.layer?.zPosition = 3
+        }
+        if outline.frame != frame { outline.frame = frame }
+        if outline.bounds.size != area.size { outline.bounds = CGRect(origin: .zero, size: area.size) }
+        if outline.geometry != shape {
+            outline.geometry = shape
+            outline.needsDisplay = true
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Outline) {
+        coordinator.removeFromSuperview()
+    }
+}
+
 private struct ReaderPDFColorWheel: NSViewRepresentable {
     let color: Color
     let onChange: (Color) -> Void
@@ -710,6 +793,7 @@ struct ReaderPDFView: View {
     #if os(macOS)
     @State private var showsTextProperties = false
     @State private var pendingAnnotationStyles: [String: ReaderPDFPropertyChange] = [:]
+    @State private var pendingGeometryEdit: ReaderPDFMarkEdit?
     @State private var annotationStyleWrite: Task<Void, Never>?
     @FocusState private var textEditorFocused: Bool
     @GestureState private var textDragOffset: CGSize = .zero
@@ -770,7 +854,6 @@ struct ReaderPDFView: View {
     @State private var bodyTextMovePreview: BodyTextMovePreview?
     @State private var savingBodyTextGeometry: BodyTextDraft?
     @State private var selectedAnnotationFrame: CGRect?
-    @State private var selectedMarkupFrames: [CGRect] = []
     @State private var hiddenInlineTextID: String?
     @GestureState private var textResize: (fromMinimum: Bool, delta: CGFloat)?
     @State private var underlineStyle = ReaderPDFMark.Kind.squiggly
@@ -2711,7 +2794,6 @@ struct ReaderPDFView: View {
         stickyNoteAnchor = nil
         styledMarkID = nil
         selectedAnnotationFrame = nil
-        selectedMarkupFrames = []
         pdfView.previewAnnotationMove(nil)
         markupTool = nil
         if drawTool == .textBox || drawTool == .callout || drawTool == .freehand || shapeTool != nil { endDrawing() }
@@ -3306,7 +3388,6 @@ struct ReaderPDFView: View {
     private func refreshSelectedAnnotationFrame() {
         refreshBodyTextFrame()
         var frame: CGRect?
-        var markupFrames: [CGRect] = []
         if var draft = textBoxDraft, let page = annotationPage(for: draft) {
             let bounds: CGRect
             if draft.callout != nil {
@@ -3324,46 +3405,33 @@ struct ReaderPDFView: View {
                 else if let drawingPreview { ReaderPDFAnnotations.drawingBounds(for: drawingPreview) }
                 else { annotation.bounds }
             frame = annotationFrame(bounds, on: page)
-            if let mark = marks.first(where: { $0.id == styledMarkID && $0.kind.isTextMarkup }) {
-                markupFrames = ReaderPDFAnnotations.markupTextRegions(for: mark).map { annotationFrame($0, on: page) }
-            }
         }
         if selectedAnnotationFrame != frame { selectedAnnotationFrame = frame }
-        if selectedMarkupFrames != markupFrames { selectedMarkupFrames = markupFrames }
     }
 
     @ViewBuilder
     private var annotationSelectionOutline: some View {
-        if isTabActive, !showingPages, styledMarkID != nil, !selectedMarkupFrames.isEmpty {
-            let frames = selectedMarkupFrames
-            Canvas { context, _ in
-                for frame in frames {
-                    context.stroke(Path(frame.insetBy(dx: -1, dy: -1)), with: .color(.accentColor),
-                                   style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                }
-            }
-            .clipped()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        } else if isTabActive, !showingPages, textBoxDraft == nil, let frame = selectedAnnotationFrame,
+        if isTabActive, !showingPages, textBoxDraft == nil, selectedAnnotationFrame != nil,
+           let styledMarkID, let annotation = renderedMarks[styledMarkID], let page = annotation.page,
            let mark = drawingPreview ?? marks.first(where: { $0.id == styledMarkID }).map(previewingAnnotationStyle),
-           mark.hasDrawingHandles || showsNoteProperties {
-            let handles = drawingHandles(for: mark, in: frame)
-            Canvas { context, _ in
-                if mark.kind != .arrow, mark.vertexShape == nil {
-                    context.stroke(Path(Self.drawingOutlineFrame(frame)), with: .color(.accentColor),
-                                   style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+           mark.kind.isTextMarkup || mark.hasDrawingHandles || showsNoteProperties {
+            ReaderPDFSelectionOutline(pdfView: pdfView) {
+                if mark.kind.isTextMarkup {
+                    let boxes = ReaderPDFAnnotations.markupTextRegions(for: mark).map {
+                        annotationFrame($0, on: page).insetBy(dx: -1, dy: -1)
+                    }
+                    return .init(boxes: boxes, markup: true)
                 }
-                for (handle, point) in handles {
-                    let rect = CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9)
-                    let path: Path
-                    if mark.callout != nil, case .endpoint = handle { path = Path(ellipseIn: rect) }
-                    else { path = Path(rect) }
-                    context.fill(path, with: .color(.white))
-                    context.stroke(path, with: .color(.blue), lineWidth: 1.5)
+                let bounds = mark.callout != nil ? mark.bounds :
+                    (drawingPreview.map { ReaderPDFAnnotations.drawingBounds(for: $0) } ?? annotation.bounds)
+                let frame = annotationFrame(bounds, on: page)
+                let boxes = mark.kind == .arrow || mark.vertexShape != nil ? [] : [Self.drawingOutlineFrame(frame)]
+                let handles = drawingHandles(for: mark, in: frame).map { handle, point -> ReaderPDFSelectionOutline.Handle in
+                    if mark.callout != nil, case .endpoint = handle { return .init(point: point, round: true) }
+                    return .init(point: point)
                 }
+                return .init(boxes: boxes, handles: handles)
             }
-            .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -8614,8 +8682,18 @@ struct ReaderPDFView: View {
             } ?? bounds
             let target = Self.textOutlineFrame(annotationFrame(previewBounds, on: page))
             let offset = inlineTextMoveOffset(textDragOffset, from: frame, bounds: bounds, on: page)
-            Rectangle()
-                .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+            ReaderPDFSelectionOutline(pdfView: pdfView) {
+                let rect = Self.textOutlineFrame(annotationFrame(previewBounds, on: page))
+                    .offsetBy(dx: offset.width, dy: offset.height).insetBy(dx: 0.75, dy: 0.75)
+                let handles = [true, false].map { minimum -> ReaderPDFSelectionOutline.Handle in
+                    let edge = textWidthHandlePoint(previewBounds, on: page, sideways: sideways, fromMinimum: minimum)
+                    return .init(point: CGPoint(x: edge.x + offset.width, y: edge.y + offset.height))
+                }
+                return .init(boxes: [rect], handles: handles, handleSize: 6.5)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            Color.clear
                 .contentShape(.rect)
                 .frame(width: target.width, height: target.height)
                 .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("ReaderPDFEditingSurface"))
@@ -8651,9 +8729,8 @@ struct ReaderPDFView: View {
         let direction: CGFloat = (horizontal ? end.x - start.x : end.y - start.y) >= 0 ? 1 : -1
         let scale = max(pdfView.scaleFactor, 0.01)
         let edge = textWidthHandlePoint(preview, on: page, sideways: sideways, fromMinimum: fromMinimum)
-        return Rectangle().fill(.white)
+        return Color.clear
             .frame(width: 8, height: 8)
-            .overlay { Rectangle().strokeBorder(.blue, lineWidth: 1.5) }
             .padding(5)
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("ReaderPDFEditingSurface"))
@@ -11295,7 +11372,8 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func previewingAnnotationStyle(_ mark: ReaderPDFMark) -> ReaderPDFMark {
+    private func previewingAnnotationStyle(_ stored: ReaderPDFMark) -> ReaderPDFMark {
+        let mark = pendingGeometryEdit?.geometryPreview(for: stored) ?? stored
         guard let change = pendingAnnotationStyles[mark.id] else { return mark }
         var updated = change.applying(to: mark)
         if updated.callout != nil, let page = annotationPage(for: mark) {
@@ -11367,9 +11445,20 @@ struct ReaderPDFView: View {
             return
         }
         writingMarks = true
+        #if os(macOS)
+        // Hand off the drag preview to the rendered annotation synchronously,
+        // keeping the persisted model intact for conflict detection and rollback.
+        if edits.count == 1, let before = edits[0].before, renderedMarks[before.id] != nil,
+           edits[0].geometryPreview(for: before) != nil {
+            pendingGeometryEdit = edits[0]
+            refreshRenderedAnnotation(before.id)
+            refreshSelectedAnnotationFrame()
+        }
+        #endif
         Task {
             defer {
                 #if os(macOS)
+                pendingGeometryEdit = nil
                 pdfView.removePendingTextMarkup(edits.compactMap { $0.before == nil ? $0.after?.id : nil })
                 #endif
                 writingMarks = false
@@ -11400,6 +11489,9 @@ struct ReaderPDFView: View {
                 announceMarks()
                 onSaved?()
             } catch {
+                #if os(macOS)
+                pendingGeometryEdit = nil
+                #endif
                 if case ReaderFailure.pdfMarkChanged = error {
                     await loadMarks()
                 }

@@ -1046,6 +1046,15 @@ struct ReaderPDFMarkEdit: Sendable {
     let before: ReaderPDFMark?
     let after: ReaderPDFMark?
 
+    // A pending drag must never mask a newer revision of the annotation.
+    func geometryPreview(for stored: ReaderPDFMark) -> ReaderPDFMark? {
+        guard let before, let after, before.id == stored.id, before == stored,
+              before.id == after.id, before.pageID == after.pageID, before.pageIndex == after.pageIndex,
+              before.bounds != after.bounds || before.paths != after.paths ||
+              before.vertexShape != after.vertexShape || before.callout != after.callout else { return nil }
+        return after
+    }
+
     var inverse: Self { Self(before: after, after: before) }
 }
 

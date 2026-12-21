@@ -6655,6 +6655,13 @@ struct ReaderLibraryTests {
                                  callout: callout)
         let moved = try expect(ReaderPDFAnnotations.movingDrawing(text, from: .zero, to: CGPoint(x: 20, y: 10), in: crop))
         precondition(moved.callout?.tip == CGPoint(x: 60, y: 330) && moved.bounds.minX == 160)
+        let drop = ReaderPDFMarkEdit(before: text, after: moved)
+        precondition(drop.geometryPreview(for: text) == moved)
+        precondition(drop.geometryPreview(for: moved) == nil)
+        var concurrent = text
+        concurrent.contents = "Newer revision"
+        precondition(drop.geometryPreview(for: concurrent) == nil)
+        precondition(ReaderPDFMarkEdit(before: text, after: concurrent).geometryPreview(for: text) == nil)
         var detached = moved
         detached.callout?.attachment = CGPoint(x: 300, y: 400)
         let attached = try expect(ReaderPDFAnnotations.resizingCallout(detached, by: -10, fromMinimum: true, in: crop))
