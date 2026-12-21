@@ -223,10 +223,18 @@ final class ReaderPDFLegacyPageBuffer: ReaderPDFPageBuffering {
         }
     }
 
-    func prepare(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async {
-        guard let pages = plan(page, in: view, viewport: viewport),
-              !cache.contains(where: { $0.pages == pages }) else { return }
-        _ = await fetch(pages, priority: .userInitiated)?.value
+    @discardableResult
+    func prepare(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async -> ReaderPDFPreparation {
+        guard let pages = plan(page, in: view, viewport: viewport) else { return .native }
+        if cache.contains(where: { $0.pages == pages }) { return .ready }
+        return await fetch(pages, priority: .userInitiated)?.value == nil ? .native : .ready
+    }
+
+    func presentOpening(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) async -> Bool {
+        await prepare(page, in: view, viewport: viewport)
+        guard !Task.isCancelled, view.window != nil, page.document === view.document else { return false }
+        present(page, in: view, viewport: viewport)
+        return true
     }
 
     func stage(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {

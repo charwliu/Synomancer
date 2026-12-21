@@ -175,7 +175,45 @@ struct ReaderPDFRenderingTests {
     }
 
     @MainActor
+    static func quotas(document: PDFDocument, url: URL) async throws {
+        let scheduler = ReaderPDFRenderScheduler(limit: 6 << 20, concurrency: 1)
+        let owner = UUID()
+        let session = scheduler.open(document, owner: owner)
+        let box = CGRect(x: 0, y: 0, width: 1024, height: 512)
+        func page(_ i: Int) -> ReaderPDFRaster {
+            .init(session: session, index: i, box: Int(CGPDFBox.mediaBox.rawValue),
+                  bounds: box, rotation: 0, size: box.size, region: box, sample: box, tileSize: 0, bleed: 0)
+        }
+        // Three pages of capacity split 2:1:0. Background predictions
+        // cannot take a page. A visible subscription can promote shared work.
+        let other = UUID(), hidden = UUID()
+        precondition(scheduler.open(document, owner: other) == session)
+        precondition(scheduler.open(document, owner: hidden) == session)
+        scheduler.trackViewport(owner) { 2 }
+        scheduler.trackViewport(other) { 1 }
+        scheduler.trackViewport(hidden) { 0 }
+        precondition(scheduler.reserve([page(0)], url: url, owner: hidden, speculative: true) == nil)
+        precondition(scheduler.reserve([page(0), page(1)], url: url, owner: other, speculative: true) == nil)
+        let prediction = scheduler.reserve([page(0), page(1)], url: url, owner: owner, speculative: true)!
+        let neighbor = scheduler.reserve([page(2)], url: url, owner: other, speculative: true)!
+        let shared = scheduler.reserve([page(0)], url: url, owner: other)!
+        precondition(scheduler.used == scheduler.limit)
+        try await scheduler.waitForForeground()
+        scheduler.release(shared)
+        scheduler.release(prediction)
+        scheduler.release(neighbor)
+        scheduler.close(session, owner: other)
+        scheduler.close(session, owner: hidden)
+        scheduler.trim()
+        let drain = ContinuousClock.now + .seconds(5)
+        while scheduler.used > 0 && ContinuousClock.now < drain { await Task.yield() }
+        precondition(scheduler.used == 0)
+        scheduler.close(session, owner: owner)
+    }
+
+    @MainActor
     static func scheduling(document: PDFDocument, url: URL) async throws {
+        try await quotas(document: document, url: url)
         let scheduler = ReaderPDFRenderScheduler(limit: 6 << 20, concurrency: 1)
         let owner = UUID()
         let session = scheduler.open(document, owner: owner)
@@ -376,8 +414,12 @@ struct ReaderPDFRenderingTests {
         }
         precondition(prefetches == 1)
         legacy.reset()
-        await buffer.prepare(first, in: view, viewport: nil)
-        buffer.present(first, in: view, viewport: nil)
+        let cancelled = Task { @MainActor in await buffer.presentOpening(first, in: view, viewport: nil) }
+        cancelled.cancel()
+        let staleOpening = await cancelled.value
+        precondition(!staleOpening && layers().isEmpty)
+        let opening = await buffer.presentOpening(first, in: view, viewport: nil)
+        precondition(opening)
         let front = layers()
         precondition(front.count == 2)
         let widget = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 35, height: 18), forType: .widget, withProperties: nil)
@@ -454,6 +496,22 @@ struct ReaderPDFRenderingTests {
         while buffer.defersPosition && ContinuousClock.now < finalDeadline { await Task.yield() }
         precondition(buffer.metrics.cancelled == prior.cancelled + 1 && buffer.metrics.total == prior.total + 1)
         precondition(buffer.metrics.hits == prior.hits + 1 && buffer.metrics.failures == 0)
+        // Fault injection between submission and confirmation must restore
+        // both original layers, including their leases, without a takeover.
+        let original = layers()
+        let beforeFault = buffer.metrics
+        CATransaction.begin()
+        buffer.request(last, in: view, viewport: nil) {
+            buffer.present(last, in: view, viewport: nil)
+        }
+        precondition(layers() != original)
+        layers().last?.removeFromSuperlayer()
+        CATransaction.commit()
+        CATransaction.flush()
+        let failureDeadline = ContinuousClock.now + .seconds(5)
+        while buffer.defersPosition && ContinuousClock.now < failureDeadline { await Task.yield() }
+        precondition(!buffer.defersPosition && layers() == original && original.count == 2)
+        precondition(buffer.metrics.failures == beforeFault.failures + 1 && buffer.metrics.hits == beforeFault.hits)
         // A jump has retired the first spread. Prepare it again before testing zoom.
         await buffer.prepare(first, in: view, viewport: nil)
         view.go(to: first)
@@ -512,6 +570,22 @@ struct ReaderPDFRenderingTests {
         let returnDeadline = ContinuousClock.now + .seconds(5)
         while layers().count < expected + 2 && ContinuousClock.now < returnDeadline { await Task.yield() }
         precondition(layers().count == expected + 2 && stable.isSubset(of: Set(layers().map(ObjectIdentifier.init))))
+        formPage.addAnnotation(widget)
+        buffer.refreshVisible(formPage, in: view)
+        precondition(Set(layers().map(ObjectIdentifier.init)) == stable)
+        let native = await buffer.prepare(formPage, in: view, viewport: nil)
+        precondition(native == .native)
+        formPage.removeAnnotation(widget)
+        rightPage.addAnnotation(mark)
+        buffer.refreshVisible(first, in: view)
+        let markDeadline = ContinuousClock.now + .seconds(5)
+        while !layers().contains(where: { $0.sublayers?.first?.contents != nil }) && ContinuousClock.now < markDeadline {
+            await Task.yield()
+        }
+        precondition(layers().filter { $0.sublayers?.first?.contents != nil }.count == 1)
+        rightPage.removeAnnotation(mark)
+        buffer.refreshVisible(first, in: view)
+        precondition(layers().allSatisfy { $0.sublayers?.isEmpty != false })
         buffer.suspend()
         precondition(layers().isEmpty)
         buffer.refreshVisible(first, in: view)
@@ -572,6 +646,8 @@ extension ReaderPDFRenderingTests {
         func count() -> Int {
             view.documentView?.layer.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" && $0.contents != nil }.count ?? 0
         }
+        let confirmed = await buffer.presentOpening(document.page(at: 0)!, in: view, viewport: nil)
+        precondition(confirmed && count() == 2)
         for i in [0, 2, 4, 2, 6, 0] {
             let page = document.page(at: i)!
             await buffer.prepare(page, in: view, viewport: nil)

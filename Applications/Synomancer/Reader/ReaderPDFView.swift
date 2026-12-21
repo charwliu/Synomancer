@@ -11438,7 +11438,9 @@ struct ReaderPDFView: View {
             guard self.document === document, annotationLoad == load, !Task.isCancelled else { return false }
             committedWhileWaiting = presentation.committedWhileWaiting.filter { !originalReviewReplies.contains($0.id) }
             let incomingMarks = presentation.marks.filter { !originalReviewReplies.contains($0.id) }
-            if pendingSnapshotAnnotations != presentation.waitingFor {
+            let snapshotsChanged = pendingSnapshotAnnotations != presentation.waitingFor
+            if snapshotsChanged || marks != incomingMarks { pdfView.pageBuffer.suspend(keepingPaper: true) }
+            if snapshotsChanged {
                 for item in manifest {
                     guard let annotation = snapshotAnnotations[item.id],
                           let index = pageOrder.indices[item.pageID],
@@ -11471,7 +11473,6 @@ struct ReaderPDFView: View {
                 annotation.page?.removeAnnotation(annotation)
                 renderedMarks.removeValue(forKey: id)
             }
-            if marks != incomingMarks { pdfView.pageBuffer.suspend(keepingPaper: true) }
             marks = incomingMarks
             selectedAnnotationIDs.formIntersection(incoming.keys)
             if let markFilter, !marks.contains(where: { $0.kind == markFilter }) { self.markFilter = nil }

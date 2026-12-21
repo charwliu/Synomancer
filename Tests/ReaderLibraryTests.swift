@@ -4086,6 +4086,27 @@ struct ReaderLibraryTests {
         precondition(layers().count == 2)
         buffer.discardBack()
         precondition(layers().isEmpty)
+        if let renderer = buffer as? ReaderPDFPageBuffer, !UserDefaults.standard.bool(forKey: "ReaderPDFNativeOnly") {
+            view.go(toAdjacentReaderPage: first, viewport: nil)
+            let front = layers()
+            let clip = try expect(view.documentView?.enclosingScrollView?.contentView)
+            let origin = clip.bounds.origin
+            let failed = renderer.metrics.failures
+            let prepared = await buffer.prepare(target, in: view, viewport: nil)
+            precondition(prepared == .ready && front.count == 2)
+            CATransaction.begin()
+            view.requestPageStep(to: target, viewport: nil) {
+                view.go(toAdjacentReaderPage: target, viewport: nil)
+            }
+            precondition(layers() != front && layers().count == 2 && buffer.defersPosition)
+            layers().last?.removeFromSuperlayer()
+            CATransaction.commit()
+            CATransaction.flush()
+            let rollbackDeadline = ContinuousClock.now + .seconds(5)
+            while buffer.defersPosition && ContinuousClock.now < rollbackDeadline { await Task.yield() }
+            precondition(renderer.metrics.failures == failed + 1 && layers() == front)
+            precondition(view.readingCurrentPage === first && clip.bounds.origin == origin)
+        }
         buffer.setEnabled(false)
         buffer.present(first, in: view, viewport: nil)
         precondition(layers().isEmpty)
@@ -6555,13 +6576,18 @@ struct ReaderLibraryTests {
             view.document = document
             for index in 0..<document.pageCount {
                 let page = try expect(document.page(at: index))
-                let mark = ReaderPDFMark(bookID: String(repeating: "a", count: 64), pageIndex: index,
+                var mark = ReaderPDFMark(bookID: String(repeating: "a", count: 64), pageIndex: index,
                                          bounds: CGRect(x: 60, y: 300, width: 200, height: 42), kind: .textBox,
                                          contents: "批注 \(iteration)", textStyle: .init(fontName: "Helvetica", size: 14))
+                mark.textStyle?.rotation = (index % 4) * 90
+                mark.textStyle?.background = .init(red: 1, green: 1, blue: 0, alpha: 0.5)
                 let annotation = try expect(ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true))
                 page.addAnnotation(annotation)
                 precondition(annotation.page?.document === document)
+                let initialBounds = annotation.bounds
+                let initialColor = annotation.color
                 _ = page.thumbnail(of: CGSize(width: 120, height: 160), for: .cropBox)
+                precondition(annotation.bounds == initialBounds && annotation.color == initialColor)
             }
             view.go(toReaderPage: try expect(document.page(at: 2)))
             try await Task.sleep(for: .milliseconds(60))

@@ -13,35 +13,25 @@ private typealias AnnotationFont = UIFont
 
 private final class ReaderPDFStyledFreeText: PDFAnnotation {
     var rotation = 0
-    var textHeight: CGFloat?
 
+    // PDFKit may draw the same annotation on background CA threads.
+    // Never change its PDF dictionary, even temporarily, from a draw callback.
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        let frame = bounds
-        let background = color
         context.saveGState()
-        defer {
-            bounds = frame
-            color = background
-            context.restoreGState()
+        defer { context.restoreGState() }
+        if let page { page.transform(context, for: box) }
+        let frame = ReaderPDFAnnotations.stampDrawingFrame(in: bounds, rotation: rotation, context: context)
+        let background = color.cgColor
+        if background.alpha > 0 {
+            context.setFillColor(background)
+            context.fill(frame)
         }
-        context.translateBy(x: frame.midX, y: frame.midY)
-        context.rotate(by: CGFloat(rotation) * .pi / 180)
-        context.translateBy(x: -frame.midX, y: -frame.midY)
-        if rotation % 180 != 0 {
-            bounds = CGRect(x: frame.midX - frame.height / 2, y: frame.midY - frame.width / 2,
-                            width: frame.height, height: frame.width)
-        }
-        if let textHeight {
-            if background.cgColor.alpha > 0 {
-                context.setFillColor(background.cgColor)
-                context.fill(bounds)
-                color = .clear
-            }
-            let padding = max(0, (bounds.height - textHeight) / 2)
-            // PDFKit draws from the top edge. Keep room for its own bottom margin.
-            bounds = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height - padding)
-        }
-        super.draw(with: box, in: context)
+        guard let contents, !contents.isEmpty else { return }
+        let text = frame.insetBy(dx: min(5, max(0, (frame.width - 1) / 2)), dy: 0)
+        let layout = ReaderPDFAnnotationTextLayout(contents, font: font ?? .systemFont(ofSize: 12),
+                                                  color: fontColor?.cgColor ?? CGColor(gray: 0, alpha: 1),
+                                                  width: text.width)
+        layout.draw(in: text, alignment: alignment, context: context)
     }
 }
 
@@ -62,7 +52,7 @@ private final class ReaderPDFImageOrTypedSignature: PDFAnnotation {
     }
 }
 
-private struct ReaderPDFCalloutTextLayout {
+private struct ReaderPDFAnnotationTextLayout {
     let lines: [(line: CTLine, baselineFromTop: CGFloat)]
     let height: CGFloat
 
@@ -97,6 +87,19 @@ private struct ReaderPDFCalloutTextLayout {
         }
         self.lines = lines
         self.height = height
+    }
+
+    func draw(in frame: CGRect, alignment: NSTextAlignment = .left, context: CGContext) {
+        guard !frame.isEmpty else { return }
+        let top = min(frame.maxY, frame.midY + height / 2)
+        let flush: CGFloat = alignment == .center ? 0.5 : alignment == .right ? 1 : 0
+        context.clip(to: frame)
+        context.textMatrix = .identity
+        for (line, baseline) in lines {
+            let offset = CTLineGetPenOffsetForFlush(line, flush, frame.width)
+            context.textPosition = CGPoint(x: frame.minX + offset, y: top - baseline)
+            CTLineDraw(line, context)
+        }
     }
 }
 
@@ -135,15 +138,9 @@ private final class ReaderPDFCalloutAnnotation: PDFAnnotation {
         guard let contents, !contents.isEmpty else { return }
         let frame = textBounds.insetBy(dx: callout.textHorizontalInset, dy: callout.width / 2)
         guard !frame.isEmpty else { return }
-        let layout = ReaderPDFCalloutTextLayout(contents, font: font ?? .systemFont(ofSize: 12),
+        let layout = ReaderPDFAnnotationTextLayout(contents, font: font ?? .systemFont(ofSize: 12),
                                                 color: ink, width: frame.width)
-        let top = min(frame.maxY, frame.midY + layout.height / 2)
-        context.clip(to: frame)
-        context.textMatrix = .identity
-        for (line, baseline) in layout.lines {
-            context.textPosition = CGPoint(x: frame.minX, y: top - baseline)
-            CTLineDraw(line, context)
-        }
+        layout.draw(in: frame, context: context)
     }
 }
 
@@ -893,7 +890,7 @@ enum ReaderPDFAnnotations {
         let style = mark.textStyle ?? ReaderPDFTextStyle()
         let font = style.fontName.flatMap { AnnotationFont(name: $0, size: style.size) } ?? .systemFont(ofSize: style.size)
         let ink = style.foreground?.cgColor ?? CGColor(gray: 0, alpha: 1)
-        let layout = ReaderPDFCalloutTextLayout(mark.contents, font: font, color: ink,
+        let layout = ReaderPDFAnnotationTextLayout(mark.contents, font: font, color: ink,
                                                 width: mark.bounds.width - 2 * callout.textHorizontalInset)
         let height = min(page.height, max(16, ceil(layout.height) + callout.width + 6))
         let top = min(page.maxY, max(mark.bounds.maxY, page.minY + height))
@@ -1697,10 +1694,6 @@ enum ReaderPDFAnnotations {
         } else if let textStyle, subtype == .freeText, page != nil || textStyle.rotation != 0 {
             let text = ReaderPDFStyledFreeText(bounds: bounds, forType: subtype, withProperties: nil)
             text.rotation = textStyle.rotation
-            if page != nil {
-                let width = textStyle.rotation % 180 == 0 ? bounds.width : bounds.height
-                text.textHeight = styledTextSize(mark.contents, style: textStyle, width: width).height.rounded(.up) + 7
-            }
             annotation = text
         } else {
             annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)

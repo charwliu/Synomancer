@@ -270,6 +270,7 @@ final class ReaderPDFRenderScheduler {
         let order: UInt64
         var pins = Set<UUID>()
         var demand = Set<UUID>()
+        var predictor: UUID?
         var image: CGImage?
         var worker: Task<Void, Never>?
         var lastAccess: UInt64
@@ -309,7 +310,61 @@ final class ReaderPDFRenderScheduler {
     private var affinity: [ObjectIdentifier: UUID] = [:]
     private let workers: [ReaderPDFRenderWorker]
     private var tick: UInt64 = 0
-    private var lastOwner: UUID?
+    private var lastService: [UUID: UInt64] = [:]
+    private var weights: [UUID: @MainActor () -> Int] = [:]
+    private var ranking = false
+
+    func trackViewport(_ owner: UUID, weight: @escaping @MainActor () -> Int) {
+        weights[owner] = weight
+    }
+
+    // Charge a shared allocation only once. Visible work can always borrow
+    // unused space. Only new predictions must fit the owner's remaining share.
+    private func allowsPrediction(_ cost: Int, owner: UUID) -> Bool {
+        guard let weight = weights[owner]?() else { return true }
+        guard weight > 0 else { return false }
+        let total = weights.values.reduce(0) { $0 + $1() }
+        guard total > weight else { return true }
+        var pool = limit - used
+        var consumed = 0
+        for (key, entry) in entries where entry.demand.isEmpty {
+            if let predictor = entry.predictor {
+                pool += key.bytes
+                if predictor == owner { consumed += key.bytes }
+            } else if entry.pins.isEmpty && entry.worker == nil {
+                pool += key.bytes
+            }
+        }
+        return cost == 0 || consumed + cost <= pool * weight / total
+    }
+
+    private struct Subscription: Sendable {
+        let id: UUID
+        let keys: [ReaderPDFRaster]
+        let served: UInt64
+        let deadline: CFTimeInterval
+    }
+
+    // Only immutable values leave the ledger. Recheck the winning ticket
+    // against current demand after returning to the main actor.
+    private actor QueueSelector {
+        func choose(_ requests: [Subscription], available: [ReaderPDFRaster: UInt64],
+                    missing: Set<ReaderPDFRaster>) -> UUID? {
+            var best: (UInt64, CFTimeInterval, Int, UInt64)?
+            var selected: UUID?
+            for request in requests {
+                guard let key = request.keys.first(where: { available[$0] != nil }),
+                      let order = available[key] else { continue }
+                let remaining = request.keys.lazy.filter { missing.contains($0) }.prefix(2).count
+                let rank = (request.served, request.deadline, remaining == 1 ? 0 : 1, order)
+                if let best, best <= rank { continue }
+                best = rank
+                selected = request.id
+            }
+            return selected
+        }
+    }
+    private let selector = QueueSelector()
     private var idleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     private var foregroundPending: Bool {
@@ -386,6 +441,10 @@ final class ReaderPDFRenderScheduler {
             release(id)
         }
         scope.workingSets[owner] = nil
+        if !active.values.contains(where: { $0.owners.contains(owner) }) {
+            weights[owner] = nil
+            lastService[owner] = nil
+        }
         if !scope.owners.isEmpty {
             prune(session)
             return
@@ -535,7 +594,7 @@ final class ReaderPDFRenderScheduler {
             sum + (overlays[key] == nil ? key.bytes : 0) + (needsRecording(key) ? recordings[key]?.count ?? 0 : 0)
         }
         let cost = needed.reduce(overlayCost) { $0 + (entries[$1] == nil ? $1.bytes : 0) }
-        guard cost <= limit else { return nil }
+        guard cost <= limit, !speculative || allowsPrediction(cost, owner: owner) else { return nil }
         if used > limit - cost {
             for key in Array(overlays.keys) where !marks.contains(key) && used > limit - cost {
                 evictOverlay(key)
@@ -561,7 +620,12 @@ final class ReaderPDFRenderScheduler {
             tick &+= 1
             let entry = entries[key] ?? Entry(url: url, order: tick)
             entry.pins.insert(id)
-            if !speculative { entry.demand.insert(id) }
+            if !speculative {
+                entry.demand.insert(id)
+                entry.predictor = nil
+            } else if entries[key] == nil {
+                entry.predictor = owner
+            }
             entry.lastAccess = tick
             entries[key] = entry
         }
@@ -662,7 +726,9 @@ final class ReaderPDFRenderScheduler {
         return true
     }
 
-    private func pump() {
+    private func pump(winner: UUID? = nil) {
+        guard !ranking else { return }
+        var winner = winner
         defer { notifyIdle() }
         while !free.isEmpty && (!constrained || free.count == workers.count) {
             let pending = entries.filter { $0.value.image == nil && $0.value.worker == nil && !$0.value.pins.isEmpty }
@@ -675,28 +741,33 @@ final class ReaderPDFRenderScheduler {
             let subscriptions = candidates.values.reduce(into: Set<UUID>()) {
                 $0.formUnion(visible.isEmpty ? $1.pins : $1.demand)
             }
-            var best: (Int, CFTimeInterval, Int, UInt64)?
-            var choice: (ReaderPDFRaster, Entry, UUID)?
-            for id in subscriptions {
-                guard let ticket = tickets[id] else { continue }
-                var pendingKey: ReaderPDFRaster?
-                var remaining = 0
-                for key in ticket.keys where entries[key]?.image == nil {
-                    remaining += 1
-                    if pendingKey == nil && entries[key]?.worker == nil { pendingKey = key }
+            guard !subscriptions.isEmpty else { break }
+            if subscriptions.count > 1, winner.map(subscriptions.contains) != true {
+                let requests = subscriptions.compactMap { id -> Subscription? in
+                    guard let ticket = tickets[id] else { return nil }
+                    return Subscription(id: id, keys: ticket.keys, served: lastService[ticket.owner] ?? 0,
+                                        deadline: ticket.deadline)
                 }
-                guard let key = pendingKey, let entry = entries[key] else { continue }
-                let rank = (ticket.owner == lastOwner ? 1 : 0, ticket.deadline, remaining == 1 ? 0 : 1, entry.order)
-                if let best, best <= rank { continue }
-                best = rank
-                choice = (key, entry, ticket.owner)
+                let available = candidates.mapValues(\.order)
+                let missing = Set(entries.compactMap { $0.value.image == nil ? $0.key : nil })
+                ranking = true
+                Task {
+                    let id = await selector.choose(requests, available: available, missing: missing)
+                    ranking = false
+                    pump(winner: id)
+                }
+                break
             }
-            guard let (key, entry, nextOwner) = choice else { break }
+            guard let id = subscriptions.count == 1 ? subscriptions.first : winner,
+                  let ticket = tickets[id], let key = ticket.keys.first(where: { candidates[$0] != nil }),
+                  let entry = entries[key] else { break }
+            winner = nil
             let slot = free.lastIndex { affinity[ObjectIdentifier($0)] == key.session }
                 ?? free.lastIndex { affinity[ObjectIdentifier($0)] == nil } ?? free.count - 1
             let worker = free.remove(at: slot)
             affinity[ObjectIdentifier(worker)] = key.session
-            lastOwner = nextOwner
+            tick &+= 1
+            lastService[ticket.owner] = tick
             draws += 1
             entry.worker = Task(priority: visible.isEmpty ? .utility : .userInitiated) { [weak self] in
                 let image = await worker.draw(key, url: entry.url)
