@@ -277,7 +277,8 @@ actor ReaderPDFSearchPages {
         self.readingLease = readingLease
     }
 
-    func passages(on index: Int) throws -> [ReaderSearchPassage] {
+    func passages(on index: Int) async throws -> [ReaderSearchPassage] {
+        try await ReaderPDFRenderScheduler.shared.waitForForeground()
         defer { withExtendedLifetime(readingLease) {} }
         try Task.checkCancellation()
         guard let page = try openDocument().page(at: index) else { throw ReaderFailure.missingBook }

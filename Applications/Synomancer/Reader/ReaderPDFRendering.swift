@@ -1,0 +1,613 @@
+import PDFKit
+import QuartzCore
+import os.signpost
+
+let readerPDFRenderLog = OSLog(subsystem: "Synomancer", category: "PDFRendering")
+
+/// One navigation record per input. Only terminal events enter the
+/// denominator. Continuous visibility changes have their own counter.
+struct ReaderPDFRenderMetrics {
+    enum Outcome { case buffered, native, failed, cancelled }
+    private var sequence: UInt64 = 0
+    private var pending: (id: UInt64, mandatory: Bool, ready: Bool)?
+    private(set) var total = 0
+    private(set) var mandatory = 0
+    private(set) var resident = 0
+    private(set) var hits = 0
+    private(set) var fallbacks = 0
+    private(set) var residentFallbacks = 0
+    private(set) var failures = 0
+    private(set) var cancelled = 0
+    private(set) var entries = 0
+    var eligible: Int { total - mandatory }
+    var readyRate: Double? { eligible > 0 ? Double(resident) / Double(eligible) : nil }
+    var hitRate: Double? { eligible > 0 ? Double(hits) / Double(eligible) : nil }
+    var overallRate: Double? { total > 0 ? Double(hits) / Double(total) : nil }
+    var fallbackRate: Double? { eligible > 0 ? Double(fallbacks) / Double(eligible) : nil }
+    var current: UInt64? { pending?.id }
+
+    mutating func enterSpread() { entries += 1 }
+
+    @discardableResult
+    mutating func begin(mandatory: Bool, ready: Bool) -> UInt64 {
+        if pending != nil { cancelled += 1 }
+        sequence &+= 1
+        pending = (sequence, mandatory, ready && !mandatory)
+        return sequence
+    }
+
+    mutating func finish(_ id: UInt64?, _ outcome: Outcome) {
+        guard let request = pending, request.id == id else { return }
+        pending = nil
+        if outcome == .cancelled { cancelled += 1; return }
+        total += 1
+        if outcome == .failed { failures += 1 }
+        if request.mandatory { mandatory += 1; return }
+        if request.ready { resident += 1 }
+        if outcome == .native || outcome == .failed {
+            fallbacks += 1
+            if request.ready { residentFallbacks += 1 }
+        } else if request.ready { hits += 1 }
+    }
+}
+
+/// Integer backing pixels, measured from the top left of the rotated page.
+/// The sample can extend past the displayed region, never past the paper.
+struct ReaderPDFRaster: Hashable, Sendable {
+    let session: UUID
+    let index: Int
+    let box: Int
+    let bounds: CGRect
+    let rotation: Int
+    let size: CGSize
+    let region: CGRect
+    let sample: CGRect
+    let tileSize: Int
+    let bleed: Int
+    let rasterVersion = 1
+    var stride: Int { (Int(sample.width) * 4 + 63) & ~63 }
+    var bytes: Int { stride * Int(sample.height) }
+
+    /// Predict only the newly exposed edge. A jump or resolution change
+    /// without an overlapping tile is not evidence of a pan.
+    static func leadingEdge(from previous: [Self], to current: [Self], depth: Int = 1) -> [Self] {
+        let distance = min(3, max(1, depth))
+        let old = Set(previous)
+        var result = [Self]()
+        let groups = Dictionary(grouping: current.filter { $0.tileSize > 0 }, by: \.index)
+        for index in groups.keys.sorted() {
+            guard let group = groups[index], let base = group.first(where: old.contains) else { continue }
+            let before = previous.lazy.filter { $0.index == index }.reduce(CGRect.null) { $0.union($1.region) }
+            let now = group.reduce(CGRect.null) { $0.union($1.region) }
+            let x = now.maxX > before.maxX ? 1 : (now.minX < before.minX ? -1 : 0)
+            let y = now.maxY > before.maxY ? 1 : (now.minY < before.minY ? -1 : 0)
+            guard x != 0 || y != 0 else { continue }
+            let expanded = now.union(now.offsetBy(dx: CGFloat(x * base.tileSize * distance), dy: CGFloat(y * base.tileSize * distance)))
+            for (region, sample) in tiles(size: base.size, visible: expanded, edge: base.tileSize, bleed: base.bleed)
+                where now.intersection(region).isEmpty {
+                result.append(Self(session: base.session, index: index, box: base.box, bounds: base.bounds,
+                                   rotation: base.rotation, size: base.size, region: region, sample: sample,
+                                   tileSize: base.tileSize, bleed: base.bleed))
+            }
+        }
+        return result
+    }
+
+    static func tiles(size: CGSize, visible: CGRect, edge: Int = 512, bleed: Int = 2) -> [(CGRect, CGRect)] {
+        let paper = CGRect(origin: .zero, size: size)
+        let clip = paper.intersection(visible)
+        guard edge > 0, bleed >= 0, !clip.isEmpty, size.width < 1e7, size.height < 1e7 else { return [] }
+        let rows = Int(clip.minY) / edge..<(Int(ceil(clip.maxY)) + edge - 1) / edge
+        let columns = Int(clip.minX) / edge..<(Int(ceil(clip.maxX)) + edge - 1) / edge
+        guard rows.count * columns.count <= 512 else { return [] }
+        let margin = -CGFloat(bleed)
+        return rows.flatMap { row in
+            columns.map { column in
+                let region = paper.intersection(CGRect(x: column * edge, y: row * edge, width: edge, height: edge))
+                return (region, paper.intersection(region.insetBy(dx: margin, dy: margin)))
+            }
+        }
+    }
+}
+
+/// Measure tile-boundary crossings rather than scroll notification frequency.
+/// A reversal, a jump or a new pixel grid starts a fresh prediction history.
+struct ReaderPDFPanHistory {
+    private var direction = CGPoint.zero
+    private var lastTime: CFTimeInterval?
+    private var samples: [Double] = []
+
+    mutating func depth(from old: [ReaderPDFRaster], to new: [ReaderPDFRaster],
+                        at time: CFTimeInterval, missLatency: Double?) -> Int {
+        let previous = Set(old)
+        guard let base = new.first(where: { $0.tileSize > 0 && previous.contains($0) }) else {
+            self = Self()
+            lastTime = time
+            return 1
+        }
+        func extent(_ keys: [ReaderPDFRaster]) -> CGRect {
+            keys.lazy.filter { $0.index == base.index }.reduce(CGRect.null) { $0.union($1.region) }
+        }
+        let a = extent(old), b = extent(new)
+        func step(_ first: CGFloat, _ last: CGFloat) -> CGFloat {
+            last > 0 ? last : min(first, 0)
+        }
+        let delta = CGPoint(x: step(b.minX - a.minX, b.maxX - a.maxX),
+                            y: step(b.minY - a.minY, b.maxY - a.maxY))
+        guard delta != .zero else { return 1 }
+        defer { lastTime = time; direction = delta }
+        if direction.x * delta.x < 0 || direction.y * delta.y < 0 { samples.removeAll() }
+        if let latency = missLatency, latency.isFinite, latency >= 0 {
+            samples.append(latency)
+            if samples.count > 32 { samples.removeFirst() }
+        }
+        guard samples.count >= 5, let lastTime, time > lastTime else { return 1 }
+        let p95 = samples.sorted()[Int(ceil(Double(samples.count) * 0.95)) - 1]
+        let speed = max(abs(delta.x), abs(delta.y)) / CGFloat(base.tileSize) / (time - lastTime)
+        return Int(min(3, max(1, ceil(speed * p95))))
+    }
+}
+
+/// The original document remains confined to PDFKit. Each slot serializes its
+/// own drawing handle, including while a cancelled Quartz draw drains.
+private actor ReaderPDFRenderWorker {
+    private var session: UUID?
+    private var document: CGPDFDocument?
+    private var scopedURL: URL?
+
+    func close(_ id: UUID) {
+        guard id == session else { return }
+        document = nil
+        session = nil
+        scopedURL?.stopAccessingSecurityScopedResource()
+        scopedURL = nil
+    }
+
+    func draw(_ spec: ReaderPDFRaster, url: URL) -> CGImage? {
+        autoreleasepool { rasterize(spec, url: url) }
+    }
+
+    private func rasterize(_ spec: ReaderPDFRaster, url: URL) -> CGImage? {
+        if session != spec.session {
+            if let session { close(session) }
+            session = spec.session
+            if url.startAccessingSecurityScopedResource() { scopedURL = url }
+            document = CGPDFDocument(url as CFURL)
+        }
+        guard let document, document.isUnlocked else { return nil }
+        guard !Task.isCancelled, let page = document.page(at: spec.index + 1),
+              let box = CGPDFBox(rawValue: Int32(spec.box)) else { return nil }
+        let region = spec.sample
+        guard let context = CGContext(data: nil, width: Int(region.width), height: Int(region.height),
+                                      bitsPerComponent: 8, bytesPerRow: spec.stride,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.saveGState()
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(origin: .zero, size: region.size))
+        context.restoreGState()
+        context.translateBy(x: -region.minX, y: region.maxY - spec.size.height)
+        let rotation = Int32(spec.rotation) - page.rotationAngle
+        // Normalize the rotated box explicitly. Quartz can center an
+        // unscaled page inside a larger destination rectangle.
+        let bounds = page.getBoxRect(box).intersection(page.getBoxRect(.mediaBox))
+        guard !bounds.isEmpty else { return nil }
+        let transform = page.getDrawingTransform(box, rect: bounds, rotate: rotation, preserveAspectRatio: true)
+        let mapped = bounds.applying(transform).standardized
+        guard !mapped.isEmpty else { return nil }
+        context.scaleBy(x: spec.size.width / mapped.width, y: spec.size.height / mapped.height)
+        context.translateBy(x: -mapped.minX, y: -mapped.minY)
+        context.concatenate(transform)
+        let signpost = OSSignpostID(log: readerPDFRenderLog)
+        os_signpost(.begin, log: readerPDFRenderLog, name: "Raster", signpostID: signpost,
+                    "bytes=%d", spec.bytes)
+        context.drawPDFPage(page)
+        os_signpost(.end, log: readerPDFRenderLog, name: "Raster", signpostID: signpost)
+        guard !Task.isCancelled, let image = context.makeImage(), image.bytesPerRow * image.height <= spec.bytes else { return nil }
+        return image
+    }
+}
+
+/// A transparent overlay is independent of the paper. Only simple markup with
+/// fully described geometry and color may survive the current presentation.
+struct ReaderPDFOverlayKey: Hashable {
+    struct Mark: Hashable {
+        let type: String
+        let bounds: CGRect
+        let points: [CGPoint]
+        let color: [CGFloat]
+        let width: CGFloat
+    }
+    let paper: ReaderPDFRaster
+    let crop: CGRect
+    let marks: [Mark]
+    let transient: UUID?
+    var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
+    var bytes: Int { stride * Int(crop.height) }
+}
+
+/// One synchronous admission domain for all PDF views. Only metadata and
+/// publication run on the main actor. Quartz draws run on isolated workers.
+@MainActor
+final class ReaderPDFRenderScheduler {
+    #if os(macOS)
+    static let shared = ReaderPDFRenderScheduler(limit: 192 << 20, concurrency: 3)
+    #else
+    static let shared = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
+    #endif
+
+    private final class Entry {
+        let url: URL
+        let order: UInt64
+        var pins = Set<UUID>()
+        var demand = Set<UUID>()
+        var image: CGImage?
+        var worker: Task<Void, Never>?
+        var lastAccess: UInt64
+        init(url: URL, order: UInt64) {
+            self.url = url
+            self.order = order
+            lastAccess = order
+        }
+    }
+
+    private final class Overlay {
+        var image: CGImage?
+        var pins = Set<UUID>()
+    }
+
+    private struct Ticket {
+        let keys: [ReaderPDFRaster]
+        let owner: UUID
+        let extra: Int
+        let overlays: Set<ReaderPDFOverlayKey>
+        let speculative: Bool
+        let deadline: CFTimeInterval
+        var ready: (@MainActor (Bool) -> Void)?
+    }
+
+    let limit: Int
+    private var entries: [ReaderPDFRaster: Entry] = [:]
+    private var overlays: [ReaderPDFOverlayKey: Overlay] = [:]
+    private(set) var overlayDraws = 0
+    private var tickets: [UUID: Ticket] = [:]
+    private var free: [ReaderPDFRenderWorker]
+    private var affinity: [ObjectIdentifier: UUID] = [:]
+    private let workers: [ReaderPDFRenderWorker]
+    private var tick: UInt64 = 0
+    private var lastOwner: UUID?
+    private var idleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    private var foregroundPending: Bool {
+        entries.values.contains { $0.image == nil && !$0.demand.isEmpty }
+    }
+
+    // Thumbnails, OCR and indexing only yield between work units. Never hold
+    // a drawing worker or an admission ticket while waiting for the viewport.
+    func waitForForeground() async throws {
+        while foregroundPending {
+            try Task.checkCancellation()
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { idleWaiters[id] = $0 }
+            } onCancel: {
+                Task { @MainActor in self.idleWaiters.removeValue(forKey: id)?.resume() }
+            }
+        }
+        try Task.checkCancellation()
+    }
+
+    private func notifyIdle() {
+        guard !idleWaiters.isEmpty, !foregroundPending else { return }
+        let pending = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in pending.values { waiter.resume() }
+    }
+
+    // Only identical live PDFKit sessions share resources. A filename is
+    // insufficient proof of a revision or a security boundary.
+    private final class Session {
+        weak var document: PDFDocument?
+        var owners = Set<UUID>()
+        var workingSets: [UUID: Set<ReaderPDFRaster>] = [:]
+        init(_ document: PDFDocument) { self.document = document }
+    }
+    private var active: [UUID: Session] = [:]
+    private(set) var used = 0
+    private(set) var draws = 0
+    private(set) var peak = 0
+    private var pressure: DispatchSourceMemoryPressure?
+    private(set) var constrained = false
+
+    init(limit: Int, concurrency: Int) {
+        self.limit = limit
+        workers = (0..<max(1, concurrency)).map { _ in ReaderPDFRenderWorker() }
+        free = workers
+        let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        monitor.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.constrained = self.pressure?.data.contains(.normal) != true
+                if self.constrained { self.trim() } else { self.pump() }
+            }
+        }
+        monitor.resume()
+        pressure = monitor
+    }
+
+    func open(_ document: PDFDocument, owner: UUID) -> UUID {
+        let id = active.first { $0.value.document === document }?.key ?? UUID()
+        let session = active[id] ?? Session(document)
+        session.owners.insert(owner)
+        active[id] = session
+        return id
+    }
+
+    func close(_ session: UUID, owner: UUID) {
+        guard let scope = active[session], scope.owners.remove(owner) != nil else { return }
+        for (id, ticket) in tickets where ticket.owner == owner && ticket.keys.first?.session == session {
+            release(id)
+        }
+        scope.workingSets[owner] = nil
+        if !scope.owners.isEmpty {
+            prune(session)
+            return
+        }
+        active[session] = nil
+        for key in Array(overlays.keys) where key.paper.session == session { evictOverlay(key) }
+        for key in Array(entries.keys) where key.session == session { evict(key) }
+        affinity = affinity.filter { $0.value != session }
+        for worker in workers { Task { await worker.close(session) } }
+    }
+
+    /// Working sets are soft preferences. A front/back ticket always wins.
+    func retain(_ keys: Set<ReaderPDFRaster>, session: UUID, owner: UUID) {
+        guard let scope = active[session], scope.owners.contains(owner),
+              scope.workingSets[owner] != keys else { return }
+        scope.workingSets[owner] = keys
+        prune(session)
+    }
+
+    private func prune(_ session: UUID) {
+        guard let scope = active[session] else { return }
+        let keep = scope.workingSets.values.reduce(into: Set<ReaderPDFRaster>()) { $0.formUnion($1) }
+        for key in Array(overlays.keys) where key.paper.session == session && !keep.contains(key.paper) {
+            evictOverlay(key)
+        }
+        for key in Array(entries.keys) where key.session == session && !keep.contains(key) { evict(key) }
+    }
+
+    private func evictOverlay(_ key: ReaderPDFOverlayKey) {
+        guard let overlay = overlays[key], overlay.pins.isEmpty else { return }
+        overlays[key] = nil
+        used -= key.bytes
+    }
+
+    func overlay(_ key: ReaderPDFOverlayKey, ticket: UUID, draw: () -> CGImage?) -> CGImage? {
+        guard let entry = overlays[key], entry.pins.contains(ticket) else { return nil }
+        if let image = entry.image { return image }
+        guard let image = draw(), image.bytesPerRow * image.height <= key.bytes else { return nil }
+        entry.image = image
+        overlayDraws += 1
+        return image
+    }
+
+    private func evict(_ key: ReaderPDFRaster) {
+        guard let entry = entries[key], entry.pins.isEmpty, entry.worker == nil else { return }
+        entries[key] = nil
+        used -= key.bytes
+    }
+
+    func trim() {
+        for id in tickets.compactMap({ $0.value.speculative ? $0.key : nil }) { release(id) }
+        for key in Array(overlays.keys) { evictOverlay(key) }
+        for key in Array(entries.keys) { evict(key) }
+        for worker in free {
+            if let id = affinity.removeValue(forKey: ObjectIdentifier(worker)) {
+                Task { await worker.close(id) }
+            }
+        }
+    }
+
+    func isActive(_ id: UUID) -> Bool { tickets[id] != nil }
+
+    func contains(_ keys: [ReaderPDFRaster]) -> Bool {
+        !keys.isEmpty && keys.allSatisfy { entries[$0]?.image != nil }
+    }
+
+    func hasOverlay(_ key: ReaderPDFOverlayKey) -> Bool { overlays[key]?.image != nil }
+
+    func image(_ key: ReaderPDFRaster) -> CGImage? { entries[key]?.image }
+
+    /// Reserve all missing allocations before dispatch. A cache hit also
+    /// takes a pin. No partial ticket can survive rejected admission.
+    func reserve(_ keys: [ReaderPDFRaster], url: URL, owner: UUID, extra: Int = 0,
+                 marks: Set<ReaderPDFOverlayKey> = [], speculative: Bool = false,
+                 deadline: CFTimeInterval = CACurrentMediaTime(), replacing: UUID? = nil) -> UUID? {
+        // Bridge pins protect shared queued keys while retiring an obsolete
+        // demand. Keep its callback out of the ledger transaction.
+        var retired: (@MainActor (Bool) -> Void)?
+        var bridge: UUID?
+        if let replacing, let old = tickets[replacing], old.owner == owner,
+           old.keys.first?.session == keys.first?.session, !speculative {
+            let shared = Set(old.keys).intersection(keys)
+            if !shared.isEmpty {
+                let id = UUID()
+                bridge = id
+                for key in shared { entries[key]?.pins.insert(id) }
+            }
+            retired = old.ready
+            tickets[replacing]?.ready = nil
+            release(replacing)
+        }
+        defer {
+            if let bridge {
+                for key in keys where entries[key]?.pins.remove(bridge) != nil {
+                    if entries[key]?.image == nil { evict(key) }
+                }
+            }
+            retired?(false)
+        }
+        if let id = admit(keys, url: url, owner: owner, extra: extra, marks: marks, speculative: speculative, deadline: deadline) {
+            return id
+        }
+        guard !speculative, let session = keys.first?.session, active[session]?.owners.contains(owner) == true,
+              extra >= 0, keys.allSatisfy({ $0.session == session }) else { return nil }
+        let needed = Set(keys)
+        guard marks.allSatisfy({ needed.contains($0.paper) }),
+              needed.reduce(0, { $0 + $1.bytes }) + marks.reduce(0, { $0 + $1.bytes }) <= limit - extra else { return nil }
+        // Reclaim queued predictions one ticket at a time. In-flight draws
+        // stay charged and a prediction overlapping the target can be promoted.
+        let victims = tickets.filter { _, ticket in
+            ticket.speculative && ticket.keys.contains { key in
+                guard !needed.contains(key), let entry = entries[key] else { return false }
+                return entry.worker == nil && entry.demand.isEmpty
+            }
+        }.sorted { lhs, rhs in
+            (lhs.value.owner == owner ? 0 : 1, lhs.value.keys.count) <
+                (rhs.value.owner == owner ? 0 : 1, rhs.value.keys.count)
+        }
+        for (id, _) in victims {
+            release(id)
+            if let ticket = admit(keys, url: url, owner: owner, extra: extra, marks: marks, speculative: false, deadline: deadline) {
+                return ticket
+            }
+        }
+        return nil
+    }
+
+    private func admit(_ keys: [ReaderPDFRaster], url: URL, owner: UUID, extra: Int,
+                       marks: Set<ReaderPDFOverlayKey>, speculative: Bool, deadline: CFTimeInterval) -> UUID? {
+        guard (!speculative || !constrained), let session = keys.first?.session, active[session]?.owners.contains(owner) == true,
+              extra >= 0, extra <= limit, keys.allSatisfy({ $0.session == session }) else { return nil }
+        let needed = Set(keys)
+        guard marks.allSatisfy({ needed.contains($0.paper) }) else { return nil }
+        // Discard superseded visual versions without invalidating paper.
+        if !overlays.isEmpty && !marks.isEmpty {
+            for key in Array(overlays.keys) where needed.contains(key.paper) && !marks.contains(key) {
+                evictOverlay(key)
+            }
+        }
+        let overlayCost = marks.reduce(extra) { $0 + (overlays[$1] == nil ? $1.bytes : 0) }
+        let cost = needed.reduce(overlayCost) { $0 + (entries[$1] == nil ? $1.bytes : 0) }
+        guard cost <= limit else { return nil }
+        if used > limit - cost {
+            for key in Array(overlays.keys) where !marks.contains(key) && used > limit - cost {
+                evictOverlay(key)
+            }
+            let victims = entries.filter { !needed.contains($0.key) && $0.value.pins.isEmpty && $0.value.worker == nil }
+                .sorted { $0.value.lastAccess < $1.value.lastAccess }
+            for (key, _) in victims where used > limit - cost { evict(key) }
+        }
+        guard used <= limit - cost else { return nil }
+        let id = UUID()
+        os_signpost(.event, log: readerPDFRenderLog, name: "Admission",
+                    "resident=%d new=%d keys=%d speculative=%d", used, cost, keys.count, speculative ? 1 : 0)
+        tickets[id] = Ticket(keys: keys, owner: owner, extra: extra, overlays: marks, speculative: speculative, deadline: deadline)
+        for key in marks {
+            let entry = overlays[key] ?? Overlay()
+            entry.pins.insert(id)
+            overlays[key] = entry
+        }
+        used += cost
+        peak = max(peak, used)
+        for key in needed {
+            tick &+= 1
+            let entry = entries[key] ?? Entry(url: url, order: tick)
+            entry.pins.insert(id)
+            if !speculative { entry.demand.insert(id) }
+            entry.lastAccess = tick
+            entries[key] = entry
+        }
+        if speculative && contains(keys) { release(id) }
+        pump()
+        return id
+    }
+
+    func whenReady(_ id: UUID, _ callback: @escaping @MainActor (Bool) -> Void) {
+        guard let ticket = tickets[id] else { callback(false); return }
+        if contains(ticket.keys) { callback(true) }
+        else { tickets[id]?.ready = callback }
+    }
+
+    func release(_ id: UUID) {
+        guard let ticket = tickets.removeValue(forKey: id) else { return }
+        used -= ticket.extra
+        for key in ticket.overlays {
+            guard let entry = overlays[key] else { continue }
+            entry.pins.remove(id)
+            if constrained || key.transient != nil || entry.image == nil { evictOverlay(key) }
+        }
+        for key in ticket.keys {
+            guard let entry = entries[key] else { continue }
+            entry.pins.remove(id)
+            entry.demand.remove(id)
+            if entry.pins.isEmpty && (entry.image == nil || constrained) { evict(key) }
+        }
+        ticket.ready?(false)
+        notifyIdle()
+    }
+
+    private func pump() {
+        defer { notifyIdle() }
+        while !free.isEmpty && (!constrained || free.count == workers.count) {
+            let pending = entries.filter { $0.value.image == nil && $0.value.worker == nil && !$0.value.pins.isEmpty }
+            let visible = pending.filter { !$0.value.demand.isEmpty }
+            let candidates = visible.isEmpty ? pending : visible
+            guard !visible.isEmpty || free.count > 1 || workers.count == 1 else { break }
+            // Rank subscriptions, not keys. Shared work inherits its best
+            // subscriber. Round-robin owners precede deadline and group tail.
+            let subscriptions = candidates.values.reduce(into: Set<UUID>()) {
+                $0.formUnion(visible.isEmpty ? $1.pins : $1.demand)
+            }
+            var best: (Int, CFTimeInterval, Int, UInt64)?
+            var choice: (ReaderPDFRaster, Entry, UUID)?
+            for id in subscriptions {
+                guard let ticket = tickets[id] else { continue }
+                var pendingKey: ReaderPDFRaster?
+                var remaining = 0
+                for key in ticket.keys where entries[key]?.image == nil {
+                    remaining += 1
+                    if pendingKey == nil && entries[key]?.worker == nil { pendingKey = key }
+                }
+                guard let key = pendingKey, let entry = entries[key] else { continue }
+                let rank = (ticket.owner == lastOwner ? 1 : 0, ticket.deadline, remaining == 1 ? 0 : 1, entry.order)
+                if let best, best <= rank { continue }
+                best = rank
+                choice = (key, entry, ticket.owner)
+            }
+            guard let (key, entry, nextOwner) = choice else { break }
+            let slot = free.lastIndex { affinity[ObjectIdentifier($0)] == key.session }
+                ?? free.lastIndex { affinity[ObjectIdentifier($0)] == nil } ?? free.count - 1
+            let worker = free.remove(at: slot)
+            affinity[ObjectIdentifier(worker)] = key.session
+            lastOwner = nextOwner
+            draws += 1
+            entry.worker = Task(priority: visible.isEmpty ? .utility : .userInitiated) { [weak self] in
+                let image = await worker.draw(key, url: entry.url)
+                guard let self else { return }
+                if active[key.session] == nil || constrained {
+                    affinity[ObjectIdentifier(worker)] = nil
+                    await worker.close(key.session)
+                }
+                free.append(worker)
+                entry.worker = nil
+                if let image, active[key.session] != nil {
+                    entry.image = image
+                    // A cancelled draw may finish after its viewport moved away.
+                    if entry.pins.isEmpty { evict(key) }
+                    for id in Array(entry.pins) {
+                        guard let ticket = tickets[id], contains(ticket.keys) else { continue }
+                        tickets[id]?.ready = nil
+                        if ticket.speculative { release(id) }
+                        ticket.ready?(true)
+                    }
+                } else {
+                    for id in Array(entry.pins) { release(id) }
+                    evict(key)
+                }
+                pump()
+            }
+        }
+    }
+}

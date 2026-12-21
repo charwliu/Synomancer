@@ -2493,6 +2493,11 @@ final class ReaderPDFNavigationView: PDFView {
                      verticalFraction: fraction(visible.minY - paper.minY, travel: paper.height - visible.height))
     }
 
+    func refreshBufferedScale() {
+        pageBuffer.scaleChanged(in: self)
+        schedulePositionUpdate()
+    }
+
     func prefetchPDFPages() {
         guard pendingRestore?.firstFrameReady == nil, readingViewportIsActive, observesPositionScroll, window != nil, let page = readingCurrentPage else { return }
         #if os(iOS)
@@ -2851,6 +2856,13 @@ final class ReaderPDFNavigationView: PDFView {
             NotificationCenter.default.post(name: Self.readingScrollCapture, object: self)
         }
         guard redraw else { return }
+        if readingViewportIsActive, pendingRestore == nil, !isFitting, let page = readingCurrentPage {
+            #if os(iOS)
+            if usesStablePageTurns && !isZoomingReadingViewport { pageBuffer.refreshVisible(page, in: self) }
+            #else
+            pageBuffer.refreshVisible(page, in: self)
+            #endif
+        }
         NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
         #if os(macOS)
         if fitMode == .width, pendingRestore == nil, !isFitting,

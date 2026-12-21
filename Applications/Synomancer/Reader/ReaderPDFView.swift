@@ -1712,6 +1712,9 @@ struct ReaderPDFView: View {
         } message: {
             Text(readingRetryMessage ?? "")
         }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderPDFPageBuffer.didTakeOver, object: pdfView)) { _ in
+            storeCurrentPage()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: pdfView)) { _ in
             guard !pdfView.isFitting else { return }
             #if os(iOS)
@@ -1742,8 +1745,7 @@ struct ReaderPDFView: View {
             captureReadingScroll()
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
-            pdfView.pageBuffer.reset()
-            pdfView.prefetchPDFPages()
+            pdfView.refreshBufferedScale()
             #if os(macOS)
             refreshSidebarPageBoundsAfterLayout(centering: true)
             if pageImageSelection != nil { refreshPageImageFrame() }
@@ -10322,7 +10324,7 @@ struct ReaderPDFView: View {
 
     @discardableResult
     private func captureReadingScroll() -> Bool {
-        guard canCaptureReadingPosition, let document, pdfView.document === document,
+        guard !pdfView.pageBuffer.defersPosition, canCaptureReadingPosition, let document, pdfView.document === document,
               let location = navigationInput.captureScroll(in: pdfView, pageIDs: pageIDs, fingerprint: documentFingerprint,
                                                            allowingMomentum: allowsReadingMomentum),
               let index = location.pageIndex else { return false }
@@ -10336,6 +10338,7 @@ struct ReaderPDFView: View {
     }
 
     private func storeCurrentPage() {
+        guard !pdfView.pageBuffer.defersPosition else { return }
         scheduleComparisonSync()
         guard let document, let page = pdfView.readingCurrentPage,
               let location = pageLocation(at: document.index(for: page), in: document,
@@ -10698,7 +10701,7 @@ struct ReaderPDFView: View {
                 if let revision { source = try await library.file(for: revision) }
                 else { source = file }
                 for (index, target) in targets.enumerated() {
-                    try Task.checkCancellation()
+                    try await ReaderPDFRenderScheduler.shared.waitForForeground()
                     let lines: [ReaderPDFRecognizedLine]
                     if let privateSession {
                         lines = try await privateSession.recognize(target: target, profile: profile)
@@ -11468,7 +11471,7 @@ struct ReaderPDFView: View {
                 annotation.page?.removeAnnotation(annotation)
                 renderedMarks.removeValue(forKey: id)
             }
-            if marks != incomingMarks { pdfView.pageBuffer.suspend() }
+            if marks != incomingMarks { pdfView.pageBuffer.suspend(keepingPaper: true) }
             marks = incomingMarks
             selectedAnnotationIDs.formIntersection(incoming.keys)
             if let markFilter, !marks.contains(where: { $0.kind == markFilter }) { self.markFilter = nil }
