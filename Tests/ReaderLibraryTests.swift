@@ -123,6 +123,12 @@ struct ReaderLibraryTests {
             try checkNativeEPUBFontFeatures(in: root)
             try checkNativeEPUBSharedStylesheets(in: root)
             try checkNativeEPUBCSSMediaQueries(in: root)
+            try await checkNativeEPUBCSSAttributeSelectors(in: root)
+            try await checkNativeEPUBCSSSiblingSelectors(in: root)
+            try await checkNativeEPUBCSSOfTypeSelectors(in: root)
+            try await checkNativeEPUBCSSLogicalSelectors(in: root)
+            try await checkNativeEPUBCSSLanguageSelectors(in: root)
+            try await checkNativeEPUBCSSFilteredSiblings(in: root)
             try await checkNativeEPUBCSSVariables(in: root)
             try checkNativeEPUBPageUpdates(in: root)
             try checkNativeEPUBCombinedText(in: root)
@@ -23358,7 +23364,7 @@ struct ReaderLibraryTests {
         func markup(_ size: Int) -> String {
             """
             <html><head><link rel="stylesheet" href="layout.css"/></head>
-            <body style="--size: \(size)px"><p id="probe">Shared stylesheet</p></body></html>
+            <body class="parent" style="--size: \(size)px"><p id="probe" class="note lead note" style="color: red">Shared stylesheet</p></body></html>
             """
         }
         let sheet = """
@@ -23383,6 +23389,18 @@ struct ReaderLibraryTests {
         let publication = try ReaderEPUBPackage(file: file)
         let chapters = try [0, 1].map { try publication.chapter(at: $0) }
         precondition(chapters[0].stylesheets.count == 1 && chapters[0].stylesheets == chapters[1].stylesheets)
+        let probe = chapters[0].element(withFragment: "probe")!
+        let inline = ReaderEPUBCSS(sources: [], chapter: chapters[0])
+        precondition(inline.declarations(for: probe)["color"] == "red")
+        let cascade = ReaderEPUBCSS(sources: ["""
+            * { text-align: center; }
+            .lead { text-align: left; }
+            .note { text-align: right; }
+            .parent > p.note.lead { color: green !important; }
+            .lead > #probe { color: blue !important; }
+            #probe { text-indent: 8px; }
+            """], chapter: chapters[0]).declarations(for: probe)
+        precondition(cascade["color"] == "green" && cascade["text-align"] == "right" && cascade["text-indent"] == "8px")
         for width: CGFloat in [400, 800, 400] {
             for index in [0, 1, 0] {
                 let chapter = try publication.chapter(at: index)

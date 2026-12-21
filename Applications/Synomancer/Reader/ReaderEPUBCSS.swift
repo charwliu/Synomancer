@@ -469,12 +469,13 @@ struct ReaderEPUBCSS {
             self.rootCount = rootCount
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch) -> Bool {
+        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch,
+                     classTokens: [Substring]? = nil) -> Bool {
             guard rootCount == 0 || element.path.isEmpty, tag == nil || tag == element.name,
                   ids.allSatisfy({ $0 == element.id }),
                   attributes.allSatisfy({ $0.matches(element) }) else { return false }
             if !classes.isEmpty {
-                let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
+                let tokens = classTokens ?? element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
                 guard classes.allSatisfy({ tokens.contains(Substring($0)) }) else { return false }
             }
             return positions.allSatisfy { $0.matches(element, in: context) }
@@ -534,8 +535,10 @@ struct ReaderEPUBCSS {
             return selectors
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch) -> Bool {
-            guard let last = terms.last, last.matches(element, in: context) else { return false }
+        func matches(_ element: ReaderEPUBChapter.Element, in context: SelectorMatch,
+                     classTokens: [Substring]? = nil) -> Bool {
+            guard let last = terms.last, last.matches(element, in: context, classTokens: classTokens) else { return false }
+            if relations.isEmpty { return true }
             var candidates = [element.path]
             for termIndex in relations.indices.reversed() {
                 let relation = relations[termIndex]
@@ -1204,18 +1207,33 @@ struct ReaderEPUBCSS {
     }
 
     private func cascaded(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
+        guard !indexed.isEmpty else {
+            return element.attributes["style"].map { Self.parse($0[...], path: chapter.reference.path) } ?? [:]
+        }
         let context = SelectorMatch(chapter: chapter, instanceRoot: instanceRoot, siblingPositions: siblingPositions,
                                     languages: languages)
-        let classKeys = element.attributes["class"]?.split(whereSeparator: \.isWhitespace).map { ".\($0)" } ?? []
-        var keys = Set(classKeys + ["*", element.name])
-        if let id = element.id { keys.insert("#\(id)") }
-        let matching = keys.flatMap { indexed[$0] ?? [] }.filter {
-            $0.selector.matches(element, in: context)
-        }.sorted {
+        let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
+        var matching: [Rule] = []
+        func collect(_ key: String) {
+            guard let rules = indexed[key] else { return }
+            // Only the rightmost term matches this element. Relatives use their own classes.
+            for rule in rules where rule.selector.matches(element, in: context, classTokens: tokens) {
+                matching.append(rule)
+            }
+        }
+        collect("*")
+        collect(element.name)
+        if let id = element.id { collect("#\(id)") }
+        if tokens.count == 1 {
+            collect(".\(tokens[0])")
+        } else if !tokens.isEmpty {
+            for token in Set(tokens) { collect(".\(token)") }
+        }
+        matching.sort {
             ($0.selector.specificity, $0.order) < ($1.selector.specificity, $1.order)
         }
-        var result: [String: Declaration] = [:]
-        for rule in matching { result.merge(rule.declarations, uniquingKeysWith: Self.preferred) }
+        var result = matching.first?.declarations ?? [:]
+        for rule in matching.dropFirst() { result.merge(rule.declarations, uniquingKeysWith: Self.preferred) }
         if let style = element.attributes["style"] {
             result.merge(Self.parse(style[...], path: chapter.reference.path), uniquingKeysWith: Self.preferred)
         }
