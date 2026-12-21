@@ -502,6 +502,8 @@ private struct ReaderPDFSelectionOutline: NSViewRepresentable {
         var handles: [Handle] = []
         var markup = false
         var handleSize: CGFloat = 9
+        var solidBoxes: [CGRect] = []
+        var blueOutline = false
     }
 
     let pdfView: PDFView
@@ -517,11 +519,14 @@ private struct ReaderPDFSelectionOutline: NSViewRepresentable {
             context.saveGState()
             defer { context.restoreGState() }
             context.setShouldAntialias(true)
-            context.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            context.setStrokeColor((geometry.blueOutline ? NSColor.systemBlue : .controlAccentColor).cgColor)
             context.setLineWidth(geometry.markup ? 1 : 1.5)
             context.setLineDash(phase: 0, lengths: geometry.markup ? [4, 3] : [5, 3])
             for box in geometry.boxes { context.stroke(box) }
             context.setLineDash(phase: 0, lengths: [])
+            context.setLineWidth(1)
+            for box in geometry.solidBoxes { context.stroke(box) }
+            context.setLineWidth(1.5)
             context.setStrokeColor(NSColor.systemBlue.cgColor)
             context.setFillColor(NSColor.white.cgColor)
             let radius = geometry.handleSize / 2
@@ -542,7 +547,7 @@ private struct ReaderPDFSelectionOutline: NSViewRepresentable {
         // Compute and convert in one pass. A cached viewport rect may already
         // be obsolete by the time SwiftUI calls updateNSView.
         var shape = geometry()
-        var area = shape.boxes.reduce(CGRect.null) { $0.union($1) }
+        var area = (shape.boxes + shape.solidBoxes).reduce(CGRect.null) { $0.union($1) }
         for handle in shape.handles { area = area.union(CGRect(origin: handle.point, size: .zero)) }
         guard !area.isNull else { outline.removeFromSuperview(); return }
         area = area.insetBy(dx: -6, dy: -6)
@@ -550,6 +555,7 @@ private struct ReaderPDFSelectionOutline: NSViewRepresentable {
         if !pdfView.isFlipped { viewport.origin.y = pdfView.bounds.height - area.maxY }
         let frame = host.convert(viewport, from: pdfView).standardized
         shape.boxes = shape.boxes.map { $0.offsetBy(dx: -area.minX, dy: -area.minY) }
+        shape.solidBoxes = shape.solidBoxes.map { $0.offsetBy(dx: -area.minX, dy: -area.minY) }
         shape.handles = shape.handles.map {
             Handle(point: CGPoint(x: $0.point.x - area.minX, y: $0.point.y - area.minY), round: $0.round)
         }
@@ -814,7 +820,7 @@ struct ReaderPDFView: View {
     @State private var pageContentDrag: CGRect?
     @State private var importingPageImage = false
     @State private var pageImageSelection: PageImageSelection?
-    @State private var pageImageHoverFrame: CGRect?
+    @State private var pageImageHoverTarget: HoverTarget?
     @State private var pageImageFrame: CGRect?
     @State private var pageImagePreview: CGImage?
     @State private var pageImageSourcePreview: CGImage?
@@ -830,7 +836,7 @@ struct ReaderPDFView: View {
     @State private var pickingPageLinkDestination = false
     @State private var selectedPageLink: ReaderPDFPageContent.ExistingLink?
     @State private var savedPageLinkDestination: ReaderPDFPageContent.Link.Destination?
-    @State private var pageLinkHoverFrame: CGRect?
+    @State private var pageLinkHoverTarget: HoverTarget?
     @GestureState private var pageLinkDrag: (draftIndex: Int?, geometry: PageImageDrag)?
     @State private var pendingPageLinkBounds: CGRect?
     @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
@@ -845,7 +851,7 @@ struct ReaderPDFView: View {
     @State private var bodyTextStyle = ReaderPDFTextStyle()
     @State private var bodyTextAlignment = ReaderPDFBodyText.Alignment.left
     @State private var bodyTextViewport: CGRect?
-    @State private var bodyTextHoverFrame: CGRect?
+    @State private var bodyTextHoverTarget: HoverTarget?
     @State private var showsBodyTextEntryOutline = false
     @State private var bodyTextParagraphs: (page: PDFPage, regions: [ReaderPDFBodyText.Paragraph])?
     @GestureState private var draggingBodyText = false
@@ -1047,6 +1053,11 @@ struct ReaderPDFView: View {
         let pageIndex: Int
         let background: CGImage
         let region: CGRect
+    }
+
+    private struct HoverTarget: Equatable {
+        let page: PDFPage
+        let bounds: CGRect
     }
 
     private struct BodyTextDraft {
@@ -3554,7 +3565,7 @@ struct ReaderPDFView: View {
 
     private func annotationCursor(at point: CGPoint) -> NSCursor? {
         let toolCursor = isTabActive && pdfView.page(for: point, nearest: false) != nil ? activePDFToolCursor : nil
-        if offersBodyTextSelection, let frame = bodyTextViewport {
+        if offersBodyTextSelection, let frame = liveBodyTextFrame {
             let location = viewPoint(point)
             let outline = editsBodyText ? bodyTextOutlineFrame(frame) : bodyTextMoveOutline(frame)
             for side in [-1, 1] {
@@ -3610,7 +3621,7 @@ struct ReaderPDFView: View {
         case .redact: return ReaderPDFToolCursor.redact.cursor
         case nil: break
         }
-        if offersBodyTextSelection, bodyTextHoverFrame != nil { return ReaderPDFToolCursor.editText.cursor }
+        if offersBodyTextSelection, bodyTextHoverTarget != nil { return ReaderPDFToolCursor.editText.cursor }
         if placingNote { return ReaderPDFToolCursor.note.cursor }
         if placementPanel != nil, replacingPlacement == nil {
             if isPlacingStamps { return ReaderPDFToolCursor.stamp.cursor }
@@ -4098,7 +4109,7 @@ struct ReaderPDFView: View {
                 if let frame = pageImageFrame, Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(location)) {
                     return false
                 }
-                if let frame = bodyTextViewport,
+                if let frame = liveBodyTextFrame,
                    bodyTextMoveOutline(frame).insetBy(dx: -8, dy: -8).contains(viewPoint(location)) { return false }
                 if let frame = directPageLinkFrame,
                    Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(location)) { return false }
@@ -4116,7 +4127,7 @@ struct ReaderPDFView: View {
                    Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(point)) { return nil }
                 if offersDirectImageSelection, let frame = directPageLinkFrame,
                    Self.drawingOutlineFrame(frame).insetBy(dx: -5, dy: -5).contains(viewPoint(point)) { return nil }
-                if offersBodyTextSelection, let frame = bodyTextViewport,
+                if offersBodyTextSelection, let frame = liveBodyTextFrame,
                    bodyTextMoveOutline(frame).insetBy(dx: -8, dy: -8).contains(viewPoint(point)) { return nil }
                 return drawingDrag(at: point) ?? (drawTool == nil ? stickyNoteDrag(at: point) : nil)
             }
@@ -6635,9 +6646,8 @@ struct ReaderPDFView: View {
             directPageImageOverlay(in: frame)
         } else if offersDirectImageSelection, let frame = directPageLinkFrame {
             directPageLinkOverlay(in: frame)
-        } else if offersBodyTextSelection, let draft = savingBodyTextGeometry, let page = bodyTextEditingPage(for: draft) {
-            bodyTextSelectionFrame(in: bodyTextMoveOutline(annotationFrame(draft.frame, on: page)))
-                .allowsHitTesting(false)
+        } else if offersBodyTextSelection, let draft = savingBodyTextGeometry {
+            bodyTextSelectionFrame(for: draft, editing: false)
         } else if offersBodyTextSelection, let frame = bodyTextViewport {
             if editsBodyText { bodyTextEditor(in: frame) }
             else { bodyTextMoveSelection(in: frame) }
@@ -6709,11 +6719,12 @@ struct ReaderPDFView: View {
     #if os(macOS)
     @ViewBuilder
     private var bodyTextHoverOutline: some View {
-        if offersBodyTextSelection, let frame = pageLinkHoverFrame ?? bodyTextHoverFrame ?? pageImageHoverFrame {
-            Canvas { context, _ in
-                context.stroke(Path(frame), with: .color(pageLinkHoverFrame != nil || bodyTextHoverFrame == nil ? .blue : .accentColor), lineWidth: 1)
+        if offersBodyTextSelection, let target = pageLinkHoverTarget ?? bodyTextHoverTarget ?? pageImageHoverTarget {
+            let blue = pageLinkHoverTarget != nil || bodyTextHoverTarget == nil
+            ReaderPDFSelectionOutline(pdfView: pdfView) {
+                guard target.page.document === pdfView.document else { return .init(boxes: []) }
+                return .init(boxes: [], solidBoxes: [annotationFrame(target.bounds, on: target.page)], blueOutline: blue)
             }
-            .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -6922,7 +6933,7 @@ struct ReaderPDFView: View {
         redactionQuery = ""
         pageLinkURL = ""
         pageLinkNumber = ""
-        pageLinkHoverFrame = nil
+        pageLinkHoverTarget = nil
     }
 
     private func selectPageContentTool(_ tool: PageContentTool) {
@@ -8010,7 +8021,7 @@ struct ReaderPDFView: View {
         if editsBodyText {
             finishBodyText(save: true)
             editsBodyText = false
-            bodyTextHoverFrame = nil
+            bodyTextHoverTarget = nil
             bodyTextParagraphs = nil
             return
         }
@@ -8043,33 +8054,33 @@ struct ReaderPDFView: View {
             clearBodyTextHover()
             return
         }
-        let insideEditor = bodyTextViewport.map {
+        let insideEditor = liveBodyTextFrame.map {
             (editsBodyText ? bodyTextOutlineFrame($0) : bodyTextMoveOutline($0)).contains(viewPoint(location))
         } == true
         if showsBodyTextEntryOutline, !insideEditor { showsBodyTextEntryOutline = false }
-        let linkFrame: CGRect? = if !insideEditor, offersDirectImageSelection, canEditBodyText,
+        let linkFrame: HoverTarget? = if !insideEditor, offersDirectImageSelection, canEditBodyText,
             let (target, page, _) = pageLink(at: location), target != selectedPageLink {
-            annotationFrame(target.bounds, on: page)
+            HoverTarget(page: page, bounds: target.bounds)
         } else { nil }
-        if pageLinkHoverFrame != linkFrame { pageLinkHoverFrame = linkFrame }
-        let frame: CGRect? = if canEditBodyText, !insideEditor, linkFrame == nil,
+        if pageLinkHoverTarget != linkFrame { pageLinkHoverTarget = linkFrame }
+        let frame: HoverTarget? = if canEditBodyText, !insideEditor, linkFrame == nil,
             let page = pdfView.page(for: location, nearest: false), page.rotation == 0,
             let paragraph = bodyTextParagraph(at: pdfView.convert(location, to: page), on: page),
             paragraph.ranges != bodyTextDraft?.original?.paragraphRanges || page !== bodyTextEditingPage {
-            annotationFrame(paragraph.bounds, on: page)
+            HoverTarget(page: page, bounds: paragraph.bounds)
         } else { nil }
-        if bodyTextHoverFrame != frame { bodyTextHoverFrame = frame }
-        let imageFrame: CGRect? = if frame == nil, linkFrame == nil, !insideEditor, offersDirectImageSelection, canEditBodyText,
+        if bodyTextHoverTarget != frame { bodyTextHoverTarget = frame }
+        let imageFrame: HoverTarget? = if frame == nil, linkFrame == nil, !insideEditor, offersDirectImageSelection, canEditBodyText,
             let (selection, page, image) = pageImage(at: location), selection != pageImageSelection {
-            annotationFrame(image.bounds, on: page)
+            HoverTarget(page: page, bounds: image.bounds)
         } else { nil }
-        if pageImageHoverFrame != imageFrame { pageImageHoverFrame = imageFrame }
+        if pageImageHoverTarget != imageFrame { pageImageHoverTarget = imageFrame }
     }
 
     private func clearBodyTextHover() {
-        if bodyTextHoverFrame != nil { bodyTextHoverFrame = nil }
-        if pageImageHoverFrame != nil { pageImageHoverFrame = nil }
-        if pageLinkHoverFrame != nil { pageLinkHoverFrame = nil }
+        if bodyTextHoverTarget != nil { bodyTextHoverTarget = nil }
+        if pageImageHoverTarget != nil { pageImageHoverTarget = nil }
+        if pageLinkHoverTarget != nil { pageLinkHoverTarget = nil }
         if showsBodyTextEntryOutline { showsBodyTextEntryOutline = false }
     }
 
@@ -8330,19 +8341,29 @@ struct ReaderPDFView: View {
         return .init(id: draft.id, background: background, pageIndex: index, sourceBounds: bounds, baseline: baseline, text: text)
     }
 
-    private func bodyTextSelectionFrame(in outline: CGRect) -> some View {
-        Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            .frame(width: outline.width, height: outline.height)
-            .overlay(alignment: .leading) { bodyTextHandle.offset(x: -8) }
-            .overlay(alignment: .trailing) { bodyTextHandle.offset(x: 8) }
-            .position(x: outline.midX, y: outline.midY)
+    private func bodyTextSelectionFrame(for draft: BodyTextDraft, editing: Bool) -> some View {
+        let showEntry = editing && showsBodyTextEntryOutline
+        return ReaderPDFSelectionOutline(pdfView: pdfView) {
+            guard let page = bodyTextEditingPage(for: draft) else { return .init(boxes: []) }
+            let frame = annotationFrame(draft.frame, on: page)
+            let outer = editing ? bodyTextOutlineFrame(frame) : bodyTextMoveOutline(frame)
+            let handles = [outer.minX, outer.maxX].map {
+                ReaderPDFSelectionOutline.Handle(point: CGPoint(x: $0, y: outer.midY))
+            }
+            let entry = showEntry ? [bodyTextContentFrame(frame).insetBy(dx: 0.5, dy: 0.5)] : []
+            return .init(boxes: [outer.insetBy(dx: 0.5, dy: 0.5)], handles: handles,
+                         markup: true, handleSize: 8.5, solidBoxes: entry)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private func bodyTextMoveSelection(in frame: CGRect) -> some View {
         if let draft = bodyTextDraft, let page = bodyTextEditingPage {
             let outline = bodyTextMoveOutline(frame)
-            Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            bodyTextSelectionFrame(for: draft, editing: false)
+            Color.clear
             .frame(width: outline.width, height: outline.height, alignment: .topLeading)
             .contentShape(.rect)
             .onHover { inside in
@@ -8363,7 +8384,7 @@ struct ReaderPDFView: View {
     }
 
     private func editBodyText(at location: CGPoint, clickCount: Int) -> Bool {
-        if let frame = bodyTextViewport, bodyTextOutlineFrame(frame).insetBy(dx: -8, dy: -8).contains(viewPoint(location)) {
+        if let frame = liveBodyTextFrame, bodyTextOutlineFrame(frame).insetBy(dx: -8, dy: -8).contains(viewPoint(location)) {
             return false
         }
         guard clickCount == 1, canEditBodyText, let document,
@@ -8423,7 +8444,7 @@ struct ReaderPDFView: View {
             frame = CGRect(x: x, y: top - height, width: min(180, crop.maxX - x), height: height)
         }
         bodyText = original?.string ?? ""
-        bodyTextHoverFrame = nil
+        bodyTextHoverTarget = nil
         showsBodyTextEntryOutline = original != nil
         let viewport = annotationFrame(frame, on: page)
         let click = viewPoint(pdfView.convert(point, from: page))
@@ -8442,8 +8463,12 @@ struct ReaderPDFView: View {
         refreshBodyTextFrame()
     }
 
+    private var liveBodyTextFrame: CGRect? {
+        bodyTextDraft.flatMap { draft in bodyTextEditingPage.map { annotationFrame(draft.frame, on: $0) } }
+    }
+
     private func refreshBodyTextFrame() {
-        let frame = bodyTextDraft.flatMap { draft in bodyTextEditingPage.map { annotationFrame(draft.frame, on: $0) } }
+        let frame = liveBodyTextFrame
         if bodyTextViewport != frame { bodyTextViewport = frame }
     }
 
@@ -8489,14 +8514,9 @@ struct ReaderPDFView: View {
                 save: { finishBodyText(save: true) }, cancel: exitPDFToolMode)
                 .id(draft.id)
                 .frame(width: inner.width, height: inner.height)
-                .overlay {
-                    if showsBodyTextEntryOutline {
-                        Rectangle().strokeBorder(Color.accentColor).allowsHitTesting(false)
-                    }
-                }
                 .padding(bodyTextEditorPadding)
                 .frame(width: outer.width, height: outer.height, alignment: .topLeading)
-                .overlay { Rectangle().strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3])).allowsHitTesting(false) }
+                .overlay { bodyTextSelectionFrame(for: draft, editing: true) }
                 .overlay(alignment: .top) { bodyTextMoveEdge(horizontal: true) }
                 .overlay(alignment: .bottom) { bodyTextMoveEdge(horizontal: true) }
                 .overlay(alignment: .leading) { bodyTextMoveEdge(horizontal: false) }
@@ -8559,15 +8579,8 @@ struct ReaderPDFView: View {
         }
     }
 
-    private var bodyTextHandle: some View {
-        Rectangle().fill(.white)
-            .overlay { Rectangle().strokeBorder(.blue, lineWidth: 1.4) }
-            .frame(width: 10, height: 10)
-            .padding(3)
-    }
-
     private func bodyTextResizeHandle(fromLeft: Bool, savesOnDrop: Bool = false) -> some View {
-        bodyTextHandle
+        Color.clear.frame(width: 16, height: 16)
             .contentShape(.rect)
             .onHover { inside in
                 if resizingBodyText == nil { (inside ? Self.resizeCursor(horizontal: fromLeft ? -1 : 1, vertical: 0) : .arrow).set() }
