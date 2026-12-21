@@ -1,9 +1,10 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// Applies the typography declarations understood by the native layout. Rules and URLs remain data.
 struct ReaderEPUBCSS {
-    struct FontFace {
+    struct FontFace: Sendable {
         let family: String
         let bold: Bool
         let italic: Bool
@@ -12,7 +13,7 @@ struct ReaderEPUBCSS {
         let unicodeRange: CharacterSet?
     }
 
-    private struct Declaration {
+    private struct Declaration: Sendable {
         let value: String
         let important: Bool
         let path: String
@@ -182,7 +183,7 @@ struct ReaderEPUBCSS {
         init(_ subtags: [Substring]?) { self.subtags = subtags }
     }
 
-    private struct ChildPosition {
+    private struct ChildPosition: Sendable {
         enum Direction { case forward, reverse, only }
 
         let direction: Direction
@@ -307,7 +308,7 @@ struct ReaderEPUBCSS {
         init(indices: [Int: Int]) { self.indices = indices }
     }
 
-    private struct SiblingFilter {
+    private struct SiblingFilter: Sendable {
         private let id = UUID()
         let selectors: [Selector]
 
@@ -357,7 +358,7 @@ struct ReaderEPUBCSS {
         }
     }
 
-    private struct LogicalSelector {
+    private struct LogicalSelector: Sendable {
         private enum Kind: String {
             case any = "is"
             case none = "not"
@@ -385,7 +386,7 @@ struct ReaderEPUBCSS {
         }
     }
 
-    private struct Compound {
+    private struct Compound: Sendable {
         let tag: String?
         let ids: [String]
         let classes: [String]
@@ -482,7 +483,7 @@ struct ReaderEPUBCSS {
         }
     }
 
-    private struct Selector {
+    private struct Selector: Sendable {
         private enum Relation: Character {
             case descendant = " "
             case child = ">"
@@ -567,7 +568,7 @@ struct ReaderEPUBCSS {
         }
     }
 
-    private struct Rule {
+    private struct Rule: Sendable {
         let selector: Selector
         let declarations: [String: Declaration]
         let order: Int
@@ -640,23 +641,70 @@ struct ReaderEPUBCSS {
         }
     }
 
+    private struct Compiled: Sendable {
+        let indexed: [String: [Rule]]
+        let faces: [FontFace]
+        let hasCustomProperties: Bool
+    }
+
+    /// A publication owns its rules. Never share chapter elements, resolved
+    /// variables or selector match caches across documents.
+    final class RuleCache: Sendable {
+        private struct Entry: Sendable {
+            let sheets: [ReaderEPUBChapter.Stylesheet]
+            let viewport: CGSize?
+            let rules: Compiled
+        }
+
+        private let entries = Mutex<[Entry]>([])
+
+        fileprivate func load(_ chapter: ReaderEPUBChapter, publication: ReaderEPUBPackage, viewport: CGSize?) -> ReaderEPUBCSS {
+            let sheets = chapter.stylesheets
+            let matches: (Entry) -> Bool = { $0.viewport == viewport && $0.sheets == sheets }
+            if let rules = entries.withLock({ $0.first(where: matches)?.rules }) {
+                return ReaderEPUBCSS(chapter: chapter, publication: publication, compiled: rules)
+            }
+            // Do I/O and parsing outside the lock: background page counting
+            // and foreground layout can request the same stylesheet.
+            let media = Media(viewport: viewport)
+            var loader = Stylesheets(publication: publication, media: media)
+            let rules = ReaderEPUBCSS.compile(loader.read(chapter), publication: publication, media: media)
+            if loader.complete, !Task.isCancelled {
+                entries.withLock { entries in
+                    guard !entries.contains(where: matches) else { return }
+                    // Keep the chapter parser and most recent layout viewport.
+                    if entries.count >= 2 { entries.removeFirst() }
+                    entries.append(Entry(sheets: sheets, viewport: viewport, rules: rules))
+                }
+            }
+            return ReaderEPUBCSS(chapter: chapter, publication: publication, compiled: rules)
+        }
+    }
+
     init(chapter: ReaderEPUBChapter, publication: any ReaderReflowPublication, viewport: CGSize? = nil) {
         let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter))
+        if let epub = publication as? ReaderEPUBPackage, !chapter.stylesheets.isEmpty,
+           chapter.stylesheets.count <= Stylesheets.limit, chapter.stylesheets.allSatisfy(\.isExternal) {
+            self = epub.stylesheetCache.load(chapter, publication: epub, viewport: media.viewport)
+            return
+        }
         var loader = Stylesheets(publication: publication, media: media)
-        let sheets = loader.read(chapter)
-        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path), publication: publication, media: media)
+        self.init(chapter: chapter, publication: publication,
+                  compiled: Self.compile(loader.read(chapter), publication: publication, media: media))
     }
 
     init(embeddedSVG chapter: ReaderEPUBChapter, viewport: CGSize? = nil) {
         let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter, embeddedSVG: true))
         var loader = Stylesheets(publication: nil, media: media)
-        let sheets = loader.read(chapter)
-        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path), media: media)
+        self.init(chapter: chapter, publication: nil,
+                  compiled: Self.compile(loader.read(chapter), publication: nil, media: media))
     }
 
     init(sources: [String], chapter: ReaderEPUBChapter, paths: [String] = [], publication: (any ReaderReflowPublication)? = nil) {
-        self.init(sources: sources, chapter: chapter, paths: paths, publication: publication,
-                  media: Media(viewport: Self.authoredViewport(for: chapter)))
+        let media = Media(viewport: Self.authoredViewport(for: chapter))
+        let sheets = sources.indices.map { (css: sources[$0], path: $0 < paths.count ? paths[$0] : chapter.reference.path) }
+        self.init(chapter: chapter, publication: publication,
+                  compiled: Self.compile(sheets, publication: publication, media: media))
     }
 
     private static func authoredViewport(for chapter: ReaderEPUBChapter, embeddedSVG: Bool = false) -> CGSize? {
@@ -664,15 +712,21 @@ struct ReaderEPUBCSS {
         return ReaderEPUBFixedPage.dimensions(chapter, viewport: .init(width: 1024, height: 768), embeddedSVG: embeddedSVG)
     }
 
-    private init(sources: [String], chapter: ReaderEPUBChapter, paths: [String], publication: (any ReaderReflowPublication)? = nil,
-                 media: Media) {
+    private init(chapter: ReaderEPUBChapter, publication: (any ReaderReflowPublication)?, compiled: Compiled) {
         self.chapter = chapter
         self.publication = publication
+        indexed = compiled.indexed
+        fontFaces = compiled.faces
+        hasCustomProperties = compiled.hasCustomProperties || chapter.elements.contains { $0.attributes["style"]?.contains("--") == true }
+        variableCache = VariableCache()
+    }
+
+    private static func compile(_ sheets: [(css: String, path: String)], publication: (any ReaderReflowPublication)?,
+                                media: Media) -> Compiled {
         var indexed: [String: [Rule]] = [:]
         var faces: [FontFace] = []
         var order = 0
-        for (index, source) in sources.enumerated() {
-            let path = index < paths.count ? paths[index] : chapter.reference.path
+        for (source, path) in sheets {
             var namespaces: [String: String] = [:]
             var beforeFirstRule = true
             func readRules(_ source: Substring, depth: Int = 0) {
@@ -716,12 +770,10 @@ struct ReaderEPUBCSS {
             }
             readRules(Self.withoutComments(source)[...])
         }
-        self.indexed = indexed
-        self.fontFaces = faces
-        hasCustomProperties = indexed.values.contains { rules in
+        let hasCustomProperties = indexed.values.contains { rules in
             rules.contains { $0.declarations.keys.contains(where: Self.isCustomProperty) }
-        } || chapter.elements.contains { $0.attributes["style"]?.contains("--") == true }
-        variableCache = VariableCache()
+        }
+        return Compiled(indexed: indexed, faces: faces, hasCustomProperties: hasCustomProperties)
     }
 
     private struct Media {
@@ -873,8 +925,10 @@ struct ReaderEPUBCSS {
         let media: Media
         private var sheets: [(css: String, path: String)] = []
         private var active: Set<String> = []
+        private(set) var complete = true
         private var remainingBytes = 2 * 1024 * 1024
-        private var remainingSheets = 128
+        static let limit = 128
+        private var remainingSheets = Self.limit
         private var available: Bool { remainingSheets > 0 && remainingBytes > 0 && !Task.isCancelled }
         private var sheetLimit: Int { min(remainingBytes, 512 * 1024) }
 
@@ -901,7 +955,10 @@ struct ReaderEPUBCSS {
             guard let publication, available, depth <= 16, active.insert(reference.path).inserted else { return }
             defer { active.remove(reference.path) }
             remainingSheets -= 1
-            guard let css = try? publication.stylesheet(for: reference, limit: sheetLimit) else { return }
+            guard let css = try? publication.stylesheet(for: reference, limit: sheetLimit) else {
+                complete = false
+                return
+            }
             add(css, path: reference.path, depth: depth)
         }
 

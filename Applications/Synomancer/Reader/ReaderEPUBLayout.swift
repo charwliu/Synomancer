@@ -1748,6 +1748,34 @@ final class ReaderEPUBLayout {
         return layer.link
     }
 
+    /// Keep whole marks in painting order, including those spanning a page break.
+    func pageHighlights(_ highlights: [Highlight], onPage index: Int) -> [Highlight] {
+        guard !highlights.isEmpty, pages.indices.contains(index) else { return [] }
+        let page = pages[index]
+        // Fixed drawings and table fragments have their own selection geometry.
+        guard page.fixedDrawing == nil, page.table == nil else { return highlights }
+
+        // Captions can be placed outside the main flow. Use the same line offsets
+        // and source mapping as selectionRects, without inspecting individual runs.
+        var lower = Int.max
+        var upper = Int.min
+        for column in page.columns {
+            for line in column.lines {
+                lower = min(lower, line.layoutRange.lowerBound)
+                upper = max(upper, line.layoutRange.upperBound)
+            }
+        }
+        guard lower <= upper else { return [] }
+        return highlights.filter { mark in
+            guard !mark.range.isEmpty, mark.range.lowerBound >= 0, mark.range.upperBound <= chapter.text.length else {
+                return false
+            }
+            let range = chapter.expandingFormulas(in: mark.range)
+            return text.layoutOffset(forSource: range.lowerBound, affinity: .after) < upper
+                && text.layoutOffset(forSource: range.upperBound, affinity: .before) > lower
+        }
+    }
+
     func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
               selection.upperBound <= chapter.text.length else { return [] }
@@ -2141,6 +2169,7 @@ final class ReaderEPUBLayout {
 
     private func drawColumn(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
         drawText(column, pageHeight: pageHeight, in: context)
+        guard text.hasInlineDrawings else { return }
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: column.bounds)
@@ -3709,6 +3738,10 @@ private struct ReaderEPUBLayoutText {
     private let combinedMarks: [CombinedMark]
     private let formulaMarks: [ReaderEPUBLayout.EmbeddedFormula]
     private let offsets: [OffsetEdit]
+
+    var hasInlineDrawings: Bool {
+        !attachments.isEmpty || !rubyMarks.isEmpty || !combinedMarks.isEmpty || !formulaMarks.isEmpty
+    }
 
     init(chapter: ReaderEPUBChapter, typography: ReaderEPUBTypography, css: ReaderEPUBCSS, mode: ReaderEPUBWritingMode,
          maxAttachmentSize: CGSize, spanningSize: CGSize?, viewport: CGSize, package: any ReaderReflowPublication,

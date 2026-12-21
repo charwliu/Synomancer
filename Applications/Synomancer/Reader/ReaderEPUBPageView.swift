@@ -72,6 +72,20 @@ struct ReaderEPUBPageView: View {
     @State private var tablePanOrigin: CGFloat?
     @State private var tableScrollSettling: Task<Void, Never>?
 
+    enum UpdateKind { case unchanged, redraw, content }
+
+    // Always replace the interaction callbacks. Only a different page needs
+    // a new accessibility label, and only visible changes need a new bitmap.
+    func updateKind(comparedTo previous: Self?) -> UpdateKind {
+        guard let previous, previous.layout === layout, previous.index == index else { return .content }
+        // A new presentation also needs a paint acknowledgement on macOS.
+        if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
+            || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
+            return .redraw
+        }
+        return .unchanged
+    }
+
     fileprivate var table: ReaderEPUBLayout.TablePage? {
         layout.pages.indices.contains(index) ? layout.pages[index].table : nil
     }
@@ -467,20 +481,17 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
     }
 
     func updateNSView(_ view: Surface, context: Context) {
-        let previous = view.page
+        let update = page.updateKind(comparedTo: view.page)
         let fillsPaper = !usesSharedPaper || page.table != nil
-        let changed = previous?.layout !== page.layout || previous?.index != page.index
-            || previous?.viewportCrop != page.viewportCrop || previous?.selection != page.selection
-            || previous?.rubyMatch != page.rubyMatch || previous?.highlights != page.highlights
-            || previous?.frameAddress != page.frameAddress || view.fillsPaper != fillsPaper
+        let paperChanged = view.fillsPaper != fillsPaper
         view.page = page
         view.fillsPaper = fillsPaper
-        if changed {
+        if update == .content {
             view.setAccessibilityElement(page.table == nil)
             view.setAccessibilityRole(.staticText)
             view.setAccessibilityLabel(page.table == nil ? page.accessibilityText : nil)
-            view.needsDisplay = true
         }
+        if update != .unchanged || paperChanged { view.needsDisplay = true }
     }
 
     final class Surface: NSView, ReaderEPUBSelectionHitTarget {
@@ -704,9 +715,6 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
 
     func updateUIView(_ view: Surface, context: Context) {
         view.configure(page)
-        view.isAccessibilityElement = page.table == nil
-        view.accessibilityLabel = page.table == nil ? page.accessibilityText : nil
-        view.setNeedsDisplay()
     }
 
     final class Surface: UIView, UIGestureRecognizerDelegate {
@@ -725,7 +733,13 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
 
         func configure(_ next: ReaderEPUBPageView) {
             let previous = page
+            let update = next.updateKind(comparedTo: previous)
             page = next
+            if update == .content {
+                isAccessibilityElement = next.table == nil
+                accessibilityLabel = next.table == nil ? next.accessibilityText : nil
+            }
+            if update != .unchanged { setNeedsDisplay() }
             for gesture in gestureRecognizers ?? [] where gesture is UISwipeGestureRecognizer {
                 gesture.isEnabled = next.onSwipe != nil && next.table?.needsHorizontalScroll != true
             }

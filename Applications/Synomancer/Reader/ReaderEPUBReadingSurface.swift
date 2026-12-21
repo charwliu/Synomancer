@@ -389,12 +389,13 @@ struct ReaderEPUBReadingSurface: View {
         var page = ReaderEPUBPageView(layout: layout, index: index, viewportCrop: crop)
         let markup = pageMarkup(in: layout)
         page.selection = markup.selection
-        page.highlights = markup.highlights
+        var highlights = markup.highlights
         if let passage = speech.readingHighlight(for: session.speechID),
            passage.start.section == layout.chapter.spineIndex,
            passage.start.section == passage.end.section {
-            page.highlights.append(.init(markID: nil, range: passage.start.offset..<passage.end.offset, color: .blue))
+            highlights.append(.init(markID: nil, range: passage.start.offset..<passage.end.offset, color: .blue))
         }
+        page.highlights = layout.pageHighlights(highlights, onPage: index)
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
             page.onTranslateSelection = translateSelection
             if !session.readOnly { page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } } }

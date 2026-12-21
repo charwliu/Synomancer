@@ -104,6 +104,20 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBChapterOpening(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--epub-render" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try checkNativeEPUBSharedStylesheets(in: root)
+            try checkNativeEPUBCSSMediaQueries(in: root)
+            try await checkNativeEPUBCSSVariables(in: root)
+            try checkNativeEPUBPageUpdates(in: root)
+            try checkNativeEPUBCombinedText(in: root)
+            try checkNativeEPUBMath(in: root)
+            try checkNativeRubyAccessibility(in: root)
+            try await checkNativeEPUBInlineImageURLs(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--epub-chapters" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -12044,6 +12058,7 @@ struct ReaderLibraryTests {
         try await checkNarrationPageFollowing(in: root)
         try await checkMarkdownPreviewReading()
         try await checkReaderAIHistory(in: root.appending(path: "AI History"))
+        try await checkNativeEPUBPageUpdates(in: root)
         try checkNativeEPUBCombinedText(in: root)
         try checkNativeEPUBVerticalLineBreaks(in: root)
         try checkNativeEPUBMixedWritingModes(in: root)
@@ -12119,7 +12134,8 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSLogicalSelectors(in: root)
         try await checkNativeEPUBCSSFilteredSiblings(in: root)
         try await checkNativeEPUBCSSLanguageSelectors(in: root)
-        try await checkNativeEPUBCSSMediaQueries(in: root)
+        try checkNativeEPUBSharedStylesheets(in: root)
+        try checkNativeEPUBCSSMediaQueries(in: root)
         try checkNativeEPUBVerseIndent(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGShapeRendering(in: root)
@@ -15695,6 +15711,60 @@ struct ReaderLibraryTests {
             precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
         }
         print("Native EPUB illustration and following text fitted single and double pages without repeating source ranges across turns")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBPageUpdates(in root: URL) throws {
+        let text = String(repeating: "<p>Page drawing and accessibility.</p>", count: 50)
+        let file = try makeEPUB(in: root, name: "Page updates", chapterMarkup: "<html><body>\(text)</body></html>")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let settings = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 480, height: 640), appearance: .init(columns: .single))
+        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: settings)
+        let page = ReaderEPUBPageView(layout: layout, index: 0)
+        precondition(page.updateKind(comparedTo: nil) == .content && layout.pages.count > 1)
+        var next = page
+        next.onBlankHit = {}
+        next.onSwipe = { _ in }
+        precondition(next.updateKind(comparedTo: page) == .unchanged)
+        next.selection = 0..<4
+        precondition(next.updateKind(comparedTo: page) == .redraw && page.updateKind(comparedTo: next) == .redraw)
+        next = page
+        next.highlights = [.init(markID: nil, range: 0..<4, color: .yellow)]
+        precondition(next.updateKind(comparedTo: page) == .redraw && next.updateKind(comparedTo: next) == .unchanged)
+        next = page
+        next.rubyMatch = .init(path: [0], base: 0..<1, range: 0..<1)
+        precondition(next.updateKind(comparedTo: page) == .redraw)
+        next = page
+        next.viewportCrop = CGRect(x: 10, y: 0, width: 200, height: 400)
+        precondition(next.updateKind(comparedTo: page) == .redraw)
+        next = page
+        next.frameAddress = .init(layout: ObjectIdentifier(layout), page: 0, presentation: UUID())
+        precondition(next.updateKind(comparedTo: page) == .redraw)
+        let other = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: settings)
+        precondition(ReaderEPUBPageView(layout: other, index: 0).updateKind(comparedTo: page) == .content)
+        precondition(ReaderEPUBPageView(layout: layout, index: 1).updateKind(comparedTo: page) == .content)
+
+        let last = layout.pages.count - 1
+        let start = ReaderEPUBLayout.Highlight(markID: "first", range: 0..<4, color: .yellow)
+        let end = ReaderEPUBLayout.Highlight(markID: "last", range: layout.logicalRange(onPage: last)!, color: .blue)
+        let across = ReaderEPUBLayout.Highlight(markID: "across", range: 0..<chapter.text.length,
+                                                color: .green, style: .underline)
+        let marks = [end, across, start]
+        precondition(layout.pageHighlights(marks, onPage: 0) == [across, start])
+        precondition(layout.pageHighlights(marks, onPage: last) == [end, across])
+        for index in layout.pages.indices {
+            let visible = layout.pageHighlights(marks, onPage: index)
+            for mark in marks where !layout.selectionRects(for: mark.range, onPage: index).isEmpty {
+                precondition(visible.contains(mark))
+            }
+        }
+        var marked = page
+        marked.highlights = layout.pageHighlights(marks, onPage: 0)
+        var edited = marked
+        edited.highlights = layout.pageHighlights([across, start], onPage: 0)
+        precondition(edited.updateKind(comparedTo: marked) == .unchanged)
+        print("PASS EPUB page content, markup, crop, presentation and interaction updates")
     }
 
     @MainActor
@@ -23223,6 +23293,41 @@ struct ReaderLibraryTests {
         let selector = textChapter.selector(for: caption.range)
         precondition(selector.flatMap(textChapter.logicalRange(for:)) == caption.range)
         print("Native CSS attribute selectors positioned SVG artwork and styled fixed XHTML with scoped prefixes and stable links")
+    }
+
+    private static func checkNativeEPUBSharedStylesheets(in root: URL) throws {
+        func markup(_ size: Int) -> String {
+            """
+            <html><head><link rel="stylesheet" href="layout.css"/></head>
+            <body style="--size: \(size)px"><p id="probe">Shared stylesheet</p></body></html>
+            """
+        }
+        let sheet = """
+        p { font-size: var(--size); text-align: left; }
+        @media (min-width: 600px) { p { text-align: right; } }
+        """
+        let file = try makeEPUB(in: root, name: "Shared external styles", chapterMarkup: markup(16),
+                                notesMarkup: markup(24), notesLinear: true, stylesheet: sheet)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapters = try [0, 1].map { try publication.chapter(at: $0) }
+        precondition(chapters[0].stylesheets.count == 1 && chapters[0].stylesheets == chapters[1].stylesheets)
+        for width: CGFloat in [400, 800, 400] {
+            for index in [0, 1, 0] {
+                let chapter = chapters[index]
+                let css = ReaderEPUBCSS(chapter: chapter, publication: publication,
+                                        viewport: CGSize(width: width, height: 720))
+                let style = css.declarations(for: chapter.element(withFragment: "probe")!)
+                precondition(style["font-size"] == (index == 0 ? "16px" : "24px"))
+                precondition(style["text-align"] == (width < 600 ? "left" : "right"))
+            }
+        }
+        let otherFile = try makeEPUB(in: root, name: "Other external styles", chapterMarkup: markup(16),
+                                     stylesheet: "p { text-align: center; }")
+        let other = try ReaderEPUBPackage(file: otherFile)
+        let chapter = try other.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: chapter, publication: other, viewport: CGSize(width: 400, height: 720))
+        precondition(css.declarations(for: chapter.element(withFragment: "probe")!)["text-align"] == "center")
+        print("PASS shared EPUB stylesheets preserve chapter variables, viewport rules and publication isolation")
     }
 
     private static func checkNativeEPUBCSSMediaQueries(in root: URL) throws {

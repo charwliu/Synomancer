@@ -9,9 +9,14 @@ struct ReaderEPUBChapter: Sendable {
         case web(URL)
     }
 
-    enum Stylesheet: Sendable {
+    enum Stylesheet: Equatable, Sendable {
         case embedded(String, media: String?)
         case resource(ReaderEPUBReference, media: String?)
+
+        var isExternal: Bool {
+            if case .resource = self { return true }
+            return false
+        }
     }
 
     struct Element: Sendable {
