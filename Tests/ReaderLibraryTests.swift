@@ -121,6 +121,7 @@ struct ReaderLibraryTests {
             try checkNativeEPUBFonts(in: root)
             try checkNativeEPUBFontKerning(in: root)
             try checkNativeEPUBFontFeatures(in: root)
+            try checkNativeEPUBVerseIndent(in: root)
             try checkNativeEPUBSharedStylesheets(in: root)
             try checkNativeEPUBCSSMediaQueries(in: root)
             try await checkNativeEPUBCSSAttributeSelectors(in: root)
@@ -23368,8 +23369,8 @@ struct ReaderLibraryTests {
             """
         }
         let sheet = """
-        p { font-size: var(--size); text-align: left; }
-        @media (min-width: 600px) { p { text-align: right; } }
+        p { --gap: var(--size); margin: VAR(--gap) 2px; font-size: var(--size); text-align: left; }
+        @media (min-width: 600px) { p { margin-left: 4px; text-align: right; } }
         """
         let file = try makeEPUB(in: root, name: "Shared external styles", chapterMarkup: markup(16),
                                 notesMarkup: markup(24), notesLinear: true, stylesheet: sheet)
@@ -23408,6 +23409,8 @@ struct ReaderLibraryTests {
                                         viewport: CGSize(width: width, height: 720))
                 let style = css.declarations(for: chapter.element(withFragment: "probe")!)
                 precondition(style["font-size"] == (index == 0 ? "16px" : "24px"))
+                precondition(style["--gap"] == nil && style["margin-top"] == style["font-size"])
+                precondition(style["margin-left"] == (width < 600 ? "2px" : "4px"))
                 precondition(style["text-align"] == (width < 600 ? "left" : "right"))
             }
         }

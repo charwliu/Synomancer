@@ -16,6 +16,8 @@ struct ReaderEPUBCSS {
     private struct Declaration: Sendable {
         let value: String
         let important: Bool
+        // Shared rules remember the presence of var(), never its element-specific value.
+        var needsExpansion = false
         let path: String
         var shorthand: String? = nil
     }
@@ -1270,7 +1272,7 @@ struct ReaderEPUBCSS {
     private func resolved(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
                           instanceVariables: Variables = [:], includePresentationAttributes: Bool = false) -> [String: Declaration] {
         let local = cascaded(for: element, instanceRoot: instanceRoot)
-        var output = local.filter { !Self.isCustomProperty($0.key) }
+        var output = local
         if includePresentationAttributes {
             if output["clip-path"] == nil, let value = element.attributes["clip-path"], !Self.mayUseVariables(value) {
                 output["clip-path"] = Declaration(value: ReaderEPUBSVGClips.declarationValue(value) ?? "none",
@@ -1281,12 +1283,18 @@ struct ReaderEPUBCSS {
                 let shorthand = property == "marker" || property == "mask" ? property : nil
                 for key in Self.expandShorthand(property, value: value).keys
                     where output[key] == nil && (shorthand == nil || element.attributes[key] == nil) {
-                    output[key] = Declaration(value: value, important: false, path: chapter.reference.path, shorthand: shorthand)
+                    output[key] = Declaration(value: value, important: false, needsExpansion: true,
+                                              path: chapter.reference.path, shorthand: shorthand)
                 }
             }
         }
         var variables: Variables?
-        for (key, declaration) in output where Self.mayUseVariables(declaration.value) {
+        for (key, declaration) in output {
+            if Self.isCustomProperty(key) {
+                output.removeValue(forKey: key)
+                continue
+            }
+            guard declaration.needsExpansion else { continue }
             if variables == nil {
                 variables = hasCustomProperties
                     ? computedVariables(for: element, local: local, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
@@ -1839,8 +1847,9 @@ struct ReaderEPUBCSS {
                 || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property)
                 || ReaderEPUBFlexLayout.shorthands.contains(property) || ReaderEPUBGridLayout.shorthands.contains(property))
             for (key, component) in expandShorthand(property, value: value) {
-                let declaration = Declaration(value: pending ? value : component, important: important, path: path,
-                                              shorthand: pending ? property : nil)
+                let needsExpansion = pending || (component == value ? usesVariables : mayUseVariables(component))
+                let declaration = Declaration(value: pending ? value : component, important: important,
+                                              needsExpansion: needsExpansion, path: path, shorthand: pending ? property : nil)
                 result[key] = result[key].map { preferred($0, declaration) } ?? declaration
             }
         }

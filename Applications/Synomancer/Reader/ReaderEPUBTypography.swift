@@ -261,6 +261,29 @@ struct ReaderEPUBTypography {
         var fontCache: [FontKey: FontFamily] = [:]
         var baselineHeights: [CTFont: [SVGBaseline: CGFloat]] = [:]
 
+        // Inline font and language changes keep the enclosing paragraph's metrics.
+        var paragraphs: [ParagraphKey: CTParagraphStyle] = [:]
+        func textAttributes(for style: Style, mode: ReaderEPUBWritingMode,
+                            enclosing: Style? = nil) -> [NSAttributedString.Key: Any] {
+            let paragraph = enclosing ?? style
+            let key = ParagraphKey(alignment: paragraph.alignment, direction: paragraph.direction,
+                                   size: paragraph.size, lineHeight: paragraph.lineHeight,
+                                   listInset: paragraph.listInset, firstLineIndent: paragraph.firstLineIndent)
+            let resolved: CTParagraphStyle
+            if let cached = paragraphs[key] {
+                resolved = cached
+            } else {
+                resolved = Self.paragraph(key, appearance: appearance)
+                if paragraphs.count < 128 { paragraphs[key] = resolved }
+            }
+            var attributes = Self.attributes(for: style, mode: mode, appearance: appearance, paragraph: resolved,
+                                             fonts: &fontCache, embedded: &embedded)
+            if style.direction != paragraph.direction, style.direction != .natural {
+                attributes[.init(kCTWritingDirectionAttributeName as String)] = [style.direction.rawValue]
+            }
+            return attributes
+        }
+
         func resolve(_ element: ReaderEPUBChapter.Element, declarations: [String: String], inherited: Style) -> Style {
             var style = Self.resolvedStyle(for: element, declarations: declarations, inherited: inherited,
                                            fixed: chapter.fixedMarkup, baseSize: baseSize)
@@ -350,7 +373,7 @@ struct ReaderEPUBTypography {
         self.tableAxes = tableAxes
         var horizontalPaths = Set(blocks.map(\.element.path))
         var modeByPath = Dictionary<[Int], ReaderEPUBWritingMode>(minimumCapacity: chapter.elements.count)
-        var defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+        var defaults = textAttributes(for: documentStyle, mode: writingMode)
         if chapter.fixedMarkup { defaults[Self.localWritingMode] = writingMode.rawValue }
         defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
@@ -371,15 +394,9 @@ struct ReaderEPUBTypography {
             modeByPath[element.path] = runMode
             let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
             if definitionRange != nil || (!element.range.isEmpty && (style != parent || runMode != parentMode)) {
-                var attributes = Self.attributes(for: style, mode: runMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+                let enclosing = Self.paragraphStyle(for: element, in: styles, paragraphs: paragraphPaths)
+                var attributes = textAttributes(for: style, mode: runMode, enclosing: enclosing)
                 if local || horizontalPaths.contains(element.path) { attributes[Self.localWritingMode] = runMode.rawValue }
-                // The inline language and font may change without changing the paragraph's alignment.
-                if let enclosing = Self.paragraphStyle(for: element, in: styles, paragraphs: paragraphPaths) {
-                    attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = Self.paragraph(enclosing, appearance: appearance)
-                    if style.direction != enclosing.direction, style.direction != .natural {
-                        attributes[NSAttributedString.Key(kCTWritingDirectionAttributeName as String)] = [style.direction.rawValue]
-                    }
-                }
                 let target = definitionRange == nil ? output : definitionOutput
                 let range = NSRange(definitionRange ?? element.range)
                 if parent.suppressesKerning(in: parentMode) || parent.letterSpacing != nil {
@@ -450,8 +467,7 @@ struct ReaderEPUBTypography {
             let range = root.svgDefinitionRange ?? root.range
             guard !range.isEmpty else { return nil }
             func ellipsis(for style: Style) -> NSAttributedString {
-                var attributes = Self.attributes(for: style, mode: style.mode, appearance: appearance,
-                                                 fonts: &fontCache, embedded: &embedded)
+                var attributes = textAttributes(for: style, mode: style.mode)
                 let vertical = style.mode != .horizontal
                 if vertical { attributes[Self.svgOrientation] = "upright" }
                 let token = NSMutableAttributedString(string: vertical ? "⋮" : "…", attributes: attributes)
@@ -499,13 +515,7 @@ struct ReaderEPUBTypography {
                 var style = resolve(element, declarations: values, inherited: inherited)
                 style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
                 if style.wordSpacing != 0 { wordSpacings[element.path] = style.wordSpacing }
-                var attributes = Self.attributes(for: style, mode: style.mode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
-                if let paragraph {
-                    attributes[.init(kCTParagraphStyleAttributeName as String)] = Self.paragraph(paragraph, appearance: appearance)
-                    if style.direction != paragraph.direction, style.direction != .natural {
-                        attributes[.init(kCTWritingDirectionAttributeName as String)] = [style.direction.rawValue]
-                    }
-                }
+                let attributes = textAttributes(for: style, mode: style.mode, enclosing: paragraph)
                 result.setAttributes(attributes, range: NSRange(location: span.lowerBound - range.lowerBound, length: span.count))
                 for child in instanceChildren?[element.path] ?? [] {
                     try format(child, inherited: style, paragraph: paragraph ?? style)
@@ -1148,7 +1158,8 @@ struct ReaderEPUBTypography {
     }
 
     private static func attributes(for style: Style, mode: ReaderEPUBWritingMode, appearance: ReaderWebAppearance,
-                                   fonts: inout [FontKey: FontFamily], embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
+                                   paragraph: CTParagraphStyle, fonts: inout [FontKey: FontFamily],
+                                   embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
         let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
         let family = styledFont(for: style, appearance: appearance, fonts: &fonts, embedded: &embedded)
         let font = family.primary
@@ -1176,7 +1187,7 @@ struct ReaderEPUBTypography {
             fontFamily: family,
             .init(kCTForegroundColorAttributeName as String): fill,
             .init(kCTVerticalFormsAttributeName as String): mode != .horizontal,
-            .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),
+            .init(kCTParagraphStyleAttributeName as String): paragraph,
             .init(kCTUnderlineStyleAttributeName as String): style.underline ? CTUnderlineStyle.single.rawValue : 0
         ]
         if style.suppressesKerning(in: mode) {
@@ -1355,7 +1366,17 @@ struct ReaderEPUBTypography {
         return CTFontCreateCopyWithAttributes(font, 0, nil, descriptor)
     }
 
-    private static func paragraph(_ style: Style, appearance: ReaderWebAppearance) -> CTParagraphStyle {
+    // Appearance is constant for one typography pass.
+    private struct ParagraphKey: Hashable {
+        let alignment: CTTextAlignment
+        let direction: CTWritingDirection
+        let size: CGFloat
+        let lineHeight: CGFloat?
+        let listInset: CGFloat
+        let firstLineIndent: CGFloat
+    }
+
+    private static func paragraph(_ style: ParagraphKey, appearance: ReaderWebAppearance) -> CTParagraphStyle {
         let textScale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
         var alignment = style.alignment
         var direction = style.direction
