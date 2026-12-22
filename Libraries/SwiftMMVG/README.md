@@ -2,6 +2,8 @@
 
 独立 Swift 6 Package，支持 macOS 14 和 iOS 17 及以上。可在 Xcode 中添加本地包，也可以在宿主的 Package.swift 中使用 `.package(path: "Libraries/SwiftMMVG")` 并将产品 `SwiftMMVG` 加入目标依赖。运行需要 Metal 设备。
 
+[第一、二阶段接口设计](DESIGN.md) 描述计划中的绘制上下文、不可变绘制列表、瓦片渲染和异步 Metal 提交。下文示例使用当前已实现的接口。
+
 ## 绘制示例
 
 ```swift
@@ -21,17 +23,28 @@ let image = try VectorRenderer.snapshot(texture)
 
 首次创建渲染器会编译包内的 Metal 源码。每个串行绘制上下文复用一个渲染器，避免反复创建。当前绘制同步等待 GPU 完成，建议在后台执行。输出纹理独立持有，`releaseResources()` 可清理临时缓冲区和渐变纹理。
 
+## 抗锯齿
+
+每次绘制可选 `.area`（默认面积覆盖）、`.msaa8` 或 `.msaa16`。同一个渲染器可以逐帧切换模式。
+
+```swift
+let texture8 = try renderer.render(scene, width: 160, height: 120, antialiasing: .msaa8)
+let texture16 = try renderer.render(scene, width: 160, height: 120, antialiasing: .msaa16)
+```
+
+MSAA 沿用 mmvg/encoding/mask.h 的采样点排列。Metal 计算内核在每个采样点计算路径绕数，按非零或奇偶规则汇总覆盖率。像素只着色一次，渐变和图片不做多次采样。输出仍为单采样纹理，无需额外的多采样渲染目标。首次使用对应模式时创建并缓存管线状态。复杂边缘的计算量随采样数增加。
+
 ## 实现范围
 
 Metal 计算内核及其着色器头文件来自 AlgorithmicTrading 的 Shaders，基准版本为 `3a45e24963e67de5b39e3d09c0147b1145041e15`。主机端使用 Swift，无 C++ 桥接和外部包依赖。Scene 记录绘制操作，Encoding 编码路径、样式和画刷，Arena 计算缓冲区布局和各阶段线程组数量，VectorRenderer 编排计算与溢出重试。
 
-包内副本去除了主机端声明，统一了裁剪标签与载荷长度，修正了裁剪分支落入渐变逻辑、透明像素输出及瓦片分配失败后的写入。渲染走 fine_area 面积抗锯齿路径。未提供 MSAA 模式、CPU 后端或完整 SVG 文档解析。
+包内副本去除了主机端声明，统一了裁剪标签与载荷长度，修正了裁剪分支落入渐变逻辑、透明像素输出及瓦片分配失败后的写入。未提供 CPU 后端或完整 SVG 文档解析。
 
 每个场景最多 65,536 条绘制指令，含裁剪起止，最多 64 张输入图片。画布按 256 × 256 像素分区，向上取整后分区总数最多 256。单个临时缓冲区受设备上限和 512 MiB 限制。超限时抛出错误。该限制不包含输出纹理与渐变纹理。
 
 ## 验证
 
-在包目录运行 `swift test -c release`。可选的老虎图测试需要原项目的 tiger.svg，未设置路径时跳过该项。
+在包目录运行 `swift test -c release`。可选的老虎图测试需要原项目的 tiger.svg，未设置路径时跳过该项。设置下方输出路径可生成 tiger.png、tiger.msaa8.png 和 tiger.msaa16.png。
 
 ```sh
 MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 \

@@ -63,12 +63,27 @@ final class PathTests: XCTestCase {
         XCTAssertGreaterThan(painted, 100_000)
         XCTAssertLessThan(painted, 990 * 1020)
         print("Tiger paths", reader.count, "nonempty pixels", painted, "arena", renderer.scratchBytes)
-        if let output = env["MMVG_PNG"] {
-            let url = URL(fileURLWithPath: output)
+        func save(_ image: CGImage, suffix: String) throws {
+            guard let output = env["MMVG_PNG"] else { return }
+            var url = URL(fileURLWithPath: output)
+            if !suffix.isEmpty {
+                url = url.deletingPathExtension().appendingPathExtension(suffix).appendingPathExtension("png")
+            }
             let dest = try XCTUnwrap(
                 CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
             CGImageDestinationAddImage(dest, image, nil)
             XCTAssertTrue(CGImageDestinationFinalize(dest))
+        }
+        try save(image, suffix: "")
+        for mode in [Antialiasing.msaa8, .msaa16] {
+            let msaa = try renderer.render(reader.scene, width: 990, height: 1020, antialiasing: mode)
+            let snapshot = try VectorRenderer.snapshot(msaa)
+            let pixels = try XCTUnwrap(snapshot.dataProvider?.data) as Data
+            let count = stride(from: 3, to: pixels.count, by: 4).filter { pixels[$0] != 0 }.count
+            XCTAssertLessThan(abs(count - painted), painted / 100)
+            XCTAssertNotEqual(pixels, data)
+            try save(snapshot, suffix: String(describing: mode))
+            print("Tiger", mode, "nonempty pixels", count)
         }
     }
 }

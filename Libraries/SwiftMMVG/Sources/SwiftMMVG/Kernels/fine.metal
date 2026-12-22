@@ -9,537 +9,57 @@
 #include "fine.h"
 #include "render_bindings.h"
 
-/// @brief 工作组大小，MSAA内核统一使用64。
-constant uint WG_SIZE = 64u;
+// Sample permutations from mmvg/encoding/mask.h. Use exact intersections
+// instead of quantizing edge slopes and offsets into a mask lookup table.
+constant uchar pattern8[8] = {0, 5, 3, 7, 1, 4, 6, 2};
+constant uchar pattern16[16] = {1, 8, 4, 11, 15, 7, 3, 12, 0, 9, 5, 13, 2, 10, 6, 14};
 
-/**
- * @struct MsaaConfig
- * @brief MSAA 配置的模板结构体。
- *
- * 通过模板特化为不同的采样数（如 8, 16）提供编译期常量。
- * @tparam SAMPLES 子像素采样点的数量。
- */
-template <uint SAMPLES>
-struct MsaaConfig;
-
-/// @brief 8x MSAA 的配置特化。
-template <>
-struct MsaaConfig<8> {
-    static constant uint MASK_WIDTH = 32u;
-    static constant uint MASK_HEIGHT = 32u;
-    static constant uint SAMPLE_WORDS_PER_PIXEL = 2u; // Deprecated, but kept for compatibility if needed
-    static constant uint SH_SAMPLES_SIZE = 512u;
-    static constant constexpr float SAMPLES_F = 8.0f;
-    static constant constexpr float INV_SAMPLES_F = 1.0f / 8.0f;
-    static constant uint MASK_ALL_BITS = 0xFFu;
-};
-
-/// @brief 16x MSAA 的配置特化。
-template <>
-struct MsaaConfig<16> {
-    static constant uint MASK_WIDTH = 64u;
-    static constant uint MASK_HEIGHT = 64u;
-    static constant uint SAMPLE_WORDS_PER_PIXEL = 4u; // Deprecated, but kept for compatibility if needed
-    static constant uint SH_SAMPLES_SIZE = 1024u;
-    static constant constexpr float SAMPLES_F = 16.0f;
-    static constant constexpr float INV_SAMPLES_F = 1.0f / 16.0f;
-    static constant uint MASK_ALL_BITS = 0xFFFFu;
-};
-
-/**
- * @brief 模板化的 MSAA 路径覆盖率计算函数（奇偶规则）。
- * @tparam SAMPLES 子像素采样点的数量 (8 or 16)。
- */
-template <uint SAMPLES>
-static void fill_path_msaa_evenodd(CmdFill fill,
-                                   uint2 local_id,
-                                   thread float* result,
-                                   const device Segment* segments,
-                                   const device uint* mask_lut,
-                                   threadgroup uint* sh_count,
-                                   threadgroup atomic_uint* sh_winding_y,
-                                   threadgroup atomic_uint* sh_winding,
-                                   threadgroup atomic_uint* sh_samples) {
-    using Cfg = MsaaConfig<SAMPLES>;
-
-    // --- 初始化共享内存 ---
-    uint n_segs = fill.size_and_rule >> 1u;
-    uint th_ix = (local_id.y * TILE_WIDTH / PIXELS_PER_THREAD) + local_id.x;
-    if (th_ix < TILE_HEIGHT) {
-        if (th_ix == 0u) {
-            atomic_store_explicit(&sh_winding_y[th_ix], 0u, memory_order_relaxed);
-        }
-        atomic_store_explicit(&sh_winding[th_ix], 0u, memory_order_relaxed);
-    }
-    auto sample_count = PIXELS_PER_THREAD;
-    for (auto i = 0u; i < sample_count; ++i) {
-        atomic_store_explicit(&sh_samples[(th_ix * sample_count) + i], 0u, memory_order_relaxed);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // --- 分批处理所有线段 ---
-    uint n_batch = (n_segs + WG_SIZE - 1u) / WG_SIZE;
-    for (auto batch = 0u; batch < n_batch; ++batch) {
-        uint seg_ix = (batch * WG_SIZE) + th_ix;
-        uint seg_off = fill.seg_data + seg_ix;
-        auto count = 0u;
-        uint slice_size = min(n_segs - (batch * WG_SIZE), WG_SIZE);
-        if (th_ix < slice_size) {
-            // 重新运行DDA算法来估算计算复杂度（步数）。
-            Segment segment = segments[seg_off];
-            float2 xy0 = segment.point0;
-            float2 xy1 = segment.point1;
-            auto y_edge_f = static_cast<float>(TILE_HEIGHT);
-            if (xy0.x == 0.0) {
-                y_edge_f = xy0.y;
-            } else if (xy1.x == 0.0) {
-                y_edge_f = xy1.y;
-            }
-            if (!(((xy0.y == xy1.y) && (xy0.y == floor(xy0.y))))) {
-                count = (span(xy0.x, xy1.x) + span(xy0.y, xy1.y)) - 1u;
-            }
-            // 更新Y轴绕组数（与左边缘相交）。
-            uint y_edge = static_cast<uint>(ceil(y_edge_f));
-            if (y_edge < TILE_HEIGHT) {
-                atomic_fetch_xor_explicit(&sh_winding_y[0], 1u << y_edge, memory_order_relaxed);
-            }
-        }
-
-        sh_count[th_ix] = count;
-
-        // 在工作组内对计算量（DDA步数）进行并行扫描，以实现负载均衡。
-        uint lg_n = 31 - clz(max(1u, (slice_size * 2u) - 1u)); // floor(log2(n))
-        for (auto i = 0u; i < lg_n; ++i) {
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (th_ix >= (1u << i)) {
-                count += sh_count[th_ix - (1u << i)];
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            sh_count[th_ix] = count;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        uint total = sh_count[slice_size - 1u];
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // --- 并行处理所有DDA步骤 ---
-        for (auto i = th_ix; i < total; i += WG_SIZE) {
-            auto lo = 0u;
-            auto hi = slice_size;
-            uint goal = i;
-            while (hi > lo + 1u) {
-                uint mid = (lo + hi) >> 1u;
-                if (goal >= sh_count[mid - 1u]) {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            // `el_ix` 是当前DDA步骤所属的线段索引。
-            uint el_ix = lo;
-            bool last_pixel = (i + 1u) == sh_count[el_ix];
-            uint sub_ix = i - ((el_ix > 0u) ? sh_count[el_ix - 1u] : 0u);
-
-            uint seg_off = (fill.seg_data + (batch * WG_SIZE)) + el_ix;
-            Segment segment = segments[seg_off];
-            float2 xy0_in = segment.point0;
-            float2 xy1_in = segment.point1;
-            bool is_down = xy1_in.y >= xy0_in.y;
-            float2 xy0 = is_down ? xy0_in : xy1_in;
-            float2 xy1 = is_down ? xy1_in : xy0_in;
-
-            // 重新计算DDA参数以找到像素坐标。
-            float dx = abs(xy1.x - xy0.x);
-            float dy = xy1.y - xy0.y;
-            float idxdy = 1.0f / (dx + dy);
-            auto a = dx * idxdy;
-            bool is_positive_slope = xy1.x >= xy0.x;
-            float x_sign = is_positive_slope ? 1.0f : -1.0f;
-            float xt0 = floor(xy0.x * x_sign);
-            float c = (xy0.x * x_sign) - xt0;
-            float y0i = floor(xy0.y);
-            float ytop = y0i + 1.0f;
-            float b = min(((dy * c) + (dx * (ytop - xy0.y))) * idxdy, ONE_MINUS_ULP);
-
-            uint count_x = span(xy0.x, xy1.x) - 1u;
-            uint count = count_x + span(xy0.y, xy1.y);
-            float robust_err = floor((a * (static_cast<float>(count) - 1.0)) + b) - static_cast<float>(count_x);
-            if (robust_err != 0.0f) {
-                a -= (ROBUST_EPSILON * sign(robust_err));
-            }
-            int x0i = static_cast<int>((xt0 * x_sign) + (0.5f * (x_sign - 1.0f)));
-
-            // 使用DDA方程计算像素坐标 (x, y)。
-            float zf = (a * static_cast<float>(sub_ix)) + b;
-            float z = floor(zf);
-            int x = x0i + static_cast<int>(x_sign * z);
-            int y = static_cast<int>(y0i) + static_cast<int>(sub_ix) - static_cast<int>(z);
-            bool is_bump = false;
-            bool is_delta;
-            float zp = floor((a * static_cast<float>(sub_ix - 1u)) + b);
-            if (sub_ix == 0u) {
-                is_delta = y0i == xy0.y;
-                is_bump = xy0.x == 0.0;
-            } else {
-                is_delta = z == zp;
-                is_bump = is_positive_slope && !(is_delta);
-            }
-            // 更新X轴绕组数（与像素垂直边界相交）。
-            if ((static_cast<uint>(x) < TILE_WIDTH - 1u) && (static_cast<uint>(y) < TILE_HEIGHT)) {
-                if (is_delta) {
-                    atomic_fetch_xor_explicit(&sh_winding[y], 2u << static_cast<uint>(x), memory_order_relaxed);
-                }
-            }
-            // 使用预计算的查找表来获取子像素掩码。
-            uint mask_block = static_cast<uint>(is_positive_slope) * (Cfg::MASK_WIDTH * Cfg::MASK_HEIGHT / 2u);
-            auto half_height = static_cast<float>(Cfg::MASK_HEIGHT / 2u);
-            float mask_row = floor(min(a * half_height, half_height - 1.0f)) * static_cast<float>(Cfg::MASK_WIDTH);
-            float mask_col = floor((zf - z) * static_cast<float>(Cfg::MASK_WIDTH));
-            uint mask_ix = mask_block + static_cast<uint>(mask_row + mask_col);
-            uint pix_ix = (static_cast<uint>(y) * TILE_WIDTH) + static_cast<uint>(x);
-
-            auto mask = mask_lut[mask_ix / (32 / SAMPLES)] >> ((mask_ix % (32 / SAMPLES)) * SAMPLES);
-            mask &= Cfg::MASK_ALL_BITS;
-
-            // 根据线段的精确起点和终点，对掩码进行裁剪。
-            if ((sub_ix == 0u) && !(is_bump)) {
-                uint mask_shift = static_cast<uint>(rint(Cfg::SAMPLES_F * (xy0.y - static_cast<float>(y))));
-                mask &= (Cfg::MASK_ALL_BITS << mask_shift);
-            }
-            if (last_pixel && (xy1.x != 0.0)) {
-                uint mask_shift = static_cast<uint>(rint(Cfg::SAMPLES_F * (xy1.y - static_cast<float>(y))));
-                mask &= ~((Cfg::MASK_ALL_BITS << mask_shift));
-            }
-            if (is_bump) {
-                mask = mask ^ Cfg::MASK_ALL_BITS;
-            }
-            // 将最终的子像素掩码 `xor` 到共享内存中。
-            atomic_fetch_xor_explicit(&sh_samples[pix_ix], mask, memory_order_relaxed);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    // --- 最终覆盖率计算 ---
-    float area[PIXELS_PER_THREAD];
-    // 对X轴绕组数进行并行前缀和（在GF(2)上，等价于一系列xor）。
-    uint scan_x = atomic_load_explicit(&sh_winding[local_id.y], memory_order_relaxed);
-    scan_x ^= (scan_x << 1u);
-    scan_x ^= (scan_x << 2u);
-    scan_x ^= (scan_x << 4u);
-    scan_x ^= (scan_x << 8u);
-
-    // 对Y轴绕组数进行并行前缀和。
-    uint scan_y = atomic_load_explicit(&sh_winding_y[0], memory_order_relaxed);
-    scan_y ^= (scan_y << 1u);
-    scan_y ^= (scan_y << 2u);
-    scan_y ^= (scan_y << 4u);
-    scan_y ^= (scan_y << 8u);
-
-    // 结合Y轴和X轴的绕组奇偶性，以及瓦片的backdrop，得到每个像素左上角的最终绕组奇偶性。
-    uint row_parity = (scan_y >> local_id.y) ^ static_cast<uint>(fill.backdrop);
-    for (auto i = 0u; i < PIXELS_PER_THREAD; ++i) {
-        uint pix_ix = (th_ix * PIXELS_PER_THREAD) + i;
-        uint samples = atomic_load_explicit(&sh_samples[pix_ix], memory_order_relaxed);
-        uint pix_parity = row_parity ^ (scan_x >> (pix_ix % TILE_WIDTH));
-        uint pix_mask = static_cast<uint>(-(static_cast<int>(pix_parity & 1u)));
-        area[i] = static_cast<float>(popcount((samples ^ pix_mask) & Cfg::MASK_ALL_BITS)) * Cfg::INV_SAMPLES_F;
-    }
-
-    for (uint i = 0u; i < PIXELS_PER_THREAD; i++) {
-        result[i] = area[i];
-    }
-}
-
-/**
- * @brief 模板化的 MSAA 路径覆盖率计算函数（主入口）。
- * @tparam SAMPLES 子像素采样点的数量 (8 or 16)。
- */
-template <uint SAMPLES>
-static void fill_path_msaa_nonzero(CmdFill fill,
-                                   uint2 local_id,
-                                   thread float result[PIXELS_PER_THREAD],
-                                   const device Segment* segments,
-                                   const device uint* mask_lut,
-                                   threadgroup uint* sh_count,
-                                   threadgroup atomic_uint* sh_winding_y,
-                                   threadgroup atomic_uint* sh_winding_y_prefix,
-                                   threadgroup atomic_uint* sh_winding,
-                                   threadgroup atomic_uint* sh_samples) {
-    using Cfg = MsaaConfig<SAMPLES>;
-    // --- 非零环绕规则的实现 ---
-    uint n_segs = fill.size_and_rule >> 1u;
-    uint th_ix = (local_id.y * (TILE_WIDTH / PIXELS_PER_THREAD)) + local_id.x;
-    if (th_ix < TILE_HEIGHT) {
-        if (th_ix < 4u) {
-            atomic_store_explicit(&sh_winding_y[th_ix], 0x80808080u, memory_order_relaxed);
-        }
-        atomic_store_explicit(&sh_winding[th_ix], 0x80808080u, memory_order_relaxed);
-    }
-    // 使用 0x80808080 初始化，这是为了在 uint 中模拟 4 个值为 0 的 signed char。
-    auto sample_count = PIXELS_PER_THREAD * Cfg::SAMPLE_WORDS_PER_PIXEL;
-    for (auto i = 0u; i < sample_count; ++i) {
-        atomic_store_explicit(&sh_samples[(th_ix * sample_count) + i], 0x80808080u, memory_order_relaxed);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint n_batch = (n_segs + (WG_SIZE - 1u)) / WG_SIZE;
-    // --- 分批处理所有线段 ---
-    for (auto batch = 0u; batch < n_batch; ++batch) {
-        uint seg_ix = (batch * WG_SIZE) + th_ix;
-        uint seg_off = fill.seg_data + seg_ix;
-        auto count = 0u;
-
-        uint slice_size_1 = min(n_segs - (batch * WG_SIZE), WG_SIZE);
-        if (th_ix < slice_size_1) {
-            Segment segment = segments[seg_off];
-            // `delta` 是 +1 或 -1，取决于线段方向。
-            float2 xy0 = segment.point0;
-            float2 xy1 = segment.point1;
-            auto y_edge_f = static_cast<float>(TILE_HEIGHT);
-            auto delta = (xy1.x <= xy0.x) ? 1 : -1;
-            if (xy0.x == 0.0f) {
-                y_edge_f = xy0.y;
-            } else {
-                if (xy1.x == 0.0f) {
-                    y_edge_f = xy1.y;
-                }
-            }
-            if (!(((xy0.y == xy1.y) && (xy0.y == floor(xy0.y))))) {
-                count = (span(xy0.x, xy1.x) + span(xy0.y, xy1.y)) - 1u;
-            }
-
-            // 更新Y轴绕组数。
-            uint y_edge = static_cast<uint>(ceil(y_edge_f));
-            if (y_edge < TILE_HEIGHT) {
-                atomic_fetch_add_explicit(&sh_winding_y[y_edge >> 2u],
-                                          static_cast<uint>(delta) << ((y_edge & 3u) << 3u),
-                                          memory_order_relaxed);
-            }
-        }
-
-        sh_count[th_ix] = count;
-        // 在工作组内对计算量进行并行扫描。
-        uint lg_n = 31 - clz(max(1u, (slice_size_1 * 2u) - 1u));
-        for (auto i = 0u; i < lg_n; ++i) {
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (th_ix >= (1u << i)) {
-                count += sh_count[th_ix - (1u << i)];
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            sh_count[th_ix] = count;
-        }
-
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        uint total = sh_count[slice_size_1 - 1u];
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // --- 并行处理所有DDA步骤 ---
-        for (auto i = th_ix; i < total; i += WG_SIZE) {
-            auto lo = 0u;
-            auto hi = slice_size_1;
-            uint goal = i;
-            while (hi > lo + 1u) {
-                uint mid = (lo + hi) >> 1u;
-                if (goal >= sh_count[mid - 1u]) {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            uint el_ix = lo;
-            bool last_pixel = (i + 1u) == sh_count[el_ix];
-            uint sub_ix = i - ((el_ix > 0u) ? sh_count[el_ix - 1u] : 0u);
-            uint seg_off = (fill.seg_data + (batch * WG_SIZE)) + el_ix;
-            Segment segment = segments[seg_off];
-            float2 xy0_in = segment.point0;
-            float2 xy1_in = segment.point1;
-            bool is_down = xy1_in.y >= xy0_in.y;
-            float2 xy0 = is_down ? xy0_in : xy1_in;
-            float2 xy1 = is_down ? xy1_in : xy0_in;
-            float dx = abs(xy1.x - xy0.x);
-            float dy = xy1.y - xy0.y;
-            float idxdy = 1.0f / (dx + dy);
-            auto a = dx * idxdy;
-            bool is_positive_slope = xy1.x >= xy0.x;
-            float x_sign = is_positive_slope ? 1.0f : -1.0f;
-            float xt0 = floor(xy0.x * x_sign);
-            float c = (xy0.x * x_sign) - xt0;
-            float y0i = floor(xy0.y);
-            float ytop = y0i + 1.0f;
-            float b = min(((dy * c) + (dx * (ytop - xy0.y))) * idxdy, ONE_MINUS_ULP);
-
-            uint count_x = span(xy0.x, xy1.x) - 1u;
-
-            uint count = count_x + span(xy0.y, xy1.y);
-
-            float robust_err = floor((a * (static_cast<float>(count) - 1.0f)) + b) - static_cast<float>(count_x);
-            if (robust_err != 0.0f) {
-                a -= (ROBUST_EPSILON * sign(robust_err));
-            }
-            int x0i = static_cast<int>((xt0 * x_sign) + (0.5f * (x_sign - 1.0f)));
-
-            float zf = (a * static_cast<float>(sub_ix)) + b;
-            float z = floor(zf);
-            int x = x0i + static_cast<int>(x_sign * z);
-            int y = static_cast<int>(y0i) + static_cast<int>(sub_ix) - static_cast<int>(z);
-            bool is_delta;
-            auto is_bump = false;
-            float zp = floor((a * static_cast<float>(sub_ix - 1u)) + b);
-            if (sub_ix == 0u) {
-                is_delta = y0i == xy0.y;
-                is_bump = (xy0.x == 0.0) && (y0i != xy0.y);
-            } else {
-                is_delta = z == zp;
-                is_bump = is_positive_slope && !(is_delta);
-            }
-            // 更新X轴绕组数。
-            uint pix_ix = (static_cast<uint>(y) * TILE_WIDTH) + static_cast<uint>(x);
-            if ((static_cast<uint>(x) < TILE_WIDTH - 1u) && (static_cast<uint>(y) < TILE_HEIGHT)) {
-                uint delta_pix = pix_ix + 1u;
-                if (is_delta) {
-                    uint delta = (is_down ? 1u : 4294967295u) << ((delta_pix & 3u) << 3u);
-                    atomic_fetch_add_explicit(&sh_winding[delta_pix >> 2u], delta, memory_order_relaxed);
-                }
-            }
-            // 使用预计算的查找表获取子像素掩码。
-            uint mask_block = static_cast<uint>(is_positive_slope) * Cfg::MASK_WIDTH * Cfg::MASK_HEIGHT / 2u;
-            auto half_height = static_cast<float>(Cfg::MASK_HEIGHT / 2u);
-            float mask_row = floor(min(a * half_height, half_height - 1.0)) * static_cast<float>(Cfg::MASK_WIDTH);
-            float mask_col = floor((zf - z) * static_cast<float>(Cfg::MASK_WIDTH));
-            uint mask_ix = mask_block + static_cast<uint>(mask_row + mask_col);
-
-            auto mask = mask_lut[mask_ix / (32 / SAMPLES)] >> ((mask_ix % (32 / SAMPLES)) * SAMPLES);
-            mask &= Cfg::MASK_ALL_BITS;
-
-            // 裁剪掩码。
-            if ((sub_ix == 0u) && !(is_bump)) {
-                uint mask_shift = static_cast<uint>(rint(Cfg::SAMPLES_F * (xy0.y - static_cast<float>(y))));
-                mask &= Cfg::MASK_ALL_BITS << mask_shift;
-            }
-            if (last_pixel && (xy1.x != 0.0)) {
-                uint mask_shift = static_cast<uint>(rint(Cfg::SAMPLES_F * (xy1.y - static_cast<float>(y))));
-                mask &= ~(Cfg::MASK_ALL_BITS << mask_shift);
-            }
-
-            // 将掩码扩展为N个32位整数，每个字节代表一个子样本的绕组数增量。
-            uint masks[Cfg::SAMPLE_WORDS_PER_PIXEL];
-            for (uint i = 0; i < Cfg::SAMPLE_WORDS_PER_PIXEL / 2; ++i) {
-                uint submask = (mask >> (i * 8)) & 0xFF;
-                uint submask_a = submask ^ (submask << 7u);
-                uint submask_b = submask_a ^ (submask_a << 14u);
-                uint exp0 = submask_b & 0x01010101u;
-                masks[i * 2] = is_down ? static_cast<uint>(-(static_cast<int>(exp0))) : exp0;
-                uint exp1 = (submask_b >> 4u) & 0x01010101u;
-                masks[i * 2 + 1] = is_down ? static_cast<uint>(-(static_cast<int>(exp1))) : exp1;
-            }
-
-            if (is_bump) {
-                uint bump_delta = is_down ? 0x01010101u : 0xffffffffu * 0x01010101u;
-                for (uint i = 0; i < Cfg::SAMPLE_WORDS_PER_PIXEL; ++i) {
-                    masks[i] += bump_delta;
-                }
-            }
-
-            // 原子性地将增量加到共享内存中。
-            for (uint i = 0; i < Cfg::SAMPLE_WORDS_PER_PIXEL; ++i) {
-                atomic_fetch_add_explicit(
-                    &sh_samples[pix_ix * Cfg::SAMPLE_WORDS_PER_PIXEL + i], masks[i], memory_order_relaxed);
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    // --- 最终覆盖率计算 ---
-    float area[PIXELS_PER_THREAD];
-    uint major = (th_ix * PIXELS_PER_THREAD) >> 2u;
-    uint packed_w = atomic_load_explicit(&sh_winding[major], memory_order_relaxed);
-    packed_w += (packed_w - 0x808080u) << 8u;
-    packed_w += (packed_w - 0x8080u) << 16u;
-
-    uint packed_y = atomic_load_explicit(&sh_winding_y[local_id.y >> 2u], memory_order_relaxed);
-
-    packed_y += (packed_y - 0x808080u) << 8u;
-    packed_y += (packed_y - 0x8080u) << 16u;
-
-    auto wind_y = (packed_y >> ((local_id.y & 3u) << 3u)) - 128u;
-    if (((local_id.y & 3u) == 3u) && (local_id.x == 0u)) {
-        uint prefix_y = wind_y;
-        atomic_store_explicit(&sh_winding_y_prefix[local_id.y >> 2u], prefix_y, memory_order_relaxed);
-    }
-
-    uint prefix_x = ((packed_w >> 24u) - 0x80u) * 0x1010101u;
-    atomic_store_explicit(&sh_winding[major], prefix_x, memory_order_relaxed);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    // 累加前缀和。
-    for (auto i = major & ~3u; i < major; ++i) {
-        packed_w += atomic_load_explicit(&sh_winding[i], memory_order_relaxed);
-    }
-    for (auto i = 0u; i < (local_id.y >> 2u); ++i) {
-        wind_y += atomic_load_explicit(&sh_winding_y_prefix[i], memory_order_relaxed);
-    }
-    for (auto i = 0u; i < PIXELS_PER_THREAD; ++i) {
-        uint pix_ix = (th_ix * PIXELS_PER_THREAD) + i;
-        uint minor = i;
-
-        // `expected_zero` 是像素左上角的最终绕组数。
-        uint expected_zero = (((packed_w >> (minor * 8u)) + wind_y) & 0xffu) - static_cast<uint>(fill.backdrop);
-        // 如果绕组数不为零，则像素被完全覆盖。
-        if (expected_zero >= 256u) {
-            area[i] = 1.0;
-        } else {
-            uint covered_samples = 0;
-            for (uint j = 0; j < Cfg::SAMPLE_WORDS_PER_PIXEL; ++j) {
-                uint samples =
-                    atomic_load_explicit(&sh_samples[pix_ix * Cfg::SAMPLE_WORDS_PER_PIXEL + j], memory_order_relaxed);
-                uint xored = (expected_zero * 0x1010101u) ^ samples;
-                uint xored_2 = xored | (xored >> 1u);
-                covered_samples += popcount(xored_2 & 0x55555555u);
-            }
-            area[i] = static_cast<float>(covered_samples) * Cfg::INV_SAMPLES_F;
-        }
-    }
-    for (uint i = 0u; i < PIXELS_PER_THREAD; i++) {
-        result[i] = area[i];
-    }
-}
-
-/**
- * @struct MsaaFiller
- * @brief 模板化的路径填充器，实现了 MSAA 算法。
- *
- * @tparam SAMPLES 子像素采样点的数量 (8 or 16)。
- */
-template <uint SAMPLES>
+template <uint N>
 struct MsaaFiller {
-    /**
-     * @brief 静态填充方法，根据填充规则分派到不同的实现。
-     */
-    static void fill(CmdFill fill,
-                     uint2 local_id,
-                     thread float result[PIXELS_PER_THREAD],
-                     const device Segment* segments,
-                     const device uint* mask_lut,
-                     threadgroup uint* sh_count,
-                     threadgroup atomic_uint* sh_winding_y,
-                     threadgroup atomic_uint* sh_winding_y_prefix,
-                     threadgroup atomic_uint* sh_winding,
-                     threadgroup atomic_uint* sh_samples) {
-        bool even_odd = (fill.size_and_rule & 1u) != 0u;
-        if (even_odd) {
-            fill_path_msaa_evenodd<SAMPLES>(
-                fill, local_id, result, segments, mask_lut, sh_count, sh_winding_y, sh_winding, sh_samples);
-        } else {
-            fill_path_msaa_nonzero<SAMPLES>(fill,
-                                            local_id,
-                                            result,
-                                            segments,
-                                            mask_lut,
-                                            sh_count,
-                                            sh_winding_y,
-                                            sh_winding_y_prefix,
-                                            sh_winding,
-                                            sh_samples);
+    static void fill(CmdFill fill, uint2 local, thread float* result, const device Segment* segments) {
+        // Each lane handles four adjacent pixels. Only coverage is multisampled.
+        const float4 columns = float(local.x * PIXELS_PER_THREAD) + float4(0, 1, 2, 3);
+        const float row = float(local.y);
+        int4 winding[N];
+        for (uint i = 0; i < N; ++i) {
+            winding[i] = int4(fill.backdrop);
+        }
+        for (uint j = 0; j < (fill.size_and_rule >> 1u); ++j) {
+            const Segment seg = segments[fill.seg_data + j];
+            const float2 a = seg.point0;
+            const float2 b = seg.point1;
+            const float2 delta = b - a;
+            const float lo = min(a.y, b.y);
+            const float hi = max(a.y, b.y);
+            const bool crosses = lo < row + 1 && hi > row && delta.y != 0;
+            if (!crosses && seg.y_edge >= row + 1) { continue; }
+            const float slope = crosses ? delta.x / delta.y : 0;
+            for (uint i = 0; i < N; ++i) {
+                const float y = row + (float(i) + 0.5f) / N;
+                // A segment entering through the tile's left edge changes
+                // the backdrop below the entry point, as in fill_path.
+                if (y >= seg.y_edge) {
+                    winding[i] += int(copysign(1.0f, delta.x));
+                }
+                // Half-open intervals count shared vertices exactly once.
+                if (y >= lo && y < hi) {
+                    const float x = a.x + (y - a.y) * slope;
+                    const uint index = N == 8 ? pattern8[i] : pattern16[i];
+                    const float4 samples = columns + (float(index) + 0.5f) / N;
+                    winding[i] += select(int4(0), int4(delta.y > 0 ? -1 : 1), samples >= x);
+                }
+            }
+        }
+        int4 covered = 0;
+        for (uint i = 0; i < N; ++i) {
+            const int4 w = (fill.size_and_rule & 1u) ? (winding[i] & 1) : winding[i];
+            covered += select(int4(0), int4(1), w != 0);
+        }
+        for (uint i = 0; i < PIXELS_PER_THREAD; ++i) {
+            result[i] = float(covered[i]) / N;
         }
     }
 };
-
 
 /**
  * @brief 通用的精细光栅化器模板内核函数。
@@ -560,9 +80,8 @@ struct MsaaFiller {
  * @param output [输出] 最终渲染结果的输出纹理。
  * @param gradients [输入] 存储所有渐变颜色查找表的纹理。
  * @param image_atlas [输入] 存储所有图像的纹理图集。
- * @param filler_args [输入] 传递给 `Filler::fill` 方法的额外参数（如 mask_lut）。
  */
-template <typename Filler, typename... FillerArgs>
+template <typename Filler>
 void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                      uint3 local_id [[thread_position_in_threadgroup]],
                      uint3 wg_id [[threadgroup_position_in_grid]],
@@ -574,8 +93,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                      texture2d<float, access::write> output,
                      texture2d<float, access::sample> gradients,
                      texture2d<float, access::sample> image_atlas,
-                     array<texture2d<float, access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images,
-                     FillerArgs... filler_args) {
+                     array<texture2d<float, access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images) {
     // --- 初始化 ---
     // 用于浅层裁剪的片上混合堆栈。
     uint blend_stack[BLEND_STACK_SPLIT][PIXELS_PER_THREAD];
@@ -615,7 +133,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 计算路径覆盖区域 - 委托给模板化的 Filler。
             CmdFill fill = read_fill(cmd_ix, ptcl);
-            Filler::fill(fill, local_id.xy, area, segments, filler_args...);
+            Filler::fill(fill, local_id.xy, area, segments);
             cmd_ix += 4u;
             break;
         }
@@ -961,115 +479,6 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
 
 
 /**
- * @brief 精细光栅化（8x MSAA）内核。
- *
- * 此内核是渲染管线的最后阶段，专门用于实现 8x 多重采样抗锯齿（MSAA）。
- * 它负责解释 `coarse` 阶段生成的渲染命令列表（PTCL），并计算出最终的像素颜色。
- *
- * - 每个工作组处理一个屏幕瓦片（Tile）。
- * - 每个线程处理一行中的 `PIXELS_PER_THREAD` 个像素。
- * - 使用一种高度优化的分层分析性算法来计算每个子采样点的覆盖情况，
- *   而不是简单的点采样，从而实现高质量的抗锯齿。
- * - 实现了对非零环绕和奇偶填充规则的支持。
- */
-
-/**
- * @brief 精细光栅化（8x MSAA）内核函数。
- *
- * 此函数是 `fine_rasterizer` 模板的实例化，使用 `Msaa8Filler` 来实现路径填充。
- */
-kernel void fine_msaa8(metal::uint3 global_id [[thread_position_in_grid]],
-                       metal::uint3 local_id [[thread_position_in_threadgroup]],
-                       metal::uint3 wg_id [[threadgroup_position_in_grid]],
-                       device MetalRenderBindings& bindings [[buffer(0)]],
-                       texture2d<float, metal::access::write> output [[texture(0)]],
-                       texture2d<float, metal::access::sample> gradients [[texture(1)]],
-                       texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
-                       array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
-                           [[texture(3)]],
-                       threadgroup uint* sh_count [[threadgroup(0)]],
-                       threadgroup atomic_uint* sh_winding_y [[threadgroup(1)]],
-                       threadgroup atomic_uint* sh_winding_y_prefix [[threadgroup(2)]],
-                       threadgroup atomic_uint* sh_winding [[threadgroup(3)]],
-                       threadgroup atomic_uint* sh_samples [[threadgroup(4)]]) {
-    const auto rb = resolve_bindings(bindings);
-    const device Config& config = *rb.config;
-    fine_rasterizer<MsaaFiller<8>>(global_id,
-                                   local_id,
-                                   wg_id,
-                                   config,
-                                   rb.segments,
-                                   rb.ptcl,
-                                   rb.info,
-                                   rb.blend_spill,
-                                   output,
-                                   gradients,
-                                   image_atlas,
-                                   external_images,
-                                   rb.mask_lut,
-                                   sh_count,
-                                   sh_winding_y,
-                                   sh_winding_y_prefix,
-                                   sh_winding,
-                                   sh_samples);
-}
-
-/**
- * @brief 精细光栅化（16x MSAA）内核。
- *
- * 此内核是渲染管线的最后阶段，专门用于实现 16x 多重采样抗锯齿（MSAA）。
- * 它负责解释 `coarse` 阶段生成的渲染命令列表（PTCL），并计算出最终的像素颜色。
- *
- * - 每个工作组处理一个屏幕瓦片（Tile）。
- * - 每个线程处理一行中的 `PIXELS_PER_THREAD` 个像素。
- * - 使用一种高度优化的分层分析性算法来计算每个子采样点的覆盖情况，
- *   而不是简单的点采样，从而实现高质量的抗锯齿。
- * - 实现了对非零环绕和奇偶填充规则的支持。
- */
-
-/**
- * @brief 精细光栅化（16x MSAA）内核函数。
- *
- * 此函数是 `fine_rasterizer` 模板的实例化，使用 `Msaa16Filler` 来实现路径填充。
- */
-kernel void fine_msaa16(metal::uint3 global_id [[thread_position_in_grid]],
-                        metal::uint3 local_id [[thread_position_in_threadgroup]],
-                        metal::uint3 wg_id [[threadgroup_position_in_grid]],
-                        device MetalRenderBindings& bindings [[buffer(0)]],
-                        texture2d<float, metal::access::write> output [[texture(0)]],
-                        texture2d<float, metal::access::sample> gradients [[texture(1)]],
-                        texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
-                        array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
-                            [[texture(3)]],
-                        threadgroup uint* sh_count [[threadgroup(0)]],
-                        threadgroup atomic_uint* sh_winding_y [[threadgroup(1)]],
-                        threadgroup atomic_uint* sh_winding_y_prefix [[threadgroup(2)]],
-                        threadgroup atomic_uint* sh_winding [[threadgroup(3)]],
-                        threadgroup atomic_uint* sh_samples [[threadgroup(4)]]) {
-    const auto rb = resolve_bindings(bindings);
-    const device Config& config = *rb.config;
-    fine_rasterizer<MsaaFiller<16>>(global_id,
-                                    local_id,
-                                    wg_id,
-                                    config,
-                                    rb.segments,
-                                    rb.ptcl,
-                                    rb.info,
-                                    rb.blend_spill,
-                                    output,
-                                    gradients,
-                                    image_atlas,
-                                    external_images,
-                                    rb.mask_lut,
-                                    sh_count,
-                                    sh_winding_y,
-                                    sh_winding_y_prefix,
-                                    sh_winding,
-                                    sh_samples);
-}
-
-
-/**
  * @brief 计算路径覆盖区域。
  *
  * @details
@@ -1188,6 +597,56 @@ kernel void fine_area(uint3 global_id [[thread_position_in_grid]],
     const auto rb = resolve_bindings(bindings);
     const device Config& config = *rb.config;
     fine_rasterizer<AreaFiller>(global_id,
+                                local_id,
+                                wg_id,
+                                config,
+                                rb.segments,
+                                rb.ptcl,
+                                rb.info,
+                                rb.blend_spill,
+                                output,
+                                gradients,
+                                image_atlas,
+                                external_images);
+}
+
+kernel void fine_msaa8(uint3 global_id [[thread_position_in_grid]],
+                      uint3 local_id [[thread_position_in_threadgroup]],
+                      uint3 wg_id [[threadgroup_position_in_grid]],
+                      device MetalRenderBindings& bindings [[buffer(0)]],
+                      texture2d<float, metal::access::write> output [[texture(0)]],
+                      texture2d<float, metal::access::sample> gradients [[texture(1)]],
+                      texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
+                      array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
+                          [[texture(3)]]) {
+    const auto rb = resolve_bindings(bindings);
+    const device Config& config = *rb.config;
+    fine_rasterizer<MsaaFiller<8>>(global_id,
+                                local_id,
+                                wg_id,
+                                config,
+                                rb.segments,
+                                rb.ptcl,
+                                rb.info,
+                                rb.blend_spill,
+                                output,
+                                gradients,
+                                image_atlas,
+                                external_images);
+}
+
+kernel void fine_msaa16(uint3 global_id [[thread_position_in_grid]],
+                      uint3 local_id [[thread_position_in_threadgroup]],
+                      uint3 wg_id [[threadgroup_position_in_grid]],
+                      device MetalRenderBindings& bindings [[buffer(0)]],
+                      texture2d<float, metal::access::write> output [[texture(0)]],
+                      texture2d<float, metal::access::sample> gradients [[texture(1)]],
+                      texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
+                      array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
+                          [[texture(3)]]) {
+    const auto rb = resolve_bindings(bindings);
+    const device Config& config = *rb.config;
+    fine_rasterizer<MsaaFiller<16>>(global_id,
                                 local_id,
                                 wg_id,
                                 config,

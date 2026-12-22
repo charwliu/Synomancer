@@ -9,7 +9,19 @@ public enum VectorError: Error, Equatable {
 }
 
 struct Pipelines {
-    let states: [String: MTLComputePipelineState]
+    private var states: [String: MTLComputePipelineState] = [:]
+    private var multisampleLibrary: MTLLibrary?
+
+    // Avoid building the two additional pipeline states for area-only clients.
+    mutating func state(for name: String) throws -> MTLComputePipelineState {
+        if let cached = states[name] { return cached }
+        guard let function = multisampleLibrary?.makeFunction(name: name) else {
+            throw VectorError.missingKernel(name)
+        }
+        let state = try function.device.makeComputePipelineState(function: function)
+        states[name] = state
+        return state
+    }
 
     // Compile each original translation unit separately. Several kernels declare
     // constants with the same names and different values. The CLI SwiftPM build
@@ -31,18 +43,20 @@ struct Pipelines {
             }
             return output
         }
-        var states: [String: MTLComputePipelineState] = [:]
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         for file in files.sorted() where file.hasSuffix(".metal") {
             var seen = Set<String>()
             let library = try device.makeLibrary(source: expand(file, seen: &seen), options: nil)
-            for name in library.functionNames where !name.hasPrefix("fine_msaa") {
+            for name in library.functionNames {
+                if name.hasPrefix("fine_msaa") {
+                    multisampleLibrary = library
+                    continue
+                }
                 guard let function = library.makeFunction(name: name) else {
                     throw VectorError.missingKernel(name)
                 }
                 states[name] = try device.makeComputePipelineState(function: function)
             }
         }
-        self.states = states
     }
 }

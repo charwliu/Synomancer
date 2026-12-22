@@ -1,12 +1,25 @@
 import Foundation
 import Metal
 
+/// Coverage sampling applied to vector boundaries before shading.
+public enum Antialiasing: Sendable, CaseIterable {
+    case area, msaa8, msaa16
+
+    var kernel: String {
+        switch self {
+        case .area: "fine_area"
+        case .msaa8: "fine_msaa8"
+        case .msaa16: "fine_msaa16"
+        }
+    }
+}
+
 /// Owns reusable compute pipelines and a scratch arena. Use one instance per
 /// serial rendering context. Render off the UI thread when reading CPU pixels.
 public final class VectorRenderer {
     public let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let pipelines: Pipelines
+    private var pipelines: Pipelines
     private var scratch: MTLBuffer?
     private var palette: MTLTexture?
     public private(set) var scratchBytes = 0
@@ -34,9 +47,10 @@ public final class VectorRenderer {
         return texture
     }
 
-    public func render(_ scene: Scene, width: Int, height: Int, images: [MTLTexture] = []) throws
-        -> MTLTexture
-    {
+    public func render(
+        _ scene: Scene, width: Int, height: Int, images: [MTLTexture] = [],
+        antialiasing: Antialiasing = .area
+    ) throws -> MTLTexture {
         guard (1...16384).contains(width), (1...16384).contains(height),
             ((width + 255) / 256) * ((height + 255) / 256) <= 256
         else { throw VectorError.invalidSize }
@@ -62,7 +76,8 @@ public final class VectorRenderer {
         var growth = 1
         while true {
             let plan = try Arena(
-                encoding, width: width, height: height, background: scene.background, growth: growth)
+                encoding, width: width, height: height, background: scene.background, growth: growth,
+                antialiasing: antialiasing)
             guard plan.length <= device.maxBufferLength else { throw VectorError.capacityExceeded }
             if scratchBytes < plan.length {
                 guard let new = device.makeBuffer(length: plan.length, options: .storageModeShared) else {
@@ -74,14 +89,12 @@ public final class VectorRenderer {
             guard let scratch, let command = queue.makeCommandBuffer() else { throw VectorError.allocation }
             plan.upload(encoding, to: scratch.contents())
             for pass in plan.passes {
-                guard let state = pipelines.states[pass.name] else {
-                    throw VectorError.missingKernel(pass.name)
-                }
+                let state = try pipelines.state(for: pass.name)
                 guard let encoder = command.makeComputeCommandEncoder() else { throw VectorError.allocation }
                 encoder.label = pass.name
                 encoder.setComputePipelineState(state)
                 encoder.setBuffer(scratch, offset: 0, index: 0)
-                let fine = pass.name == "fine_area"
+                let fine = pass.name == antialiasing.kernel
                 if fine {
                     encoder.setTexture(output, index: 0)
                     encoder.setTexture(palette, index: 1)

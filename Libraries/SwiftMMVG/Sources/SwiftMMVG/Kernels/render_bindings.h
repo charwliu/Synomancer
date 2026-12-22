@@ -98,7 +98,6 @@ struct MetalResolvedRenderBindings {
     device Segment* segments;
     device uint* blend_spill;
     device uint* ptcl;
-    const device uint* mask_lut;
 };
 
 template <typename T>
@@ -138,6 +137,5 @@ inline MetalResolvedRenderBindings resolve_bindings(device MetalRenderBindings& 
         .segments = arena_ptr<Segment>(base, offsets.segments),
         .blend_spill = arena_ptr<uint>(base, offsets.blend_spill),
         .ptcl = arena_ptr<uint>(base, offsets.ptcl),
-        .mask_lut = arena_ptr<uint>(base, offsets.scene),
     };
 }

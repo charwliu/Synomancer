@@ -27,7 +27,10 @@ struct Arena {
     let passes: [Pass]
     func offset(_ slot: Slot) -> Int { Int(offsets[slot.rawValue]) }
 
-    init(_ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1) throws {
+    init(
+        _ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1,
+        antialiasing: Antialiasing = .area
+    ) throws {
         let w = (width + 15) / 16
         let h = (height + 15) / 16
         let columns = (w + 15) / 16
@@ -93,7 +96,7 @@ struct Arena {
         steps += [
             Pass("binning", groups), Pass("tile_alloc", groups), Pass("path_count_setup"),
             Pass("path_count", indirect: true), Pass("backdrop_dyn", groups), Pass("coarse", columns, rows),
-            Pass("path_tiling_setup"), Pass("path_tiling", indirect: true), Pass("fine_area", w, h),
+            Pass("path_tiling_setup"), Pass("path_tiling", indirect: true), Pass(antialiasing.kernel, w, h),
         ]
         passes = steps
     }
