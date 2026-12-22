@@ -514,7 +514,8 @@ struct ReaderLibraryView: View {
 
     private var readingWindowTitle: String? {
         guard readingWindowID != nil, case .book(let id) = selection else { return nil }
-        return readingTabs.books.first { $0.id == id }?.title
+        guard let title = readingTabs.books.first(where: { $0.id == id })?.title else { return nil }
+        return bookCommands?.modifiedPDF == true ? "*" + title : title
     }
 
     private var isImmersive: Bool {

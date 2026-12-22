@@ -392,6 +392,13 @@ struct ReaderLibraryTests {
             }
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-save" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try await checkPDFSave(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-original-drawings" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -7703,6 +7710,86 @@ struct ReaderLibraryTests {
         precondition(hasRedStroke(near: CGPoint(x: 75, y: 100), on: graphicsPage), "Flattened freehand stroke was missing")
         let unchanged = try Data(contentsOf: original) == originalBytes
         precondition(unchanged)
+    }
+
+    @MainActor
+    private static func checkPDFSave(in root: URL) async throws {
+        let url = root.appending(path: "Original.pdf")
+        try makePDF(url, pages: 1)
+        let original = try Data(contentsOf: url)
+        let document = try expect(PDFDocument(data: original))
+        let note = PDFAnnotation(bounds: CGRect(x: 10, y: 20, width: 24, height: 24), forType: .text, withProperties: nil)
+        note.contents = "First edit"
+        document.page(at: 0)?.addAnnotation(note)
+        let edited = try expect(document.dataRepresentation())
+        let storage = root.appending(path: "Direct")
+        let managed = ReaderLibrary(root: root.appending(path: "Managed"))
+        let book = try await managed.importBook(from: url)
+        let managedURL = try await managed.file(for: book)
+        let direct = try await ReaderLibrary.openDirect(ReaderImportSource(url), storage: storage)
+        let linked = ReaderLibrary(root: root.appending(path: "Linked"))
+        let shelf = root.appending(path: "Shelf")
+        try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+        try await linked.linkBookFolder(shelf, writable: true)
+        let linkedURL = shelf.appending(path: "Linked.pdf")
+        try original.write(to: linkedURL)
+        let linkedBook = try await linked.importBook(from: linkedURL)
+        for (library, item, target) in [(managed, book, managedURL), (linked, linkedBook, linkedURL),
+                                        (direct.library, direct.book, url)] {
+            let copy = root.appending(path: UUID().uuidString + ".pdf")
+            let destination = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1, destination: copy)
+            precondition(destination == copy)
+            let copyData = try Data(contentsOf: copy)
+            let before = try Data(contentsOf: target)
+            precondition(copyData == edited && before == original)
+            let next = try await ReaderLibrary.openDirect(ReaderImportSource(copy), storage: storage)
+            let copyDoc = try expect(PDFDocument(url: copy))
+            let savedNote = try expect(copyDoc.page(at: 0)?.annotations.first { $0.contents == "First edit" })
+            savedNote.contents = "Only in copy"
+            let nextBytes = try expect(copyDoc.dataRepresentation())
+            let redirected = try await next.library.saveReadingPDF(nextBytes, book: next.book, revisionID: nil, pageCount: 1)
+            let copyAfter = try Data(contentsOf: copy)
+            let sourceAfter = try Data(contentsOf: target)
+            precondition(redirected == nil && copyAfter == nextBytes && sourceAfter == original)
+            do {
+                _ = try await library.saveReadingPDF(Data(), book: item, revisionID: nil, pageCount: 1)
+                preconditionFailure("Accepted invalid PDF data")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+            do {
+                _ = try await library.saveReadingPDF(edited, book: item, revisionID: "stale", pageCount: 1)
+                preconditionFailure("Accepted a stale revision")
+            } catch ReaderFailure.pdfRevisionChanged {}
+            let inPlace = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1)
+            precondition(inPlace == nil)
+            let saved = try Data(contentsOf: target)
+            precondition(saved == edited)
+            let base = try await library.originalForReading(item)
+            let baseData = try Data(contentsOf: base)
+            precondition(baseData == original)
+            if library.opensExternalFile {
+                let reopened = try await ReaderLibrary.openDirect(ReaderImportSource(target), storage: storage)
+                precondition(reopened.book.id == item.id)
+            }
+            if target == linkedURL {
+                let reopened = try await linked.importBook(from: linkedURL)
+                precondition(reopened.id == item.id)
+                let state = try await linked.monitoredFileState(item, relocate: false)
+                precondition(state == .verified)
+            }
+            note.contents = "Second edit"
+            let second = try expect(document.dataRepresentation())
+            _ = try await library.saveReadingPDF(second, book: item, revisionID: nil, pageCount: 1)
+            let updated = try Data(contentsOf: target)
+            precondition(updated == second)
+            try original.write(to: target, options: .atomic)
+            do {
+                _ = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1)
+                preconditionFailure("Overwrote an external change")
+            } catch ReaderBookFolder.Failure.fileChanged {}
+            let preserved = try Data(contentsOf: target)
+            precondition(preserved == original)
+        }
+        print("PDF Save and Save As verified for direct, linked and managed files, including conflict protection")
     }
 
     @MainActor

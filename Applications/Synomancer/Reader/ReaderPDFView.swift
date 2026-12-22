@@ -747,6 +747,14 @@ struct ReaderPDFView: View {
     @State private var searchHistory: [String] = []
     @State private var pendingSearchTerm: String?
     @State private var commandOwner = UUID()
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    @State private var pdfSaveRequest: PDFSaveRequest?
+    @State private var savingFile = false
+    @State private var pdfChangeNumber = 0
+    @State private var savedPDFChangeNumber = 0
+    @State private var formModified = false
+    #endif
     @State private var matches: [PDFSelection] = []
     @State private var isSearching = false
     @State private var textIndex = ReaderSearchSession()
@@ -1156,6 +1164,100 @@ struct ReaderPDFView: View {
 
     private var revisionIsBusy: Bool { savingRevision || revisionWrites?.contains(book.id) == true }
 
+    #if os(macOS)
+    private struct PDFSaveRequest {
+        let id = UUID()
+        let destination: URL?
+    }
+
+    private var pendingPDFDraft: Bool {
+        if editsBodyText, let draft = bodyTextDraft, !keepsOriginalBodyText(draft),
+           draft.original != nil || !bodyText.isEmpty { return true }
+        if let draft = stickyNoteDraft, noteText != draft.contents || noteStyle != draft.effectiveNoteStyle { return true }
+        if let draft = textBoxDraft, noteText != draft.contents || (draft.textStyle != nil && draft.textStyle != textStyle) { return true }
+        if pageContentTool == .link, linkDestination != nil,
+           !pageContentRegions.isEmpty || (selectedPageLink != nil && linkDestination != savedPageLinkDestination) { return true }
+        return !pendingAnnotationStyles.isEmpty
+    }
+
+    private var pdfModified: Bool {
+        pdfChangeNumber != savedPDFChangeNumber || formModified || pendingPDFDraft || writingMarks || savingRevision
+    }
+
+    private struct PDFSaveStep: Equatable {
+        let request: UUID
+        let change: Int
+    }
+
+    private var readyPDFSave: PDFSaveStep? {
+        guard !writingMarks, !revisionIsBusy, revisionLoad == nil, !savingFile else { return nil }
+        return pdfSaveRequest.map { PDFSaveStep(request: $0.id, change: pdfChangeNumber) }
+    }
+
+    private func requestPDFSave(asCopy: Bool) {
+        guard pdfSaveRequest == nil, !savingFile else { return }
+        var destination: URL?
+        if asCopy {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.nameFieldStringValue = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–") + ".pdf"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            if let owner = ReaderLibraryPresentation.existingReader(ReaderWindow.fileID(url))?.windowSlot.owner,
+               owner !== pdfView.window {
+                operationError = String(appLocalized: "The destination PDF is already open.")
+                return
+            }
+            destination = url
+        }
+        operationError = nil
+        pdfSaveRequest = PDFSaveRequest(destination: destination)
+    }
+
+    // A text edit can produce a revision and a style edit can enqueue a mark
+    // write. Resume when those transactions finish, never on a fixed delay.
+    private func continuePDFSave() {
+        guard let request = pdfSaveRequest, readyPDFSave?.request == request.id else { return }
+        guard operationError == nil, pendingEdit == nil, let document else { pdfSaveRequest = nil; return }
+        if editsBodyText, bodyTextDraft != nil { finishBodyText(save: true) }
+        guard readyPDFSave != nil else { return }
+        if textBoxDraft != nil { finishInlineTextEdit(save: true) }
+        if stickyNoteDraft != nil { finishStickyNote() }
+        flushAnnotationStyles()
+        guard readyPDFSave != nil else { return }
+        if pageContentTool == .link && pendingPDFDraft { commitPageLinkDestination() }
+        guard readyPDFSave != nil else { return }
+        guard operationError == nil, !pendingPDFDraft else { pdfSaveRequest = nil; return }
+        finishFormEditing()
+        if canSaveForm && pdfView.hasChangedFormFields {
+            performEdit(nil)
+            return
+        }
+        let change = pdfChangeNumber
+        let expected = revision?.id
+        let window = pdfView.window
+        savingFile = true
+        Task {
+            defer { pdfSaveRequest = nil; savingFile = false }
+            guard let bytes = await pdfCopyData(), self.document === document, change == pdfChangeNumber,
+                  !revisionIsBusy, !writingMarks, !pendingPDFDraft else {
+                if operationError == nil { operationError = ReaderFailure.pdfRevisionChanged.localizedDescription }
+                return
+            }
+            do {
+                let url = try await library.saveReadingPDF(bytes, book: book, revisionID: expected,
+                                                           pageCount: document.pageCount, destination: request.destination)
+                savedPDFChangeNumber = change
+                if !pdfView.hasChangedFormFields { formModified = false }
+                if let url, change == pdfChangeNumber, !pendingPDFDraft,
+                   window === pdfView.window,
+                   ReaderLibraryPresentation.open(url, using: openWindow) {
+                    window?.performClose(nil)
+                }
+            } catch { operationError = error.localizedDescription }
+        }
+    }
+    #endif
+
     private var canSaveForm: Bool {
         !locked && hasForms && document?.allowsFormFieldEntry == true && ReaderPDFEditing.allowsFormSaving(protection)
             && !revisionIsBusy && !writingMarks && pendingEdit == nil
@@ -1184,6 +1286,11 @@ struct ReaderPDFView: View {
         }
         #if os(macOS)
         actions.desktop = desktopCommands
+        actions.modifiedPDF = pdfModified
+        if !exportOriginalOnly, canStartPDFExport, pdfSaveRequest == nil, !savingFile, pendingEdit == nil {
+            if pdfModified || canSaveForm { actions.savePDF = { requestPDFSave(asCopy: false) } }
+            actions.savePDFAs = { requestPDFSave(asCopy: true) }
+        }
         if showingPages {
             actions.highlight = nil
             actions.find = nil
@@ -1560,6 +1667,13 @@ struct ReaderPDFView: View {
         #endif
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
         #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.formChanged, object: pdfView)) { _ in
+            formModified = true
+        }
+        .onChange(of: readyPDFSave) { _, request in
+            if request != nil { continuePDFSave() }
+        }
+        .disabled(savingFile)
         .background {
             ReaderPDFPrintFocus(owner: commandOwner, document: document.map(ObjectIdentifier.init),
                                 action: printCommand).equatable()
@@ -10111,6 +10225,10 @@ struct ReaderPDFView: View {
             pdfView.document = document
             pdfView.configureFormCalculation(canFill && protection == .calculatedForm
                 ? ReaderPDFEditing.formCalculation(in: document) : nil)
+            #if os(macOS)
+            formModified = false
+            pdfView.trackFormFields(hasForms ? document : nil)
+            #endif
             if openingFullReader {
                 #if os(macOS)
                 pdfView.restoreReadingZoom(for: book.generation)
@@ -11601,6 +11719,9 @@ struct ReaderPDFView: View {
     }
 
     private func announceMarks() {
+        #if os(macOS)
+        pdfChangeNumber &+= 1
+        #endif
         NotificationCenter.default.post(name: .readerPDFMarksChanged, object: book.id)
         if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
     }
@@ -12226,6 +12347,9 @@ struct ReaderPDFView: View {
     }
 
     private func announceRevision() {
+        #if os(macOS)
+        pdfChangeNumber &+= 1
+        #endif
         NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
         if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }

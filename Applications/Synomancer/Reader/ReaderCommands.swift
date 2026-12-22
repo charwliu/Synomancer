@@ -16,6 +16,9 @@ struct ReaderCommandActions: Equatable, Sendable {
     var goToPage: Action?
     var highlight: Action?
     var saveForm: Action?
+    var savePDF: Action?
+    var savePDFAs: Action?
+    var modifiedPDF = false
     var supportsPDFHistory = false
     var undoPDFEdit: Action?
     var redoPDFEdit: Action?
@@ -25,14 +28,14 @@ struct ReaderCommandActions: Equatable, Sendable {
 
     private var availability: [Bool] {
         [find != nil, back != nil, forward != nil, goToPage != nil, highlight != nil, saveForm != nil, export != nil,
-         supportsPDFHistory, undoPDFEdit != nil, redoPDFEdit != nil]
+         savePDF != nil, savePDFAs != nil, supportsPDFHistory, undoPDFEdit != nil, redoPDFEdit != nil]
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         #if os(macOS)
         guard lhs.desktop == rhs.desktop else { return false }
         #endif
-        return lhs.owner == rhs.owner && lhs.exportTitle.key == rhs.exportTitle.key
+        return lhs.owner == rhs.owner && lhs.modifiedPDF == rhs.modifiedPDF && lhs.exportTitle.key == rhs.exportTitle.key
             && lhs.availability == rhs.availability && lhs.reading == rhs.reading
     }
 }
@@ -219,7 +222,8 @@ struct ReaderCommands: Commands {
         }
         #if os(macOS)
         CommandGroup(after: .saveItem) {
-            command("Save Form Changes", book?.saveForm, key: "s")
+            command("Save", book?.savePDF, key: "s")
+            command("Save As…", book?.savePDFAs, key: "s", modifiers: [.command, .shift])
             Divider()
             command(book?.exportTitle ?? "Export", book?.export, key: "e", modifiers: [.command, .shift])
             if menu[.original] != nil { item("Export Original PDF", .original) }

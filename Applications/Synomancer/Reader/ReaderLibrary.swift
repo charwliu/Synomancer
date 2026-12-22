@@ -215,8 +215,23 @@ actor ReaderLibrary {
             let base = try directStorage(storage)
             let path = source.url.standardizedFileURL.resolvingSymlinksInPath().path
             let fileKey = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
-            let library = ReaderLibrary(root: base.appending(path: fileKey, directoryHint: .isDirectory),
-                                        directSource: source, fingerprint: fingerprint)
+            let directory = base.appending(path: fileKey, directoryHint: .isDirectory)
+            // Reuse the original catalog identity after an in-place save.
+            if file.pathExtension.lowercased() == "pdf",
+               let entries = try? FileManager.default.contentsOfDirectory(at: directory.appending(path: "PDF Saves"),
+                                                                           includingPropertiesForKeys: nil) {
+                for entry in entries {
+                    guard let data = try? Data(contentsOf: entry.appending(path: "saved.json")),
+                          let saved = try? JSONDecoder().decode(PDFWriteback.self, from: data),
+                          saved.output == ReaderFileIdentity(fingerprint: fingerprint, bytes: size),
+                          saved.original.isValid else { continue }
+                    let library = ReaderLibrary(root: directory, directSource: source, fingerprint: saved.original.fingerprint)
+                    if let book = try await library.directSavedBook(saved.original), entry.lastPathComponent == book.generation.originalFilenameStem {
+                        return ReaderDirectBook(id: "file:\(fileKey)", book: book, source: source, library: library)
+                    }
+                }
+            }
+            let library = ReaderLibrary(root: directory, directSource: source, fingerprint: fingerprint)
             let book = try await library.catalogDirectBook(at: file, fingerprint: fingerprint, size: size)
             return ReaderDirectBook(id: "file:\(fileKey)", book: book, source: source, library: library)
         } catch is CancellationError {
@@ -224,6 +239,12 @@ actor ReaderLibrary {
         } catch {
             throw ReaderFailure.importFailure(from: error)
         }
+    }
+
+    private func directSavedBook(_ identity: ReaderFileIdentity) throws -> ReaderBook? {
+        guard let book = try store().read(.book, id: identity.fingerprint, as: ReaderBook.self),
+              book.removedAt == nil, ReaderFileIdentity(book) == identity else { return nil }
+        return book
     }
 
     private func catalogDirectBook(at file: URL, fingerprint: String, size: Int64) async throws -> ReaderBook {
@@ -1600,7 +1621,109 @@ actor ReaderLibrary {
         book.nativePDFShapeGeometryAdopted = true
     }
 
+    // The catalog, citations and PDF revisions refer to immutable input bytes.
+    // Keep those bytes separate from the user-facing PDF after the first Save.
+    private struct PDFWriteback: Codable {
+        let original: ReaderFileIdentity
+        let output: ReaderFileIdentity
+    }
+
+    private func pdfSaveDirectory(_ book: ReaderBook) throws -> URL {
+        guard book.generation.isValid, book.format == .pdf else { throw ReaderFailure.invalidFormat }
+        return try root().appending(path: "PDF Saves/\(book.generation.originalFilenameStem)", directoryHint: .isDirectory)
+    }
+
+    private func pdfWriteback(_ book: ReaderBook) throws -> PDFWriteback? {
+        guard book.format == .pdf else { return nil }
+        let record = try pdfSaveDirectory(book).appending(path: "saved.json")
+        guard FileManager.default.fileExists(atPath: record.path) else { return nil }
+        let saved = try JSONDecoder().decode(PDFWriteback.self, from: Data(contentsOf: record))
+        guard saved.original == ReaderFileIdentity(book), saved.output.isValid else { throw ReaderFailure.invalidCloudData }
+        return saved
+    }
+
+    private func pdfSaveSource(_ book: ReaderBook) throws -> ReaderImportSource {
+        if let directSource {
+            guard directFingerprint == book.id else { throw ReaderFailure.externalBookChanged }
+            return directSource
+        }
+        if try store().bookFolderPath(for: book.generation) != nil {
+            guard let linked = try linkedOriginal(for: book) else { throw ReaderBookFolder.Failure.unavailable }
+            return linked.source
+        }
+        return ReaderImportSource(Self.fileURL(book, in: try root().appending(path: "Books")))
+    }
+
+    private func savedPDFBase(_ book: ReaderBook) throws -> URL? {
+        guard let saved = try pdfWriteback(book) else { return nil }
+        let source = try pdfSaveSource(book)
+        defer { withExtendedLifetime(source) {} }
+        try Self.verifyBookFile(source.url, saved.output)
+        let base = try pdfSaveDirectory(book).appending(path: "original.pdf")
+        try Self.verifyBookFile(base, saved.original)
+        return base
+    }
+
+    func saveReadingPDF(_ data: Data, book: ReaderBook, revisionID: String?, pageCount: Int,
+                        destination: URL? = nil) throws -> URL? {
+        let current = try offlineBook(book.generation, partition: partitionRevision)
+        guard current.pdfRevisionID == revisionID else { throw ReaderFailure.pdfRevisionChanged }
+        guard current.format == .pdf, pageCount > 0, data.count <= Self.maximumBookSize,
+              let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount == pageCount else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        let directory = try pdfSaveDirectory(current)
+        let source = try pdfSaveSource(current)
+        let target = destination.map { ReaderImportSource($0) } ?? source
+        defer { withExtendedLifetime((source, target)) {} }
+        let replacesOriginal = target.url.standardizedFileURL.resolvingSymlinksInPath()
+            == source.url.standardizedFileURL.resolvingSymlinksInPath()
+        let output = ReaderFileIdentity(fingerprint: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
+                                        bytes: Int64(data.count))
+        let record = directory.appending(path: "saved.json")
+        let base = directory.appending(path: "original.pdf")
+        guard target.url.standardizedFileURL.resolvingSymlinksInPath() != base.standardizedFileURL.resolvingSymlinksInPath()
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        var error: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: target.url, options: .forReplacing, error: &error) { url in
+            result = Result {
+                try Task.checkCancellation()
+                guard replacesOriginal else {
+                    try data.write(to: url, options: .atomic)
+                    return
+                }
+                let previous = try pdfWriteback(current)
+                let original = ReaderFileIdentity(current)
+                try Self.verifyBookFile(url, previous?.output ?? original)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                if previous == nil && !FileManager.default.fileExists(atPath: base.path) {
+                    let stage = directory.appending(path: UUID().uuidString)
+                    defer { try? FileManager.default.removeItem(at: stage) }
+                    try FileManager.default.copyItem(at: url, to: stage)
+                    try Self.verifyBookFile(stage, original)
+                    try FileManager.default.moveItem(at: stage, to: base)
+                }
+                try Self.verifyBookFile(base, original)
+                let encoder = JSONEncoder()
+                try encoder.encode(PDFWriteback(original: original, output: output)).write(to: record, options: .atomic)
+                do {
+                    try data.write(to: url, options: .atomic)
+                } catch {
+                    if let previous { try encoder.encode(previous).write(to: record, options: .atomic) }
+                    else { try FileManager.default.removeItem(at: record) }
+                    throw error
+                }
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw ReaderBookFolder.Failure.fileUnavailable }
+        try result.get()
+        return replacesOriginal ? nil : target.url
+    }
+
     func file(for book: ReaderBook) throws -> URL {
+        if let base = try savedPDFBase(book) { return base }
         if let directSource {
             guard book.id == directFingerprint else { throw ReaderFailure.missingBook }
             let url = directSource.url
@@ -1625,6 +1748,7 @@ actor ReaderLibrary {
     }
 
     func originalForReading(_ book: ReaderBook) async throws -> URL {
+        if let base = try savedPDFBase(book) { return base }
         if let directSource {
             guard book.id == directFingerprint else { throw ReaderFailure.missingBook }
             return try await directSource.coordinatedRead { url, checkCancellation in
@@ -1661,6 +1785,10 @@ actor ReaderLibrary {
     }
 
     func copyLinkedOriginalForBackup(_ book: ReaderBook, to destination: URL) async throws -> Bool {
+        if let base = try savedPDFBase(book) {
+            try FileManager.default.copyItem(at: base, to: destination)
+            return true
+        }
         guard let linked = try linkedOriginal(for: book) else { return false }
         try await linked.source.coordinatedRead { url, checkCancellation in
             try ReaderBookFolder.validateFile(url)
@@ -1709,6 +1837,7 @@ actor ReaderLibrary {
     }
 
     func managedFileForCloudUpload(_ book: ReaderBook) throws -> URL {
+        if let base = try savedPDFBase(book) { return base }
         guard let file = try managedOriginal(for: book) else { throw ReaderFailure.missingBook }
         return file
     }
@@ -2784,6 +2913,8 @@ actor ReaderLibrary {
                     targets.insert(url)
                 }
                 let original = Self.fileURL(current, in: root.appending(path: "Books", directoryHint: .isDirectory))
+                // The written PDF is a user document, not a replaceable download.
+                if try pdfWriteback(current) != nil { throw ReaderFailure.cloudFileNotReady }
                 let checkpoint = ReaderCloudDownloadCache.bookDirectory(in: root, scope: book.generation)
                 for url in Array(targets) + [original, checkpoint] {
                     do { try files.removeItem(at: url) }
@@ -5674,7 +5805,7 @@ actor ReaderLibrary {
         let scope = book.generation
         if !revision {
             let ref = try database.bookFolderPath(for: scope).map { try ReaderBookFolder.Reference(key: $0) }
-            return .init(revision: nil, identity: .init(book), format: book.format,
+            return .init(revision: nil, identity: try pdfWriteback(book)?.output ?? .init(book), format: book.format,
                          managed: Self.fileURL(book, in: try root().appending(path: "Books", directoryHint: .isDirectory)),
                          reference: ref, cloud: book.originalFileUploaded != false && uploaded?.books.contains(book.id) == true)
         }
@@ -6632,7 +6763,9 @@ actor ReaderLibrary {
         guard !result.requiresDownload, let expected = entry.expectedFingerprint else { return result }
 
         let identity = try ReaderBookFolder.FileIdentity(file)
-        let target = ReaderFileIdentity(fingerprint: expected, bytes: identity.bytes)
+        let registered = try store().read(.book, id: expected, as: ReaderBook.self)
+        let written = try registered.flatMap { try pdfWriteback($0)?.output }
+        let target = written ?? ReaderFileIdentity(fingerprint: expected, bytes: identity.bytes)
         let stamp = try VerifiedFile(file, target)
         if mismatchedFiles[file] == stamp { return result }
         if verifiedFiles[file] != stamp {
@@ -6644,7 +6777,7 @@ actor ReaderLibrary {
             try Task.checkCancellation()
             guard bookFolders[entry.location]?.grant == folder.grant,
                   try VerifiedFile(file, target) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
-            guard actual == expected else {
+            guard actual == target.fingerprint else {
                 mismatchedFiles[file] = stamp
                 return result
             }
@@ -6681,6 +6814,16 @@ actor ReaderLibrary {
         }
         guard let folder = try linkedBookFolder(location) else { return nil }
         let (writable, paths) = try folderRegistration(location, database: database)
+        // Folder listings can contain thousands of unopened books. Only
+        // resolve catalog records for entries with an existing save receipt.
+        let saves = try root().appending(path: "PDF Saves")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: saves.path)) ?? []
+        let candidates = Set(names.map { String($0.prefix(64)) }).intersection(paths.values)
+        let written = try Dictionary(uniqueKeysWithValues: candidates.compactMap { id -> (String, String)? in
+            guard let book = try database.read(.book, id: id, as: ReaderBook.self),
+                  let saved = try pdfWriteback(book) else { return nil }
+            return (id, saved.output.fingerprint)
+        })
         var listing = try await folder.access.coordinatedRead { url, checkCancellation in
             var result = try ReaderBookFolder.list(in: url, siblingInbox: folder.siblingInbox,
                                                    browsing: scope, checkCancellation: checkCancellation)
@@ -6698,7 +6841,7 @@ actor ReaderLibrary {
                 if !entry.requiresDownload, let id,
                    let file = try? ReaderBookFolder.file(entry.relativePath, in: url, siblingInbox: folder.siblingInbox) {
                     if let identity = try? ReaderBookFolder.FileIdentity(file),
-                       (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == id,
+                       (try? Self.hashBookFile(file, checkCancellation: checkCancellation).0) == (written[id] ?? id),
                        (try? ReaderBookFolder.FileIdentity(file)) == identity {
                         result.entries[index].identity = identity
                         result.entries[index].registered = true
@@ -6765,6 +6908,15 @@ actor ReaderLibrary {
             return (url, fingerprint, size)
         }
         defer { withExtendedLifetime(source) {} }
+        let key = ReaderBookFolder.Reference(entry.location, entry.relativePath).key
+        let database = try store()
+        if entry.format == .pdf, let scope = try database.bookFolderOwners()[key],
+           let owner = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+           owner.generation == scope, owner.removedAt == nil, partition == partitionRevision,
+           try pdfWriteback(owner)?.output == ReaderFileIdentity(fingerprint: fingerprint, bytes: size),
+           expected == nil || expected == fingerprint || expected == owner.id {
+            return owner
+        }
         if let expected, expected != fingerprint { throw ReaderBookFolder.Failure.fileChanged }
         return try await catalogBook(at: file, filename: entry.filename, fingerprint: fingerprint,
                                      size: size, partition: partition,

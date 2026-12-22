@@ -10972,6 +10972,26 @@
         }
       }
     },
+    "Save As…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另存为…"
+          }
+        }
+      }
+    },
+    "The destination PDF is already open." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标 PDF 已在其他窗口打开。"
+          }
+        }
+      }
+    },
     "Save Answer" : {
       "localizations" : {
         "zh-Hans" : {

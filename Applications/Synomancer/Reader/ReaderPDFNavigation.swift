@@ -678,6 +678,27 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private var validCalculationInputs: [String: String] = [:]
     private var lastCalculationValues: [String: String]?
     private var calculationUpdateScheduled = false
+    #if os(macOS)
+    static let formChanged = Notification.Name("ReaderPDFFormChanged")
+    private var originalFields: [(PDFAnnotation, String?, Bool)] = []
+
+    func trackFormFields(_ document: PDFDocument?) {
+        originalFields.removeAll()
+        guard let document else { return }
+        for index in 0..<document.pageCount {
+            for field in document.page(at: index)?.annotations ?? [] where field.type == "Widget" && !field.isReadOnly {
+                let checked = field.widgetFieldType == .button && field.buttonWidgetState == .onState
+                originalFields.append((field, field.widgetStringValue, checked))
+            }
+        }
+    }
+
+    var hasChangedFormFields: Bool {
+        originalFields.contains { field, text, checked in
+            field.widgetStringValue != text || (field.widgetFieldType == .button && field.buttonWidgetState == .onState) != checked
+        }
+    }
+    #endif
 
     func configureFormCalculation(_ calculation: ReaderPDFEditing.FormCalculation?) {
         let fields = calculation.flatMap { rule in document.map { rule.widgets(in: $0) } } ?? [:]
@@ -713,18 +734,40 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     func scheduleFormCalculation() {
-        guard formCalculation != nil, !calculationUpdateScheduled else { return }
+        #if os(macOS)
+        guard !originalFields.isEmpty || formCalculation != nil else { return }
+        #else
+        guard formCalculation != nil else { return }
+        #endif
+        guard !calculationUpdateScheduled else { return }
         calculationUpdateScheduled = true
         // The text editor posts its notification before PDFKit commits the field.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             calculationUpdateScheduled = false
             updateFormCalculation()
+            #if os(macOS)
+            if hasChangedFormFields { NotificationCenter.default.post(name: Self.formChanged, object: self) }
+            #endif
         }
     }
 
+    #if os(macOS)
+    @objc private func formTextChanged(_ event: Notification) {
+        guard !originalFields.isEmpty, let editor = event.object as? NSView,
+              editor.window === window else { return }
+        let owner = (editor as? NSTextView)?.delegate as? NSView
+        guard editor.isDescendant(of: self) || owner?.isDescendant(of: self) == true else { return }
+        NotificationCenter.default.post(name: Self.formChanged, object: self)
+    }
+    #endif
+
     private func observeFormEditing() {
         #if os(macOS)
+        NotificationCenter.default.addObserver(self, selector: #selector(formTextChanged),
+                                               name: NSText.didChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(formTextChanged),
+                                               name: NSControl.textDidChangeNotification, object: nil)
         let notifications = [NSText.didEndEditingNotification, NSControl.textDidEndEditingNotification]
         #else
         let notifications = [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification]
