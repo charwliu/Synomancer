@@ -1,12 +1,5 @@
 import Foundation
 
-/// A point in a character-data chunk, counted in UTF-16 per EPUB CFI.
-/// https://idpf.org/epub/linking/cfi/epub-cfi-20170105.html
-struct EBookPoint: Equatable, Sendable {
-    let path: [Int]
-    let offset: Int
-}
-
 enum EBookAffinity: Equatable, Sendable {
     case before, after
 }

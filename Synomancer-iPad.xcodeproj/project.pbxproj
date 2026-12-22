@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B4D780AD9300000000000005 /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* SwiftEBook */; };
+		B4D780AD9300000000000003 /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000002 /* BookCompression */; };
 		F44100000000000000000001 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = F44100000000000000000002 /* CryptoExtras */; };
 		01B9AFF62CA78B0500C1712D /* Synogging in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF52CA78B0500C1712D /* Synogging */; };
 		01B9AFF82CA78B1200C1712D /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF72CA78B1200C1712D /* BeanCountParser */; };
@@ -75,6 +77,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B4D780AD9300000000000005 /* SwiftEBook in Frameworks */,
+				B4D780AD9300000000000003 /* BookCompression in Frameworks */,
 				A40000000000000000000004 /* HuggingFace in Frameworks */,
 				A50000000000000000000012 /* Qwen3TTS in Frameworks */,
 				01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */,
@@ -154,6 +158,8 @@
 			);
 			name = Synomancer;
 			packageProductDependencies = (
+				B4D780AD9300000000000004 /* SwiftEBook */,
+				B4D780AD9300000000000002 /* BookCompression */,
 				A40000000000000000000003 /* HuggingFace */,
 				A50000000000000000000011 /* Qwen3TTS */,
 				01DF0FE52C92CB2700267DCC /* Logging */,
@@ -206,6 +212,7 @@
 			);
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
+				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */,
 				A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
 				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
@@ -338,6 +345,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/SwiftEBook;
+		};
 		A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/Synogging;
@@ -397,6 +408,16 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		B4D780AD9300000000000004 /* SwiftEBook */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = SwiftEBook;
+		};
+		B4D780AD9300000000000002 /* BookCompression */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = BookCompression;
+		};
 		F44100000000000000000002 /* CryptoExtras */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = F44100000000000000000003 /* XCRemoteSwiftPackageReference "swift-crypto" */;

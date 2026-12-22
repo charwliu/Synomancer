@@ -1,8 +1,8 @@
 import Foundation
 
 /// BCP 47 normalization for CSS extended filtering. Keep the authored script and variants.
-enum EBookLanguage {
-    static func subtags(_ value: String, asRange: Bool) -> [Substring]? {
+public enum EBookLanguage {
+    public static func subtags(_ value: String, asRange: Bool) -> [Substring]? {
         guard value.utf8.allSatisfy({ $0 < 128 }) else { return nil }
         let lower = value.lowercased()
         var parts = lower.split(separator: "-", omittingEmptySubsequences: false)

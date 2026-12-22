@@ -14,6 +14,8 @@
 		01DF0FE62C92CB2700267DCC /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FE52C92CB2700267DCC /* Logging */; };
 		01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FEE2C92CBBB00267DCC /* Alamofire */; };
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
+		B4D780AD9300000000000003 /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000002 /* BookCompression */; };
+		B4D780AD9300000000000005 /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* SwiftEBook */; };
 		BC0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */; };
 		BC0000000000000000000005 /* Tools/BookTeXService/TeXRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */; };
 		BC0000000000000000000006 /* Tools/BookTeXService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */; };
@@ -165,6 +167,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B4D780AD9300000000000005 /* SwiftEBook in Frameworks */,
+				B4D780AD9300000000000003 /* BookCompression in Frameworks */,
 				A40000000000000000000004 /* HuggingFace in Frameworks */,
 				01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */,
 				F44100000000000000000001 /* CryptoExtras in Frameworks */,
@@ -437,6 +441,8 @@
 			);
 			name = Synomancer;
 			packageProductDependencies = (
+				B4D780AD9300000000000004 /* SwiftEBook */,
+				B4D780AD9300000000000002 /* BookCompression */,
 				A40000000000000000000003 /* HuggingFace */,
 				01DF0FE52C92CB2700267DCC /* Logging */,
 				01DF0FEE2C92CBBB00267DCC /* Alamofire */,
@@ -518,6 +524,7 @@
 			);
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
+				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
 				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
 				A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */,
@@ -823,6 +830,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftMVG;
 		};
+		B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/SwiftEBook;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -903,6 +914,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */;
 			productName = HuggingFace;
+		};
+		B4D780AD9300000000000002 /* BookCompression */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = BookCompression;
+		};
+		B4D780AD9300000000000004 /* SwiftEBook */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = SwiftEBook;
 		};
 		F44100000000000000000002 /* CryptoExtras */ = {
 			isa = XCSwiftPackageProductDependency;

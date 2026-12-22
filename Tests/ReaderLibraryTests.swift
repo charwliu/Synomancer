@@ -1,3 +1,5 @@
+import struct KindleCore.KindleCompression
+import enum KindleCore.KindleFailure
 import AppKit
 import CryptoKit
 import CloudKit
@@ -83,6 +85,17 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--ebook-containers" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try await checkMOBIPublications(in: root)
+            try checkNativeKF8Fonts(in: root)
+            try checkKF8TextSource()
+            try await checkNativeEPUBChapterOpening(in: root)
+            print("EPUB and Kindle container integration checks passed")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--reader-chat-context" {
             checkReaderChatContext()
             return
@@ -33168,7 +33181,7 @@ struct ReaderLibraryTests {
         do {
             _ = try cycling.decode(Data([1]))
             preconditionFailure("Cyclic HUFF/CDIC dictionary was accepted")
-        } catch ReaderFailure.damagedKindleBook {}
+        } catch KindleFailure.damagedKindleBook {}
         print("Native UTF-8 across records, PalmDOC backreferences, trailers, malformed table and HUFF/CDIC recursion passed")
 
         if let fixtures = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KINDLE_FIXTURES"] {

@@ -1,3 +1,4 @@
+import KindleCore
 import Foundation
 
 /// Reconstructs the reading order directly from KF8 records and retains the

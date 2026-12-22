@@ -4,7 +4,7 @@
 
 **范围**　将 EPUB 2/3、Kindle KF8（含 AZW3 和混合 MOBI 的 KF8 部分）、传统 MOBI6 纳入同一个 Swift Package。各格式只负责解析、资源和原文映射，共用出版物会话、样式、排版、分页、交互几何和绘制。保留现有 Core Text 系统路径，随后以同一份布局对照 SwiftMVG。按格式与绘制后端分别验收和回退。
 
-**交付状态**　当前只有接口规格，尚未创建 Package.swift 或迁移应用代码。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
+**交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。应用通过过渡接口调用解析器。章节组装、排版和绘制仍由 Reader 执行，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
 
 **SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。无需为此修改 V1。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
 
@@ -22,7 +22,7 @@ EBookSystemRenderer → SwiftEBook, EBookLayout, PublicationCore
 EBookMVGRenderer → SwiftEBook, EBookLayout, PublicationCore, SwiftMVG  [可选]
 EBookLayout → EBookStyles, PublicationCore
 EBookStyles → PublicationCore
-EPUBCore → PublicationCore
+EPUBCore → PublicationCore, BookCompression
 KindleKF8 → KindleCore, PublicationCore
 KindleMOBI → KindleCore, PublicationCore
 KindleCore → PublicationCore
@@ -68,13 +68,13 @@ SwiftPM 提供组合产品 SwiftEBook、两个绘制产品和统一入口，格�
 ### 现有共享依赖的拆法
 
 - [现有格式分发](../../Applications/Synomancer/Reader/EPUBPackage.swift) 中的 openReflow、openKindle 移入 SwiftEBook。宿主只处理授权、书库记录与错误展示。将 ReaderReflowPublication 的书脊、资源与导航类型从 EPUBPackage 解嵌到 PublicationCore。KF8 和 MOBI6 直接实现统一的源协议。
-- [EPUBArchive](../../Applications/Synomancer/Reader/EPUBArchive.swift) 中的 ReaderDeflate 同时供 PDF 文本层和 KF8 使用。先将通用解压下沉到无格式依赖的共享模块或保留各消费者的薄 zlib 封装，禁止 PDF 导入 EBookLayout。OCF 路径与校验留在 EPUBCore。
+- [EPUBArchive](Sources/EPUBCore/EPUBArchive.swift) 负责 OCF 目录、按需读取和校验。[BookCompression](Sources/BookCompression/BookDeflate.swift) 仅依赖 Foundation 与 zlib，供 OCF、宿主 KF8 和 PDF 文本层共用。宿主暂时通过 [Reader 适配层](../../Applications/Synomancer/Reader/EPUBArchive.swift) 保持原有调用，PDF 无需依赖电子书排版。
 - [EBookLayout](../../Applications/Synomancer/Reader/EBookLayout.swift) 中的 ReaderWebAppearance 转成纯值配置，ReaderTextMark 转成按源范围描述的装饰，ReaderPagePoint 转成页内坐标。针对具体出版物类型的分支改为能力查询。保留固定页放大、章节从左页起排、跨章插图和区域聚焦等输入。移除具体类型检查前逐条建立等价样例。
 - [章节加载器](../../Applications/Synomancer/Reader/EBookChapterLoader.swift) 的去重语义下沉至文档会话。应用的主线程只处理状态发布。编译脚本按文件名直接收录 Reader 源文件，迁移时同步更新 [书库测试](../../Tests/run-reader-library-tests.sh) 和 [性能测试](../../Tests/run-reader-native-performance.py)，避免同一类型既链接包又编译源码。
 
 ### 三种格式如何接入同一出版物
 
-1. **识别与选版**　依内容识别 OCF 或 BOOKMOBI，扩展名仅作提示。沿用 [KindleFile](../../Applications/Synomancer/Reader/KindleFile.swift) 的记录边界与头校验。独立版本 8 选 KF8。旧头声明次头时校验记录序号、版本和正文范围，选 KF8 正文并保留主头的资源起点。无次头的受支持旧版选 MOBI6。显式损坏的次头报错，不能静默换版。同一混合文件只暴露一套书脊。
+1. **识别与选版**　依内容识别 OCF 或 BOOKMOBI，扩展名仅作提示。沿用 [KindleFile](Sources/KindleCore/KindleFile.swift) 的记录边界与头校验。独立版本 8 选 KF8。旧头声明次头时校验记录序号、版本和正文范围，选 KF8 正文并保留主头的资源起点。无次头的受支持旧版选 MOBI6。显式损坏的次头报错，不能静默换版。同一混合文件只暴露一套书脊。
 2. **统一输入**　PublicationCore 定义包内原始输入协议。适配器返回只读描述、按序书脊、导航和按需章节。章节输入包含规范化节点、语言、样式引用、固有视口、版式、跨页约束和双向源映射。非线性条目可直接导航，顺读时按书脊规则跳过。MOBI6 缺少原生书脊时，按原分页边界生成可重复的条目标识。固定页与重排页允许混排。
 3. **资源边界**　源协议提供相对引用解析、受限字节读取、字体读取、链接解析及源位置双向转换。资源键含内容修订、所选版本、来源条目与规范资源 ID。EPUB 使用包内路径，KF8 使用流或资源记录，MOBI6 使用图片记录。布局器只看资源类型、尺寸和不透明键。导航与正文链接都转换为同一目标模型，外部 URL 单独交回宿主。
 4. **统一输出**　源适配器 → 样式化章节 → 排版快照 → 系统或 MVG 绘制。标记树节点与章节逻辑 UTF-16 之间建立投影，合成分隔符、插图和空白折叠保留亲和性。格式层负责恢复原文位置。布局与绘制均不解析文件偏移、Kindle 引用或 CFI。

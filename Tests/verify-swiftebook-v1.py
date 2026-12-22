@@ -70,6 +70,11 @@ def verify(folder, sdk, target):
     if [b.splitlines()[0] for b in blocks] != [f"// Module: {name}" for name in expected]:
         raise ValueError("Review SwiftEBook V1 module boundaries")
     *base, system, bridge, coordinator = blocks
+    # Compare the implemented subset before compiling the full design contract.
+    model = LIBRARIES / "SwiftEBook" / "Sources" / "PublicationCore" / "Publication.swift"
+    frozen_model = base[0].split("\n", 1)[1].split("public protocol EBookPublication:", 1)[0]
+    if model.read_text(encoding="utf-8").strip() != frozen_model.strip():
+        raise ValueError("PublicationCore differs from the frozen SwiftEBook V1 model")
     module("SwiftEBook", "\n".join(base))
     client = ROOT / "Tests" / "SwiftEBookV1Tests.swift"
     compile_swift("-parse-as-library", "-typecheck", client)

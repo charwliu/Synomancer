@@ -1,12 +1,12 @@
 import Foundation
 
 /// Shared INDX records carry a TAGX schema, IDXT entry offsets and optional CNCX strings.
-struct KindleIndex {
-    struct Entry {
-        let name: String
-        let tags: [Int: [Int]]
+public struct KindleIndex {
+    public struct Entry {
+        public let name: String
+        public let tags: [Int: [Int]]
 
-        func value(_ tag: Int) -> Int? { tags[tag]?.first }
+        public func value(_ tag: Int) -> Int? { tags[tag]?.first }
     }
 
     private struct Tag {
@@ -22,13 +22,13 @@ struct KindleIndex {
 
         init(_ header: Data, at start: Int) throws {
             guard header.count - start >= 12, header.kindleMatches("TAGX", at: start) else {
-                throw ReaderFailure.damagedKindleBook
+                throw KindleFailure.damagedKindleBook
             }
             let length = header.kindleUInt32(at: start + 4)
             controlCount = header.kindleUInt32(at: start + 8)
             guard (12...(header.count - start)).contains(length), (length - 12).isMultiple(of: 4),
                   (1...64).contains(controlCount), (length - 12) / 4 <= 256 else {
-                throw ReaderFailure.damagedKindleBook
+                throw KindleFailure.damagedKindleBook
             }
             var tags: [Tag] = []
             var control = 0
@@ -40,17 +40,17 @@ struct KindleIndex {
                 let number = Int(header[offset])
                 let width = Int(header[offset + 1])
                 let mask = Int(header[offset + 2])
-                guard control < controlCount, mask > 0, width > 0 else { throw ReaderFailure.damagedKindleBook }
+                guard control < controlCount, mask > 0, width > 0 else { throw KindleFailure.damagedKindleBook }
                 tags.append(Tag(number: number, width: width, mask: mask, control: control))
             }
             self.tags = tags
         }
 
         func decode(from bytes: Data, start: Int, end: Int, encoding: KindleFile.Encoding) throws -> Entry {
-            guard start < end else { throw ReaderFailure.damagedKindleBook }
+            guard start < end else { throw KindleFailure.damagedKindleBook }
             let nameStart = start + 1
             let controlStart = nameStart + Int(bytes[start])
-            guard controlStart + controlCount <= end else { throw ReaderFailure.damagedKindleBook }
+            guard controlStart + controlCount <= end else { throw KindleFailure.damagedKindleBook }
             let name = encoding.decode(bytes.subdata(in: nameStart..<controlStart))
             var cursor = controlStart + controlCount
             var counts: [(Tag, count: Int, byteCount: Bool)] = []
@@ -67,7 +67,7 @@ struct KindleIndex {
             }
             var values: [Int: [Int]] = [:]
             for (tag, count, isByteCount) in counts {
-                guard count <= end - cursor else { throw ReaderFailure.damagedKindleBook }
+                guard count <= end - cursor else { throw KindleFailure.damagedKindleBook }
                 var decoded: [Int] = []
                 if isByteCount {
                     let limit = cursor + count
@@ -88,54 +88,54 @@ struct KindleIndex {
     private static let entryLimit = 250_000
     private static let byteLimit = 48 * 1024 * 1024
 
-    let entries: [Entry]
-    let strings: [Int: String]
+    public let entries: [Entry]
+    public let strings: [Int: String]
 
-    init(at index: Int, in file: KindleFile) throws {
+    public init(at index: Int, in file: KindleFile) throws {
         let main = try file.record(at: index)
-        guard main.count >= 56, main.kindleMatches("INDX", at: 0) else { throw ReaderFailure.damagedKindleBook }
+        guard main.count >= 56, main.kindleMatches("INDX", at: 0) else { throw KindleFailure.damagedKindleBook }
         let headerOffset = main.kindleUInt32(at: 4)
         let tableCount = main.kindleUInt32(at: 24)
         let encoding = KindleFile.Encoding(rawValue: main.kindleUInt32(at: 28)) ?? file.encoding
         let total = main.kindleUInt32(at: 36)
         let stringCount = main.kindleUInt32(at: 52)
         guard (56...main.count).contains(headerOffset), index + 1 + tableCount + stringCount <= file.recordCount else {
-            throw ReaderFailure.damagedKindleBook
+            throw KindleFailure.damagedKindleBook
         }
-        guard total <= Self.entryLimit else { throw ReaderFailure.publicationResourceLimit }
+        guard total <= Self.entryLimit else { throw KindleFailure.publicationResourceLimit }
         let schema = try Schema(main, at: headerOffset)
         var entries: [Entry] = []
         entries.reserveCapacity(total)
         var remainingBytes = Self.byteLimit - main.count
         for table in 0..<tableCount {
             let bytes = try file.record(at: index + 1 + table)
-            guard bytes.count <= remainingBytes else { throw ReaderFailure.publicationResourceLimit }
+            guard bytes.count <= remainingBytes else { throw KindleFailure.publicationResourceLimit }
             remainingBytes -= bytes.count
-            guard bytes.count >= 28, bytes.kindleMatches("INDX", at: 0) else { throw ReaderFailure.damagedKindleBook }
+            guard bytes.count >= 28, bytes.kindleMatches("INDX", at: 0) else { throw KindleFailure.damagedKindleBook }
             let floor = bytes.kindleUInt32(at: 4)
             let idxt = bytes.kindleUInt32(at: 20)
             let count = bytes.kindleUInt32(at: 24)
             guard floor >= 28, floor <= idxt, bytes.kindleMatches("IDXT", at: idxt),
                   count <= (bytes.count - idxt - 4) / 2, count <= total - entries.count else {
-                throw ReaderFailure.damagedKindleBook
+                throw KindleFailure.damagedKindleBook
             }
             var start = count == 0 ? idxt : bytes.kindleUInt16(at: idxt + 4)
-            guard start >= floor else { throw ReaderFailure.damagedKindleBook }
+            guard start >= floor else { throw KindleFailure.damagedKindleBook }
             for entry in 0..<count {
                 if entry.isMultiple(of: 1024) { try Task.checkCancellation() }
                 let end = entry + 1 < count ? bytes.kindleUInt16(at: idxt + 4 + 2 * (entry + 1)) : idxt
-                guard end <= idxt else { throw ReaderFailure.damagedKindleBook }
+                guard end <= idxt else { throw KindleFailure.damagedKindleBook }
                 entries.append(try schema.decode(from: bytes, start: start, end: end, encoding: encoding))
                 start = end
             }
         }
-        guard entries.count == total else { throw ReaderFailure.damagedKindleBook }
+        guard entries.count == total else { throw KindleFailure.damagedKindleBook }
         self.entries = entries
 
         var strings: [Int: String] = [:]
         for record in 0..<stringCount {
             let bytes = try file.record(at: index + 1 + tableCount + record)
-            guard bytes.count <= min(0x10000, remainingBytes) else { throw ReaderFailure.publicationResourceLimit }
+            guard bytes.count <= min(0x10000, remainingBytes) else { throw KindleFailure.publicationResourceLimit }
             remainingBytes -= bytes.count
             var cursor = 0
             while cursor < bytes.count {
@@ -143,8 +143,8 @@ struct KindleIndex {
                 // Writers can pad the end of a CNCX record with zero bytes.
                 if bytes[cursor] == 0, bytes[cursor...].allSatisfy({ $0 == 0 }) { break }
                 let length = try Self.number(in: bytes, cursor: &cursor, end: bytes.count)
-                guard length <= bytes.count - cursor else { throw ReaderFailure.damagedKindleBook }
-                guard strings.count < Self.entryLimit else { throw ReaderFailure.publicationResourceLimit }
+                guard length <= bytes.count - cursor else { throw KindleFailure.damagedKindleBook }
+                guard strings.count < Self.entryLimit else { throw KindleFailure.publicationResourceLimit }
                 strings[key] = encoding.decode(bytes.subdata(in: cursor..<(cursor + length)))
                 cursor += length
             }
@@ -161,6 +161,6 @@ struct KindleIndex {
             number = (number << 7) | (byte & 0x7F)
             if byte & 0x80 != 0, number <= Int(UInt32.max) { return number }
         }
-        throw ReaderFailure.damagedKindleBook
+        throw KindleFailure.damagedKindleBook
     }
 }

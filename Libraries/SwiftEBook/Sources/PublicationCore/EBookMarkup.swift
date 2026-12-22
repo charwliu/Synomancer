@@ -1,41 +1,41 @@
 import Foundation
 import libxml2
 
-final class EBookMarkup: NSObject, XMLParserDelegate {
-    static let svgNamespace = "http://www.w3.org/2000/svg"
-    static let svgTextRoots: Set<String> = ["text", "flowroot"]
-    static let svgFlowBlocks: Set<String> = ["flowdiv", "flowpara", "flowregionbreak"]
-    static let svgFlowSpans: Set<String> = ["flowspan", "flowline"]
-    static let svgFlowRegions: Set<String> = ["flowregion", "flowregionexclude"]
+public final class EBookMarkup: NSObject, XMLParserDelegate {
+    public static let svgNamespace = "http://www.w3.org/2000/svg"
+    public static let svgTextRoots: Set<String> = ["text", "flowroot"]
+    public static let svgFlowBlocks: Set<String> = ["flowdiv", "flowpara", "flowregionbreak"]
+    public static let svgFlowSpans: Set<String> = ["flowspan", "flowline"]
+    public static let svgFlowRegions: Set<String> = ["flowregion", "flowregionexclude"]
 
-    struct StylesheetLink {
-        let href: String
-        let media: String?
+    public struct StylesheetLink {
+        public let href: String
+        public let media: String?
     }
 
-    final class Node {
-        enum Content {
+    public final class Node {
+        public enum Content {
             case text(String)
             case element(Node)
         }
 
-        let name: String
-        let namespace: String?
-        let attributes: [String: String]
-        var content: [Content] = []
-        fileprivate(set) var prologStylesheets: [StylesheetLink] = []
+        public let name: String
+        public let namespace: String?
+        public let attributes: [String: String]
+        public var content: [Content] = []
+        public fileprivate(set) var prologStylesheets: [StylesheetLink] = []
 
-        init(_ name: String, namespace: String?, attributes: [String: String]) {
+        public init(_ name: String, namespace: String?, attributes: [String: String]) {
             self.name = name
             self.namespace = namespace
             self.attributes = attributes
         }
 
-        var children: [Node] {
+        public var children: [Node] {
             content.compactMap { if case let .element(node) = $0 { node } else { nil } }
         }
 
-        func appendText(_ value: String) {
+        public func appendText(_ value: String) {
             if case .text = content.last, case .text(var text) = content.removeLast() {
                 text += value
                 content.append(.text(text))
@@ -44,12 +44,12 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
             }
         }
 
-        var label: String? {
+        public var label: String? {
             let normalized = rawText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return normalized.isEmpty ? nil : normalized
         }
 
-        var rawText: String {
+        public var rawText: String {
             var raw = ""
             appendText(to: &raw)
             return raw
@@ -68,11 +68,11 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
             }
         }
 
-        func child(_ name: String, namespace: String? = nil) -> Node? {
+        public func child(_ name: String, namespace: String? = nil) -> Node? {
             children.first { $0.name == name && (namespace == nil || $0.namespace == namespace) }
         }
 
-        func firstDescendant(where predicate: (Node) -> Bool) -> Node? {
+        public func firstDescendant(where predicate: (Node) -> Bool) -> Node? {
             if predicate(self) { return self }
             for child in children {
                 if let match = child.firstDescendant(where: predicate) { return match }
@@ -89,7 +89,7 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
     private var exceededLimit = false
     private var htmlParser: htmlParserCtxtPtr?
 
-    static func read(_ data: Data) throws -> Node {
+    public static func read(_ data: Data) throws -> Node {
         let parser = XMLParser(data: data)
         let delegate = EBookMarkup()
         parser.delegate = delegate
@@ -98,8 +98,8 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
         parser.externalEntityResolvingPolicy = .never
         let success = parser.parse()
         try Task.checkCancellation()
-        if delegate.exceededLimit { throw EPUBError.resourceLimit }
-        guard success, let root = delegate.root else { throw EPUBError.invalidPackage }
+        if delegate.exceededLimit { throw PublicationReadError.resourceLimit }
+        guard success, let root = delegate.root else { throw PublicationReadError.invalidPackage }
         if root.name == "svg", root.namespace == nil || root.namespace == svgNamespace {
             // XMLParser cannot parse a second document from within a delegate callback.
             root.prologStylesheets = delegate.stylesheetInstructions.compactMap(stylesheetLink)
@@ -107,10 +107,10 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
         return root
     }
 
-    static func readChapter(_ data: Data, mediaType: String) throws -> Node {
+    public static func readChapter(_ data: Data, mediaType: String) throws -> Node {
         if mediaType != "text/html" {
             do { return try read(data) }
-            catch EPUBError.invalidPackage where mediaType == "application/xhtml+xml" {
+            catch PublicationReadError.invalidPackage where mediaType == "application/xhtml+xml" {
                 // Older EPUBs can label HTML with unclosed tags or HTML entities as XHTML.
             }
         }
@@ -149,7 +149,7 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
         let context = Unmanaged.passUnretained(delegate).toOpaque()
         let encoding = String(data: data, encoding: .utf8) == nil ? XML_CHAR_ENCODING_NONE : XML_CHAR_ENCODING_UTF8
         guard let parser = htmlCreatePushParserCtxt(&callbacks, context, nil, 0, nil, encoding) else {
-            throw EPUBError.invalidPackage
+            throw PublicationReadError.invalidPackage
         }
         delegate.htmlParser = parser
         defer {
@@ -164,13 +164,13 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
                 try Task.checkCancellation()
                 let size = min(32 * 1024, bytes.count - offset)
                 _ = htmlParseChunk(parser, bytes.baseAddress?.advanced(by: offset), Int32(size), 0)
-                if delegate.exceededLimit { throw EPUBError.resourceLimit }
+                if delegate.exceededLimit { throw PublicationReadError.resourceLimit }
             }
         }
         _ = htmlParseChunk(parser, nil, 0, 1)
         try Task.checkCancellation()
-        if delegate.exceededLimit { throw EPUBError.resourceLimit }
-        guard let root = delegate.root else { throw EPUBError.invalidPackage }
+        if delegate.exceededLimit { throw PublicationReadError.resourceLimit }
+        guard let root = delegate.root else { throw PublicationReadError.invalidPackage }
         // An HTML DOM has a head even when the source omits it. Keep the old reader's body step.
         if root.name == "html", root.child("body") != nil, root.child("head") == nil {
             root.content.insert(.element(Node("head", namespace: nil, attributes: [:])), at: 0)
@@ -178,15 +178,15 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
         return root
     }
 
-    func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+    public func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
         namespaces[prefix, default: []].append(namespaceURI)
     }
 
-    func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
+    public func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
         _ = namespaces[prefix]?.popLast()
     }
 
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+    public func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName: String?, attributes attributeDict: [String: String]) {
         var attributes = attributeDict
         for (key, value) in attributeDict {
@@ -210,11 +210,11 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
         return true
     }
 
-    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+    public func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
         _ = stack.popLast()
     }
 
-    func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
+    public func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
         guard target == "xml-stylesheet", root == nil, stylesheetInstructions.count < 128,
               let data, data.utf8.count <= 8192, !Task.isCancelled else { return }
         stylesheetInstructions.append(data)
@@ -233,19 +233,19 @@ final class EBookMarkup: NSObject, XMLParserDelegate {
         return StylesheetLink(href: href, media: instruction.attributes["media"])
     }
 
-    func parser(_ parser: XMLParser, foundCharacters string: String) {
+    public func parser(_ parser: XMLParser, foundCharacters string: String) {
         stack.last?.appendText(string)
     }
 
-    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+    public func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
         if let text = String(data: CDATABlock, encoding: .utf8) { stack.last?.appendText(text) }
     }
 
-    func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
+    public func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
         parser.abortParsing()
     }
 
-    func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
+    public func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
         parser.abortParsing()
     }
 }
