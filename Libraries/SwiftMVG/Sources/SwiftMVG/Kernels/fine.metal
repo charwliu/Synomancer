@@ -471,7 +471,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
     for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
         uint2 coords = xy_uint + uint2(i, 0u);
         if ((coords.x < config.target_width) && (coords.y < config.target_height)) {
-            // SwiftMMVG returns premultiplied pixels for compositing and texture reuse.
+            // SwiftMVG returns premultiplied pixels for compositing and texture reuse.
             output.write(rgba[i], uint2(coords));
         }
     }

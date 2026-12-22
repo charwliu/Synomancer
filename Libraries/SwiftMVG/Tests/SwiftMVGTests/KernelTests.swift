@@ -1,7 +1,7 @@
 import Metal
 import XCTest
 
-@testable import SwiftMMVG
+@testable import SwiftMVG
 
 final class KernelTests: XCTestCase {
     func testComputePipelines() throws {

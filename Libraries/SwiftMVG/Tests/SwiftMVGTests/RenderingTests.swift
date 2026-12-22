@@ -1,7 +1,7 @@
 import Metal
 import XCTest
 
-@testable import SwiftMMVG
+@testable import SwiftMVG
 
 final class RenderingTests: XCTestCase {
     func pixel(_ image: MTLTexture, _ x: Int, _ y: Int) -> UInt32 {

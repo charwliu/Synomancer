@@ -1,13 +1,15 @@
-# SwiftMMVG
+# SwiftMVG
 
-独立 Swift 6 Package，支持 macOS 14 和 iOS 17 及以上。可在 Xcode 中添加本地包，也可以在宿主的 Package.swift 中使用 `.package(path: "Libraries/SwiftMMVG")` 并将产品 `SwiftMMVG` 加入目标依赖。运行需要 Metal 设备。
+MVG 代表 Metal Vector Graphics。
 
-[绘制与渲染接口设计](DESIGN.md) 说明第一、二阶段的可组合绘制列表、文字资源与异步瓦片接口，以及 EPUB、MMVGText 和 PDF 的后续接入计划。下文示例使用当前已实现的接口。
+独立 Swift 6 Package，支持 macOS 14 和 iOS 17 及以上。可在 Xcode 中添加本地包，也可以在宿主的 Package.swift 中使用 `.package(path: "Libraries/SwiftMVG")` 并将产品 `SwiftMVG` 加入目标依赖。运行需要 Metal 设备。
+
+[V1 绘制与渲染接口设计](DESIGN.md) 已冻结绘制列表、异步 Metal 瓦片渲染和 MVGText 的源代码契约，并列出 SVG、PDF 和 EPUB 的接入计划。下文示例使用当前已实现的接口。
 
 ## 绘制示例
 
 ```swift
-import SwiftMMVG
+import SwiftMVG
 
 let renderer = try VectorRenderer()
 var scene = Scene(background: .white)
@@ -48,9 +50,9 @@ Metal 计算内核及其着色器头文件来自 AlgorithmicTrading 的 Shaders�
 
 ```sh
 MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 \
-MMVG_TIGER="/path/to/AlgorithmicTrading/tiger.svg" \
-MMVG_PNG="$PWD/.build/tiger.png" swift test -c release
+MVG_TIGER="/path/to/AlgorithmicTrading/tiger.svg" \
+MVG_PNG="$PWD/.build/tiger.png" swift test -c release
 
-xcodebuild -scheme SwiftMMVG -configuration Release -destination 'generic/platform=iOS' \
+xcodebuild -scheme SwiftMVG -configuration Release -destination 'generic/platform=iOS' \
     -derivedDataPath "$PWD/.build/iOS" CODE_SIGNING_ALLOWED=NO build
 ```

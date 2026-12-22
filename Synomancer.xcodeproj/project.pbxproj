@@ -79,6 +79,7 @@
 		CD0000000000000000000007 /* CodeCheckService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; path = CodeCheckService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 		A60000000000000000000001 /* Project.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Project.xcconfig; path = Configurations/Project.xcconfig; sourceTree = SOURCE_ROOT; };
 		A60000000000000000000002 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = App.xcconfig; path = Configurations/App.xcconfig; sourceTree = SOURCE_ROOT; };
+		01ACBA6330DAA46E00120B45 /* DESIGN.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = DESIGN.md; sourceTree = "<group>"; };
 		B4D780AD9100000000000002 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
 		B4D780AD9100000000000003 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		F13203EA2AE21AB9965C5DB9 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
@@ -233,7 +234,7 @@
 				4A085615275778D7D6921621 /* Qwen3ASR */,
 				C77B7A8274FB60ADAF27AE15 /* ResearchHTTP */,
 				41E958EA21DF139C0602EBA7 /* StableDiffusion */,
-				B4D780AD9100000000000001 /* SwiftMMVG */,
+				B4D780AD9100000000000001 /* SwiftMVG */,
 				490CAFC45FCD79854087D41F /* Synogging */,
 			);
 			path = Libraries;
@@ -265,15 +266,16 @@
 			name = CodeCheckService;
 			sourceTree = "<group>";
 		};
-		B4D780AD9100000000000001 /* SwiftMMVG */ = {
+		B4D780AD9100000000000001 /* SwiftMVG */ = {
 			isa = PBXGroup;
 			children = (
+				01ACBA6330DAA46E00120B45 /* DESIGN.md */,
 				B4D780AD9100000000000002 /* Package.swift */,
 				B4D780AD9100000000000003 /* README.md */,
 				B4D780AD9100000000000004 /* Sources */,
 				B4D780AD9100000000000005 /* Tests */,
 			);
-			path = SwiftMMVG;
+			path = SwiftMVG;
 			sourceTree = "<group>";
 		};
 		8D83564A4B907B67433A4D92 /* BeanCountModel */ = {
@@ -518,7 +520,7 @@
 				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
 				A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */,
 				A1000000000000000000000C /* XCLocalSwiftPackageReference "Libraries/BeanCountTax" */,
-				A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/SwiftMMVG" */,
+				A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/SwiftMVG" */,
 				0137174D2C927D3100ABDBCB /* XCRemoteSwiftPackageReference "swift-async-algorithms" */,
 				01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */,
 				01DF0FED2C92CBBB00267DCC /* XCRemoteSwiftPackageReference "Alamofire" */,
@@ -815,9 +817,9 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/BeanCountTax;
 		};
-		A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/SwiftMMVG" */ = {
+		A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/SwiftMVG" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Libraries/SwiftMMVG;
+			relativePath = Libraries/SwiftMVG;
 		};
 /* End XCLocalSwiftPackageReference section */
 

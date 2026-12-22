@@ -3,7 +3,7 @@ import ImageIO
 import Metal
 import XCTest
 
-@testable import SwiftMMVG
+@testable import SwiftMVG
 
 final class PathTests: XCTestCase {
     func testSVGPath() throws {
@@ -48,7 +48,7 @@ final class PathTests: XCTestCase {
     // Optional external fixture. Parse only the attributes used by tiger.svg.
     func testTigerFixture() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let input = env["MMVG_TIGER"] else { throw XCTSkip("Set MMVG_TIGER to the original tiger.svg") }
+        guard let input = env["MVG_TIGER"] else { throw XCTSkip("Set MVG_TIGER to the original tiger.svg") }
         let reader = Tiger()
         let parser = XMLParser(data: try Data(contentsOf: URL(fileURLWithPath: input)))
         parser.delegate = reader
@@ -64,7 +64,7 @@ final class PathTests: XCTestCase {
         XCTAssertLessThan(painted, 990 * 1020)
         print("Tiger paths", reader.count, "nonempty pixels", painted, "arena", renderer.scratchBytes)
         func save(_ image: CGImage, suffix: String) throws {
-            guard let output = env["MMVG_PNG"] else { return }
+            guard let output = env["MVG_PNG"] else { return }
             var url = URL(fileURLWithPath: output)
             if !suffix.isEmpty {
                 url = url.deletingPathExtension().appendingPathExtension(suffix).appendingPathExtension("png")
