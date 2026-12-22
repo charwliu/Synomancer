@@ -1,0 +1,127 @@
+import Foundation
+
+/// ABI of Kernels/render_bindings.h. These offsets are byte addresses relative
+/// to buffer(0); the offsets inside Config refer to words within scene.
+struct Arena {
+    enum Slot: Int, CaseIterable {
+        case config, scene, reduced, reduced2, scan, monoids, pathBounds, drawReduced, drawMonoids
+        case info, clipInputs, clipElements, clipBics, clipBounds, drawBounds, bump, indirect
+        case headers, paths, lines, bins, tiles, counts, segments, blend, commands
+    }
+
+    struct Pass {
+        let name: String
+        let x, y: Int
+        let indirect: Bool
+        init(_ name: String, _ x: Int = 1, _ y: Int = 1, indirect: Bool = false) {
+            self.name = name
+            self.x = x
+            self.y = y
+            self.indirect = indirect
+        }
+    }
+
+    let offsets: [UInt32]
+    let config: [UInt32]
+    let length: Int
+    let passes: [Pass]
+    func offset(_ slot: Slot) -> Int { Int(offsets[slot.rawValue]) }
+
+    init(_ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1) throws {
+        let w = (width + 15) / 16
+        let h = (height + 15) / 16
+        let columns = (w + 15) / 16
+        let rows = (h + 15) / 16
+        // The binning kernel has 256 threadgroup-local bin slots.
+        guard columns * rows <= 256 else { throw VectorError.invalidSize }
+        let paths = e.draws.count
+        let groups = (paths + 255) / 256
+        let clips = e.clips
+        let tags = e.tags.count / 1024
+        let large = tags > 256
+        let reduced = large ? (tags + 255) / 256 * 256 : tags
+        let pathData = e.tags.count / 4
+        let drawTags = pathData + e.points.count
+        let drawData = drawTags + paths
+        let transforms = drawData + e.data.count
+        let styles = transforms + e.transforms.count
+        let scene = (styles + e.styles.count) * 4
+        let lines = max(4096, e.points.count * 4) * growth
+        let bins = max(4096, paths * min(16, columns * rows)) * growth
+        let tiles = max(4096, w * h * 2, paths * 8) * growth
+        let segments = max(4096, e.points.count * 4, w * h) * growth
+        let blend = max(4096, clips * 256) * growth
+        let commands = w * h * 64 + max(4096, paths * 16, w * h * 8) * growth
+        let sizes = [
+            22 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
+            paths * 16,
+            e.info * 4, clips * 8, clips * 32, (clips / 256) * 8, clips * 16, paths * 16, 32, 12,
+            groups * 256 * 8, groups * 256 * 32, lines * 24, (e.info + bins) * 4, tiles * 8, segments * 8,
+            segments * 24,
+            blend * 4, commands * 4,
+        ]
+        precondition(sizes.count == Slot.allCases.count)
+        var cursor = 256
+        var table = [UInt32]()
+        for size in sizes {
+            table.append(UInt32(cursor))
+            cursor += max(1, (size + 255) / 256) * 256
+            guard cursor <= 512 * 1024 * 1024 else { throw VectorError.capacityExceeded }
+        }
+        offsets = table
+        length = cursor
+        let color = try background.packed()
+        config = [
+            w, h, width, height, Int(color), paths, paths, clips, e.info, 0, pathData, drawTags, drawData,
+            transforms, styles, lines, bins, tiles, segments, segments, blend, commands,
+        ].map(UInt32.init)
+        var steps = [Pass("pathtag_reduce", tags)]
+        if large {
+            steps += [
+                Pass("pathtag_reduce2", reduced / 256), Pass("pathtag_scan1", reduced / 256),
+                Pass("pathtag_scan", tags),
+            ]
+        } else {
+            steps.append(Pass("pathtag_scan_small", tags))
+        }
+        steps += [
+            Pass("bbox_clear", groups), Pass("flatten", tags * 4), Pass("draw_reduce", groups),
+            Pass("draw_leaf", groups),
+        ]
+        if clips > 256 { steps.append(Pass("clip_reduce", (clips - 1) / 256)) }
+        if clips > 0 { steps.append(Pass("clip_leaf", (clips + 255) / 256)) }
+        steps += [
+            Pass("binning", groups), Pass("tile_alloc", groups), Pass("path_count_setup"),
+            Pass("path_count", indirect: true), Pass("backdrop_dyn", groups), Pass("coarse", columns, rows),
+            Pass("path_tiling_setup"), Pass("path_tiling", indirect: true), Pass("fine_area", w, h),
+        ]
+        passes = steps
+    }
+
+    func upload(_ e: Encoding, to buffer: UnsafeMutableRawPointer) {
+        var cursor = 0
+        func write<T>(_ words: [T]) {
+            words.withUnsafeBytes { bytes in
+                guard let source = bytes.baseAddress else { return }
+                buffer.advanced(by: cursor).copyMemory(from: source, byteCount: bytes.count)
+                cursor += bytes.count
+            }
+        }
+        write(offsets)
+        cursor = offset(.config)
+        write(config)
+        cursor = offset(.scene)
+        write(e.tags)
+        write(e.points)
+        write(e.draws)
+        write(e.data)
+        write(e.transforms)
+        write(e.styles)
+        precondition(cursor <= offset(.reduced))
+        // All other scratch slots are written by their producer kernels.
+        memset(buffer.advanced(by: offset(.bump)), 0, 32)
+        if e.tags.count > 256 * 1024 {
+            memset(buffer.advanced(by: offset(.reduced)), 0, offset(.reduced2) - offset(.reduced))
+        }
+    }
+}

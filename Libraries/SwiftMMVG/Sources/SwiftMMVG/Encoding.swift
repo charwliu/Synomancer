@@ -1,0 +1,211 @@
+import Foundation
+
+extension RGBA {
+    func packed() throws -> UInt32 {
+        func channel(_ x: Float) throws -> UInt32 {
+            guard x.isFinite else { throw VectorError.invalidPaint }
+            return UInt32((max(0, min(1, x)) * 255).rounded())
+        }
+        let a = value.w
+        guard (0...1).contains(a) else { throw VectorError.invalidPaint }
+        return try channel(value.x * a) | channel(value.y * a) << 8 | channel(value.z * a) << 16 | channel(a)
+            << 24
+    }
+}
+
+extension Point {
+    fileprivate var valid: Bool { x.isFinite && y.isFinite }
+    fileprivate var words: [UInt32] { [x.bitPattern, y.bitPattern] }
+}
+
+struct Encoding {
+    // All stream offsets are in UInt32 words. Only path tags are byte packed.
+    var tags: [UInt8] = []
+    var points: [UInt32] = []
+    var draws: [UInt32] = []
+    var data: [UInt32] = []
+    var transforms: [UInt32] = []
+    var styles: [UInt32] = []
+    var ramps: [UInt32] = []
+    var clips = 0
+    var info = 0
+    private var rampIDs: [Gradient: UInt32] = [:]
+    private var previous: Transform?
+
+    init(_ scene: Scene, images: [SIMD2<UInt32>]) throws {
+        var depth = 0
+        for draw in scene.draws {
+            if case .end = draw.operation {
+                guard depth > 0 else { throw VectorError.invalidClip }
+                tags.append(0x10)
+                draws.append(33)
+                clips += 1
+                depth -= 1
+                continue
+            }
+            let t = draw.transform
+            let determinant = t.x.x * t.y.y - t.y.x * t.x.y
+            guard t.x.valid, t.y.valid, t.origin.valid, determinant.isFinite, determinant != 0 else {
+                throw VectorError.invalidGeometry
+            }
+            if previous != t {
+                tags.append(0x20)
+                transforms += t.x.words + t.y.words + t.origin.words
+                previous = t
+            }
+            var flags: UInt32 = draw.rule == .evenOdd ? 0x4000_0000 : 0
+            if let stroke = draw.stroke {
+                guard stroke.width > 0, stroke.width.isFinite, (1...65504).contains(stroke.miterLimit) else {
+                    throw VectorError.invalidGeometry
+                }
+                flags =
+                    0x8000_0000 | stroke.join.rawValue << 28 | stroke.startCap.rawValue << 26 | stroke.endCap
+                    .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
+            }
+            let width = (draw.stroke?.width ?? 0).bitPattern
+            if styles.isEmpty || styles[styles.count - 2] != flags || styles.last != width {
+                tags.append(0x40)
+                styles += [flags, width]
+            }
+            let start = tags.count
+            try path(draw.path, stroke: draw.stroke != nil)
+            if tags.count == start, case .paint = draw.operation { continue }
+            tags.append(0x10)
+            switch draw.operation {
+            case .clip(let blend, let opacity):
+                guard (0...1).contains(opacity), depth < 255 else { throw VectorError.invalidClip }
+                depth += 1
+                clips += 1
+                // Two payload words and one info word for the clip's winding rule.
+                draws.append(73)
+                let mix = blend == .clip && opacity < 1 ? Blend.normal : blend
+                data += [(mix.rawValue << 8) | 3, opacity.bitPattern]
+            case .blur(let size, let radius, let sigma, let color):
+                guard size.valid, size.x > 0, size.y > 0, radius.isFinite, radius >= 0,
+                    sigma.isFinite, sigma > 0
+                else { throw VectorError.invalidGeometry }
+                draws.append(724)
+                data += [
+                    try color.packed(), size.x.bitPattern, size.y.bitPattern,
+                    min(radius, min(size.x, size.y) / 2).bitPattern, sigma.bitPattern,
+                ]
+            case .paint(let paint): try brush(paint, images: images)
+            case .end: break
+            }
+        }
+        guard depth == 0 else { throw VectorError.invalidClip }
+        // A transparent background-only draw runs through the same fine kernel.
+        if draws.isEmpty {
+            self = try Encoding.backgroundOnly()
+        }
+        info = draws.reduce(0) { $0 + Int(($1 >> 6) & 15) }
+        guard tags.count <= 1 << 24, draws.count <= 65536 else { throw VectorError.capacityExceeded }
+        tags += repeatElement(0, count: (1024 - tags.count % 1024) % 1024)
+    }
+
+    private static func backgroundOnly() throws -> Encoding {
+        var scene = Scene()
+        scene.fill(.rect(0, 0, 1, 1), with: .solid(.clear))
+        return try Encoding(scene, images: [])
+    }
+
+    private mutating func path(_ path: VectorPath, stroke: Bool) throws {
+        var first: Point?
+        var last = Point.zero
+        var tangent: Point?
+        func finish(closed: Bool) {
+            guard let origin = first, let direction = tangent else { return }
+            if (closed || !stroke) && last != origin {
+                tags.append(9)
+                points += origin.words
+            }
+            // flatten.metal expects a sentinel tangent after stroked contours.
+            if stroke {
+                tags.append(closed ? 9 : 10)
+                if !closed { points += origin.words }
+                points += direction.words
+            }
+            tags[tags.count - 1] |= 4
+            tangent = nil
+            last = origin
+        }
+        for command in path.commands {
+            let segment: [Point]
+            switch command {
+            case .move(let p):
+                finish(closed: false)
+                guard p.valid else { throw VectorError.invalidGeometry }
+                first = p
+                last = p
+                continue
+            case .close:
+                finish(closed: true)
+                continue
+            case .line(let p): segment = [p]
+            case .quad(let c, let p): segment = [c, p]
+            case .cubic(let c, let d, let p): segment = [c, d, p]
+            }
+            guard let first, segment.allSatisfy(\.valid) else { throw VectorError.invalidGeometry }
+            guard let direction = segment.first(where: { $0 != last }) else { continue }
+            if tangent == nil {
+                points += first.words
+                tangent = direction
+            }
+            tags.append(8 | UInt8(segment.count))
+            for p in segment { points += p.words }
+            last = segment[segment.count - 1]
+        }
+        finish(closed: false)
+    }
+
+    private mutating func ramp(_ gradient: Gradient) throws -> UInt32 {
+        if let id = rampIDs[gradient] { return id }
+        let stops = gradient.stops
+        guard !stops.isEmpty, rampIDs.count < 16384, stops.allSatisfy({ (0...1).contains($0.offset) }),
+            zip(stops, stops.dropFirst()).allSatisfy({ $0.offset <= $1.offset })
+        else {
+            throw VectorError.invalidPaint
+        }
+        let id = UInt32(rampIDs.count) << 2 | gradient.extend.rawValue
+        rampIDs[gradient] = id
+        var j = 0
+        for i in 0..<512 {
+            let x = Float(i) / 511
+            while j + 1 < stops.count, stops[j + 1].offset <= x { j += 1 }
+            let a = stops[j]
+            let b = stops[min(j + 1, stops.count - 1)]
+            let t = b.offset > a.offset ? max(0, (x - a.offset) / (b.offset - a.offset)) : 0
+            let v = a.color.value + (b.color.value - a.color.value) * t
+            ramps.append(try RGBA(v.x, v.y, v.z, v.w).packed())
+        }
+        return id
+    }
+
+    private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>]) throws {
+        switch paint {
+        case .solid(let color):
+            draws.append(68)
+            data.append(try color.packed())
+        case .linear(let g, let a, let b):
+            guard a.valid, b.valid, a != b else { throw VectorError.invalidPaint }
+            draws.append(276)
+            data += [try ramp(g)] + a.words + b.words
+        case .radial(let g, let c, let r):
+            guard c.valid, r.isFinite, r > 1 / 4096.0 else { throw VectorError.invalidPaint }
+            draws.append(668)
+            data += [try ramp(g)] + c.words + c.words + [0, r.bitPattern]
+        case .sweep(let g, let c, let a, let b):
+            guard c.valid, a.isFinite, b.isFinite, a != b else { throw VectorError.invalidPaint }
+            draws.append(596)
+            data += [try ramp(g)] + c.words + [(a / (2 * .pi)).bitPattern, (b / (2 * .pi)).bitPattern]
+        case .image(let index, let alpha, let mode):
+            guard images.indices.contains(index), (0...1).contains(alpha) else {
+                throw VectorError.invalidPaint
+            }
+            let size = images[index]
+            let sampling = 0x8000_5000 | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
+            draws.append(652)
+            data += [0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
+        }
+    }
+}
