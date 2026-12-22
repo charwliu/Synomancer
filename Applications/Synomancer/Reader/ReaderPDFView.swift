@@ -714,6 +714,7 @@ struct ReaderPDFView: View {
     @State private var document: PDFDocument?
     @State private var loadFailed = false
     @State private var waitingForFirstFrame = false
+    @State private var retryOpening: (() -> Void)?
     @State private var chapterTitles: ReaderPDFChapterTitles?
     @State private var pageIndex = 0
     @State private var scrollGeometry = ReaderPDFScrollGeometry()
@@ -3388,7 +3389,18 @@ struct ReaderPDFView: View {
                         }
                     }
                     #endif
-                    .overlay { if waitingForFirstFrame { openingBackground.transition(.identity) } }
+                    .overlay {
+                        if waitingForFirstFrame {
+                            openingBackground.transition(.identity).overlay {
+                                if let retryOpening {
+                                    VStack {
+                                        Text("Could not display the requested PDF page.")
+                                        Button("Try Again", action: retryOpening)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     .onAppear { pdfView.observePositionScroll(true) }
                     .onDisappear { pdfView.observePositionScroll(false) }
             }
@@ -10131,33 +10143,43 @@ struct ReaderPDFView: View {
         } else {
             readingTarget = .page(page, region: region)
         }
-        waitingForFirstFrame = openingDocument
-        let reveal: (() -> Void)? = openingDocument ? {
-            if pdfView.document === document { waitingForFirstFrame = false }
-        } : nil
-        pdfView.restoreReadingTarget(readingTarget, firstFrameReady: reveal) { result in
+        func restoreOpening() {
             guard pdfView.document === document else { return }
-            #if os(macOS)
-            if let previewID {
-                // PDFKit can report the page visible before its new tiles have been painted.
-                releaseRevisionPreview(previewID, after: result == .visible ? .milliseconds(140) : .zero)
-            }
-            #endif
-            guard result == .visible else { return }
-            #if os(macOS)
-            if viewportIndex == nil {
-                pdfView.alignRestoredPage(page, at: point)
-            }
-            #endif
-            storeCurrentPage()
-            if !keepingViewport { followReadingChapter(displayedLocation(capturingPoint: true)) }
-            if let pane { pane.focus.scheduleSync(from: pane.focus.side) }
-            let restoredPoint = viewportIndex == nil ? (region == nil ? nil : point) : pdfView.readingPagePoint(on: page)
-            if let index, revision?.id == sourceBook.pdfRevisionID,
-               let displayed = pageLocation(at: index, in: document, point: restoredPoint) {
-                onPositionRestored?(displayed)
+            pdfView.cancelReadingRestore()
+            retryOpening = nil
+            waitingForFirstFrame = openingDocument
+            let reveal: (() -> Void)? = openingDocument ? {
+                if pdfView.document === document { waitingForFirstFrame = false }
+            } : nil
+            pdfView.restoreReadingTarget(readingTarget, firstFrameReady: reveal) { result in
+                guard pdfView.document === document else { return }
+                #if os(macOS)
+                if let previewID {
+                    // PDFKit can report the page visible before its new tiles have been painted.
+                    releaseRevisionPreview(previewID, after: result == .visible ? .milliseconds(140) : .zero)
+                }
+                #endif
+                if openingDocument, result == .unavailable {
+                    retryOpening = restoreOpening
+                    return
+                }
+                guard result == .visible else { return }
+                #if os(macOS)
+                if viewportIndex == nil {
+                    pdfView.alignRestoredPage(page, at: point)
+                }
+                #endif
+                storeCurrentPage()
+                if !keepingViewport { followReadingChapter(displayedLocation(capturingPoint: true)) }
+                if let pane { pane.focus.scheduleSync(from: pane.focus.side) }
+                let restoredPoint = viewportIndex == nil ? (region == nil ? nil : point) : pdfView.readingPagePoint(on: page)
+                if let index, revision?.id == sourceBook.pdfRevisionID,
+                   let displayed = pageLocation(at: index, in: document, point: restoredPoint) {
+                    onPositionRestored?(displayed)
+                }
             }
         }
+        restoreOpening()
     }
 
     #if os(macOS)

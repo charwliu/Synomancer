@@ -124,6 +124,8 @@ final class ReaderPDFPageBuffer {
 
     func cancelRequest() {
         generation &+= 1
+        for queued in metalQueue { queued.resume.resume(returning: false) }
+        metalQueue.removeAll()
         releasePrepared()
         recovering = nil
         requestedPage = nil
@@ -138,9 +140,23 @@ final class ReaderPDFPageBuffer {
         cancelRefresh()
     }
 
-    private func discardRecovery() {
+    private var spare: ReaderPDFMetalCanvas?
+    private(set) var reusedCanvases = 0
+
+    private func recycle(_ canvas: ReaderPDFMetalCanvas?) {
+        guard let canvas else { return }
+        guard !scheduler.constrained, canvas.park() else { canvas.retire(); return }
+        spare?.retire()
+        spare = canvas
+    }
+
+    private func discardRecovery(recycleCanvas: Bool = false) {
         if let recovery {
             self.recovery = nil
+            if recycleCanvas {
+                recycle(recovery.spread.canvas)
+                recovery.spread.canvas = nil
+            }
             retire(recovery.spread)
         }
     }
@@ -156,6 +172,7 @@ final class ReaderPDFPageBuffer {
     }
 
     private func retire(_ spread: Spread, preservingRefresh: Bool = false) {
+        dropQueued(spread)
         spread.clearCanvas()
         if !preservingRefresh { cancelRefresh(spread) }
         if let id = spread.ticket, id == pendingPresentation {
@@ -194,6 +211,8 @@ final class ReaderPDFPageBuffer {
             ? Set(visible.values.flatMap { $0.displayed ?? [] }) : []
         // Teardown and permission changes must never reattach old content.
         discardRecovery()
+        spare?.retire()
+        spare = nil
         cancelRequest()
         cancelPrefetch()
         discardBack()
@@ -206,6 +225,8 @@ final class ReaderPDFPageBuffer {
     private var preview: Spread?
 
     func discardBack() {
+        if let preview { dropQueued(preview) }
+        preview?.ticket = nil
         preview?.cancelSubmission()
         preview = nil
         staged = nil
@@ -960,45 +981,58 @@ final class ReaderPDFPageBuffer {
         else { retire(prior); return }
         let recoveryID = UUID()
         recovering = recoveryID
-        CATransaction.setCompletionBlock { [weak self] in
-            Task { @MainActor in
-                guard let self, self.recovering == recoveryID else { return }
-                self.recovering = nil
-            }
+        let finish: @MainActor @Sendable (ReaderPDFPreparation) -> Void = { [weak self] _ in
+            guard let self, self.recovering == recoveryID else { return }
+            self.recovering = nil
         }
         recovery.restore()
-        // Restore the anchor even when edits make the old pixels unusable.
         guard let host = view.documentView, view.currentSelection == nil,
-              let plans = markPlans(pages, document: document) else { retire(prior); return }
-        if Set(plans.values.map(\.key)) != prior.marks || prior.layers.count != pages.count ||
-            !zip(prior.layers, pages).allSatisfy({ intact($0, spec: $1, plan: plans[$1]) }) {
-            stage(pages, in: view)
+              let plans = markPlans(pages, document: document) else {
             retire(prior)
-            guard backTicket != nil else { return }
-            primary = Spread()
-            visible = [group.lowerBound: primary]
-            CATransaction.begin()
-            exchange(primary, in: view)
-            CATransaction.commit()
+            finish(.failed)
             return
         }
-        #if os(macOS)
-        guard let root = host.layer else { retire(prior); return }
-        #else
-        let root = host.layer
-        #endif
-        prior.layers.forEach { $0.host = root }
-        guard align(prior.layers, pages: pages, in: view) else { retire(prior); return }
-        primary = prior
-        visible = [group.lowerBound: prior]
+        let oldFrames = prior.layers.map(\.frame)
+        if let root = host.layer as CALayer?, let canvas = prior.canvas,
+           Set(plans.values.map(\.key)) == prior.marks, prior.layers.count == pages.count,
+           zip(prior.layers, pages).allSatisfy({ intact($0, spec: $1, plan: plans[$1]) }) {
+            prior.layers.forEach { $0.host = root }
+            if align(prior.layers, pages: pages, in: view),
+               canvas.follow(from: oldFrames, to: prior.layers.map(\.frame), host: root) {
+                primary = prior
+                visible = [group.lowerBound: prior]
+                // This front has already presented. Only its transform changed.
+                CATransaction.setCompletionBlock { Task { @MainActor in finish(.ready) } }
+                return
+            }
+        }
+        // A replacement has no presentation evidence yet. Hold the recovery
+        // gate through Metal confirmation, without recording another jump.
+        stage(pages, in: view)
+        retire(prior)
+        guard backTicket != nil else { finish(.failed); return }
+        primary = Spread()
+        visible = [group.lowerBound: primary]
+        CATransaction.begin()
+        exchange(primary, in: view, target: document.page(at: index), confirmation: finish)
+        CATransaction.commit()
     }
 
-    private var metalQueue: [CheckedContinuation<Void, Never>] = []
+    private struct Submission {
+        let group: ObjectIdentifier
+        let resume: CheckedContinuation<Bool, Never>
+    }
+    private var metalQueue: [Submission] = []
+    private func dropQueued(_ spread: Spread) {
+        if let index = metalQueue.firstIndex(where: { $0.group == ObjectIdentifier(spread) }) {
+            metalQueue.remove(at: index).resume.resume(returning: false)
+        }
+    }
     private var acquiringMetal = false
 
     private func releaseMetalSlot() {
         if metalQueue.isEmpty { acquiringMetal = false }
-        else { metalQueue.removeFirst().resume() }
+        else { metalQueue.removeFirst().resume.resume(returning: true) }
     }
 
     /// Publish a complete group while retaining the last Metal front. A
@@ -1007,7 +1041,18 @@ final class ReaderPDFPageBuffer {
         guard ReaderPDFSurface.metalEnabled, let ticket = spread.ticket else { return }
         let token = generation
         if acquiringMetal {
-            await withCheckedContinuation { metalQueue.append($0) }
+            // Keep the latest plan per spread. A landing or gesture may
+            // overtake background rows, but must never drop a different row.
+            let admitted = await withCheckedContinuation { (resume: CheckedContinuation<Bool, Never>) in
+                dropQueued(spread)
+                let item = Submission(group: ObjectIdentifier(spread), resume: resume)
+                if ticket == pendingPresentation || spread === preview || spread === primary {
+                    metalQueue.insert(item, at: 0)
+                } else {
+                    metalQueue.append(item)
+                }
+            }
+            guard admitted else { return }
         }
         acquiringMetal = true
         defer { releaseMetalSlot() }
@@ -1036,6 +1081,7 @@ final class ReaderPDFPageBuffer {
                                      overlay: true))
             }
         }
+        let extent = bounds
         // Far-apart tiles of a zoomed spread can span a huge transparent
         // gutter. Bound the drawable to what the viewport can expose.
         if (bounds.width * scale) * (bounds.height * scale) > 16_777_216 ||
@@ -1066,7 +1112,16 @@ final class ReaderPDFPageBuffer {
             if spread.pending == nil {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                spread.pending = ReaderPDFMetalCanvas(window: window, host: root, frame: bounds, scale: scale)
+                if let spare, !scheduler.constrained,
+                   spare.reuse(window: window, host: root, frame: bounds, scale: scale) {
+                    spread.pending = spare
+                    reusedCanvases += 1
+                } else {
+                    spare?.retire()
+                    spread.pending = ReaderPDFMetalCanvas(window: window, host: root, frame: bounds, scale: scale)
+                }
+                spare = nil
+                spread.pending?.recordCrop(in: extent)
                 await withCheckedContinuation { (attached: CheckedContinuation<Void, Never>) in
                     CATransaction.setCompletionBlock { attached.resume() }
                     CATransaction.commit()
@@ -1148,14 +1203,14 @@ final class ReaderPDFPageBuffer {
                 }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                spread.canvas?.retire()
+                self.recycle(spread.canvas)
                 spread.submitting = false
                 spread.canvas = canvas
                 spread.pending = nil
                 CATransaction.commit()
                 os_signpost(.event, log: readerPDFRenderLog, name: "MetalTakeover", "layers=%d", frames.count)
                 accepted = true
-                if pending { self.discardRecovery() }
+                if pending { self.discardRecovery(recycleCanvas: true) }
                 os_signpost(.event, log: readerPDFRenderLog, name: "LayerTakeover", "layers=%d", frames.count)
                 if pending && spread === self.primary {
                     // The recovery spread held its full reservation during the
@@ -1243,11 +1298,13 @@ final class ReaderPDFPageBuffer {
             return
         }
         let original = spread.layers.map(\.frame)
+        let viewport = view.documentView?.convert(view.bounds, from: view) ?? .zero
         if spread.displayed == keys, spread.marks == Set(plans.values.map(\.key)),
            zip(spread.layers, keys).allSatisfy({ intact($0, spec: $1, plan: plans[$1]) }),
            align(spread.layers, pages: keys, in: view),
            spread.submitting || spread.canvas?.follow(from: original, to: spread.layers.map(\.frame),
-                                                         host: spread.layers.first?.host) == true {
+                                                         host: spread.layers.first?.host) == true &&
+                spread.canvas?.covers(viewport.intersection(spread.layers.reduce(CGRect.null) { $0.union($1.frame) })) == true {
             cancelRefresh(spread)
             return
         }

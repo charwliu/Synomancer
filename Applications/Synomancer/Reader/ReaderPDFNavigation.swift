@@ -2025,7 +2025,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         if !followsFit { clearContinuousReadingStep() }
         #endif
         guard let document, target.page.document === document else {
-            firstFrameReady?()
             finished(.unavailable)
             return
         }
@@ -2429,7 +2428,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
         restore.trace?.finish(result == .visible ? .confirmed : (result == .cancelled ? .cancelled : .failed))
         restore.finish(result)
-        restore.firstFrameReady?()
+        if result != .unavailable { restore.firstFrameReady?() }
     }
 
     func fit(_ mode: ReaderPDFFitMode) {

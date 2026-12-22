@@ -3997,6 +3997,13 @@ struct ReaderLibraryTests {
         view.fit(.width)
         let page = document.page(at: min(document.pageCount - 1, 18))!
         var reveals = 0
+        let otherDocument = try expect(PDFDocument(url: url))
+        let invalidPage = try expect(otherDocument.page(at: 0))
+        var rejected = false
+        view.restoreReadingTarget(.page(invalidPage, region: nil), firstFrameReady: { reveals += 1 }) {
+            rejected = $0 == .unavailable
+        }
+        guard rejected, reveals == 0 else { throw CocoaError(.fileReadUnknown) }
         view.restoreReadingTarget(.page(page, region: nil), firstFrameReady: { reveals += 1 }) { _ in
             preconditionFailure("Silent cancellation must not report a restored location")
         }
@@ -4119,6 +4126,12 @@ struct ReaderLibraryTests {
         do {
             let renderer = buffer
             view.go(toAdjacentReaderPage: first, viewport: nil)
+            // A staged tile is not a confirmed rollback front. Await the
+            // actual drawable before injecting a fault into the next spread.
+            guard await buffer.presentOpening(first, in: view, viewport: nil) else {
+                print("Could not establish the initial Metal spread")
+                exit(EXIT_FAILURE)
+            }
             let front = layers()
             let clip = try expect(view.documentView?.enclosingScrollView?.contentView)
             let origin = clip.bounds.origin
@@ -4135,8 +4148,12 @@ struct ReaderLibraryTests {
             CATransaction.flush()
             let rollbackDeadline = ContinuousClock.now + .seconds(5)
             while buffer.defersPosition && ContinuousClock.now < rollbackDeadline { await Task.yield() }
-            precondition(renderer.metrics.failures == failed + 1 && layers() == front)
-            precondition(view.readingCurrentPage === first && clip.bounds.origin == origin)
+            guard !buffer.defersPosition, renderer.metrics.failures == failed + 1,
+                  layers() == front, view.readingCurrentPage === first, clip.bounds.origin == origin else {
+                print("PDF rollback failed", renderer.metrics, "front restored", layers() == front,
+                      "origin", origin, "actual", clip.bounds.origin, "pending", buffer.defersPosition)
+                exit(EXIT_FAILURE)
+            }
         }
         buffer.setEnabled(false)
         buffer.present(first, in: view, viewport: nil)

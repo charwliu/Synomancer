@@ -228,6 +228,7 @@ final class ReaderPDFMetalPresenter: NSObject {
     private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     private let fixedExperiment: Bool
     private var deadlines: [UInt64: Task<Void, Never>] = [:]
+    var onPressure: (() -> Void)?
     var onRetire: (Int) -> Void = { _ in }
     var onDiscard: (UInt64) -> Void = { _ in }
 
@@ -262,9 +263,17 @@ final class ReaderPDFMetalPresenter: NSObject {
         }
         #endif
         pressure.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.budget.resetCadence() }
+            MainActor.assumeIsolated {
+                self?.budget.resetCadence()
+                self?.onPressure?()
+            }
         }
         pressure.resume()
+    }
+
+    func idle(in target: ReaderPDFWindow) -> Bool {
+        window === target && !budget.retired && !acquiring && waiter == nil &&
+            deadlines.isEmpty && budget.outstanding.isEmpty && budget.reservation == nil
     }
 
     private func wake() {
@@ -465,6 +474,8 @@ final class ReaderPDFMetalCanvas {
     }
     private let presenter: ReaderPDFMetalPresenter
     private let layer = CAMetalLayer()
+    private weak var originalHost: CALayer?
+    private var unitCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var result: CheckedContinuation<Bool, Never>?
     private var retired = false
     private var task: Task<Void, Never>?
@@ -475,6 +486,7 @@ final class ReaderPDFMetalCanvas {
         let size = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
         guard size.width > 0, size.height > 0, size.width <= 16384, size.height <= 16384,
               size.width * size.height <= 16_777_216 else { return nil }
+        originalHost = host
         layer.device = pipeline.queue.device
         layer.maximumDrawableCount = 3
         layer.pixelFormat = .bgra8Unorm
@@ -518,7 +530,48 @@ final class ReaderPDFMetalCanvas {
         return CGPoint(x: dx, y: dy)
     }
 
-    func resize(to frame: CGRect) {
+    // A viewport keeps at most one detached, fully settled back canvas.
+    // Never attach a previous document's pixels to a different host.
+    func park() -> Bool {
+        guard presented, !retired, result == nil, layer.superlayer != nil else { return false }
+        presenter.onPressure = { [weak self] in self?.retire() }
+        layer.removeFromSuperlayer()
+        layer.contents = nil
+        presented = false
+        task = nil
+        return true
+    }
+
+    func reuse(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat) -> Bool {
+        guard !retired, !presented, layer.superlayer == nil, originalHost === host,
+              presenter.idle(in: window), layer.contentsScale == scale,
+              layer.drawableSize == CGSize(width: (frame.width * scale).rounded(),
+                                           height: (frame.height * scale).rounded()) else { return false }
+        presenter.onPressure = nil
+        presenter.invalidate()
+        layer.frame = frame
+        host.addSublayer(layer)
+        return true
+    }
+
+    static func mapped(_ rect: CGRect, from source: CGRect, to target: CGRect) -> CGRect {
+        guard !source.isEmpty, !target.isEmpty else { return .zero }
+        let x = target.width / source.width, y = target.height / source.height
+        return CGRect(x: target.minX + (rect.minX - source.minX) * x,
+                      y: target.minY + (rect.minY - source.minY) * y,
+                      width: rect.width * x, height: rect.height * y)
+    }
+
+    func recordCrop(in extent: CGRect) {
+        unitCrop = Self.mapped(layer.frame, from: extent, to: CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
+    func covers(_ rect: CGRect) -> Bool {
+        rect.isEmpty || layer.frame.insetBy(dx: -0.001, dy: -0.001).contains(rect)
+    }
+
+    func resize(to extent: CGRect) {
+        let frame = Self.mapped(unitCrop, from: CGRect(x: 0, y: 0, width: 1, height: 1), to: extent)
         guard presented, !retired, !frame.isEmpty else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

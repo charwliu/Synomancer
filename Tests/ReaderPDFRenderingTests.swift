@@ -100,6 +100,8 @@ struct ReaderPDFRenderingTests {
         let hits = reader.metrics.hits - baseline.hits
         print("Three windows at 282%, warm pre-render hits", hits, "of 100")
         print("Confirmed Metal frames", metalFrames, "of 100")
+        print("Three-window foreground canvas reuses", reader.reusedCanvases)
+        try requireWindow(reader.reusedCanvases > 0)
         if metalFrames != 100 { throw CancellationError() }
         guard hits >= 90 else { throw CancellationError() }
     }
@@ -168,6 +170,12 @@ struct ReaderPDFRenderingTests {
     @MainActor
     static func main() async throws {
         checkPresentationBudget()
+        let source = CGRect(x: -100, y: 40, width: 8000, height: 4000)
+        let crop = CGRect(x: 1900, y: 1040, width: 2000, height: 1000)
+        let zoom = CGRect(x: 50, y: -20, width: 4000, height: 2000)
+        let scaled = ReaderPDFMetalCanvas.mapped(crop, from: source, to: zoom)
+        try requireWindow(scaled == CGRect(x: 1050, y: 480, width: 1000, height: 500))
+        try requireWindow(ReaderPDFMetalCanvas.mapped(scaled, from: zoom, to: source) == crop)
         #if !targetEnvironment(simulator)
         try await ReaderPDFMetalTests.checkCanvas()
         #endif
@@ -1037,7 +1045,7 @@ struct ReaderPDFRenderingTests {
         try requireWindow(!buffer.defersPosition && buffer.metrics.mandatory == beforeWidget.mandatory + 1)
         try requireWindow(buffer.metrics.failures == beforeWidget.failures && buffer.metrics.hits == beforeWidget.hits)
         last.removeAnnotation(widget)
-        // A submitted B is not the rollback target until CA confirms it.
+        // A submitted B is not the rollback target until Metal confirms it.
         let middle = document.page(at: 2)!
         let distant = document.page(at: 4)!
         for fault in ["cancel", "widget", "detach", "overlay", "modified"] {
@@ -1083,6 +1091,8 @@ struct ReaderPDFRenderingTests {
             try requireWindow(!buffer.defersPosition && view.currentPage === first)
             if fault == "modified" {
                 try requireWindow(layers().count == 2 && layers() != stableFront)
+                let recovered = view.documentView?.layer?.sublayers?.filter { $0.name == "ReaderPDFMetalSpread" }
+                try requireWindow(recovered?.count == 1 && recovered?.first?.isHidden == false)
             } else {
                 try requireWindow(layers() == stableFront)
             }
@@ -1198,7 +1208,17 @@ struct ReaderPDFRenderingTests {
         rightPage.removeAnnotation(mark)
         buffer.refreshVisible(first, in: view)
         try requireWindow(layers().allSatisfy { $0.ink == nil })
+        // Replacing two rows while other rows wait must not starve them.
+        func canvasCount() -> Int {
+            view.documentView?.layer?.sublayers?.filter { $0.name == "ReaderPDFMetalSpread" }.count ?? 0
+        }
+        let drain = ContinuousClock.now + .seconds(5)
+        while canvasCount() != groups.count && ContinuousClock.now < drain {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try requireWindow(canvasCount() == groups.count, "Missing Metal canvas after rapid row replacement")
         buffer.suspend()
+        try requireWindow(canvasCount() == 0, "Detached viewport retained a canvas")
         try requireWindow(layers().isEmpty)
         buffer.refreshVisible(first, in: view)
         buffer.setEnabled(false)
@@ -1295,6 +1315,8 @@ extension ReaderPDFRenderingTests {
             try requireWindow(shown && count() == 2)
             await Task.yield()
         }
+        print("iPad canvas reuses", buffer.reusedCanvases)
+        try requireWindow(buffer.reusedCanvases > 0)
         buffer.suspend()
         try requireWindow(count() == 0)
         buffer.refreshVisible(document.page(at: 0)!, in: view)
