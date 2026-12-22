@@ -2,7 +2,7 @@
 
 独立 Swift 6 Package，支持 macOS 14 和 iOS 17 及以上。可在 Xcode 中添加本地包，也可以在宿主的 Package.swift 中使用 `.package(path: "Libraries/SwiftMMVG")` 并将产品 `SwiftMMVG` 加入目标依赖。运行需要 Metal 设备。
 
-[第一、二阶段接口设计](DESIGN.md) 描述计划中的绘制上下文、不可变绘制列表、瓦片渲染和异步 Metal 提交。下文示例使用当前已实现的接口。
+[绘制与渲染接口设计](DESIGN.md) 说明第一、二阶段的可组合绘制列表、文字资源与异步瓦片接口，以及 EPUB、MMVGText 和 PDF 的后续接入计划。下文示例使用当前已实现的接口。
 
 ## 绘制示例
 
