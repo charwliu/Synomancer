@@ -1,3 +1,4 @@
+import EBookStyles
 import CoreText
 import ImageIO
 import UniformTypeIdentifiers

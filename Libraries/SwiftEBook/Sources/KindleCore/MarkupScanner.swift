@@ -1,27 +1,27 @@
 import Foundation
 
 /// Locates markup and verbatim text in the input byte stream without rewriting it.
-struct ReaderMarkupScanner {
-    struct Tag {
-        let name: String
-        let range: Range<Int>
-        let closing: Bool
-        let opaque: Bool
-        let attributes: [String: String]
-        var verbatimText: Range<Int>? = nil
+public struct MarkupScanner {
+    public struct Tag {
+        public let name: String
+        public let range: Range<Int>
+        public let closing: Bool
+        public let opaque: Bool
+        public let attributes: [String: String]
+        public var verbatimText: Range<Int>? = nil
     }
 
-    let bytes: UnsafeBufferPointer<UInt8>
-    let links: Bool
+    public let bytes: UnsafeBufferPointer<UInt8>
+    public let links: Bool
     private var cursor = 0
     private var nextCancellationCheck = 0
 
-    init(bytes: UnsafeBufferPointer<UInt8>, links: Bool) {
+    public init(bytes: UnsafeBufferPointer<UInt8>, links: Bool) {
         self.bytes = bytes
         self.links = links
     }
 
-    mutating func next() throws -> Tag? {
+    public mutating func next() throws -> Tag? {
         while cursor < bytes.count {
             try checkCancellation()
             let start = cursor

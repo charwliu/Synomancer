@@ -1,9 +1,12 @@
+import EBookStyles
+import PublicationCore
+import KindleCore
 import Foundation
 import libxml2
 
 /// Maps DOM text-node UTF-16 boundaries to the bytes of a reconstructed KF8 chapter.
 /// The map is accepted only when the body read from the original bytes agrees with the parsed DOM.
-struct KF8TextSource: Sendable {
+public struct KF8TextSource: ByteSource {
     private struct Run: Sendable {
         let path: [Int]
         let textStart: Int
@@ -24,7 +27,7 @@ struct KF8TextSource: Sendable {
     private let runs: [Run]
     private let paths: [[Int]: Range<Int>]
 
-    static func read(bodyIn root: EBookMarkup.Node, bytes data: Data,
+    public static func read(bodyIn root: EBookMarkup.Node, bytes data: Data,
                      encoding: KindleFile.Encoding) throws -> Self? {
         guard root.name == "html", let bodyIndex = root.children.firstIndex(where: { $0.name == "body" }) else { return nil }
         let body = root.children[bodyIndex]
@@ -74,7 +77,7 @@ struct KF8TextSource: Sendable {
         }
     }
 
-    func byte(at point: EBookPoint, affinity: EBookAffinity) -> Int? {
+    public func byte(at point: EBookPoint, affinity: TextAffinity) -> Int? {
         guard let indices = paths[point.path], !indices.isEmpty else { return nil }
         let next = first(in: indices) {
             runs[$0].textEnd > point.offset || (affinity == .before && runs[$0].textEnd == point.offset)
@@ -85,7 +88,7 @@ struct KF8TextSource: Sendable {
         return run.byteStart + offset / run.textStride * run.byteStride
     }
 
-    func point(at byte: Int, affinity: EBookAffinity) -> EBookPoint? {
+    public func point(at byte: Int, affinity: TextAffinity) -> EBookPoint? {
         guard !runs.isEmpty else { return nil }
         let next = first(in: runs.indices) {
             runs[$0].byteEnd > byte || (affinity == .before && runs[$0].byteEnd == byte)
@@ -109,7 +112,7 @@ struct KF8TextSource: Sendable {
     }
 
     private static func bodyParts(in bytes: UnsafeBufferPointer<UInt8>) throws -> [Part]? {
-        var scanner = ReaderMarkupScanner(bytes: bytes, links: false)
+        var scanner = MarkupScanner(bytes: bytes, links: false)
         var start: Int?
         var parts: [Part] = []
         while let tag = try scanner.next() {

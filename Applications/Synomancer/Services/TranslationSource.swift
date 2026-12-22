@@ -1,3 +1,4 @@
+import EBookStyles
 #if os(macOS) || os(iOS)
 import Foundation
 import PDFKit

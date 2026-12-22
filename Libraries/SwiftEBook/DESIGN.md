@@ -4,7 +4,7 @@
 
 **范围**　将 EPUB 2/3、Kindle KF8（含 AZW3 和混合 MOBI 的 KF8 部分）、传统 MOBI6 纳入同一个 Swift Package。各格式只负责解析、资源和原文映射，共用出版物会话、样式、排版、分页、交互几何和绘制。保留现有 Core Text 系统路径，随后以同一份布局对照 SwiftMVG。按格式与绘制后端分别验收和回退。
 
-**交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。应用通过过渡接口调用解析器。章节组装、排版和绘制仍由 Reader 执行，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
+**交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。第二阶段已迁入 Kindle 章节重建、共享标记、原文映射、CSS、章节组装与缓存。应用通过过渡接口调用解析器，Reader 仍负责打开分发、排版和绘制，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
 
 **SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。无需为此修改 V1。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
 
@@ -22,9 +22,9 @@ EBookSystemRenderer → SwiftEBook, EBookLayout, PublicationCore
 EBookMVGRenderer → SwiftEBook, EBookLayout, PublicationCore, SwiftMVG  [可选]
 EBookLayout → EBookStyles, PublicationCore
 EBookStyles → PublicationCore
-EPUBCore → PublicationCore, BookCompression
-KindleKF8 → KindleCore, PublicationCore
-KindleMOBI → KindleCore, PublicationCore
+EPUBCore → PublicationCore, BookCompression, EBookStyles
+KindleKF8 → KindleCore, PublicationCore, BookCompression, EBookStyles
+KindleMOBI → KindleCore, PublicationCore, EBookStyles
 KindleCore → PublicationCore
 ```
 
@@ -65,12 +65,18 @@ SwiftPM 提供组合产品 SwiftEBook、两个绘制产品和统一入口，格�
 | [页面绘制与命中](docs/Rendering.md) | 快照、裁切、图层顺序和后端验收 |
 | [迁移与回归验收](docs/Validation.md) | 基准样本、异常输入、平台差异与切换条件 |
 
-### 现有共享依赖的拆法
+### 第二阶段实现边界
+
+- KindleCore 提供[标记扫描](Sources/KindleCore/MarkupScanner.swift)。KindleKF8 和 KindleMOBI 负责各自的章节重建及原文字节映射。[EPUB 章节入口](Sources/EPUBCore/EPUBChapter.swift) 从归档按需读取资源。三条路径共用 EBookStyles 的[章节模型](Sources/EBookStyles/ChapterModel.swift)、CSS 层叠、文本映射和章节构建器。
+- [ChapterResources 和 ChapterStyleSupport](Sources/EBookStyles/ChapterResources.swift) 隔离资源读取和绘制能力判断。Reader 提供当前布局支持的属性、SVG 能力及公式替代文字。包内不持有宿主视图。过渡 SPI 使用 ParsedChapter 和 TextAffinity，保留既有定位语义，冻结的 V1 接口不变。
+- 每次打开分别持有章节和样式缓存。章节加载器合并同章读取，按等待者取消，最后一位取消才中断任务。关闭时唤醒全部等待者，迟到结果按任务身份丢弃。重新打开相同路径也创建新实例，路径不能充当修订身份。
+
+### 后续共享依赖的拆法
 
 - [现有格式分发](../../Applications/Synomancer/Reader/EPUBPackage.swift) 中的 openReflow、openKindle 移入 SwiftEBook。宿主只处理授权、书库记录与错误展示。将 ReaderReflowPublication 的书脊、资源与导航类型从 EPUBPackage 解嵌到 PublicationCore。KF8 和 MOBI6 直接实现统一的源协议。
-- [EPUBArchive](Sources/EPUBCore/EPUBArchive.swift) 负责 OCF 目录、按需读取和校验。[BookCompression](Sources/BookCompression/BookDeflate.swift) 仅依赖 Foundation 与 zlib，供 OCF、宿主 KF8 和 PDF 文本层共用。宿主暂时通过 [Reader 适配层](../../Applications/Synomancer/Reader/EPUBArchive.swift) 保持原有调用，PDF 无需依赖电子书排版。
+- [EPUBArchive](Sources/EPUBCore/EPUBArchive.swift) 负责 OCF 目录、按需读取和校验。[BookCompression](Sources/BookCompression/BookDeflate.swift) 仅依赖 Foundation 与 zlib，供 OCF、KF8 和 PDF 文本层共用。宿主暂时通过 [Reader 适配层](../../Applications/Synomancer/Reader/EPUBArchive.swift) 保持原有调用，PDF 无需依赖电子书排版。
 - [EBookLayout](../../Applications/Synomancer/Reader/EBookLayout.swift) 中的 ReaderWebAppearance 转成纯值配置，ReaderTextMark 转成按源范围描述的装饰，ReaderPagePoint 转成页内坐标。针对具体出版物类型的分支改为能力查询。保留固定页放大、章节从左页起排、跨章插图和区域聚焦等输入。移除具体类型检查前逐条建立等价样例。
-- [章节加载器](../../Applications/Synomancer/Reader/EBookChapterLoader.swift) 的去重语义下沉至文档会话。应用的主线程只处理状态发布。编译脚本按文件名直接收录 Reader 源文件，迁移时同步更新 [书库测试](../../Tests/run-reader-library-tests.sh) 和 [性能测试](../../Tests/run-reader-native-performance.py)，避免同一类型既链接包又编译源码。
+- [章节加载器](Sources/EBookStyles/ChapterLoader.swift) 已在包内实现去重，后续由文档会话统一持有。应用的主线程只处理状态发布。编译脚本按文件名直接收录 Reader 源文件，迁移时同步更新 [书库测试](../../Tests/run-reader-library-tests.sh) 和 [性能测试](../../Tests/run-reader-native-performance.py)，避免同一类型既链接包又编译源码。
 
 ### 三种格式如何接入同一出版物
 
@@ -502,7 +508,7 @@ public protocol EBookPaginationSession: EBookSnapshotPreparing {
 
 **重排与交互**　reflow 先解析锚点再提交新 layoutID，失败或取消保留旧布局。并发重排仅最后仍有效的请求可发布。图片度量改变遵循同一换代规则。旧页面仍可独立读图，跨会话与过期 ID 查询抛 staleRevision。交互几何采用页面左上原点、向右向下的逻辑点。hits 按前景到背景排列，路径变换与裁剪参与命中。caret 按亲和性选择合法字素边界。逻辑簇可对应多段视觉几何，选择按字素、词、句或段落扩展。跨章选择保留多个片段，重排后用 ranges 重建。无障碍数组保持文档阅读顺序。固定页无文本时以书叶坐标定位，文字选择抛 unsupportedFeature。
 
-**定位语义**　文本使用章节逻辑字符串的 UTF-16 半开区间。保留 [CFI](../../Applications/Synomancer/Reader/EPUBCFI.swift) 所需的原始节点、空白折叠、断字符、附件和排版偏移映射。插入点按亲和性落在有效字素边界。一个页面可有零到多个不同章节的 span，同一章节允许不连续片段。固定页归一化坐标相对固有页面，左上为原点，取值 0 到 1。视觉缩放不改锚点。链接、图片、注音和脚注另外提供有序命中目标，不能仅凭矩形恢复语义。
+**定位语义**　文本使用章节逻辑字符串的 UTF-16 半开区间。保留 [CFI](Sources/EBookStyles/EPUBCFI.swift) 所需的原始节点、空白折叠、断字符、附件和排版偏移映射。插入点按亲和性落在有效字素边界。一个页面可有零到多个不同章节的 span，同一章节允许不连续片段。固定页归一化坐标相对固有页面，左上为原点，取值 0 到 1。视觉缩放不改锚点。链接、图片、注音和脚注另外提供有序命中目标，不能仅凭矩形恢复语义。
 
 ### 2.3 显示单元和视口
 
@@ -685,8 +691,8 @@ EBookLocation 用于当前布局，EBookLocator 用于跨会话存储。schemaVe
 | 版本 | 原始位置与校验 |
 | --- | --- |
 | EPUB | 保留合法 CFI 或片段 ID。校验节点、文本断言和条目身份，不能用当前页码反推 |
-| KF8 | [重建章节](../../Applications/Synomancer/Reader/KF8Publication.swift) 与 [文本映射](../../Applications/Synomancer/Reader/KF8TextSource.swift) 保留解压后、插入片段前的 originalByte、fragmentID 与 byteInPart。fragmentID 为空表示骨架。还原时验证部件边界与字节一致性 |
-| MOBI6 | [传统标记索引](../../Applications/Synomancer/Reader/MOBI6Markup.swift) 在字符解码前解析 filepos，单位是解压正文流字节。保留原始目标及其对齐后的可见边界。不可逆的合成内容只存逻辑位置，不冒充有效 filepos |
+| KF8 | [重建章节](Sources/KindleKF8/KF8Publication.swift) 与 [文本映射](Sources/KindleKF8/KF8TextSource.swift) 保留解压后、插入片段前的 originalByte、fragmentID 与 byteInPart。fragmentID 为空表示骨架。还原时验证部件边界与字节一致性 |
+| MOBI6 | [传统标记索引](Sources/KindleMOBI/MOBI6Markup.swift) 在字符解码前解析 filepos，单位是解压正文流字节。保留原始目标及其对齐后的可见边界。不可逆的合成内容只存逻辑位置，不冒充有效 filepos |
 
 宿主先校验书籍身份，文档再校验 schemaVersion、修订、版本、条目和范围。匹配时先用可验证的原始位置，再用同修订的逻辑位置或固定页坐标。文件修订或版本不匹配返回 staleRevision，禁止把旧字节直接套到新书。按 [现有锚点恢复](../../Applications/Synomancer/Reader/EBookAnchor.swift) 由宿主对引文与上下文作唯一匹配，明确重建后再签发新 Locator。遇到歧义保留旧值，不重置到首页。保留旧 selector、KF8 源区间、引文及 Handoff 字段，转换失败不覆盖原记录。
 

@@ -1,3 +1,6 @@
+import EBookStyles
+import PublicationCore
+import KindleCore
 import Foundation
 
 /// Indexes Mobipocket markup before decoding. Page delimiters and filepos point
@@ -20,7 +23,7 @@ enum MOBI6Markup {
     static func index(_ data: Data, encoding: KindleFile.Encoding, fixed: Bool = false) throws -> Index {
         try data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
-            var scanner = ReaderMarkupScanner(bytes: bytes, links: true)
+            var scanner = MarkupScanner(bytes: bytes, links: true)
             var index = Index()
             var seen: Set<String> = []
             var requested: [(filepos: String, byte: Int)] = []
@@ -35,7 +38,7 @@ enum MOBI6Markup {
                 if tag.name == "head" { insideHead = !tag.closing }
                 guard !tag.closing, !tag.opaque else { continue }
                 if tag.name == "mbp:pagebreak" || tag.name == "pagebreak" {
-                    guard index.breaks.count < 20_000 else { throw ReaderFailure.publicationResourceLimit }
+                    guard index.breaks.count < 20_000 else { throw KindleFailure.publicationResourceLimit }
                     index.breaks.append(tag.range)
                     index.readableSections.append(hasVisibleContent)
                     hasVisibleContent = false
@@ -49,7 +52,7 @@ enum MOBI6Markup {
                     index.contents = filepos
                 }
                 if seen.insert(filepos).inserted {
-                    guard requested.count < 100_000 else { throw ReaderFailure.publicationResourceLimit }
+                    guard requested.count < 100_000 else { throw KindleFailure.publicationResourceLimit }
                     requested.append((filepos, byte))
                 }
             }
@@ -61,7 +64,7 @@ enum MOBI6Markup {
 
             // An author can reference a tag boundary, text, or an offset inside
             // an opening tag. Move the latter to the start of the same tag.
-            scanner = ReaderMarkupScanner(bytes: bytes, links: false)
+            scanner = MarkupScanner(bytes: bytes, links: false)
             var tag = try scanner.next()
             for (filepos, byte) in requested.sorted(by: { $0.byte < $1.byte }) {
                 try Task.checkCancellation()

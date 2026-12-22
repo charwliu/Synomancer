@@ -23,13 +23,13 @@ PLIST
 
 sources=(
     ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCitedPDFView ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderGitHubNotes
-    ReaderEbookPageFooter ReaderEbookPosition EBookAnchor EPUBArchive EPUBCFI EBookChapter EBookCSS EBookFixedPage EBookFlexLayout EBookGridLayout EPUBImport EBookLayout EBookMath
+    ReaderEbookPageFooter ReaderEbookPosition EBookAnchor EPUBArchive EBookChapter EBookCSS EBookFixedPage EBookFlexLayout EBookGridLayout EPUBImport EBookLayout EBookMath
     EBookCSSBackground EBookCSSBox EBookCSSColor EBookCSSGradient EBookCSSShadow
-    EBookCSSMeasurement EBookCSSShape
-    EBookChapterLoader EPUBPackage EBookPageView EBookSession EBookSpeech EBookSpineSelection EBookSpread EBookSVGClips EBookSVGGradients EBookSVGImages EBookSVGMasks EBookSVGResources EBookTable EBookText EBookTypography ReaderExternalLink ReaderReflowSession
-    EBookSVGFilters EBookSVGPatterns EBookSVGMarkers KF8Publication KF8ReflowPublication KF8TextSource KindleFile
-    ReaderCodeHighlighter ReaderLaTeXMath ReaderMarkdownCode ReaderMarkdownMath ReaderMarkupScanner ReaderNoteMathFonts
-    MOBI6Markup MOBI6Publication
+    EBookCSSShape
+    EPUBPackage EBookPageView EBookSession EBookSpeech EBookSpineSelection EBookSpread EBookSVGClips EBookSVGGradients EBookSVGImages EBookSVGMasks EBookSVGResources EBookTable EBookText EBookTypography ReaderExternalLink ReaderReflowSession
+    EBookSVGFilters EBookSVGPatterns EBookSVGMarkers KF8ReflowPublication KindleFile
+    ReaderCodeHighlighter ReaderLaTeXMath ReaderMarkdownCode ReaderMarkdownMath ReaderNoteMathFonts
+    MOBI6Publication
     ReaderBookFolder ReaderKnowledge ReaderKnowledgeExport ReaderKnowledgeQuestion ReaderPARA ReaderLibrary ReaderMarkdownDocument ReaderMarkdownFormatting ReaderMarkdownNotes ReaderMarkdownSyntax ReaderMarkdownTable ReaderMarkdownWorkspace ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
     ReaderPDFAnnotations ReaderPDFBodyText ReaderPDFEditing ReaderPDFFormula ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageBuffer ReaderPDFRendering ReaderPDFPresentation ReaderPDFPageContent ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting ReaderPDFScript
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTrackpadSlide ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
@@ -50,7 +50,7 @@ if [[ "${1:-}" == "--knowledge" && "$#" -eq 3 ]]; then
 fi
 
 source Tests/build-swiftebook-modules.sh
-build_swiftebook_modules "$build_dir/SwiftEBook" -O -module-cache-path "$build_dir/ModuleCache"
+build_swiftebook_modules "$build_dir/SwiftEBook" -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache"
 xcrun swiftc "${swiftebook_flags[@]}" -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderLANTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \

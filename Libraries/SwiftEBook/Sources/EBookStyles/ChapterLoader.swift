@@ -1,8 +1,9 @@
+import PublicationCore
 import Foundation
 
 /// Shares parsed chapters among callers of one open publication revision.
 @MainActor
-final class EBookChapterLoader {
+public final class EBookChapterLoader {
     private typealias Waiter = CheckedContinuation<EBookChapter, any Error>
 
     private struct Read {
@@ -16,14 +17,14 @@ final class EBookChapterLoader {
     private var completed: [EBookChapter] = []
     private var closed = false
     #if READER_LIBRARY_TESTS
-    private(set) var finishedReads = 0
+    public private(set) var finishedReads = 0
     #endif
 
-    init(read: @escaping @MainActor (Int) async throws -> EBookChapter) {
+    public init(read: @escaping @MainActor (Int) async throws -> EBookChapter) {
         self.read = read
     }
 
-    func chapter(at section: Int) async throws -> EBookChapter {
+    public func chapter(at section: Int) async throws -> EBookChapter {
         try Task.checkCancellation()
         let waiter = UUID()
         let chapter: EBookChapter = try await withTaskCancellationHandler {
@@ -46,7 +47,7 @@ final class EBookChapterLoader {
                     do {
                         try Task.checkCancellation()
                         let chapter = try await read(section)
-                        guard chapter.spineIndex == section else { throw EPUBError.invalidPackage }
+                        guard chapter.spineIndex == section else { throw PublicationReadError.invalidPackage }
                         self?.finish(section, id: id, with: .success(chapter))
                     } catch {
                         self?.finish(section, id: id, with: .failure(error))
@@ -82,7 +83,7 @@ final class EBookChapterLoader {
         continuation.resume(throwing: CancellationError())
     }
 
-    func close() {
+    public func close() {
         closed = true
         completed.removeAll()
         let requests = inFlight.values
@@ -94,7 +95,7 @@ final class EBookChapterLoader {
     }
 
     #if READER_LIBRARY_TESTS
-    func pendingRead(in section: Int) -> (id: UUID, waiters: Int)? {
+    public func pendingRead(in section: Int) -> (id: UUID, waiters: Int)? {
         inFlight[section].map { ($0.id, $0.waiters.count) }
     }
     #endif

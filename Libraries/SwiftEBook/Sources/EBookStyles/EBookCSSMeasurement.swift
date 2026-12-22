@@ -1,8 +1,8 @@
 import Foundation
 
 /// A typed CSS calculation whose percentages and font-relative terms resolve at the point of use.
-struct EBookCSSMeasurement {
-    enum Dimension {
+public struct EBookCSSMeasurement {
+    public enum Dimension {
         case length, angle, number, percentage
     }
 
@@ -288,7 +288,7 @@ struct EBookCSSMeasurement {
     private let value: Value
     private let nonnegative: Bool
 
-    init?(_ source: String, dimension: Dimension = .length, nonnegative: Bool = false, allowsViewportUnits: Bool = false) {
+    public init?(_ source: String, dimension: Dimension = .length, nonnegative: Bool = false, allowsViewportUnits: Bool = false) {
         guard source.utf8.count <= 4096 else { return nil }
         let text = source as NSString
         let matches = Self.tokenPattern.matches(in: source, range: NSRange(location: 0, length: text.length))
@@ -333,7 +333,7 @@ struct EBookCSSMeasurement {
         self.nonnegative = nonnegative
     }
 
-    static func numberOrPercentage(_ source: String, nonnegative: Bool = false) -> CGFloat? {
+    public static func numberOrPercentage(_ source: String, nonnegative: Bool = false) -> CGFloat? {
         let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let percentage = value.hasSuffix("%")
         if let number = Double(percentage ? String(value.dropLast()) : value), number.isFinite {
@@ -345,7 +345,7 @@ struct EBookCSSMeasurement {
         return amount?.resolve(relative: 1, em: 0)
     }
 
-    func resolve(relative: CGFloat, em: CGFloat, rem: CGFloat = 16, viewport: CGSize? = nil) -> CGFloat {
+    public func resolve(relative: CGFloat, em: CGFloat, rem: CGFloat = 16, viewport: CGSize? = nil) -> CGFloat {
         let result = value.resolve(relative: Double(relative), em: Double(em), rem: Double(rem), viewport: viewport)
         if result.isNaN { return 0 }
         return CGFloat(min(1_000_000, max(nonnegative ? 0 : -1_000_000, result)))

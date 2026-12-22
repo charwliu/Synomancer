@@ -1,3 +1,6 @@
+import KindleMOBI
+import KindleKF8
+import EBookStyles
 import PublicationCore
 import EPUBCore
 import KindleCore
@@ -34,5 +37,27 @@ public typealias PublicationSource = PublicationCore.PublicationSource
 @_spi(Reader) public typealias SourcePoint = PublicationCore.EBookPoint
 @_spi(Reader) public typealias KindleContainer = KindleCore.KindleFile
 @_spi(Reader) public typealias KindleFailure = KindleCore.KindleFailure
-@_spi(Reader) public typealias Index = KindleCore.KindleIndex
-@_spi(Reader) public typealias Compression = KindleCore.KindleCompression
+@_spi(Reader) public typealias ParsedChapter = EBookStyles.EBookChapter
+@_spi(Reader) public typealias EBookChapterBuilder = EBookStyles.EBookChapterBuilder
+@_spi(Reader) public typealias EBookParsedChapters = EBookStyles.EBookParsedChapters
+@_spi(Reader) public typealias EBookChapterLoader = EBookStyles.EBookChapterLoader
+@_spi(Reader) public typealias EBookCSS = EBookStyles.EBookCSS
+@_spi(Reader) public typealias EBookCSSMeasurement = EBookStyles.EBookCSSMeasurement
+@_spi(Reader) public typealias EBookText = EBookStyles.EBookText
+@_spi(Reader) public typealias EBookTextBuilder = EBookStyles.EBookTextBuilder
+@_spi(Reader) public typealias TextAffinity = EBookStyles.TextAffinity
+@_spi(Reader) public typealias EBookReference = EBookStyles.EBookReference
+@_spi(Reader) public typealias EBookInlineImageCache = EBookStyles.EBookInlineImageCache
+@_spi(Reader) public typealias EBookMathExpression = EBookStyles.EBookMathExpression
+@_spi(Reader) public typealias EBookFormula = EBookStyles.EBookFormula
+@_spi(Reader) public typealias EPUBCFI = EBookStyles.EPUBCFI
+@_spi(Reader) public typealias EBookPanelLocator = EBookStyles.EBookPanelLocator
+@_spi(Reader) public typealias KF8SourcePoint = EBookStyles.KF8SourcePoint
+@_spi(Reader) public typealias KF8SourceRange = EBookStyles.KF8SourceRange
+@_spi(Reader) public typealias ChapterModel = EBookStyles.ChapterModel
+@_spi(Reader) public typealias ChapterResources = EBookStyles.ChapterResources
+@_spi(Reader) public typealias ChapterStyleSupport = EBookStyles.ChapterStyleSupport
+@_spi(Reader) public typealias KF8Publication = KindleKF8.KF8Publication
+@_spi(Reader) public typealias KF8ReflowPublication = KindleKF8.KF8ReflowPublication
+@_spi(Reader) public typealias KF8TextSource = KindleKF8.KF8TextSource
+@_spi(Reader) public typealias MOBI6Publication = KindleMOBI.MOBI6Publication

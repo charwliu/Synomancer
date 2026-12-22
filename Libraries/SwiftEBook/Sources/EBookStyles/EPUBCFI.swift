@@ -1,26 +1,37 @@
+import PublicationCore
 import Foundation
-import Synchronization
+import os
 
 /// Point and same-document text range selectors used by EPUB reading positions.
 /// https://idpf.org/epub/linking/cfi/epub-cfi-20170105.html
-struct EPUBCFI: Equatable, Sendable {
-    struct Step: Equatable, Sendable {
-        let index: Int
-        var id: String? = nil
+public struct EPUBCFI: Equatable, Sendable {
+    public struct Step: Equatable, Sendable {
+        public init(index: Int, id: String? = nil) {
+            self.index = index
+            self.id = id
+        }
+
+        public let index: Int
+        public var id: String? = nil
     }
 
-    struct TextAssertion: Equatable, Sendable {
-        let preceding: String
-        let following: String?
+    public struct TextAssertion: Equatable, Sendable {
+        public init(preceding: String, following: String?) {
+            self.preceding = preceding
+            self.following = following
+        }
+
+        public let preceding: String
+        public let following: String?
     }
 
-    struct Endpoint: Equatable, Sendable {
-        let steps: [Step]
-        let offset: Int?
-        let affinity: EBookAffinity?
-        let textAssertion: TextAssertion?
+    public struct Endpoint: Equatable, Sendable {
+        public let steps: [Step]
+        public let offset: Int?
+        public let affinity: TextAffinity?
+        public let textAssertion: TextAssertion?
 
-        init(steps: [Step], offset: Int? = nil, affinity: EBookAffinity? = nil, textAssertion: TextAssertion? = nil) {
+        public init(steps: [Step], offset: Int? = nil, affinity: TextAffinity? = nil, textAssertion: TextAssertion? = nil) {
             self.steps = steps
             self.offset = offset
             self.affinity = affinity
@@ -28,23 +39,23 @@ struct EPUBCFI: Equatable, Sendable {
         }
     }
 
-    let package: [Step]
-    let start: Endpoint
-    let end: Endpoint?
+    public let package: [Step]
+    public let start: Endpoint
+    public let end: Endpoint?
 
-    init(package: [Step], start: Endpoint, end: Endpoint? = nil) {
+    public init(package: [Step], start: Endpoint, end: Endpoint? = nil) {
         self.package = package
         self.start = start
         self.end = end
     }
 
-    func matchesPackage(_ steps: [Step]) -> Bool {
+    public func matchesPackage(_ steps: [Step]) -> Bool {
         package.count == steps.count && zip(package, steps).allSatisfy { saved, actual in
             saved.index == actual.index && (saved.id == nil || saved.id == actual.id)
         }
     }
 
-    init?(_ selector: String) {
+    public init?(_ selector: String) {
         guard selector.utf8.count <= 8192, selector.hasPrefix("epubcfi("), selector.hasSuffix(")") else { return nil }
         var scanner = Scanner(bytes: Array(selector.dropFirst(8).dropLast().utf8))
         guard let package = scanner.path(), !package.steps.isEmpty, package.offset == nil,
@@ -63,7 +74,7 @@ struct EPUBCFI: Equatable, Sendable {
         self.end = end
     }
 
-    var selector: String {
+    public var selector: String {
         let root = Self.serialize(package)
         guard let end else { return "epubcfi(\(root)!\(Self.serialize(start)))" }
         var shared = 0
@@ -115,14 +126,14 @@ struct EPUBCFI: Equatable, Sendable {
     }
 
     /// XML character data in document order, before rendered block breaks or alternative text are inserted.
-    struct SourceText: Sendable {
-        final class Loader: Sendable {
-            private let cached = Mutex<SourceText?>(nil)
+    public struct SourceText: Sendable {
+        public final class Loader: Sendable {
+            private let cached = OSAllocatedUnfairLock(initialState: Optional<SourceText>.none)
             private let read: @Sendable () throws -> SourceText
 
-            init(read: @escaping @Sendable () throws -> SourceText) { self.read = read }
+            public init(read: @escaping @Sendable () throws -> SourceText) { self.read = read }
 
-            func source() throws -> SourceText {
+            public func source() throws -> SourceText {
                 try cached.withLock { source in
                     if let source { return source }
                     let loaded = try read()
@@ -185,7 +196,7 @@ struct EPUBCFI: Equatable, Sendable {
                 return (offset, offset)
             }
 
-            func rawOffset(at index: Int, sharedSpace: Bool, affinity: EBookAffinity) -> Int? {
+            func rawOffset(at index: Int, sharedSpace: Bool, affinity: TextAffinity) -> Int? {
                 let next = SourceText.firstIndex(spaces.count) { spaces[$0].index >= index }
                 if sharedSpace {
                     guard next < spaces.count, spaces[next].index == index else { return nil }
@@ -202,7 +213,7 @@ struct EPUBCFI: Equatable, Sendable {
         private let emptyChunks: [[Int]: Int]
         private let text: Collapsed
 
-        init(_ root: EBookMarkup.Node) throws {
+        public init(_ root: EBookMarkup.Node) throws {
             var chunks: [Chunk] = []
             var emptyChunks: [[Int]: Int] = [:]
             var pieces: [String] = []
@@ -235,7 +246,7 @@ struct EPUBCFI: Equatable, Sendable {
             text = try Collapsed(pieces.joined())
         }
 
-        func resolve(_ assertion: TextAssertion, at point: EBookPoint?, affinity: EBookAffinity,
+        public func resolve(_ assertion: TextAssertion, at point: EBookPoint?, affinity: TextAffinity,
                      logicalOffset: (EBookPoint) -> Int?) -> Int? {
             guard let before = try? Collapsed(assertion.preceding).string,
                   let after = try? Collapsed(assertion.following ?? "").string else { return nil }
@@ -283,7 +294,7 @@ struct EPUBCFI: Equatable, Sendable {
             return (chunks[index].raw.lowerBound + point.offset, false)
         }
 
-        private func translated(_ raw: Int, affinity: EBookAffinity, logicalOffset: (EBookPoint) -> Int?) -> Int? {
+        private func translated(_ raw: Int, affinity: TextAffinity, logicalOffset: (EBookPoint) -> Int?) -> Int? {
             let index = Self.firstIndex(chunks.count) { chunks[$0].raw.upperBound >= raw }
             guard index < chunks.count else { return nil }
             let left = chunks[index]
@@ -323,7 +334,7 @@ struct EPUBCFI: Equatable, Sendable {
 
         mutating func path() -> Endpoint? {
             var steps: [Step] = []
-            var affinity: EBookAffinity?
+            var affinity: TextAffinity?
             while consume("/") {
                 guard affinity == nil, steps.count < Self.depthLimit, let number = integer() else { return nil }
                 var step = Step(index: number)
@@ -359,14 +370,14 @@ struct EPUBCFI: Equatable, Sendable {
             return Int(String(decoding: bytes[start..<index], as: UTF8.self))
         }
 
-        private mutating func assertion() -> (values: [String], affinity: EBookAffinity?)? {
+        private mutating func assertion() -> (values: [String], affinity: TextAffinity?)? {
             var fields: [[UInt8]] = [[]]
             var parameters: [[UInt8]] = []
             while let byte {
                 index += 1
                 switch byte {
                 case UInt8(ascii: "]"):
-                    let affinity: EBookAffinity?
+                    let affinity: TextAffinity?
                     switch parameters.lazy.map({ String(decoding: $0, as: UTF8.self) }).first(where: { $0.hasPrefix("s=") }) {
                     case "s=b": affinity = .before
                     case "s=a": affinity = .after

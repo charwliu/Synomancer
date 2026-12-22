@@ -1,39 +1,47 @@
+import BookCompression
+import EBookStyles
+import PublicationCore
 import KindleCore
 import Foundation
 
 /// Reconstructs the reading order directly from KF8 records and retains the
 /// byte ranges from which each part of a chapter was assembled.
-struct KF8Publication: Sendable {
-    struct Location: Equatable, Sendable {
-        let section: Int
-        let byte: Int
+public struct KF8Publication: Sendable {
+    public struct Location: Equatable, Sendable {
+        public init(section: Int, byte: Int) {
+            self.section = section
+            self.byte = byte
+        }
+
+        public let section: Int
+        public let byte: Int
     }
 
-    struct OutlineItem: Sendable {
-        let id: Int
-        let parent: Int?
-        let title: String
-        let location: Location?
+    public struct OutlineItem: Sendable {
+        public let id: Int
+        public let parent: Int?
+        public let title: String
+        public let location: Location?
     }
 
-    struct Section: Sendable {
-        let id: String
-        let isLinear: Bool
-        let byteCount: Int
+    public struct Section: Sendable {
+        public let id: String
+        public let isLinear: Bool
+        public let byteCount: Int
         fileprivate let source: Range<Int>
         fileprivate let segments: [Segment]
     }
 
-    struct Chapter: Sendable {
-        let bytes: Data
-        let encoding: KindleFile.Encoding
-        let spineID: String
+    public struct Chapter: FragmentSource {
+        public let bytes: Data
+        public let encoding: KindleFile.Encoding
+        public let spineID: String
         fileprivate let skeletonStart: Int
         fileprivate let segments: [Segment]
 
-        var text: String { encoding.decode(bytes) }
+        public var text: String { encoding.decode(bytes) }
 
-        func fragmentMarkup(from offset: Int) -> String? {
+        public func fragmentMarkup(from offset: Int) -> String? {
             guard offset >= 0, let segment = segments.first(where: {
                 $0.reconstructedStart <= offset && offset < $0.reconstructedEnd
             }), segment.fragment != nil else { return nil }
@@ -41,9 +49,9 @@ struct KF8Publication: Sendable {
             return encoding.decode(bytes.subdata(in: offset..<end))
         }
 
-        var firstFragmentByte: Int? { segments.first { $0.fragment != nil }?.reconstructedStart }
+        public var firstFragmentByte: Int? { segments.first { $0.fragment != nil }?.reconstructedStart }
 
-        func source(at byte: Int, affinity: EBookAffinity) -> KF8SourcePoint? {
+        public func source(at byte: Int, affinity: TextAffinity) -> KF8SourcePoint? {
             guard (0...bytes.count).contains(byte),
                   let segment = segments.first(where: {
                       byte < $0.reconstructedEnd || (affinity == .before && byte == $0.reconstructedEnd)
@@ -51,7 +59,7 @@ struct KF8Publication: Sendable {
             return segment.sourcePoint(at: byte, skeletonStart: skeletonStart)
         }
 
-        func reconstructedByte(at point: KF8SourcePoint, affinity: EBookAffinity) -> Int? {
+        public func reconstructedByte(at point: KF8SourcePoint, affinity: TextAffinity) -> Int? {
             var boundary: Int?
             for segment in segments where segment.fragment?.id == point.fragmentID {
                 let source = segment.source
@@ -67,14 +75,14 @@ struct KF8Publication: Sendable {
             return boundary
         }
 
-        func markup() throws -> EBookMarkup.Node {
+        public func markup() throws -> EBookMarkup.Node {
             do {
                 return try EBookMarkup.readChapter(Data(text.utf8),
                     mediaType: encoding == .utf8 ? "application/xhtml+xml" : "text/html")
-            } catch EPUBError.invalidPackage {
-                throw ReaderFailure.damagedKindleBook
-            } catch EPUBError.resourceLimit {
-                throw ReaderFailure.publicationResourceLimit
+            } catch PublicationReadError.invalidPackage {
+                throw KindleFailure.damagedKindleBook
+            } catch PublicationReadError.resourceLimit {
+                throw KindleFailure.publicationResourceLimit
             }
         }
     }
@@ -109,21 +117,21 @@ struct KF8Publication: Sendable {
     private let recordEnds: [Int]
     private let flows: [Range<Int>]
     private let fragments: [Int: FragmentLocation]
-    let sections: [Section]
-    let outline: [OutlineItem]
-    var headerRecord: Int { file.headerRecord }
-    var language: String? { file.language }
-    var readingDirection: String? { file.readingDirection }
+    public let sections: [Section]
+    public let outline: [OutlineItem]
+    public var headerRecord: Int { file.headerRecord }
+    public var language: String? { file.language }
+    public var readingDirection: String? { file.readingDirection }
 
-    init(file: KindleFile) throws {
+    public init(file: KindleFile) throws {
         self.file = file
         guard let records = file.kf8Records, let skeletonIndex = records.skeleton, let fragmentIndex = records.fragments else {
-            throw ReaderFailure.damagedKindleBook
+            throw KindleFailure.damagedKindleBook
         }
         let skeletons = try KindleIndex(at: skeletonIndex, in: file).entries
         let fragmentRows = try KindleIndex(at: fragmentIndex, in: file).entries
-        guard !skeletons.isEmpty else { throw ReaderFailure.damagedKindleBook }
-        guard skeletons.count <= 20_000 else { throw ReaderFailure.publicationResourceLimit }
+        guard !skeletons.isEmpty else { throw KindleFailure.damagedKindleBook }
+        guard skeletons.count <= 20_000 else { throw KindleFailure.publicationResourceLimit }
         var ends: [Int] = []
         try file.readTextRecords { range, _ in ends.append(range.upperBound) }
         recordEnds = ends
@@ -137,15 +145,15 @@ struct KF8Publication: Sendable {
             do {
                 let index = try KindleIndex(at: navigation, in: file)
                 outline = Self.makeOutline(index, fragments: fragments)
-            } catch ReaderFailure.damagedKindleBook {
+            } catch KindleFailure.damagedKindleBook {
                 // A broken optional outline does not make readable chapters unavailable.
             }
         }
         self.outline = outline
     }
 
-    func chapter(at index: Int) throws -> Chapter {
-        guard sections.indices.contains(index) else { throw ReaderFailure.damagedKindleBook }
+    public func chapter(at index: Int) throws -> Chapter {
+        guard sections.indices.contains(index) else { throw KindleFailure.damagedKindleBook }
         let section = sections[index]
         let source = try data(in: section.source)
         var result = Data()
@@ -158,9 +166,9 @@ struct KF8Publication: Sendable {
                        skeletonStart: section.source.lowerBound, segments: section.segments)
     }
 
-    func spineID(of section: Section) -> String { "kf8:1:\(headerRecord):\(section.id)" }
+    public func spineID(of section: Section) -> String { "kf8:1:\(headerRecord):\(section.id)" }
 
-    func location(for link: String) -> Location? {
+    public func location(for link: String) -> Location? {
         let components = link.split(separator: ":", omittingEmptySubsequences: false)
         guard components.count == 6, components[0] == "kindle", components[1] == "pos",
               components[2] == "fid", components[4] == "off", let id = Self.base32(components[3]),
@@ -168,7 +176,7 @@ struct KF8Publication: Sendable {
         return Self.location(fragment: id, offset: offset, in: fragments)
     }
 
-    func source(at location: Location) -> KF8SourcePoint? {
+    public func source(at location: Location) -> KF8SourcePoint? {
         guard sections.indices.contains(location.section) else { return nil }
         let section = sections[location.section]
         guard (0...section.byteCount).contains(location.byte),
@@ -178,7 +186,7 @@ struct KF8Publication: Sendable {
         return segment.sourcePoint(at: location.byte, skeletonStart: section.source.lowerBound)
     }
 
-    func resource(for reference: String, limit: Int = 48 * 1024 * 1024) throws -> Data? {
+    public func resource(for reference: String, limit: Int = 48 * 1024 * 1024) throws -> Data? {
         switch ResourceAddress(reference) {
         case .embed(let index):
             return try file.resource(at: index - 1, limit: limit)
@@ -189,7 +197,7 @@ struct KF8Publication: Sendable {
         }
     }
 
-    static func styleResource(_ href: String) -> EBookReference? {
+    public static func styleResource(_ href: String) -> EBookReference? {
         switch ResourceAddress(href) {
         case .embed(let index): return EBookReference(path: "kindle:embed:" + String(index, radix: 32))
         case .flow(let index): return EBookReference(path: "kindle:flow:" + String(index, radix: 32))
@@ -197,43 +205,43 @@ struct KF8Publication: Sendable {
         }
     }
 
-    func stylesheet(for reference: String, limit: Int) throws -> String? {
+    public func stylesheet(for reference: String, limit: Int) throws -> String? {
         try resource(for: reference, limit: limit).map { file.encoding.decode($0) }
     }
 
-    func fontData(for reference: String, limit: Int) throws -> Data? {
+    public func fontData(for reference: String, limit: Int) throws -> Data? {
         guard case .embed(let index) = ResourceAddress(reference) else { return nil }
         let maximum = min(max(0, limit), Self.resourceLimit)
         let record = try file.resource(at: index - 1, limit: maximum + 65_536)
-        return try Self.decodeFontRecord(record, limit: maximum)
+        return try Self.decodedFont(record, limit: maximum)
     }
 
-    static func decodeFontRecord(_ record: Data, limit: Int) throws -> Data? {
+    public static func decodedFont(_ record: Data, limit: Int) throws -> Data? {
         guard record.kindleMatches("FONT", at: 0) else { return nil }
-        guard record.count >= 24 else { throw ReaderFailure.damagedKindleBook }
+        guard record.count >= 24 else { throw KindleFailure.damagedKindleBook }
         let size = record.kindleUInt32(at: 4)
         let flags = record.kindleUInt32(at: 8)
         let start = record.kindleUInt32(at: 12)
-        guard flags & ~3 == 0, (24..<record.count).contains(start), size > 0 else { throw ReaderFailure.damagedKindleBook }
-        guard size <= min(limit, Self.resourceLimit) else { throw ReaderFailure.publicationResourceLimit }
+        guard flags & ~3 == 0, (24..<record.count).contains(start), size > 0 else { throw KindleFailure.damagedKindleBook }
+        guard size <= min(limit, Self.resourceLimit) else { throw KindleFailure.publicationResourceLimit }
 
         var payload = record.subdata(in: start..<record.count)
         if flags & 2 != 0 {
             let length = record.kindleUInt32(at: 16)
             let keyStart = record.kindleUInt32(at: 20)
             guard (24..<start).contains(keyStart), (1...(start - keyStart)).contains(length) else {
-                throw ReaderFailure.damagedKindleBook
+                throw KindleFailure.damagedKindleBook
             }
             let prefixLength = length == 16 ? 1024 : 1040
             for index in 0..<min(prefixLength, payload.count) { payload[index] ^= record[keyStart + index % length] }
         }
         if flags & 1 != 0 {
-            guard let font = try ReaderDeflate.inflate(payload, size: size, zlibHeader: true) else {
-                throw ReaderFailure.damagedKindleBook
+            guard let font = try BookDeflate.inflate(payload, size: size, zlibHeader: true) else {
+                throw KindleFailure.damagedKindleBook
             }
             return font
         }
-        guard payload.count == size else { throw ReaderFailure.damagedKindleBook }
+        guard payload.count == size else { throw KindleFailure.damagedKindleBook }
         return payload
     }
 
@@ -253,10 +261,10 @@ struct KF8Publication: Sendable {
     }
 
     private func data(in range: Range<Int>, limit: Int = 48 * 1024 * 1024) throws -> Data {
-        guard range.count <= min(limit, Self.resourceLimit) else { throw ReaderFailure.publicationResourceLimit }
+        guard range.count <= min(limit, Self.resourceLimit) else { throw KindleFailure.publicationResourceLimit }
         guard !range.isEmpty else { return Data() }
         guard let textEnd = recordEnds.last, range.lowerBound >= 0, range.upperBound <= textEnd else {
-            throw ReaderFailure.damagedKindleBook
+            throw KindleFailure.damagedKindleBook
         }
         var lower = 0
         var upper = recordEnds.count
@@ -271,7 +279,7 @@ struct KF8Publication: Sendable {
                 let start = index > 0 ? recordEnds[index - 1] : 0
                 let end = recordEnds[index]
                 let record = try read(index)
-                guard record.count == end - start else { throw ReaderFailure.damagedKindleBook }
+                guard record.count == end - start else { throw KindleFailure.damagedKindleBook }
                 let slice = max(range.lowerBound, start)..<min(range.upperBound, end)
                 data.append(record[(slice.lowerBound - start)..<(slice.upperBound - start)])
                 if end >= range.upperBound { break }
@@ -284,14 +292,14 @@ struct KF8Publication: Sendable {
                                   textEnd: Int) throws -> [Range<Int>] {
         // KindleGen uses an out-of-range FDST pointer on some single-flow books.
         guard records.flowCount > 1 else { return [0..<textEnd] }
-        guard let position = records.flowTable else { throw ReaderFailure.damagedKindleBook }
+        guard let position = records.flowTable else { throw KindleFailure.damagedKindleBook }
         let bytes = try file.record(at: position)
-        guard bytes.count >= 12, bytes.kindleMatches("FDST", at: 0) else { throw ReaderFailure.damagedKindleBook }
+        guard bytes.count >= 12, bytes.kindleMatches("FDST", at: 0) else { throw KindleFailure.damagedKindleBook }
         let start = bytes.kindleUInt32(at: 4)
         let count = bytes.kindleUInt32(at: 8)
-        guard count <= 20_000 else { throw ReaderFailure.publicationResourceLimit }
+        guard count <= 20_000 else { throw KindleFailure.publicationResourceLimit }
         guard (12...bytes.count).contains(start), count == records.flowCount, count <= (bytes.count - start) / 8 else {
-            throw ReaderFailure.damagedKindleBook
+            throw KindleFailure.damagedKindleBook
         }
         var end = 0
         var flows: [Range<Int>] = []
@@ -299,7 +307,7 @@ struct KF8Publication: Sendable {
             let offset = start + index * 8
             let lower = bytes.kindleUInt32(at: offset)
             let upper = bytes.kindleUInt32(at: offset + 4)
-            guard lower == end, lower <= upper, upper <= textEnd else { throw ReaderFailure.damagedKindleBook }
+            guard lower == end, lower <= upper, upper <= textEnd else { throw KindleFailure.damagedKindleBook }
             flows.append(lower..<upper)
             end = upper
         }
@@ -315,11 +323,11 @@ struct KF8Publication: Sendable {
         for (section, row) in skeletons.enumerated() {
             try Task.checkCancellation()
             guard let count = row.value(1), count <= fragmentRows.count - firstFragment,
-                  let extent = row.tags[6], extent.count >= 2 else { throw ReaderFailure.damagedKindleBook }
+                  let extent = row.tags[6], extent.count >= 2 else { throw KindleFailure.damagedKindleBook }
             let start = extent[0]
             let skeletonEnd = start + extent[1]
             guard start >= previousEnd, start < skeletonEnd, skeletonEnd <= text.upperBound else {
-                throw ReaderFailure.damagedKindleBook
+                throw KindleFailure.damagedKindleBook
             }
             let nextFragment = firstFragment + count
             var fragments: [Fragment] = []
@@ -327,15 +335,15 @@ struct KF8Publication: Sendable {
             for row in fragmentRows[firstFragment..<nextFragment] {
                 guard let insertion = decimal(row.name), insertion >= start, row.value(3) == section,
                       let id = row.value(4), let extent = row.tags[6], extent.count >= 2 else {
-                    throw ReaderFailure.damagedKindleBook
+                    throw KindleFailure.damagedKindleBook
                 }
                 let lower = skeletonEnd + extent[0]
                 let upper = lower + extent[1]
-                guard lower >= rawEnd, upper <= text.upperBound else { throw ReaderFailure.damagedKindleBook }
+                guard lower >= rawEnd, upper <= text.upperBound else { throw KindleFailure.damagedKindleBook }
                 fragments.append(Fragment(id: id, insertAt: insertion - start, source: lower..<upper))
                 rawEnd = upper
             }
-            guard rawEnd - start <= Self.resourceLimit else { throw ReaderFailure.publicationResourceLimit }
+            guard rawEnd - start <= Self.resourceLimit else { throw KindleFailure.publicationResourceLimit }
             let (segments, length) = try splice(skeleton: start..<skeletonEnd, fragments: fragments)
             sections.append(Section(id: row.name, isLinear: count > 0, byteCount: length,
                                     source: start..<rawEnd, segments: segments))
@@ -343,13 +351,13 @@ struct KF8Publication: Sendable {
                 segment.fragment.map { ($0.id, segment) }
             }, by: { $0.0 })
             for fragment in fragments {
-                guard locations[fragment.id] == nil else { throw ReaderFailure.damagedKindleBook }
+                guard locations[fragment.id] == nil else { throw KindleFailure.damagedKindleBook }
                 locations[fragment.id] = FragmentLocation(section: section, segments: byFragment[fragment.id]?.map(\.1) ?? [])
             }
             firstFragment = nextFragment
             previousEnd = rawEnd
         }
-        guard firstFragment == fragmentRows.count else { throw ReaderFailure.damagedKindleBook }
+        guard firstFragment == fragmentRows.count else { throw KindleFailure.damagedKindleBook }
         return (sections, locations)
     }
 
@@ -362,7 +370,7 @@ struct KF8Publication: Sendable {
         for fragment in fragments {
             try Task.checkCancellation()
             let offset = fragment.insertAt
-            guard (0...length).contains(offset) else { throw ReaderFailure.damagedKindleBook }
+            guard (0...length).contains(offset) else { throw KindleFailure.damagedKindleBook }
             if fragment.source.isEmpty { continue }
             if offset < currentOffset {
                 insertionIndex = 0
@@ -375,7 +383,7 @@ struct KF8Publication: Sendable {
             }
             // Normally only the remaining skeleton moves. Bound repeated edits near the start.
             spliceWork += pieces.count - insertionIndex
-            guard spliceWork <= 4_000_000 else { throw ReaderFailure.publicationResourceLimit }
+            guard spliceWork <= 4_000_000 else { throw KindleFailure.publicationResourceLimit }
             let inserted = Segment(source: fragment.source, fragment: fragment)
             if offset > currentOffset {
                 let piece = pieces[insertionIndex]
