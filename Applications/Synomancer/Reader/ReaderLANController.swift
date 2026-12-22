@@ -398,9 +398,12 @@ final class ReaderLANController {
         repeat {
             try Task.checkCancellation()
             if let book = try await ReaderHomeIndex.shared.lookup(digest, in: access), payload.matches(book) {
-                return book
+                if payload.format != .pdf || payload.revision == nil { return book }
+                if let id = payload.revision,
+                   let revision = try await ReaderLibrary.shared.pdfRevision(id, for: digest),
+                   (try? await ReaderLibrary.shared.file(for: revision)) != nil { return book }
             }
-            guard enabled, token == epoch, payload.revision == nil else { return nil }
+            guard enabled, token == epoch, payload.revision == nil || payload.format == .pdf else { return nil }
             if !requested && !peers.isEmpty { sync(target: digest); requested = true }
             if requested && sessions.isEmpty { break }
             if !requested && ContinuousClock.now >= discoveryDeadline { break }
@@ -418,7 +421,7 @@ struct ReaderLANSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("局域网直连").font(.headline)
-            Text("配对设备可读取主目录及子目录中的所有 PDF、EPUB 及其阅读记录。请只与自己的设备共享配对码。")
+            Text("配对设备可读取主目录及子目录中的 PDF、PDF 修订历史、EPUB 及其阅读记录。请只与自己的设备共享配对码。")
                 .font(.caption).foregroundStyle(.secondary)
             if controller.paired {
                 Toggle("双向同步主目录书籍", isOn: Binding(get: { controller.enabled }, set: controller.setEnabled))

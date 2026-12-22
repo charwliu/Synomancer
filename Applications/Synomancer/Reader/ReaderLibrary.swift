@@ -2024,8 +2024,9 @@ actor ReaderLibrary {
                   managedOriginal(for: book) != nil else { throw ReaderBookFolder.Failure.unavailable }
             return .init(location: nil, bookmarkDigest: nil)
         }
+        // The writable home is a workspace bookmark, not a category row.
         let writable = try location.isEmpty ? database.inboxEnabled()
-            : database.categoryLocations().contains { $0.id == location && $0.writable }
+            : location == ReaderBookFolder.home || database.categoryLocations().contains { $0.id == location && $0.writable }
         guard writable,
               let bookmark = try database.bookFolderBookmark(location) else {
             throw ReaderBookFolder.Failure.unavailable
@@ -2648,6 +2649,18 @@ actor ReaderLibrary {
         }
     }
 
+    private static func validateRevisionPDF(_ stage: URL, revision: ReaderPDFRevision) throws {
+        guard let document = PDFDocument(url: stage), !document.isEncrypted,
+              document.pageCount == revision.pages.count else { throw ReaderFailure.invalidCloudData }
+        let manifest = revision.embeddedAnnotations ?? []
+        if !manifest.isEmpty {
+            let order = ReaderPDFPageOrder(revision.pages)
+            guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
+                  ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: order).count == manifest.count
+            else { throw ReaderFailure.invalidCloudData }
+        }
+    }
+
     func installCloudRevision(_ source: URL, for revision: ReaderPDFRevision) throws -> URL {
         try Task.checkCancellation()
         guard try canDownload(.init(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)),
@@ -2657,16 +2670,8 @@ actor ReaderLibrary {
         let stage = target.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).download")
         defer { try? FileManager.default.removeItem(at: stage) }
         let (hash, size) = try Self.copyAndHash(source: source, destination: stage)
-        guard hash == revision.file.fingerprint, size == revision.file.bytes,
-              let document = PDFDocument(url: stage), !document.isEncrypted,
-              document.pageCount == revision.pages.count else { throw ReaderFailure.invalidCloudData }
-        let manifest = revision.embeddedAnnotations ?? []
-        if !manifest.isEmpty {
-            let order = ReaderPDFPageOrder(revision.pages)
-            guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
-                  ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: order).count == manifest.count
-            else { throw ReaderFailure.invalidCloudData }
-        }
+        guard hash == revision.file.fingerprint, size == revision.file.bytes else { throw ReaderFailure.invalidCloudData }
+        try Self.validateRevisionPDF(stage, revision: revision)
         try Task.checkCancellation()
         try FileManager.default.moveItem(at: stage, to: target)
         return target
@@ -8754,14 +8759,103 @@ extension ReaderLibrary {
 }
 
 extension ReaderLibrary {
-    // Never export notes, chat, collection membership, provider grants or revision files.
-    func homeReadingRecords(_ fingerprints: Set<String>) throws -> [ReaderBackupRecord] {
+    func homePDFHistory(_ fingerprints: Set<String>) throws -> [ReaderHomeIndex.PDFOffer] {
+        let db = try store()
+        let books = try db.read(.book, as: ReaderBook.self).filter {
+            fingerprints.contains($0.id) && $0.format == .pdf && $0.removedAt == nil &&
+                !$0.requiresPassword && $0.pdfEncrypted != true
+        }
+        let eligible = Dictionary(uniqueKeysWithValues: books.map { ($0.generation, $0) })
+        guard !eligible.isEmpty else { return [] }
+        return try db.read(.pdfRevision, as: ReaderPDFRevision.self).compactMap { revision in
+            let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+            guard let book = eligible[scope] else { return nil }
+            var copy = revision
+            copy.restoredCitationSources = nil
+            return ReaderHomeIndex.PDFOffer(revision: copy, selected: book.pdfRevisionID == copy.id)
+        }.sorted { !$0.selected && $1.selected }
+    }
+
+    func needsHomeRevision(_ revision: ReaderPDFRevision, root: URL) throws -> Bool {
+        let db = try store()
+        let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+        try ReaderCloudMerge.decode(.init(kind: .pdfRevision, id: revision.id, version: "local",
+                                          payload: try JSONEncoder().encode(revision)))
+        guard let book = try db.read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.generation == scope, book.format == .pdf, book.removedAt == nil,
+              !book.requiresPassword, book.pdfEncrypted != true, try !db.isClosed(scope),
+              let home = try linkedBookFolder(ReaderBookFolder.home),
+              home.access.url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath() else { return false }
+        guard let existing = try db.read(.pdfRevision, id: revision.id, as: ReaderPDFRevision.self) else {
+            return try !db.hasRecordHistory(.pdfRevision, id: revision.id)
+        }
+        guard existing.bookID == scope.bookID, (existing.libraryGeneration ?? 0) == scope.number,
+              existing.parentID == revision.parentID, existing.file == revision.file,
+              existing.pages == revision.pages, existing.embeddedAnnotations == revision.embeddedAnnotations
+        else { return false }
+        // The periodic scan should not hash every historical PDF again.
+        do {
+            let ref = try revisionReference(existing.id, scope: scope)
+            let url: URL
+            if let ref {
+                guard let folder = try linkedBookFolder(ref.location) else { return true }
+                url = try folder.file(ref.path)
+            } else {
+                url = try revisionFile(for: existing.file)
+            }
+            let stamp = try VerifiedFile(url, existing.file)
+            if verifiedFiles[url] == stamp { return false }
+            try Self.verifyBookFile(url, existing.file)
+            guard try VerifiedFile(url, existing.file) == stamp else { return true }
+            verifiedFiles[url] = stamp
+            return false
+        } catch is CancellationError { throw CancellationError() }
+        catch { return true }
+    }
+
+    func installHomeRevision(_ source: URL, offer: ReaderHomeIndex.PDFOffer, root: URL) throws -> Bool {
+        var revision = offer.revision
+        guard try needsHomeRevision(revision, root: root) else { return false }
+        let db = try store()
+        let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+        let existing = try pdfRevision(revision.id, for: revision.bookID)
+        try Self.validateRevisionPDF(source, revision: revision)
+        let file = revision.file
+        let path = try publishInbox(source, in: root, useInbox: false, revisions: true,
+                                    name: file.fingerprint + ".pdf", format: .pdf,
+                                    fingerprint: file.fingerprint, size: file.bytes, operation: UUID()) { _ in }
+        try Task.checkCancellation()
+        try db.transaction {
+            try db.locateRevision(revision.id, scope: scope, reference: .init(ReaderBookFolder.home, path))
+            // Repair a missing file without replacing existing local metadata.
+            guard existing == nil else { return }
+            revision.folderBacked = true
+            revision.restoredCitationSources = nil
+            try db.save(revision, kind: .pdfRevision, id: revision.id)
+            guard offer.selected, var book = try db.read(.book, id: scope.bookID, as: ReaderBook.self) else { return }
+            // Never replace an independent local branch or roll back to an ancestor.
+            if let local = book.pdfRevisionID {
+                var parent = revision.parentID
+                var seen = Set<String>()
+                while let id = parent, id != local, seen.insert(id).inserted {
+                    parent = try pdfRevision(id, for: book.id)?.parentID
+                }
+                guard parent == local else { return }
+            }
+            book.pdfRevisionID = revision.id
+            try db.save(book, kind: .book, id: book.id)
+        }
+        return true
+    }
+
+    // Never export notes, chat, collection membership or provider grants.
+    func homeReadingRecords(_ fingerprints: Set<String>, includeHistory: Bool = false) throws -> [ReaderBackupRecord] {
         let rows = try store().backupRecords(readingOnly: true)
         var allowed = Set<ReaderBookGeneration>()
         var records = [ReaderBackupRecord]()
         for row in rows where row.kind == .book && fingerprints.contains(row.id) {
             var book = try JSONDecoder().decode(ReaderBook.self, from: row.payload)
-            guard book.removedAt == nil, book.pdfRevisionID == nil, book.epubRevisionID == nil,
+            guard book.removedAt == nil, includeHistory || book.pdfRevisionID == nil, book.epubRevisionID == nil,
                   !book.requiresPassword, book.pdfEncrypted != true else { continue }
             allowed.insert(book.generation)
             book.coverPreview = nil
@@ -8786,7 +8880,7 @@ extension ReaderLibrary {
                       let scope = try record.scope(), fingerprints.contains(scope.bookID),
                       let book = try db.read(.book, id: scope.bookID, as: ReaderBook.self),
                       book.generation == scope, book.removedAt == nil, !book.requiresPassword, book.pdfEncrypted != true,
-                      book.pdfRevisionID == nil, book.epubRevisionID == nil else { continue }
+                      book.epubRevisionID == nil else { continue }
                 let current = try db.currentPayload(of: record)
                 if record.kind != .book, try db.hasRecordHistory(record.kind, id: record.id) { continue }
                 try ReaderCloudMerge.decode(.init(kind: record.kind, id: record.id, version: "local", payload: record.payload))
@@ -8794,7 +8888,7 @@ extension ReaderLibrary {
                 if record.kind == .book {
                     let other = try JSONDecoder().decode(ReaderBook.self, from: payload)
                     guard let current, other.id == book.id, other.format == book.format, other.bytes == book.bytes,
-                          other.pdfRevisionID == nil, other.epubRevisionID == nil else { continue }
+                          other.pdfRevisionID == book.pdfRevisionID, other.epubRevisionID == nil else { continue }
                     payload = try ReaderCloudMerge.mergingDirectReading(payload, into: current)
                 }
                 guard !ReaderCloudMerge.equivalent(current, payload) else { continue }

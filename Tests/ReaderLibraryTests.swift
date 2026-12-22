@@ -7822,6 +7822,60 @@ struct ReaderLibraryTests {
             let onMac = try await mac.scan(left)
             let onPad = try await pad.scan(right)
             precondition(onMac.count == 3 && onPad.count == 3 && Set(onMac.map(\.digest)) == Set(onPad.map(\.digest)))
+
+            // The original already exists on both peers. Only the hidden history is new.
+            let original = try ReaderLibrary.hashBookFile(pdf).0
+            let input = root.appending(path: "Edited.pdf")
+            try makePDF(input, pages: 5)
+            let parent = try await a.savePDFRevision(from: input, bookID: original, expectedParent: nil,
+                                                     pages: ReaderPDFAnchor.originalPages(count: 5))
+            try makePDF(input, pages: 6)
+            let child = try await a.savePDFRevision(from: input, bookID: original, expectedParent: parent.id,
+                                                    pages: ReaderPDFAnchor.originalPages(count: 6))
+            async let history: Void = mac.serve(sender, root: left)
+            try await pad.pull(client, root: right, target: original)
+            try await history
+            let copied = try await b.pdfRevisions(for: original)
+            precondition(Set(copied.map(\.id)) == [parent.id, child.id])
+            let selected = try expect(await b.snapshot().books.first { $0.id == original })
+            precondition(selected.pdfRevisionID == child.id)
+            let childURL = try await b.file(for: child)
+            precondition(childURL.deletingLastPathComponent().lastPathComponent == ReaderBookFolder.revisionFolder)
+            try FileManager.default.removeItem(at: childURL)
+            async let repair: Void = mac.serve(sender, root: left)
+            try await pad.pull(client, root: right, target: nil)
+            try await repair
+            let availability = try await b.fileAvailability(selected.generation)
+            precondition(availability.ready)
+            let repaired = try await b.file(for: child)
+            let fingerprint = try ReaderLibrary.hashBookFile(repaired).0
+            precondition(fingerprint == child.file.fingerprint)
+            let visibleAfterRepair = try await pad.scan(right)
+            precondition(visibleAfterRepair.count == 3)
+
+            try makePDF(input, pages: 7)
+            let next = try await b.savePDFRevision(from: input, bookID: original, expectedParent: child.id,
+                                                   pages: ReaderPDFAnchor.originalPages(count: 7))
+            async let back: Void = pad.serve(client, root: right)
+            try await mac.pull(sender, root: left, target: nil)
+            try await back
+            let returned = try expect(await a.snapshot().books.first { $0.id == original })
+            precondition(returned.pdfRevisionID == next.id)
+            let ready = try await a.fileAvailability(returned.generation)
+            precondition(ready.ready)
+
+            // A previously synced selection must not override a different local branch.
+            try await a.choosePDFRevision(parent.id, for: original, expected: next.id)
+            let branch = try await a.savePDFRevision(from: input, bookID: original, expectedParent: parent.id,
+                                                    pages: ReaderPDFAnchor.originalPages(count: 7))
+            async let conflict: Void = mac.serve(sender, root: left)
+            try await pad.pull(client, root: right, target: nil)
+            try await conflict
+            let unchanged = try expect(await b.snapshot().books.first { $0.id == original })
+            precondition(unchanged.pdfRevisionID == next.id)
+            let branches = try await b.pdfRevisions(for: original)
+            precondition(branches.count == 4 && branches.contains { $0.id == branch.id })
+            print("Home PDF history, missing-file repair, reverse sync and branch preservation passed")
         }
     }
 
