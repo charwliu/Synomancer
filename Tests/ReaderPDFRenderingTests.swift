@@ -804,7 +804,61 @@ struct ReaderPDFRenderingTests {
         line.startPoint = CGPoint(x: 20, y: 20)
         line.endPoint = CGPoint(x: 90, y: 90)
         try check(line) { line.endLineStyle = .closedArrow }
-        print("Mutable border, ink and line changes match fresh renders and reuse paper.")
+        let text = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
+        text.contents = "Test"
+        #if os(macOS)
+        text.font = NSFont(name: "Helvetica", size: 12)
+        #else
+        text.font = UIFont(name: "Helvetica", size: 12)
+        #endif
+        text.alignment = .left
+        try check(text) { text.alignment = .right }
+        let note = PDFAnnotation(bounds: bounds, forType: .text, withProperties: nil)
+        note.iconType = .comment
+        try check(note) { note.iconType = .key }
+        print("Border, ink, line, alignment and note icon edits match fresh renders and reuse paper.")
+        try checkDenseMarkup(buffer, page, in: view)
+    }
+
+    @MainActor
+    private static func checkDenseMarkup(_ buffer: ReaderPDFPageBuffer, _ page: PDFPage, in view: PDFView) throws {
+        var marks = [PDFAnnotation]()
+        defer {
+            buffer.discardBack()
+            for mark in marks { page.removeAnnotation(mark) }
+        }
+        for count in [512, 513, 1000] {
+            for i in marks.count..<count {
+                let rect = CGRect(x: 10 + (i % 20) * 6, y: 10 + (i / 20) * 3, width: 5, height: 2)
+                let mark = PDFAnnotation(bounds: rect, forType: .highlight, withProperties: nil)
+                page.addAnnotation(mark)
+                marks.append(mark)
+            }
+            var times = [Double]()
+            for i in 0..<55 {
+                let start = CACurrentMediaTime()
+                let staged = buffer.stage(page, in: view, viewport: nil)
+                if i >= 5 { times.append((CACurrentMediaTime() - start) * 1000) }
+                try requireWindow(staged)
+            }
+            try requireWindow(buffer.annotationIndexBytes > 0 && buffer.annotationIndexBytes <= buffer.annotationIndexLimit)
+            print("Dense markup", count, "P50", times.sorted()[24], "P95", times.sorted()[47],
+                  "index bytes", buffer.annotationIndexBytes)
+        }
+        guard let before = buffer.mountedTiles.suffix(2).first?.ink?.image else { throw CancellationError() }
+        marks[512].color = .red
+        try requireWindow(buffer.stage(page, in: view, viewport: nil))
+        guard let after = buffer.mountedTiles.suffix(2).first?.ink?.image else { throw CancellationError() }
+        try requireWindow(before !== after)
+        try requireWindow(buffer.stage(page, in: view, viewport: nil))
+        try requireWindow(buffer.mountedTiles.suffix(2).first?.ink?.image === after)
+
+        // Oversized metadata must bypass the index without blocking painting.
+        marks[0].contents = String(repeating: "x", count: buffer.annotationIndexLimit + 1)
+        try requireWindow(buffer.stage(page, in: view, viewport: nil) && buffer.annotationIndexBytes == 0)
+        marks[0].contents = nil
+        try requireWindow(buffer.stage(page, in: view, viewport: nil) && buffer.annotationIndexBytes > 0)
+        print("Oversized annotation index bypassed and recovered.")
     }
 
     @MainActor
@@ -1055,6 +1109,26 @@ struct ReaderPDFRenderingTests {
         let landing = ContinuousClock.now + .seconds(5)
         while final.confirmedSpreadCount < rows && ContinuousClock.now < landing { try await Task.sleep(for: .milliseconds(1)) }
         try requireWindow(final.confirmedSpreadCount == rows && final.mountedTiles.count == 6)
+        // Mutate only the in-memory fixture. The two unrelated rows must
+        // retain their original tile objects throughout insertion and removal.
+        let untouched = Array(final.mountedTiles.dropFirst(2))
+        let mark = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 42, height: 15),
+                                 forType: .highlight, withProperties: nil)
+        let originalInk = final.mountedTiles.first?.ink?.image
+        for adding in [true, false] {
+            if adding { page.addAnnotation(mark) } else { page.removeAnnotation(mark) }
+            final.annotationsChanged(in: view)
+            try requireWindow(final.confirmedSpreadCount >= 2 && final.mountedTiles.suffix(4).elementsEqual(untouched))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while final.confirmedSpreadCount < rows && ContinuousClock.now < deadline { await Task.yield() }
+            try requireWindow(final.confirmedSpreadCount == rows && final.mountedTiles.suffix(4).elementsEqual(untouched))
+            if adding {
+                try requireWindow(final.mountedTiles.first?.ink?.image != nil && final.mountedTiles.first?.ink?.image !== originalInk)
+            } else {
+                try requireWindow((final.mountedTiles.first?.ink?.image == nil) == (originalInk == nil))
+            }
+        }
+        print("Annotation insertion and removal kept both neighboring spreads", document.pageCount)
         final.reset()
         let cleanup = ContinuousClock.now + .seconds(5)
         while (ReaderPDFMemory.inFlight > 0 || ledger.used > 0) && ContinuousClock.now < cleanup { await Task.yield() }

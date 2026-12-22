@@ -231,6 +231,20 @@ final class ReaderPDFPageBuffer {
         scheduler.retain(keep, session: session, owner: owner)
     }
 
+    // Invalidate whole affected spreads, preserving other rows and paper.
+    // A pending navigation can own a separate recovery front and staging ticket.
+    func annotationsChanged(in view: PDFView) {
+        guard let document = view.document, document === source else { return }
+        guard !defersPosition, staged == nil, recovery == nil, view.currentSelection == nil,
+              !document.isLocked, view.window != nil, let focus = view.currentPage else {
+            suspend(keepingPaper: true)
+            return
+        }
+        releasePrepared()
+        cancelPrefetch()
+        refreshVisible(focus, in: view, invalidatingAnnotations: true)
+    }
+
     private var preview: Spread?
 
     func discardBack() {
@@ -776,11 +790,23 @@ final class ReaderPDFPageBuffer {
 
         // Freeze path elements rather than retaining mutable PDFKit paths.
         // Keep subpath boundaries, control points and close commands.
-        private static func elements(_ path: CGPath) -> [CGFloat] {
+        private static func elements(_ path: CGPath, previous: [CGFloat]?) -> [CGFloat] {
+            // PDFKit paths may mutate in place. Compare coordinates directly
+            // and only copy the matching prefix on the first difference.
             var result: [CGFloat] = []
+            var matched = 0
+            func append(_ value: CGFloat) {
+                if result.isEmpty, let previous, matched < previous.count {
+                    if previous[matched] == value { matched += 1; return }
+                }
+                if result.isEmpty, matched > 0, let previous {
+                    result = Array(previous.prefix(matched))
+                }
+                result.append(value)
+            }
             path.applyWithBlock { pointer in
                 let element = pointer.pointee
-                result.append(CGFloat(element.type.rawValue))
+                append(CGFloat(element.type.rawValue))
                 let count: Int
                 switch element.type {
                 case .moveToPoint, .addLineToPoint: count = 1
@@ -790,14 +816,19 @@ final class ReaderPDFPageBuffer {
                 @unknown default: count = 0
                 }
                 for i in 0..<count {
-                    result.append(element.points[i].x)
-                    result.append(element.points[i].y)
+                    append(element.points[i].x)
+                    append(element.points[i].y)
                 }
+            }
+            if result.isEmpty, let previous {
+                return matched == previous.count ? previous : Array(previous.prefix(matched))
             }
             return result
         }
 
-        static func appearance(_ item: PDFAnnotation, kind: String?) -> ReaderPDFOverlayKey.Appearance {
+        private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+
+        static func appearance(_ item: PDFAnnotation, kind: String?, priorPaths: [[CGFloat]]) -> ReaderPDFOverlayKey.Appearance {
             let border = item.border
             let text = kind == "FreeText" || kind == "Text" || type(of: item) != PDFAnnotation.self
             let font = text ? item.font : nil
@@ -805,7 +836,7 @@ final class ReaderPDFPageBuffer {
             let stream = item.hasAppearanceStream
             let markup = ["Highlight", "Underline", "StrikeOut", "Squiggly"].contains(kind ?? "")
             let simple = markup && type(of: item) == PDFAnnotation.self && !stream
-            let rgb = simple ? color.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
+            let rgb = simple ? color.converted(to: sRGB,
                                               intent: .defaultIntent, options: nil)?.components : nil
             return .init(identity: ObjectIdentifier(item), kind: kind, modified: item.modificationDate,
                          bounds: item.bounds, contents: item.contents, color: rgb ?? color.components ?? [],
@@ -814,8 +845,12 @@ final class ReaderPDFPageBuffer {
                              dash: ($0.dashPattern as? [NSNumber] ?? []).map(\.doubleValue)) },
                          line: kind == "Line" ? .init(start: item.startPoint, end: item.endPoint,
                              startStyle: item.startLineStyle.rawValue, endStyle: item.endLineStyle.rawValue) : nil,
-                         paths: kind == "Ink" ? (item.paths ?? []).map { elements($0.cgPath) } : [],
+                         paths: kind == "Ink" ? (item.paths ?? []).enumerated().map { index, path in
+                             elements(path.cgPath, previous: index < priorPaths.count ? priorPaths[index] : nil)
+                         } : [],
                          font: font?.fontName, fontSize: font?.pointSize ?? 0,
+                         alignment: kind == "FreeText" ? item.alignment.rawValue : nil,
+                         icon: kind == "Text" ? item.iconType.rawValue : nil,
                          ink: text ? item.fontColor?.cgColor.components ?? [] : [],
                          points: markup || text ? points(item) : [], stream: stream,
                          simple: rgb != nil)
@@ -850,7 +885,29 @@ final class ReaderPDFPageBuffer {
             }
         }
 
-        struct Page {
+        final class Page {
+            // Charge value storage and variable payloads once per index, not
+            // every time an unchanged page is validated. PDFKit owns the objects.
+            lazy var estimatedBytes: Int = {
+                var bytes = signatures.count * MemoryLayout<Snapshot>.stride
+                bytes += rasters.count * MemoryLayout<ReaderPDFRaster>.stride
+                for snapshot in signatures {
+                    let value = snapshot.appearance
+                    bytes += (value.contents?.utf8.count ?? 0) + (value.font?.utf8.count ?? 0)
+                    bytes += value.points.count * MemoryLayout<CGPoint>.stride
+                    bytes += (value.color.count + value.ink.count + value.fill.count) * MemoryLayout<CGFloat>.stride
+                    bytes += (value.stroke?.dash.count ?? 0) * MemoryLayout<Double>.stride
+                    for path in value.paths { bytes += MemoryLayout<[CGFloat]>.stride + path.count * MemoryLayout<CGFloat>.stride }
+                }
+                for plan in plans.values {
+                    bytes += MemoryLayout<MarkPlan>.stride + MemoryLayout<ReaderPDFRaster>.stride
+                    bytes += plan.annotations.count * MemoryLayout<PDFAnnotation>.stride
+                    bytes += plan.key.marks.count * MemoryLayout<ReaderPDFOverlayKey.Mark>.stride
+                    bytes += (plan.key.transient?.count ?? 0) * MemoryLayout<ReaderPDFOverlayKey.Appearance>.stride
+                }
+                return bytes
+            }()
+
             let rasters: [ReaderPDFRaster]
             let signatures: [Snapshot]
             let plans: [ReaderPDFRaster: MarkPlan]
@@ -906,7 +963,8 @@ final class ReaderPDFPageBuffer {
         // PDFKit records only the annotation drawing commands. No live
         // annotation, page, view or original document crosses actors.
         func recording(box: PDFDisplayBox, maximum: Int) -> Data? {
-            guard annotations.count <= 512 else { return nil }
+            // Bound recording by data size, including dense highlight pages.
+            guard maximum > 0 else { return nil }
             let output = RecordingSink(maximum)
             var callbacks = CGDataConsumerCallbacks(putBytes: { info, bytes, count in
                 guard let info else { return 0 }
@@ -919,7 +977,7 @@ final class ReaderPDFPageBuffer {
             guard let sink = CGDataConsumer(info: Unmanaged.passUnretained(output).toOpaque(), cbks: &callbacks),
                   let context = CGContext(consumer: sink, mediaBox: &media, nil) else { return nil }
             context.beginPDFPage(nil)
-            paint(box: box, in: context)
+            paint(box: box, in: context, sink: output)
             context.endPDFPage()
             context.closePDF()
             return output.overflow ? nil : output.data
@@ -929,8 +987,9 @@ final class ReaderPDFPageBuffer {
             key.bitmap { paint(box: box, in: $0) }
         }
 
-        private func paint(box: PDFDisplayBox, in context: CGContext) {
+        private func paint(box: PDFDisplayBox, in context: CGContext, sink: RecordingSink? = nil) {
             for annotation in annotations {
+                if sink?.overflow == true { break }
                 context.saveGState()
                 annotation.draw(with: box, in: context)
                 context.restoreGState()
@@ -941,6 +1000,8 @@ final class ReaderPDFPageBuffer {
     // Only retain the four latest annotated page plans in this viewport.
     // Never cache PDFKit objects in the cross-document render scheduler.
     private var markCache: [MarkPlan.Page] = []
+    var annotationIndexBytes: Int { markCache.reduce(0) { $0 + $1.estimatedBytes } }
+    var annotationIndexLimit: Int { min(4 * 1024 * 1024, budget / 48) }
 
     private func markPlans(_ pages: [ReaderPDFRaster], document: PDFDocument) -> [ReaderPDFRaster: MarkPlan]? {
         if scheduler.constrained { markCache.removeAll() }
@@ -960,7 +1021,8 @@ final class ReaderPDFPageBuffer {
                 if kind == "Widget" { return nil }
                 let offset = annotations.count
                 annotations.append(annotation)
-                let value = MarkPlan.appearance(annotation, kind: kind)
+                let paths = kind == "Ink" && offset < old.count ? old[offset].appearance.paths : []
+                let value = MarkPlan.appearance(annotation, kind: kind, priorPaths: paths)
                 if offset < old.count, old[offset].appearance == value { continue }
                 unchanged = false
                 let snapshot = MarkPlan.Snapshot(annotation, value)
@@ -978,8 +1040,10 @@ final class ReaderPDFPageBuffer {
             } else {
                 page = MarkPlan.Page(tiles, annotations: annotations, signatures: signatures, previous: previous)
             }
-            if !scheduler.constrained, signatures.count <= 512 {
-                if markCache.count == 4 { markCache.removeFirst() }
+            if !scheduler.constrained, page.estimatedBytes <= annotationIndexLimit {
+                while markCache.count >= 4 || annotationIndexBytes > annotationIndexLimit - page.estimatedBytes {
+                    markCache.removeFirst()
+                }
                 markCache.append(page)
             }
             if plans.isEmpty { plans = page.plans }
@@ -1390,7 +1454,7 @@ final class ReaderPDFPageBuffer {
 
     /// Scroll notifications are coalesced by the navigation view. An unchanged
     /// tile set moves with its host without producing a new raster request.
-    func refreshVisible(_ page: PDFPage, in view: PDFView) {
+    func refreshVisible(_ page: PDFPage, in view: PDFView, invalidatingAnnotations: Bool = false) {
         guard enabled, !defersPosition, staged == nil, view.currentSelection == nil,
               let document = view.document, page.document === document, !document.isLocked, !document.isEncrypted,
               view.window != nil else { return }
@@ -1424,9 +1488,11 @@ final class ReaderPDFPageBuffer {
         }
         guard let selected = visible[target] else { return }
         primary = selected
-        refreshSpread(selected, page: page, in: view)
+        refreshSpread(selected, page: page, in: view, invalidatingAnnotations: invalidatingAnnotations)
         for (index, item) in groups where index != target {
-            if let spread = visible[index] { refreshSpread(spread, page: item, in: view) }
+            if let spread = visible[index] {
+                refreshSpread(spread, page: item, in: view, invalidatingAnnotations: invalidatingAnnotations)
+            }
         }
     }
 
@@ -1444,16 +1510,21 @@ final class ReaderPDFPageBuffer {
         return keys
     }
 
-    private func refreshSpread(_ spread: Spread, page: PDFPage, in view: PDFView) {
+    private func refreshSpread(_ spread: Spread, page: PDFPage, in view: PDFView, invalidatingAnnotations: Bool) {
         guard !requiresInteraction(page, in: view) else { retire(spread); return }
-        guard let keys = liveKeys(spread, page: page, in: view) else { return }
+        guard let keys = liveKeys(spread, page: page, in: view) else {
+            if invalidatingAnnotations { retire(spread) }
+            return
+        }
         guard let document = view.document, let plans = markPlans(keys, document: document) else {
             retire(spread)
             return
         }
+        let marks = Set(plans.values.map(\.key))
+        if invalidatingAnnotations && spread.marks != marks { retire(spread) }
         let original = spread.layers.map(\.frame)
         let viewport = view.documentView?.convert(view.bounds, from: view) ?? .zero
-        if spread.displayed == keys, spread.marks == Set(plans.values.map(\.key)),
+        if spread.displayed == keys, spread.marks == marks,
            zip(spread.layers, keys).allSatisfy({ intact($0, spec: $1, plan: plans[$1]) }),
            align(spread.layers, pages: keys, in: view),
            spread.submitting || spread.canvas?.follow(from: original, to: spread.layers.map(\.frame),
@@ -1462,7 +1533,6 @@ final class ReaderPDFPageBuffer {
             cancelRefresh(spread)
             return
         }
-        let marks = Set(plans.values.map(\.key))
         guard spread.refreshing != keys || spread.refreshingMarks != marks else { return }
         // Pin shared tiles before relinquishing the previous subscription.
         let started = CACurrentMediaTime()

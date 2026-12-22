@@ -391,6 +391,8 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
         let paths: [[CGFloat]]
         let font: String?
         let fontSize: CGFloat
+        let alignment: Int?
+        let icon: Int?
         let ink: [CGFloat]
         let points: [CGPoint]
         let stream: Bool

@@ -11738,7 +11738,10 @@ struct ReaderPDFView: View {
             committedWhileWaiting = presentation.committedWhileWaiting.filter { !originalReviewReplies.contains($0.id) }
             let incomingMarks = presentation.marks.filter { !originalReviewReplies.contains($0.id) }
             let snapshotsChanged = pendingSnapshotAnnotations != presentation.waitingFor
-            if snapshotsChanged || marks != incomingMarks { pdfView.pageBuffer.suspend(keepingPaper: true) }
+            let annotationsChanged = snapshotsChanged || marks != incomingMarks
+            defer {
+                if annotationsChanged { pdfView.pageBuffer.annotationsChanged(in: pdfView) }
+            }
             if snapshotsChanged {
                 for item in manifest {
                     guard let annotation = snapshotAnnotations[item.id],
