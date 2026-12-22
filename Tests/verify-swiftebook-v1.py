@@ -44,22 +44,29 @@ def verify(folder, sdk, target):
         output = ["-emit-library", "-static"] if sdk == "macosx" and name == "SwiftEBook" else []
         compile_swift("-emit-module", "-module-name", name, *output, path, *sources)
 
-    core, layout, budget, request, system, bridge = declarations("SwiftEBook")
+    blocks = declarations("SwiftEBook")
+    expected = ["SwiftEBook"] * 4 + ["EBookSystemRenderer", "EBookMVGRenderer"]
+    if [b.splitlines()[0] for b in blocks] != [f"// Module: {name}" for name in expected]:
+        raise ValueError("Review SwiftEBook V1 module boundaries")
+    core, layout, budget, request, system, bridge = blocks
     module("SwiftEBook", "\n".join([core, layout, budget, request]))
-    module("EBookRendering", system)
     client = ROOT / "Tests" / "SwiftEBookV1Tests.swift"
     compile_swift("-parse-as-library", "-typecheck", client)
     if sdk == "macosx":
         compile_swift("-parse-as-library", client, "-L", ".", "-lSwiftEBook", "-o", "checks")
         subprocess.run([folder / "checks"], cwd=folder, check=True)
 
+    module("EBookSystemRenderer", system)
+    compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_SYSTEM", client)
+
     # Combine existing value types with future declarations. No kernels run here.
     mvg = "\n".join(declarations("SwiftMVG")).replace("import SwiftMVG\n", "")
     mvg += "\nextension Bundle { static var module: Bundle { .main } }\n"
     sources = sorted((LIBRARIES / "SwiftMVG/Sources/SwiftMVG").glob("*.swift"))
     module("SwiftMVG", mvg, sources)
-    module("EBookMVG", bridge)
-    compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_DRAWING", client)
+    module("EBookMVGRenderer", bridge)
+    compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_MVG", client)
+    compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_SYSTEM", "-D", "CHECK_MVG", client)
     print(f"Swift 6 contract clients passed on {target}")
 
 

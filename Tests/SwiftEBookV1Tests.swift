@@ -3,15 +3,21 @@ import CoreGraphics
 import Foundation
 import SwiftEBook
 
-#if CHECK_DRAWING
-import EBookRendering
-import EBookMVG
+#if CHECK_SYSTEM
+import EBookSystemRenderer
+
+func checkSystem(_ snapshot: any EBookRenderSnapshot, in context: CGContext,
+                 system: any EBookPageDrawing) throws {
+    try system.draw(snapshot, in: context)
+}
+#endif
+
+#if CHECK_MVG
+import EBookMVGRenderer
 import SwiftMVG
 
-func checkDrawing(_ snapshot: any EBookRenderSnapshot, in context: CGContext,
-                  system: any EBookPageDrawing, adapter: any EBookPageRecording,
-                  renderer: any MVGRendering) async throws {
-    try system.draw(snapshot, in: context)
+func checkMVG(_ snapshot: any EBookRenderSnapshot, adapter: any EBookPageRecording,
+              renderer: any MVGRendering) async throws {
     _ = try await compilePage(snapshot, adapter: adapter, renderer: renderer)
 }
 #endif

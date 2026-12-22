@@ -1,6 +1,6 @@
 # SwiftEBook V1 设计
 
-**状态**　V1 源码接口已冻结。冻结范围是第 2 至 4 节的公开 Swift 声明、默认入口、数据格式和行为约定。SwiftEBook、EBookRendering、EBookMVG 分别提供基础、系统绘制与可选矢量绘制接口。下层 Target 拆分、格式解码器、存储结构、调度算法和性能参数属于实现细节。第 5 节定义后续迁移验收。
+**状态**　V1 源码接口已按新模块名重新冻结。冻结范围包含第 1 节的三个公开模块名，以及第 2 至 4 节的公开 Swift 声明、默认入口、数据格式和行为约定。SwiftEBook、EBookSystemRenderer、EBookMVGRenderer 分别提供基础、系统绘制与可选矢量绘制接口。下层 Target 拆分、格式解码器、存储结构、调度算法和性能参数属于实现细节。第 5 节定义后续迁移验收。
 
 **范围**　将 EPUB 2/3、Kindle KF8（含 AZW3 和混合 MOBI 的 KF8 部分）、传统 MOBI6 纳入同一个 Swift Package。各格式只负责解析、资源和原文映射，共用出版物会话、样式、排版、分页、交互几何和绘制。保留现有 Core Text 系统路径，随后以同一份布局对照 SwiftMVG。按格式与绘制后端分别验收和回退。
 
@@ -13,12 +13,12 @@
 首版面向 Swift 6、macOS 14 和 iOS 17。模块名表示职责，以下每行只列直接依赖。依赖沿箭头方向，禁止反向导入。
 
 ```text
-Synomancer → SwiftEBook, EBookRendering
-Synomancer → EBookMVG, SwiftMVG                         [可选]
+Synomancer → SwiftEBook, EBookSystemRenderer
+Synomancer → EBookMVGRenderer, SwiftMVG                         [可选]
 SwiftEBook → PublicationCore, EPUBCore, KindleKF8, KindleMOBI, EBookLayout
 SwiftEBook → KindleCore, EBookStyles
-EBookRendering → SwiftEBook, EBookLayout, PublicationCore
-EBookMVG → SwiftEBook, EBookLayout, PublicationCore, SwiftMVG  [可选]
+EBookSystemRenderer → SwiftEBook, EBookLayout, PublicationCore
+EBookMVGRenderer → SwiftEBook, EBookLayout, PublicationCore, SwiftMVG  [可选]
 EBookLayout → EBookStyles, PublicationCore
 EBookStyles → PublicationCore
 EPUBCore → PublicationCore
@@ -36,11 +36,13 @@ KindleCore → PublicationCore
 | KindleMOBI | 传统标记、分页符、filepos、图片记录和目录 | 转换旧式标签与展示属性，保留原文位置及固定页信息 |
 | EBookStyles | 样式表、层叠、继承、字体声明和样式化章节 | 所有资源经过源适配器。视口相关计算延迟至布局 |
 | EBookLayout | Core Text、Core Graphics、ImageIO，分栏、Ruby、表格、Flex/Grid、公式、固定版式和跨章续排 | 输出不可变页面、几何、阅读顺序与包内绘制片段，仅按能力和版式分支 |
-| EBookRendering | 将片段按原顺序绘入 CGContext | 同步使用宿主上下文，禁止跨并发域持有 |
-| EBookMVG | 将同一批片段和资源快照录为 MVGPage | 不重新断行，不持有窗口、阅读历史或设备队列 |
+| EBookSystemRenderer | 将片段按原顺序绘入 CGContext | 同步使用宿主上下文，禁止跨并发域持有 |
+| EBookMVGRenderer | 将同一批片段和资源快照录为 MVGPage | 不重新断行，不持有窗口、阅读历史或设备队列 |
 | SwiftEBook | 识别文件、选择适配器、管理章节任务、缓存与会话 | 组合入口，宿主无需按格式选择布局或渲染器 |
 
-SwiftPM 提供组合产品 SwiftEBook 与两个绘制产品，格式产品暂不单独公开。组合产品通过显式类型别名或包装公开下层类型。只定义一份页面模型，包内用 package 可见性共享绘制片段。基础产品无需链接 Metal。第五阶段加入 EBookMVG 后，SwiftPM 仍需解析清单中的 SwiftMVG 路径。若要完全独立分发桥接包，应先定义可跨包访问的片段协议。
+**预留统一入口**　EBookRenderer 留给后续统一渲染入口，负责后端选择、渲染缓存协调和按页回退。V1 不提供同名产品、模块或类型，不要求调用方导入。当前由宿主直接调用两个后端并管理回退。未来入口应复用同一份 EBookRenderSnapshot，保持系统绘制可独立使用，两个后端均不反向依赖该入口。
+
+SwiftPM 提供组合产品 SwiftEBook 与两个绘制产品，格式产品暂不单独公开。组合产品通过显式类型别名或包装公开下层类型。只定义一份页面模型，包内用 package 可见性共享绘制片段。基础产品无需链接 Metal。第五阶段加入 EBookMVGRenderer 后，SwiftPM 仍需解析清单中的 SwiftMVG 路径。若要完全独立分发桥接包，应先定义可跨包访问的片段协议。
 
 **宿主所有权**　[EBookSession](../../Applications/Synomancer/Reader/EBookSession.swift) 持有书库身份、文件授权、同步、Handoff、AI、朗读、搜索索引、标记持久化和阅读历史。[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 与阅读窗口处理手势、视口变换、单双页选择、卷页、页眉及书签按钮。包输出正文、链接、书签叶位置、无障碍语义和选择几何。宿主决定呈现、保存和交互，不能把 SwiftUI、SwiftData、ReaderBook 或应用主题传入包内。
 
@@ -65,6 +67,7 @@ SwiftPM 提供组合产品 SwiftEBook 与两个绘制产品，格式产品暂不
 第 2、3 节的声明合并为 SwiftEBook 的公开表面。阅读器只需导入 SwiftEBook 即可访问出版物和布局。Core 只读协议不依赖 SwiftUI、Metal 或布局类型。
 
 ```swift
+// Module: SwiftEBook
 import Foundation
 import CoreGraphics
 
@@ -330,6 +333,7 @@ public protocol EBookOpening {
 ### 2.2 Layout · 分页、交互和无障碍
 
 ```swift
+// Module: SwiftEBook
 public struct EBookLayoutConfiguration: Codable, Hashable, Sendable {
     public enum Flow: String, Codable, Sendable { case paginated, continuous }
     public enum Writing: String, Codable, Sendable { case publication, horizontal, verticalRL, verticalLR }
@@ -505,6 +509,7 @@ EBookLocation 用于当前布局，EBookLocator 用于跨会话存储。schemaVe
 ### 3.1 预算与调度
 
 ```swift
+// Module: SwiftEBook
 public enum EBookPriority: Int, Sendable { case background, adjacent, visible }
 public enum EBookPressure: Sendable { case warning, critical }
 
@@ -543,6 +548,7 @@ public protocol EBookCache: Sendable {
 ### 3.2 SwiftEBook 共享绘制输入
 
 ```swift
+// Module: SwiftEBook
 public struct EBookRevision: Hashable, Sendable {
     public let content: String
     public let layout: UUID
@@ -627,9 +633,10 @@ public protocol EBookSnapshotPreparing: Sendable {
 
 两个绘制产品消费同一个 EBookRenderSnapshot。系统绘制器和 MVG 适配器使用相同的逻辑边界、图层顺序与资源快照，禁止根据文件后缀选择绘制代码。两种结果的生命周期不同，系统路径同步绘制，MVG 返回异步可重放的页面。宿主按页面能力选择后端，失败时复用原快照。
 
-下列协议属于 EBookRendering。默认实现为公开结构体 SystemPageRenderer，提供 public init()。同步 draw 前宿主设置视口逻辑点上下文，绘制器应用 pageToViewport 并在成功或失败时恢复图形状态。传入不支持的外部快照时抛 unsupportedFeature。
+下列协议属于 EBookSystemRenderer。默认实现为公开结构体 SystemPageRenderer，提供 public init()。同步 draw 前宿主设置视口逻辑点上下文，绘制器应用 pageToViewport 并在成功或失败时恢复图形状态。传入不支持的外部快照时抛 unsupportedFeature。
 
 ```swift
+// Module: EBookSystemRenderer
 import CoreGraphics
 import SwiftEBook
 
@@ -653,9 +660,10 @@ public protocol EBookPageDrawing {
 
 ### 适配器边界
 
-以下代码属于独立的 EBookMVG 模块。默认实现为公开结构体 MVGPageRecorder，提供 public init()，内部负责资源域和记录器配对。MVGPage 使用逻辑页面边界，宿主编码时再应用 pageToViewport 和像素密度。import SwiftMVG 指包含冻结 V1 的未来产品。适配器返回可按需录制的页面。SwiftEBook 的基础调用方不需要导入 Metal。
+以下代码属于独立的 EBookMVGRenderer 模块。默认实现为公开结构体 MVGPageRecorder，提供 public init()，内部负责资源域和记录器配对。MVGPage 使用逻辑页面边界，宿主编码时再应用 pageToViewport 和像素密度。import SwiftMVG 指包含冻结 V1 的未来产品。适配器返回可按需录制的页面。SwiftEBook 的基础调用方不需要导入 Metal。
 
 ```swift
+// Module: EBookMVGRenderer
 import SwiftEBook
 import SwiftMVG
 
@@ -686,13 +694,13 @@ public func compilePage(_ snapshot: any EBookRenderSnapshot,
 | 一 | 抽取 PublicationCore、EPUBCore、KindleCore 和文件访问边界 | 正常样本的书脊顺序、元数据、导航目标、资源字节及 CFI 节点定位一致。损坏 ZIP、CRC 错误、受保护内容、越界路径和超限输入得到预期错误。PDF、KF8 解压回归通过 |
 | 二 | 接入 KindleKF8、KindleMOBI，抽取共享标记、CSS、章节与缓存 | 对照逻辑文本、计算样式、资源解析和 CFI 往返。并发读取同一章节只解析一次。取消一个请求不影响其他请求，关闭时无悬挂等待者。相同路径替换文件不得命中旧修订 |
 | 三 | 抽取 EBookLayout | 同系统、字体、尺寸和配置下逐页比较断行、每个片段的书脊及 UTF-16 边界，要求完全一致。无跳字、重复或空白占位误选。固定页、插图续排和表格命中误差不超过 1 个设备像素 |
-| 四 | 宿主接入 SwiftEBook 和 EBookRendering | 原阅读位置、旧书签、高亮笔记和 Handoff 双向往返均恢复相同原文。横竖屏切换、从左页重开、连续滚动、卷页取消和多窗口不串页。EPUB、KF8、MOBI6 及 PDF 共享依赖回归全部通过 |
-| 五 | 引入 EBookMVG，按页面能力对照 | 同一页面只布局一次。普通正文、图片和表格样例强制走 MVG，回退不得计为成功。固定版式按能力清单逐项验证。页界与命中不变，无缺字、错色、图层错序或页角漂移。已知不支持的样例必须走预期回退且记录原因 |
+| 四 | 宿主接入 SwiftEBook 和 EBookSystemRenderer | 原阅读位置、旧书签、高亮笔记和 Handoff 双向往返均恢复相同原文。横竖屏切换、从左页重开、连续滚动、卷页取消和多窗口不串页。EPUB、KF8、MOBI6 及 PDF 共享依赖回归全部通过 |
+| 五 | 引入 EBookMVGRenderer，按页面能力对照 | 同一页面只布局一次。普通正文、图片和表格样例强制走 MVG，回退不得计为成功。固定版式按能力清单逐项验证。页界与命中不变，无缺字、错色、图层错序或页角漂移。已知不支持的样例必须走预期回退且记录原因 |
 | 六 | 性能、内存和上线 | 两平台分别通过下列门槛后才调整对应页面类型的默认路径。未达标类型保留系统绘制。保留宿主开关，可独立撤回 MVG 或包接入 |
 
 ### 可重复的验证方案
 
-- **构建**　包落地后以 Swift 6 分别构建 macOS 和 iOS Release，独立客户端仅导入 SwiftEBook 完成读取、分页、命中与定位。另测 EBookRendering 和 EBookMVG。检查无 GPU 的解析路径不创建 Metal 设备。先验证独立包，再运行宿主书库、窗口和原生性能测试。
+- **构建**　包落地后以 Swift 6 分别构建 macOS 和 iOS Release，独立客户端仅导入 SwiftEBook 完成读取、分页、命中与定位。另测 EBookSystemRenderer 和 EBookMVGRenderer。检查无 GPU 的解析路径不创建 Metal 设备。先验证独立包，再运行宿主书库、窗口和原生性能测试。
 - **Kindle 专项**　对照 [书库测试](../../Tests/ReaderLibraryTests.swift) 的 checkKF8TextSource、checkNativeKF8Fonts、checkNativeFixedKindle、checkNativeLegacyFixedMOBI 和 checkMOBIPublications。覆盖独立 AZW3、混合 MOBI、传统 MOBI6、三种压缩方式、固定页、嵌入字体、多字节文本、分片边界及目录跳转。无效次头、截断记录、受保护内容和超限输入均应明确失败。混合本只出现一套目录，图片来自正确的记录基址。
 - **跨格式一致性**　EPUB、KF8、MOBI6 按版本独立统计。各自与旧实现比对原文、链接、范围与固定坐标往返。在等价的规范化输入、字体、样式和视口下，三种来源应得到相同的断行、选择几何和绘制顺序。不同排版原书不要求页码相等。每种格式都需验证系统和 MVG 后端，缺少任一组不能以其他组代替。
 - **样本**　包含 EPUB 2/3、NCX 与导航文档、重复 href、中英混排、竖排、RTL、组合字、连字、Ruby、字体回退、彩色字形、长表格、公式、浮图、跨章续排、SVG 滤镜和固定跨页。保留合成样本与预期定位数据。实书在授权设备本地运行，记录匿名样本 ID、修订、字体与尺寸。缺少设备、书籍或字体应标记未验证。
@@ -703,12 +711,14 @@ public func compilePage(_ snapshot: any EBookRenderSnapshot,
 
 ## 6. 版本与冻结验证
 
+**更名迁移**　本次在首个包发布前重新冻结模块名。使用旧稿的调用方需同步更新产品依赖、import 和模块限定名，系统绘制使用 EBookSystemRenderer，矢量绘制使用 EBookMVGRenderer。协议、默认类型、方法签名与 Locator V1 编码保持不变，不提供旧模块别名。
+
 **兼容策略**　V1 保证源码和 Locator V1 读写兼容，未承诺二进制 ABI。公开类型与成员、参数标签和默认行为、协议实现方义务、坐标和资源所有权均受保护。新增能力优先使用独立细化协议或带默认实现的扩展。会破坏既有调用、穷举分支或第三方遵循关系的变更需要新主版本与迁移说明。持久化结构升级必须保留旧版读取器和迁移样本。SwiftMVG V1 仍按其独立基线演进。
 
-**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，保留块尾换行，以一个 LF 连接。SHA-256 为 `eabce4509d3dad0750232997692bbe3db248d25c1d8a4b3be1a07a5c4643656c`。文本变化需复核，不能以更新指纹代替兼容性审查。
+**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，包含标明所属模块的首行注释，保留块尾换行，以一个 LF 连接。SHA-256 为 `f894ea15fef4d948100bf3c873e232f540da87a0aba08441b8d1e7c6a13df556`。文本变化需复核，不能以更新指纹代替兼容性审查。
 
 **复核方法**　在仓库根目录运行 `python3 Tests/verify-swiftebook-v1.py`。使用 Swift 6 分别编译基础模块、系统绘制协议和对接冻结 SwiftMVG 声明的桥接模块。外部客户端验证两端调用，macOS 另执行定位、范围、预算和请求反例。检查使用提取的声明和测试替身，未安装应用。默认实现的具体类型及入口须在实现落地时以相同客户端验收。
 
-**冻结验证记录**　Swift 6 严格编译通过，警告视为错误。arm64 macOS 14 和 iOS 17 两个目标的外部客户端均通过类型检查，覆盖单章和跨章分页、快照准备及两条绘制接口。macOS 运行验证通过，覆盖固定 JSON 样本、5 组定位往返、4 组非法构造、6 组非法解码、跨章范围往返与 4 组非法范围、非法预算、双章节标记以及过期布局、无限裁切和零缩放。
+**冻结验证记录**　Swift 6 严格编译通过，警告视为错误。arm64 macOS 14 和 iOS 17 两个目标均通过基础模块、单独导入系统后端、单独导入 MVG 后端和同时导入两个后端的外部客户端类型检查，覆盖单章和跨章分页、快照准备及两条绘制接口。macOS 运行验证通过，覆盖固定 JSON 样本、5 组定位往返、4 组非法构造、6 组非法解码、跨章范围往返与 4 组非法范围、非法预算、双章节标记以及过期布局、无限裁切和零缩放。
 
 **实施门槛**　三套真实适配器、旧记录迁移、章节换代与并发、资源回收、真实字体和 SVG 差异、Metal 输出及真机性能仍按第 5 节逐项验收。未达标时保留宿主原路径。任何实现缺口都不能靠静默丢弃定位、图层或交互数据规避。
