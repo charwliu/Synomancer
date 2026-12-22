@@ -1,8 +1,10 @@
-# SwiftEBook 设计草案
+# SwiftEBook V1 设计
+
+**状态**　V1 源码接口已冻结。冻结范围是第 2 至 4 节的公开 Swift 声明、默认入口、数据格式和行为约定。SwiftEBook、EBookRendering、EBookMVG 分别提供基础、系统绘制与可选矢量绘制接口。下层 Target 拆分、格式解码器、存储结构、调度算法和性能参数属于实现细节。第 5 节定义后续迁移验收。
 
 **范围**　将 EPUB 2/3、Kindle KF8（含 AZW3 和混合 MOBI 的 KF8 部分）、传统 MOBI6 纳入同一个 Swift Package。各格式只负责解析、资源和原文映射，共用出版物会话、样式、排版、分页、交互几何和绘制。保留现有 Core Text 系统路径，随后以同一份布局对照 SwiftMVG。按格式与绘制后端分别验收和回退。
 
-**状态**　当前只有设计文档，在 Xcode 的 Libraries → SwiftEBook 下维护。尚未创建 Package.swift、迁移应用代码或冻结 API。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
+**交付状态**　当前只有接口规格，尚未创建 Package.swift 或迁移应用代码。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
 
 **SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。无需为此修改 V1。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
 
@@ -38,7 +40,7 @@ KindleCore → PublicationCore
 | EBookMVG | 将同一批片段和资源快照录为 MVGPage | 不重新断行，不持有窗口、阅读历史或设备队列 |
 | SwiftEBook | 识别文件、选择适配器、管理章节任务、缓存与会话 | 组合入口，宿主无需按格式选择布局或渲染器 |
 
-SwiftPM 提供组合产品 SwiftEBook 与两个绘制产品，按需暴露可独立读取元数据的格式产品。组合产品通过显式类型别名或包装公开下层类型。只定义一份页面模型，包内用 package 可见性共享绘制片段。基础产品无需链接 Metal。第五阶段加入 EBookMVG 后，SwiftPM 仍需解析清单中的 SwiftMVG 路径。若要完全独立分发桥接包，应先定义可跨包访问的片段协议。
+SwiftPM 提供组合产品 SwiftEBook 与两个绘制产品，格式产品暂不单独公开。组合产品通过显式类型别名或包装公开下层类型。只定义一份页面模型，包内用 package 可见性共享绘制片段。基础产品无需链接 Metal。第五阶段加入 EBookMVG 后，SwiftPM 仍需解析清单中的 SwiftMVG 路径。若要完全独立分发桥接包，应先定义可跨包访问的片段协议。
 
 **宿主所有权**　[EBookSession](../../Applications/Synomancer/Reader/EBookSession.swift) 持有书库身份、文件授权、同步、Handoff、AI、朗读、搜索索引、标记持久化和阅读历史。[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 与阅读窗口处理手势、视口变换、单双页选择、卷页、页眉及书签按钮。包输出正文、链接、书签叶位置、无障碍语义和选择几何。宿主决定呈现、保存和交互，不能把 SwiftUI、SwiftData、ReaderBook 或应用主题传入包内。
 
@@ -52,13 +54,15 @@ SwiftPM 提供组合产品 SwiftEBook 与两个绘制产品，按需暴露可独
 ### 三种格式如何接入同一出版物
 
 1. **识别与选版**　依内容识别 OCF 或 BOOKMOBI，扩展名仅作提示。沿用 [KindleFile](../../Applications/Synomancer/Reader/KindleFile.swift) 的记录边界与头校验。独立版本 8 选 KF8。旧头声明次头时校验记录序号、版本和正文范围，选 KF8 正文并保留主头的资源起点。无次头的受支持旧版选 MOBI6。显式损坏的次头报错，不能静默换版。同一混合文件只暴露一套书脊。
-2. **统一输入**　PublicationCore 定义包内 PublicationSource。适配器返回只读描述、按序书脊、导航和按需章节。章节输入包含规范化节点、语言、样式引用、固有视口、版式、跨页约束和双向源映射。非线性条目可直接导航，顺读时按书脊规则跳过。MOBI6 缺少原生书脊时，按原分页边界生成可重复的条目标识。固定页与重排页允许混排。
+2. **统一输入**　PublicationCore 定义包内原始输入协议。适配器返回只读描述、按序书脊、导航和按需章节。章节输入包含规范化节点、语言、样式引用、固有视口、版式、跨页约束和双向源映射。非线性条目可直接导航，顺读时按书脊规则跳过。MOBI6 缺少原生书脊时，按原分页边界生成可重复的条目标识。固定页与重排页允许混排。
 3. **资源边界**　源协议提供相对引用解析、受限字节读取、字体读取、链接解析及源位置双向转换。资源键含内容修订、所选版本、来源条目与规范资源 ID。EPUB 使用包内路径，KF8 使用流或资源记录，MOBI6 使用图片记录。布局器只看资源类型、尺寸和不透明键。导航与正文链接都转换为同一目标模型，外部 URL 单独交回宿主。
 4. **统一输出**　源适配器 → 样式化章节 → 排版快照 → 系统或 MVG 绘制。标记树节点与章节逻辑 UTF-16 之间建立投影，合成分隔符、插图和空白折叠保留亲和性。格式层负责恢复原文位置。布局与绘制均不解析文件偏移、Kindle 引用或 CFI。
 
 ## 2. 公开调用契约
 
-以下 Swift 代码是可单独检查的最小协议草案，按产品边界展示。正式实现由 SwiftEBook 提供遵循 EBookOpening 的默认入口 EBookDocument。宿主可注入其他实现。节选只覆盖打开、按需读取、定位和分页，未列全样式选项或内部布局结构。
+### 2.1 Core · 统一出版物与定位
+
+第 2、3 节的声明合并为 SwiftEBook 的公开表面。阅读器只需导入 SwiftEBook 即可访问出版物和布局。Core 只读协议不依赖 SwiftUI、Metal 或布局类型。
 
 ```swift
 import Foundation
@@ -68,7 +72,8 @@ public enum EBookError: Error, Sendable {
     case unsupportedFormat, invalidArchive, invalidPackage, damagedKindleBook
     case protectedBook, resourceLimit
     case missingResource, invalidIndex, invalidConfiguration, invalidLocator
-    case staleRevision, closed, unsupportedFeature
+    case staleRevision, closed, unsupportedFeature, unsupportedVersion
+    case anchorNotFound, ambiguousAnchor
 }
 
 public enum EBookContainerKind: String, Codable, Sendable {
@@ -164,43 +169,67 @@ public struct EBookLocator: Codable, Hashable, Sendable {
             normalized = point
         }
     }
-}
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, revision, rendition, spineID, spine, source
+        case utf16, downstream, normalized
+    }
 
-public struct EBookConfiguration: Sendable {
-    public var viewport: CGSize
-    public var columns: Int
-    public var fontSize: CGFloat
-    public var lineSpacing: CGFloat
-    public var leftPageSection: Int?
-    public init(viewport: CGSize, columns: Int = 1, fontSize: CGFloat = 18,
-                lineSpacing: CGFloat = 0, leftPageSection: Int? = nil) {
-        self.viewport = viewport
-        self.columns = columns
-        self.fontSize = fontSize
-        self.lineSpacing = lineSpacing
-        self.leftPageSection = leftPageSection
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard try c.decode(Int.self, forKey: .schemaVersion) == 1 else {
+            throw EBookError.unsupportedVersion
+        }
+        let index = try c.decode(Int.self, forKey: .spine)
+        let location: EBookLocation
+        if let point = try c.decodeIfPresent(CGPoint.self, forKey: .normalized) {
+            guard !c.contains(.utf16), !c.contains(.downstream) else {
+                throw EBookError.invalidLocator
+            }
+            location = .fixed(spine: index, normalized: point)
+        } else {
+            guard !c.contains(.normalized) else { throw EBookError.invalidLocator }
+            let offset = try c.decode(Int.self, forKey: .utf16)
+            let downstream = try c.decode(Bool.self, forKey: .downstream)
+            location = .text(spine: index, utf16: offset,
+                             affinity: downstream ? .downstream : .upstream)
+        }
+        try self.init(revision: c.decode(String.self, forKey: .revision),
+                      rendition: c.decode(EBookRendition.self, forKey: .rendition),
+                      spineID: c.decode(String.self, forKey: .spineID),
+                      location: location,
+                      source: c.decodeIfPresent(EBookSourcePoint.self, forKey: .source))
     }
 }
 
-public protocol EBookPage: Sendable {
-    var id: UUID { get }
-    var bounds: CGRect { get }
-    var spans: [EBookSpan] { get }
-    func hitTest(_ point: CGPoint) -> EBookLocation?
-    func selectionRects(for span: EBookSpan) -> [CGRect]
+public struct EBookRange: Codable, Hashable, Sendable {
+    public let start: EBookLocator
+    public let end: EBookLocator
+    public init(start: EBookLocator, end: EBookLocator) throws {
+        guard start.revision == end.revision, start.rendition == end.rendition,
+              let a = start.utf16, let b = end.utf16,
+              (start.spine < end.spine && start.spineID != end.spineID) ||
+              (start.spine == end.spine && start.spineID == end.spineID && a <= b)
+        else { throw EBookError.invalidLocator }
+        self.start = start
+        self.end = end
+    }
+    private enum CodingKeys: String, CodingKey { case start, end }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(start: c.decode(EBookLocator.self, forKey: .start),
+                      end: c.decode(EBookLocator.self, forKey: .end))
+    }
 }
 
-public protocol EBookPagination: Sendable {
-    var id: UUID { get }
-    var pageCount: Int { get }
-    func page(at index: Int) throws -> any EBookPage
-    func pageIndex(containing location: EBookLocation) -> Int?
-}
-
-public protocol EBookChapter: Sendable {
-    var spineIndex: Int { get }
-    var logicalText: String { get }
-    func paginate(_ configuration: EBookConfiguration) async throws -> any EBookPagination
+public struct EBookQuote: Codable, Hashable, Sendable {
+    public let exact: String
+    public let prefix: String
+    public let suffix: String
+    public init(exact: String, prefix: String = "", suffix: String = "") {
+        self.exact = exact
+        self.prefix = prefix
+        self.suffix = suffix
+    }
 }
 
 public enum EBookTarget: Sendable {
@@ -219,20 +248,68 @@ public struct EBookNavigationEntry: Sendable {
     }
 }
 
-public protocol EBookPublication: Sendable {
+public enum PublicationNavigation: Sendable { case contents, landmarks, pageList }
+public enum PublicationCapability: Hashable, Sendable {
+    case fixedSpreads, reflow, sourceMapping, embeddedFonts, footnotes, endnotes
+}
+public enum ResourceKind: Sendable { case image, font, stylesheet, markup, other }
+
+public struct PublicationResourceID: Hashable, Sendable {
+    public let scope: UUID
+    public let key: String
+    public init(scope: UUID, key: String) { self.scope = scope; self.key = key }
+}
+
+public struct PublicationResource: Sendable {
+    public let id: PublicationResourceID
+    public let kind: ResourceKind
+    public let mediaType: String
+    public init(id: PublicationResourceID, kind: ResourceKind, mediaType: String) {
+        self.id = id
+        self.kind = kind
+        self.mediaType = mediaType
+    }
+}
+
+public struct PublicationMetadata: Sendable {
+    public var title: String?
+    public var authors: [String] = []
+    public var publisher: String?
+    public var isbn: String?
+    public var publicationDate: String?
+    public var language: String?
+    public var cover: PublicationResource?
+    public init() {}
+}
+
+public protocol PublicationSource: Sendable {
+    var scope: UUID { get }
     var revision: String { get }
     var container: EBookContainerKind { get }
     var rendition: EBookRendition { get }
-    var title: String? { get }
-    var language: String? { get }
+    var metadata: PublicationMetadata { get }
+    var capabilities: Set<PublicationCapability> { get }
     var direction: EBookDirection { get }
     var spine: [EBookSpineItem] { get }
-    func navigation() async throws -> [EBookNavigationEntry]
-    func chapter(at index: Int) async throws -> any EBookChapter
+    func navigation(_ kind: PublicationNavigation) async throws -> [EBookNavigationEntry]
+    func target(for href: String, from spine: Int) async throws -> EBookTarget
+    func resource(for href: String, relativeTo base: PublicationResourceID)
+        async throws -> PublicationResource
+    func content(at spine: Int) async throws -> PublicationResource
+    func data(for id: PublicationResourceID, limit: Int) async throws -> Data
     func locator(for location: EBookLocation) async throws -> EBookLocator
     func resolve(_ locator: EBookLocator) async throws -> EBookLocation
-    func target(for href: String, from spine: Int) async throws -> EBookTarget
     func close() async
+}
+
+public protocol EBookPublication: PublicationSource {
+    func chapter(at index: Int) async throws -> any EBookChapter
+    func text(in range: EBookRange) async throws -> String
+    func reanchor(_ range: EBookRange, using quote: EBookQuote) async throws -> EBookRange
+    func search(_ text: String, in spine: Int) async throws -> [EBookRange]
+    func pagination(_ configuration: EBookLayoutConfiguration) async throws
+        -> any EBookPaginationSession
+    var cache: any EBookCache { get }
 }
 
 public protocol EBookOpening {
@@ -240,19 +317,167 @@ public protocol EBookOpening {
 }
 ```
 
-其余产品的最小入口按下表约束，具体类型在对应阶段单独评审。
+**产品边界**　正式入口为 `SwiftEBook.EBookDocument.open(_:) async throws -> any EBookPublication`，由无实例的公开枚举遵循 EBookOpening。上面的协议用于客户端注入和验证。SwiftEBook 显式导出本节类型。PublicationSource 表示已打开的只读视图，EBookPublication 补足章节和排版能力。三种格式在包内实现原始输入协议，主机不负责构造规范化标记树。首版只保证文件入口和只读消费协议，第三方解码器注册、裸容器入口和自定义片段生产不在 V1 内。应用可提供自己的 EBookOpening 与成套绘制器。
 
-| 产品 | 拟公开入口 | 调用约束 |
-| --- | --- | --- |
-| KindleCore | `KindleContainer.open(_:) async throws -> KindleContainer`、`close() async` | 只读头、所选版本和资源目录。KF8 与 MOBI6 的适配器共享同一受限记录源 |
-| EPUBCore | `EPUBContainer.open(_:) async throws -> EPUBContainer`、`data(for:limit:) async throws -> Data`、`close() async` | 暴露只读元数据、书脊和受限资源引用。资源引用由当前容器解析并校验，不接受任意系统路径 |
-| SwiftEBook | `EBookDocument.open(_:) async throws -> any EBookPublication` | 默认实现选择 EPUBCore、KindleKF8 或 KindleMOBI。只需元数据时直接打开容器，不初始化布局 |
-| EBookRendering | `draw(_:in:) throws` | 输入 any EBookPage 和 CGContext。调用前由宿主将上下文设为逻辑页坐标，绘制器保存并恢复图形状态，包括异常退出 |
-| EBookMVG | `EBookPageRecording.makePage(_:) async throws -> any MVGPage` | 输入与系统路径相同的页面，返回对该代资源的稳定引用，调用示例见第 4 节 |
+**原始输入边界**　格式层交付稳定目录、受限资源和章节节点，不能依赖 EBookLayout。原始字节与节点的映射属于格式层，节点与逻辑文本的映射由章节构建器补齐。会话组合二者实现 locator 与 resolve。content(at:) 返回条目的正文资源，合成章节可使用虚拟资源。样式表内的相对路径必须以该表的资源 ID 为基准。scope 在每次打开时唯一，资源键不能为空，不跨打开复用。data 的正数 limit 与格式硬上限取小值，超限不返回截断字节。解混淆与格式解压均在格式层完成。
 
-**构造规则**　索引从零开始。EBookLocator 的公开构造器检查格式和坐标。合成的 Codable 解码不会调用该构造器，resolve 必须复查相同条件，并检查版本、条目身份与实际内容边界。导航节点可由外部适配器构造，解析相对链接时需保留来源文档路径。协议用于表达调用边界，独立实现不能假定任意 EBookPage 都包含包内绘制片段。绘制器收到外部页面须检查支持的片段提供能力，缺失时抛 unsupportedFeature。
+**读取语义**　书目日期保留源精度，ISBN 按字符串存储。缺失的可选元数据为 nil，缺少某类导航返回空数组。目录的印刷页标签与动态页码分离。空目标表示分组。保留所有非线性条目供脚注、尾注和直达链接访问。search 只在指定章节的逻辑字符串执行非空、区分大小写的字面匹配，按源顺序返回不重叠范围。整书索引、分词与排序由宿主负责。text 按书脊顺序拼接半开范围，不额外插入字符，长度为零返回空串。跨章范围逐项验证全部书脊身份，选择产生的非连续片段可分别取文。
 
-**分页语义**　open 不对整书预分页。EPUB 按需解析章节。Kindle 允许为重建书脊和 filepos 预扫压缩记录或建立索引，分别计量索引、解码与首章开销。viewport 为扣除应用界面后的完整阅读区域，使用逻辑点，列数为 1 或 2。拒绝非有限值、非正尺寸和字号、负行距及越界章节。pageCount 仅属于这次章节布局，允许为零，无全书计算前置条件。布局可有限读取相邻章节以完成续排，不得回溯全书。相邻分页由同一会话记录已消费的前缀和配对，按阅读顺序枚举时每个片段只出现一次。直接跳转也能还原所属页面，重新打开时允许指定当前章节从左页起排。
+**V1 存储**　使用 UTF-8 JSON。Locator 的键名以 CodingKeys 为准，枚举使用声明中的原始值。source 是单键对象，键为 epub、kf8 或 mobi6，值为具名参数对象。固定坐标编码为 [x,y]，可选空字段省略。未知版本返回 unsupportedVersion。缺键或类型错误抛 DecodingError。文本和固定位置字段互斥。CFI 和片段至少一个非空，解码及构造共享结构校验，文档再验证语法、节点、字素、资源与边界。EBookRange 两端均为文本位置，必须同版、同修订、顺序有效。空范围表示插入点，固定区域使用独立定位点。不同书籍可能有相同修订，宿主必须额外绑定书籍身份。
+
+**定位恢复**　严格 resolve 不做模糊匹配。旧记录通过宿主适配器保留 selector、CFI、KF8 部件、引文、旧进度与修订。无修订时不得用当前版本补写旧偏移。reanchor 只在宿主确认同一本书后按非空 exact 和相邻 prefix、suffix 唯一匹配，未命中或多解分别抛 anchorNotFound、ambiguousAnchor。结果用当前修订重新签发。截断旧引文不能直接当完整引文。失败保留原始数据，禁止静默回到首页或改写 Handoff。
+
+### 2.2 Layout · 分页、交互和无障碍
+
+```swift
+public struct EBookLayoutConfiguration: Codable, Hashable, Sendable {
+    public enum Flow: String, Codable, Sendable { case paginated, continuous }
+    public enum Writing: String, Codable, Sendable { case publication, horizontal, verticalRL, verticalLR }
+    public enum Columns: String, Codable, Sendable { case automatic, single, double }
+    public enum Font: Codable, Hashable, Sendable { case publication, serif, sansSerif, named(String) }
+    public var size: CGSize
+    public var flow: Flow = .paginated
+    public var writing: Writing = .publication
+    public var columns: Columns = .automatic
+    public var font: Font = .publication
+    public var fallbackFamilies: [String] = []
+    public var textScale: Double = 1
+    public var lineSpacing: Double?
+    public var letterSpacing: Double?
+    public var margin: Double?
+    public var usesPublisherStyles = true
+    public var start: EBookLocator?
+    public var leftPageSection: Int?
+    public init(size: CGSize) { self.size = size }
+}
+
+public struct EBookViewport: Codable, Hashable, Sendable {
+    public enum Fit: String, Codable, Sendable { case page, width, actualSize }
+    public var crop: CGRect
+    public var fit: Fit = .page
+    public var zoom: Double = 1
+    public var pixelsPerPoint: Double = 1
+    public var focusedRegion: CGRect?
+    public init(crop: CGRect) { self.crop = crop }
+}
+
+public struct EBookAppearance: Codable, Hashable, Sendable {
+    public enum Theme: String, Codable, Sendable { case light, paper, dark }
+    public var theme: Theme = .light
+    public var foregroundRGBA: UInt32?
+    public var backgroundRGBA: UInt32?
+    public var usesPublisherColors = true
+    public init() {}
+}
+
+public typealias EBookPageID = UUID
+public enum EBookSelectionUnit: Sendable { case character, word, sentence, paragraph }
+public enum EBookHitResult: Sendable {
+    case text(EBookLocation)
+    case link(EBookTarget), footnote(EBookTarget), endnote(EBookTarget)
+    case image(PublicationResourceID), formula(UUID), table(UUID), ruby(EBookSpan)
+    case annotation(UUID)
+}
+
+public struct EBookCaret: Sendable {
+    public let location: EBookLocation
+    public let rect: CGRect
+    public init(location: EBookLocation, rect: CGRect) {
+        self.location = location
+        self.rect = rect
+    }
+}
+
+public enum EBookAccessibilityRole: Sendable {
+    case heading, text, link, image, table, formula, note
+}
+
+public protocol EBookAccessibilityElement: Sendable {
+    var role: EBookAccessibilityRole { get }
+    var label: String { get }
+    var frames: [CGRect] { get }
+    var target: EBookTarget? { get }
+}
+
+public protocol EBookTextCluster: Sendable {
+    var span: EBookSpan { get }
+    var rects: [CGRect] { get }
+    var carets: [EBookCaret] { get }
+}
+
+public protocol EBookBookmarkLeaf: Sendable {
+    var bounds: CGRect { get }
+    var anchor: EBookLocator { get }
+}
+
+public protocol EBookInteractionMap: Sendable {
+    var clusters: [any EBookTextCluster] { get }
+    var accessibility: [any EBookAccessibilityElement] { get }
+    var leaves: [any EBookBookmarkLeaf] { get }
+    func hits(at point: CGPoint) -> [EBookHitResult]
+    func caret(at point: CGPoint) -> EBookCaret?
+    func selectionRects(for span: EBookSpan) -> [CGRect]
+}
+
+public protocol EBookPage: Sendable {
+    var id: EBookPageID { get }
+    var sessionID: UUID { get }
+    var contentRevision: String { get }
+    var layoutID: UUID { get }
+    var bounds: CGRect { get }
+    var spans: [EBookSpan] { get }
+    var interaction: any EBookInteractionMap { get }
+}
+
+public protocol EBookPagination: EBookSnapshotPreparing {
+    var id: UUID { get }
+    var pageCount: Int { get }
+    func page(at index: Int) throws -> any EBookPage
+    func pageIndex(containing location: EBookLocation) -> Int?
+}
+
+public protocol EBookChapter: Sendable {
+    var spineIndex: Int { get }
+    var logicalText: String { get }
+    func paginate(_ configuration: EBookLayoutConfiguration) async throws -> any EBookPagination
+}
+
+public enum EBookPaginationProgress: Sendable {
+    case partial(knownPages: Int, indexedSections: Int)
+    case complete(totalPages: Int)
+}
+
+public protocol EBookSelection: Sendable {
+    var ranges: [EBookRange] { get }
+    var text: String { get }
+    func spans(on page: EBookPageID) async throws -> [EBookSpan]
+}
+
+public protocol EBookPaginationSession: EBookSnapshotPreparing {
+    var id: UUID { get }
+    var layoutID: UUID { get async }
+    func page(containing location: EBookLocation) async throws -> any EBookPage
+    func nextPage(after page: EBookPageID) async throws -> (any EBookPage)?
+    func previousPage(before page: EBookPageID) async throws -> (any EBookPage)?
+    func select(at location: EBookLocation, unit: EBookSelectionUnit) async throws -> any EBookSelection
+    func select(_ range: EBookRange) async throws -> any EBookSelection
+    func progress() async throws -> EBookPaginationProgress
+    func indexRemaining() async throws
+    func reflow(_ configuration: EBookLayoutConfiguration, preserving anchor: EBookLocator)
+        async throws -> any EBookPage
+    func close() async
+}
+```
+
+**配置映射**　[原外观配置](../../Applications/Synomancer/Reader/ReaderWebAppearance.swift) 的百分比除以 100 得到 textScale。间距与边距按逻辑点指定，nil 表示沿用书籍或宿主默认度量，字距可为负但必须能形成有效推进。字号缩放、尺寸、像素密度与倍率必须有限且为正。行距与边距非负且需保留可排区域。固定页面按固有尺寸布局，缩放、裁切和区域聚焦只调整显示。关闭原书样式仍保留结构与可访问性。主题改变度量时显式变更布局配置。配置 Codable 仅用于同版偏好，缓存按字段规范化比较，禁止持久化 Swift hashValue。
+
+**页面身份**　size 是扣除宿主界面后的完整阅读区域。每个 EBookPage 是一次显示单元，可包含两张书叶。单栏一叶，双栏至多两叶，每叶独立保留锚点和几何。automatic 由布局按可用宽度、书写方向和跨页规则确定，同一输入必须可重复。书写方向决定顺读顺序，previous 与 next 始终按阅读顺序。连续模式使用有序、可拼接的显示单元，宿主按 bounds 布置，平移不重排。空白叶不生成虚构书签。
+
+**局部与全书**　单章 paginate 仅在本章内计算，不消费相邻章节前缀，页数只属于返回值。全书分页由每窗口独立的 session 负责，不能将单章页数相加。start 建立初始排版边界，leftPageSection 禁止对应章节接入前一章末页。二者冲突抛 invalidConfiguration。进度按已确认的唯一非空显示单元计数，只有完成顺序索引才发布总数。indexRemaining 可取消，取消保留已确认边界。非线性条目可直接访问，顺读略过，边界返回 nil。空章节不阻塞遍历。
+
+**续排不变量**　同一布局内对相同位置的直接跳转、前进再后退及并发查询必须返回相同页面 ID。A 末页若含 B[0,k)，这段归 A 的显示单元，B 的下一单元从 k 开始。k 处由亲和性消歧，零长度附件按节点与版式位置处理。共享索引记录续排边界与所属叶。缺失边界时从最近已知断点按需补算，禁止猜测归属。可使用显式起章策略避免首次打开等待全书。跨页范围按原文顺序拆分，不能重复选择已消费前缀。
+
+**重排与交互**　reflow 先解析锚点再提交新 layoutID，失败或取消保留旧布局。并发重排仅最后仍有效的请求可发布。图片度量改变遵循同一换代规则。旧页面仍可独立读图，跨会话与过期 ID 查询抛 staleRevision。交互几何采用页面左上原点、向右向下的逻辑点。hits 按前景到背景排列，路径变换与裁剪参与命中。caret 按亲和性选择合法字素边界。逻辑簇可对应多段视觉几何，选择按字素、词、句或段落扩展。跨章选择保留多个片段，重排后用 ranges 重建。无障碍数组保持文档阅读顺序。固定页无文本时以书叶坐标定位，文字选择抛 unsupportedFeature。
 
 **定位语义**　文本使用章节逻辑字符串的 UTF-16 半开区间。保留 [CFI](../../Applications/Synomancer/Reader/EPUBCFI.swift) 所需的原始节点、空白折叠、断字符、附件和排版偏移映射。插入点按亲和性落在有效字素边界。一个页面可有零到多个不同章节的 span，同一章节允许不连续片段。固定页归一化坐标相对固有页面，左上为原点，取值 0 到 1。视觉缩放不改锚点。链接、图片、注音和脚注另外提供有序命中目标，不能仅凭矩形恢复语义。
 
@@ -273,22 +498,143 @@ EBookLocation 用于当前布局，EBookLocator 用于跨会话存储。schemaVe
 - open 使用宿主已授权的本地文件，宿主维持访问至 close 返回。修订键覆盖内容变化，路径或文件名不能作为唯一键。禁止跨文档复用可变解析器、字体作用域和缓存条目。
 - 延续 OCF 现有限制，最多 20,000 条目、单资源 48 MiB、累计声明展开量 1,536 MiB。读取再校验实际长度、CRC、路径和调用方上限，防止目录越界、循环引用和超额解压。解码像素、字体、样式递归和缓存字节另设上限。默认不执行脚本、不联网、不跟随包外文件引用。外部链接仅交给宿主确认。
 - Kindle 沿用单记录 48 MiB、MOBI6 正文 48 MiB、KF8 展开正文 1,536 MiB 的硬上限，已有较小的单项限制继续生效。检查记录表、索引、字典引用、展开累计长度及部件拼接边界。限制是拒绝阈值，不能按最大值预分配。
-- 按文档修订、所选版本、书脊条目和解析选项合并同一章节的并发请求。取消一个等待者只结束其自身，最后一个退出才取消无其他消费者的工作。close 幂等，阻止新读取，取消在途任务，等待读取结束并释放文件。取消抛 CancellationError，关闭后新调用抛 closed。已发布的不可变页面可继续命中和绘制，必须提前持有需要的数据或独立资源租约。
+- 按文档修订、所选版本、书脊条目和解析选项合并同一章节的并发请求。取消一个等待者只结束其自身，最后一个退出才取消无其他消费者的工作。close 幂等，阻止新读取，取消在途任务，等待读取结束并释放文件。取消抛 CancellationError，关闭后新调用抛 closed。已发布的不可变页面可继续命中，已签发快照可继续绘制，必须提前持有需要的数据或独立资源租约。
 - 章节布局键包括解析版本、视口、字号、字体回退度量、写作方向、行距、边距、列数、左页起章、续排边界和图片尺寸代次。图片从 pending 变成 measured 后按锚点重新布局。仅改色更新 appearance，选区与朗读仅更新 overlay。若主题影响度量则提升 layout。连续滚动的视口平移只改变呈现请求。
 - CPU 章节、解码图片和绘制列表分别按实际字节与最近使用情况淘汰，优先保留当前页和动画持有页。GPU 预算由宿主与 SwiftMVG 统一记账。低内存先取消预取、释放未引用资源，再缩小工作集，禁止回收 GPU 尚在读取的资源。
 
+### 3.1 预算与调度
+
+```swift
+public enum EBookPriority: Int, Sendable { case background, adjacent, visible }
+public enum EBookPressure: Sendable { case warning, critical }
+
+public struct EBookBudget: Sendable {
+    public let bytes: Int
+    public let maxInFlight: Int
+    public init(bytes: Int, maxInFlight: Int) throws {
+        guard bytes > 0, maxInFlight > 0 else { throw EBookError.invalidConfiguration }
+        self.bytes = bytes
+        self.maxInFlight = maxInFlight
+    }
+}
+
+public protocol EBookStatistics: Sendable {
+    var residentBytes: Int { get }
+    var peakBytes: Int { get }
+    var pinnedBytes: Int { get }
+    var inFlight: Int { get }
+    var hits: UInt64 { get }
+    var misses: UInt64 { get }
+    var parseTime: Duration { get }
+    var layoutTime: Duration { get }
+    var recordingTime: Duration { get }
+}
+
+public protocol EBookCache: Sendable {
+    func configure(_ budget: EBookBudget) async throws
+    func prefetch(_ sections: [Int], priority: EBookPriority) async throws
+    func trim(_ pressure: EBookPressure) async
+    func statistics() async -> any EBookStatistics
+}
+```
+
+预算覆盖文档拥有的解析、解码、布局和记录资源，按分配身份去重。会话共享不可变资源，不共享翻页状态。显式预算前使用有界平台默认值。分配前预留，超额先淘汰无租约项，仍不足抛 resourceLimit。新预算小于已固定用量时拒绝变更并保留旧值。临时满载排队，合并请求继承最高优先级，同级先进先出。prefetch 预热章节，不能改变可见页面或阻塞前台依赖。warning 回收冷资源，critical 另取消纯预取并释放无租约项。statistics 是自打开起的累计快照，时间按实际任务计算。GPU 字节与呈现时间由 SwiftMVG 及宿主单独上报。
+
+### 3.2 SwiftEBook 共享绘制输入
+
+```swift
+public struct EBookRevision: Hashable, Sendable {
+    public let content: String
+    public let layout: UUID
+    public let appearance: UInt64
+    public let overlay: UInt64
+    public init(content: String, layout: UUID, appearance: UInt64, overlay: UInt64) {
+        self.content = content
+        self.layout = layout
+        self.appearance = appearance
+        self.overlay = overlay
+    }
+}
+
+public enum EBookOverlayKind: Sendable {
+    case highlight, underline, wavyUnderline, selection, search, speech, note
+}
+public enum EBookOverlayGeometry: Sendable {
+    case text(EBookSpan), region(CGRect)
+}
+public struct EBookOverlay: Sendable {
+    public let id: UUID
+    public let kind: EBookOverlayKind
+    public let geometry: EBookOverlayGeometry
+    public let rgba: UInt32
+    public init(id: UUID, kind: EBookOverlayKind, geometry: EBookOverlayGeometry, rgba: UInt32) {
+        self.id = id
+        self.kind = kind
+        self.geometry = geometry
+        self.rgba = rgba
+    }
+}
+
+public struct EBookRenderOptions: Sendable {
+    public var viewport: EBookViewport
+    public var appearance: EBookAppearance
+    public var fillsPaper = true
+    public var priority: EBookPriority = .visible
+    public var dirtyRects: [CGRect]?
+    public init(viewport: EBookViewport, appearance: EBookAppearance = .init()) {
+        self.viewport = viewport
+        self.appearance = appearance
+    }
+}
+
+public struct EBookRenderRequest: Sendable {
+    public let page: any EBookPage
+    public let revision: EBookRevision
+    public let options: EBookRenderOptions
+    public let overlays: [EBookOverlay]
+    public init(page: any EBookPage, revision: EBookRevision,
+                options: EBookRenderOptions, overlays: [EBookOverlay] = []) throws {
+        guard page.layoutID == revision.layout, page.contentRevision == revision.content
+        else { throw EBookError.staleRevision }
+        let v = options.viewport
+        guard v.zoom.isFinite, v.zoom > 0, v.pixelsPerPoint.isFinite, v.pixelsPerPoint > 0,
+              v.crop.minX.isFinite, v.crop.minY.isFinite, v.crop.maxX.isFinite, v.crop.maxY.isFinite,
+              v.crop.size.width > 0, v.crop.size.height > 0, !v.crop.isInfinite, v.crop.intersects(page.bounds)
+        else { throw EBookError.invalidConfiguration }
+        self.page = page
+        self.revision = revision
+        self.options = options
+        self.overlays = overlays
+    }
+}
+
+public protocol EBookRenderSnapshot: Sendable {
+    var request: EBookRenderRequest { get }
+    var interaction: any EBookInteractionMap { get }
+    var pageToViewport: CGAffineTransform { get }
+}
+
+public protocol EBookSnapshotPreparing: Sendable {
+    func prepare(_ request: EBookRenderRequest) async throws -> any EBookRenderSnapshot
+}
+```
+
+**发布与持有**　单章分页和跨章会话均提供 prepare，仅接受自身签发的页面，页面的 sessionID 等于所属分页对象的 id。调用方传入当前页面的 contentRevision 和 layoutID，按窗口维护 appearance、overlay 单调代次。prepare 复核会话与页面归属、全部有限几何、资源身份和源范围，生成带动态命中的不可变快照。选择实际字号或布局改变时不得仅递增外观代次。静态片段键至少含文档 scope、内容、会话、布局、页面和有效外观，纹理另含裁切、比例与设备。overlay 不进入静态键。提交完成后核对所有代次及最新视口请求，迟到结果不得发布。页面、快照、绘制列表和 GPU 消费者分别持有资源至最后一次读取完成。close 后不能重新 prepare，但已签发快照必须能独立绘制，不能再访问已关闭文件。
+
+**局部更新**　颜色为直通 sRGB 0xRRGGBBAA。脏矩形为页面坐标，nil 表示整页，空数组表示无更新。移动或删除标记时合并新旧区域并扩展描边与阴影边界。首次绘制、视口变化或缺少同代底图时强制整页。脏区只约束本次输出，不能截断可复用列表。同层按数组顺序绘制，文本跨度按页面可见片段裁剪，固定页区域沿用原文变换。交互图与画面原子替换。宿主用 pageToViewport 及其逆矩阵在本地视口与逻辑点之间转换，像素密度和窗口偏移分别只应用一次。
+
 ## 4. 统一渲染接口与 SwiftMVG V1 适配核查
 
-两个绘制产品消费同一个 EBookPage。系统绘制器和 MVG 适配器使用相同的逻辑边界、图层顺序与资源快照，禁止根据文件后缀选择绘制代码。两种结果的生命周期不同，系统路径同步绘制，MVG 返回异步可重放的页面。宿主按页面能力选择后端，失败时复用原快照。
+两个绘制产品消费同一个 EBookRenderSnapshot。系统绘制器和 MVG 适配器使用相同的逻辑边界、图层顺序与资源快照，禁止根据文件后缀选择绘制代码。两种结果的生命周期不同，系统路径同步绘制，MVG 返回异步可重放的页面。宿主按页面能力选择后端，失败时复用原快照。
 
-下列协议属于 EBookRendering。
+下列协议属于 EBookRendering。默认实现为公开结构体 SystemPageRenderer，提供 public init()。同步 draw 前宿主设置视口逻辑点上下文，绘制器应用 pageToViewport 并在成功或失败时恢复图形状态。传入不支持的外部快照时抛 unsupportedFeature。
 
 ```swift
 import CoreGraphics
 import SwiftEBook
 
 public protocol EBookPageDrawing {
-    func draw(_ snapshot: any EBookPage, in context: CGContext) throws
+    func draw(_ snapshot: any EBookRenderSnapshot, in context: CGContext) throws
 }
 ```
 
@@ -307,17 +653,17 @@ public protocol EBookPageDrawing {
 
 ### 适配器边界
 
-以下代码属于独立的 EBookMVG 模块。import SwiftMVG 指包含冻结 V1 的未来产品。宿主注入与资源提供者匹配的记录器与文字提取器，适配器返回可按需录制的页面。SwiftEBook 的基础调用方不需要导入 Metal。
+以下代码属于独立的 EBookMVG 模块。默认实现为公开结构体 MVGPageRecorder，提供 public init()，内部负责资源域和记录器配对。MVGPage 使用逻辑页面边界，宿主编码时再应用 pageToViewport 和像素密度。import SwiftMVG 指包含冻结 V1 的未来产品。适配器返回可按需录制的页面。SwiftEBook 的基础调用方不需要导入 Metal。
 
 ```swift
 import SwiftEBook
 import SwiftMVG
 
 public protocol EBookPageRecording: Sendable {
-    func makePage(_ snapshot: any EBookPage) async throws -> any MVGPage
+    func makePage(_ snapshot: any EBookRenderSnapshot) async throws -> any MVGPage
 }
 
-public func compilePage(_ snapshot: any EBookPage,
+public func compilePage(_ snapshot: any EBookRenderSnapshot,
                         adapter: any EBookPageRecording,
                         renderer: any MVGRendering) async throws -> CompiledScene {
     let page = try await adapter.makePage(snapshot)
@@ -327,7 +673,7 @@ public func compilePage(_ snapshot: any EBookPage,
 ```
 
 1. 布局在自己的隔离域内提取 CTFrame、CTLine 和 CTRun 的不可变数据。CoreTextLayoutAdapter 本身没有 Sendable 要求，不跨任务传递。以页面逻辑点为统一空间，视口裁剪、列及双页偏移进入宿主变换，命中走逆变换。只在一次明确的坐标转换中处理 Core Text 的 Y 轴。
-2. 普通页按背景及浮图、选区与高亮、正文及附件、跨栏图、注音搜索结果分段。表格先画背景网格，再画高亮和单元格正文。固定页按原始图层与 SVG、变形后选区、搜索结果顺序。动态层应插入原绘制位置。禁止直接把所有高亮盖在正文上。compilePage 示例只演示静态记录，实际组合按片段复用。
+2. 普通页按背景及浮图、选区与高亮、正文及附件、跨栏图、注音搜索结果分段。表格先画背景网格，再画高亮和单元格正文。固定页按原始图层与 SVG、变形后选区、搜索结果顺序。动态层应插入原绘制位置。禁止直接把所有高亮盖在正文上。compilePage 录制完整快照，内部按静态和动态片段复用。
 3. 对页面 ID、文档修订、layout、appearance 和 overlay 做发布校验。静态缓存键不含 overlay。选区变化只更新旧范围与新范围的联合脏区。卷页锁定起止快照，取消或重排后丢弃迟到结果。画面、命中映射和无障碍数据同代替换。
 4. 区分不可表达效果、资源或字体缺失、预算不足和 GPU 失败。记录原因、页类型和回退次数。无效资源及缺字禁止静默跳过。可恢复故障按 V1 有限重试，取消不触发重试。无法完整呈现时保留上一帧，切换同一布局的完整系统绘制结果。若两条路径都失败则报告错误。
 
@@ -355,14 +701,14 @@ public func compilePage(_ snapshot: any EBookPage,
 - **建议门槛**　各设备、样本和冷热状态分别比较 P50/P95。正文首屏、重排和输入到目标页呈现的 P95 不超过基准的 1.05 倍。连续滚动、快翻及反向翻页各 30 秒，重复三轮，按实际刷新周期统计漏帧率，较基准增加不超过 1 个百分点。进程内存峰值与 GPU 资源峰值分别不超过基准的 1.10 倍且满足宿主预算。基准 GPU 用量为零时仅用事先约定的绝对预算。退出会话后在途请求与资源租约归零，共享池回落至配置上限。以上为待验证的迁移目标。
 - **记录和回退**　报告包含版本、设备、样本、路径、成功与跳过数、回退原因、各指标的原始样本和分位数。任何位置丢失、崩溃、错误发布或未授权文件访问都阻止切换。只关闭发生问题的阶段，重新打开后继续使用同一原文锚点。
 
-## 6. 冻结 SwiftEBook 前的决定
+## 6. 版本与冻结验证
 
-1. 以三套真实适配器验证 PublicationSource 的最小能力、资源租约、版本识别和源位置双向映射，再确定哪些包内协议需要对外开放。
-2. 从现有应用外观设置逐项推导可序列化配置和布局缓存键，补齐导航、链接、范围选择、无障碍片段与固定跨页的完整公共类型。确定持久化 Locator 的版本和旧数据迁移样本。
-3. SwiftEBook 核心协议可先独立冻结。绘制桥冻结前，在 SwiftMVG V1 实现可用后，以真实字体和复杂 SVG 做最小录制验证。若仅靠共享资源提供者无法保留实际字体身份，优先增加可选适配协议。只有跨格式通用且验证必要的能力才提议修改 SwiftMVG。
+**兼容策略**　V1 保证源码和 Locator V1 读写兼容，未承诺二进制 ABI。公开类型与成员、参数标签和默认行为、协议实现方义务、坐标和资源所有权均受保护。新增能力优先使用独立细化协议或带默认实现的扩展。会破坏既有调用、穷举分支或第三方遵循关系的变更需要新主版本与迁移说明。持久化结构升级必须保留旧版读取器和迁移样本。SwiftMVG V1 仍按其独立基线演进。
 
-## 7. 本次设计核查范围
+**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，保留块尾换行，以一个 LF 连接。SHA-256 为 `eabce4509d3dad0750232997692bbe3db248d25c1d8a4b3be1a07a5c4643656c`。文本变化需复核，不能以更新指纹代替兼容性审查。
 
-在 arm64 macOS 14 和 iOS 17 目标上用 Swift 6 将第 2 节代码独立编译成声明模块。外部客户端只导入该模块和 Foundation，检查打开、章节读取、分页、命中、锚点往返、选区和关闭的调用签名。第 4 节将系统绘制协议单独编译，MVG 桥另行加入从 SwiftMVG 设计文档提取的冻结声明模块，校验适配协议和编译调用。声明模块仅供验证，正式产品无此额外依赖。
+**复核方法**　在仓库根目录运行 `python3 Tests/verify-swiftebook-v1.py`。使用 Swift 6 分别编译基础模块、系统绘制协议和对接冻结 SwiftMVG 声明的桥接模块。外部客户端验证两端调用，macOS 另执行定位、范围、预算和请求反例。检查使用提取的声明和测试替身，未安装应用。默认实现的具体类型及入口须在实现落地时以相同客户端验收。
 
-上述检查未执行具体方法，未验证真实文件解析、跨章重排、Core Text 字体映射、Metal 输出或真机性能。第 5 节验收结果应随实现逐阶段记录。
+**冻结验证记录**　Swift 6 严格编译通过，警告视为错误。arm64 macOS 14 和 iOS 17 两个目标的外部客户端均通过类型检查，覆盖单章和跨章分页、快照准备及两条绘制接口。macOS 运行验证通过，覆盖固定 JSON 样本、5 组定位往返、4 组非法构造、6 组非法解码、跨章范围往返与 4 组非法范围、非法预算、双章节标记以及过期布局、无限裁切和零缩放。
+
+**实施门槛**　三套真实适配器、旧记录迁移、章节换代与并发、资源回收、真实字体和 SVG 差异、Metal 输出及真机性能仍按第 5 节逐项验收。未达标时保留宿主原路径。任何实现缺口都不能靠静默丢弃定位、图层或交互数据规避。
