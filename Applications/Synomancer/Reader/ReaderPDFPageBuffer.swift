@@ -37,6 +37,12 @@ final class ReaderPDFPageBuffer {
         return tiles.filter { $0.host != nil }
     }
 
+    var mountedOverlays: [(ReaderPDFRaster, ReaderPDFOverlayKey?, CGImage?)] {
+        zip(primary.displayed ?? [], primary.layers).map { spec, tile in
+            (spec, primary.marks.first { $0.paper == spec }, tile.ink?.image)
+        }
+    }
+
     private weak var managedDocument: PDFDocument?
     private var identity: ReaderPDFRenderIdentity?
 
@@ -211,6 +217,7 @@ final class ReaderPDFPageBuffer {
             ? Set(visible.values.flatMap { $0.displayed ?? [] }) : []
         // Teardown and permission changes must never reattach old content.
         discardRecovery()
+        markCache.removeAll()
         spare?.retire()
         spare = nil
         cancelRequest()
@@ -771,39 +778,76 @@ final class ReaderPDFPageBuffer {
                   ink: item.fontColor?.cgColor.components ?? [], points: points(item), stream: item.hasAppearanceStream)
         }
 
-        init?(_ annotations: [PDFAnnotation], spec: ReaderPDFRaster) {
-            guard !annotations.isEmpty else { return nil }
-            var signatures: [ReaderPDFOverlayKey.Mark] = []
-            var visible: [PDFAnnotation] = []
-            var crop = CGRect.null
-            let sx = spec.size.width / spec.bounds.width
-            let sy = spec.size.height / spec.bounds.height
-            for annotation in annotations {
-                guard spec.rotation == 0, spec.bounds.origin == .zero,
-                      let kind = annotation.type, ["Highlight", "Underline", "StrikeOut", "Squiggly"].contains(kind),
-                      !annotation.hasAppearanceStream, type(of: annotation) == PDFAnnotation.self,
-                      let rgb = annotation.color.cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                                                  intent: .defaultIntent, options: nil)?.components else {
-                    self.annotations = annotations
-                    key = .init(paper: spec, crop: spec.sample, marks: [], transient: annotations.map(Self.appearance))
-                    return
+        // Snapshot mutable PDFKit fields once per page. An unannounced edit
+        // must still change the signature at validation time.
+        struct Snapshot: Equatable {
+            let appearance: ReaderPDFOverlayKey.Appearance
+            let stable: ReaderPDFOverlayKey.Mark?
+            let bounded: Bool
+
+            init(_ annotation: PDFAnnotation) {
+                let value = MarkPlan.appearance(annotation)
+                appearance = value
+                let kind = value.kind ?? ""
+                let markup = ["Highlight", "Underline", "StrikeOut", "Squiggly"].contains(kind)
+                let standard = Bundle(for: type(of: annotation)) == Bundle(for: PDFAnnotation.self)
+                bounded = standard && (markup || value.stream || ["Text", "Popup"].contains(kind))
+                if markup, type(of: annotation) == PDFAnnotation.self, !value.stream,
+                   let rgb = annotation.color.cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                               intent: .defaultIntent, options: nil)?.components {
+                    stable = .init(type: kind, bounds: value.bounds, points: value.points, color: rgb, width: value.lineWidth)
+                } else {
+                    stable = nil
                 }
-                let quad = Self.points(annotation)
-                let bounds = annotation.bounds
-                let width = annotation.border?.lineWidth ?? 0
+            }
+
+            func extent(in spec: ReaderPDFRaster) -> CGRect {
+                // Preserve the whole sample for custom, rotated or offset
+                // appearances whose drawing bounds cannot be inferred safely.
+                let bounds = appearance.bounds
+                guard bounded, spec.rotation == 0, spec.bounds.origin == .zero,
+                      !bounds.isEmpty, !bounds.isInfinite else { return .infinite }
+                let sx = spec.size.width / spec.bounds.width
+                let sy = spec.size.height / spec.bounds.height
                 let pixels = CGRect(x: bounds.minX * sx, y: spec.size.height - bounds.maxY * sy,
                                     width: bounds.width * sx, height: bounds.height * sy)
-                // Include rounded highlight ends and thick underline strokes.
-                let pad = max(4, pixels.height, width * max(sx, sy))
-                let extent = pixels.insetBy(dx: -pad, dy: -pad).integral.intersection(spec.sample)
-                guard !extent.isEmpty else { continue }
-                visible.append(annotation)
-                signatures.append(.init(type: kind, bounds: bounds, points: quad, color: rgb, width: width))
-                crop = crop.union(extent)
+                let pad = max(4, stable != nil ? pixels.height : 8 * sy, appearance.lineWidth * max(sx, sy))
+                return pixels.insetBy(dx: -pad, dy: -pad).integral
             }
-            guard !visible.isEmpty else { return nil }
-            self.annotations = visible
-            key = .init(paper: spec, crop: crop, marks: signatures, transient: nil)
+        }
+
+        struct Page {
+            let rasters: [ReaderPDFRaster]
+            let signatures: [Snapshot]
+            let plans: [ReaderPDFRaster: MarkPlan]
+
+            init(_ rasters: [ReaderPDFRaster], annotations: [PDFAnnotation], signatures: [Snapshot]) {
+                self.rasters = rasters
+                self.signatures = signatures
+                // Invert the page into tile buckets in paint order. Include
+                // sampling bleed on both sides of an edge.
+                var buckets: [ReaderPDFRaster: [Int]] = [:]
+                var crops: [ReaderPDFRaster: CGRect] = [:]
+                let first = rasters[0]
+                for (index, entry) in signatures.enumerated() {
+                    let extent = entry.extent(in: first)
+                    for tile in rasters where extent.intersects(tile.sample) {
+                        let clip = extent.intersection(tile.sample)
+                        guard !clip.isEmpty else { continue }
+                        buckets[tile, default: []].append(index)
+                        crops[tile, default: .null] = crops[tile, default: .null].union(clip)
+                    }
+                }
+                var result: [ReaderPDFRaster: MarkPlan] = [:]
+                for (tile, indices) in buckets {
+                    let marks = indices.compactMap { signatures[$0].stable }
+                    let stable = marks.count == indices.count && tile.rotation == 0 && tile.bounds.origin == .zero
+                    let key = ReaderPDFOverlayKey(paper: tile, crop: crops[tile]!, marks: stable ? marks : [],
+                                                  transient: stable ? nil : indices.map { signatures[$0].appearance })
+                    result[tile] = MarkPlan(key: key, annotations: indices.map { annotations[$0] })
+                }
+                plans = result
+            }
         }
 
         // PDFKit records only the annotation drawing commands. No live
@@ -841,17 +885,34 @@ final class ReaderPDFPageBuffer {
         }
     }
 
+    // Only retain the four latest annotated page plans in this viewport.
+    // Never cache PDFKit objects in the cross-document render scheduler.
+    private var markCache: [MarkPlan.Page] = []
+
     private func markPlans(_ pages: [ReaderPDFRaster], document: PDFDocument) -> [ReaderPDFRaster: MarkPlan]? {
-        var marksByPage: [Int: [PDFAnnotation]] = [:]
-        for index in Set(pages.map(\.index)) {
+        if scheduler.constrained { markCache.removeAll() }
+        var plans: [ReaderPDFRaster: MarkPlan] = [:]
+        for (index, tiles) in Dictionary(grouping: pages, by: \.index) {
             guard let item = document.page(at: index) else { return nil }
             let annotations = item.annotations.filter { $0.shouldDisplay && $0.type != "Link" }
             guard !annotations.contains(where: { $0.type == "Widget" }) else { return nil }
-            marksByPage[index] = annotations
-        }
-        var plans: [ReaderPDFRaster: MarkPlan] = [:]
-        for spec in pages {
-            plans[spec] = MarkPlan(marksByPage[spec.index] ?? [], spec: spec)
+            guard !annotations.isEmpty else {
+                markCache.removeAll { $0.rasters.first?.index == index }
+                continue
+            }
+            let signatures = annotations.map(MarkPlan.Snapshot.init)
+            let page: MarkPlan.Page
+            if let hit = markCache.firstIndex(where: { $0.rasters == tiles && $0.signatures == signatures }) {
+                page = markCache.remove(at: hit)
+            } else {
+                page = MarkPlan.Page(tiles, annotations: annotations, signatures: signatures)
+            }
+            if !scheduler.constrained, signatures.count <= 512 {
+                if markCache.count == 4 { markCache.removeFirst() }
+                markCache.append(page)
+            }
+            if plans.isEmpty { plans = page.plans }
+            else { plans.merge(page.plans) { _, new in new } }
         }
         return plans
     }

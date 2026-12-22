@@ -474,6 +474,8 @@ final class ReaderPDFMetalCanvas {
     }
     private let presenter: ReaderPDFMetalPresenter
     private let layer = CAMetalLayer()
+    private let capacity: Int
+    private var parked = false
     private weak var originalHost: CALayer?
     private var unitCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var result: CheckedContinuation<Bool, Never>?
@@ -486,9 +488,11 @@ final class ReaderPDFMetalCanvas {
         let size = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
         guard size.width > 0, size.height > 0, size.width <= 16384, size.height <= 16384,
               size.width * size.height <= 16_777_216 else { return nil }
+        let drawableCount = 3
+        capacity = Int(size.width * size.height) * 4 * drawableCount
         originalHost = host
         layer.device = pipeline.queue.device
-        layer.maximumDrawableCount = 3
+        layer.maximumDrawableCount = drawableCount
         layer.pixelFormat = .bgra8Unorm
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer.name = "ReaderPDFMetalSpread"
@@ -505,7 +509,10 @@ final class ReaderPDFMetalCanvas {
         }
         presenter.onRetire = { [weak self] _ in self?.finish(false) }
         host.addSublayer(layer)
+        ReaderPDFMemory.update(canvasDelta: 1, capacityDelta: capacity)
     }
+
+    isolated deinit { retire() }
 
     private func finish(_ success: Bool) {
         guard let continuation = result else { return }
@@ -534,6 +541,8 @@ final class ReaderPDFMetalCanvas {
     // Never attach a previous document's pixels to a different host.
     func park() -> Bool {
         guard presented, !retired, result == nil, layer.superlayer != nil else { return false }
+        parked = true
+        ReaderPDFMemory.update(parkedDelta: 1)
         presenter.onPressure = { [weak self] in self?.retire() }
         layer.removeFromSuperlayer()
         layer.contents = nil
@@ -543,10 +552,12 @@ final class ReaderPDFMetalCanvas {
     }
 
     func reuse(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat) -> Bool {
-        guard !retired, !presented, layer.superlayer == nil, originalHost === host,
+        guard parked, !retired, !presented, layer.superlayer == nil, originalHost === host,
               presenter.idle(in: window), layer.contentsScale == scale,
               layer.drawableSize == CGSize(width: (frame.width * scale).rounded(),
                                            height: (frame.height * scale).rounded()) else { return false }
+        parked = false
+        ReaderPDFMemory.update(parkedDelta: -1)
         presenter.onPressure = nil
         presenter.invalidate()
         layer.frame = frame
@@ -594,6 +605,7 @@ final class ReaderPDFMetalCanvas {
     func retire() {
         guard !retired else { return }
         retired = true
+        ReaderPDFMemory.update(canvasDelta: -1, parkedDelta: parked ? -1 : 0, capacityDelta: -capacity)
         task?.cancel()
         layer.removeFromSuperlayer()
         presenter.retire()

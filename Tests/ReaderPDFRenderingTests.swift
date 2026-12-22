@@ -169,6 +169,21 @@ struct ReaderPDFRenderingTests {
 
     @MainActor
     static func main() async throws {
+        #if PDF_RENDER_WINDOW || os(iOS)
+        if CommandLine.arguments.contains("--markup-audit") {
+            #if os(iOS)
+            let files = ["plain", "marked"].map { FileManager.default.temporaryDirectory.appendingPathComponent("audit-\($0).pdf") }
+            defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+            #else
+            guard CommandLine.arguments.count == 4 else { throw CocoaError(.fileReadInvalidFileName) }
+            let files = CommandLine.arguments.suffix(2).map { URL(fileURLWithPath: $0) }
+            #endif
+            for (index, file) in files.enumerated() {
+                try await auditMarkup(file, annotated: index == 1)
+            }
+            return
+        }
+        #endif
         checkPresentationBudget()
         let source = CGRect(x: -100, y: 40, width: 8000, height: 4000)
         let crop = CGRect(x: 1900, y: 1040, width: 2000, height: 1000)
@@ -670,14 +685,8 @@ struct ReaderPDFRenderingTests {
         guard samples == 121, travel * scale > 100, maximum * scale <= 1 else { throw CancellationError() }
     }
 
-    /// Measure request to transaction submission, independently of PDFKit's
-    /// draw callbacks. Run one fixture per process for peak RSS comparisons.
     @MainActor
-    static func benchmark(_ url: URL, paced: Bool) async throws {
-        guard let document = PDFDocument(url: url), document.pageCount >= 298 else {
-            print("The benchmark requires at least 298 readable pages")
-            throw CocoaError(.fileReadCorruptFile)
-        }
+    private static func benchmarkView(_ document: PDFDocument) throws -> (PDFView, CGFloat, @MainActor () -> Void) {
         #if os(macOS)
         _ = NSApplication.shared
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1050, height: 740),
@@ -685,14 +694,14 @@ struct ReaderPDFRenderingTests {
         window.isReleasedWhenClosed = false
         let view = PDFView(frame: window.contentView!.bounds)
         window.contentView = view
-        defer { window.close() }
+        let close: @MainActor () -> Void = { window.close() }
         let scale = window.backingScaleFactor
         #else
         guard let scene = UIApplication.shared.connectedScenes.first?.delegate as? ReaderPDFTestScene,
               let host = scene.window?.rootViewController?.view else { throw CancellationError() }
         let view = PDFView(frame: host.bounds)
         host.addSubview(view)
-        defer { view.removeFromSuperview() }
+        let close: @MainActor () -> Void = { view.removeFromSuperview() }
         let scale = view.traitCollection.displayScale
         #endif
         view.document = document
@@ -707,6 +716,142 @@ struct ReaderPDFRenderingTests {
         #else
         view.layoutIfNeeded()
         #endif
+        return (view, scale, close)
+    }
+
+    // Read-only fixtures: plain book and a separate annotated excerpt.
+    @MainActor
+    static func auditMarkup(_ url: URL, annotated: Bool) async throws {
+        guard let document = PDFDocument(url: url), let focus = document.page(at: 0),
+              let device = ReaderPDFSurface.device else { throw CocoaError(.fileReadCorruptFile) }
+        let marks = focus.annotations.filter { $0.shouldDisplay && $0.type != "Link" }
+        try requireWindow(annotated == !marks.isEmpty)
+        let (view, scale, close) = try benchmarkView(document)
+        defer { close() }
+        let buffer = ReaderPDFPageBuffer()
+        defer { buffer.reset() }
+        func go(_ page: PDFPage) {
+            view.go(to: page)
+            #if os(macOS)
+            view.layoutSubtreeIfNeeded()
+            #else
+            view.layoutIfNeeded()
+            #endif
+        }
+        var turns: [Double] = []
+        var peak = 0
+        var bufferPeak = 0, poolPeak = 0, canvasPeak = 0
+        var footprintPeak: UInt64 = 0
+        func sample() {
+            let memory = ReaderPDFMemory()
+            bufferPeak = max(bufferPeak, memory.buffers)
+            footprintPeak = max(footprintPeak, memory.footprint ?? 0)
+            poolPeak = max(poolPeak, ReaderPDFMemory.poolCapacity)
+            canvasPeak = max(canvasPeak, ReaderPDFMemory.canvases)
+        }
+        for index in [0, 2, 4, 2, 0, 2, 4, 2, 0, 4, 2, 0] {
+            guard let page = document.page(at: index) else { throw CocoaError(.fileReadCorruptFile) }
+            go(page)
+            let start = CACurrentMediaTime()
+            let shown = await buffer.presentOpening(page, in: view, viewport: nil)
+            try requireWindow(shown && buffer.mountedTiles.count == 2)
+            if index == 0 { try requireWindow((buffer.mountedTiles.first?.ink != nil) == annotated) }
+            turns.append((CACurrentMediaTime() - start) * 1000)
+            sample()
+            peak = max(peak, device.currentAllocatedSize)
+        }
+        buffer.reset()
+        view.displayMode = .singlePageContinuous
+        view.scaleFactor = 2.2
+        go(focus)
+        let ready = await buffer.presentOpening(focus, in: view, viewport: nil)
+        try requireWindow(ready)
+        var refresh: [Double] = []
+        for i in 0..<110 {
+            let start = CACurrentMediaTime()
+            buffer.refreshVisible(focus, in: view)
+            if i >= 10 { refresh.append((CACurrentMediaTime() - start) * 1000) }
+            sample()
+            peak = max(peak, device.currentAllocatedSize)
+            if i.isMultiple(of: 5) { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        let ink = buffer.mountedTiles.filter { $0.ink != nil }
+        let overlayBytes = buffer.mountedOverlays.reduce(0) { $0 + ($1.1?.bytes ?? 0) }
+        try requireWindow(annotated == !ink.isEmpty)
+        print("Markup audit", document.pageCount, "marks", marks.count, "display", scale,
+              "tiles", buffer.mountedTiles.count, "ink", ink.count, "overlayBytes", overlayBytes, "turnP50ms", turns.sorted()[5],
+              "refreshP50ms", refresh.sorted()[49], "refreshP95ms", refresh.sorted()[94],
+              "sampledDevicePeakBytes", peak, "bufferPeak", bufferPeak, "footprintPeak", footprintPeak,
+              "canvasPeak", canvasPeak, "poolCapacityPeak", poolPeak)
+        if annotated { try compareMarkup(buffer, focus, marks) }
+        try requireWindow(bufferPeak > 0 && footprintPeak > 0 && poolPeak > 0 && canvasPeak > 0)
+        buffer.reset()
+        try requireWindow(ReaderPDFMemory.canvases == 0 && ReaderPDFMemory.parked == 0 && ReaderPDFMemory.poolCapacity == 0)
+        fflush(nil)
+    }
+
+    // Independently record the entire page, then compare each visible tile
+    // with its uncropped reference, including transparent areas and seams.
+    @MainActor
+    private static func compareMarkup(_ buffer: ReaderPDFPageBuffer, _ page: PDFPage,
+                                      _ annotations: [PDFAnnotation]) throws {
+        let data = NSMutableData()
+        var bounds = page.bounds(for: .cropBox)
+        guard let sink = CGDataConsumer(data: data), let context = CGContext(consumer: sink, mediaBox: &bounds, nil)
+        else { throw CancellationError() }
+        context.beginPDFPage(nil)
+        for annotation in annotations {
+            context.saveGState()
+            annotation.draw(with: .cropBox, in: context)
+            context.restoreGState()
+        }
+        context.endPDFPage()
+        context.closePDF()
+        guard let provider = CGDataProvider(data: data), let document = CGPDFDocument(provider),
+              let reference = document.page(at: 1) else { throw CancellationError() }
+        var total = 0, painted = 0, missing = 0, different = 0
+        for (spec, key, image) in buffer.mountedOverlays {
+            let full = ReaderPDFOverlayKey(paper: spec, crop: spec.sample, marks: [], transient: nil)
+            guard let surface = full.bitmap({ $0.drawPDFPage(reference) }),
+                  let expected = surface.image.dataProvider?.data else { throw CancellationError() }
+            let crop = key?.crop ?? .zero
+            let output = image?.dataProvider?.data
+            let stride = image?.bytesPerRow ?? 0
+            let actual = output.flatMap { CFDataGetBytePtr($0) }
+            let bytes = CFDataGetBytePtr(expected)!
+            defer { withExtendedLifetime((expected, output)) {} }
+            for y in Int(spec.region.minY)..<Int(spec.region.maxY) {
+                for x in Int(spec.region.minX)..<Int(spec.region.maxX) {
+                    total += 1
+                    let source = bytes + (y - Int(spec.sample.minY)) * full.stride + (x - Int(spec.sample.minX)) * 4
+                    if source[3] > 8 { painted += 1 }
+                    let offset = (y - Int(crop.minY)) * stride + (x - Int(crop.minX)) * 4
+                    guard let actual, crop.contains(CGPoint(x: x, y: y)) else {
+                        if source[3] > 8 { missing += 1 }
+                        continue
+                    }
+                    if source[3] > 8 && actual[offset + 3] == 0 { missing += 1 }
+                    for channel in 0..<4 where abs(Int(source[channel]) - Int(actual[offset + channel])) > 8 {
+                        different += 1
+                        break
+                    }
+                }
+            }
+        }
+        print("Markup pixels", total, "painted", painted, "missing", missing, "different", different)
+        try requireWindow(painted > 0 && missing == 0 && different == 0)
+    }
+
+    /// Measure request to transaction submission, independently of PDFKit's
+    /// draw callbacks. Run one fixture per process for peak RSS comparisons.
+    @MainActor
+    static func benchmark(_ url: URL, paced: Bool) async throws {
+        guard let document = PDFDocument(url: url), document.pageCount >= 298 else {
+            print("The benchmark requires at least 298 readable pages")
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let (view, scale, close) = try benchmarkView(document)
+        defer { close() }
         let renderer = ReaderPDFPageBuffer()
         let buffer = renderer
         defer { buffer.reset() }
@@ -836,10 +981,15 @@ struct ReaderPDFRenderingTests {
             try requireWindow(confirmed)
         }
         try requireWindow(ledger.used > 0 && ledger.peak <= ledger.limit)
+        let memory = ReaderPDFMemory()
+        try requireWindow(ReaderPDFMemory.canvases == buffers.count && memory.buffers > 0)
+        print("Five windows", "poolCapacity", ReaderPDFMemory.poolCapacity, "imageBuffers", memory.buffers,
+              "device", memory.device, "footprint", memory.footprint ?? 0)
         for (buffer, window) in zip(buffers, windows) {
             buffer.reset()
             window.close()
         }
+        try requireWindow(ReaderPDFMemory.canvases == 0 && ReaderPDFMemory.poolCapacity == 0)
         let limit = ContinuousClock.now + .seconds(5)
         while ledger.used > 0 && ContinuousClock.now < limit { await Task.yield() }
         try requireWindow(ledger.used == 0)

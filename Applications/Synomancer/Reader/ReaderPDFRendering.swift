@@ -1,6 +1,6 @@
 import PDFKit
 import QuartzCore
-import os.signpost
+import os
 import Metal
 
 /// One allocation for Quartz, the immutable image and Metal. The provider
@@ -15,9 +15,22 @@ final class ReaderPDFSurface: @unchecked Sendable {
         return (length + page - 1) / page * page
     }
 
+    // Count each shared allocation once, for as long as its image provider
+    // lives, including images retained beyond scheduler eviction.
+    private static let bytes = OSAllocatedUnfairLock(initialState: 0)
+    static var imageBufferBytes: Int { bytes.withLock { $0 } }
+
     private final class Storage {
         let buffer: MTLBuffer
-        init(_ buffer: MTLBuffer) { self.buffer = buffer }
+        init(_ buffer: MTLBuffer) {
+            self.buffer = buffer
+            let size = buffer.allocatedSize
+            bytes.withLock { $0 += size }
+        }
+        deinit {
+            let size = buffer.allocatedSize
+            bytes.withLock { $0 -= size }
+        }
     }
 
     let image: CGImage
@@ -53,6 +66,44 @@ final class ReaderPDFSurface: @unchecked Sendable {
 
 
 let readerPDFRenderLog = OSLog(subsystem: "Synomancer", category: "PDFRendering")
+
+/// Device and process totals overlap PDF allocations. Drawable pool capacity
+/// is a BGRA payload estimate, never an additional budget charge.
+@MainActor
+struct ReaderPDFMemory {
+    static private(set) var canvases = 0
+    static private(set) var parked = 0
+    static private(set) var poolCapacity = 0
+    private static var lastReport = -Double.infinity
+    let buffers = ReaderPDFSurface.imageBufferBytes
+    let device = ReaderPDFSurface.device?.currentAllocatedSize ?? 0
+    let footprint: UInt64?
+
+    init() {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        footprint = status == KERN_SUCCESS ? info.phys_footprint : nil
+    }
+
+    static func update(canvasDelta: Int = 0, parkedDelta: Int = 0, capacityDelta: Int = 0) {
+        canvases += canvasDelta
+        parked += parkedDelta
+        poolCapacity += capacityDelta
+        guard readerPDFRenderLog.signpostsEnabled else { return }
+        let now = CACurrentMediaTime()
+        guard canvases == 0 || now - lastReport >= 0.5 else { return }
+        lastReport = now
+        let sample = Self()
+        os_signpost(.event, log: readerPDFRenderLog, name: "PDFMemory",
+                    "canvases=%ld parked=%ld poolCapacity=%ld buffers=%ld device=%ld footprint=%llu",
+                    canvases, parked, poolCapacity, sample.buffers, sample.device, sample.footprint ?? 0)
+    }
+}
 
 /// One navigation record per input. Only terminal events enter the
 /// denominator. Continuous visibility changes have their own counter.

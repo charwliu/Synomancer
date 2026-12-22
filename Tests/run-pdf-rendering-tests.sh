@@ -14,7 +14,7 @@ case "$mode" in
         ;;
     simulator) sdk=iphonesimulator; target=arm64-apple-ios18.0-simulator ;;
     device-build) sdk=iphoneos; target=arm64-apple-ios18.0 ;;
-    *) echo "Usage: $0 [mac [--stability [--motion] | --three-windows FILE [--require-metal] | --benchmark FILE | --paced FILE | --compare-offscreen --stream-pages --compare-pdf FILE | --compare-display [--stream-pages] [--compare-pdf FILE [--export-frame PATH]] [--three-first] [--screen INDEX] [--follow-display | --low-input]] | simulator [UDID] | device-build]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mac [--stability [--motion] | --three-windows FILE [--require-metal] | --markup-audit ORIGINAL ANNOTATED | --benchmark FILE | --paced FILE | --compare-offscreen --stream-pages --compare-pdf FILE | --compare-display [--stream-pages] [--compare-pdf FILE [--export-frame PATH]] [--three-first] [--screen INDEX] [--follow-display | --low-input]] | simulator [UDID] | device-build]" >&2; exit 2 ;;
 esac
 
 app="$out/$sdk/PDFRenderQA.app"
