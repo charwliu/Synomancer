@@ -13,7 +13,9 @@ protocol ReaderPDFViewportRestoring: AnyObject {
 
 @MainActor
 final class ReaderPDFPageBuffer {
-    init(scheduler: ReaderPDFRenderScheduler = .shared) {
+    init(scheduler: ReaderPDFRenderScheduler = .shared, submissionLimit: Int = 2) {
+        precondition((1...2).contains(submissionLimit))
+        self.submissionLimit = submissionLimit
         self.scheduler = scheduler
     }
 
@@ -1158,11 +1160,24 @@ final class ReaderPDFPageBuffer {
             metalQueue.remove(at: index).resume.resume(returning: false)
         }
     }
-    private var acquiringMetal = false
+    // A permit spans drawable acquisition through presentation. A second
+    // independent row can encode while the first waits for the display.
+    private let submissionLimit: Int
+    private var publishing = Set<ObjectIdentifier>()
+    private(set) var peakPublishing = 0
+    var confirmedSpreadCount: Int {
+        visible.values.filter { !$0.submitting && $0.canvas?.presented == true }.count
+    }
 
-    private func releaseMetalSlot() {
-        if metalQueue.isEmpty { acquiringMetal = false }
-        else { metalQueue.removeFirst().resume.resume(returning: true) }
+    private func admitSubmissions() {
+        let limit = scheduler.constrained ? 1 : submissionLimit
+        while publishing.count < limit,
+              let index = metalQueue.firstIndex(where: { !publishing.contains($0.group) }) {
+            let next = metalQueue.remove(at: index)
+            publishing.insert(next.group)
+            peakPublishing = max(peakPublishing, publishing.count)
+            next.resume.resume(returning: true)
+        }
     }
 
     /// Publish a complete group while retaining the last Metal front. A
@@ -1170,22 +1185,27 @@ final class ReaderPDFPageBuffer {
     private func publishMetal(_ spread: Spread, in view: PDFView) async {
         guard ReaderPDFSurface.metalEnabled, let ticket = spread.ticket else { return }
         let token = generation
-        if acquiringMetal {
-            // Keep the latest plan per spread. A landing or gesture may
-            // overtake background rows, but must never drop a different row.
+        let group = ObjectIdentifier(spread)
+        if metalQueue.isEmpty, publishing.count < (scheduler.constrained ? 1 : submissionLimit),
+           publishing.insert(group).inserted {
+            peakPublishing = max(peakPublishing, publishing.count)
+        } else {
             let admitted = await withCheckedContinuation { (resume: CheckedContinuation<Bool, Never>) in
                 dropQueued(spread)
-                let item = Submission(group: ObjectIdentifier(spread), resume: resume)
+                let item = Submission(group: group, resume: resume)
                 if ticket == pendingPresentation || spread === preview || spread === primary {
                     metalQueue.insert(item, at: 0)
                 } else {
                     metalQueue.append(item)
                 }
+                admitSubmissions()
             }
             guard admitted else { return }
         }
-        acquiringMetal = true
-        defer { releaseMetalSlot() }
+        defer {
+            publishing.remove(group)
+            admitSubmissions()
+        }
         guard generation == token, ticket == spread.ticket,
               source === view.document, view.document?.isLocked == false, view.currentSelection == nil,
               let window = view.window, let root = spread.layers.first?.host,
@@ -1383,10 +1403,14 @@ final class ReaderPDFPageBuffer {
         guard let target = layout.pages(containing: document.index(for: page))?.lowerBound else { return }
         var groups = [target: page]
         if view.displayMode.readerIsContinuous {
+            // PDFKit may still report a fully clipped row after zooming.
+            // A drawable outside the viewport may never be presented. Keep
+            // the explicit target and include a row if either leaf intersects.
             for item in view.visiblePages where item.document === document {
-                if let group = layout.pages(containing: document.index(for: item)) {
-                    groups[group.lowerBound] = item
-                }
+                guard let group = layout.pages(containing: document.index(for: item)),
+                      groups[group.lowerBound] == nil else { continue }
+                let rect = view.convert(item.bounds(for: view.displayBox), from: item).standardized
+                if !rect.intersection(view.bounds).isEmpty { groups[group.lowerBound] = item }
             }
         }
         for (index, spread) in visible where groups[index] == nil {

@@ -17,19 +17,33 @@ final class ReaderPDFSurface: @unchecked Sendable {
 
     // Count each shared allocation once, for as long as its image provider
     // lives, including images retained beyond scheduler eviction.
-    private static let bytes = OSAllocatedUnfairLock(initialState: 0)
-    static var imageBufferBytes: Int { bytes.withLock { $0 } }
+    struct Usage: Sendable {
+        var live = 0
+        var peak = 0
+        var sampledDevicePeak = 0
+    }
+    private static let bytes = OSAllocatedUnfairLock(initialState: Usage())
+    static var usage: Usage { bytes.withLock { $0 } }
+
+    static func sampleDevice(_ size: Int) {
+        bytes.withLock { $0.sampledDevicePeak = max($0.sampledDevicePeak, size) }
+    }
 
     private final class Storage {
         let buffer: MTLBuffer
         init(_ buffer: MTLBuffer) {
             self.buffer = buffer
             let size = buffer.allocatedSize
-            bytes.withLock { $0 += size }
+            let deviceBytes = buffer.device.currentAllocatedSize
+            bytes.withLock {
+                $0.live += size
+                $0.peak = max($0.peak, $0.live)
+                $0.sampledDevicePeak = max($0.sampledDevicePeak, deviceBytes)
+            }
         }
         deinit {
             let size = buffer.allocatedSize
-            bytes.withLock { $0 -= size }
+            bytes.withLock { $0.live -= size }
         }
     }
 
@@ -45,13 +59,14 @@ final class ReaderPDFSurface: @unchecked Sendable {
         let length = stride * height
         guard let buffer = device?.makeBuffer(length: length, options: .storageModeShared),
               buffer.allocatedSize <= charge(length) else { return nil }
+        let allocation = Storage(buffer)
         if alpha == .premultipliedLast { memset(buffer.contents(), 0, length) }
         guard let context = CGContext(data: buffer.contents(), width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: stride, space: space,
                                       bitmapInfo: alpha.rawValue) else { return nil }
         paint(context)
         context.flush()
-        let storage = Unmanaged.passRetained(Storage(buffer))
+        let storage = Unmanaged.passRetained(allocation)
         guard let provider = CGDataProvider(dataInfo: storage.toOpaque(), data: buffer.contents(), size: length,
                                              releaseData: { info, _, _ in
             if let info { Unmanaged<Storage>.fromOpaque(info).release() }
@@ -75,11 +90,41 @@ struct ReaderPDFMemory {
     static private(set) var parked = 0
     static private(set) var poolCapacity = 0
     private static var lastReport = -Double.infinity
-    let buffers = ReaderPDFSurface.imageBufferBytes
+    static private(set) var peakPoolCapacity = 0
+    static private(set) var inFlight = 0
+    static private(set) var peakInFlight = 0
+    private static var references: [ObjectIdentifier: Int] = [:]
+    let usage: ReaderPDFSurface.Usage
+    var buffers: Int { usage.live }
+
+    // GPU inputs are a subset of live storage. Shared paper can occur in
+    // multiple commands and is charged only once until the last completion.
+    static func track(_ inputs: [ReaderPDFSurface]) -> @MainActor () -> Void {
+        for input in inputs {
+            let id = ObjectIdentifier(input)
+            if references[id] == nil { inFlight += input.buffer.allocatedSize }
+            references[id, default: 0] += 1
+        }
+        peakInFlight = max(peakInFlight, inFlight)
+        return {
+            for input in inputs {
+                let id = ObjectIdentifier(input)
+                if references[id] == 1 {
+                    references[id] = nil
+                    inFlight -= input.buffer.allocatedSize
+                } else {
+                    references[id, default: 0] -= 1
+                }
+            }
+        }
+    }
+
     let device = ReaderPDFSurface.device?.currentAllocatedSize ?? 0
     let footprint: UInt64?
 
     init() {
+        ReaderPDFSurface.sampleDevice(device)
+        usage = ReaderPDFSurface.usage
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let status = withUnsafeMutablePointer(to: &info) {
@@ -94,6 +139,7 @@ struct ReaderPDFMemory {
         canvases += canvasDelta
         parked += parkedDelta
         poolCapacity += capacityDelta
+        peakPoolCapacity = max(peakPoolCapacity, poolCapacity)
         guard readerPDFRenderLog.signpostsEnabled else { return }
         let now = CACurrentMediaTime()
         guard canvases == 0 || now - lastReport >= 0.5 else { return }
@@ -102,6 +148,9 @@ struct ReaderPDFMemory {
         os_signpost(.event, log: readerPDFRenderLog, name: "PDFMemory",
                     "canvases=%ld parked=%ld poolCapacity=%ld buffers=%ld device=%ld footprint=%llu",
                     canvases, parked, poolCapacity, sample.buffers, sample.device, sample.footprint ?? 0)
+        os_signpost(.event, log: readerPDFRenderLog, name: "PDFMemoryPeaks",
+                    "buffers=%ld inFlight=%ld leased=%ld poolCapacity=%ld sampledDevice=%ld",
+                    sample.usage.peak, peakInFlight, inFlight, peakPoolCapacity, sample.usage.sampledDevicePeak)
     }
 }
 
@@ -622,12 +671,17 @@ final class ReaderPDFRenderScheduler {
         monitor.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.constrained = self.pressure?.data.contains(.normal) != true
-                if self.constrained { self.trim() } else { self.pump() }
+                self.setMemoryPressure(self.pressure?.data.contains(.normal) != true)
             }
         }
         monitor.resume()
         pressure = monitor
+    }
+
+    func setMemoryPressure(_ active: Bool) {
+        constrained = active
+        if active { trim() }
+        pump()
     }
 
     func open(_ document: PDFDocument, owner: UUID, verified: ReaderPDFRenderIdentity? = nil) -> UUID {

@@ -171,14 +171,17 @@ struct ReaderPDFRenderingTests {
     static func main() async throws {
         #if PDF_RENDER_WINDOW || os(iOS)
         if CommandLine.arguments.contains("--markup-audit") {
+            let observe = CommandLine.arguments.contains("--hold-first") || CommandLine.arguments.contains("--hold-six")
             #if os(iOS)
             let files = ["plain", "marked"].map { FileManager.default.temporaryDirectory.appendingPathComponent("audit-\($0).pdf") }
             defer { for file in files { try? FileManager.default.removeItem(at: file) } }
             #else
-            guard CommandLine.arguments.count == 4 else { throw CocoaError(.fileReadInvalidFileName) }
+            let count = observe ? 5 : 4
+            guard CommandLine.arguments.count == count else { throw CocoaError(.fileReadInvalidFileName) }
             let files = CommandLine.arguments.suffix(2).map { URL(fileURLWithPath: $0) }
             #endif
             for (index, file) in files.enumerated() {
+                if index == 0 && observe { continue }
                 try await auditMarkup(file, annotated: index == 1)
             }
             return
@@ -370,6 +373,9 @@ struct ReaderPDFRenderingTests {
         print("PDF tiles, seam pixels, shared subscriptions, memory pressure, failure and close passed.")
         try await scheduling(document: document, url: url)
         await stress(document: document, url: url)
+        #if !targetEnvironment(simulator)
+        try await saturateBudget(url)
+        #endif
         #if PDF_RENDER_WINDOW && os(macOS)
         try await windowCheck(document)
         try await windowCompetition(document, url: url)
@@ -531,6 +537,70 @@ struct ReaderPDFRenderingTests {
         print("Shared ticket replacement, cancellation, deadline order and background resumption passed.")
     }
 
+    // Pin real shared Metal allocations up to the production ledger limit.
+    // The next unique raster must be rejected without losing existing pins.
+    @MainActor
+    static func saturateBudget(_ url: URL) async throws {
+        let limit = ReaderPDFRenderScheduler.shared.limit
+        let scheduler = ReaderPDFRenderScheduler(limit: limit, concurrency: limit > 96 << 20 ? 3 : 2)
+        let owners = (0..<5).map { _ in UUID() }
+        let documents = owners.compactMap { _ in PDFDocument(url: url) }
+        try requireWindow(documents.count == owners.count)
+        let sessions = zip(documents, owners).map { scheduler.open($0, owner: $1) }
+        defer { for (session, owner) in zip(sessions, owners) { scheduler.close(session, owner: owner) } }
+        let pixels = CGRect(x: 0, y: 0, width: 2048, height: 1024)
+        func key(_ i: Int) -> ReaderPDFRaster {
+            .init(session: sessions[i % owners.count], index: i / owners.count,
+                  box: Int(CGPDFBox.mediaBox.rawValue), bounds: CGRect(x: 0, y: 0, width: 1024, height: 512),
+                  rotation: 0, size: pixels.size, region: pixels, sample: pixels, tileSize: 0, bleed: 0)
+        }
+        let count = limit / key(0).bytes
+        var pins = [UUID]()
+        let baseline = ReaderPDFSurface.usage.live
+        for i in 0..<count {
+            guard let pin = scheduler.reserve([key(i)], url: url, owner: owners[i % owners.count]) else {
+                throw CancellationError()
+            }
+            pins.append(pin)
+        }
+        try requireWindow(scheduler.used == limit && scheduler.peak == limit)
+        try requireWindow(scheduler.reserve([key(count)], url: url, owner: owners[count % owners.count]) == nil)
+        for pin in pins {
+            let ready = await withCheckedContinuation { c in scheduler.whenReady(pin) { c.resume(returning: $0) } }
+            try requireWindow(ready)
+        }
+        let full = ReaderPDFMemory()
+        try requireWindow(full.buffers >= limit && full.usage.peak >= full.buffers)
+        if let surface = scheduler.surface(key(0)) {
+            let size = surface.buffer.allocatedSize
+            let first = ReaderPDFMemory.track([surface])
+            let second = ReaderPDFMemory.track([surface])
+            first()
+            try requireWindow(ReaderPDFMemory.inFlight == size)
+            second()
+            try requireWindow(ReaderPDFMemory.inFlight == 0)
+        } else { throw CancellationError() }
+        scheduler.setMemoryPressure(true)
+        try requireWindow(scheduler.used == limit && scheduler.contains((0..<count).map(key)))
+        for pin in pins { scheduler.release(pin) }
+        try requireWindow(scheduler.used == 0 && scheduler.reserve([key(0)], url: url, owner: owners[0], speculative: true) == nil)
+        for pressure in [true, false] {
+            scheduler.setMemoryPressure(pressure)
+            guard let pin = scheduler.reserve([key(count)], url: url, owner: owners[count % owners.count]) else {
+                throw CancellationError()
+            }
+            let ready = await withCheckedContinuation { c in scheduler.whenReady(pin) { c.resume(returning: $0) } }
+            try requireWindow(ready)
+            scheduler.release(pin)
+            scheduler.trim()
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ReaderPDFSurface.usage.live > baseline && ContinuousClock.now < deadline { await Task.yield() }
+        try requireWindow(scheduler.used == 0 && ReaderPDFSurface.usage.live <= baseline)
+        print("Saturation", limit, "live", full.buffers, "peak", full.usage.peak, "device", full.device,
+              "footprint", full.footprint ?? 0, "after", ReaderPDFSurface.usage.live)
+    }
+
     @MainActor
     static func stress(document: PDFDocument, url: URL) async {
         let owners = (0..<5).map { _ in UUID() }
@@ -586,7 +656,9 @@ struct ReaderPDFRenderingTests {
     // Sample the presentation tree separately from timing runs. This catches
     // layer replacement and viewport shifts, but cannot attest scanout pixels.
     @MainActor
-    static func checkStableSpread(_ view: PDFView) async throws {
+    static func checkStableSpread(_ view: PDFView, duration: Double = 0.5,
+                                  groups: Int = 1, ink: () -> CGImage? = { nil }) async throws {
+        let initialInk = ink()
         #if os(macOS)
         let scale = view.window?.backingScaleFactor ?? 1
         #else
@@ -594,7 +666,7 @@ struct ReaderPDFRenderingTests {
         #endif
         let root = view.documentView?.layer
         let tracked = root?.sublayers?.filter { $0.name == "ReaderPDFMetalSpread" } ?? []
-        guard tracked.count == 1, root?.sublayers?.contains(where: { $0.name == "ReaderPDFBufferedPage" }) != true
+        guard tracked.count == groups, root?.sublayers?.contains(where: { $0.name == "ReaderPDFBufferedPage" }) != true
         else { throw CancellationError() }
         print("Confirmed Metal spread", tracked[0].frame)
         let clock = ReaderPDFDisplayClock()
@@ -604,7 +676,8 @@ struct ReaderPDFRenderingTests {
         var samples = 0
         var finished = false
         await clock.run(in: view.window) { time in
-            guard !clock.stalled, view.window != nil, tracked.allSatisfy({ $0.superlayer === root }) else { return false }
+            guard ink() === initialInk,
+                  !clock.stalled, view.window != nil, tracked.allSatisfy({ $0.superlayer === root }) else { return false }
             var rects = [CGRect]()
             for layer in tracked {
                 guard let live = layer.presentation(), live.superlayer != nil,
@@ -617,7 +690,7 @@ struct ReaderPDFRenderingTests {
                               abs(a.minY-b.minY), abs(a.maxY-b.maxY))
             }
             samples += 1
-            finished = time - (start ?? time) >= 0.5
+            finished = time - (start ?? time) >= duration
             return !finished
         }
         print("Presentation samples", samples, "max displacement px", maximum * scale)
@@ -777,15 +850,45 @@ struct ReaderPDFRenderingTests {
         try requireWindow(annotated == !marks.isEmpty)
         let (view, scale, close) = try benchmarkView(document)
         defer { close() }
+        if CommandLine.arguments.contains("--hold-six") {
+            try await comparePipeline(view, focus, document, observe: true)
+            return
+        }
         let buffer = ReaderPDFPageBuffer()
         defer { buffer.reset() }
-        func go(_ page: PDFPage) {
-            view.go(to: page)
+        func go(_ page: PDFPage) async throws {
             #if os(macOS)
+            view.go(to: page)
             view.layoutSubtreeIfNeeded()
             #else
+            // Match the reader's immediate offset change. PDFView.go can
+            // keep scrolling after it reports a partially visible destination.
+            view.layoutIfNeeded()
+            var parent = view.documentView?.superview
+            while let current = parent, !(current is UIScrollView) { parent = current.superview }
+            guard let scroll = parent as? UIScrollView else { throw CancellationError() }
+            let rect = view.convert(page.bounds(for: view.displayBox), from: page)
+            let start = -scroll.adjustedContentInset.top
+            let end = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+            let y = scroll.contentOffset.y + rect.minY - view.bounds.minY
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: max(start, min(end, y))), animated: false)
             view.layoutIfNeeded()
             #endif
+            // PDFKit can publish the new target before updating visiblePages.
+            // Do not measure a landing against the previous spread.
+            let deadline = ContinuousClock.now + .seconds(2)
+            func landed() -> Bool {
+                let first = document.index(for: page)
+                let count = view.displayMode == .twoUpContinuous ? 2 : 1
+                guard let current = view.currentPage, document.index(for: current) / count == first / count else { return false }
+                return (first..<(first + count)).allSatisfy { index in
+                    guard let leaf = document.page(at: index), view.visiblePages.contains(leaf) else { return false }
+                    let rect = view.convert(leaf.bounds(for: view.displayBox), from: leaf)
+                    return !rect.intersection(view.bounds).isEmpty
+                }
+            }
+            while !landed() && ContinuousClock.now < deadline { await Task.yield() }
+            try requireWindow(landed(), "PDFKit did not reach target")
         }
         var turns: [Double] = []
         var peak = 0
@@ -798,22 +901,47 @@ struct ReaderPDFRenderingTests {
             poolPeak = max(poolPeak, ReaderPDFMemory.poolCapacity)
             canvasPeak = max(canvasPeak, ReaderPDFMemory.canvases)
         }
-        for index in [0, 2, 4, 2, 0, 2, 4, 2, 0, 4, 2, 0] {
+        let hold = CommandLine.arguments.contains("--hold-first")
+        let sequence = hold ? [2, 0] : [0, 2, 4, 2, 0, 2, 4, 2, 0, 4, 2, 0]
+        for index in sequence {
             guard let page = document.page(at: index) else { throw CocoaError(.fileReadCorruptFile) }
-            go(page)
+            let returning = annotated && index == 0 && !turns.isEmpty
+            // Prepare the paper and ink before the jump, then present on the
+            // visible host. A fully offscreen drawable need not be presented.
             let start = CACurrentMediaTime()
+            let ready = await buffer.prepare(page, in: view, viewport: nil)
+            try requireWindow(ready == .ready && buffer.stage(page, in: view, viewport: nil))
+            if returning {
+                try requireWindow(buffer.mountedTiles.suffix(2).first?.ink?.image != nil,
+                                  "Missing ink before first spread enters the viewport")
+            }
+            try await go(page)
             let shown = await buffer.presentOpening(page, in: view, viewport: nil)
+            if !shown {
+                print("Failed landing", turns.count, CACurrentMediaTime() - start, "peak", buffer.peakPublishing,
+                      view.visiblePages.map { document.index(for: $0) }, view.scaleFactor)
+            }
             try requireWindow(shown && buffer.mountedTiles.count == 2,
                               "Spread index \(index), shown \(shown), tiles \(buffer.mountedTiles.count), viewport \(view.bounds)")
             if index == 0 { try requireWindow((buffer.mountedTiles.first?.ink != nil) == annotated) }
             turns.append((CACurrentMediaTime() - start) * 1000)
+            if returning {
+                print("Tracking first spread ink", hold ? 60 : 0.5, "seconds")
+                fflush(nil)
+                try await checkStableSpread(view, duration: hold ? 60 : 0.5) {
+                    buffer.mountedTiles.first?.ink?.image
+                }
+            } else if hold {
+                try await checkStableSpread(view, duration: 2)
+            }
             sample()
             peak = max(peak, device.currentAllocatedSize)
         }
+        if hold { return }
         buffer.reset()
         view.displayMode = .singlePageContinuous
         view.scaleFactor = 2.2
-        go(focus)
+        try await go(focus)
         let ready = await buffer.presentOpening(focus, in: view, viewport: nil)
         try requireWindow(ready)
         var refresh: [Double] = []
@@ -838,6 +966,101 @@ struct ReaderPDFRenderingTests {
         buffer.reset()
         try requireWindow(ReaderPDFMemory.canvases == 0 && ReaderPDFMemory.parked == 0 && ReaderPDFMemory.poolCapacity == 0)
         fflush(nil)
+        try await comparePipeline(view, focus, document)
+    }
+
+    @MainActor
+    private static func comparePipeline(_ view: PDFView, _ page: PDFPage, _ document: PDFDocument, observe: Bool = false) async throws {
+        view.displayMode = .twoUpContinuous
+        view.scaleFactor = view.bounds.height / (2.65 * page.bounds(for: .cropBox).height)
+        view.go(to: page)
+        #if os(macOS)
+        view.layoutSubtreeIfNeeded()
+        #else
+        view.layoutIfNeeded()
+        #endif
+        let deadline = ContinuousClock.now + .seconds(5)
+        func visibleIndices() -> Set<Int> {
+            Set(view.visiblePages.compactMap { item in
+                let frame = view.convert(item.bounds(for: view.displayBox), from: item)
+                return frame.intersection(view.bounds).isEmpty ? nil : document.index(for: item)
+            })
+        }
+        while visibleIndices() != Set(0..<6) && ContinuousClock.now < deadline { await Task.yield() }
+        try requireWindow(visibleIndices() == Set(0..<6), "Pipeline pages \(visibleIndices())")
+        let rows = 3
+        if observe {
+            let buffer = ReaderPDFPageBuffer()
+            defer { buffer.reset() }
+            buffer.refreshVisible(page, in: view)
+            let limit = ContinuousClock.now + .seconds(5)
+            while buffer.confirmedSpreadCount < rows && ContinuousClock.now < limit { await Task.yield() }
+            try requireWindow(buffer.confirmedSpreadCount == rows && buffer.mountedTiles.count == 6 &&
+                              buffer.mountedTiles.first?.ink?.image != nil)
+            print("Tracking six pages for 60 seconds without resets")
+            fflush(nil)
+            try await checkStableSpread(view, duration: 60, groups: rows) { buffer.mountedTiles.first?.ink?.image }
+            return
+        }
+        for width in [1, 2, 2, 1] {
+            let buffer = ReaderPDFPageBuffer(submissionLimit: width)
+            defer { buffer.reset() }
+            var times = [Double]()
+            for i in 0..<12 {
+                buffer.suspend(keepingPaper: true)
+                let start = CACurrentMediaTime()
+                buffer.refreshVisible(page, in: view)
+                while buffer.confirmedSpreadCount < rows && CACurrentMediaTime() - start < 5 {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+                if buffer.confirmedSpreadCount != rows {
+                    print("Incomplete", i, buffer.confirmedSpreadCount, buffer.mountedTiles.count, buffer.peakPublishing,
+                          view.visiblePages.map { document.index(for: $0) })
+                }
+                try requireWindow(buffer.confirmedSpreadCount == rows && buffer.mountedTiles.count == 6, "Incomplete pipeline width \(width)")
+                if i >= 2 { times.append((CACurrentMediaTime() - start) * 1000) }
+            }
+            try requireWindow(buffer.peakPublishing == width)
+            print("Pipeline", document.pageCount, "groups", rows, "width", width, "P50", times.sorted()[4],
+                  "P95", times.sorted()[9], "peakInputs", ReaderPDFMemory.peakInFlight,
+                  "peakPool", ReaderPDFMemory.peakPoolCapacity, "peakBuffers", ReaderPDFSurface.usage.peak,
+                  "sampledDevicePeak", ReaderPDFSurface.usage.sampledDevicePeak)
+            fflush(nil)
+        }
+        // Under pressure, three competing rows must drain through one slot.
+        let ledger = ReaderPDFRenderScheduler(limit: ReaderPDFRenderScheduler.shared.limit, concurrency: 2)
+        ledger.setMemoryPressure(true)
+        let pressure = ReaderPDFPageBuffer(scheduler: ledger)
+        pressure.refreshVisible(page, in: view)
+        let until = ContinuousClock.now + .seconds(5)
+        while pressure.confirmedSpreadCount < 3 && ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(1)) }
+        try requireWindow(pressure.confirmedSpreadCount == 3 && pressure.peakPublishing == 1)
+        pressure.reset()
+        ledger.setMemoryPressure(false)
+        let drain = ContinuousClock.now + .seconds(5)
+        while (ReaderPDFMemory.inFlight > 0 || ledger.used > 0) && ContinuousClock.now < drain { await Task.yield() }
+        try requireWindow(ledger.used == 0)
+        // Interrupt two acquired rows with a third queued. The final refresh
+        // must still publish all rows, even after prior callbacks arrive.
+        for _ in 0..<10 {
+            let interrupted = ReaderPDFPageBuffer(scheduler: ledger)
+            interrupted.refreshVisible(page, in: view)
+            let limit = ContinuousClock.now + .seconds(5)
+            while interrupted.peakPublishing < 2 && ContinuousClock.now < limit { await Task.yield() }
+            try requireWindow(interrupted.peakPublishing == 2)
+            interrupted.reset()
+        }
+        let final = ReaderPDFPageBuffer(scheduler: ledger)
+        final.refreshVisible(page, in: view)
+        let landing = ContinuousClock.now + .seconds(5)
+        while final.confirmedSpreadCount < rows && ContinuousClock.now < landing { try await Task.sleep(for: .milliseconds(1)) }
+        try requireWindow(final.confirmedSpreadCount == rows && final.mountedTiles.count == 6)
+        final.reset()
+        let cleanup = ContinuousClock.now + .seconds(5)
+        while (ReaderPDFMemory.inFlight > 0 || ledger.used > 0) && ContinuousClock.now < cleanup { await Task.yield() }
+        try requireWindow(ledger.used == 0 && ledger.peak <= ledger.limit)
+        print("Pipeline reset", document.pageCount, "interruptions", 10, "ledger", ledger.used, "inputs", ReaderPDFMemory.inFlight)
+        try requireWindow(ReaderPDFMemory.inFlight == 0 && ReaderPDFMemory.canvases == 0)
     }
 
     // Independently record the entire page, then compare each visible tile

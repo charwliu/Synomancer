@@ -373,6 +373,7 @@ final class ReaderPDFMetalPresenter: NSObject {
                 continue
             }
             let acquired = CACurrentMediaTime()
+            ReaderPDFSurface.sampleDevice(queue.device.currentAllocatedSize)
             guard let command = queue.makeCommandBuffer() else { throw CancellationError() }
             try encode(slot, lease.drawable.texture, command)
             guard !Task.isCancelled, budget.publish(token) else { break }
@@ -617,14 +618,18 @@ final class ReaderPDFMetalCanvas {
             result = continuation
             task = Task { @MainActor [weak self] in
                 guard let self, !retired else { release(); return }
+                var endInputs: (@MainActor () -> Void)?
                 do {
                     _ = try await presenter.submit { _, texture, command in
                         try Self.encode(patches, frame: self.layer.frame, to: texture, command: command)
+                        endInputs = ReaderPDFMemory.track(patches.map(\.surface))
                     } completed: { [weak self] _, _, success in
+                        endInputs?()
                         release()
                         if !success { self?.finish(false) }
                     } presented: { [weak self] _ in self?.finish(true) }
                 } catch {
+                    endInputs?()
                     release()
                     finish(false)
                 }
