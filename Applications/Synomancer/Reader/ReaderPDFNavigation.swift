@@ -2280,6 +2280,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                     return
                 }
                 self.layoutReadingViewport()
+                #if os(iOS)
+                if restore.firstFrameReady != nil, self.document === restore.document,
+                   case .page(let page, let region) = restore.target,
+                   !self.isReadingTargetVisible(restore.target) {
+                    self.realignOpeningPage(page, region: region)
+                }
+                #endif
                 if self.document === restore.document, self.isReadingTargetVisible(restore.target) {
                     self.alignSpreads()
                     #if os(macOS)
@@ -2289,9 +2296,37 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                     return
                 }
             }
+            #if os(iOS)
+            // A saved point is a preference. Only opening may settle for the verified page.
+            if let self, restore.firstFrameReady != nil, self.document === restore.document,
+               case .page(let page, .some) = restore.target, self.isReadingPageVisible(page) {
+                self.finishReadingRestore(restore, result: .visible)
+                return
+            }
+            #endif
             self?.finishReadingRestore(restore, result: .unavailable)
         }
     }
+
+    #if os(iOS)
+    private func realignOpeningPage(_ page: PDFPage, region: CGRect?) {
+        guard page.document === document, window != nil, !bounds.isEmpty else { return }
+        // PDFKit can ignore go(to:on:) while installing a new document. Resolve
+        // the point in the laid-out scroll view instead of repeating that jump.
+        prepareNavigation {
+            if !isReadingPageVisible(page) {
+                go(toReaderPage: page)
+                layoutReadingViewport()
+            }
+            guard let region, !isReadingPageVisible(page, region: region) else { return }
+            let clipped = region.intersection(page.bounds(for: displayBox))
+            guard !clipped.isEmpty else { return }
+            scrollToFittedDestination(.init(region: clipped), on: page)
+            constrainPageOffset()
+            layoutReadingViewport()
+        }
+    }
+    #endif
 
     private func revealReadingTarget(_ target: ReadingTarget, viewport: ReaderPDFPageTurnViewport?) {
         let page = target.page

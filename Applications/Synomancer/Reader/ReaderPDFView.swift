@@ -10269,7 +10269,12 @@ struct ReaderPDFView: View {
                 storeCurrentPage()
                 if !keepingViewport { followReadingChapter(displayedLocation(capturingPoint: true)) }
                 if let pane { pane.focus.scheduleSync(from: pane.focus.side) }
-                let restoredPoint = viewportIndex == nil ? (region == nil ? nil : point) : pdfView.readingPagePoint(on: page)
+                let restoredPoint: ReaderPDFPagePoint?
+                if viewportIndex != nil || (openingDocument && region != nil && !pdfView.isReadingPageVisible(page, region: region)) {
+                    restoredPoint = pdfView.readingPagePoint(on: page)
+                } else {
+                    restoredPoint = region == nil ? nil : point
+                }
                 if let index, revision?.id == sourceBook.pdfRevisionID,
                    let displayed = pageLocation(at: index, in: document, point: restoredPoint) {
                     onPositionRestored?(displayed)
