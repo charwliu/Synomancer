@@ -523,6 +523,9 @@ final class ReaderPDFRenderScheduler {
     // Keep admission and ranking costs proportional to unfinished work.
     private var missing = Set<ReaderPDFRaster>()
     private var overlays: [ReaderPDFOverlayKey: Overlay] = [:]
+    // Include both queued and in-flight work until a surface is installed.
+    private var missingOverlays = Set<ReaderPDFOverlayKey>()
+    private var overlaysByPaper: [ReaderPDFRaster: Set<ReaderPDFOverlayKey>] = [:]
     private(set) var overlayDraws = 0
     private(set) var backgroundOverlayDraws = 0
     private var tickets: [UUID: Ticket] = [:]
@@ -532,10 +535,13 @@ final class ReaderPDFRenderScheduler {
     private var tick: UInt64 = 0
     private var lastService: [UUID: UInt64] = [:]
     private var weights: [UUID: @MainActor () -> Int] = [:]
+    private var pressureHandlers: [UUID: @MainActor () -> Void] = [:]
     private var ranking: UUID?
     private var rankedTickets = Set<UUID>()
 
-    func trackViewport(_ owner: UUID, weight: @escaping @MainActor () -> Int) {
+    func trackViewport(_ owner: UUID, onPressure: (@MainActor () -> Void)? = nil,
+                       weight: @escaping @MainActor () -> Int) {
+        pressureHandlers[owner] = onPressure
         weights[owner] = weight
     }
 
@@ -620,8 +626,8 @@ final class ReaderPDFRenderScheduler {
 
     private var foregroundPending: Bool {
         missing.contains { entries[$0]?.demand.isEmpty == false }
-            || overlays.values.contains { overlay in
-                overlay.image == nil && overlay.pins.contains { tickets[$0]?.speculative == false }
+            || missingOverlays.contains { key in
+                overlays[key]?.pins.contains { tickets[$0]?.speculative == false } == true
             }
     }
 
@@ -682,7 +688,10 @@ final class ReaderPDFRenderScheduler {
 
     func setMemoryPressure(_ active: Bool) {
         constrained = active
-        if active { trim() }
+        if active {
+            for release in pressureHandlers.values { release() }
+            trim()
+        }
         pump()
     }
 
@@ -704,6 +713,7 @@ final class ReaderPDFRenderScheduler {
         }
         scope.workingSets[owner] = nil
         if !active.values.contains(where: { $0.owners.contains(owner) }) {
+            pressureHandlers[owner] = nil
             weights[owner] = nil
             lastService[owner] = nil
         }
@@ -737,6 +747,9 @@ final class ReaderPDFRenderScheduler {
 
     private func evictOverlay(_ key: ReaderPDFOverlayKey) {
         guard let overlay = overlays[key], overlay.pins.isEmpty, !overlay.drawing else { return }
+        missingOverlays.remove(key)
+        overlaysByPaper[key.paper]?.remove(key)
+        if overlaysByPaper[key.paper]?.isEmpty == true { overlaysByPaper[key.paper] = nil }
         overlays[key] = nil
         used -= key.bytes + (overlay.recording?.count ?? 0)
     }
@@ -745,6 +758,7 @@ final class ReaderPDFRenderScheduler {
         guard let entry = overlays[key], entry.pins.contains(ticket) else { return nil }
         if let image = entry.image { return image }
         guard entry.recording == nil, !entry.drawing, let image = draw(), image.image.bytesPerRow * image.image.height <= key.bytes else { return nil }
+        missingOverlays.remove(key)
         entry.surface = image
         overlayDraws += 1
         return image.image
@@ -873,8 +887,9 @@ final class ReaderPDFRenderScheduler {
         guard marks.allSatisfy({ needed.contains($0.paper) }) else { return nil }
         // Discard superseded visual versions without invalidating paper.
         if !overlays.isEmpty && !marks.isEmpty {
-            for key in Array(overlays.keys) where needed.contains(key.paper) && !marks.contains(key) {
-                evictOverlay(key)
+            for paper in needed {
+                guard let versions = overlaysByPaper[paper] else { continue }
+                for key in versions where !marks.contains(key) { evictOverlay(key) }
             }
         }
         let overlayCost = marks.reduce(extra) { sum, key in
@@ -905,6 +920,10 @@ final class ReaderPDFRenderScheduler {
         tickets[id] = Ticket(keys: keys, owner: owner, extra: extra, overlays: marks, speculative: speculative, deadline: deadline)
         for key in marks {
             let entry = overlays[key] ?? Overlay()
+            if overlays[key] == nil {
+                overlaysByPaper[key.paper, default: []].insert(key)
+                missingOverlays.insert(key)
+            }
             if !speculative { entry.predictor = nil }
             else if overlays[key] == nil { entry.predictor = owner }
             if needsRecording(key) { entry.recording = recordings[key] }
@@ -997,7 +1016,8 @@ final class ReaderPDFRenderScheduler {
 
     private func dispatchMarkup(allowPrediction: Bool, paperService: UInt64?) -> Bool {
         var candidate: (ReaderPDFOverlayKey, Overlay, Ticket)?
-        for (key, entry) in overlays where entry.recording != nil && !entry.drawing {
+        for key in missingOverlays {
+            guard let entry = overlays[key], entry.recording != nil, !entry.drawing else { continue }
             for id in entry.pins {
                 guard let ticket = tickets[id], !ticket.speculative || allowPrediction else { continue }
                 if let earlier = candidate?.2,
@@ -1019,6 +1039,7 @@ final class ReaderPDFRenderScheduler {
             entry.recording = nil
             used -= recording.count
             if let image, image.image.bytesPerRow * image.image.height <= key.bytes, !entry.pins.isEmpty {
+                missingOverlays.remove(key)
                 entry.surface = image
                 overlayDraws += 1
                 backgroundOverlayDraws += 1
@@ -1037,25 +1058,30 @@ final class ReaderPDFRenderScheduler {
         var winner = winner
         defer { notifyIdle() }
         while !free.isEmpty && (!constrained || free.count == workers.count) {
-            var pending: [ReaderPDFRaster: Entry] = [:]
+            // Collect one priority class. Once visible demand appears,
+            // discard speculative candidates without filtering a second map.
+            var available: [ReaderPDFRaster: UInt64] = [:]
+            var subscriptions = Set<UUID>()
+            var visible = false
             for key in missing {
-                if let entry = entries[key], entry.worker == nil, !entry.pins.isEmpty { pending[key] = entry }
+                guard let entry = entries[key], entry.worker == nil, !entry.pins.isEmpty else { continue }
+                if entry.demand.isEmpty {
+                    if visible { continue }
+                } else if !visible {
+                    visible = true
+                    available.removeAll(keepingCapacity: true)
+                    subscriptions.removeAll(keepingCapacity: true)
+                }
+                available[key] = entry.order
+                subscriptions.formUnion(visible ? entry.demand : entry.pins)
             }
-            let visible = pending.filter { !$0.value.demand.isEmpty }
-            // A visible overlay may be the last blocker of an otherwise
-            // complete spread. Do not starve it behind a stream of new pages.
-            let paperService = overlays.isEmpty ? nil : visible.values.lazy.flatMap(\.demand).compactMap { id in
+            // Compare the best subscriber of shared paper with visible ink.
+            let paperService = !visible || missingOverlays.isEmpty ? nil : subscriptions.lazy.compactMap { id in
                 self.tickets[id].map { max(self.serviceFloor, self.lastService[$0.owner] ?? 0) }
             }.min()
-            if dispatchMarkup(allowPrediction: visible.isEmpty && (free.count > 1 || workers.count == 1),
-                              paperService: paperService) { continue }
-            let candidates = visible.isEmpty ? pending : visible
-            guard !visible.isEmpty || free.count > 1 || workers.count == 1 else { break }
-            // Rank subscriptions, not keys. Shared work inherits its best
-            // subscriber. Round-robin owners precede deadline and group tail.
-            let subscriptions = candidates.values.reduce(into: Set<UUID>()) {
-                $0.formUnion(visible.isEmpty ? $1.pins : $1.demand)
-            }
+            let canPredict = free.count > 1 || workers.count == 1
+            if dispatchMarkup(allowPrediction: !visible && canPredict, paperService: paperService) { continue }
+            guard visible || canPredict else { break }
             guard !subscriptions.isEmpty else { break }
             if subscriptions.count > 1, winner.map(subscriptions.contains) != true {
                 let requests = subscriptions.compactMap { id -> Subscription? in
@@ -1063,7 +1089,6 @@ final class ReaderPDFRenderScheduler {
                     return Subscription(id: id, keys: ticket.keys, served: max(serviceFloor, lastService[ticket.owner] ?? 0),
                                         deadline: ticket.deadline)
                 }
-                let available = candidates.mapValues(\.order)
                 let missing = self.missing
                 let revision = UUID()
                 ranking = revision
@@ -1084,7 +1109,7 @@ final class ReaderPDFRenderScheduler {
                 break
             }
             guard let id = subscriptions.count == 1 ? subscriptions.first : winner,
-                  let ticket = tickets[id], let key = ticket.keys.first(where: { candidates[$0] != nil }),
+                  let ticket = tickets[id], let key = ticket.keys.first(where: { available[$0] != nil }),
                   let entry = entries[key] else { break }
             winner = nil
             let slot = free.lastIndex { affinity[ObjectIdentifier($0)] == key.session }
@@ -1094,7 +1119,7 @@ final class ReaderPDFRenderScheduler {
             tick &+= 1
             recordService(ticket)
             draws += 1
-            entry.worker = Task(priority: visible.isEmpty ? .utility : .userInitiated) { [weak self] in
+            entry.worker = Task(priority: visible ? .userInitiated : .utility) { [weak self] in
                 let image = await worker.draw(key, url: entry.url)
                 guard let self else { return }
                 if active[key.session] == nil || constrained {

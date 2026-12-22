@@ -228,7 +228,6 @@ final class ReaderPDFMetalPresenter: NSObject {
     private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     private let fixedExperiment: Bool
     private var deadlines: [UInt64: Task<Void, Never>] = [:]
-    var onPressure: (() -> Void)?
     var onRetire: (Int) -> Void = { _ in }
     var onDiscard: (UInt64) -> Void = { _ in }
 
@@ -265,7 +264,6 @@ final class ReaderPDFMetalPresenter: NSObject {
         pressure.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 self?.budget.resetCadence()
-                self?.onPressure?()
             }
         }
         pressure.resume()
@@ -475,13 +473,17 @@ final class ReaderPDFMetalCanvas {
     }
     private let presenter: ReaderPDFMetalPresenter
     private let layer = CAMetalLayer()
-    private let capacity: Int
+    let capacity: Int
     private var parked = false
     private weak var originalHost: CALayer?
     private var unitCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var result: CheckedContinuation<Bool, Never>?
     private var retired = false
     private var task: Task<Void, Never>?
+    private(set) var reused = false
+    private(set) var missedPresentation = false
+    private var presentationWatch: Task<Void, Never>?
+    private(set) var presentedTime: Double?
     private(set) var presented = false
 
     init?(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat) {
@@ -517,6 +519,8 @@ final class ReaderPDFMetalCanvas {
 
     private func finish(_ success: Bool) {
         guard let continuation = result else { return }
+        presentationWatch?.cancel()
+        presentationWatch = nil
         result = nil
         presented = success && !retired && layer.superlayer != nil
         continuation.resume(returning: presented)
@@ -538,15 +542,15 @@ final class ReaderPDFMetalCanvas {
         return CGPoint(x: dx, y: dy)
     }
 
-    // A viewport keeps at most one detached, fully settled back canvas.
+    // A detached canvas can only return to its original host after GPU settlement.
     // Never attach a previous document's pixels to a different host.
     func park() -> Bool {
         guard presented, !retired, result == nil, layer.superlayer != nil else { return false }
         parked = true
         ReaderPDFMemory.update(parkedDelta: 1)
-        presenter.onPressure = { [weak self] in self?.retire() }
         layer.removeFromSuperlayer()
         layer.contents = nil
+        presentedTime = nil
         presented = false
         task = nil
         return true
@@ -558,8 +562,8 @@ final class ReaderPDFMetalCanvas {
               layer.drawableSize == CGSize(width: (frame.width * scale).rounded(),
                                            height: (frame.height * scale).rounded()) else { return false }
         parked = false
+        reused = true
         ReaderPDFMemory.update(parkedDelta: -1)
-        presenter.onPressure = nil
         presenter.invalidate()
         layer.frame = frame
         host.addSublayer(layer)
@@ -626,8 +630,21 @@ final class ReaderPDFMetalCanvas {
                     } completed: { [weak self] _, _, success in
                         endInputs?()
                         release()
-                        if !success { self?.finish(false) }
-                    } presented: { [weak self] _ in self?.finish(true) }
+                        guard let self, result != nil else { return }
+                        guard success else { finish(false); return }
+                        // A completed command may never receive a presentation
+                        // callback on a reattached layer. Retire the whole candidate
+                        // without recycling its outstanding presentation credit.
+                        presentationWatch = Task { @MainActor [weak self] in
+                            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                            guard let self, self.result != nil else { return }
+                            self.missedPresentation = true
+                            self.retire()
+                        }
+                    } presented: { [weak self] time in
+                        self?.presentedTime = time
+                        self?.finish(true)
+                    }
                 } catch {
                     endInputs?()
                     release()

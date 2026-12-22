@@ -33,6 +33,8 @@ final class ReaderPDFPageBuffer {
         }
     }
 
+    var presentedTime: Double? { primary.canvas?.presentedTime }
+
     var mountedTiles: [Tile] {
         var tiles = visible.sorted { $0.key < $1.key }.flatMap { $0.value.layers }
         tiles += back
@@ -148,12 +150,18 @@ final class ReaderPDFPageBuffer {
         cancelRefresh()
     }
 
+    private var reuseCooldown = 0
     private var spare: ReaderPDFMetalCanvas?
     private(set) var reusedCanvases = 0
 
     private func recycle(_ canvas: ReaderPDFMetalCanvas?) {
         guard let canvas else { return }
-        guard !scheduler.constrained, canvas.park() else { canvas.retire(); return }
+        if reuseCooldown > 0 {
+            reuseCooldown -= 1
+            canvas.retire()
+            return
+        }
+        guard !scheduler.constrained, canvas.capacity <= scheduler.limit, canvas.park() else { canvas.retire(); return }
         spare?.retire()
         spare = canvas
     }
@@ -207,6 +215,7 @@ final class ReaderPDFPageBuffer {
         session = UUID()
         source = nil
         lastIndex = nil
+        reuseCooldown = 0
         lastTurn = nil
         intervals.removeAll()
         durations.removeAll()
@@ -219,9 +228,7 @@ final class ReaderPDFPageBuffer {
             ? Set(visible.values.flatMap { $0.displayed ?? [] }) : []
         // Teardown and permission changes must never reattach old content.
         discardRecovery()
-        markCache.removeAll()
-        spare?.retire()
-        spare = nil
+        releaseIdleResources()
         cancelRequest()
         cancelPrefetch()
         discardBack()
@@ -267,9 +274,17 @@ final class ReaderPDFPageBuffer {
         .init(pageCount: document.pageCount, spread: view.displayMode.readerShowsSpread, cover: view.displaysAsBook)
     }
 
+    private func releaseIdleResources() {
+        markCache.removeAll()
+        spare?.retire()
+        spare = nil
+    }
+
     private func open(_ document: PDFDocument, in view: PDFView) {
         session = scheduler.open(document, owner: owner, verified: managedDocument === document ? identity : nil)
-        scheduler.trackViewport(owner) { [weak view] in
+        scheduler.trackViewport(owner, onPressure: { [weak self] in
+            self?.releaseIdleResources()
+        }) { [weak view] in
             guard let window = view?.window else { return 0 }
             #if os(macOS)
             guard window.isVisible, !window.isMiniaturized else { return 0 }
@@ -1326,7 +1341,7 @@ final class ReaderPDFPageBuffer {
             if spread.pending == nil {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                if let spare, !scheduler.constrained,
+                if attempt == 0, let spare, !scheduler.constrained,
                    spare.reuse(window: window, host: root, frame: bounds, scale: scale) {
                     spread.pending = spare
                     reusedCanvases += 1
@@ -1349,6 +1364,13 @@ final class ReaderPDFPageBuffer {
             guard spread.pending === candidate, stillValid(), !shown else { return }
             // The window server can keep discarding every drawable on a
             // newly attached layer. Rebuild only that candidate, never the front.
+            // Reattaching the same layer can repeatedly lose presentation
+            // callbacks during reverse scrolling. Probe again after fresh frames.
+            if candidate.reused && candidate.missedPresentation {
+                reuseCooldown = 32
+                spare?.retire()
+                spare = nil
+            }
             candidate.retire()
             spread.pending = nil
         }
@@ -1548,14 +1570,16 @@ final class ReaderPDFPageBuffer {
         spread.refreshing = keys
         spread.refreshingMarks = marks
         spread.refresh = id
-        scheduler.whenReady(id) { [weak self, weak view, weak page, weak spread] ready in
+        // Keep the target page alive through asynchronous rasterization.
+        // PDFKit may release a non-current leaf while the row is still visible.
+        scheduler.whenReady(id) { [weak self, weak view, weak spread] ready in
             guard let self, let spread, spread.refresh == id else { return }
             spread.refresh = nil
             spread.refreshing = nil
             spread.refreshingMarks.removeAll()
             defer { self.scheduler.release(id) }
             guard ready else { return }
-            guard let view, let page, view.window != nil, self.staged == nil, view.currentSelection == nil,
+            guard let view, page.document === view.document, view.window != nil, self.staged == nil, view.currentSelection == nil,
                   self.liveKeys(spread, page: page, in: view) == keys else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)

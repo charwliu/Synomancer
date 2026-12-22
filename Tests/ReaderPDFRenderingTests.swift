@@ -176,13 +176,17 @@ struct ReaderPDFRenderingTests {
             let files = ["plain", "marked"].map { FileManager.default.temporaryDirectory.appendingPathComponent("audit-\($0).pdf") }
             defer { for file in files { try? FileManager.default.removeItem(at: file) } }
             #else
-            let count = observe ? 5 : 4
+            let count = 4 + (observe ? 1 : 0) + CommandLine.arguments.filter { ["--acceptance", "--paced"].contains($0) }.count
             guard CommandLine.arguments.count == count else { throw CocoaError(.fileReadInvalidFileName) }
             let files = CommandLine.arguments.suffix(2).map { URL(fileURLWithPath: $0) }
             #endif
             for (index, file) in files.enumerated() {
                 if index == 0 && observe { continue }
-                try await auditMarkup(file, annotated: index == 1)
+                if CommandLine.arguments.contains("--acceptance") {
+                    try await benchmark(file, paced: CommandLine.arguments.contains("--paced"))
+                } else {
+                    try await auditMarkup(file, annotated: index == 1)
+                }
             }
             return
         }
@@ -895,6 +899,34 @@ struct ReaderPDFRenderingTests {
         return (view, scale, close)
     }
 
+    @MainActor
+    private static func position(_ page: PDFPage, in view: PDFView) throws {
+        #if os(macOS)
+        view.layoutSubtreeIfNeeded()
+        guard let host = view.documentView, let scroll = host.enclosingScrollView else { throw CancellationError() }
+        let clip = scroll.contentView
+        let rect = clip.convert(view.convert(page.bounds(for: view.displayBox), from: page), from: view)
+        var bounds = clip.bounds
+        bounds.origin.y = rect.midY - bounds.height / 2
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+        view.layoutSubtreeIfNeeded()
+        #else
+        // Match the reader's immediate offset change. PDFView.go can
+        // keep scrolling after it reports a partially visible destination.
+        view.layoutIfNeeded()
+        var parent = view.documentView?.superview
+        while let current = parent, !(current is UIScrollView) { parent = current.superview }
+        guard let scroll = parent as? UIScrollView else { throw CancellationError() }
+        let rect = view.convert(page.bounds(for: view.displayBox), from: page)
+        let start = -scroll.adjustedContentInset.top
+        let end = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+        let y = scroll.contentOffset.y + rect.minY - view.bounds.minY
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: max(start, min(end, y))), animated: false)
+        view.layoutIfNeeded()
+        #endif
+    }
+
     // Read-only fixtures: plain book and a separate annotated excerpt.
     @MainActor
     static func auditMarkup(_ url: URL, annotated: Bool) async throws {
@@ -915,18 +947,7 @@ struct ReaderPDFRenderingTests {
             view.go(to: page)
             view.layoutSubtreeIfNeeded()
             #else
-            // Match the reader's immediate offset change. PDFView.go can
-            // keep scrolling after it reports a partially visible destination.
-            view.layoutIfNeeded()
-            var parent = view.documentView?.superview
-            while let current = parent, !(current is UIScrollView) { parent = current.superview }
-            guard let scroll = parent as? UIScrollView else { throw CancellationError() }
-            let rect = view.convert(page.bounds(for: view.displayBox), from: page)
-            let start = -scroll.adjustedContentInset.top
-            let end = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
-            let y = scroll.contentOffset.y + rect.minY - view.bounds.minY
-            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: max(start, min(end, y))), animated: false)
-            view.layoutIfNeeded()
+            try position(page, in: view)
             #endif
             // PDFKit can publish the new target before updating visiblePages.
             // Do not measure a landing against the previous spread.
@@ -979,6 +1000,19 @@ struct ReaderPDFRenderingTests {
                               "Spread index \(index), shown \(shown), tiles \(buffer.mountedTiles.count), viewport \(view.bounds)")
             if index == 0 { try requireWindow((buffer.mountedTiles.first?.ink != nil) == annotated) }
             turns.append((CACurrentMediaTime() - start) * 1000)
+            // After two fresh spreads we have a spare, before any reuse can
+            // trigger a cooldown. Exercise pressure without another scroll.
+            if !hold && turns.count == 2 {
+                let scheduler = ReaderPDFRenderScheduler.shared
+                let front = buffer.mountedTiles.map(\.image)
+                let parked = ReaderPDFMemory.parked
+                try requireWindow(parked > 0 && (!annotated || buffer.annotationIndexBytes > 0))
+                scheduler.setMemoryPressure(true)
+                try requireWindow(buffer.annotationIndexBytes == 0 && ReaderPDFMemory.parked == 0)
+                try requireWindow(buffer.mountedTiles.map(\.image) == front)
+                scheduler.setMemoryPressure(false)
+                print("Pressure released", parked, "idle canvases and preserved front")
+            }
             if returning {
                 print("Tracking first spread ink", hold ? 60 : 0.5, "seconds")
                 fflush(nil)
@@ -1193,8 +1227,8 @@ struct ReaderPDFRenderingTests {
     /// draw callbacks. Run one fixture per process for peak RSS comparisons.
     @MainActor
     static func benchmark(_ url: URL, paced: Bool) async throws {
-        guard let document = PDFDocument(url: url), document.pageCount >= 298 else {
-            print("The benchmark requires at least 298 readable pages")
+        guard let document = PDFDocument(url: url), document.pageCount >= 6 else {
+            print("The benchmark requires at least six readable pages")
             throw CocoaError(.fileReadCorruptFile)
         }
         let (view, scale, close) = try benchmarkView(document)
@@ -1203,22 +1237,27 @@ struct ReaderPDFRenderingTests {
         let buffer = renderer
         defer { buffer.reset() }
         print("Metal", "PDF pages", document.pageCount, scale, view.scaleFactor, "paced", paced)
+        let spreads = min(149, document.pageCount / 2)
         for mode in (paced ? ["sequential"] : ["sequential", "jump", "reverse"]) {
             buffer.reset()
+            let previousReuses = buffer.reusedCanvases
             var baseline = renderer.metrics
             var times: [Double] = []
             var confirmed: [Double] = []
+            var displayHits: [Double] = []
+            var displayMisses: [Double] = []
             var hitTimes: [Double] = []
             var missTimes: [Double] = []
             var hits = 0
             var complete = 0
             for index in 0..<103 {
                 if index == 3 { baseline = renderer.metrics }
-                let spread = switch mode {
-                case "jump": (index * 43 + 17) % 149
+                let step = switch mode {
+                case "jump": spreads == 3 ? [0, 2, 1, 2, 0, 1][index % 6] : (index * 43 + 17) % 149
                 case "reverse": 102 - index
                 default: index
                 }
+                let spread = step % spreads
                 guard let page = document.page(at: spread * 2) else { throw CocoaError(.fileReadCorruptFile) }
                 let start = CACurrentMediaTime()
                 let prior = renderer.metrics
@@ -1226,23 +1265,30 @@ struct ReaderPDFRenderingTests {
                 buffer.request(page, in: view, viewport: nil) {
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
-                    view.go(to: page)
+                    do { try position(page, in: view) } catch { CATransaction.commit(); return }
                     buffer.present(page, in: view, viewport: nil)
                     CATransaction.commit()
                     latency = (CACurrentMediaTime() - start) * 1000
                 }
                 let hit = latency != nil
                 while latency == nil && buffer.requestedPage != nil && CACurrentMediaTime() - start < 5 {
-                    await Task.yield()
+                    try await Task.sleep(for: .milliseconds(1))
                 }
-                guard let latency else { throw CancellationError() }
-                while buffer.defersPosition && CACurrentMediaTime() - start < 5 { await Task.yield() }
+                guard let latency else {
+                    print("No commit", mode, spread, renderer.metrics)
+                    throw CancellationError()
+                }
+                while buffer.defersPosition && CACurrentMediaTime() - start < 5 { try await Task.sleep(for: .milliseconds(1)) }
                 guard !buffer.defersPosition, view.visiblePages.contains(where: { $0 === page }),
                       view.visiblePages.contains(where: { $0 === document.page(at: spread * 2 + 1) }) else {
-                    print("Incomplete target", mode, spread)
+                    print("Incomplete target", mode, spread, view.visiblePages.map { document.index(for: $0) }, renderer.metrics)
                     throw CancellationError()
                 }
                 let elapsed = (CACurrentMediaTime() - start) * 1000
+                if elapsed > 500 || index.isMultiple(of: 25) {
+                    print("Turn", mode, index, "spread", spread, "submitted", latency, "confirmed", elapsed)
+                    fflush(nil)
+                }
                 let layers = buffer.mountedTiles
                 if index >= 3 {
                     times.append(latency)
@@ -1250,10 +1296,21 @@ struct ReaderPDFRenderingTests {
                         confirmed.append(elapsed)
                         let result = renderer.metrics
                         guard result.total == prior.total + 1, result.failures == prior.failures,
-                              result.cancelled == prior.cancelled else { throw CancellationError() }
-                        if result.hits > prior.hits { hitTimes.append(latency) }
-                        else if result.mandatory == prior.mandatory {
+                              result.cancelled == prior.cancelled else {
+                            print("Metrics mismatch", mode, spread, result)
+                            throw CancellationError()
+                        }
+                        guard let time = buffer.presentedTime, time >= start else {
+                            print("Missing Metal timestamp", mode, spread, buffer.presentedTime as Any, start)
+                            throw CancellationError()
+                        }
+                        let duration = (time - start) * 1000
+                        if result.hits > prior.hits {
+                            hitTimes.append(latency)
+                            displayHits.append(duration)
+                        } else if result.mandatory == prior.mandatory {
                             missTimes.append(latency)
+                            displayMisses.append(duration)
                         }
                     }
                     if paced && !hit { print("miss spread", spread, "ms", latency) }
@@ -1276,13 +1333,18 @@ struct ReaderPDFRenderingTests {
             print(mode, "P50", times[49], "P95", times[94], "P99", times[98],
                   "sync", hits, "complete", complete)
             guard complete == times.count else { throw CancellationError() }
+            if paced && spreads >= 103 {
+                try requireWindow(displayHits.count >= 90, "Insufficient confirmed paced hits")
+            }
             for (label, samples) in [("confirmation", confirmed), ("hit submission", hitTimes),
-                                     ("miss submission", missTimes)] where !samples.isEmpty {
+                                     ("miss submission", missTimes), ("hit display", displayHits),
+                                     ("miss display", displayMisses)] where !samples.isEmpty {
                 let sorted = samples.sorted()
                 func percentile(_ p: Int) -> Double { sorted[(sorted.count * p - 1) / 100] }
                 print(label, samples.count, "P50", percentile(50), "P95", percentile(95), "P99", percentile(99))
             }
             let result = renderer.metrics
+            print("reuses", buffer.reusedCanvases - previousReuses, "peakPool", ReaderPDFMemory.peakPoolCapacity)
             print("N", result.total - baseline.total, "M", result.mandatory - baseline.mandatory,
                   "R", result.resident - baseline.resident, "H", result.hits - baseline.hits,
                   "cancelled", result.cancelled - baseline.cancelled,
@@ -1788,6 +1850,8 @@ final class ReaderPDFTestScene: UIResponder, UIWindowSceneDelegate {
         started = true
         Task { @MainActor in
             do {
+                UIApplication.shared.isIdleTimerDisabled = true
+                defer { UIApplication.shared.isIdleTimerDisabled = false }
                 try await ReaderPDFRenderingTests.main()
                 print("PDF_DEVICE_TESTS_PASS")
             } catch {
