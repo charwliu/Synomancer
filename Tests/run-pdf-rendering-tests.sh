@@ -5,18 +5,16 @@ cd "$(dirname "$0")/.."
 mode=${1:-mac}
 out=.build/PDFRenderingTestsQA
 mkdir -p "$out"
-sources=(Applications/Synomancer/Reader/ReaderPDF{Presentation,Rendering,PageLayout,PageBuffer,LegacyPageBuffer}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
+sources=(Applications/Synomancer/Reader/ReaderPDF{Presentation,Rendering,PageLayout,PageBuffer}.swift Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift)
 case "$mode" in
     mac)
-        flags=(-D PDF_RENDER_WINDOW)
-        if [[ "${2:-}" == "--compare-display" || "${2:-}" == "--stability" || "${2:-}" == "--three-windows" ]]; then flags+=(-D PDF_DISPLAY_QA); fi
-        xcrun swiftc -O -swift-version 6 "${flags[@]}" "${sources[@]}" -o "$out/WindowTests"
+        xcrun swiftc -O -swift-version 6 -D PDF_RENDER_WINDOW "${sources[@]}" -o "$out/WindowTests"
         shift || true
         exec "$out/WindowTests" "$@"
         ;;
     simulator) sdk=iphonesimulator; target=arm64-apple-ios18.0-simulator ;;
     device-build) sdk=iphoneos; target=arm64-apple-ios18.0 ;;
-    *) echo "Usage: $0 [mac [--stability [--motion] | --three-windows FILE [--require-metal] | --compare-ca FILE [--paced] | --benchmark FILE | --paced FILE | --compare-offscreen --stream-pages --compare-pdf FILE | --compare-display [--stream-pages] [--compare-pdf FILE [--export-frame PATH]] [--three-first] [--screen INDEX] [--follow-display | --low-input]] | simulator [UDID] | device-build]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mac [--stability [--motion] | --three-windows FILE [--require-metal] | --benchmark FILE | --paced FILE | --compare-offscreen --stream-pages --compare-pdf FILE | --compare-display [--stream-pages] [--compare-pdf FILE [--export-frame PATH]] [--three-first] [--screen INDEX] [--follow-display | --low-input]] | simulator [UDID] | device-build]" >&2; exit 2 ;;
 esac
 
 app="$out/$sdk/PDFRenderQA.app"

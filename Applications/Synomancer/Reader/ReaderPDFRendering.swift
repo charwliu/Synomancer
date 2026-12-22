@@ -3,19 +3,12 @@ import QuartzCore
 import os.signpost
 import Metal
 
-/// One allocation for Quartz, the fallback CGImage and Metal. The provider
+/// One allocation for Quartz, the immutable image and Metal. The provider
 /// keeps storage alive even after the cache has released its own reference.
 final class ReaderPDFSurface: @unchecked Sendable {
     static let metalEnabled = device != nil
 
-    static func prefersMetal(defaults: UserDefaults) -> Bool {
-        #if targetEnvironment(simulator)
-        return false
-        #else
-        return defaults.object(forKey: "ReaderPDFMetal") == nil || defaults.bool(forKey: "ReaderPDFMetal")
-        #endif
-    }
-    static let device: MTLDevice? = prefersMetal(defaults: .standard) ? MTLCreateSystemDefaultDevice() : nil
+    static let device = MTLCreateSystemDefaultDevice()
     static func charge(_ length: Int) -> Int {
         guard metalEnabled else { return length }
         let page = Int(getpagesize())
@@ -28,8 +21,8 @@ final class ReaderPDFSurface: @unchecked Sendable {
     }
 
     let image: CGImage
-    let buffer: MTLBuffer?
-    private init(_ image: CGImage, _ buffer: MTLBuffer?) {
+    let buffer: MTLBuffer
+    private init(_ image: CGImage, _ buffer: MTLBuffer) {
         self.image = image
         self.buffer = buffer
     }
@@ -37,14 +30,13 @@ final class ReaderPDFSurface: @unchecked Sendable {
     static func draw(width: Int, height: Int, stride: Int, alpha: CGImageAlphaInfo,
                      space: CGColorSpace, paint: (CGContext) -> Void) -> ReaderPDFSurface? {
         let length = stride * height
-        let allocation = device?.makeBuffer(length: length, options: .storageModeShared)
-        let buffer = allocation.flatMap { $0.allocatedSize <= charge(length) ? $0 : nil }
-        if let buffer, alpha == .premultipliedLast { memset(buffer.contents(), 0, length) }
-        guard let context = CGContext(data: buffer?.contents(), width: width, height: height,
+        guard let buffer = device?.makeBuffer(length: length, options: .storageModeShared),
+              buffer.allocatedSize <= charge(length) else { return nil }
+        if alpha == .premultipliedLast { memset(buffer.contents(), 0, length) }
+        guard let context = CGContext(data: buffer.contents(), width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: stride, space: space,
                                       bitmapInfo: alpha.rawValue) else { return nil }
         paint(context)
-        guard let buffer else { return context.makeImage().map { ReaderPDFSurface($0, nil) } }
         context.flush()
         let storage = Unmanaged.passRetained(Storage(buffer))
         guard let provider = CGDataProvider(dataInfo: storage.toOpaque(), data: buffer.contents(), size: length,
@@ -66,16 +58,12 @@ let readerPDFRenderLog = OSLog(subsystem: "Synomancer", category: "PDFRendering"
 /// denominator. Continuous visibility changes have their own counter.
 struct ReaderPDFRenderMetrics {
     enum Outcome { case buffered, native, failed, cancelled }
-    enum Fallback: String { case admission, preparation, staging }
-    private(set) var fallbackReasons: [Fallback: Int] = [:]
     private var sequence: UInt64 = 0
     private var pending: (id: UInt64, mandatory: Bool, ready: Bool)?
     private(set) var total = 0
     private(set) var mandatory = 0
     private(set) var resident = 0
     private(set) var hits = 0
-    private(set) var fallbacks = 0
-    private(set) var residentFallbacks = 0
     private(set) var failures = 0
     private(set) var cancelled = 0
     private(set) var entries = 0
@@ -83,7 +71,6 @@ struct ReaderPDFRenderMetrics {
     var readyRate: Double? { eligible > 0 ? Double(resident) / Double(eligible) : nil }
     var hitRate: Double? { eligible > 0 ? Double(hits) / Double(eligible) : nil }
     var overallRate: Double? { total > 0 ? Double(hits) / Double(total) : nil }
-    var fallbackRate: Double? { eligible > 0 ? Double(fallbacks) / Double(eligible) : nil }
     var current: UInt64? { pending?.id }
 
     mutating func enterSpread() { entries += 1 }
@@ -96,19 +83,15 @@ struct ReaderPDFRenderMetrics {
         return sequence
     }
 
-    mutating func finish(_ id: UInt64?, _ outcome: Outcome, fallback: Fallback? = nil) {
+    mutating func finish(_ id: UInt64?, _ outcome: Outcome) {
         guard let request = pending, request.id == id else { return }
         pending = nil
         if outcome == .cancelled { cancelled += 1; return }
         total += 1
         if outcome == .failed { failures += 1 }
-        if request.mandatory { mandatory += 1; return }
+        if request.mandatory || outcome == .native { mandatory += 1; return }
         if request.ready { resident += 1 }
-        if let reason = fallback ?? (outcome == .native ? .admission : nil) {
-            fallbackReasons[reason, default: 0] += 1
-            fallbacks += 1
-            if request.ready { residentFallbacks += 1 }
-        } else if outcome == .buffered && request.ready { hits += 1 }
+        if outcome == .buffered && request.ready { hits += 1 }
     }
 }
 

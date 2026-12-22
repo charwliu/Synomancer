@@ -2178,7 +2178,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 }
                 self.layoutReadingViewport()
                 if attempt == 0 || !self.isReadingTargetVisible(restore.target) {
-                    if attempt == 0, restore.rollback != nil, self.pageBuffer is ReaderPDFPageBuffer {
+                    if attempt == 0, restore.rollback != nil {
                         // Keep the source visible during a cold jump. Re-plan at
                         // the final scale after PDFKit resolves the destination.
                         let result = await self.pageBuffer.prepare(restore.target.page, in: self, viewport: restore.turnViewport)
@@ -2514,7 +2514,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     #if os(iOS)
     private var usesBufferedPageTurns: Bool {
         usesStablePageTurns || (traitCollection.userInterfaceIdiom == .pad &&
-            displayMode.readerIsContinuous && pageBuffer is ReaderPDFPageBuffer)
+            displayMode.readerIsContinuous)
     }
     #endif
 
@@ -2577,7 +2577,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
 
-    let pageBuffer = ReaderPDFPageBuffer.make()
+    let pageBuffer = ReaderPDFPageBuffer()
 
     private func openingViewport(for page: PDFPage) -> ReaderPDFPageTurnViewport? {
         if let pageTurnViewport { return pageTurnViewport }
@@ -2593,7 +2593,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     func refreshBufferedScale() {
-        pageBuffer.scaleChanged(in: self) { prefetchPDFPages() }
+        pageBuffer.scaleChanged(in: self)
         schedulePositionUpdate()
     }
 
@@ -2634,6 +2634,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         #if os(iOS)
         alignSpreads()
         if usesBufferedPageTurns { pageBuffer.present(page, in: self, viewport: viewport) }
+        #else
+        pageBuffer.present(page, in: self, viewport: viewport)
         #endif
     }
 
@@ -3556,7 +3558,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             case .native:
                 pageBuffer.discardBack()
             case .ready:
-                guard pageBuffer.stage(destination, in: self, viewport: viewport) else {
+                let staged = await pageBuffer.stageDrag(destination, in: self, viewport: viewport)
+                guard !Task.isCancelled, pageTurnDrag?.destination === destination else { return }
+                guard staged else {
                     cancelPageTurnDrag()
                     return
                 }

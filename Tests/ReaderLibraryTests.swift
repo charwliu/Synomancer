@@ -4006,7 +4006,7 @@ struct ReaderLibraryTests {
         view.restoreReadingTarget(.page(page, region: nil), firstFrameReady: {
             precondition(aligned && view.isReadingPageVisible(page))
             let layers = view.documentView?.layer?.sublayers ?? []
-            precondition(layers.contains { $0.name == "ReaderPDFBufferedPage" && $0.contents != nil })
+            precondition(layers.contains { $0.name == "ReaderPDFMetalSpread" && !$0.isHidden })
             reveals += 1
         }) { result in
             precondition(result == .visible)
@@ -4036,7 +4036,7 @@ struct ReaderLibraryTests {
         precondition(jump == .visible && cancelled == 1 && !view.defersReadingPosition)
         precondition(view.isReadingPageVisible(destination))
         let committed = view.documentView?.layer?.sublayers ?? []
-        precondition(committed.contains { $0.name == "ReaderPDFBufferedPage" && $0.contents != nil })
+        precondition(committed.contains { $0.name == "ReaderPDFMetalSpread" && !$0.isHidden })
         print("PDF opened on buffered page \(document.index(for: page) + 1) after alignment. Silent cancellation released the opening cover.")
     }
 
@@ -4067,16 +4067,14 @@ struct ReaderLibraryTests {
         view.scaleFactor = 2
         view.layoutSubtreeIfNeeded()
         let buffer = view.pageBuffer
-        func layers() -> [CALayer] {
-            view.documentView?.layer?.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" } ?? []
-        }
+        func layers() -> [ReaderPDFPageBuffer.Tile] { buffer.mountedTiles }
         let first = document.page(at: 0)!
         let next = document.page(at: 1)!
         await buffer.prepare(first, in: view, viewport: nil)
         view.go(toAdjacentReaderPage: first, viewport: nil)
         precondition(layers().count == 1)
         let original = layers()[0]
-        let image = original.contents as! CGImage
+        let image = original.image!
         let bytes = image.dataProvider!.data!
         let pixels = CFDataGetBytePtr(bytes)!
         func ink(_ x: Int, _ y: Int) -> Bool {
@@ -4090,7 +4088,7 @@ struct ReaderLibraryTests {
         view.requestPageStep(to: next, viewport: nil) {
             view.go(toAdjacentReaderPage: next, viewport: nil)
         }
-        precondition(layers().count == 1 && layers()[0] === staged && original.superlayer == nil)
+        precondition(layers().count == 1 && layers()[0] === staged && original.host == nil)
         var stale = false
         view.requestPageStep(to: document.page(at: 5)!, viewport: nil) { stale = true }
         precondition(buffer.requestedPage != nil && layers()[0] === staged)
@@ -4118,7 +4116,8 @@ struct ReaderLibraryTests {
         precondition(layers().count == 2)
         buffer.discardBack()
         precondition(layers().isEmpty)
-        if let renderer = buffer as? ReaderPDFPageBuffer, !UserDefaults.standard.bool(forKey: "ReaderPDFNativeOnly") {
+        do {
+            let renderer = buffer
             view.go(toAdjacentReaderPage: first, viewport: nil)
             let front = layers()
             let clip = try expect(view.documentView?.enclosingScrollView?.contentView)
@@ -4131,7 +4130,7 @@ struct ReaderLibraryTests {
                 view.go(toAdjacentReaderPage: target, viewport: nil)
             }
             precondition(layers() != front && layers().count == 2 && buffer.defersPosition)
-            layers().last?.removeFromSuperlayer()
+            layers().last?.host = nil
             CATransaction.commit()
             CATransaction.flush()
             let rollbackDeadline = ContinuousClock.now + .seconds(5)
@@ -4361,38 +4360,43 @@ struct ReaderLibraryTests {
         precondition(row.minX <= 1 && row.maxX >= view.bounds.width - 1)
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
+        func waitForLayout(_ description: String, until ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                try await Task.sleep(for: .milliseconds(10))
+                if ready() { return }
+            } while ContinuousClock.now < deadline
+            print("PDF pan reopen:", description, "scale", view.scaleFactor, "row", view.sidebarPageBounds as Any)
+            exit(EXIT_FAILURE)
+        }
         view.fit(.width)
-        try await Task.sleep(for: .milliseconds(120))
+        try await waitForLayout("initial portrait fit") {
+            guard let expected = view.fittedScale(for: page) else { return false }
+            return view.isReadingPageVisible(page) && abs(view.scaleFactor - expected) < 0.01
+        }
         let portrait = view.scaleFactor
         let landscape = view.document!.page(at: 1)!
         view.go(toAdjacentReaderPage: landscape, viewport: nil)
-        try await Task.sleep(for: .milliseconds(120))
-        precondition(abs(view.scaleFactor - portrait) < 0.01, "A keyboard step must preserve Fit Width zoom")
+        try await waitForLayout("keyboard step must preserve Fit Width zoom") {
+            view.isReadingPageVisible(landscape) && abs(view.scaleFactor - portrait) < 0.01
+        }
         view.clearContinuousReadingStep()
         view.panReadingViewport(by: CGSize(width: 0, height: -20))
         // Scroll-driven fitting runs on the display link. An occluded test
         // window may only receive the clock's watchdog tick.
-        let wideDeadline = ContinuousClock.now + .seconds(2)
-        while abs(portrait * 200 - view.scaleFactor * 260) >= 2 && ContinuousClock.now < wideDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForLayout("manual scroll must refit landscape") {
+            abs(portrait * 200 - view.scaleFactor * 260) < 2 && portrait > view.scaleFactor
         }
-        let wide = view.scaleFactor
-        precondition(abs(portrait * 200 - wide * 260) < 2 && portrait > wide,
-                     "Manual scrolling must refit the visible row")
         view.scrollToPositionFraction(0)
-        let portraitDeadline = ContinuousClock.now + .seconds(2)
-        func portraitAligned() -> Bool {
+        try await waitForLayout("restore portrait scale and left edge") {
             guard let row = view.sidebarPageBounds else { return false }
-            return abs(view.scaleFactor - portrait) < 0.01 && abs(row.minX) < 2
+            return view.isReadingPageVisible(page) && abs(view.scaleFactor - portrait) < 0.01 && abs(row.minX) < 2
         }
-        while !portraitAligned() && ContinuousClock.now < portraitDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        precondition(portraitAligned(), "Returning to the portrait row must restore its fitted scale and left edge")
         view.setReadingZoom(2.5)
         view.go(toAdjacentReaderPage: landscape, viewport: nil)
-        try await Task.sleep(for: .milliseconds(120))
-        precondition(abs(view.scaleFactor - 2.5) < 0.01)
+        try await waitForLayout("preserve manual zoom") {
+            view.isReadingPageVisible(landscape) && abs(view.scaleFactor - 2.5) < 0.01
+        }
         let suite = "ReaderZoomTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

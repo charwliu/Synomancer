@@ -187,7 +187,6 @@ struct ReaderPDFPresentationBudget {
     }
 }
 
-#if !targetEnvironment(simulator)
 import Metal
 
 /// Acquisition can block. Only the immutable layer reference crosses to the
@@ -208,8 +207,7 @@ private final class ReaderPDFDrawableSource: @unchecked Sendable {
     }
 }
 
-/// Metal presentation path. The caller owns the last good picture and falls
-/// back on failure. A frame that has crossed commit can no longer be cancelled.
+/// The caller retains the last presented Metal frame until replacement. A frame that has crossed commit can no longer be cancelled.
 @MainActor
 final class ReaderPDFMetalPresenter: NSObject {
     typealias Token = ReaderPDFPresentationBudget.Reservation
@@ -297,7 +295,13 @@ final class ReaderPDFMetalPresenter: NSObject {
         guard budget.end(token.id, result) else { return false }
         if !budget.inUse(token.id) { deadlines.removeValue(forKey: token.id)?.cancel() }
         wake()
-        return budget.generation == token.generation
+        // A screen change can invalidate a published token after submission.
+        // Settle the waiter even when its drawable must not be accepted.
+        guard budget.generation == token.generation else {
+            onDiscard(token.id)
+            return false
+        }
+        return true
     }
 
     private func waitForRefresh(plan: UInt64, generation: UInt64) async throws {
@@ -369,11 +373,11 @@ final class ReaderPDFMetalPresenter: NSObject {
                 Task { @MainActor in
                     // A terminal callback with zero time signals a skipped drawable.
                     // A missing callback has no such proof and keeps its credit.
-                    if time == 0 {
+                    if !time.isFinite || time < committed {
                         if self?.ended(token, result: .discarded) == true { self?.onDiscard(token.id) }
                         return
                     }
-                    guard time >= committed, self?.ended(token, result: .presented(time)) == true else { return }
+                    guard self?.ended(token, result: .presented(time)) == true else { return }
                     presented(time)
                 }
             }
@@ -400,9 +404,6 @@ final class ReaderPDFMetalPresenter: NSObject {
         throw CancellationError()
     }
 }
-#endif
-
-#if !targetEnvironment(simulator)
 /// A spread is one drawable, including all its paper tiles and their marks.
 /// The scheduler owns the shared pixel buffers. Commands only copy geometry.
 @MainActor
@@ -457,13 +458,16 @@ final class ReaderPDFMetalCanvas {
         }
     }
 
-    private static let pipeline = Pipeline()
+    private static var cachedPipeline: Pipeline?
+    private static var pipeline: Pipeline? {
+        if cachedPipeline == nil { cachedPipeline = Pipeline() }
+        return cachedPipeline
+    }
     private let presenter: ReaderPDFMetalPresenter
     private let layer = CAMetalLayer()
     private var result: CheckedContinuation<Bool, Never>?
     private var retired = false
     private var task: Task<Void, Never>?
-    private(set) var discarded = false
     private(set) var presented = false
 
     init?(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat) {
@@ -485,7 +489,6 @@ final class ReaderPDFMetalCanvas {
         layer.zPosition = 1.5
         presenter = ReaderPDFMetalPresenter(layer: layer, window: window, queue: pipeline.queue)
         presenter.onDiscard = { [weak self] _ in
-            self?.discarded = true
             self?.finish(false)
         }
         presenter.onRetire = { [weak self] _ in self?.finish(false) }
@@ -515,6 +518,14 @@ final class ReaderPDFMetalCanvas {
         return CGPoint(x: dx, y: dy)
     }
 
+    func resize(to frame: CGRect) {
+        guard presented, !retired, !frame.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = frame
+        CATransaction.commit()
+    }
+
     func follow(from old: [CGRect], to new: [CGRect], host: CALayer?) -> Bool {
         guard presented, !retired, let host, layer.superlayer === host,
               let delta = Self.translation(from: old, to: new, scale: layer.contentsScale) else { return false }
@@ -538,7 +549,6 @@ final class ReaderPDFMetalCanvas {
 
     func display(_ patches: [Patch], release: @escaping @MainActor () -> Void) async -> Bool {
         await withCheckedContinuation { continuation in
-            discarded = false
             result = continuation
             task = Task { @MainActor [weak self] in
                 guard let self, !retired else { release(); return }
@@ -568,7 +578,7 @@ final class ReaderPDFMetalCanvas {
         defer { encoder.endEncoding() }
         encoder.setRenderPipelineState(pipeline.state)
         for patch in patches {
-            guard let pixels = patch.surface.buffer else { throw CancellationError() }
+            let pixels = patch.surface.buffer
             let image = patch.surface.image
             let rect = patch.destination
             let crop = patch.source
@@ -587,4 +597,3 @@ final class ReaderPDFMetalCanvas {
         }
     }
 }
-#endif

@@ -5165,7 +5165,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         // The hand tool lives inside editing toolbars, but only moves the
         // viewport. Keep native ownership for all actual editing operations.
-        if pansPDF, pdfView.pageBuffer is ReaderPDFPageBuffer { return true }
+        if pansPDF { return true }
         #endif
         return tools == .read
     }
@@ -10090,9 +10090,9 @@ struct ReaderPDFView: View {
             pdfView.pageOverlayViewProvider = pencilOverlay
             #endif
             pdfView.pageBuffer.reset()
-            if let buffer = pdfView.pageBuffer as? ReaderPDFPageBuffer, !library.opensExternalFile,
+            if !library.opensExternalFile,
                readingLease?.permitsPDFSharing(source, generation: sourceBook.generation, revision: revision) == true {
-                buffer.bindManagedDocument(document, identity: .init(url: source.standardizedFileURL,
+                pdfView.pageBuffer.bindManagedDocument(document, identity: .init(url: source.standardizedFileURL,
                     generation: sourceBook.generation.key, revision: revision?.id,
                     fingerprint: revision?.file.fingerprint ?? sourceBook.id))
             }

@@ -1,19 +1,12 @@
 # PDF 渲染 v1.0 实现与 v1.1 呈现调度验证
 
-以[冻结设计](Product%20Design.md#pdf-统一渲染与翻页设计)和[验收表](Product%20Design.md#pdf-渲染验收)为准。Mac 和 iPad 共用渲染实现。**默认使用新版共享调度与 Metal 页组合成。** 支持 Core Animation、PDFKit 以及旧版整页缓冲回退。以下记录实现选择和验证边界，冻结的发布指标不变。
+以[冻结设计](Product%20Design.md#pdf-统一渲染与翻页设计)和[验收表](Product%20Design.md#pdf-渲染验收)为准。Mac 和 iPad 共用调度、栅格化和 Metal 页组合成。
 
-## 入口与回退
+## 显示与交互
 
-每个 `ReaderPDFNavigation` 视口只调用一次 `ReaderPDFPageBuffer.make`。两条路径实现同一 `ReaderPDFPageBuffering` 接口。使用 scheme 启动参数，重启后生效，无需迁移文档、书库、修订或阅读记录。
+每个视口直接持有一个 `ReaderPDFPageBuffer`。Quartz 栅格化正文，Metal 合成正文与批注。系统图层树仍承载 `CAMetalLayer`，不再挂载备用位图层。旧版整页缓冲和三个切换参数 `ReaderPDFRenderingV1`、`ReaderPDFNativeOnly`、`ReaderPDFMetal` 已移除。
 
-| 启动参数 | 活动路径 | 用途 |
-| --- | --- | --- |
-| 无 | `ReaderPDFPageBuffer` + Metal | 真机默认合成完整页组与批注。模拟器或无 Metal 设备时使用 Core Animation |
-| `-ReaderPDFMetal NO` | 新版 + Core Animation | 保留共享调度和可见分块，关闭 Metal 合成 |
-| `-ReaderPDFRenderingV1 NO` | `ReaderPDFLegacyPageBuffer` | 恢复旧版整页双缓冲和每窗口缓存 |
-| `-ReaderPDFNativeOnly YES` | PDFKit | 优先于新版开关，禁止自定义缓冲，作为原生对照 |
-
-移除启动参数后恢复默认选择。Metal 负责合成正文与批注，Quartz 负责栅格化。PDFKit 宿主仍使用系统图层树，挂载后的备用图层会在有效的 Metal 呈现回调和整组验证通过后隐藏。内存压力、设备不可用、画布过大或呈现失败时保留备用图层。原生交互与表单按页组进入 PDFKit。以下历次基准和试运行中的默认值仅描述相应测试版本。
+PDFKit 继续提供文档、页面几何、链接、选区、表单和编辑能力。选区、要求原生交互的工具和含可见表单控件的页组由 PDFKit 控制。独立文件工作单元无法重新打开的加密或非文件文档同样由原宿主管理。普通阅读请求不会因额度不足、超时或 Metal 失败切换到原生渲染。
 
 ## 请求与资源生命周期
 
@@ -28,9 +21,8 @@
 
 ### 首屏、导航和批注的失效处理
 
-- 缓冲接管要求目标组与可见区域相交。暂存失败后等待原生目标确认，失败同时计入回退原因和失败数。
-- 新版首屏区分准备完成、必须原生显示和准备失败。缓冲路径等待 Core Animation 完成并复核整组图层，再由导航视图确认目标仍然可见。绘制超时或无法取得整组额度时，在目标页组入口改走 PDFKit。原生路径只在事务完成并复核文档、窗口和可见页组后确认定位。原生瓦片覆盖和屏幕呈现均未观测，不开放依赖这些证据的同页热切换。取消或文档失效不触发降级。
-- 导航时保留上次前缓冲和视口位置。确认时若发现缺页或图层脱离，撤下整个候选组。在同一有效文档先恢复锚点，批注仍匹配时恢复原图层。批注已变化时用新外观重建，无法自绘时保留原生视图，禁止挂回过期批注。后续请求取代尚未确认的候选时，继续使用先前保留的恢复点。切换文档或关闭视口会清理恢复点。
+- 准入、栅格化或首屏准备失败时返回失败，禁止把失败记为原生接管。接管要求有效的 Metal 呈现回调，复核文档、代次、票据、窗口、宿主、几何及目标可见性。GPU 完成只负责释放在途资源。
+- 候选画布与稳定画布分离。丢帧时撤下失败候选，后续显示节拍最多再尝试三次，每次重验请求有效性。最终失败时恢复仍有效的前缓冲与锚点，禁止发布目标位置或写入历史。失效批注不得复用。
 - iPad 显式连续单页和双页模式也经由新版缓冲器预取、请求、提交和刷新，独立的整页手势仍由原布局控制。拖动追赶与松手收尾按 CADisplayLink 的目标时间推进，最多保留一次最新刷新，完成或撤销时注销显示链接。两端在页面坐标转换前对双页中线按屏幕像素取整，正文与命中测试使用同一中线。
 - 刷新可见组时同时检查正文和批注。表单进入已缓存页组后整组交还 PDFKit，普通标记变化只重建受影响组。修订快照中批注显隐发生变化时，即使业务标记列表相同也要使旧覆盖层失效。
 - PDFKit 可以在后台图层回调中绘制自由文本。旧实现临时写入并还原批注边界和颜色，写入 PDF 字典时曾发生崩溃。现在和引线文本共用 Core Text 排版，只在当前绘图上下文中旋转、填色、裁剪及绘制。回归覆盖带半透明底色和四种旋转方向的文本框反复打开与释放。
@@ -52,17 +44,17 @@ Tests/run-reader-library-tests.sh --pdf-vertical-paging
 .build/ReaderLibraryTests/ReaderLibraryTests.app/Contents/MacOS/ReaderLibraryTests --pdf-annotation-extras
 ```
 
-上述书库回归走默认配置。编译测试程序后，显式指定新版再跑一次。参数顺序要保留，测试程序按第一个参数选择用例。
+## Metal 单路径验证
 
-```sh
-exe=.build/ReaderLibraryTests/ReaderLibraryTests.app/Contents/MacOS/ReaderLibraryTests
-for check in vertical-paging zoom-viewport annotation-snapshots; do
-  "$exe" "--pdf-$check" -ReaderPDFRenderingV1 YES || exit 1
-done
-for fixture in text-300 scan-500; do
-  "$exe" --pdf-opening ".build/reader-performance/fixtures/$fixture.pdf" -ReaderPDFRenderingV1 YES || exit 1
-done
-```
+- Mac 和 iPad 的优化构建均通过。合成双页静止各采样 61 次，相对位移均为 0。运动各采样 121 次，Mac 移动 540 像素，最大相对误差 0.77 像素。iPad 移动 1536 像素，最大相对误差 0。
+- Mac 独立测试在 282% 缩放下打开三个窗口，预热后 100 次请求全部命中并确认 Metal 呈现。该结果限于测试文档和指定序列。
+- 书库回归覆盖垂直翻页与重开、缩放、批注快照、导航确认、计算表单和朗读。重开按实际布局状态等待，保留原有位置误差约束。
+
+Mac 正式应用的三窗口顺翻在焦点切换前记录 16 次请求，全部收到 Metal 接管事件，前三次预热后 13 次全部命中。请求到逻辑接管的 P50 / P95 为 53 / 60 ms，不代表首个像素上屏时间。滚动采集 406 帧，手形拖动采集 354 帧，按文字位移对齐后均未检测到 RGB 差值超过 8 的帧。
+
+## 历史验证记录
+
+下文的旧开关、后端对照及回退行为只适用于当时的版本。
 
 本轮 Mac 和 iPad Release 构建成功。Mac 默认和新版的翻页、缩放与批注快照均通过，新版两份大文件均在对齐后揭开第 19 页。独立 Mac 窗口测试、iPad 模拟器测试及下列真机测试均通过。
 
