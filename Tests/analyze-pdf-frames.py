@@ -1,4 +1,4 @@
-"""Join a PDF_FRAME_TRACE log to an Instruments Animation Hitches trace on the same Mac."""
+"""Summarize PDF_FRAME_TRACE timings or join them to a Mac Animation Hitches trace."""
 import argparse
 import bisect
 import csv
@@ -85,6 +85,57 @@ def summarize(log, output):
         writer.writerow([pages, len(samples), *(round(sorted(seg)[rank], 3) for seg in zip(*samples))])
 
 
+def stages(log, output):
+    """Use only a confirmed drawable. Report retries separately from first attempts."""
+    lines = list(log)
+    gpu, shown, turns = read_events(lines)
+    completed = [line.split() for line in lines if line.startswith("N ")]
+    if (len(turns) != 100 or len(completed) != 1 or completed[0][:2] != ["N", "100"]
+            or completed[0][-6:] != ["cancelled", "0", "failures", "0", "pending", "0"]
+            or any("PDF rendering test failed" in line for line in lines)):
+        raise ValueError("Expected a successful 100-turn takeover run")
+    mounts, accepted, callbacks = {}, {}, {}
+    events = {"MOUNT": mounts, "ACCEPT": accepted, "CALLBACK": callbacks}
+    for line in lines:
+        fields = line.split()
+        if fields and fields[0] in events:
+            records = events[fields[0]]
+            key = float(fields[1])
+            if key in records:
+                raise ValueError(f"Duplicate {fields[0]} timestamp: {key}")
+            records[key] = tuple(map(float, fields[2:]))
+    groups = {}
+    for _, request, presented, flags in turns:
+        draws = [v for v in shown.get(presented, []) if v[0] >= request]
+        exchanges = [key for key in accepted if request <= key <= presented]
+        if len(draws) != 1 or len(exchanges) != 1 or flags["foreground"] != "true":
+            raise ValueError(f"Ambiguous or background turn at {request}")
+        admitted, acquired, commit = draws[0]
+        exchange = exchanges[0]
+        if exchange not in mounts or commit not in gpu or commit not in callbacks:
+            raise ValueError(f"Missing submission or callback for {request}")
+        start, end = gpu[commit]
+        callback, resumed = callbacks[commit]
+        times = [request, exchange, mounts[exchange][0], admitted, acquired, commit,
+                 start, end, presented, callback, resumed, accepted[exchange][0]]
+        if times != sorted(times) or not all(map(math.isfinite, times)):
+            raise ValueError(f"Inconsistent clocks at {request}: {times}")
+        durations = [b - a for a, b in zip(times, times[1:])]
+        durations.extend([presented - request, times[-1] - request])
+        group = "retry" if flags["retry"] == "true" else "hit" if flags["hit"] == "true" else "miss"
+        for name in ("all", group):
+            groups.setdefault(name, []).append(durations)
+    writer = csv.writer(output)
+    writer.writerow(["group", "samples", "stage", "p50_ms", "p95_ms"])
+    names = ["prepare", "exchange_to_publish", "setup_to_admit", "drawable", "encode", "queue",
+             "gpu", "gpu_end_to_display", "callback", "main_actor", "confirm", "to_display", "to_confirm"]
+    for group, samples in groups.items():
+        for name, values in zip(names, zip(*samples)):
+            ordered = sorted(values)
+            writer.writerow([group, len(samples), name,
+                             *(round(1000 * ordered[math.ceil(len(values) * p) - 1], 3) for p in (0.5, 0.95))])
+
+
 def analyze(log, timeline, renders, output):
     gpu, shown, turns = read_events(log)
     writer = csv.writer(output)
@@ -125,10 +176,15 @@ def analyze(log, timeline, renders, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", nargs="?")
-    parser.add_argument("--summary", action="store_true", help="Summarize foreground Metal timings without a trace")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stages", action="store_true", help="Summarize a --takeover frame trace")
+    mode.add_argument("--summary", action="store_true", help="Summarize foreground Metal timings without a trace")
     parser.add_argument("log", type=argparse.FileType("r"))
     parser.add_argument("--display", help="Instruments display name, e.g. Display 1")
     args = parser.parse_args()
+    if args.stages:
+        stages(args.log, sys.stdout)
+        sys.exit(0)
     if args.summary:
         summarize(args.log, sys.stdout)
         sys.exit(0)

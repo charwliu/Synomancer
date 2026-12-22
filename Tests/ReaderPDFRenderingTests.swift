@@ -24,7 +24,7 @@ private struct ReaderPDFDisplayRunner {
     @MainActor
     static func main() {
         let application = NSApplication.shared
-        application.setActivationPolicy(CommandLine.arguments.contains("--acceptance") ? .regular : .accessory)
+        application.setActivationPolicy(ReaderPDFRenderingTests.requiresForeground ? .regular : .accessory)
         Task { @MainActor in
             do {
                 try await ReaderPDFRenderingTests.main()
@@ -40,6 +40,7 @@ private struct ReaderPDFDisplayRunner {
 }
 #endif
 struct ReaderPDFRenderingTests {
+    static let requiresForeground = CommandLine.arguments.contains("--acceptance") || CommandLine.arguments.contains("--takeover")
     static let rootMetal = CommandLine.arguments.contains("--metal-root")
     static let direct = rootMetal || CommandLine.arguments.contains("--direct")
 
@@ -252,6 +253,15 @@ struct ReaderPDFRenderingTests {
         try await ReaderPDFMetalTests.checkCanvas()
         #endif
         #if PDF_RENDER_WINDOW && os(macOS)
+        if CommandLine.arguments.dropFirst().first == "--takeover" {
+            #if PDF_FRAME_TRACE
+            guard CommandLine.arguments.count >= 3 else { throw CocoaError(.fileReadInvalidFileName) }
+            try await benchmark(URL(fileURLWithPath: CommandLine.arguments[2]), paced: false)
+            return
+            #else
+            try requireWindow(false, "--takeover requires PDF_FRAME_TRACE=1")
+            #endif
+        }
         if CommandLine.arguments.dropFirst().first == "--three-windows", CommandLine.arguments.count >= 3 {
             try await checkThreeWindows(URL(fileURLWithPath: CommandLine.arguments[2]))
             return
@@ -1016,7 +1026,7 @@ struct ReaderPDFRenderingTests {
         guard let size = document.page(at: 0)?.bounds(for: .cropBox).size else { throw CocoaError(.fileReadCorruptFile) }
         view.scaleFactor = min((view.bounds.width - 50) / (2 * size.width), (view.bounds.height - 40) / size.height)
         #if os(macOS)
-        if CommandLine.arguments.contains("--acceptance") {
+        if requiresForeground {
             NSApplication.shared.activate()
             window.makeKeyAndOrderFront(nil)
         } else {
@@ -1545,7 +1555,21 @@ struct ReaderPDFRenderingTests {
         defer { buffer.reset() }
         print("Metal", "PDF pages", document.pageCount, scale, view.scaleFactor, "paced", paced)
         let spreads = min(149, document.pageCount / 2)
-        for mode in (paced ? ["sequential"] : ["sequential", "jump", "reverse"]) {
+        let takeover = CommandLine.arguments.contains("--takeover")
+        #if os(macOS)
+        if takeover {
+            let deadline = ContinuousClock.now + .seconds(5)
+            // Alternate across spreads 53–73 after PDFKit settles on the first pair.
+            guard spreads >= 73, let page = document.page(at: 104) else { throw CocoaError(.fileReadCorruptFile) }
+            repeat {
+                try await Task.sleep(for: .milliseconds(20))
+                try position(page, in: view)
+                try requireWindow(ContinuousClock.now < deadline,
+                                  "Takeover setup failed: key window=\(view.window?.isKeyWindow == true), page visible=\(view.visiblePages.contains(page))")
+            } while view.window?.isKeyWindow != true || !view.visiblePages.contains(page)
+        }
+        #endif
+        for mode in (paced || takeover ? ["sequential"] : ["sequential", "jump", "reverse"]) {
             buffer.reset()
             let previousReuses = buffer.reusedCanvases
             #if os(macOS)
@@ -1573,7 +1597,7 @@ struct ReaderPDFRenderingTests {
                 let step = switch mode {
                 case "jump": spreads == 3 ? [0, 2, 1, 2, 0, 1][index % 6] : (index * 43 + 17) % 149
                 case "reverse": 102 - index
-                default: index
+                default: takeover ? 72 - abs(index % 40 - 20) : index
                 }
                 let spread = step % spreads
                 guard let page = document.page(at: spread * 2) else { throw CocoaError(.fileReadCorruptFile) }
@@ -1649,7 +1673,7 @@ struct ReaderPDFRenderingTests {
                     #if os(macOS)
                     let retried = buffer.turnRetries != retries
                     #if PDF_FRAME_TRACE
-                    print("START", start, time, "foreground", inForeground, "retry", retried)
+                    print("START", start, time, "foreground", inForeground, "retry", retried, "hit", result.hits > prior.hits)
                     fflush(nil)
                     #endif
                     if retried { retriedTurns += 1 }
@@ -1669,8 +1693,8 @@ struct ReaderPDFRenderingTests {
                     complete += 1
                     if hit { hits += 1 }
                 }
-                if paced {
-                    try await Task.sleep(for: .seconds(max(0, start + 1 - CACurrentMediaTime())))
+                if paced || takeover {
+                    try await Task.sleep(for: .seconds(max(0, start + (paced ? 1 : 0.2) - CACurrentMediaTime())))
                 } else {
                     try await Task.sleep(for: mode == "jump" ? .milliseconds(8) : .milliseconds(120))
                 }
@@ -1692,8 +1716,8 @@ struct ReaderPDFRenderingTests {
             let result = renderer.metrics
             #if os(macOS)
             print("Foreground presentations", foreground, "of", times.count)
-            if CommandLine.arguments.contains("--fullscreen") {
-                try requireWindow(foreground == times.count, "Fullscreen samples lost focus")
+            if takeover || CommandLine.arguments.contains("--fullscreen") {
+                try requireWindow(foreground == times.count, "Presentation samples lost focus")
             }
             print("Retried turns", retriedTurns, "over two frames at maximum Hz", overBudget,
                   "over with retry", overBudgetWithRetry)

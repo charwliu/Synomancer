@@ -332,6 +332,9 @@ final class ReaderPDFPageBuffer {
 
     private func releaseIdleResources() {
         stopPreview()
+        #if os(macOS)
+        lastTurnStart = nil
+        #endif
         turnClock?.cancel()
         turnDeadline = 0
         scrollPlan = nil
@@ -1068,10 +1071,19 @@ final class ReaderPDFPageBuffer {
     // interval plus jitter, never more than 1.25 seconds.
     private var turnClock: Task<Void, Never>?
     private var turnDeadline: CFTimeInterval = 0
+    #if os(macOS)
+    private var lastTurnStart: CFTimeInterval?
+    #endif
 
     private func trackTurn(in view: PDFView) {
         let now = CACurrentMediaTime()
         turnDeadline = now
+        #if os(macOS)
+        // lastTurn is updated after presentation. Measuring from it shortens
+        // the next refresh window by the previous drawable's display latency.
+        let lastTurn = lastTurnStart
+        lastTurnStart = now
+        #endif
         if let lastTurn, now - lastTurn < 1.2, !ProcessInfo.processInfo.isLowPowerModeEnabled {
             turnDeadline += min(1.25, (now - lastTurn) * 1.2)
         }
@@ -1946,6 +1958,9 @@ final class ReaderPDFPageBuffer {
         let candidate = backTicket
         let frames = back.map(\.frame)
         let token = generation
+        #if PDF_FRAME_TRACE
+        let exchangeStart = CACurrentMediaTime()
+        #endif
         let tracksPosition = navigation || (old != nil && pendingPresentation == old)
         if tracksPosition { pendingPresentation = candidate }
         let request = metrics.current
@@ -1985,6 +2000,9 @@ final class ReaderPDFPageBuffer {
             #endif
             publishing = Task { @MainActor [weak self, weak view, weak spread] in
                 guard let self, let view, let spread, spread.ticket == candidate, self.generation == token else { return }
+                #if PDF_FRAME_TRACE
+                print("MOUNT", exchangeStart, CACurrentMediaTime())
+                #endif
                 await self.publishMetal(spread, in: view)
             }
         } else {
@@ -2053,6 +2071,9 @@ final class ReaderPDFPageBuffer {
                 spread.pending = nil
                 CATransaction.commit()
                 os_signpost(.event, log: readerPDFRenderLog, name: "MetalTakeover", "layers=%d", frames.count)
+                #if PDF_FRAME_TRACE
+                if pending { print("ACCEPT", exchangeStart, CACurrentMediaTime()) }
+                #endif
                 accepted = true
                 if pending {
                     // Recording the next spread can invoke PDFKit on the main

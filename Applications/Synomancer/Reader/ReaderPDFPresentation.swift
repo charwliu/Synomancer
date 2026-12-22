@@ -404,9 +404,14 @@ final class ReaderPDFMetalPresenter: NSObject {
             lease.drawable.addPresentedHandler { [weak self] drawable in
                 let time = drawable.presentedTime
                 #if PDF_FRAME_TRACE
-                print("SHOW", admitted, acquired, committed, time)
+                let callback = CACurrentMediaTime()
                 #endif
                 Task { @MainActor in
+                    #if PDF_FRAME_TRACE
+                    let resumed = CACurrentMediaTime()
+                    print("SHOW", admitted, acquired, committed, time)
+                    print("CALLBACK", committed, callback, resumed)
+                    #endif
                     #if PDF_DIRECT_TEST
                     ReaderPDFMetalPresenter.callbacks += 1
                     if !time.isFinite || time < committed { ReaderPDFMetalPresenter.discardedCallbacks += 1 }
