@@ -399,6 +399,7 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
         let simple: Bool
     }
     let transient: [Appearance]?
+    var owner: UUID? = nil
 
     // Only a few revisions can coexist for one tile. Hash its location and
     // counts in constant time. Synthesized equality still checks every mark,
@@ -408,6 +409,7 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
         hasher.combine(crop)
         hasher.combine(marks.count)
         hasher.combine(transient?.count)
+        hasher.combine(owner)
     }
 
     var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
@@ -512,6 +514,8 @@ final class ReaderPDFRenderScheduler {
         let extra: Int
         let overlays: Set<ReaderPDFOverlayKey>
         let speculative: Bool
+        // Object-local ink lives only through demand or a retractable prediction.
+        var keepPrediction: Bool { speculative && overlays.contains { $0.transient != nil } }
         let deadline: CFTimeInterval
         var ready: (@MainActor (Bool) -> Void)?
         var timeout: Task<Void, Never>?
@@ -861,10 +865,10 @@ final class ReaderPDFRenderScheduler {
             return ticket.owner == owner ? 1 : 2
         }
         let victims = tickets.filter { _, ticket in
-            ticket.speculative && ticket.keys.contains { key in
+            ticket.speculative && (ticket.keepPrediction || ticket.keys.contains { key in
                 guard !needed.contains(key), let entry = entries[key] else { return false }
                 return entry.worker == nil && entry.demand.isEmpty
-            }
+            })
         }.sorted { lhs, rhs in
             (reclaimRank(lhs.value), lhs.value.keys.count) <
                 (reclaimRank(rhs.value), rhs.value.keys.count)
@@ -946,7 +950,7 @@ final class ReaderPDFRenderScheduler {
             if entry.image == nil { missing.insert(key) }
             entries[key] = entry
         }
-        if speculative, let ticket = tickets[id], complete(ticket) { release(id) }
+        if speculative, let ticket = tickets[id], !ticket.keepPrediction, complete(ticket) { release(id) }
         pump()
         return id
     }
@@ -961,7 +965,7 @@ final class ReaderPDFRenderScheduler {
             ticket.timeout?.cancel()
             tickets[id]?.timeout = nil
             tickets[id]?.ready = nil
-            if ticket.speculative { release(id) }
+            if ticket.speculative && !ticket.keepPrediction { release(id) }
             ticket.ready?(true)
         }
     }

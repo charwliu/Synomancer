@@ -1,16 +1,30 @@
 import PDFKit
+import QuartzCore
 #if os(iOS)
 import UIKit
 #endif
 
 /// See docs/PDFRenderingImplementation.md for the standalone test commands.
 #if os(macOS)
+private final class MetalBenchmarkHost: NSView {
+    override func makeBackingLayer() -> CALayer { CAMetalLayer() }
+    override var isFlipped: Bool { true }
+}
+
+private final class BenchmarkWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        styleMask.contains(.titled) ? super.constrainFrameRect(frameRect, to: screen) : frameRect
+    }
+}
+
 @main
 private struct ReaderPDFDisplayRunner {
     @MainActor
     static func main() {
         let application = NSApplication.shared
-        application.setActivationPolicy(.accessory)
+        application.setActivationPolicy(CommandLine.arguments.contains("--acceptance") ? .regular : .accessory)
         Task { @MainActor in
             do {
                 try await ReaderPDFRenderingTests.main()
@@ -26,6 +40,9 @@ private struct ReaderPDFDisplayRunner {
 }
 #endif
 struct ReaderPDFRenderingTests {
+    static let rootMetal = CommandLine.arguments.contains("--metal-root")
+    static let direct = rootMetal || CommandLine.arguments.contains("--direct")
+
     private static func requireWindow(_ condition: Bool, _ message: String = "Window check failed",
                                       line: Int = #line) throws {
         guard condition else {
@@ -35,6 +52,22 @@ struct ReaderPDFRenderingTests {
     }
 
     #if PDF_RENDER_WINDOW && os(macOS)
+    @MainActor
+    private static func isBuiltin(_ screen: NSScreen) -> Bool {
+        guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return false }
+        return CGDisplayIsBuiltin(id) != 0
+    }
+
+    @MainActor
+    private static func selectBenchmarkScreen(_ window: NSWindow) throws {
+        guard CommandLine.arguments.contains("--builtin") else { return }
+        guard let screen = NSScreen.screens.first(where: { isBuiltin($0) }) else { throw CancellationError() }
+        window.setFrameOrigin(CGPoint(x: screen.visibleFrame.midX - window.frame.width / 2,
+                                      y: screen.visibleFrame.midY - window.frame.height / 2))
+        guard window.screen === screen else { throw CancellationError() }
+        print("Built-in", screen.localizedName, screen.maximumFramesPerSecond)
+    }
+
     // Exercise real PDFViews and the process-wide budget without synthesizing
     // keyboard events. This measures residency, not scanout or drag quality.
     @MainActor
@@ -170,15 +203,26 @@ struct ReaderPDFRenderingTests {
     @MainActor
     static func main() async throws {
         #if PDF_RENDER_WINDOW || os(iOS)
-        if CommandLine.arguments.contains("--markup-audit") {
+        let arguments = CommandLine.arguments
+        if direct && !(arguments.contains("--fullscreen") && arguments.contains("--acceptance")) {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        if arguments.contains("--markup-audit") {
             let observe = CommandLine.arguments.contains("--hold-first") || CommandLine.arguments.contains("--hold-six")
             #if os(iOS)
+            let application = UIApplication.shared
+            let wasDisabled = application.isIdleTimerDisabled
+            application.isIdleTimerDisabled = true
+            defer { application.isIdleTimerDisabled = wasDisabled }
             let files = ["plain", "marked"].map { FileManager.default.temporaryDirectory.appendingPathComponent("audit-\($0).pdf") }
             defer { for file in files { try? FileManager.default.removeItem(at: file) } }
             #else
-            let count = 4 + (observe ? 1 : 0) + CommandLine.arguments.filter { ["--acceptance", "--paced"].contains($0) }.count
-            guard CommandLine.arguments.count == count else { throw CocoaError(.fileReadInvalidFileName) }
-            let files = CommandLine.arguments.suffix(2).map { URL(fileURLWithPath: $0) }
+            let flags = ["--acceptance", "--paced", "--builtin", "--fullscreen", "--direct", "--metal-root"]
+            let count = 2 + (observe ? 1 : 0) + arguments.filter { flags.contains($0) }.count
+            let paths = arguments.dropFirst(count)
+            guard paths.count == 2 || (paths.count == 1 && arguments.contains("--acceptance") && !observe)
+            else { throw CocoaError(.fileReadInvalidFileName) }
+            let files = paths.map { URL(fileURLWithPath: $0) }
             #endif
             for (index, file) in files.enumerated() {
                 if index == 0 && observe { continue }
@@ -869,11 +913,28 @@ struct ReaderPDFRenderingTests {
     private static func benchmarkView(_ document: PDFDocument) throws -> (PDFView, CGFloat, @MainActor () -> Void) {
         #if os(macOS)
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1050, height: 740),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let full = CommandLine.arguments.contains("--fullscreen")
+        let window = BenchmarkWindow(contentRect: CGRect(x: 0, y: 0, width: 1050, height: 740),
+                                     styleMask: full ? .borderless : [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        try selectBenchmarkScreen(window)
+        if full {
+            guard let screen = window.screen, isBuiltin(screen) else { throw CancellationError() }
+            NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
+            window.hasShadow = false
+            window.isOpaque = true
+            window.setFrame(screen.frame, display: false)
+        }
         let view = PDFView(frame: window.contentView!.bounds)
-        window.contentView = view
+        if rootMetal {
+            let host = MetalBenchmarkHost(frame: view.frame)
+            host.wantsLayer = true
+            window.contentView = host
+            host.addSubview(view)
+            view.alphaValue = 0
+        } else {
+            window.contentView = view
+        }
         let close: @MainActor () -> Void = { window.close() }
         let scale = window.backingScaleFactor
         #else
@@ -881,6 +942,7 @@ struct ReaderPDFRenderingTests {
               let host = scene.window?.rootViewController?.view else { throw CancellationError() }
         let view = PDFView(frame: host.bounds)
         host.addSubview(view)
+        if rootMetal { view.alpha = 0 }
         let close: @MainActor () -> Void = { view.removeFromSuperview() }
         let scale = view.traitCollection.displayScale
         #endif
@@ -891,7 +953,12 @@ struct ReaderPDFRenderingTests {
         guard let size = document.page(at: 0)?.bounds(for: .cropBox).size else { throw CocoaError(.fileReadCorruptFile) }
         view.scaleFactor = min((view.bounds.width - 50) / (2 * size.width), (view.bounds.height - 40) / size.height)
         #if os(macOS)
-        window.orderFrontRegardless()
+        if CommandLine.arguments.contains("--acceptance") {
+            NSApplication.shared.activate()
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            window.orderFrontRegardless()
+        }
         view.layoutSubtreeIfNeeded()
         #else
         view.layoutIfNeeded()
@@ -1026,6 +1093,32 @@ struct ReaderPDFRenderingTests {
             peak = max(peak, device.currentAllocatedSize)
         }
         if hold { return }
+        if annotated, let neighbor = document.page(at: 2) {
+            // The last landing was on page one. Its transient ink should
+            // survive as a prediction after the next spread takes over.
+            let scheduler = ReaderPDFRenderScheduler.shared
+            guard let image = buffer.mountedTiles.first?.ink?.image else { throw CancellationError() }
+            try await go(neighbor)
+            try requireWindow(await buffer.presentOpening(neighbor, in: view, viewport: nil))
+            try requireWindow(await buffer.prepare(focus, in: view, viewport: nil) == .ready)
+            try requireWindow(buffer.stage(focus, in: view, viewport: nil))
+            try requireWindow(buffer.mountedTiles.suffix(2).first?.ink?.image === image,
+                              "Returning to the predicted spread redrew unchanged ink")
+            buffer.discardBack()
+            // Simulate a change with no document notification or date bump.
+            // Only this in-memory document is changed, never the fixture.
+            let added = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 60, height: 60),
+                                      forType: .square, withProperties: nil)
+            focus.addAnnotation(added)
+            defer { focus.removeAnnotation(added) }
+            let draws = scheduler.overlayDraws
+            try requireWindow(await buffer.prepare(focus, in: view, viewport: nil) == .ready)
+            try requireWindow(buffer.stage(focus, in: view, viewport: nil))
+            guard let changed = buffer.mountedTiles.suffix(2).first?.ink?.image else { throw CancellationError() }
+            try requireWindow(changed !== image && scheduler.overlayDraws > draws,
+                              "Predicted ink survived a change to its annotation set")
+            print("Predicted ink reuse and invalidation passed")
+        }
         buffer.reset()
         view.displayMode = .singlePageContinuous
         view.scaleFactor = 2.2
@@ -1132,9 +1225,22 @@ struct ReaderPDFRenderingTests {
         // must still publish all rows, even after prior callbacks arrive.
         for _ in 0..<10 {
             let interrupted = ReaderPDFPageBuffer(scheduler: ledger)
+            #if PDF_RENDER_WINDOW && os(macOS)
+            // Cold rows may finish serially. Hold both permits until the
+            // third request is actually queued, then reset before release.
+            let gate = AsyncStream<Void>.makeStream()
+            let release = Task { for await _ in gate.stream {} }
+            defer { gate.continuation.finish() }
+            interrupted.admissionBarrier = { await release.value }
+            #endif
             interrupted.refreshVisible(page, in: view)
             let limit = ContinuousClock.now + .seconds(5)
+            #if PDF_RENDER_WINDOW && os(macOS)
+            while interrupted.queuedSpreadCount == 0 && ContinuousClock.now < limit { await Task.yield() }
+            try requireWindow(interrupted.queuedSpreadCount == 1, "Third spread never queued")
+            #else
             while interrupted.peakPublishing < 2 && ContinuousClock.now < limit { await Task.yield() }
+            #endif
             try requireWindow(interrupted.peakPublishing == 2)
             interrupted.reset()
         }
@@ -1233,6 +1339,18 @@ struct ReaderPDFRenderingTests {
         }
         let (view, scale, close) = try benchmarkView(document)
         defer { close() }
+        #if !PDF_DIRECT_TEST
+        guard !direct else { throw CancellationError() }
+        #endif
+        if CommandLine.arguments.contains("--fullscreen") {
+            #if os(macOS)
+            guard let window = view.window, let screen = window.screen, window.frame == screen.frame else { throw CancellationError() }
+            #else
+            guard let window = view.window, let scene = window.windowScene,
+                  window.bounds.size == scene.screen.bounds.size else { throw CancellationError() }
+            #endif
+            print("Fullscreen", view.bounds, "scale", scale, "direct", direct, "root", rootMetal)
+        }
         let renderer = ReaderPDFPageBuffer()
         let buffer = renderer
         defer { buffer.reset() }
@@ -1241,6 +1359,10 @@ struct ReaderPDFRenderingTests {
         for mode in (paced ? ["sequential"] : ["sequential", "jump", "reverse"]) {
             buffer.reset()
             let previousReuses = buffer.reusedCanvases
+            #if os(macOS)
+            let previousMounted = buffer.mountedTurns
+            let previousAttempts = buffer.mountedAttempts
+            #endif
             var baseline = renderer.metrics
             var times: [Double] = []
             var confirmed: [Double] = []
@@ -1250,6 +1372,13 @@ struct ReaderPDFRenderingTests {
             var missTimes: [Double] = []
             var hits = 0
             var complete = 0
+            #if os(macOS)
+            var foreground = 0
+            var retriedTurns = 0
+            var overBudget = 0
+            var overBudgetWithRetry = 0
+            var lastTarget = 0
+            #endif
             for index in 0..<103 {
                 if index == 3 { baseline = renderer.metrics }
                 let step = switch mode {
@@ -1260,6 +1389,10 @@ struct ReaderPDFRenderingTests {
                 let spread = step % spreads
                 guard let page = document.page(at: spread * 2) else { throw CocoaError(.fileReadCorruptFile) }
                 let start = CACurrentMediaTime()
+                #if os(macOS)
+                lastTarget = spread * 2
+                let retries = buffer.turnRetries
+                #endif
                 let prior = renderer.metrics
                 var latency: Double?
                 buffer.request(page, in: view, viewport: nil) {
@@ -1289,39 +1422,63 @@ struct ReaderPDFRenderingTests {
                     print("Turn", mode, index, "spread", spread, "submitted", latency, "confirmed", elapsed)
                     fflush(nil)
                 }
+                // Warm-up is excluded from percentiles, never from correctness.
                 let layers = buffer.mountedTiles
+                let result = renderer.metrics
+                guard result.total == prior.total + 1, result.failures == prior.failures,
+                      result.cancelled == prior.cancelled, layers.count == 2,
+                      let time = buffer.presentedTime, time >= start else {
+                    print("Incomplete Metal presentation", mode, index, spread, result,
+                          "tiles", layers.count, "presented", buffer.presentedTime as Any)
+                    #if os(macOS)
+                    print("Window visibility", view.window?.occlusionState.contains(.visible) as Any)
+                    #endif
+                    throw CancellationError()
+                }
+                if direct {
+                    let owner = rootMetal ? view.superview : view
+                    guard let root = owner?.layer,
+                          let layer = (rootMetal ? root : root.sublayers?.first(where: { $0.name == "ReaderPDFMetalSpread" })) as? CAMetalLayer,
+                          layer.name == "ReaderPDFMetalSpread", layer.isOpaque, layer.bounds.size == root.bounds.size,
+                          abs(layer.drawableSize.width - root.bounds.width * scale) <= 1,
+                          abs(layer.drawableSize.height - root.bounds.height * scale) <= 1 else {
+                        print("Incomplete full-frame layer", view.bounds, scale)
+                        throw CancellationError()
+                    }
+                }
                 if index >= 3 {
+                    #if os(macOS)
+                    if CommandLine.arguments.contains("--builtin"),
+                       view.window?.screen.map({ isBuiltin($0) }) != true { throw CancellationError() }
+                    let inForeground = NSApplication.shared.isActive && view.window?.isKeyWindow == true &&
+                        view.window?.occlusionState.contains(.visible) == true
+                    if inForeground { foreground += 1 }
+                    #endif
                     times.append(latency)
-                    do {
-                        confirmed.append(elapsed)
-                        let result = renderer.metrics
-                        guard result.total == prior.total + 1, result.failures == prior.failures,
-                              result.cancelled == prior.cancelled else {
-                            print("Metrics mismatch", mode, spread, result)
-                            throw CancellationError()
-                        }
-                        guard let time = buffer.presentedTime, time >= start else {
-                            print("Missing Metal timestamp", mode, spread, buffer.presentedTime as Any, start)
-                            throw CancellationError()
-                        }
-                        let duration = (time - start) * 1000
-                        if result.hits > prior.hits {
-                            hitTimes.append(latency)
-                            displayHits.append(duration)
-                        } else if result.mandatory == prior.mandatory {
-                            missTimes.append(latency)
-                            displayMisses.append(duration)
-                        }
+                    confirmed.append(elapsed)
+                    let duration = (time - start) * 1000
+                    #if os(macOS)
+                    let retried = buffer.turnRetries != retries
+                    #if PDF_FRAME_TRACE
+                    print("START", start, time, "foreground", inForeground, "retry", retried)
+                    fflush(nil)
+                    #endif
+                    if retried { retriedTurns += 1 }
+                    if duration > 2000.0 / Double(view.window?.screen?.maximumFramesPerSecond ?? 60) {
+                        overBudget += 1
+                        if retried { overBudgetWithRetry += 1 }
+                    }
+                    #endif
+                    if result.hits > prior.hits {
+                        hitTimes.append(latency)
+                        displayHits.append(duration)
+                    } else if result.mandatory == prior.mandatory {
+                        missTimes.append(latency)
+                        displayMisses.append(duration)
                     }
                     if paced && !hit { print("miss spread", spread, "ms", latency) }
-                    if layers.count != 2 {
-                        print("Missing buffered spread", mode, spread, "ms", latency, "layers", layers.count,
-                              "mandatory", renderer.metrics.mandatory)
-                    }
-                    if layers.count == 2 {
-                        complete += 1
-                        if hit { hits += 1 }
-                    }
+                    complete += 1
+                    if hit { hits += 1 }
                 }
                 if paced {
                     try await Task.sleep(for: .seconds(max(0, start + 1 - CACurrentMediaTime())))
@@ -1333,7 +1490,7 @@ struct ReaderPDFRenderingTests {
             print(mode, "P50", times[49], "P95", times[94], "P99", times[98],
                   "sync", hits, "complete", complete)
             guard complete == times.count else { throw CancellationError() }
-            if paced && spreads >= 103 {
+            if paced && (spreads >= 103 || document.pageCount == 6) {
                 try requireWindow(displayHits.count >= 90, "Insufficient confirmed paced hits")
             }
             for (label, samples) in [("confirmation", confirmed), ("hit submission", hitTimes),
@@ -1344,6 +1501,19 @@ struct ReaderPDFRenderingTests {
                 print(label, samples.count, "P50", percentile(50), "P95", percentile(95), "P99", percentile(99))
             }
             let result = renderer.metrics
+            #if os(macOS)
+            print("Foreground presentations", foreground, "of", times.count)
+            if CommandLine.arguments.contains("--fullscreen") {
+                try requireWindow(foreground == times.count, "Fullscreen samples lost focus")
+            }
+            print("Retried turns", retriedTurns, "over two frames at maximum Hz", overBudget,
+                  "over with retry", overBudgetWithRetry)
+            print("Mounted turns", buffer.mountedTurns - previousMounted,
+                  "of", buffer.mountedAttempts - previousAttempts)
+            if paced && !direct && buffer.mountedTurns > previousMounted {
+                try checkViewportScroll(buffer, in: view, target: lastTarget)
+            }
+            #endif
             print("reuses", buffer.reusedCanvases - previousReuses, "peakPool", ReaderPDFMemory.peakPoolCapacity)
             print("N", result.total - baseline.total, "M", result.mandatory - baseline.mandatory,
                   "R", result.resident - baseline.resident, "H", result.hits - baseline.hits,
@@ -1356,6 +1526,33 @@ struct ReaderPDFRenderingTests {
     #endif
 
     #if PDF_RENDER_WINDOW && os(macOS)
+    @MainActor
+    private static func checkViewportScroll(_ buffer: ReaderPDFPageBuffer, in view: PDFView, target: Int) throws {
+        guard let host = view.documentView, let root = host.layer,
+              let clip = host.enclosingScrollView?.contentView, let container = clip.layer,
+              let page = view.document?.page(at: target),
+              let canvas = container.sublayers?.first(where: { $0.name == "ReaderPDFMetalSpread" }) as? CAMetalLayer
+        else { throw CancellationError() }
+        let shown = buffer.presentedTime
+        let viewport = root.convert(canvas.frame, from: container)
+        guard let tile = buffer.mountedTiles.first else { throw CancellationError() }
+        let offset = tile.frame.minY - viewport.minY
+        try requireWindow(canvas.drawableSize.width > 0 && canvas.frame.insetBy(dx: -0.001, dy: -0.001).contains(container.bounds))
+        buffer.refreshVisible(page, in: view)
+        try requireWindow(canvas.superlayer === container && buffer.presentedTime == shown,
+                          "Idle layout detached the resident layer")
+        var bounds = clip.bounds
+        bounds.origin.y += bounds.minY > 8 ? -6 : 6
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        view.layoutSubtreeIfNeeded()
+        buffer.refreshVisible(page, in: view)
+        // The sheet snaps to backing pixels after scrolling. The canvas
+        // must move by exactly the same amount as its original tile.
+        try requireWindow(canvas.superlayer === root && abs(tile.frame.minY - canvas.frame.minY - offset) < 0.001,
+                          "Scrolled canvas left its document position")
+        print("Viewport retained across idle layout and rejoined the scrolling document")
+    }
+
     @MainActor
     static func windowCompetition(_ document: PDFDocument, url: URL) async throws {
         let ledger = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
@@ -1418,6 +1615,7 @@ struct ReaderPDFRenderingTests {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 820, height: 680),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        try selectBenchmarkScreen(window)
         let view = PartialSpreadView(frame: window.contentView!.bounds)
         window.contentView = view
         view.document = document
@@ -1622,6 +1820,8 @@ struct ReaderPDFRenderingTests {
             if fault == "overlay" { middle.addAnnotation(mark) }
             await buffer.prepare(middle, in: view, viewport: nil)
             let before = buffer.metrics
+            let attempts = buffer.mountedAttempts
+            let accepted = buffer.mountedTurns
             CATransaction.begin()
             buffer.request(middle, in: view, viewport: nil) {
                 view.go(to: middle)
@@ -1629,6 +1829,7 @@ struct ReaderPDFRenderingTests {
             }
             try requireWindow(buffer.defersPosition && layers() != stableFront)
             if fault == "cancel" {
+                try requireWindow(buffer.mountedAttempts == attempts + 1, "Expected mounted navigation")
                 buffer.request(distant, in: view, viewport: nil) {
                     view.go(to: distant)
                     buffer.present(distant, in: view, viewport: nil)
@@ -1649,6 +1850,7 @@ struct ReaderPDFRenderingTests {
             let limit = ContinuousClock.now + .seconds(5)
             while buffer.defersPosition && ContinuousClock.now < limit { await Task.yield() }
             try requireWindow(!buffer.defersPosition && view.currentPage === first)
+            try requireWindow(buffer.mountedTurns == accepted, "Rejected draw cannot count as a swap")
             if fault == "modified" {
                 try requireWindow(layers().count == 2 && layers() != stableFront)
                 let recovered = view.documentView?.layer?.sublayers?.filter { $0.name == "ReaderPDFMetalSpread" }
@@ -1833,12 +2035,18 @@ final class ReaderPDFTestApp: UIResponder, UIApplicationDelegate {
     }
 }
 
+private final class MetalBenchmarkHost: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+}
+
 final class ReaderPDFTestScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIViewController()
+        let controller = UIViewController()
+        if ReaderPDFRenderingTests.rootMetal { controller.view = MetalBenchmarkHost() }
+        window.rootViewController = controller
         self.window = window
         window.makeKeyAndVisible()
     }
