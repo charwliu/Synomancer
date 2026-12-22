@@ -208,7 +208,7 @@ private final class ReaderPDFDrawableSource: @unchecked Sendable {
     }
 }
 
-/// Experimental Metal path. The caller owns the last good picture and falls
+/// Metal presentation path. The caller owns the last good picture and falls
 /// back on failure. A frame that has crossed commit can no longer be cancelled.
 @MainActor
 final class ReaderPDFMetalPresenter: NSObject {
@@ -398,6 +398,193 @@ final class ReaderPDFMetalPresenter: NSObject {
                               committed: committed, older: budget.outstanding.count - 1)
         }
         throw CancellationError()
+    }
+}
+#endif
+
+#if !targetEnvironment(simulator)
+/// A spread is one drawable, including all its paper tiles and their marks.
+/// The scheduler owns the shared pixel buffers. Commands only copy geometry.
+@MainActor
+final class ReaderPDFMetalCanvas {
+    struct Patch {
+        let surface: ReaderPDFSurface
+        let source: CGRect
+        let destination: CGRect
+        let overlay: Bool
+    }
+
+    private final class Pipeline {
+        let queue: MTLCommandQueue
+        let state: MTLRenderPipelineState
+        init?() {
+            guard let device = ReaderPDFSurface.device, let queue = device.makeCommandQueue() else { return nil }
+            self.queue = queue
+            let source = """
+            #include <metal_stdlib>
+            using namespace metal;
+            struct V { float4 position [[position]]; float2 texel; };
+            vertex V pdfVertex(uint i [[vertex_id]], constant float4 *rect [[buffer(0)]]) {
+                float2 unit = float2(i & 1, i >> 1);
+                return {float4(rect[0].xy + unit * rect[0].zw, 0, 1),
+                        rect[1].xy + unit * rect[1].zw};
+            }
+            fragment float4 pdfPixel(V in [[stage_in]], const device uchar4 *pixels [[buffer(0)]],
+                                     constant uint4 &layout [[buffer(1)]]) {
+                uint2 p = min(uint2(max(in.texel, float2(0))), layout.xy - 1);
+                float4 c = float4(pixels[p.y * layout.z + p.x]) / 255.0;
+                if (!layout.w) c.a = 1;
+                return c;
+            }
+            """
+            do {
+                let library = try device.makeLibrary(source: source, options: nil)
+                let descriptor = MTLRenderPipelineDescriptor()
+                descriptor.vertexFunction = library.makeFunction(name: "pdfVertex")
+                descriptor.fragmentFunction = library.makeFunction(name: "pdfPixel")
+                let target = descriptor.colorAttachments[0]!
+                target.pixelFormat = .bgra8Unorm
+                target.isBlendingEnabled = true
+                target.sourceRGBBlendFactor = .one
+                target.sourceAlphaBlendFactor = .one
+                target.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                target.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+                state = try device.makeRenderPipelineState(descriptor: descriptor)
+            } catch {
+                NSLog("PDF Metal pipeline unavailable: %@", String(describing: error))
+                return nil
+            }
+        }
+    }
+
+    private static let pipeline = Pipeline()
+    private let presenter: ReaderPDFMetalPresenter
+    private let layer = CAMetalLayer()
+    private var result: CheckedContinuation<Bool, Never>?
+    private var retired = false
+    private var task: Task<Void, Never>?
+    private(set) var discarded = false
+    private(set) var presented = false
+
+    init?(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat) {
+        guard let pipeline = Self.pipeline else { return nil }
+        let size = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
+        guard size.width > 0, size.height > 0, size.width <= 16384, size.height <= 16384,
+              size.width * size.height <= 16_777_216 else { return nil }
+        layer.device = pipeline.queue.device
+        layer.maximumDrawableCount = 3
+        layer.pixelFormat = .bgra8Unorm
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        layer.name = "ReaderPDFMetalSpread"
+        layer.frame = frame
+        layer.contentsScale = scale
+        layer.drawableSize = size
+        layer.minificationFilter = .nearest
+        layer.magnificationFilter = .nearest
+        layer.isOpaque = false
+        layer.zPosition = 1.5
+        presenter = ReaderPDFMetalPresenter(layer: layer, window: window, queue: pipeline.queue)
+        presenter.onDiscard = { [weak self] _ in
+            self?.discarded = true
+            self?.finish(false)
+        }
+        presenter.onRetire = { [weak self] _ in self?.finish(false) }
+        host.addSublayer(layer)
+    }
+
+    private func finish(_ success: Bool) {
+        guard let continuation = result else { return }
+        result = nil
+        presented = success && !retired && layer.superlayer != nil
+        continuation.resume(returning: presented)
+    }
+
+    // Pixel snapping can move all page tiles together by a fraction of a
+    // document point. Preserve the drawable when their relative layout holds.
+    static func translation(from old: [CGRect], to new: [CGRect], scale: CGFloat) -> CGPoint? {
+        guard old.count == new.count, let a = old.first, let b = new.first,
+              scale.isFinite, scale > 0 else { return nil }
+        let dx = b.minX - a.minX, dy = b.minY - a.minY
+        let epsilon = 0.001 / scale
+        for (before, after) in zip(old, new) {
+            guard abs(after.minX - before.minX - dx) < epsilon,
+                  abs(after.minY - before.minY - dy) < epsilon,
+                  abs(after.maxX - before.maxX - dx) < epsilon,
+                  abs(after.maxY - before.maxY - dy) < epsilon else { return nil }
+        }
+        return CGPoint(x: dx, y: dy)
+    }
+
+    func follow(from old: [CGRect], to new: [CGRect], host: CALayer?) -> Bool {
+        guard presented, !retired, let host, layer.superlayer === host,
+              let delta = Self.translation(from: old, to: new, scale: layer.contentsScale) else { return false }
+        if delta != .zero {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.position = CGPoint(x: layer.position.x + delta.x, y: layer.position.y + delta.y)
+            CATransaction.commit()
+        }
+        return true
+    }
+
+    func retire() {
+        guard !retired else { return }
+        retired = true
+        task?.cancel()
+        layer.removeFromSuperlayer()
+        presenter.retire()
+        finish(false)
+    }
+
+    func display(_ patches: [Patch], release: @escaping @MainActor () -> Void) async -> Bool {
+        await withCheckedContinuation { continuation in
+            discarded = false
+            result = continuation
+            task = Task { @MainActor [weak self] in
+                guard let self, !retired else { release(); return }
+                do {
+                    _ = try await presenter.submit { _, texture, command in
+                        try Self.encode(patches, frame: self.layer.frame, to: texture, command: command)
+                    } completed: { [weak self] _, _, success in
+                        release()
+                        if !success { self?.finish(false) }
+                    } presented: { [weak self] _ in self?.finish(true) }
+                } catch {
+                    release()
+                    finish(false)
+                }
+            }
+        }
+    }
+
+    static func encode(_ patches: [Patch], frame: CGRect, to texture: MTLTexture, command: MTLCommandBuffer) throws {
+        guard let pipeline, !frame.isEmpty else { throw CancellationError() }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw CancellationError() }
+        defer { encoder.endEncoding() }
+        encoder.setRenderPipelineState(pipeline.state)
+        for patch in patches {
+            guard let pixels = patch.surface.buffer else { throw CancellationError() }
+            let image = patch.surface.image
+            let rect = patch.destination
+            let crop = patch.source
+            let geometry = [
+                Float((rect.minX - frame.minX) * 2 / frame.width - 1),
+                Float(1 - (rect.minY - frame.minY) * 2 / frame.height),
+                Float(rect.width * 2 / frame.width), Float(-rect.height * 2 / frame.height),
+                Float(crop.minX), Float(crop.minY), Float(crop.width), Float(crop.height)
+            ]
+            geometry.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0) }
+            var layout = SIMD4<UInt32>(UInt32(image.width), UInt32(image.height),
+                                       UInt32(image.bytesPerRow / 4), patch.overlay ? 1 : 0)
+            encoder.setFragmentBuffer(pixels, offset: 0, index: 0)
+            encoder.setFragmentBytes(&layout, length: MemoryLayout.size(ofValue: layout), index: 1)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
     }
 }
 #endif

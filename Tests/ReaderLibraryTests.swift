@@ -177,12 +177,14 @@ struct ReaderLibraryTests {
             try await checkPDFSearchWrap(in: root)
             return
         }
+        // Launch defaults can follow the optional fixture path and page numbers.
+        let pdfFixtureArguments = CommandLine.arguments.dropFirst(2).prefix { !$0.hasPrefix("-") }
         if CommandLine.arguments.dropFirst().first == "--pdf-calculated-form" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try await checkPDFFormProtection(root: root.appending(path: "Protection"))
             try await checkPDFCalculatedForm(root: root.appending(path: "Calculation"),
-                                             sample: CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
+                                             sample: pdfFixtureArguments.first.map { URL(fileURLWithPath: $0) })
             try await checkPDFScriptBatch(root: root.appending(path: "Batch"))
             return
         }
@@ -240,12 +242,16 @@ struct ReaderLibraryTests {
             try checkPDFFigureNarration(in: fixture, pageIndex: 1)
             let fixtureChapter = try checkPDFChapterArtworkNarration(in: fixture, pageIndex: 2)
             precondition(fixtureChapter == "After.")
-            if CommandLine.arguments.count >= 4 {
-                let page = Int(CommandLine.arguments[3])!
-                let sample = PDFDocument(url: URL(fileURLWithPath: CommandLine.arguments[2]))!
+            if let path = pdfFixtureArguments.first {
+                enum NarrationFixtureError: Error { case invalidPage, unreadablePDF }
+                guard let number = pdfFixtureArguments.dropFirst().first, let page = Int(number), page > 0 else { throw NarrationFixtureError.invalidPage }
+                guard let sample = PDFDocument(url: URL(fileURLWithPath: path)) else {
+                    throw NarrationFixtureError.unreadablePDF
+                }
                 try checkPDFFigureNarration(in: sample, pageIndex: page - 1)
-                for chapter in CommandLine.arguments.dropFirst(4) {
-                    _ = try checkPDFChapterArtworkNarration(in: sample, pageIndex: Int(chapter)! - 1)
+                for chapter in pdfFixtureArguments.dropFirst(2) {
+                    guard let index = Int(chapter), index > 0 else { throw NarrationFixtureError.invalidPage }
+                    _ = try checkPDFChapterArtworkNarration(in: sample, pageIndex: index - 1)
                 }
             }
             return
@@ -4364,13 +4370,25 @@ struct ReaderLibraryTests {
         precondition(abs(view.scaleFactor - portrait) < 0.01, "A keyboard step must preserve Fit Width zoom")
         view.clearContinuousReadingStep()
         view.panReadingViewport(by: CGSize(width: 0, height: -20))
-        try await Task.sleep(for: .milliseconds(120))
+        // Scroll-driven fitting runs on the display link. An occluded test
+        // window may only receive the clock's watchdog tick.
+        let wideDeadline = ContinuousClock.now + .seconds(2)
+        while abs(portrait * 200 - view.scaleFactor * 260) >= 2 && ContinuousClock.now < wideDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let wide = view.scaleFactor
         precondition(abs(portrait * 200 - wide * 260) < 2 && portrait > wide,
                      "Manual scrolling must refit the visible row")
         view.scrollToPositionFraction(0)
-        try await Task.sleep(for: .milliseconds(120))
-        precondition(abs(view.scaleFactor - portrait) < 0.01 && abs(view.sidebarPageBounds!.minX) < 2)
+        let portraitDeadline = ContinuousClock.now + .seconds(2)
+        func portraitAligned() -> Bool {
+            guard let row = view.sidebarPageBounds else { return false }
+            return abs(view.scaleFactor - portrait) < 0.01 && abs(row.minX) < 2
+        }
+        while !portraitAligned() && ContinuousClock.now < portraitDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(portraitAligned(), "Returning to the portrait row must restore its fitted scale and left edge")
         view.setReadingZoom(2.5)
         view.go(toAdjacentReaderPage: landscape, viewport: nil)
         try await Task.sleep(for: .milliseconds(120))
@@ -4453,6 +4471,26 @@ struct ReaderLibraryTests {
                      "Revealing the left edge must preserve the vertical reading position")
         view.setPanZoomViewport(center: CGPoint(x: 0.63, y: 0.54), scale: 3.4, on: page)
 
+        let fixedPoint = CGPoint(x: 600, y: 550)
+        func windowPoint() -> CGPoint { view.convert(view.convert(fixedPoint, from: page), to: nil) }
+        let priorPoint = windowPoint()
+        let start = CGPoint(x: 420, y: 250), end = CGPoint(x: 473, y: 213)
+        view.panReadingViewport(from: start, to: end)
+        let dragged = windowPoint()
+        let tolerance = 1 / window.backingScaleFactor + 0.001
+        precondition(abs(dragged.x - priorPoint.x - 53) <= tolerance &&
+                     abs(dragged.y - priorPoint.y + 37) <= tolerance, "A zoomed hand drag must follow window points")
+        view.panReadingViewport(from: end, to: start)
+        precondition(abs(windowPoint().x - priorPoint.x) <= tolerance && abs(windowPoint().y - priorPoint.y) <= tolerance)
+        var cursor = start
+        for i in 1...40 {
+            let next = CGPoint(x: start.x, y: start.y + CGFloat(i) / (4 * window.backingScaleFactor))
+            view.panReadingViewport(from: cursor, to: next)
+            cursor = next
+        }
+        precondition(abs((windowPoint().y - priorPoint.y) * window.backingScaleFactor - 10) <= 1.001,
+                     "Quarter-pixel input must accumulate to a ten-pixel pan")
+        view.panReadingViewport(from: cursor, to: start)
         let hostDocument = view.documentView!
         let previousSubviews = Set(hostDocument.subviews.map(ObjectIdentifier.init))
         let ink = PDFAnnotation(bounds: CGRect(x: 575, y: 560, width: 120, height: 80), forType: .ink,

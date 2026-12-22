@@ -12,6 +12,55 @@ import UIKit
 /// Two 512 px tiles from the seam fixture have two extra samples at the join.
 @MainActor
 final class ReaderPDFMetalTests {
+    #if !targetEnvironment(simulator)
+    /// Exercise the shipping fragment shader, including channel order, transparent
+    /// gutters, padded source rows, tile bleed and premultiplied annotation ink.
+    static func checkCanvas() async throws {
+        guard ReaderPDFSurface.metalEnabled, let device = ReaderPDFSurface.device else { return }
+        let tiles = [CGRect(x: 0, y: 10, width: 256, height: 256),
+                     CGRect(x: 256.5, y: 0, width: 128, height: 256)]
+        var moved = tiles.map { $0.offsetBy(dx: -0.25, dy: 0.125) }
+        precondition(ReaderPDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == CGPoint(x: -0.25, y: 0.125))
+        moved[1].origin.x += 0.25
+        precondition(ReaderPDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == nil)
+        moved[1] = tiles[1].offsetBy(dx: -0.25, dy: 0.125)
+        moved[0].size.width += 0.25
+        precondition(ReaderPDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == nil)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let paper = ReaderPDFSurface.draw(width: 4, height: 2, stride: 64, alpha: .noneSkipLast, space: space) {
+            $0.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+            $0.fill(CGRect(x: 0, y: 0, width: 4, height: 2))
+            $0.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+            $0.fill(CGRect(x: 1, y: 1, width: 2, height: 1))
+        }!
+        let ink = ReaderPDFSurface.draw(width: 1, height: 1, stride: 64, alpha: .premultipliedLast, space: space) {
+            $0.setFillColor(red: 0, green: 1, blue: 0, alpha: 0.5)
+            $0.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }!
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 3, height: 2, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .renderTarget
+        let texture = device.makeTexture(descriptor: descriptor)!
+        let command = device.makeCommandQueue()!.makeCommandBuffer()!
+        try ReaderPDFMetalCanvas.encode([
+            .init(surface: paper, source: CGRect(x: 1, y: 0, width: 2, height: 2),
+                  destination: CGRect(x: 12, y: 8, width: 2, height: 2), overlay: false),
+            .init(surface: ink, source: CGRect(x: 0, y: 0, width: 1, height: 1),
+                  destination: CGRect(x: 13, y: 9, width: 1, height: 1), overlay: true)
+        ], frame: CGRect(x: 11, y: 8, width: 3, height: 2), to: texture, command: command)
+        let success = await withCheckedContinuation { done in
+            command.addCompletedHandler { done.resume(returning: $0.status == .completed) }
+            command.commit()
+        }
+        precondition(success)
+        var pixels = [UInt8](repeating: 0, count: 24)
+        texture.getBytes(&pixels, bytesPerRow: 12, from: MTLRegionMake2D(0, 0, 3, 2), mipmapLevel: 0)
+        let expected = [0,0,0,0, 255,0,0,255, 255,0,0,255, 0,0,0,0, 0,0,255,255, 0,128,127,255]
+        precondition(zip(pixels, expected).allSatisfy { abs(Int($0) - $1) <= 1 }, "Canvas BGRA \(pixels)")
+        print("Production Metal paper, annotation, crop and transparent gutter passed.")
+    }
+    #endif
+
     private let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
     private let inputs: [MTLTexture]

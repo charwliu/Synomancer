@@ -2152,7 +2152,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         return visiblePages.contains(where: { $0 === page }) ? readingViewport : nil
     }
 
-    private var readingViewport: CGRect {
+    var readingViewport: CGRect {
         #if os(macOS)
         let content = scrollView?.contentView
         return visibleRect.intersection(content.map { convert($0.bounds, from: $0) } ?? bounds)
@@ -3373,6 +3373,25 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard let scrollView else { return }
         let distance = max(1, scrollView.verticalLineScroll)
         panReadingViewport(by: CGSize(width: 0, height: down ? -distance : distance), willNavigate: willNavigate)
+    }
+
+    // The hand tool receives window points. PDFKit scales the clip view's
+    // bounds at high zoom, while keyboard steps already use clip coordinates.
+    func panReadingViewport(from start: CGPoint, to end: CGPoint, willNavigate: (() -> Void)? = nil) {
+        guard let clip = scrollView?.contentView else { return }
+        // Quantize endpoints, not deltas. Fractional events then accumulate
+        // without moving a nearest-filtered sheet across a half-pixel tie.
+        let scale = window?.backingScaleFactor ?? 1
+        func pixelAligned(_ point: CGPoint) -> CGPoint {
+            let snapped = CGPoint(x: (point.x * scale).rounded() / scale,
+                                  y: (point.y * scale).rounded() / scale)
+            return clip.convert(snapped, from: nil)
+        }
+        let a = pixelAligned(start)
+        let b = pixelAligned(end)
+        guard a != b else { return }
+        let delta = CGSize(width: b.x - a.x, height: clip.isFlipped ? b.y - a.y : a.y - b.y)
+        panReadingViewport(by: delta, willNavigate: willNavigate)
     }
 
     func panReadingViewport(by delta: CGSize, willNavigate: (() -> Void)? = nil) {

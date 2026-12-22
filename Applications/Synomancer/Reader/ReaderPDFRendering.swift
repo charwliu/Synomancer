@@ -1,6 +1,64 @@
 import PDFKit
 import QuartzCore
 import os.signpost
+import Metal
+
+/// One allocation for Quartz, the fallback CGImage and Metal. The provider
+/// keeps storage alive even after the cache has released its own reference.
+final class ReaderPDFSurface: @unchecked Sendable {
+    static let metalEnabled = device != nil
+
+    static func prefersMetal(defaults: UserDefaults) -> Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        return defaults.object(forKey: "ReaderPDFMetal") == nil || defaults.bool(forKey: "ReaderPDFMetal")
+        #endif
+    }
+    static let device: MTLDevice? = prefersMetal(defaults: .standard) ? MTLCreateSystemDefaultDevice() : nil
+    static func charge(_ length: Int) -> Int {
+        guard metalEnabled else { return length }
+        let page = Int(getpagesize())
+        return (length + page - 1) / page * page
+    }
+
+    private final class Storage {
+        let buffer: MTLBuffer
+        init(_ buffer: MTLBuffer) { self.buffer = buffer }
+    }
+
+    let image: CGImage
+    let buffer: MTLBuffer?
+    private init(_ image: CGImage, _ buffer: MTLBuffer?) {
+        self.image = image
+        self.buffer = buffer
+    }
+
+    static func draw(width: Int, height: Int, stride: Int, alpha: CGImageAlphaInfo,
+                     space: CGColorSpace, paint: (CGContext) -> Void) -> ReaderPDFSurface? {
+        let length = stride * height
+        let allocation = device?.makeBuffer(length: length, options: .storageModeShared)
+        let buffer = allocation.flatMap { $0.allocatedSize <= charge(length) ? $0 : nil }
+        if let buffer, alpha == .premultipliedLast { memset(buffer.contents(), 0, length) }
+        guard let context = CGContext(data: buffer?.contents(), width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: stride, space: space,
+                                      bitmapInfo: alpha.rawValue) else { return nil }
+        paint(context)
+        guard let buffer else { return context.makeImage().map { ReaderPDFSurface($0, nil) } }
+        context.flush()
+        let storage = Unmanaged.passRetained(Storage(buffer))
+        guard let provider = CGDataProvider(dataInfo: storage.toOpaque(), data: buffer.contents(), size: length,
+                                             releaseData: { info, _, _ in
+            if let info { Unmanaged<Storage>.fromOpaque(info).release() }
+        }) else { storage.release(); return nil }
+        guard let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: stride, space: space, bitmapInfo: .init(rawValue: alpha.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        return ReaderPDFSurface(image, buffer)
+    }
+}
+
 
 let readerPDFRenderLog = OSLog(subsystem: "Synomancer", category: "PDFRendering")
 
@@ -68,8 +126,9 @@ struct ReaderPDFRaster: Hashable, Sendable {
     let tileSize: Int
     let bleed: Int
     let rasterVersion = 1
-    var stride: Int { (Int(sample.width) * 4 + 63) & ~63 }
-    var bytes: Int { stride * Int(sample.height) }
+    static func rowBytes(_ width: CGFloat) -> Int { (Int(width) * 4 + 63) & ~63 }
+    var stride: Int { Self.rowBytes(sample.width) }
+    var bytes: Int { ReaderPDFSurface.charge(stride * Int(sample.height)) }
 
     /// Predict only the newly exposed edge. A jump or resolution change
     /// without an overlapping tile is not evidence of a pan.
@@ -166,11 +225,11 @@ private actor ReaderPDFRenderWorker {
         scopedURL = nil
     }
 
-    func draw(_ spec: ReaderPDFRaster, url: URL) -> CGImage? {
+    func draw(_ spec: ReaderPDFRaster, url: URL) -> ReaderPDFSurface? {
         autoreleasepool { rasterize(spec, url: url) }
     }
 
-    private func rasterize(_ spec: ReaderPDFRaster, url: URL) -> CGImage? {
+    private func rasterize(_ spec: ReaderPDFRaster, url: URL) -> ReaderPDFSurface? {
         if session != spec.session {
             if let session { close(session) }
             session = spec.session
@@ -181,15 +240,6 @@ private actor ReaderPDFRenderWorker {
         guard !Task.isCancelled, let page = document.page(at: spec.index + 1),
               let box = CGPDFBox(rawValue: Int32(spec.box)) else { return nil }
         let region = spec.sample
-        guard let context = CGContext(data: nil, width: Int(region.width), height: Int(region.height),
-                                      bitsPerComponent: 8, bytesPerRow: spec.stride,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-        context.saveGState()
-        context.setFillColor(gray: 1, alpha: 1)
-        context.fill(CGRect(origin: .zero, size: region.size))
-        context.restoreGState()
-        context.translateBy(x: -region.minX, y: region.maxY - spec.size.height)
         let rotation = Int32(spec.rotation) - page.rotationAngle
         // Normalize the rotated box explicitly. Quartz can center an
         // unscaled page inside a larger destination rectangle.
@@ -198,16 +248,23 @@ private actor ReaderPDFRenderWorker {
         let transform = page.getDrawingTransform(box, rect: bounds, rotate: rotation, preserveAspectRatio: true)
         let mapped = bounds.applying(transform).standardized
         guard !mapped.isEmpty else { return nil }
-        context.scaleBy(x: spec.size.width / mapped.width, y: spec.size.height / mapped.height)
-        context.translateBy(x: -mapped.minX, y: -mapped.minY)
-        context.concatenate(transform)
-        let signpost = OSSignpostID(log: readerPDFRenderLog)
-        os_signpost(.begin, log: readerPDFRenderLog, name: "Raster", signpostID: signpost,
-                    "bytes=%d", spec.bytes)
-        context.drawPDFPage(page)
-        os_signpost(.end, log: readerPDFRenderLog, name: "Raster", signpostID: signpost)
-        guard !Task.isCancelled, let image = context.makeImage(), image.bytesPerRow * image.height <= spec.bytes else { return nil }
-        return image
+        guard !Task.isCancelled else { return nil }
+        return ReaderPDFSurface.draw(width: Int(region.width), height: Int(region.height), stride: spec.stride,
+                                     alpha: .noneSkipLast, space: CGColorSpace(name: CGColorSpace.sRGB)!) { context in
+            context.saveGState()
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(origin: .zero, size: region.size))
+            context.restoreGState()
+            context.translateBy(x: -region.minX, y: region.maxY - spec.size.height)
+            context.scaleBy(x: spec.size.width / mapped.width, y: spec.size.height / mapped.height)
+            context.translateBy(x: -mapped.minX, y: -mapped.minY)
+            context.concatenate(transform)
+            let signpost = OSSignpostID(log: readerPDFRenderLog)
+            os_signpost(.begin, log: readerPDFRenderLog, name: "Raster", signpostID: signpost,
+                        "bytes=%d", spec.bytes)
+            context.drawPDFPage(page)
+            os_signpost(.end, log: readerPDFRenderLog, name: "Raster", signpostID: signpost)
+        }
     }
 }
 
@@ -243,27 +300,25 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
     }
     let transient: [Appearance]?
     var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
-    var bytes: Int { stride * Int(crop.height) }
+    var bytes: Int { ReaderPDFSurface.charge(stride * Int(crop.height)) }
 }
 
 extension ReaderPDFOverlayKey {
-    func bitmap(_ draw: (CGContext) -> Void) -> CGImage? {
-        guard let context = CGContext(data: nil, width: Int(crop.width), height: Int(crop.height),
-                                      bitsPerComponent: 8, bytesPerRow: stride,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.translateBy(x: -crop.minX, y: crop.maxY - paper.size.height)
-        let size = paper.bounds.size
-        let rotated = !paper.rotation.isMultiple(of: 180)
-        context.scaleBy(x: paper.size.width / (rotated ? size.height : size.width),
-                        y: paper.size.height / (rotated ? size.width : size.height))
-        draw(context)
-        return context.makeImage()
+    func bitmap(_ draw: (CGContext) -> Void) -> ReaderPDFSurface? {
+        ReaderPDFSurface.draw(width: Int(crop.width), height: Int(crop.height), stride: stride,
+                              alpha: .premultipliedLast, space: CGColorSpaceCreateDeviceRGB()) { context in
+            context.translateBy(x: -crop.minX, y: crop.maxY - paper.size.height)
+            let size = paper.bounds.size
+            let rotated = !paper.rotation.isMultiple(of: 180)
+            context.scaleBy(x: paper.size.width / (rotated ? size.height : size.width),
+                            y: paper.size.height / (rotated ? size.width : size.height))
+            draw(context)
+        }
     }
 }
 
 private extension ReaderPDFRenderWorker {
-    func drawMarkup(_ key: ReaderPDFOverlayKey, recording: Data) -> CGImage? {
+    func drawMarkup(_ key: ReaderPDFOverlayKey, recording: Data) -> ReaderPDFSurface? {
         autoreleasepool {
             guard let provider = CGDataProvider(data: recording as CFData),
                   let document = CGPDFDocument(provider), let page = document.page(at: 1) else { return nil }
@@ -320,7 +375,8 @@ final class ReaderPDFRenderScheduler {
         var pins = Set<UUID>()
         var demand = Set<UUID>()
         var predictor: UUID?
-        var image: CGImage?
+        var surface: ReaderPDFSurface?
+        var image: CGImage? { surface?.image }
         var worker: Task<Void, Never>?
         var lastAccess: UInt64
         init(url: URL, order: UInt64) {
@@ -334,7 +390,8 @@ final class ReaderPDFRenderScheduler {
         var predictor: UUID?
         var recording: Data?
         var drawing = false
-        var image: CGImage?
+        var surface: ReaderPDFSurface?
+        var image: CGImage? { surface?.image }
         var pins = Set<UUID>()
     }
 
@@ -372,11 +429,12 @@ final class ReaderPDFRenderScheduler {
     }
 
     // Charge a shared allocation only once. Visible work can always borrow
-    // unused space. Only new predictions must fit the owner's remaining share.
-    private func allowsPrediction(_ cost: Int, owner: UUID) -> Bool {
+    // unused space. The active window may borrow for one adjacent spread.
+    private func allowsPrediction(_ cost: Int, owner: UUID, adjacent: Bool) -> Bool {
         guard let weight = weights[owner]?() else { return true }
         guard weight > 0 else { return false }
-        let total = weights.values.reduce(0) { $0 + $1() }
+        let current = weights.values.map { $0() }
+        let total = current.reduce(0, +)
         guard total > weight else { return true }
         var pool = limit - used
         var consumed = 0
@@ -397,7 +455,15 @@ final class ReaderPDFRenderScheduler {
                 pool += bytes
             }
         }
-        return cost == 0 || consumed + cost <= pool * weight / total
+        let share = pool * weight / total
+        if cost == 0 || consumed + cost <= share { return true }
+        // An indivisible high-zoom spread can exceed its share even with
+        // enough reclaimable space. Never borrow for a second prediction,
+        // an inactive window, or while another viewport needs visible work.
+        let borrow = adjacent && weight == current.max() && consumed == 0 && cost <= pool
+        os_signpost(.event, log: readerPDFRenderLog, name: "PredictionQuota",
+                    "cost=%d share=%d consumed=%d borrow=%d", cost, share, consumed, borrow ? 1 : 0)
+        return borrow
     }
 
     // Weighted virtual time, shared by paper and overlay work. Bound the
@@ -559,13 +625,13 @@ final class ReaderPDFRenderScheduler {
         used -= key.bytes + (overlay.recording?.count ?? 0)
     }
 
-    func overlay(_ key: ReaderPDFOverlayKey, ticket: UUID, draw: () -> CGImage?) -> CGImage? {
+    func overlay(_ key: ReaderPDFOverlayKey, ticket: UUID, draw: () -> ReaderPDFSurface?) -> CGImage? {
         guard let entry = overlays[key], entry.pins.contains(ticket) else { return nil }
         if let image = entry.image { return image }
-        guard entry.recording == nil, !entry.drawing, let image = draw(), image.bytesPerRow * image.height <= key.bytes else { return nil }
-        entry.image = image
+        guard entry.recording == nil, !entry.drawing, let image = draw(), image.image.bytesPerRow * image.image.height <= key.bytes else { return nil }
+        entry.surface = image
         overlayDraws += 1
-        return image
+        return image.image
     }
 
     private func evict(_ key: ReaderPDFRaster) {
@@ -612,12 +678,15 @@ final class ReaderPDFRenderScheduler {
 
     func hasOverlay(_ key: ReaderPDFOverlayKey) -> Bool { overlays[key]?.image != nil }
 
+    func surface(_ key: ReaderPDFRaster) -> ReaderPDFSurface? { entries[key]?.surface }
+    func surface(_ key: ReaderPDFOverlayKey) -> ReaderPDFSurface? { overlays[key]?.surface }
+
     func image(_ key: ReaderPDFRaster) -> CGImage? { entries[key]?.image }
 
     /// Reserve all missing allocations before dispatch. A cache hit also
     /// takes a pin. No partial ticket can survive rejected admission.
     func reserve(_ keys: [ReaderPDFRaster], url: URL, owner: UUID, extra: Int = 0,
-                 marks: Set<ReaderPDFOverlayKey> = [], speculative: Bool = false,
+                 marks: Set<ReaderPDFOverlayKey> = [], speculative: Bool = false, adjacent: Bool = false,
                  deadline: CFTimeInterval = CACurrentMediaTime(), replacing: UUID? = nil,
                  recordings: [ReaderPDFOverlayKey: Data] = [:]) -> UUID? {
         // Bridge pins protect shared queued keys while retiring an obsolete
@@ -644,7 +713,7 @@ final class ReaderPDFRenderScheduler {
             }
             retired?(false)
         }
-        if let id = admit(keys, url: url, owner: owner, extra: extra, marks: marks, speculative: speculative, deadline: deadline, recordings: recordings) {
+        if let id = admit(keys, url: url, owner: owner, extra: extra, marks: marks, speculative: speculative, adjacent: adjacent, deadline: deadline, recordings: recordings) {
             return id
         }
         guard !speculative, let session = keys.first?.session, active[session]?.owners.contains(owner) == true,
@@ -680,7 +749,7 @@ final class ReaderPDFRenderScheduler {
     }
 
     private func admit(_ keys: [ReaderPDFRaster], url: URL, owner: UUID, extra: Int,
-                       marks: Set<ReaderPDFOverlayKey>, speculative: Bool, deadline: CFTimeInterval,
+                       marks: Set<ReaderPDFOverlayKey>, speculative: Bool, adjacent: Bool = false, deadline: CFTimeInterval,
                        recordings: [ReaderPDFOverlayKey: Data]) -> UUID? {
         guard (!speculative || !constrained), let session = keys.first?.session, active[session]?.owners.contains(owner) == true,
               extra >= 0, extra <= limit, keys.allSatisfy({ $0.session == session }) else { return nil }
@@ -700,9 +769,9 @@ final class ReaderPDFRenderScheduler {
         if speculative {
             // Do not let a newly arriving prediction displace foreground
             // allocations for another viewport still assembling its spread.
-            guard allowsPrediction(cost, owner: owner) else { return nil }
+            guard allowsPrediction(cost, owner: owner, adjacent: adjacent) else { return nil }
             if cost > 0, weights.count > 1, tickets.values.contains(where: {
-                !$0.speculative && $0.owner != owner && !complete($0)
+                !$0.speculative && ($0.owner != owner || adjacent) && !complete($0)
             }) { return nil }
         }
         if used > limit - cost {
@@ -833,8 +902,8 @@ final class ReaderPDFRenderScheduler {
             entry.drawing = false
             entry.recording = nil
             used -= recording.count
-            if let image, image.bytesPerRow * image.height <= key.bytes, !entry.pins.isEmpty {
-                entry.image = image
+            if let image, image.image.bytesPerRow * image.image.height <= key.bytes, !entry.pins.isEmpty {
+                entry.surface = image
                 overlayDraws += 1
                 backgroundOverlayDraws += 1
                 deliver(entry.pins)
@@ -920,7 +989,7 @@ final class ReaderPDFRenderScheduler {
                 entry.worker = nil
                 if let image, active[key.session] != nil {
                     missing.remove(key)
-                    entry.image = image
+                    entry.surface = image
                     // A cancelled draw may finish after its viewport moved away.
                     if entry.pins.isEmpty { evict(key) }
                     deliver(entry.pins)

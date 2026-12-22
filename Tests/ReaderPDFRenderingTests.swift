@@ -29,6 +29,87 @@ private struct ReaderPDFDisplayRunner {
 @main
 #endif
 struct ReaderPDFRenderingTests {
+    private final class BackendDefaults: UserDefaults {
+        let values: [String: Bool]
+        init(_ values: [String: Bool]) {
+            self.values = values
+            super.init(suiteName: nil)!
+        }
+        override func object(forKey key: String) -> Any? { values[key] }
+        override func bool(forKey key: String) -> Bool { values[key] ?? false }
+    }
+
+    #if PDF_RENDER_WINDOW && os(macOS)
+    // Exercise real PDFViews and the process-wide budget without synthesizing
+    // keyboard events. This measures residency, not scanout or drag quality.
+    @MainActor
+    static func checkThreeWindows(_ url: URL) async throws {
+        _ = NSApplication.shared
+        var windows: [NSWindow] = []
+        var readers: [ReaderPDFPageBuffer] = []
+        defer {
+            readers.forEach { $0.reset() }
+            windows.forEach { $0.close() }
+        }
+        for index in 0..<3 {
+            guard let document = PDFDocument(url: url), document.pageCount >= 103,
+                  let first = document.page(at: 0) else { throw CocoaError(.fileReadCorruptFile) }
+            let window = NSWindow(contentRect: CGRect(x: index * 24, y: 0, width: 1660, height: 1050),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            windows.append(window)
+            let view = PDFView(frame: window.contentView!.bounds)
+            window.contentView = view
+            view.document = document
+            view.displayMode = .singlePageContinuous
+            view.autoScales = false
+            view.scaleFactor = 2.82
+            window.orderFrontRegardless()
+            view.layoutSubtreeIfNeeded()
+            view.go(to: first)
+            let buffer = ReaderPDFPageBuffer()
+            readers.append(buffer)
+            guard await buffer.presentOpening(first, in: view, viewport: nil) else { throw CancellationError() }
+        }
+        let reader = readers[2]
+        let view = windows[2].contentView as! PDFView
+        var baseline = reader.metrics
+        var metalFrames = 0
+        for index in 1...102 {
+            if index == 3 { baseline = reader.metrics }
+            let page = view.document!.page(at: index)!
+            let before = reader.metrics
+            reader.request(page, in: view, viewport: nil) {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                defer { CATransaction.commit() }
+                view.go(to: page)
+                view.layoutSubtreeIfNeeded()
+                reader.present(page, in: view, viewport: nil)
+            }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while reader.defersPosition && ContinuousClock.now < deadline { await Task.yield() }
+            guard !reader.defersPosition, view.visiblePages.contains(page),
+                  reader.metrics.total == before.total + 1,
+                  reader.metrics.failures == before.failures, reader.metrics.fallbacks == before.fallbacks
+            else { print("Unconfirmed window request", index, reader.metrics, view.visiblePages.map { view.document!.index(for: $0) }); throw CancellationError() }
+            if index >= 3 {
+                let layers = view.documentView?.layer?.sublayers ?? []
+                let tiles = layers.filter { $0.name == "ReaderPDFBufferedPage" }
+                guard tiles.count > 1, tiles.allSatisfy({ $0.contents != nil }) else { throw CancellationError() }
+                if layers.contains(where: { $0.name == "ReaderPDFMetalSpread" && !$0.isHidden }),
+                   tiles.allSatisfy(\.isHidden) { metalFrames += 1 }
+            }
+            if index < 102 { try await Task.sleep(for: .milliseconds(200)) }
+        }
+        let hits = reader.metrics.hits - baseline.hits
+        print("Three windows at 282%, warm pre-render hits", hits, "of 100")
+        print("Confirmed Metal frames", metalFrames, "of 100")
+        if CommandLine.arguments.contains("--require-metal"), metalFrames != 100 { throw CancellationError() }
+        guard hits >= 90 else { throw CancellationError() }
+    }
+    #endif
+
     private static func checkPresentationBudget() {
         typealias Budget = ReaderPDFPresentationBudget
         var budget = Budget()
@@ -92,6 +173,9 @@ struct ReaderPDFRenderingTests {
     @MainActor
     static func main() async throws {
         checkPresentationBudget()
+        #if !targetEnvironment(simulator)
+        try await ReaderPDFMetalTests.checkCanvas()
+        #endif
         #if PDF_RENDER_WINDOW || os(iOS)
         if CommandLine.arguments.contains("--compare-ca") {
             #if os(iOS)
@@ -116,21 +200,41 @@ struct ReaderPDFRenderingTests {
         }
         #endif
         #if PDF_RENDER_WINDOW && os(macOS)
+        if CommandLine.arguments.dropFirst().first == "--three-windows", CommandLine.arguments.count >= 3 {
+            try await checkThreeWindows(URL(fileURLWithPath: CommandLine.arguments[2]))
+            return
+        }
         if let option = CommandLine.arguments.dropFirst().first, ["--benchmark", "--paced"].contains(option) {
             precondition(CommandLine.arguments.count == 3, "Expected --benchmark fixture.pdf")
             try await benchmark(URL(fileURLWithPath: CommandLine.arguments[2]), paced: option == "--paced")
             return
         }
         #endif
-        let suite = "PDFRenderingTests." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.set(false, forKey: "ReaderPDFNativeOnly")
-        defaults.set(false, forKey: "ReaderPDFRenderingV1")
-        precondition(ReaderPDFPageBuffer.make(defaults: defaults) is ReaderPDFLegacyPageBuffer)
-        defaults.set(true, forKey: "ReaderPDFRenderingV1")
-        precondition(ReaderPDFPageBuffer.make(defaults: defaults) is ReaderPDFPageBuffer)
-        defaults.removePersistentDomain(forName: suite)
+        // Command-line overrides apply even to named suites. Exercise the
+        // decision table independently and check the running backend below.
+        let automatic = BackendDefaults([:])
+        precondition(ReaderPDFPageBuffer.make(defaults: automatic) is ReaderPDFPageBuffer)
+        #if !targetEnvironment(simulator)
+        precondition(ReaderPDFSurface.prefersMetal(defaults: automatic))
+        #endif
+        precondition(!ReaderPDFSurface.prefersMetal(defaults: BackendDefaults(["ReaderPDFMetal": false])))
+        let legacy = BackendDefaults(["ReaderPDFRenderingV1": false])
+        precondition(ReaderPDFPageBuffer.make(defaults: legacy) is ReaderPDFLegacyPageBuffer)
+        let native = BackendDefaults(["ReaderPDFRenderingV1": false, "ReaderPDFNativeOnly": true])
+        precondition(ReaderPDFPageBuffer.make(defaults: native) is ReaderPDFPageBuffer)
+        let enabled = BackendDefaults(["ReaderPDFRenderingV1": true])
+        precondition(ReaderPDFPageBuffer.make(defaults: enabled) is ReaderPDFPageBuffer)
         checkMetrics()
+        let viewport = CGSize(width: 820, height: 680)
+        let zoomed = CGSize(width: 1600, height: 1200)
+        func accepts(_ visible: Int, _ total: Int, _ mode: ReaderPDFFitMode?, _ extent: CGSize) -> Bool {
+            ReaderPDFPageBuffer.acceptsSpread(visible: visible, total: total, mode: mode,
+                                               extent: extent, viewport: viewport)
+        }
+        precondition(!accepts(1, 2, .page, viewport) && !accepts(1, 2, .page, zoomed))
+        precondition(accepts(2, 2, .page, viewport) && accepts(1, 1, .page, viewport))
+        precondition(accepts(1, 2, .width, zoomed) && accepts(1, 2, nil, zoomed))
+        precondition(!accepts(0, 2, nil, zoomed))
         let depth = ReaderPDFPageBuffer.predictionDepth(intervals:durations:)
         precondition(depth([], []) == 1 && depth([1, 1, 1], []) == 1)
         precondition(depth([0.13, 0.14, 0.12], []) == 2)
@@ -344,6 +448,32 @@ struct ReaderPDFRenderingTests {
         let foreground = scheduler.reserve([page(0)], url: url, owner: other)!
         precondition(scheduler.reserve([page(1)], url: url, owner: owner, speculative: true) == nil)
         try await scheduler.waitForForeground()
+        // Three visible windows leave two pages free. The active window's
+        // half-share cannot hold the next spread. Only that spread may borrow.
+        scheduler.trackViewport(hidden) { 1 }
+        let pair = [page(1), page(2)]
+        precondition(scheduler.reserve(pair, url: url, owner: owner, speculative: true) == nil)
+        precondition(scheduler.reserve(pair, url: url, owner: other, speculative: true, adjacent: true) == nil)
+        let borrowed = scheduler.reserve(pair, url: url, owner: owner, speculative: true, adjacent: true)!
+        precondition(scheduler.used == scheduler.limit && scheduler.image(page(0)) != nil)
+        precondition(scheduler.reserve([page(3)], url: url, owner: owner, speculative: true, adjacent: true) == nil)
+        scheduler.release(borrowed)
+        scheduler.trim()
+        let settled = ContinuousClock.now + .seconds(5)
+        while scheduler.used > page(0).bytes && ContinuousClock.now < settled { await Task.yield() }
+        precondition(scheduler.used == page(0).bytes)
+        // During a key-window transition all three visible windows may have
+        // equal weight. The next group still has to fit as one reservation.
+        scheduler.trackViewport(owner) { 1 }
+        precondition(scheduler.reserve(pair, url: url, owner: owner, speculative: true) == nil)
+        let tied = scheduler.reserve(pair, url: url, owner: owner, speculative: true, adjacent: true)!
+        precondition(scheduler.used == scheduler.limit && scheduler.image(page(0)) != nil)
+        scheduler.release(tied)
+        scheduler.trim()
+        let tieDeadline = ContinuousClock.now + .seconds(5)
+        while scheduler.used > page(0).bytes && ContinuousClock.now < tieDeadline { await Task.yield() }
+        precondition(scheduler.used == page(0).bytes)
+        scheduler.trackViewport(owner) { 2 }
         let resumed = scheduler.reserve([page(1)], url: url, owner: owner, speculative: true)!
         scheduler.release(resumed)
         scheduler.release(foreground)
@@ -481,7 +611,15 @@ struct ReaderPDFRenderingTests {
         let root = view.documentView?.layer
         let pages = root?.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" } ?? []
         guard pages.count == 2 else { throw CancellationError() }
-        let tracked = pages + pages.flatMap { $0.sublayers ?? [] }
+        let metal = root?.sublayers?.filter { $0.name == "ReaderPDFMetalSpread" } ?? []
+        if ReaderPDFSurface.metalEnabled {
+            guard metal.count == 1, pages.allSatisfy(\.isHidden) else {
+                print("Missing Metal takeover", metal.count, pages.map(\.isHidden))
+                throw CancellationError()
+            }
+            print("Confirmed Metal spread", metal[0].frame)
+        }
+        let tracked = metal.isEmpty ? pages + pages.flatMap { $0.sublayers ?? [] } : metal
         let originals = tracked.map { $0.contents as AnyObject? }
         let clock = ReaderPDFDisplayClock()
         var start: Double?
@@ -494,8 +632,10 @@ struct ReaderPDFRenderingTests {
             var rects = [CGRect]()
             for (index, layer) in tracked.enumerated() {
                 guard let live = layer.presentation(), live.superlayer != nil,
-                      !live.isHidden, live.opacity == 1, let original = originals[index],
-                      (live.contents as AnyObject?) === original else { return false }
+                      !live.isHidden, live.opacity == 1 else { return false }
+                if metal.isEmpty {
+                    guard let original = originals[index], (live.contents as AnyObject?) === original else { return false }
+                }
                 rects.append(live.convert(live.bounds, to: nil))
             }
             if start == nil { baseline = rects; start = time }
@@ -509,6 +649,74 @@ struct ReaderPDFRenderingTests {
         }
         print("Presentation samples", samples, "max displacement px", maximum * scale)
         guard finished, samples >= 2, maximum * scale <= 1 else { throw CancellationError() }
+    }
+
+    /// Move the real scroll view on each display tick. Track the original
+    /// Metal drawable or both fallback layers relative to the live document through rapid reversals.
+    /// Screen capture is still required to check the text pixels themselves.
+    @MainActor
+    static func checkMovingSpread(_ view: PDFView, buffer: ReaderPDFPageBuffer) async throws {
+        guard let document = view.document, let first = document.page(at: 0),
+              let host = view.documentView, let window = view.window else { throw CancellationError() }
+        #if os(macOS)
+        guard let scroll = host.enclosingScrollView, let root = host.layer else { throw CancellationError() }
+        let scale = window.backingScaleFactor
+        let origin = scroll.contentView.bounds.origin
+        func move(_ dy: CGFloat) {
+            scroll.contentView.scroll(to: CGPoint(x: origin.x, y: origin.y + dy))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        #else
+        var parent = host.superview
+        while let current = parent, !(current is UIScrollView) { parent = current.superview }
+        guard let scroll = parent as? UIScrollView else { throw CancellationError() }
+        let root = host.layer
+        let scale = view.traitCollection.displayScale
+        let origin = scroll.contentOffset
+        print("Motion viewport", scroll.bounds, "content", scroll.contentSize)
+        func move(_ dy: CGFloat) {
+            scroll.setContentOffset(CGPoint(x: origin.x, y: origin.y + dy), animated: false)
+        }
+        #endif
+        defer { move(0) }
+        let leaves = root.sublayers?.filter { $0.name == "ReaderPDFBufferedPage" } ?? []
+        let usesMetal = ReaderPDFSurface.metalEnabled
+        let canvases = root.sublayers?.filter { $0.name == "ReaderPDFMetalSpread" } ?? []
+        guard leaves.count == 2, leaves.allSatisfy({ $0.isHidden == usesMetal }),
+              canvases.count == (usesMetal ? 1 : 0) else {
+            print("Unexpected motion layers", leaves.map(\.isHidden), "Metal canvases", canvases.count)
+            throw CancellationError()
+        }
+        let tracked = usesMetal ? canvases : leaves
+        let clock = ReaderPDFDisplayClock()
+        var samples = 0
+        var previous: CGFloat?
+        var travel: CGFloat = 0
+        var maximum: CGFloat = 0
+        let initial = tracked.map(\.frame)
+        await clock.run(in: window) { _ in
+            guard !clock.stalled,
+                  leaves.allSatisfy({ $0.superlayer === root && $0.isHidden == usesMetal }) else { return false }
+            for (index, layer) in tracked.enumerated() {
+                guard layer.superlayer === root, let live = layer.presentation(),
+                      !live.isHidden, live.opacity == 1, let liveRoot = live.superlayer else { return false }
+                let expected = liveRoot.convert(initial[index], to: nil)
+                let actual = live.convert(live.bounds, to: nil)
+                if index == 0 {
+                    if let previous { travel += abs(actual.minY - previous) }
+                    previous = actual.minY
+                }
+                maximum = max(maximum, abs(expected.minX - actual.minX), abs(expected.minY - actual.minY),
+                              abs(expected.maxX - actual.maxX), abs(expected.maxY - actual.maxY))
+            }
+            samples += 1
+            if samples == 121 { return false }
+            move(32 * (1 - cos(CGFloat(samples) * .pi / 10)))
+            buffer.refreshVisible(first, in: view)
+            return true
+        }
+        print(usesMetal ? "Metal" : "Core Animation", "motion samples", samples, "travel px", travel * scale, "max relative drift px", maximum * scale)
+        guard samples == 121, travel * scale > 100, maximum * scale <= 1 else { throw CancellationError() }
     }
 
     /// Measure request to transaction submission, independently of PDFKit's
@@ -691,13 +899,20 @@ struct ReaderPDFRenderingTests {
         print("Five PDF windows opened across three sessions and drained a 96 MiB ledger. Peak bytes", ledger.peak)
     }
 
+    private final class PartialSpreadView: PDFView {
+        var omitPartner = false
+        override var visiblePages: [PDFPage] {
+            omitPartner ? Array(super.visiblePages.prefix(1)) : super.visiblePages
+        }
+    }
+
     @MainActor
     static func windowCheck(_ document: PDFDocument) async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 820, height: 680),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let view = PDFView(frame: window.contentView!.bounds)
+        let view = PartialSpreadView(frame: window.contentView!.bounds)
         window.contentView = view
         view.document = document
         view.displayMode = .twoUpContinuous
@@ -775,6 +990,23 @@ struct ReaderPDFRenderingTests {
         view.layoutSubtreeIfNeeded()
         let rightPage = document.page(at: 1)!
         rightPage.addAnnotation(widget)
+        // Cancel after the native transaction was submitted but before its
+        // main-actor confirmation. The previous front must remain mounted.
+        let pending = Task { @MainActor in
+            await buffer.presentOpening(first, in: view, viewport: nil)
+        }
+        let cancellation = Task { @MainActor in pending.cancel() }
+        await cancellation.value
+        let stale = await pending.value
+        guard !stale, layers() == front else {
+            print("Cancelled landing changed the front")
+            throw CancellationError()
+        }
+        view.omitPartner = true
+        let incomplete = await buffer.presentOpening(first, in: view, viewport: nil)
+        view.omitPartner = false
+        guard !incomplete, layers() == front else { throw CancellationError() }
+        print("Cancelled and incomplete native spreads preserved the front.")
         precondition(!buffer.stage(first, in: view, viewport: nil) && layers() == front)
         buffer.present(first, in: view, viewport: nil)
         precondition(layers().isEmpty, "A native form must own both halves")
@@ -965,6 +1197,23 @@ struct ReaderPDFRenderingTests {
         precondition(tiles.count > 2 && tiles.allSatisfy { $0.contents != nil })
         precondition(tiles[0].frame.origin == previous)
         precondition(tiles[0].frame.maxX == tiles[1].frame.minX)
+        func checkPixelGrid(_ layers: [CALayer]) throws {
+            guard let host = view.documentView, !layers.isEmpty else { throw CancellationError() }
+            for layer in layers {
+                let frame = host.convertToBacking(layer.frame)
+                guard let contents = layer.contents else { throw CancellationError() }
+                let bitmap = contents as! CGImage
+                guard layer.magnificationFilter == .nearest, layer.minificationFilter == .nearest,
+                      abs(frame.minX - frame.minX.rounded()) < 0.001,
+                      abs(frame.minY - frame.minY.rounded()) < 0.001,
+                      abs(frame.width - CGFloat(bitmap.width) * layer.contentsRect.width) < 0.001,
+                      abs(frame.height - CGFloat(bitmap.height) * layer.contentsRect.height) < 0.001 else {
+                    print("Buffered tile off pixel grid", frame, layer.contentsRect)
+                    throw CancellationError()
+                }
+            }
+        }
+        try checkPixelGrid(tiles)
         // Pan within the first page. Some tiles leave, others must keep
         // their existing layers while the newly exposed strip is rendered.
         let clip = view.documentView!.enclosingScrollView!.contentView
@@ -974,6 +1223,7 @@ struct ReaderPDFRenderingTests {
         let panDeadline = ContinuousClock.now + .seconds(5)
         while layers() == tiles && ContinuousClock.now < panDeadline { await Task.yield() }
         let panned = layers()
+        try checkPixelGrid(panned)
         precondition(tiles.contains { $0.superlayer == nil })
         precondition(panned.contains { layer in tiles.contains { $0 === layer } })
         precondition(panned.contains { layer in !tiles.contains { $0 === layer } })
@@ -1031,6 +1281,14 @@ struct ReaderPDFRenderingTests {
         buffer.setEnabled(false)
         await Task.yield()
         precondition(layers().isEmpty)
+        if CommandLine.arguments.contains("--motion") {
+            buffer.setEnabled(true)
+            view.scaleFactor = 0.35
+            view.go(to: first)
+            view.layoutSubtreeIfNeeded()
+            guard await buffer.presentOpening(first, in: view, viewport: nil) else { throw CancellationError() }
+            try await checkMovingSpread(view, buffer: buffer)
+        }
         print("Native window spread, superseded navigation, tiled zoom and native fallback passed.")
     }
     #endif
@@ -1055,6 +1313,13 @@ final class ReaderPDFTestScene: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = UIViewController()
         self.window = window
         window.makeKeyAndVisible()
+    }
+
+    private var started = false
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard !started else { return }
+        started = true
         Task { @MainActor in
             do {
                 try await ReaderPDFRenderingTests.main()
@@ -1072,13 +1337,18 @@ extension ReaderPDFRenderingTests {
     static func deviceCheck(_ document: PDFDocument) async throws {
         guard let app = UIApplication.shared.connectedScenes.first?.delegate as? ReaderPDFTestScene,
               let host = app.window?.rootViewController?.view else { preconditionFailure("Missing test window") }
-        let view = PDFView(frame: host.bounds)
+        var frame = host.bounds
+        if CommandLine.arguments.contains("--motion") {
+            // Keep scroll travel even on a portrait iPad where all rows fit.
+            frame.size.height = min(frame.height, frame.width * 0.45)
+        }
+        let view = PDFView(frame: frame)
         host.addSubview(view)
         view.displayMode = .twoUpContinuous
         view.displaysAsBook = false
         view.autoScales = false
         view.document = document
-        view.scaleFactor = min(host.bounds.width / 2100, host.bounds.height / 540)
+        view.scaleFactor = min(view.bounds.width / 2100, view.bounds.height / 540)
         view.layoutIfNeeded()
         let buffer = ReaderPDFPageBuffer()
         defer { buffer.reset() }
@@ -1088,6 +1358,10 @@ extension ReaderPDFRenderingTests {
         let confirmed = await buffer.presentOpening(document.page(at: 0)!, in: view, viewport: nil)
         precondition(confirmed && count() == 2)
         if CommandLine.arguments.contains("--stability") { try await checkStableSpread(view) }
+        if CommandLine.arguments.contains("--motion") {
+            try await checkMovingSpread(view, buffer: buffer)
+            buffer.suspend()
+        }
         for i in [0, 2, 4, 2, 6, 0] {
             let page = document.page(at: i)!
             await buffer.prepare(page, in: view, viewport: nil)

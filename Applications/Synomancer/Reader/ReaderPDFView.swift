@@ -643,6 +643,25 @@ private struct ReaderPDFScrollOverlay<Content: View>: View {
     var body: some View { content() }
 }
 
+#if os(macOS)
+// A fresh focused closure invalidates the app command graph. Publish only
+// when the print target or its availability changes, not on viewport updates.
+private struct ReaderPDFPrintFocus: View, Equatable {
+    let owner: UUID
+    let document: ObjectIdentifier?
+    let action: ReaderPrintKey.Value?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.owner == rhs.owner && lhs.document == rhs.document && (lhs.action == nil) == (rhs.action == nil)
+    }
+
+    var body: some View {
+        Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+            .focusedSceneValue(\.readerPrint, action)
+    }
+}
+#endif
+
 struct ReaderPDFView: View {
     let file: URL
     let book: ReaderBook
@@ -1540,7 +1559,10 @@ struct ReaderPDFView: View {
         #endif
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
         #if os(macOS)
-        .focusedSceneValue(\.readerPrint, printCommand)
+        .background {
+            ReaderPDFPrintFocus(owner: commandOwner, document: document.map(ObjectIdentifier.init),
+                                action: printCommand).equatable()
+        }
         .preference(key: ReaderPDFToolbarHeld.self, value: isTabActive && (searchFocused || showingZoomOptions || showingPages))
         .sheet(item: $menuResize) { request in
             GridResizeSheet(request: request, pageIDs: pageIDs) { pages, size in
@@ -1752,9 +1774,15 @@ struct ReaderPDFView: View {
             startedResume = available
             resume(request)
         }
-        .onChange(of: tools == .read && !showingPages, initial: true) { _, enabled in
+        .onChange(of: usesPageBuffer, initial: true) { _, enabled in
             pdfView.pageBuffer.setEnabled(enabled)
-            if enabled { pdfView.prefetchPDFPages() }
+            guard enabled else { return }
+            #if os(macOS)
+            if pansPDF, let page = pdfView.readingCurrentPage {
+                pdfView.pageBuffer.refreshVisible(page, in: pdfView)
+            }
+            #endif
+            pdfView.prefetchPDFPages()
         }
         .onAppear { pdfView.setReadingViewportActive(isTabActive) }
         .onChange(of: isTabActive) { _, active in
@@ -5131,6 +5159,16 @@ struct ReaderPDFView: View {
         .accessibilityIdentifier("PDFToolMode")
     }
     #endif
+
+    private var usesPageBuffer: Bool {
+        guard !showingPages else { return false }
+        #if os(macOS)
+        // The hand tool lives inside editing toolbars, but only moves the
+        // viewport. Keep native ownership for all actual editing operations.
+        if pansPDF, pdfView.pageBuffer is ReaderPDFPageBuffer { return true }
+        #endif
+        return tools == .read
+    }
 
     private var documentToolOptions: AnyView? {
         guard document != nil, !locked, tools != .read else { return nil }
@@ -13376,8 +13414,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .leftMouseDragged:
                 guard let origin = panPoint else { return false }
                 let point = event.locationInWindow
-                view.panReadingViewport(by: CGSize(width: point.x - origin.x, height: origin.y - point.y),
-                                        willNavigate: didNavigate)
+                view.panReadingViewport(from: origin, to: point, willNavigate: didNavigate)
                 panPoint = point
                 return true
             case .leftMouseUp:
