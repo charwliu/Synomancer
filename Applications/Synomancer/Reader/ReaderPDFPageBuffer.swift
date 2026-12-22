@@ -11,6 +11,7 @@ protocol ReaderPDFViewportRestoring: AnyObject {
     func capturePageTurnOrigin() -> () -> Void
 }
 
+#if os(macOS) || PDF_DIRECT_TEST
 @MainActor
 final class ReaderPDFPageBuffer {
     init(scheduler: ReaderPDFRenderScheduler = .shared, submissionLimit: Int = 2) {
@@ -2333,4 +2334,5 @@ extension ReaderPDFPageBuffer {
         fflush(nil)
     }
 }
+#endif
 #endif

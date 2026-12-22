@@ -1889,12 +1889,6 @@ struct ReaderPDFView: View {
             startedResume = available
             resume(request)
         }
-        #if os(iOS)
-        .onChange(of: usesPageBuffer, initial: true) { _, enabled in
-            pdfView.pageBuffer.setEnabled(enabled)
-            if enabled { pdfView.prefetchPDFPages() }
-        }
-        #endif
         .onAppear { pdfView.setReadingViewportActive(isTabActive) }
         .onChange(of: isTabActive) { _, active in
             pdfView.setReadingViewportActive(active)
@@ -1943,11 +1937,6 @@ struct ReaderPDFView: View {
         } message: {
             Text(readingRetryMessage ?? "")
         }
-        #if os(iOS)
-        .onReceive(NotificationCenter.default.publisher(for: ReaderPDFPageBuffer.didTakeOver, object: pdfView)) { _ in
-            storeCurrentPage()
-        }
-        #endif
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: pdfView)) { _ in
             guard !pdfView.isFitting else { return }
             #if os(iOS)
@@ -1955,7 +1944,6 @@ struct ReaderPDFView: View {
             if !pdfView.usesStablePageTurns { pdfView.requestFitUpdate() }
             #endif
             storeCurrentPage()
-            pdfView.prefetchPDFPages()
             pdfView.updateOCRCitation()
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView)) { _ in
@@ -1994,9 +1982,6 @@ struct ReaderPDFView: View {
             pdfView.updateReaderWord()
             selectedText = pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false
             if selectedText {
-                #if os(iOS)
-                pdfView.pageBuffer.suspend(keepingPaper: false)
-                #endif
                 pdfView.clearPassageHighlights()
             }
         }
@@ -4201,7 +4186,7 @@ struct ReaderPDFView: View {
     #endif
 
     private func adjacentPDFPage(_ right: Bool) -> PDFPage? {
-        guard let document, let page = pdfView.pageBuffer.requestedPage ?? pdfView.readingCurrentPage else { return nil }
+        guard let document, let page = pdfView.readingCurrentPage else { return nil }
         let current = document.index(for: page)
         guard (0..<document.pageCount).contains(current) else { return nil }
         guard let adjacent = pageStops(for: document).nextPage(from: current, forward: right) else { return nil }
@@ -4335,7 +4320,7 @@ struct ReaderPDFView: View {
                                      bookmarkGeometry: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
                                          ? scrollGeometry : nil,
                                      zoomBook: usesFullReader ? book.generation : nil,
-                                     didNavigate: { wheel in readerDidNavigate(wheel: wheel) })
+                                     didNavigate: { _ in readerDidNavigate() })
         #else
         let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
         if isTabActive && drawTool == .pencil && canAnnotate {
@@ -5295,10 +5280,6 @@ struct ReaderPDFView: View {
         }
         .accessibilityIdentifier("PDFToolMode")
     }
-    #endif
-
-    #if os(iOS)
-    private var usesPageBuffer: Bool { !showingPages && tools == .read }
     #endif
 
     private var documentToolOptions: AnyView? {
@@ -10219,13 +10200,6 @@ struct ReaderPDFView: View {
             #if os(iOS)
             // PDFKit requests page overlays when the document becomes visible.
             pdfView.pageOverlayViewProvider = pencilOverlay
-            pdfView.pageBuffer.reset()
-            if !library.opensExternalFile,
-               readingLease?.permitsPDFSharing(source, generation: sourceBook.generation, revision: revision) == true {
-                pdfView.pageBuffer.bindManagedDocument(document, identity: .init(url: source.standardizedFileURL,
-                    generation: sourceBook.generation.key, revision: revision?.id,
-                    fingerprint: revision?.file.fingerprint ?? sourceBook.id))
-            }
             #endif
             pdfView.document = document
             pdfView.configureFormCalculation(canFill && protection == .calculatedForm
@@ -10453,12 +10427,7 @@ struct ReaderPDFView: View {
         onResume?(request.id, location, reachedEnd)
     }
 
-    private func cancelPendingPageRequest(wheel: Bool = false) {
-        #if os(iOS)
-        // Scrolling changes the visible rows, but does not invalidate draws
-        // for rows that remain visible. Interrupt only an actual navigation.
-        if !wheel || pdfView.pageBuffer.defersPosition { pdfView.pageBuffer.cancelRequest() }
-        #endif
+    private func cancelPendingPageRequest() {
         pendingJump = nil
         pendingBookmarkJump = nil
         if let request = resumeRequest { finishResume(request, at: nil) }
@@ -10468,14 +10437,14 @@ struct ReaderPDFView: View {
         pdfView.cancelReadingRestore(notify: false)
     }
 
-    private func readerDidNavigate(explicitPageChange: Bool = false, wheel: Bool = false) {
+    private func readerDidNavigate(explicitPageChange: Bool = false) {
         #if os(iOS)
         if pdfView.isZoomingReadingViewport {
             navigationInput.reset()
             return
         }
         #endif
-        cancelPendingPageRequest(wheel: wheel)
+        cancelPendingPageRequest()
         navigationInput.begin(at: pdfView.readingScrollPosition(fingerprint: documentFingerprint),
                               explicitPageChange: explicitPageChange)
     }
@@ -11751,11 +11720,7 @@ struct ReaderPDFView: View {
             let annotationsChanged = snapshotsChanged || marks != incomingMarks
             defer {
                 if annotationsChanged {
-                    #if os(macOS)
                     for page in pdfView.visiblePages { pdfView.annotationsChanged(on: page) }
-                    #else
-                    pdfView.pageBuffer.annotationsChanged(in: pdfView)
-                    #endif
                 }
             }
             if snapshotsChanged {

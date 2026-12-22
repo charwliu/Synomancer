@@ -72,6 +72,7 @@ final class ReaderPDFDisplayClock: NSObject {
     }
 }
 
+#if os(macOS) || PDF_DIRECT_TEST
 /// One per viewport. Frame IDs never restart on a navigation or screen change.
 /// The GPU and presentation callbacks may arrive in either order.
 struct ReaderPDFPresentationBudget {
@@ -842,3 +843,4 @@ final class ReaderPDFMetalCanvas {
         }
     }
 }
+#endif

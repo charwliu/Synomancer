@@ -1134,14 +1134,14 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     #endif
     private(set) var readingViewportIsActive = true
     var isRestoringReadingPage: Bool { pendingRestore != nil }
-    var defersReadingPosition: Bool { pageBuffer.defersPosition || pendingRestore?.rollback != nil }
+    var defersReadingPosition: Bool {
+        #if os(macOS)
+        if pageBuffer.defersPosition { return true }
+        #endif
+        return pendingRestore?.rollback != nil
+    }
     private var observesPositionScroll = false
     private var scrollFrames = ReaderPDFScrollFrames()
-    #if os(iOS)
-    private var scrollLimiter = ReaderPDFPageBuffer.ScrollLimiter()
-    private var lastScrollY: CGFloat?
-    private var correctingScroll = false
-    #endif
     private var scrollTask: Task<Void, Never>?
     static let readingScrollCapture = Notification.Name("ReaderPDFReadingScrollCapture")
 
@@ -1256,10 +1256,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private var pageTurnSettle: Task<Void, Never>?
     private var spreadSlideProgress: CGFloat = 0
     private var spreadSlideRequestedProgress: CGFloat = 0
-    private var spreadPreparationTask: Task<Void, Never>?
+    private var landingDrag = false
     private var dragDirty = false
     private var dragFrameTask: Task<Void, Never>?
-    private var spreadCatchUpTask: Task<Void, Never>?
     var isDraggingPageTurn: Bool { pageTurnDrag != nil }
     var usesSpreadPageTurns: Bool { continuousReadingMode == .twoUp }
     private let fallbackPinch = UIPinchGestureRecognizer()
@@ -1988,9 +1987,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     func configureReadingLayout(_ mode: PDFDisplayMode) {
         spreadHeight = nil
         defer { alignSpreads() }
-        pageBuffer.reset()
-        #if os(macOS)
         finishNativeTurn()
+        #if os(macOS)
+        pageBuffer.reset()
         steppedContinuousPage = nil
         fitReferencePage = readingFocusPage
         applyReaderPageLayout(mode.readerShowsSpread ? .twoUpContinuous : .singlePageContinuous)
@@ -2078,11 +2077,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     func setReadingViewportActive(_ active: Bool) {
         readingViewportIsActive = active
-        if active { prefetchPDFPages() } else { pageBuffer.reset() }
+        #if os(macOS)
+        if !active { pageBuffer.reset() }
+        #endif
+        if !active { finishNativeTurn() }
         #if os(iOS)
         if !active { cancelPageTurnDrag() }
-        #elseif os(macOS)
-        if !active { finishNativeTurn() }
+
         #endif
         if active { scheduleRestoreIfLaidOut() }
     }
@@ -2097,7 +2098,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                               turnViewport: ReaderPDFPageTurnViewport? = nil, firstFrameReady: (() -> Void)? = nil,
                               finished: @escaping (ReadingRestoreResult) -> Void) {
         cancelReadingRestore(notify: notifyOnReplacement)
+        #if os(macOS)
         if confirmsNavigation { pageBuffer.cancelRequest() }
+        #endif
+        finishNativeTurn()
         let rollback = confirmsNavigation ? capturePageTurnOrigin() : nil
         #if os(macOS)
         if !followsFit { clearContinuousReadingStep() }
@@ -2130,9 +2134,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard let rollback = restore.rollback, document === restore.document,
               window != nil, !restore.document.isLocked else { return }
         prepareNavigation(rollback)
-        #if os(iOS)
-        if let page = readingCurrentPage { pageBuffer.refreshVisible(page, in: self) }
-        #endif
     }
 
     func isReadingPageVisible(_ page: PDFPage, region: CGRect? = nil) -> Bool {
@@ -2257,22 +2258,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 }
                 self.layoutReadingViewport()
                 if attempt == 0 || !self.isReadingTargetVisible(restore.target) {
-                    #if os(iOS)
-                    if attempt == 0, restore.rollback != nil {
-                        // Keep the source visible during a cold jump. Re-plan at
-                        // the final scale after PDFKit resolves the destination.
-                        let result = await self.pageBuffer.prepare(restore.target.page, in: self, viewport: restore.turnViewport)
-                        guard !Task.isCancelled, self.pendingRestore?.id == restore.id else { return }
-                        guard self.document === restore.document, self.canProceed(with: restore) else {
-                            self.restoreTask = nil
-                            return
-                        }
-                        if result == .failed {
-                            self.finishReadingRestore(restore, result: .unavailable)
-                            return
-                        }
-                    }
-                    #endif
                     self.revealReadingTarget(restore.target, viewport: restore.turnViewport)
                     #if os(macOS)
                     if attempt > 0, case .page(let page, let region?) = restore.target,
@@ -2296,19 +2281,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 }
                 self.layoutReadingViewport()
                 if self.document === restore.document, self.isReadingTargetVisible(restore.target) {
-                    #if os(iOS)
-                    if restore.firstFrameReady != nil || restore.rollback != nil {
-                        // PDFKit reports visibility before the page tiles have been painted.
-                        let page = restore.target.page
-                        let viewport = self.openingViewport(for: page)
-                        let confirmed = await self.pageBuffer.presentOpening(page, in: self, viewport: viewport)
-                        guard !Task.isCancelled, self.pendingRestore?.id == restore.id else { return }
-                        guard self.canProceed(with: restore) else { self.restoreTask = nil; return }
-                        guard confirmed, self.document === restore.document, self.window != nil,
-                              self.isReadingTargetVisible(restore.target) else { continue }
-                    }
-                    #else
                     self.alignSpreads()
+                    #if os(macOS)
                     self.documentView?.displayIfNeeded()
                     #endif
                     self.finishReadingRestore(restore, result: .visible)
@@ -2520,8 +2494,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     func fit(_ mode: ReaderPDFFitMode) {
         fitMode = mode
-        #if os(macOS)
         finishNativeTurn()
+        #if os(macOS)
         fitReferencePage = mode == .width ? readingFocusPage : readingCurrentPage
         fitWidthBeforeSidebarResize = nil
         usesSidebarWidthForFit = true
@@ -2598,13 +2572,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         #endif
     }
 
-    #if os(iOS)
-    private var usesBufferedPageTurns: Bool {
-        usesStablePageTurns || (traitCollection.userInterfaceIdiom == .pad &&
-            displayMode.readerIsContinuous)
-    }
-    #endif
-
     var usesStablePageTurns: Bool {
         #if os(iOS)
         continuousReadingMode != nil
@@ -2664,60 +2631,35 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
 
+    #if os(macOS)
     let pageBuffer = ReaderPDFPageBuffer()
-
-    private func openingViewport(for page: PDFPage) -> ReaderPDFPageTurnViewport? {
-        if let pageTurnViewport { return pageTurnViewport }
-        guard let host = documentView else { return nil }
-        let paper = host.convert(convert(page.bounds(for: displayBox), from: page), from: self).standardized
-        let visible = host.convert(bounds, from: self).standardized
-        func fraction(_ offset: CGFloat, travel: CGFloat) -> Double {
-            travel > 0 ? Double(min(1, max(0, offset / travel))) : 0
-        }
-        return .init(scale: scaleFactor,
-                     horizontalFraction: fraction(visible.minX - paper.minX, travel: paper.width - visible.width),
-                     verticalFraction: fraction(visible.minY - paper.minY, travel: paper.height - visible.height))
-    }
+    #endif
 
     func refreshBufferedScale() {
-        #if os(iOS)
-        pageBuffer.scaleChanged(in: self)
-        #elseif os(macOS)
-        // Zoom replaces the backing tiles even when the clip bounds stay fixed.
         finishNativeTurn()
-        #endif
         schedulePositionUpdate()
     }
 
-    func prefetchPDFPages() {
-        #if os(iOS)
-        guard pendingRestore?.firstFrameReady == nil, readingViewportIsActive, observesPositionScroll, window != nil, let page = readingCurrentPage else { return }
-        guard usesBufferedPageTurns, !isDraggingPageTurn, !isZoomingReadingViewport else { return }
-        pageBuffer.prefetch(around: page, in: self, viewport: pageTurnViewport)
-        #endif
-    }
-
     func requestPageStep(to page: PDFPage, viewport: ReaderPDFPageTurnViewport?, commit: @escaping () -> Void) {
-        #if os(iOS)
-        guard usesBufferedPageTurns else { commit(); return }
-        pageBuffer.request(page, in: self, viewport: viewport, commit: commit)
-        #else
+        #if os(macOS)
         let previous = committingNativeStep
         committingNativeStep = true
         defer { committingNativeStep = previous }
-        commit()
         #endif
+        commit()
     }
 
     #if os(macOS)
     private var committingNativeStep = false
+    #endif
 
     // PDFKit temporarily shows a scaled preview as it fills the page's native
     // tiles. Keep the previous viewport intact until that work is published.
     // Share existing layer contents only: no PDF drawing or bitmap cache here.
     @MainActor private final class NativeTurn {
-        let cover: CALayer
         var observations: [NSKeyValueObservation] = []
+        #if os(macOS)
+        let cover: CALayer
         weak var viewport: CALayer?
         let bounds: CGRect
 
@@ -2726,6 +2668,14 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             viewport = clip.layer
             bounds = clip.bounds
         }
+        #else
+        let cover: UIView
+        let bounds: CGRect
+        init(cover: UIView, bounds: CGRect) {
+            self.cover = cover
+            self.bounds = bounds
+        }
+        #endif
     }
 
     private var nativeTurn: NativeTurn?
@@ -2736,8 +2686,12 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         turn.observations.removeAll()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        #if os(macOS)
         turn.viewport?.opacity = 1
         turn.cover.removeFromSuperlayer()
+        #else
+        turn.cover.removeFromSuperview()
+        #endif
         CATransaction.commit()
     }
 
@@ -2748,9 +2702,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         copy.position = source.position
         copy.transform = source.transform
         copy.sublayerTransform = source.sublayerTransform
+        #if os(macOS)
         // A native page can reverse the document's coordinate system even
         // when its own isGeometryFlipped flag is false.
         copy.isGeometryFlipped = source.contentsAreFlipped() != (source.superlayer?.contentsAreFlipped() ?? false)
+        #else
+        copy.isGeometryFlipped = source.isGeometryFlipped
+        #endif
         copy.masksToBounds = source.masksToBounds
         copy.zPosition = source.zPosition
         copy.opacity = source.opacity
@@ -2761,7 +2719,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         copy.contentsGravity = source.contentsGravity
         copy.contentsRect = source.contentsRect
         copy.contents = source.contents
+        #if os(macOS)
         copy.compositingFilter = source.compositingFilter
+        #endif
         for child in source.sublayers ?? [] where !child.isHidden && child.opacity > 0 {
             copy.addSublayer(freezeViewport(child))
         }
@@ -2771,9 +2731,16 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     // Only track visible, device-scale tile surfaces. Leave arbitrary annotation
     // layers alone, and fall back to native display on unfamiliar layer layouts.
     private func visibleNativeTiles() -> [CALayer] {
+        #if os(macOS)
         guard let host = documentView, let root = host.layer else { return [] }
         let visible = host.visibleRect
         let scale = host.convertToBacking(CGSize(width: 1, height: 1)).width
+        #else
+        guard let host = documentView else { return [] }
+        let root = host.layer
+        let visible = host.convert(bounds, from: self).intersection(host.bounds)
+        let scale = scaleFactor * traitCollection.displayScale
+        #endif
         var tiles: [CALayer] = []
         func inspect(_ layer: CALayer) {
             guard !layer.isHidden, layer.opacity > 0 else { return }
@@ -2783,15 +2750,35 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             }
             let side = layer.bounds.width * layer.contentsScale
             guard layer.minificationFilter == .nearest,
-                  layer.bounds.width == layer.bounds.height, side >= 256,
+                  abs(layer.bounds.width - layer.bounds.height) < 0.001, side >= 256,
                   abs(side - exp2(log2(side).rounded())) < 0.01,
                   abs(layer.contentsScale - scale) < 0.001,
                   layer.convert(layer.bounds, to: root).intersects(visible) else { return }
             tiles.append(layer)
         }
+        #if os(macOS)
         for child in host.subviews where child.frame.intersects(visible) {
             if let layer = child.layer { inspect(layer) }
         }
+        #else
+        // A sliver of the preceding page may already have sharp tiles while
+        // the destination still has only a preview. Check each paper separately.
+        if usesStablePageTurns, let document, let current = readingCurrentPage,
+           let pages = spreadPages(containing: current) {
+            for index in pages {
+                guard let page = document.page(at: index) else { continue }
+                let paper = host.convert(super.convert(page.bounds(for: displayBox), from: page), from: self)
+                guard paper.intersects(visible) else { continue }
+                let count = tiles.count
+                for child in host.subviews where paper.contains(CGPoint(x: child.frame.midX, y: child.frame.midY)) {
+                    inspect(child.layer)
+                }
+                if tiles.count == count { return [] }
+            }
+        } else {
+            for child in host.subviews where child.frame.intersects(visible) { inspect(child.layer) }
+        }
+        #endif
         return tiles
     }
 
@@ -2799,11 +2786,18 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard nativeTurn === turn else { return }
         let tiles = visibleNativeTiles()
         let pending = tiles.filter { $0.contents == nil }
+        #if os(macOS)
         guard let root = documentView?.layer, let clip = scrollView?.contentView,
               clip.layer === turn.viewport, clip.bounds == turn.bounds else {
             finishNativeTurn()
             return
         }
+        #else
+        guard let root = documentView?.layer, bounds == turn.bounds, window != nil else {
+            finishNativeTurn()
+            return
+        }
+        #endif
         turn.observations.removeAll()
         let changed: @Sendable () -> Void = { [weak self, weak turn] in
             Task { @MainActor in
@@ -2833,6 +2827,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
 
+    #if os(macOS)
     private func publishNativeTurn(_ cover: CALayer, clip: NSClipView) {
         guard let layer = clip.layer, let parent = layer.superlayer, layer.opacity == 1 else { return }
         let turn = NativeTurn(cover: cover, clip: clip)
@@ -2860,6 +2855,42 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         documentView?.displayIfNeeded()
         if let cover, let clip { publishNativeTurn(cover, clip: clip) }
     }
+    #else
+    private func frozenNativeViewport() -> UIView? {
+        if let cover = nativeTurn?.cover { return cover }
+        guard window != nil, !bounds.isEmpty, !visibleNativeTiles().isEmpty else { return nil }
+        // A UIKit snapshot can expose the incoming PDFKit preview on a rapid
+        // reversal. Retain the outgoing tile contents before changing pages.
+        let cover = UIView(frame: bounds)
+        cover.clipsToBounds = true
+        let frozen = freezeViewport(layer)
+        frozen.frame = cover.bounds
+        cover.layer.addSublayer(frozen)
+        return cover
+    }
+
+    private func stepNativePage(_ page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
+        let cover = frozenNativeViewport()
+        finishNativeTurn()
+        UIView.performWithoutAnimation {
+            go(toReaderPage: page, viewport: viewport)
+            layoutIfNeeded()
+            alignSpreads()
+        }
+        guard let cover, let host = superview, page.document === document else { return }
+        cover.frame = convert(bounds, to: host)
+        cover.isUserInteractionEnabled = false
+        cover.accessibilityElementsHidden = true
+        host.insertSubview(cover, aboveSubview: self)
+        let turn = NativeTurn(cover: cover, bounds: bounds)
+        nativeTurn = turn
+        // One input burst can visit cached intermediate pages synchronously.
+        // Keep the original cover until navigation has settled on the last one.
+        Task { @MainActor [weak self, weak turn] in
+            if let turn { self?.checkNativeTurn(turn) }
+        }
+    }
+
     #endif
 
     func go(toAdjacentReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
@@ -2872,18 +2903,22 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             prepareNavigation { stepNativePage(page) }
             return
         }
+        #else
+        if traitCollection.userInterfaceIdiom == .pad, !landingDrag {
+            stepNativePage(page, viewport: viewport)
+            return
+        }
         #endif
         go(toReaderPage: page, viewport: viewport)
         #if os(iOS)
         alignSpreads()
-        if usesBufferedPageTurns { pageBuffer.present(page, in: self, viewport: viewport) }
         #endif
     }
 
     func go(toReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport? = nil) {
+        finishNativeTurn()
         #if os(macOS)
         if displayMode.readerIsContinuous {
-            finishNativeTurn()
             fitWidthIfNeeded(on: page)
             prepareNavigation { go(to: page) }
             return
@@ -3078,13 +3113,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     func observePositionScroll(_ enabled: Bool) {
-        #if os(macOS)
         if !enabled { finishNativeTurn() }
-        #endif
         if !enabled { stopScrollFrames() }
         observesPositionScroll = enabled
         bindPositionScroll()
-        if enabled { prefetchPDFPages() } else { pageBuffer.reset() }
+        #if os(macOS)
+        if !enabled { pageBuffer.reset() }
+        #endif
     }
 
     private func bindPositionScroll() {
@@ -3102,10 +3137,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             positionScrollView?.showsVerticalScrollIndicator = nativeVerticalIndicator
             #endif
             positionScrollView = next
-            #if os(iOS)
-            scrollLimiter = .init()
-            lastScrollY = next.map { positionScrollOffset(in: $0) }
-            #endif
             if let next {
                 #if os(macOS)
                 nativeVerticalIndicator = next.hasVerticalScroller
@@ -3137,34 +3168,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         schedulePositionUpdate()
     }
 
-    #if os(iOS)
-    private func limitContinuousScroll() {
-        guard !correctingScroll, let scroll = positionScrollView else { return }
-        let y = positionScrollOffset(in: scroll)
-        let previous = lastScrollY
-        lastScrollY = y
-        guard let previous, previous != y, displayMode.readerIsContinuous,
-              displayDirection == .vertical, readingViewportIsActive, !isFitting,
-              pendingRestore == nil, !pageBuffer.defersPosition, currentSelection == nil else { return }
-        guard usesBufferedPageTurns, !usesStablePageTurns, !isZoomingReadingViewport,
-              !isDraggingPageTurn, scroll.isDragging || scroll.isDecelerating else { return }
-        let height = scroll.bounds.height
-        let top = -scroll.adjustedContentInset.top
-        let bottom = scroll.contentSize.height - height + scroll.adjustedContentInset.bottom
-        guard previous >= top, previous <= bottom, y >= top, y <= bottom else { return }
-        let allowed = scrollLimiter.travel(y - previous, height: height,
-                                           speed: pageBuffer.scrollSpeedLimit, at: CACurrentMediaTime())
-        let target = previous + allowed
-        guard abs(target - y) > 0.01 else { return }
-        correctingScroll = true
-        defer {
-            lastScrollY = positionScrollOffset(in: scroll)
-            correctingScroll = false
-        }
-        scroll.bounds.origin.y = target
-    }
-    #endif
-
     #if os(macOS)
     // PDFKit can re-enable its scrollers when a continuous row or fit is laid out.
     private nonisolated func hideNativePositionScrollers() {
@@ -3189,8 +3192,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     private func schedulePositionUpdate() {
         #if os(iOS)
-        guard !correctingScroll else { return }
-        limitContinuousScroll()
+        if scrollView?.isDragging == true || isZoomingReadingViewport { finishNativeTurn() }
         if displayMode == .twoUpContinuous { alignSpreads() }
         guard !isDraggingPageTurn else { return }
         constrainPageOffset()
@@ -3211,9 +3213,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private func updateScrollFrame(at target: CFTimeInterval) -> Bool {
         let frame = scrollFrames.next(at: target)
         if !frame.redraw { scrollTask = nil }
-        #if os(iOS)
-        scrollLimiter.frame(at: target, peak: window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
-        #endif
         publishScrollFrame(redraw: frame.redraw, capture: frame.capture)
         return frame.redraw
     }
@@ -3230,12 +3229,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             NotificationCenter.default.post(name: Self.readingScrollCapture, object: self)
         }
         guard redraw else { return }
-        #if os(iOS)
-        if readingViewportIsActive, pendingRestore == nil, !isFitting, usesBufferedPageTurns,
-           !isZoomingReadingViewport, let page = readingCurrentPage {
-            pageBuffer.refreshVisible(page, in: self)
-        }
-        #endif
         NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
         #if os(macOS)
         if fitMode == .width, pendingRestore == nil, !isFitting,
@@ -3778,6 +3771,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     func beginPageDrag() {
+        finishNativeTurn()
         if usesSpreadPageTurns { spreadScrollY = scrollView?.contentOffset.y }
         guard usesStablePageTurns, !isZoomingReadingViewport, fitMode == nil,
               let page = readingCurrentPage, let viewport = pageTurnViewport else { return }
@@ -3811,7 +3805,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let travel = usesSpreadPageTurns ? end.y - start.y : end.x - start.x
         guard forward ? travel > 0 : travel < 0 else { return false }
 
-        pageBuffer.cancelRequest()
+        finishNativeTurn()
         let spread = usesSpreadPageTurns ? makeSpreadSlide(scale: viewport.scale, forward: forward) : nil
         if usesSpreadPageTurns, spread == nil { return false }
         pageTurnDrag = .init(origin: origin, destination: destination, viewport: viewport, scroll: scroll,
@@ -3828,49 +3822,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         } else {
             moveToPageOffset(start, in: scroll)
         }
-        // Keep the outgoing sheet stationary until the destination is complete.
-        // The same raster moves with the document and stays mounted after release.
-        spreadPreparationTask = Task { [weak self] in
-            guard let self else { return }
-            let outcome = await pageBuffer.prepare(destination, in: self, viewport: viewport)
-            guard !Task.isCancelled, pageTurnDrag?.destination === destination else { return }
-            switch outcome {
-            case .failed:
-                cancelPageTurnDrag()
-                return
-            case .native:
-                pageBuffer.discardBack()
-            case .ready:
-                let staged = await pageBuffer.stageDrag(destination, in: self, viewport: viewport)
-                guard !Task.isCancelled, pageTurnDrag?.destination === destination else { return }
-                guard staged else {
-                    cancelPageTurnDrag()
-                    return
-                }
-            }
-            spreadPreparationTask = nil
-            guard pageTurnSettle == nil else { return }
-            if let spread {
-                catchUpSpreadSlide(spread)
-            } else {
-                movePageTurnDrag(distance: spreadSlideRequestedProgress * scroll.bounds.width)
-            }
-        }
         return true
-    }
-
-    private func catchUpSpreadSlide(_ spread: SpreadSlide) {
-        let started = CACurrentMediaTime()
-        spreadCatchUpTask = Task { [weak self] in
-            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] time in
-                guard let self else { return false }
-                let fraction = min(1, max(0, (time - started) / 0.08))
-                spreadSlideProgress = CGFloat(fraction) * spreadSlideRequestedProgress
-                spread.move(spreadSlideProgress, in: self)
-                if fraction >= 1 { spreadCatchUpTask = nil }
-                return fraction < 1
-            }
-        }
     }
 
     private func makeSpreadSlide(scale: CGFloat, forward: Bool) -> SpreadSlide? {
@@ -3893,7 +3845,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard let drag = pageTurnDrag, pageTurnSettle == nil else { return }
         let progress = min(1, max(0, distance / (drag.spread?.travel ?? drag.viewportSize.width)))
         spreadSlideRequestedProgress = progress
-        guard spreadPreparationTask == nil, spreadCatchUpTask == nil else { return }
         dragDirty = true
         guard dragFrameTask == nil else { return }
         dragFrameTask = Task { [weak self] in
@@ -3922,17 +3873,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard let drag = pageTurnDrag, pageTurnSettle == nil else { return }
         dragFrameTask?.cancel()
         dragFrameTask = nil
-        spreadCatchUpTask?.cancel()
-        spreadCatchUpTask = nil
-        if completing, let preparation = spreadPreparationTask {
-            pageTurnSettle = Task { [weak self] in
-                await preparation.value
-                guard let self, !Task.isCancelled else { return }
-                pageTurnSettle = nil
-                settlePageTurnDrag(completing: completing, turned: turned)
-            }
-            return
-        }
         let start = drag.scroll.contentOffset
         let end = completing ? drag.end : drag.start
         let initialFraction = spreadSlideProgress
@@ -3971,12 +3911,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     private func finishPageTurnDrag(at offset: CGPoint, turned: ((ReaderPDFPageTurnViewport) -> Void)?) {
         guard let drag = pageTurnDrag else { return }
-        spreadPreparationTask?.cancel()
-        spreadPreparationTask = nil
         dragFrameTask?.cancel()
         dragFrameTask = nil
-        spreadCatchUpTask?.cancel()
-        spreadCatchUpTask = nil
         pageTurnSettle?.cancel()
         pageTurnSettle = nil
         let canLand = document === drag.origin.document && scrollView === drag.scroll
@@ -3991,12 +3927,14 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         if drag.spread == nil, canLand { moveToPageOffset(offset, in: drag.scroll) }
         pageTurnDrag = nil
         drag.trace.finish(completing ? .released : .cancelled)
-        if !completing { pageBuffer.discardBack() }
         if completing {
+            // The gesture already moved the live PDF to this destination.
+            // Capturing a pre-commit snapshot here would replay the outgoing page.
+            landingDrag = true
+            defer { landingDrag = false }
             turned?(drag.viewport)
         } else if drag.spread != nil, canLand {
             moveToPageOffset(offset, in: drag.scroll)
-            pageBuffer.present(drag.origin, in: self, viewport: drag.viewport)
         }
         drag.scroll.panGestureRecognizer.isEnabled = drag.nativePanWasEnabled
         if let scrollView { updatePageMargins(in: scrollView) }
@@ -4247,12 +4185,13 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         super.didMoveToWindow()
         stopScrollFrames()
         if window != nil { schedulePositionUpdate() }
-        if window == nil { pageBuffer.reset(); cancelPageTurnDrag() }
+        if window == nil { finishNativeTurn(); cancelPageTurnDrag() }
         scheduleRestoreIfLaidOut()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if let turn = nativeTurn, turn.bounds != bounds { finishNativeTurn() }
         alignSpreads()
         if let drag = pageTurnDrag,
            drag.scroll !== scrollView || drag.viewportSize != drag.scroll.bounds.size || drag.origin.document !== document {
