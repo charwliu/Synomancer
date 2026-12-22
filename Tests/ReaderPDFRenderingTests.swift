@@ -217,7 +217,7 @@ struct ReaderPDFRenderingTests {
             let files = ["plain", "marked"].map { FileManager.default.temporaryDirectory.appendingPathComponent("audit-\($0).pdf") }
             defer { for file in files { try? FileManager.default.removeItem(at: file) } }
             #else
-            let flags = ["--acceptance", "--paced", "--builtin", "--fullscreen", "--direct", "--metal-root"]
+            let flags = ["--scroll-audit", "--uncapped", "--acceptance", "--paced", "--builtin", "--fullscreen", "--direct", "--metal-root"]
             let count = 2 + (observe ? 1 : 0) + arguments.filter { flags.contains($0) }.count
             let paths = arguments.dropFirst(count)
             guard paths.count == 2 || (paths.count == 1 && arguments.contains("--acceptance") && !observe)
@@ -225,6 +225,12 @@ struct ReaderPDFRenderingTests {
             let files = paths.map { URL(fileURLWithPath: $0) }
             #endif
             for (index, file) in files.enumerated() {
+                #if PDF_DIRECT_TEST
+                if arguments.contains("--scroll-audit") {
+                    try await scrollAudit(file)
+                    continue
+                }
+                #endif
                 if index == 0 && observe { continue }
                 if CommandLine.arguments.contains("--acceptance") {
                     try await benchmark(file, paced: CommandLine.arguments.contains("--paced"))
@@ -270,6 +276,47 @@ struct ReaderPDFRenderingTests {
         precondition(accepts(2, 2, .page, viewport) && accepts(1, 1, .page, viewport))
         precondition(accepts(1, 2, .width, zoomed) && accepts(1, 2, nil, zoomed))
         precondition(!accepts(0, 2, nil, zoomed))
+        var limiter = ReaderPDFPageBuffer.ScrollLimiter()
+        precondition(limiter.travel(100, height: 1200, speed: 2, at: 0) == 20)
+        precondition(limiter.travel(100, height: 1200, speed: 2, at: 0) == 0)
+        precondition(limiter.travel(-4, height: 1200, speed: 2, at: 0.01) == -4)
+        precondition(limiter.travel(-100, height: 1200, speed: 1, at: 2) == -10)
+        var slow = ReaderPDFPageBuffer.ScrollLimiter()
+        for tick in 0...60 {
+            let time = Double(tick) / 60
+            slow.frame(at: time, peak: 120)
+            _ = slow.travel(100, height: 1200, speed: 2, at: time)
+        }
+        var recovered: CGFloat = 0
+        for tick in 1...240 {
+            let time = 1 + Double(tick) / 120
+            slow.frame(at: time, peak: 120)
+            recovered = slow.travel(100, height: 1200, speed: 2, at: time)
+            if tick == 1 { precondition(abs(recovered - 16) < 0.001) }
+            if tick == 60 { precondition(abs(recovered - 17) < 0.001) }
+        }
+        precondition(abs(recovered - 20) < 0.001)
+        var forecast = ReaderPDFPageBuffer.ScrollForecast()
+        forecast.sample(position: 0, time: 0)
+        forecast.sample(position: 0.01, time: 0.01)
+        precondition(forecast.forward && forecast.depth == 1)
+        forecast.sample(position: 0.09, time: 0.02)
+        forecast.sample(position: 0.17, time: 0.03)
+        forecast.sample(position: 0.25, time: 0.04)
+        precondition(forecast.depth == 2)
+        forecast.record(0.42)
+        precondition(forecast.depth == 3)
+        forecast.entered(ready: true)
+        precondition(forecast.ceiling > 2)
+        forecast.entered(ready: false)
+        precondition(forecast.ceiling < 2)
+        precondition(forecast.limit(rows: 1, spare: 0) < forecast.limit(rows: 1, spare: 1))
+        forecast.sample(position: 0.24, time: 0.05)
+        precondition(!forecast.forward && forecast.depth == 1)
+        forecast.sample(position: 0.24, time: 0.5)
+        precondition(forecast.depth == 0)
+        forecast.sample(position: 20, time: 0.51)
+        precondition(forecast.depth == 0)
         let depth = ReaderPDFPageBuffer.predictionDepth(intervals:durations:)
         precondition(depth([], []) == 1 && depth([1, 1, 1], []) == 1)
         precondition(depth([0.13, 0.14, 0.12], []) == 2)
@@ -993,6 +1040,124 @@ struct ReaderPDFRenderingTests {
         view.layoutIfNeeded()
         #endif
     }
+
+    #if PDF_DIRECT_TEST
+    @MainActor
+    static func scrollAudit(_ url: URL) async throws {
+        guard let document = PDFDocument(url: url), document.pageCount >= 6 else { throw CancellationError() }
+        let (view, scale, close) = try benchmarkView(document)
+        let buffer = ReaderPDFPageBuffer()
+        defer { buffer.reset(); close() }
+        try await Task.sleep(for: .milliseconds(450))
+        guard let window = view.window, let host = view.documentView else { throw CancellationError() }
+        #if os(macOS)
+        guard let scroll = host.enclosingScrollView, let root = host.layer,
+              let screen = window.screen, isBuiltin(screen) else { throw CancellationError() }
+        // The test executable starts as a command-line AppKit process.
+        // Wait for activation before measuring instead of recording background ticks.
+        if !window.isKeyWindow || !NSApp.isActive {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        let limit = ContinuousClock.now + .seconds(15)
+        while (!NSApp.isActive || !window.isKeyWindow) && ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard NSApp.isActive, window.isKeyWindow else { throw CancellationError() }
+        let hz = screen.maximumFramesPerSecond
+        let clip = scroll.contentView
+        let span = host.bounds.height - clip.bounds.height
+        func move(_ y: CGFloat) {
+            var origin = clip.bounds.origin
+            origin.y = host.isFlipped ? y : span - y
+            clip.scroll(to: origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+        func active() -> Bool { window.occlusionState.contains(.visible) && window.isKeyWindow }
+        #else
+        var parent = host.superview
+        while let item = parent, !(item is UIScrollView) { parent = item.superview }
+        guard let scroll = parent as? UIScrollView, let screen = window.windowScene?.screen else {
+            throw CancellationError()
+        }
+        let hz = screen.maximumFramesPerSecond
+        let root = host.layer
+        let span = scroll.contentSize.height - scroll.bounds.height
+        func move(_ y: CGFloat) {
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
+        }
+        func active() -> Bool { window.windowScene?.activationState == .foregroundActive }
+        #endif
+        print("SCREEN", document.pageCount, hz, view.bounds, scale, span, ProcessInfo.processInfo.isLowPowerModeEnabled)
+        guard span > 0, hz >= 120 else { throw CancellationError() }
+        try await buffer.measureRasterPages(document, in: view, url: url)
+        let capped = !CommandLine.arguments.contains("--uncapped")
+        print("SCROLL_LIMIT", capped)
+        for speed in [1, 6] {
+            move(0)
+            buffer.refreshVisible(document.page(at: 0)!, in: view)
+            try await Task.sleep(for: .milliseconds(500))
+            let clock = ReaderPDFDisplayClock()
+            var start: Double?
+            var previous: CGFloat?
+            var lastChange = 0.0
+            var samples = 0, covered = 0, foreground = 0, peak = 0
+            var gaps = [Double]()
+            var visited = Set<Int>()
+            var elapsed = 0.0
+            var distance: CGFloat = 0
+            var limiter = ReaderPDFPageBuffer.ScrollLimiter()
+            var travel = 0.0
+            var lastTarget: Double?
+            let callbacks = ReaderPDFMetalPresenter.callbacks
+            let discarded = ReaderPDFMetalPresenter.discardedCallbacks
+            buffer.resetScrollMeasurements()
+            let entries = buffer.metrics.entries
+            await clock.run(in: window, interactive: true) { target in
+                if start == nil { start = target }
+                elapsed = target - start!
+                guard !clock.stalled, elapsed < 30 else { return false }
+                samples += 1
+                if active() { foreground += 1 }
+                if let live = root.presentation() {
+                    let y = live.convert(.zero as CGPoint, to: nil).y
+                    if let previous, abs(y - previous) * scale >= 1 {
+                        gaps.append((elapsed - lastChange) * 1000)
+                        distance += abs(y - previous)
+                        lastChange = elapsed
+                    }
+                    previous = y
+                }
+                let pages = view.visiblePages.filter {
+                    !view.convert($0.bounds(for: view.displayBox), from: $0).intersection(view.bounds).isEmpty
+                }.map { document.index(for: $0) }
+                visited.formUnion(pages)
+                if !pages.isEmpty && buffer.measuredPages.isSuperset(of: pages) { covered += 1 }
+                peak = max(peak, ReaderPDFSurface.usage.live)
+                let delta = (target - (lastTarget ?? target)) * Double(speed) * view.bounds.height
+                lastTarget = target
+                limiter.frame(at: target, peak: hz)
+                travel += capped ? limiter.travel(delta, height: view.bounds.height,
+                                                   speed: buffer.scrollSpeedLimit, at: target) : delta
+                let phase = travel.truncatingRemainder(dividingBy: 2 * span)
+                move(min(phase, 2 * span - phase))
+                if let page = view.currentPage { buffer.refreshVisible(page, in: view) }
+                return true
+            }
+            let changes = gaps.count
+            gaps.append((elapsed - lastChange) * 1000)
+            gaps.sort()
+            print("PREDICT", document.pageCount, speed, buffer.predictedRows, buffer.readyRows, buffer.maximumDepth)
+            print("METAL", document.pageCount, speed, ReaderPDFMetalPresenter.callbacks - callbacks,
+                  ReaderPDFMetalPresenter.discardedCallbacks - discarded)
+            print("SCROLL", document.pageCount, speed, elapsed, samples, foreground, changes,
+                  Double(changes) / max(0.001, elapsed), gaps[(gaps.count * 95 - 1) / 100],
+                  gaps.last!, covered, visited.count, buffer.metrics.entries - entries, peak, distance / view.bounds.height)
+            fflush(nil)
+            guard !clock.stalled, samples == foreground, elapsed >= 30, changes > 0 else { throw CancellationError() }
+        }
+    }
+    #endif
 
     // Read-only fixtures: plain book and a separate annotated excerpt.
     @MainActor

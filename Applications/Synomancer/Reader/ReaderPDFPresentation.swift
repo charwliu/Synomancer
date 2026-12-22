@@ -231,6 +231,10 @@ private final class ReaderPDFDrawableSource: @unchecked Sendable {
 /// The caller retains the last presented Metal frame until replacement. A frame that has crossed commit can no longer be cancelled.
 @MainActor
 final class ReaderPDFMetalPresenter: NSObject {
+    #if PDF_DIRECT_TEST
+    static var callbacks = 0
+    static var discardedCallbacks = 0
+    #endif
     typealias Token = ReaderPDFPresentationBudget.Reservation
     struct Submission {
         let id: UInt64
@@ -403,6 +407,10 @@ final class ReaderPDFMetalPresenter: NSObject {
                 print("SHOW", admitted, acquired, committed, time)
                 #endif
                 Task { @MainActor in
+                    #if PDF_DIRECT_TEST
+                    ReaderPDFMetalPresenter.callbacks += 1
+                    if !time.isFinite || time < committed { ReaderPDFMetalPresenter.discardedCallbacks += 1 }
+                    #endif
                     // A terminal callback with zero time signals a skipped drawable.
                     // A missing callback has no such proof and keeps its credit.
                     if !time.isFinite || time < committed {

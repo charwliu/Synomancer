@@ -210,6 +210,10 @@ final class ReaderPDFPageBuffer {
     }
 
     private func cancelPrefetch() {
+        scrollPlan = nil
+        scroll = .init()
+        rowBytes = 0
+        rowHeight = 1
         retryPrediction = nil
         for id in speculative.values { scheduler.release(id) }
         speculative.removeAll()
@@ -284,6 +288,8 @@ final class ReaderPDFPageBuffer {
     private func releaseIdleResources() {
         turnClock?.cancel()
         turnDeadline = 0
+        scrollPlan = nil
+        scroll = .init()
         markCache.removeAll()
         predictedInk.removeAll()
         spare?.retire()
@@ -416,6 +422,195 @@ final class ReaderPDFPageBuffer {
         return id
     }
 
+    // Bound input, never queue excess travel. Multiple events in one display
+    // interval share the same allowance. A stalled UI gets no catch-up burst.
+    struct ScrollLimiter {
+        private var last: Double?
+        private var credit = 0.0
+        private var previousTick: Double?
+        private var ticks = 0
+        private var misses = 0
+        private var cadenceScale = 1.0
+
+        // Only compare consecutive display-link ticks, never wheel event
+        // intervals. Sparse input and lower refresh screens are not overload.
+        mutating func frame(at target: Double, peak: Int) {
+            defer { previousTick = target }
+            guard let previousTick, let last, target - last < 0.1,
+                  target > previousTick, target - previousTick < 0.1 else {
+                ticks = 0
+                misses = 0
+                cadenceScale = 1
+                return
+            }
+            let hz = min(120, max(1, peak))
+            if (target - previousTick) * Double(hz) > 1.5 { misses += 1 }
+            ticks += 1
+            if ticks >= hz / 2 {
+                if misses >= 2 { cadenceScale = max(0.5, cadenceScale * 0.8) }
+                if misses == 0 { cadenceScale = min(1, cadenceScale + 0.05) }
+                ticks = 0
+                misses = 0
+            }
+        }
+
+        mutating func travel(_ delta: CGFloat, height: CGFloat, speed: Double, at time: Double) -> CGFloat {
+            guard height > 0, delta != 0 else { return delta }
+            let dt = time - (last ?? time)
+            let frame = 1.0 / 120
+            credit = last == nil || dt < 0 || dt > 0.1 ? frame : min(2 * frame, credit + dt)
+            last = time
+            let rate = height * speed * cadenceScale
+            guard rate > 0 else { return 0 }
+            let amount = min(abs(delta), rate * credit)
+            credit = max(0, credit - amount / rate)
+            return delta < 0 ? -amount : amount
+        }
+    }
+
+    struct ScrollForecast {
+        // Probe upwards only after a cache hit at the current limit. A miss
+        // backs off immediately, even when the last raster has yet to finish.
+        private(set) var ceiling = 2.0
+        mutating func entered(ready: Bool) {
+            if !ready {
+                ceiling = max(1, min(speed, ceiling) * 0.75)
+            } else if speed >= ceiling * 0.9 {
+                ceiling += 0.125
+            }
+        }
+
+        func limit(rows: Double, spare: Int) -> Double {
+            // One worker interval per row, plus two display ticks for mounting
+            // and presentation. No free prediction slot doubles the reserve.
+            let frames = ceil(tail * 120) + 2
+            let capacity = rows * 120 / frames
+            return min(ceiling, capacity * (spare > 0 ? 1 : 0.5))
+        }
+
+        private var last: (position: Double, time: Double)?
+        private var costs: [Double] = []
+        private var tail = 0.15
+        func moving(at time: Double) -> Bool {
+            speed > 0 && time - (last?.time ?? 0) < 0.25
+        }
+        private(set) var speed = 0.0
+        private(set) var forward = true
+        var depth: Int {
+            guard speed > 0 else { return 0 }
+            // Keep one row ready while the next is rasterizing.
+            let lead = speed * (tail + 0.04)
+            return max(speed >= 4 ? 2 : 1, 1 + Int(min(2, lead)))
+        }
+
+        mutating func record(_ seconds: Double) {
+            guard seconds.isFinite, seconds > 0 else { return }
+            costs = Array((costs + [seconds]).suffix(24))
+            tail = costs.sorted()[Int(ceil(Double(costs.count) * 0.95)) - 1]
+        }
+
+        mutating func sample(position: Double, time: Double) {
+            guard position.isFinite, time.isFinite else { self = .init(); return }
+            guard let prior = last else { last = (position, time); return }
+            let delta = position - prior.position
+            let dt = time - prior.time
+            if abs(delta) < 0.0005 {
+                if dt > 0.25 { speed = 0 }
+                return
+            }
+            last = (position, time)
+            guard dt > 0, dt < 0.25, abs(delta) < 1 else { speed = 0; return }
+            let next = delta > 0
+            let rate = abs(delta) / max(dt, 1.0 / 240)
+            speed = speed == 0 || forward != next ? rate : speed * 0.75 + rate * 0.25
+            forward = next
+        }
+    }
+
+    private struct ScrollPlan: Equatable {
+        let edge: Int
+        let forward: Bool
+        let depth: Int
+    }
+    private var scroll = ScrollForecast()
+    private var rowHeight = 1.0
+    private var rowBytes = 0
+    var scrollSpeedLimit: Double {
+        let slots = rowBytes > 0 ? budget / rowBytes : 0
+        let spare = scheduler.constrained ? 0 : slots - visible.count
+        return scroll.limit(rows: rowHeight, spare: spare)
+    }
+    private var scrollPlan: ScrollPlan?
+    private var scrollScale: CGFloat = 0
+    private var scrollSize = CGSize.zero
+    private var scrollLayout: ReaderPDFPageStops?
+    #if PDF_DIRECT_TEST
+    private(set) var predictedRows = 0
+    private(set) var readyRows = 0
+    private(set) var maximumDepth = 0
+
+    func resetScrollMeasurements() {
+        predictedRows = 0
+        readyRows = 0
+        maximumDepth = 0
+    }
+    #endif
+
+    // Use the leading visible row. PDFKit's currentPage can lag several rows
+    // behind the viewport during continuous movement.
+    private func predictScroll(_ view: PDFView, document: PDFDocument, layout: ReaderPDFPageStops,
+                               rows: [Int: PDFPage]) {
+        guard view.displayMode.readerIsContinuous, view.displayDirection == .vertical,
+              !scheduler.constrained, let host = view.documentView else {
+            if scrollPlan != nil { cancelPrefetch() }
+            return
+        }
+        let rect = host.convert(view.bounds, from: view).standardized
+        guard rect.height > 0 else { return }
+        if scrollScale != view.scaleFactor || scrollSize != view.bounds.size ||
+            scrollLayout?.spread != layout.spread || scrollLayout?.cover != layout.cover ||
+            scrollLayout?.pageCount != layout.pageCount {
+            if scrollPlan != nil { cancelPrefetch() }
+            scroll = .init()
+            scrollScale = view.scaleFactor
+            scrollSize = view.bounds.size
+            scrollLayout = layout
+        }
+        #if os(macOS)
+        let position = (host.isFlipped ? rect.midY : -rect.midY) / rect.height
+        #else
+        let position = rect.midY / rect.height
+        #endif
+        scroll.sample(position: position, time: CACurrentMediaTime())
+        guard scroll.depth > 0, let edge = scroll.forward ? rows.keys.max() : rows.keys.min() else {
+            if scrollPlan != nil { cancelPrefetch() }
+            return
+        }
+        let request = ScrollPlan(edge: edge, forward: scroll.forward, depth: scroll.depth)
+        guard request != scrollPlan, let page = rows[edge],
+              let current = plan(page, in: view, viewport: nil),
+              current.allSatisfy({ $0.tileSize == 0 }) else { return }
+        let height = view.convert(page.bounds(for: view.displayBox), from: page).standardized.height
+        rowHeight = height > 0 ? min(1, height / view.bounds.height) : 1
+        if rowBytes == 0 { rowBytes = current.reduce(0) { $0 + $1.bytes } }
+        scrollPlan = request
+        var plans = [current]
+        var cursor = edge
+        for _ in 0..<request.depth {
+            guard let next = layout.nextPage(from: cursor, forward: request.forward),
+                  let item = document.page(at: next), !requiresInteraction(item, in: view),
+                  let keys = plan(item, in: view, viewport: nil),
+                  keys.allSatisfy({ $0.tileSize == 0 }) else { break }
+            plans.append(keys)
+            cursor = next
+        }
+        let scrollNeighbor = plans.dropFirst().first?.first?.index
+        #if PDF_DIRECT_TEST
+        maximumDepth = max(maximumDepth, request.depth)
+        #endif
+        predict(plans, next: scrollNeighbor, document: document, scrolling: true)
+    }
+
     static func predictionDepth(intervals: [Double], durations: [Double]) -> Int {
         guard intervals.count >= 3 else { return 1 }
         let cadence = max(0.001, intervals.sorted()[intervals.count / 2])
@@ -426,6 +621,10 @@ final class ReaderPDFPageBuffer {
     }
 
     func prefetch(around page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?) {
+        // A PDFViewPageChanged notification can trail the leading edge.
+        if scrollPlan != nil, scroll.moving(at: CACurrentMediaTime()), view.displayMode.readerIsContinuous,
+           view.scaleFactor == scrollScale, view.document === source { return }
+        scrollPlan = nil
         guard !requiresInteraction(page, in: view), enabled, !scheduler.constrained, requestedPage == nil, let document = view.document, page.document === document,
               let current = plan(page, in: view, viewport: viewport) else { return }
         let stops = stops(view, document)
@@ -461,7 +660,11 @@ final class ReaderPDFPageBuffer {
                 cursor = target
             }
         }
-        for (keys, id) in speculative where keys == current || !plans.contains(keys) || !scheduler.isActive(id) {
+        predict(plans, next: next, document: document, scrolling: false)
+    }
+
+    private func predict(_ plans: [[ReaderPDFRaster]], next: Int?, document: PDFDocument, scrolling: Bool) {
+        for (keys, id) in speculative where keys == plans.first || !plans.contains(keys) || !scheduler.isActive(id) {
             scheduler.release(id)
             predictedInk[id] = nil
             speculative[keys] = nil
@@ -472,6 +675,13 @@ final class ReaderPDFPageBuffer {
                   !scheduler.contains(keys) || ink.values.contains(where: { $0.key.transient != nil || !scheduler.hasOverlay($0.key) }) else { continue }
             let adjacent = next.map { index in keys.contains { $0.index == index } } ?? false
             speculative[keys] = acquire(keys, speculative: true, adjacent: adjacent, plans: ink)
+            if scrolling, let id = speculative[keys] {
+                let start = CACurrentMediaTime()
+                scheduler.whenReady(id) { [weak self] ready in
+                    guard ready, let self, self.speculative[keys] == id else { return }
+                    self.scroll.record(CACurrentMediaTime() - start)
+                }
+            }
             if adjacent && speculative[keys] == nil, let pendingPresentation {
                 retryPrediction = pendingPresentation
             }
@@ -585,6 +795,8 @@ final class ReaderPDFPageBuffer {
     }
 
     func request(_ page: PDFPage, in view: PDFView, viewport: ReaderPDFPageTurnViewport?, commit: @escaping () -> Void) {
+        scroll = .init()
+        scrollPlan = nil
         // A second turn may arrive before the first CA completion. Carry the
         // last confirmed front across that cancellation, never the candidate.
         let previous = recovery
@@ -799,8 +1011,13 @@ final class ReaderPDFPageBuffer {
         let pixels = host.convertToBacking(frame)
         let nativeSize = abs(pixels.width - spec.size.width) <= 1 && abs(pixels.height - spec.size.height) <= 1
         if nativeSize {
-            frame = host.convertFromBacking(CGRect(x: pixels.minX.rounded(), y: pixels.minY.rounded(),
-                                                   width: spec.size.width, height: spec.size.height))
+            // Snap scroll motion once in document coordinates. Rounding the
+            // two absolute origins independently makes unequal sheets move
+            // a pixel relative to each other as the scroll fraction changes.
+            let anchor = host.convertToBacking(CGPoint.zero)
+            let x = anchor.x.rounded() + (pixels.minX - anchor.x).rounded()
+            let y = anchor.y.rounded() + (pixels.minY - anchor.y).rounded()
+            frame = host.convertFromBacking(CGRect(origin: CGPoint(x: x, y: y), size: spec.size))
         }
         #endif
         let core = spec.region
@@ -1473,10 +1690,20 @@ final class ReaderPDFPageBuffer {
                     await withCheckedContinuation { (attached: CheckedContinuation<Void, Never>) in
                         CATransaction.setCompletionBlock { attached.resume() }
                         CATransaction.commit()
+                        #if os(macOS)
+                        if ticket != pendingPresentation { CATransaction.flush() }
+                        #endif
                     }
                 }
             }
             guard stillValid() else { return }
+            // A scrolling host can keep the implicit transaction open across
+            // the attachment callback. Publish the new layer before acquiring
+            // its first drawable. Resident movement never enters this path.
+            if ticket != pendingPresentation, spread.pending != nil {
+                CATransaction.flush()
+                guard stillValid() else { return }
+            }
             guard let candidate = spread.pending,
                   let lease = scheduler.reserve(keys, url: url, owner: owner, marks: spread.marks) else { continue }
             scheduler.holdUntilRemoved(lease)
@@ -1616,7 +1843,7 @@ final class ReaderPDFPageBuffer {
                           self.visibleGroup(page, in: view) else { return }
                 }
                 for (i, layer) in spread.layers.enumerated() {
-                    guard layer.host === host.layer, layer.frame == frames[i],
+                    guard layer.host === host.layer,
                           self.intact(layer, spec: keys[i], plan: plans[keys[i]]),
                           let page = document.page(at: keys[i].index),
                           page.rotation == keys[i].rotation, view.displayBox.rawValue == keys[i].box,
@@ -1627,6 +1854,13 @@ final class ReaderPDFPageBuffer {
                 #if PDF_RENDER_WINDOW && os(macOS)
                 if canvas === mounted { self.mountedTurns += 1 }
                 #endif
+                // Pixel snapping during an in-flight scroll can translate the
+                // entire spread. Reuse only a rigid move on the original host.
+                if frames != spread.layers.map(\.frame) {
+                    guard !navigation, !pending, confirmation == nil,
+                          canvas.follow(from: frames, to: spread.layers.map(\.frame), host: host.layer)
+                    else { CATransaction.commit(); return }
+                }
                 self.recycle(spread.canvas)
                 spread.submitting = false
                 spread.canvas = canvas
@@ -1684,7 +1918,7 @@ final class ReaderPDFPageBuffer {
         }
         let layout = stops(view, document)
         guard let target = layout.pages(containing: document.index(for: page))?.lowerBound else { return }
-        var groups = [target: page]
+        var groups = [Int: PDFPage]()
         if view.displayMode.readerIsContinuous {
             // PDFKit may still report a fully clipped row after zooming.
             // A drawable outside the viewport may never be presented. Keep
@@ -1696,6 +1930,8 @@ final class ReaderPDFPageBuffer {
                 if !rect.intersection(view.bounds).isEmpty { groups[group.lowerBound] = item }
             }
         }
+        let rows = groups
+        groups[target] = page
         for (index, spread) in visible where groups[index] == nil {
             visible[index] = nil
             retire(spread)
@@ -1713,6 +1949,7 @@ final class ReaderPDFPageBuffer {
                 refreshSpread(spread, page: item, in: view, invalidatingAnnotations: invalidatingAnnotations)
             }
         }
+        predictScroll(view, document: document, layout: layout, rows: rows)
     }
 
     private func liveKeys(_ spread: Spread, page: PDFPage, in view: PDFView) -> [ReaderPDFRaster]? {
@@ -1756,6 +1993,15 @@ final class ReaderPDFPageBuffer {
         // Pin shared tiles before relinquishing the previous subscription.
         let started = CACurrentMediaTime()
         let resident = scheduler.contains(keys)
+        if scrollPlan != nil, spread.displayed == nil, spread.refresh == nil {
+            let ready = resident && marks.allSatisfy { scheduler.hasOverlay($0) }
+            scroll.entered(ready: ready)
+            rowBytes = keys.reduce(0) { $0 + $1.bytes } + marks.reduce(0) { $0 + $1.bytes }
+            #if PDF_DIRECT_TEST
+            predictedRows += 1
+            if ready { readyRows += 1 }
+            #endif
+        }
         let previousTicket = spread.refresh
         spread.refresh = nil
         spread.refreshing = nil
@@ -1784,6 +2030,7 @@ final class ReaderPDFPageBuffer {
             let previous = spread.displayed
             self.stage(keys, in: view, reusingVisibleTiles: spread)
             self.exchange(spread, in: view)
+            if !resident { self.scroll.record(CACurrentMediaTime() - started) }
             guard spread === self.primary else { return }
             if keys.contains(where: { $0.tileSize > 0 }) {
                 var keep = Set(keys)
@@ -1802,9 +2049,63 @@ final class ReaderPDFPageBuffer {
                     }
                 }
                 self.scheduler.retain(keep, session: self.session, owner: self.owner)
-            } else {
+            } else if self.scrollPlan == nil {
                 self.prefetch(around: page, in: view, viewport: nil)
             }
         }
     }
 }
+
+#if PDF_DIRECT_TEST
+extension ReaderPDFPageBuffer {
+    // Sample already mounted paper and ink. Avoid rebuilding the annotation index at each tick.
+    var measuredPages: Set<Int> {
+        var result = Set<Int>()
+        for spread in visible.values where !spread.submitting && spread.canvas?.presented == true {
+            guard let keys = spread.displayed, keys.count == spread.layers.count else { continue }
+            for (key, tile) in zip(keys, spread.layers) where tile.image != nil {
+                if tile.ink?.image != nil || !spread.marks.contains(where: { $0.paper == key }) {
+                    result.insert(key.index)
+                }
+            }
+        }
+        return result
+    }
+
+    func measureRasterPages(_ document: PDFDocument, in view: PDFView, url: URL) async throws {
+        let probe = ReaderPDFRasterProbe()
+        let id = UUID()
+        let scale = view.scaleFactor * (view.window.map {
+            #if os(macOS)
+            $0.backingScaleFactor
+            #else
+            $0.traitCollection.displayScale
+            #endif
+        } ?? 1)
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index) else { throw CancellationError() }
+            let box = page.bounds(for: view.displayBox)
+            let rotated = !page.rotation.isMultiple(of: 180)
+            let size = CGSize(width: ((rotated ? box.height : box.width) * scale).rounded(),
+                              height: ((rotated ? box.width : box.height) * scale).rounded())
+            let rect = CGRect(origin: .zero, size: size)
+            let spec = ReaderPDFRaster(session: id, index: index, box: Int(view.displayBox.rawValue),
+                                       bounds: box, rotation: page.rotation, size: size,
+                                       region: rect, sample: rect, tileSize: 0, bleed: 0)
+            let start = CACurrentMediaTime()
+            guard await probe.draw(spec, url: url) else { throw CancellationError() }
+            let paper = CACurrentMediaTime()
+            guard let plans = markPlans([spec], document: document) else { throw CancellationError() }
+            let planned = CACurrentMediaTime()
+            if let plan = plans[spec], plan.draw(box: view.displayBox) == nil { throw CancellationError() }
+            let end = CACurrentMediaTime()
+            print("RASTER", document.pageCount, index + 1, Int(size.width), Int(size.height),
+                  (paper - start) * 1000, (planned - paper) * 1000, (end - planned) * 1000,
+                  plans.count, (end - start) * 1000)
+            if index % 50 == 0 { fflush(nil) }
+        }
+        await probe.close(id)
+        fflush(nil)
+    }
+}
+#endif

@@ -1113,6 +1113,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     var defersReadingPosition: Bool { pageBuffer.defersPosition || pendingRestore?.rollback != nil }
     private var observesPositionScroll = false
     private var scrollFrames = ReaderPDFScrollFrames()
+    private var scrollLimiter = ReaderPDFPageBuffer.ScrollLimiter()
+    private var lastScrollY: CGFloat?
+    private var correctingScroll = false
     private var scrollTask: Task<Void, Never>?
     static let readingScrollCapture = Notification.Name("ReaderPDFReadingScrollCapture")
 
@@ -2899,6 +2902,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             positionScrollView?.showsVerticalScrollIndicator = nativeVerticalIndicator
             #endif
             positionScrollView = next
+            scrollLimiter = .init()
+            lastScrollY = next.map { positionScrollOffset(in: $0) }
             if let next {
                 #if os(macOS)
                 nativeVerticalIndicator = next.hasVerticalScroller
@@ -2930,6 +2935,46 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         schedulePositionUpdate()
     }
 
+    // Only govern native vertical wheel/pan input. Restore, keyboard steps,
+    // scrollbar seeks and zoom corrections establish a new baseline directly.
+    private func limitContinuousScroll() {
+        guard !correctingScroll, let scroll = positionScrollView else { return }
+        let y = positionScrollOffset(in: scroll)
+        let previous = lastScrollY
+        lastScrollY = y
+        guard let previous, previous != y, displayMode.readerIsContinuous,
+              displayDirection == .vertical, readingViewportIsActive, !isFitting,
+              pendingRestore == nil, !pageBuffer.defersPosition, currentSelection == nil else { return }
+        #if os(macOS)
+        guard let event = NSApp.currentEvent, event.type == .scrollWheel,
+              event.window === window, !event.modifierFlags.contains(.command) else { return }
+        let clip = scroll.contentView
+        let height = clip.bounds.height
+        #else
+        guard usesBufferedPageTurns, !usesStablePageTurns, !isZoomingReadingViewport,
+              !isDraggingPageTurn, scroll.isDragging || scroll.isDecelerating else { return }
+        let height = scroll.bounds.height
+        let top = -scroll.adjustedContentInset.top
+        let bottom = scroll.contentSize.height - height + scroll.adjustedContentInset.bottom
+        guard previous >= top, previous <= bottom, y >= top, y <= bottom else { return }
+        #endif
+        let allowed = scrollLimiter.travel(y - previous, height: height,
+                                           speed: pageBuffer.scrollSpeedLimit, at: CACurrentMediaTime())
+        let target = previous + allowed
+        guard abs(target - y) > 0.01 else { return }
+        correctingScroll = true
+        defer {
+            lastScrollY = positionScrollOffset(in: scroll)
+            correctingScroll = false
+        }
+        #if os(macOS)
+        clip.scroll(to: CGPoint(x: clip.bounds.minX, y: target))
+        scroll.reflectScrolledClipView(clip)
+        #else
+        scroll.bounds.origin.y = target
+        #endif
+    }
+
     #if os(macOS)
     // PDFKit can re-enable its scrollers when a continuous row or fit is laid out.
     private nonisolated func hideNativePositionScrollers() {
@@ -2941,6 +2986,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     @objc private func positionBoundsChanged() {
+        guard !correctingScroll else { return }
+        limitContinuousScroll()
         if displayMode == .twoUpContinuous { alignSpreads() }
         schedulePositionUpdate()
     }
@@ -2953,6 +3000,8 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     private func schedulePositionUpdate() {
         #if os(iOS)
+        guard !correctingScroll else { return }
+        limitContinuousScroll()
         if displayMode == .twoUpContinuous { alignSpreads() }
         guard !isDraggingPageTurn else { return }
         constrainPageOffset()
@@ -2964,7 +3013,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         scrollFrames.schedule()
         guard scrollTask == nil else { return }
         scrollTask = Task { @MainActor [weak self] in
-            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] target in
+            await ReaderPDFDisplayClock().run(in: self?.window, interactive: true) { [weak self] target in
                 self?.updateScrollFrame(at: target) == true
             }
         }
@@ -2973,6 +3022,12 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private func updateScrollFrame(at target: CFTimeInterval) -> Bool {
         let frame = scrollFrames.next(at: target)
         if !frame.redraw { scrollTask = nil }
+        #if os(macOS)
+        let peak = window?.screen?.maximumFramesPerSecond
+        #else
+        let peak = window?.windowScene?.screen.maximumFramesPerSecond
+        #endif
+        scrollLimiter.frame(at: target, peak: peak ?? 60)
         publishScrollFrame(redraw: frame.redraw, capture: frame.capture)
         return frame.redraw
     }

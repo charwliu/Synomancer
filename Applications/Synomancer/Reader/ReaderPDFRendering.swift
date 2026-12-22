@@ -1147,3 +1147,16 @@ final class ReaderPDFRenderScheduler {
         }
     }
 }
+
+#if PDF_DIRECT_TEST
+/// An isolated worker bypasses scheduler residency without flushing application caches.
+struct ReaderPDFRasterProbe {
+    private let worker = ReaderPDFRenderWorker()
+
+    func draw(_ raster: ReaderPDFRaster, url: URL) async -> Bool {
+        await worker.draw(raster, url: url) != nil
+    }
+
+    func close(_ id: UUID) async { await worker.close(id) }
+}
+#endif
