@@ -1949,6 +1949,10 @@ struct ReaderPDFView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFPageBuffer.didTakeOver, object: pdfView)) { _ in
             storeCurrentPage()
+            #if os(macOS)
+            pdfView.pageBuffer.resumePageKeys(enabled: canFocusPageArrows && pdfView.window?.isKeyWindow == true,
+                                              turn: turnWithArrow)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: pdfView)) { _ in
             guard !pdfView.isFitting else { return }
@@ -2116,7 +2120,9 @@ struct ReaderPDFView: View {
         let surface = platformPDFView
             #if os(macOS)
             .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true,
-                                          includesVerticalKeys: true, turn: turnWithArrow))
+                                          includesVerticalKeys: true,
+                                          repeatTurn: { handlePageKey($0, repeating: true) },
+                                          turn: { handlePageKey($0, repeating: false) }))
             .overlay {
                 if let preview = revisionPreview {
                     Image(decorative: preview.image, scale: 1)
@@ -4154,6 +4160,10 @@ struct ReaderPDFView: View {
 
     #if os(macOS)
     private var canFocusPageArrows: Bool { canUsePageArrows && pane?.isReading != false }
+
+    private func handlePageKey(_ right: Bool, repeating: Bool) {
+        pdfView.pageBuffer.pageKey(right, repeating: repeating, turn: turnWithArrow)
+    }
     #endif
 
     private func turnWithArrow(_ right: Bool) {
@@ -4234,7 +4244,9 @@ struct ReaderPDFView: View {
         } else { nil }
         #endif
         #if os(macOS)
-        let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
+        let keyboardTurn: ((Bool, Bool) -> Void)? = if canUsePageArrows {
+            { right, isRepeat in handlePageKey(right, repeating: isRepeat) }
+        } else { nil }
         let textMarkup: ReaderPDFPlatformView.TextMarkup?
         if selectsReaderWords, pane?.isReading != false, canAnnotate, let markupTool, styledMarkID == nil {
             let color = selectedMarkupColor(for: markupTool)
@@ -4324,7 +4336,7 @@ struct ReaderPDFView: View {
                                      bookmarkGeometry: isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion && bookToolbar != nil
                                          ? scrollGeometry : nil,
                                      zoomBook: usesFullReader ? book.generation : nil,
-                                     didNavigate: { readerDidNavigate() })
+                                     didNavigate: { wheel in readerDidNavigate(wheel: wheel) })
         #else
         let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
         if isTabActive && drawTool == .pencil && canAnnotate {
@@ -10448,8 +10460,10 @@ struct ReaderPDFView: View {
         onResume?(request.id, location, reachedEnd)
     }
 
-    private func cancelPendingPageRequest() {
-        pdfView.pageBuffer.cancelRequest()
+    private func cancelPendingPageRequest(wheel: Bool = false) {
+        // Scrolling changes the visible rows, but does not invalidate draws
+        // for rows that remain visible. Interrupt only an actual navigation.
+        if !wheel || pdfView.pageBuffer.defersPosition { pdfView.pageBuffer.cancelRequest() }
         pendingJump = nil
         pendingBookmarkJump = nil
         if let request = resumeRequest { finishResume(request, at: nil) }
@@ -10459,14 +10473,14 @@ struct ReaderPDFView: View {
         pdfView.cancelReadingRestore(notify: false)
     }
 
-    private func readerDidNavigate(explicitPageChange: Bool = false) {
+    private func readerDidNavigate(explicitPageChange: Bool = false, wheel: Bool = false) {
         #if os(iOS)
         if pdfView.isZoomingReadingViewport {
             navigationInput.reset()
             return
         }
         #endif
-        cancelPendingPageRequest()
+        cancelPendingPageRequest(wheel: wheel)
         navigationInput.begin(at: pdfView.readingScrollPosition(fingerprint: documentFingerprint),
                               explicitPageChange: explicitPageChange)
     }
@@ -13237,19 +13251,19 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let loadOCRSelectionPages: ([Int]) async throws -> Void
     let selectsReaderWords: Bool
     let pane: ReaderPDFPaneContext?
-    let turnWithArrow: ((Bool) -> Void)?
+    let turnWithArrow: ((Bool, Bool) -> Void)?
     let pansPDF: Bool
     let bookmarkGeometry: ReaderPDFScrollGeometry?
     let zoomBook: ReaderBookGeneration?
-    let didNavigate: () -> Void
+    let didNavigate: (Bool) -> Void
 
     @MainActor
     final class Coordinator {
         weak var view: ReaderPDFNavigationView?
         var pane: ReaderPDFPaneContext?
         var zoomBook: ReaderBookGeneration?
-        var didNavigate: (() -> Void)?
-        var turnWithArrow: ((Bool) -> Void)?
+        var didNavigate: ((Bool) -> Void)?
+        var turnWithArrow: ((Bool, Bool) -> Void)?
         private var pansPDF = false
         private var bookmarkGeometry: ReaderPDFScrollGeometry?
         private var panPoint: CGPoint?
@@ -13283,8 +13297,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var annotationTrackingArea: NSTrackingArea?
         private var noteDrag: (origin: CGPoint, interaction: ReaderPDFNoteDrag, moved: Bool)?
 
-        func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
-                    turnWithArrow: ((Bool) -> Void)?,
+        func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping (Bool) -> Void,
+                    turnWithArrow: ((Bool, Bool) -> Void)?,
                     pansPDF: Bool, bookmarkGeometry: ReaderPDFScrollGeometry?) {
             self.view = view
             self.pane = pane
@@ -13379,6 +13393,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                         }
                     }
                     if handlePageKey(event) { return nil }
+                    if event.type == .scrollWheel { return handleWheel(event) ? nil : event }
                     if event.type == .leftMouseDown {
                         receive(event)
                         if handleWord(event) || handleOCRDrag(event) { return nil }
@@ -13563,7 +13578,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .leftMouseDragged:
                 guard let origin = panPoint else { return false }
                 let point = event.locationInWindow
-                view.panReadingViewport(from: origin, to: point, willNavigate: didNavigate)
+                view.panReadingViewport(from: origin, to: point) { [weak self] in self?.didNavigate?(false) }
                 panPoint = point
                 return true
             case .leftMouseUp:
@@ -13656,7 +13671,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 let point = view.convert(event.locationInWindow, from: nil)
                 if drag.moved || hypot(point.x - drag.origin.x, point.y - drag.origin.y) >= 4 {
                     updateMarkupDrag(to: point)
-                    if !drag.moved { didNavigate?() }
+                    if !drag.moved { didNavigate?(false) }
                     if markupEdgeScroll == nil { scrollMarkupDragAtEdge() }
                 }
             case .leftMouseUp:
@@ -13735,7 +13750,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 } else if hypot(point.x - down.point.x, point.y - down.point.y) >= 4 {
                     window.makeFirstResponder(view)
                     view.beginOCRDrag(anchor: down.anchor, at: point)
-                    didNavigate?()
+                    didNavigate?(false)
                 }
             case .leftMouseUp:
                 guard ocrMouseDown != nil else { return false }
@@ -13794,10 +13809,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             let directions = ReaderPageArrowKeys.directions(includesVerticalKeys: true,
                                                            spaceTurnsRight: responder is NSControl ? nil : true)
             guard let forward = directions[KeyEquivalent(character)] else { return false }
-            if !event.isARepeat {
-                pane?.activate()
-                turnWithArrow(forward)
-            }
+            pane?.activate()
+            turnWithArrow(forward, event.isARepeat)
             return true
         }
 
@@ -13840,6 +13853,20 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             return bookmarkGeometry?.corners.values.contains { $0.contains(CGPoint(x: point.x, y: top)) } == true
         }
 
+        private func handleWheel(_ event: NSEvent) -> Bool {
+            guard let view, let window = view.window, event.window === window,
+                  !view.isHiddenOrHasHiddenAncestor,
+                  view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)) else { return false }
+            if let content = window.contentView,
+               ReaderPDFOverlayRegion.Region.contains(event.locationInWindow, in: content) { return false }
+            if event.momentumPhase.isEmpty { pane?.activate() }
+            guard pane?.isReading != false, !event.modifierFlags.contains(.command) else { return false }
+            if view.pageBuffer.ignoresScrollMomentum(event) { return true }
+            guard event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0 else { return false }
+            didNavigate?(true)
+            return view.handleLimitedWheel(event)
+        }
+
         private func receive(_ event: NSEvent) {
             guard let view, let window = view.window, event.window === window,
                   !view.isHiddenOrHasHiddenAncestor else { return }
@@ -13848,7 +13875,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 guard let responder = window.firstResponder as? NSView, responder.isDescendant(of: view),
                       keys.contains(where: { String($0.character) == event.charactersIgnoringModifiers }) else { return }
                 pane?.activate()
-                didNavigate?()
+                didNavigate?(false)
                 return
             }
             if positionMouseDown && event.type == .leftMouseDragged { return }
@@ -13872,13 +13899,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 pane?.activate()
                 view.pageBuffer.cancelRequest()
                 if let parent = view.superview, view.hitTest(parent.convert(event.locationInWindow, from: nil)) is NSScroller {
-                    didNavigate?()
+                    didNavigate?(false)
                 }
             case .leftMouseDragged:
-                if pane?.isReading != false { didNavigate?() }
-            case .scrollWheel:
-                if event.momentumPhase.isEmpty { pane?.activate() }
-                if pane?.isReading != false && !event.modifierFlags.contains(.command) { didNavigate?() }
+                if pane?.isReading != false { didNavigate?(false) }
             case .rightMouseDown:
                 pane?.activate()
             default: break

@@ -320,6 +320,22 @@ struct ReaderPDFRenderingTests {
         let depth = ReaderPDFPageBuffer.predictionDepth(intervals:durations:)
         precondition(depth([], []) == 1 && depth([1, 1, 1], []) == 1)
         precondition(depth([0.13, 0.14, 0.12], []) == 2)
+        #if os(macOS)
+        precondition(depth([0.2, 0.2], []) == 2)
+        precondition(depth(Array(repeating: 1, count: 20) + [0.2, 0.2, 0.2], []) == 2)
+        let leaf = CGSize(width: 1700, height: 2400)
+        for (height, expected) in [(1300, 768), (1800, 1024), (1940, 1024)] {
+            let viewport = CGSize(width: 1700, height: CGFloat(height))
+            let edge = ReaderPDFPageBuffer.tileEdge(size: leaf, viewport: viewport)
+            precondition(edge == expected)
+            let area = CGRect(origin: .zero, size: viewport).insetBy(dx: -128, dy: -128)
+            let original = ReaderPDFRaster.tiles(size: leaf, visible: area)
+            let larger = ReaderPDFRaster.tiles(size: leaf, visible: area, edge: edge)
+            precondition(larger.count < original.count)
+            precondition(larger.reduce(CGRect.null) { $0.union($1.0) } == original.reduce(CGRect.null) { $0.union($1.0) })
+        }
+        precondition(ReaderPDFPageBuffer.tileEdge(size: leaf, viewport: CGSize(width: 900, height: 1300)) == 512)
+        #endif
         precondition(depth([0.1, 0.1, 0.1], Array(repeating: 0.5, count: 5)) == 3)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1155,6 +1171,14 @@ struct ReaderPDFRenderingTests {
                   gaps.last!, covered, visited.count, buffer.metrics.entries - entries, peak, distance / view.bounds.height)
             fflush(nil)
             guard !clock.stalled, samples == foreground, elapsed >= 30, changes > 0 else { throw CancellationError() }
+            #if os(macOS)
+            let stopped = CACurrentMediaTime()
+            while !buffer.fullResolutionVisible(in: view), CACurrentMediaTime() - stopped < 3 {
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            print("REFINE", document.pageCount, speed, buffer.previewSpreads, (CACurrentMediaTime() - stopped) * 1000)
+            guard buffer.fullResolutionVisible(in: view) else { throw CancellationError() }
+            #endif
         }
     }
     #endif
@@ -1788,7 +1812,19 @@ struct ReaderPDFRenderingTests {
         view.displaysAsBook = false
         view.autoScales = false
         view.scaleFactor = 0.35
-        window.orderFrontRegardless()
+        let builtin = CommandLine.arguments.contains("--builtin")
+        if builtin {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            let limit = ContinuousClock.now + .seconds(2)
+            while (!window.isKeyWindow || !window.occlusionState.contains(.visible)), ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try requireWindow(window.isKeyWindow && window.occlusionState.contains(.visible),
+                              "Built-in test window is not in the foreground")
+        } else {
+            window.orderFrontRegardless()
+        }
         view.layoutSubtreeIfNeeded()
         let buffer = ReaderPDFPageBuffer()
         defer { buffer.reset(); window.close() }
@@ -1971,6 +2007,98 @@ struct ReaderPDFRenderingTests {
         // A submitted B is not the rollback target until Metal confirms it.
         let middle = document.page(at: 2)!
         let distant = document.page(at: 4)!
+        // A burst can straddle both raster preparation and Metal takeover.
+        // Repeated key-downs must not displace taps or continue after key-up.
+        buffer.reset()
+        view.go(to: first)
+        let keyOpening = await buffer.presentOpening(first, in: view, viewport: nil)
+        try requireWindow(keyOpening)
+        var index = 0
+        var landed: [Int] = []
+        func step(_ forward: Bool) {
+            let next = index + (forward ? 2 : -2)
+            guard next >= 0, next < document.pageCount, let page = document.page(at: next) else { return }
+            buffer.request(page, in: view, viewport: nil) {
+                buffer.cancelRequest() // readerDidNavigate during commit
+                view.go(to: page)
+                buffer.present(page, in: view, viewport: nil)
+                landed.append(next)
+                index = next
+            }
+        }
+        func settleKey() async throws {
+            CATransaction.flush()
+            let limit = ContinuousClock.now + .seconds(5)
+            while buffer.defersPosition && ContinuousClock.now < limit { await Task.yield() }
+            try requireWindow(!buffer.defersPosition && buffer.metrics.current == nil)
+        }
+        let beforeKeys = buffer.metrics
+        for direction in [true, true, false] {
+            buffer.pageKey(direction, repeating: false, turn: step)
+            buffer.pageKey(true, repeating: true, turn: step)
+        }
+        for _ in 0..<3 {
+            try await settleKey()
+            buffer.resumePageKeys(enabled: true, turn: step)
+        }
+        try requireWindow(landed == [2, 4, 2] && !buffer.defersPosition)
+        buffer.pageKey(true, repeating: true, turn: step)
+        try await settleKey()
+        try requireWindow(landed == [2, 4, 2, 4] && buffer.metrics.total == beforeKeys.total + 4)
+        try requireWindow(buffer.metrics.cancelled == beforeKeys.cancelled && buffer.metrics.failures == beforeKeys.failures)
+        buffer.pageKey(false, repeating: false, turn: step)
+        buffer.pageKey(true, repeating: false, turn: step)
+        buffer.cancelRequest()
+        try await settleKey()
+        buffer.resumePageKeys(enabled: true) { _ in preconditionFailure("Cancelled taps leaked into the next turn") }
+        var limiter = ReaderPDFPageBuffer.ScrollLimiter()
+        guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                  wheel1: -120, wheel2: 3, wheel3: 0) else { throw CancellationError() }
+        wheel.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2)
+        guard let momentum = NSEvent(cgEvent: wheel),
+              let limited = limiter.limitedWheel(momentum, height: 600, speed: 2) else { throw CancellationError() }
+        try requireWindow(momentum.scrollingDeltaY == -120 && limited.scrollingDeltaY == -10)
+        try requireWindow(limited.scrollingDeltaX == momentum.scrollingDeltaX && limited.momentumPhase == .changed)
+        try requireWindow(buffer.ignoresScrollMomentum(momentum))
+        wheel.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 0)
+        wheel.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1)
+        guard let fresh = NSEvent(cgEvent: wheel) else { throw CancellationError() }
+        try requireWindow(!buffer.ignoresScrollMomentum(fresh) && !buffer.ignoresScrollMomentum(momentum))
+        print("PDF keyboard burst, reversal, held repeat, cancellation and wheel momentum passed.")
+        // Separate taps on a settled viewport must each advance exactly
+        // one spread. Cross the display-link idle cutoff in both directions.
+        buffer.reset()
+        view.go(to: first)
+        let reopened = await buffer.presentOpening(first, in: view, viewport: nil)
+        try requireWindow(reopened)
+        index = 0
+        let paced = buffer.metrics
+        for target in [2, 4, 6, 4, 2, 0] {
+            try await Task.sleep(for: .milliseconds(target == 6 || target == 0 ? 1450 : 800))
+            try requireWindow(!builtin || (window.isKeyWindow && window.occlusionState.contains(.visible)),
+                              "Lost the foreground during isolated page keys")
+            buffer.pageKey(target > index, repeating: false, turn: step)
+            try await settleKey()
+            try requireWindow(index == target && view.visiblePages.contains { document.index(for: $0) == target })
+        }
+        try requireWindow(buffer.metrics.total == paced.total + 6 && buffer.metrics.failures == paced.failures
+                          && buffer.metrics.cancelled == paced.cancelled)
+        print("Six isolated Mac page keys confirmed across idle gaps.")
+        // Probe two spreads back directly so the first reverse step cannot
+        // mask a cache eviction by scheduling the missing spread again.
+        for _ in 0..<2 {
+            step(true)
+            try await settleKey()
+        }
+        try requireWindow(index == 4)
+        buffer.prefetch(around: distant, in: view, viewport: nil)
+        let hitsBeforeReturn = buffer.metrics.hits
+        buffer.request(first, in: view, viewport: nil) {
+            view.go(to: first)
+            buffer.present(first, in: view, viewport: nil)
+        }
+        try await settleKey()
+        try requireWindow(buffer.metrics.hits == hitsBeforeReturn + 1, "Second trailing spread was evicted")
         for fault in ["cancel", "widget", "detach", "overlay", "modified"] {
             buffer.reset()
             view.go(to: first)

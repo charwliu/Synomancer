@@ -1114,8 +1114,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private var observesPositionScroll = false
     private var scrollFrames = ReaderPDFScrollFrames()
     private var scrollLimiter = ReaderPDFPageBuffer.ScrollLimiter()
+    #if os(iOS)
     private var lastScrollY: CGFloat?
     private var correctingScroll = false
+    #endif
     private var scrollTask: Task<Void, Never>?
     static let readingScrollCapture = Notification.Name("ReaderPDFReadingScrollCapture")
 
@@ -2903,7 +2905,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             #endif
             positionScrollView = next
             scrollLimiter = .init()
+            #if os(iOS)
             lastScrollY = next.map { positionScrollOffset(in: $0) }
+            #endif
             if let next {
                 #if os(macOS)
                 nativeVerticalIndicator = next.hasVerticalScroller
@@ -2935,8 +2939,17 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         schedulePositionUpdate()
     }
 
-    // Only govern native vertical wheel/pan input. Restore, keyboard steps,
-    // scrollbar seeks and zoom corrections establish a new baseline directly.
+    #if os(macOS)
+    func handleLimitedWheel(_ event: NSEvent) -> Bool {
+        guard displayMode.readerIsContinuous, displayDirection == .vertical,
+              readingViewportIsActive, !isFitting, pendingRestore == nil,
+              !pageBuffer.defersPosition, currentSelection == nil, let scroll = positionScrollView,
+              let limited = scrollLimiter.limitedWheel(event, height: scroll.bounds.height,
+                                                       speed: pageBuffer.scrollSpeedLimit) else { return false }
+        scroll.scrollWheel(with: limited)
+        return true
+    }
+    #else
     private func limitContinuousScroll() {
         guard !correctingScroll, let scroll = positionScrollView else { return }
         let y = positionScrollOffset(in: scroll)
@@ -2945,19 +2958,12 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         guard let previous, previous != y, displayMode.readerIsContinuous,
               displayDirection == .vertical, readingViewportIsActive, !isFitting,
               pendingRestore == nil, !pageBuffer.defersPosition, currentSelection == nil else { return }
-        #if os(macOS)
-        guard let event = NSApp.currentEvent, event.type == .scrollWheel,
-              event.window === window, !event.modifierFlags.contains(.command) else { return }
-        let clip = scroll.contentView
-        let height = clip.bounds.height
-        #else
         guard usesBufferedPageTurns, !usesStablePageTurns, !isZoomingReadingViewport,
               !isDraggingPageTurn, scroll.isDragging || scroll.isDecelerating else { return }
         let height = scroll.bounds.height
         let top = -scroll.adjustedContentInset.top
         let bottom = scroll.contentSize.height - height + scroll.adjustedContentInset.bottom
         guard previous >= top, previous <= bottom, y >= top, y <= bottom else { return }
-        #endif
         let allowed = scrollLimiter.travel(y - previous, height: height,
                                            speed: pageBuffer.scrollSpeedLimit, at: CACurrentMediaTime())
         let target = previous + allowed
@@ -2967,13 +2973,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
             lastScrollY = positionScrollOffset(in: scroll)
             correctingScroll = false
         }
-        #if os(macOS)
-        clip.scroll(to: CGPoint(x: clip.bounds.minX, y: target))
-        scroll.reflectScrolledClipView(clip)
-        #else
         scroll.bounds.origin.y = target
-        #endif
     }
+    #endif
 
     #if os(macOS)
     // PDFKit can re-enable its scrollers when a continuous row or fit is laid out.
@@ -2986,8 +2988,6 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     @objc private func positionBoundsChanged() {
-        guard !correctingScroll else { return }
-        limitContinuousScroll()
         if displayMode == .twoUpContinuous { alignSpreads() }
         schedulePositionUpdate()
     }

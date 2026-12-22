@@ -432,6 +432,7 @@ struct ReaderPageArrowKeys: ViewModifier {
     let enabled: Bool
     var spaceTurnsRight: Bool? = nil
     var includesVerticalKeys = false
+    var repeatTurn: ((Bool) -> Void)? = nil
     let turn: (Bool) -> Void
     @FocusState private var focused: Bool
 
@@ -456,7 +457,7 @@ struct ReaderPageArrowKeys: ViewModifier {
             .onKeyPress(keys: Set(keys.keys), phases: [.down, .repeat]) { press in
                 guard enabled, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
                       let forward = keys[press.key] else { return .ignored }
-                if press.phase == .down { turn(forward) }
+                if press.phase == .down { turn(forward) } else { repeatTurn?(forward) }
                 return .handled
             }
             .onChange(of: enabled, initial: true) { _, active in focused = active }

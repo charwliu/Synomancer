@@ -755,6 +755,16 @@ final class ReaderPDFMetalCanvas {
         finish(false)
     }
 
+    #if os(macOS)
+    func retryDiscard(in window: ReaderPDFWindow) -> Bool {
+        guard discarded, !retired, result == nil, layer.superlayer != nil,
+              presenter.idle(in: window) else { return false }
+        discarded = false
+        missedPresentation = false
+        return true
+    }
+    #endif
+
     func display(_ patches: [Patch], release: @escaping @MainActor () -> Void) async -> Bool {
         await withCheckedContinuation { continuation in
             result = continuation
