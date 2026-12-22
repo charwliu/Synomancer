@@ -1,6 +1,7 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "PARA" : {},
     "[%lld] %@ · %@" : {
       "localizations" : {
         "en" : {
@@ -74,11 +75,16 @@
     "This Qwen3-TTS model needs more memory than is currently available. Choose 8-bit weights, a smaller CustomVoice model, or Native." : {},
     "上一处" : {},
     "下一处" : {},
+    "书库目录暂不可用，请稍后重试。" : {},
+    "书籍" : {},
+    "书籍、待登记文件、笔记和翻译分别存放在 Books、Inbox、Notes 和 Translations。" : {},
     "停止当前操作" : {},
     "取消本机接收？已接收译段将保留，Mac 任务继续独立运行。" : {},
     "取消标记" : {},
     "另存未校对 LaTeX 工程…" : {},
+    "同步目录" : {},
     "在代码任务中打开草稿" : {},
+    "在此设备上选择并授权同一目录…" : {},
     "导出补全结果…" : {},
     "导出请求（含术语表和底本摘要）…" : {},
     "尚无任务" : {},
@@ -92,6 +98,8 @@
     "接收" : {},
     "接收或续接 Mac 译稿…" : {},
     "接收整书翻译请求…" : {},
+    "文件 → 在我的 iPad 上 → Synomancer" : {},
+    "暂时无法读取「文件 → 在我的 iPad 上 → Synomancer」。" : {},
     "本机已有 %lld 段，文件含前 %lld 段。只追加通过核对的新译段。文件未签名，请确认来源可信。" : {
       "localizations" : {
         "en" : {
@@ -125,8 +133,12 @@
     },
     "精确模式重排字形，移除批注和外链，目录改用页码。复杂裁切与透明组所在页的图形会转成位图。图片和 Form 按每次绘制单独删改，其他位置的副本仍会保留。" : {},
     "请在 Mac 设置中选择含本地模型的目录，再重新打开接力窗口。" : {},
+    "请在设置中检查书库的存储位置。" : {},
+    "请在设置中选择工作目录。" : {},
     "运行补全" : {},
     "选择交付目录并编译…" : {},
+    "选择分组" : {},
+    "选择知识库" : {},
     "附带 Mac 交付 PDF 的摘要，打开时需选择匹配的文件。" : {},
     "Turn on iCloud Drive for Synomancer to sync book files." : {
       "localizations" : {
@@ -298,6 +310,7 @@
       }
     },
     "%@ · Swift + MLX · 本地 HF_HOME" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -434,6 +447,7 @@
       }
     },
     "%lld Open Books" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "variations" : {
@@ -644,6 +658,7 @@
       }
     },
     "Access this library on your Mac and iPad when both use the same Apple Account." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -695,9 +710,6 @@
           }
         }
       }
-    },
-    "Add Handwritten Signature" : {
-
     },
     "Add Note" : {
       "localizations" : {
@@ -1061,9 +1073,6 @@
         }
       }
     },
-    "API Key" : {
-
-    },
     "API Key (optional for compatible servers)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1073,9 +1082,6 @@
           }
         }
       }
-    },
-    "API Models" : {
-
     },
     "App" : {
       "localizations" : {
@@ -1137,10 +1143,8 @@
         }
       }
     },
-    "Apply Gemini Settings" : {
-
-    },
     "Apply OpenAI Services" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1873,6 +1877,7 @@
       }
     },
     "Change Folder…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2054,6 +2059,7 @@
       }
     },
     "Choose a folder in iCloud Drive to read its books in place." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2158,6 +2164,7 @@
       }
     },
     "Choose Another Folder" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2166,9 +2173,6 @@
           }
         }
       }
-    },
-    "Choose Another PDF" : {
-
     },
     "Choose Another PDF…" : {
       "localizations" : {
@@ -2217,6 +2221,7 @@
       }
     },
     "Choose Folder" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2263,6 +2268,7 @@
       }
     },
     "Choose Writable Folder…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2523,9 +2529,6 @@
           }
         }
       }
-    },
-    "Close Right Pane" : {
-
     },
     "Close Tab" : {
       "localizations" : {
@@ -3990,6 +3993,7 @@
       }
     },
     "Disconnect Folder" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4296,6 +4300,7 @@
       }
     },
     "Each service has its own models and Keychain credentials, even when Base URLs match. Changing a URL loads only that service’s key for the destination. Removing a service and applying deletes its saved keys; existing conversations remain." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4382,6 +4387,7 @@
       }
     },
     "Edit Markdown files in another app or with a script" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4524,9 +4530,6 @@
           }
         }
       }
-    },
-    "Enable Gemini models" : {
-
     },
     "Enable iCloud Library to download this PDF." : {
       "localizations" : {
@@ -5115,6 +5118,7 @@
       }
     },
     "Flash-Next 专家缓存：%lld GiB" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5131,6 +5135,7 @@
       }
     },
     "FLUX.1 建议从 1.1 开始；较高强度可能导致模糊。每步增加一次去噪计算。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5147,6 +5152,7 @@
       }
     },
     "FLUX.1-dev 文生图 · 默认 28 步、Guidance 3.5" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5163,6 +5169,7 @@
       }
     },
     "FLUX.2 Klein 9B · 文生图和参考图编辑 · 默认 4 步" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5179,6 +5186,7 @@
       }
     },
     "FLUX.2-dev · 文生图和参考图编辑 · 默认 28 步、Guidance 4" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5193,12 +5201,6 @@
           }
         }
       }
-    },
-    "Focus Left Pane" : {
-
-    },
-    "Focus Right Pane" : {
-
     },
     "Folder" : {
       "localizations" : {
@@ -5277,6 +5279,7 @@
       }
     },
     "Gemini" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -5426,9 +5429,6 @@
         }
       }
     },
-    "Get a Gemini API key" : {
-
-    },
     "Get an OpenAI API key" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5450,6 +5450,7 @@
       }
     },
     "GitHub" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -5715,6 +5716,7 @@
       }
     },
     "Guidance %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -5781,6 +5783,7 @@
       }
     },
     "HF_HOME 中尚未找到 Qwen-Image-2.1-Fun-Controlnet-Union 权重。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5797,6 +5800,7 @@
       }
     },
     "HF_HOME 中尚未找到 RealESRGAN_x4plus 超分模型。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -6398,9 +6402,6 @@
         }
       }
     },
-    "Keep temperature disabled for models that do not support it." : {
-
-    },
     "Keyboard shortcut" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6504,9 +6505,6 @@
           }
         }
       }
-    },
-    "Left pane, %@" : {
-
     },
     "Letter Spacing" : {
       "localizations" : {
@@ -6809,6 +6807,7 @@
       }
     },
     "Local MLX API" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -6835,6 +6834,7 @@
       }
     },
     "Local Qwen3-TTS 1.7B" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -6865,6 +6865,7 @@
       }
     },
     "Local voice input — Qwen3-ASR 1.7B" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -6987,6 +6988,7 @@
       }
     },
     "Markdown Folder" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7266,6 +7268,7 @@
       }
     },
     "Model selections remain drafts until Apply or Save." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7443,6 +7446,7 @@
       }
     },
     "MTP can produce a different continuation from ordinary greedy generation. Turn it off when exact reproducibility matters." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7453,6 +7457,7 @@
       }
     },
     "MTP uses a compatible Qwen model’s local draft weights at temperature 0. Other models and temperatures use ordinary generation. Completion shortcuts and API requests keep their own temperature." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7473,6 +7478,7 @@
       }
     },
     "Muse Glimmer 30B MXFP8 · Native" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7747,6 +7753,7 @@
       }
     },
     "No chat model found. Choose HF_HOME or configure OpenAI or Gemini." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7757,6 +7764,7 @@
       }
     },
     "No chat model is available. Choose HF_HOME for local MLX or configure Gemini in Settings." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -8002,9 +8010,6 @@
           }
         }
       }
-    },
-    "No PDFs Found" : {
-
     },
     "No readable book text. Download the book, unlock it or recognize scanned pages, then check coverage again." : {
       "localizations" : {
@@ -8979,9 +8984,6 @@
         }
       }
     },
-    "Page Removed" : {
-
-    },
     "Page Removed · %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9577,6 +9579,7 @@
       }
     },
     "Preparing Qwen3-ASR 1.7B from HF_HOME" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -9807,6 +9810,7 @@
       }
     },
     "Qwen3-ASR 1.7B" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -9899,6 +9903,7 @@
       }
     },
     "Reader" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -10251,9 +10256,6 @@
           }
         }
       }
-    },
-    "Redo Annotation" : {
-
     },
     "Redo PDF Edit" : {
       "localizations" : {
@@ -10871,9 +10873,6 @@
         }
       }
     },
-    "Right pane, %@" : {
-
-    },
     "Root Folder" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11176,6 +11175,7 @@
       }
     },
     "Search in PDF" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -11414,9 +11414,6 @@
         }
       }
     },
-    "Select text generation models to add to the chat menu." : {
-
-    },
     "Select text in the book first." : {
       "localizations" : {
         "zh-Hans" : {
@@ -11456,9 +11453,6 @@
           }
         }
       }
-    },
-    "Selecting a Gemini model sends conversation text to Google Gemini. Local MLX remains available." : {
-
     },
     "Selecting a model sends conversation text and this service’s key to its configured endpoint. Only use services you trust." : {
       "localizations" : {
@@ -11572,6 +11566,7 @@
       }
     },
     "Serve local MLX text models to OpenAI-compatible clients on this Mac." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -11817,9 +11812,6 @@
           }
         }
       }
-    },
-    "Show Search" : {
-
     },
     "Show Token" : {
       "localizations" : {
@@ -12537,9 +12529,6 @@
           }
         }
       }
-    },
-    "The API key is saved in Keychain. Model availability depends on your API account; choose a model that supports text generation." : {
-
     },
     "The attachment does not match the saved file." : {
       "localizations" : {
@@ -13701,9 +13690,6 @@
         }
       }
     },
-    "Undo Annotation" : {
-
-    },
     "Undo PDF Edit" : {
       "localizations" : {
         "zh-Hans" : {
@@ -14038,6 +14024,7 @@
       }
     },
     "Use Temperature 0 for MTP" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -14114,6 +14101,7 @@
       }
     },
     "Uses the shared HF_HOME cache. BF16 decoder weights are quantized to 4bit in memory; cached files stay unchanged." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -14219,6 +14207,7 @@
       }
     },
     "View Settings" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -14275,6 +14264,7 @@
       }
     },
     "Waiting for Original Upload" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -14462,6 +14452,7 @@
       }
     },
     "下次请求生效。0 表示不保留专家缓存；较大的缓存通常更快。此预算不包含基础权重、上下文、视觉模型和系统文件缓存。PLE 查找表始终按需读取。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14606,6 +14597,7 @@
       }
     },
     "使用参考照片" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14654,6 +14646,7 @@
       }
     },
     "保存控制图…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14734,6 +14727,7 @@
       }
     },
     "启用控制图后按结构生成照片；参考照片用于提取深度或姿态。提示词请描述完整目标画面。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14852,6 +14846,7 @@
       }
     },
     "当前 FLUX.2 模型不支持独立负面提示词，请在描述中写明期望的画面特征。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14868,6 +14863,7 @@
       }
     },
     "当前系统或设备不支持 Apple 图片超分，请选择 RealESRGAN。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14928,6 +14924,7 @@
       }
     },
     "按控制图生成" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14944,6 +14941,7 @@
       }
     },
     "控制图处理" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14960,6 +14958,7 @@
       }
     },
     "控制强度 %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -14976,6 +14975,7 @@
       }
     },
     "控制结束 %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15088,6 +15088,7 @@
       }
     },
     "本地生成速度，不含加载和提示词处理；生成中为估算值，完成后为引擎统计值。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15152,6 +15153,7 @@
       }
     },
     "深度提取需要 HF_HOME 中的 apple/coreml-depth-anything-v2-small 模型。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15216,6 +15218,7 @@
       }
     },
     "移除控制图" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15280,6 +15283,7 @@
       }
     },
     "聊天、图像、ASR 和 TTS 共用此缓存。选择一次文件夹以授予访问权限；支持 huggingface 或 hub 根目录。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15462,6 +15466,7 @@
       }
     },
     "选择控制图或照片…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15526,6 +15531,7 @@
       }
     },
     "默认下载模型文件；已知 FLUX 仓库只下载分组件，避免重复整包。完成的文件会复用，中断可继续下载。模型需与 App 支持的格式兼容。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15568,6 +15574,7 @@
       }
     },
     "%@ - Selected Pages.pdf" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16110,6 +16117,7 @@
       }
     },
     "All Pages" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16150,6 +16158,7 @@
       }
     },
     "Annotated" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16590,6 +16599,7 @@
       }
     },
     "Choose the same Synomancer folder in iCloud Drive on each device to sync book files." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -17626,6 +17636,7 @@
       }
     },
     "Highlight Links While Reading" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -17696,6 +17707,7 @@
       }
     },
     "Indent" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -18074,6 +18086,7 @@
       }
     },
     "Move Down" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -18094,6 +18107,7 @@
       }
     },
     "Move Up" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -18214,6 +18228,7 @@
       }
     },
     "No Annotated Pages" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -18474,6 +18489,7 @@
       }
     },
     "Outdent" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -18494,6 +18510,7 @@
       }
     },
     "Outline Entry" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -18610,6 +18627,7 @@
       }
     },
     "Pages to Show" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -18790,6 +18808,7 @@
       }
     },
     "Point to Current Page" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -19026,6 +19045,7 @@
       }
     },
     "Remove Outline Entry" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -19086,6 +19106,7 @@
       }
     },
     "Rename Outline Entry" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -19096,6 +19117,7 @@
       }
     },
     "Reopen Synomancer to apply the language change." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -20352,6 +20374,7 @@
       }
     },
     "Work Directory" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -20362,6 +20385,7 @@
       }
     },
     "X" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -20372,6 +20396,7 @@
       }
     },
     "Y" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -20494,6 +20519,7 @@
       }
     },
     "to %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -22808,6 +22834,7 @@
       }
     },
     "切换目录" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -24360,6 +24387,7 @@
       }
     },
     "在设置中选择工作目录后，新书将收进工作目录下的 Inbox。" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -25928,6 +25956,7 @@
       }
     },
     "思考中…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -27112,6 +27141,7 @@
       }
     },
     "新建知识库" : {
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
