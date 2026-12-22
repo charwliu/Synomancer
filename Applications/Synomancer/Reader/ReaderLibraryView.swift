@@ -392,6 +392,9 @@ struct ReaderLibraryView: View {
     @State private var bookAuthor = ""
     @State private var showingSync = false
     @State private var showingBackup = false
+#if os(iOS)
+    @State private var showingMyFiles = false
+#endif
     @State private var shelfDrafts = ReaderShelfDrafts()
     @State private var knowledgeID: UUID?
     @State private var creatingKnowledge = false
@@ -981,6 +984,9 @@ struct ReaderLibraryView: View {
     private var librarySheets: some View {
         readerContent.readerPresentationBoundary()
 #if os(iOS)
+        .sheet(isPresented: $showingMyFiles) {
+            NavigationStack { MyFilesView() }
+        }
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
         .sheet(item: $journalBook) { book in
@@ -1293,6 +1299,14 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private var libraryRows: some View {
+#if os(iOS)
+        if ReaderLibrary.usesFixedIPadWorkDirectory {
+            ReaderWorkspaceSidebarRow(selected: showingMyFiles, action: { showingMyFiles = true }) {
+                Label("My Files", systemImage: "folder")
+            }
+            .accessibilityIdentifier("ReaderMyFiles")
+        }
+#endif
         shelf("All Books", icon: "books.vertical", tag: .all)
         DisclosureGroup(isExpanded: $bookFoldersExpanded) {
             shelf("主目录", icon: "folder", tag: .bookFolder(nil))

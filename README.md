@@ -102,6 +102,8 @@ xcodebuild -project Synomancer-iPad.xcodeproj -scheme Synomancer-Release \
 
 构建产物位于 `.build/DerivedData/iPad/Build/Products/Release-iphoneos/Synomancer.app`。构建可安装的版本时，去掉 `CODE_SIGNING_ALLOWED=NO`，并在本机的 `Configurations/Signing.local.xcconfig` 中设置 `DEVELOPMENT_TEAM`。
 
+在可安装的 iPad 构建中，主 App 和 `com.synomancer.notebook.MyFilesProvider` 扩展的签名配置都需包含 App Group `group.com.synomancer.notebook.myfiles`。首次启动 Synomancer 后，在阅读器侧栏打开 My Files。通过该页面导入的文件也会出现在系统「文件 → 位置 → Synomancer」；如侧栏隐藏该位置，可在「文件 → 浏览 → 编辑」启用。「在我的 iPad 上 → Synomancer」下的沙盒 `Documents` 继续作为本机阅读工作目录。
+
 ## 初次使用
 
 1. 在设置 → Models → Hugging Face 中选择 **HF_HOME** 并授权访问。

@@ -107,6 +107,14 @@ struct SynomancerApp: App {
 #elseif os(iOS)
         WindowGroup(id: ReaderWindow.libraryID, for: UUID.self) { $id in
             ReaderWorkspaceScene()
+                .task {
+                    guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+                    do {
+                        try await MyFilesLocation.register()
+                    } catch {
+                        NSLog("Synomancer My Files: %@", error.localizedDescription)
+                    }
+                }
                 .onAppear {
                     if UIDevice.current.userInterfaceIdiom == .pad, id != ReaderWindow.libraryWorkspaceID {
                         id = ReaderWindow.libraryWorkspaceID

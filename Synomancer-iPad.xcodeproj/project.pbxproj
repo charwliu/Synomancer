@@ -18,7 +18,20 @@
 		01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FEE2C92CBBB00267DCC /* Alamofire */; };
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
 		A50000000000000000000012 /* Qwen3TTS in Frameworks */ = {isa = PBXBuildFile; productRef = A50000000000000000000011 /* Qwen3TTS */; };
+		A70000000000000000000005 /* MyFilesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000003 /* MyFilesProvider.swift */; };
+		A70000000000000000000006 /* MyFilesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000004 /* MyFilesStore.swift */; };
+		A70000000000000000000007 /* MyFilesProvider.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A70000000000000000000002 /* MyFilesProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A7000000000000000000000B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0169ABA02C7C249D00F166DA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A70000000000000000000001;
+			remoteInfo = MyFilesProvider;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
 		01198C022C92AF4C00BA8CA3 /* Embed Frameworks */ = {
@@ -31,6 +44,15 @@
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A70000000000000000000008 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (A70000000000000000000007 /* MyFilesProvider.appex in Embed App Extensions */, );
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -38,6 +60,9 @@
 		01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Synomancer-Info.plist"; sourceTree = "<group>"; };
 		A60000000000000000000001 /* Project.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Project.xcconfig; path = Configurations/Project.xcconfig; sourceTree = SOURCE_ROOT; };
 		A60000000000000000000002 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = App.xcconfig; path = Configurations/App.xcconfig; sourceTree = SOURCE_ROOT; };
+		A70000000000000000000002 /* MyFilesProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyFilesProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A70000000000000000000003 /* MyFilesProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MyFilesProvider.swift; path = Extensions/MyFilesProvider/MyFilesProvider.swift; sourceTree = SOURCE_ROOT; };
+		A70000000000000000000004 /* MyFilesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MyFilesStore.swift; path = Applications/Synomancer/Reader/MyFilesStore.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -105,6 +130,7 @@
 			isa = PBXGroup;
 			children = (
 				01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */,
+				A70000000000000000000003 /* MyFilesProvider.swift */,
 				01C628872C927A3D0009E8A0 /* Applications */,
 				01C627AC2C9279660009E8A0 /* Libraries */,
 				A60000000000000000000001 /* Project.xcconfig */,
@@ -118,6 +144,7 @@
 			isa = PBXGroup;
 			children = (
 				01198B852C92A5E600BA8CA3 /* Synomancer.app */,
+				A70000000000000000000002 /* MyFilesProvider.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -148,10 +175,12 @@
 				01198B822C92A5E600BA8CA3 /* Frameworks */,
 				01198B832C92A5E600BA8CA3 /* Resources */,
 				01198C022C92AF4C00BA8CA3 /* Embed Frameworks */,
+				A70000000000000000000008 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A7000000000000000000000A /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				01198B862C92A5E600BA8CA3 /* Synomancer */,
@@ -173,6 +202,17 @@
 			productName = Synomancer;
 			productReference = 01198B852C92A5E600BA8CA3 /* Synomancer.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A70000000000000000000001 /* MyFilesProvider */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A7000000000000000000000C /* Build configuration list for PBXNativeTarget "MyFilesProvider" */;
+			buildPhases = (A70000000000000000000009 /* Sources */, );
+			buildRules = ();
+			dependencies = ();
+			name = MyFilesProvider;
+			productName = MyFilesProvider;
+			productReference = A70000000000000000000002 /* MyFilesProvider.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -228,6 +268,7 @@
 			projectRoot = "";
 			targets = (
 				01198B842C92A5E600BA8CA3 /* Synomancer */,
+				A70000000000000000000001 /* MyFilesProvider */,
 			);
 		};
 /* End PBXProject section */
@@ -250,7 +291,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A70000000000000000000009 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A70000000000000000000005 /* MyFilesProvider.swift in Sources */, A70000000000000000000006 /* MyFilesStore.swift in Sources */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A7000000000000000000000A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A70000000000000000000001 /* MyFilesProvider */;
+			targetProxy = A7000000000000000000000B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		01198B942C92A5E600BA8CA3 /* Debug */ = {
@@ -321,6 +376,46 @@
 			};
 			name = Release;
 		};
+		A7000000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/MyFilesProvider/MyFilesProvider.entitlements;
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				INFOPLIST_FILE = Extensions/MyFilesProvider/Info.plist;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.MyFilesProvider;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_INTEROP_MODE = objc;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A7000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/MyFilesProvider/MyFilesProvider.entitlements;
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				INFOPLIST_FILE = Extensions/MyFilesProvider/Info.plist;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.MyFilesProvider;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_INTEROP_MODE = objc;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -339,6 +434,12 @@
 				0169ABCB2C7C249E00F166DA /* Debug */,
 				0169ABCC2C7C249E00F166DA /* Release */,
 			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A7000000000000000000000C /* Build configuration list for PBXNativeTarget "MyFilesProvider" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A7000000000000000000000D /* Debug */, A7000000000000000000000E /* Release */, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
