@@ -52,6 +52,44 @@ func checkMVG(_ snapshot: any EBookPageSnapshot, adapter: any EBookPageRecording
 }
 #endif
 
+// Compile as a host without access to the package's internal layout nodes.
+func checkReadingExtensions(book: any EBookPublication, session: any EBookPaginationSession,
+                            page: any EBookPage, range: EBookRange, point: CGPoint) async throws {
+    if let routes = book as? any EBookRegionNavigating,
+       let paging = session as? any EBookRegionPaging {
+        _ = try await routes.region(in: .pageList, at: [0])
+        _ = try await routes.region(for: "sheet.svg#xywh=0,0,10,20", from: 0)
+        _ = try await paging.region(at: point, on: page.id, layout: page.layoutID)
+        if let address = try await routes.regionRoutes().first?.children.first?.address {
+            let target = try await routes.destination(at: address)
+            let unit = try await paging.displayUnit(for: target)
+            _ = unit.readingLeaves.map(\.anchor)
+        }
+    }
+    if let visible = session as? any EBookVisiblePositioning {
+        _ = try await visible.visibleAnchor(on: page.id, layout: page.layoutID,
+                                            in: page.bounds, preferredSpine: nil)
+    }
+    if let projection = book as? any EBookTextProjection {
+        for fragment in try await projection.fragments(in: range) {
+            for source in fragment.ranges { _ = try await book.text(in: source) }
+        }
+    }
+    guard let objects = session as? any EBookObjectProviding else { return }
+    for hit in page.interaction.hits(at: point) {
+        switch hit {
+        case .formula(let id), .table(let id):
+            let object = try await objects.object(id: id, on: page.id, layout: page.layoutID)
+            let full = object.page
+            let revision = EBookRevision(content: full.contentRevision, layout: full.layoutID,
+                                         appearance: 0, overlay: 0)
+            let options = EBookRenderOptions(viewport: .init(crop: full.bounds))
+            _ = try await session.prepare(EBookRenderRequest(page: full, revision: revision, options: options))
+        default: continue
+        }
+    }
+}
+
 func checkReader<Opening: EBookOpening>(_ reader: Opening.Type, file: URL,
                                         anchor: EBookLocator) async throws {
     let book = try await reader.open(file)
@@ -174,7 +212,49 @@ enum ContractChecks {
         }
     }
 
+    static func checkRegions() throws {
+        let address = try EBookRegionAddress(revision: "r", document: "nav.xhtml",
+                                             path: [1, 0, 2], mode: .detail)
+        let encoded = try JSONEncoder().encode(address)
+        let restored = try JSONDecoder().decode(EBookRegionAddress.self, from: encoded)
+        precondition(address == restored)
+        let panel = try EBookRegionAddress(revision: "r", document: "nav.xhtml",
+                                           path: address.path, mode: .panel)
+        precondition(panel != restored)
+        for path in [[], [0], [0, -1]] {
+            reject(.invalidLocator) {
+                _ = try EBookRegionAddress(revision: "r", document: "nav.xhtml", path: path, mode: .panel)
+            }
+        }
+        let invalid = Data(#"{"revision":"r","document":"nav.xhtml","path":[-1,0],"mode":"panel"}"#.utf8)
+        reject(.invalidLocator) { _ = try JSONDecoder().decode(EBookRegionAddress.self, from: invalid) }
+
+        func region(_ spine: Int, revision: String = "r", rendition: EBookRendition = .epub,
+                    bounds: CGRect = CGRect(x: 0.1, y: 0.2, width: 0.6, height: 0.5)) throws -> EBookRegionTarget {
+            let anchor = try EBookLocator(revision: revision, rendition: rendition, spineID: "p\(spine)",
+                                          location: .fixed(spine: spine, normalized: .init(x: 0.5, y: 0.5)))
+            return try EBookRegionTarget(anchor: anchor, normalizedBounds: bounds)
+        }
+        let first = try region(2)
+        let pair = try EBookRegionDestination(primary: first, companion: region(1))
+        precondition(pair.primary.anchor.spine == 2 && pair.companion?.anchor.spine == 1)
+        for other in try [first, region(4), region(1, revision: "other"), region(1, rendition: .kf8)] {
+            reject(.invalidLocator) { _ = try EBookRegionDestination(primary: first, companion: other) }
+        }
+        for bounds in [CGRect.zero, .infinite, CGRect(x: 0, y: 0, width: 1.1, height: 1),
+                       CGRect(x: 0.5, y: 0.5, width: -0.25, height: 0.25)] {
+            reject(.invalidLocator) { _ = try region(0, bounds: bounds) }
+        }
+        let text = try EBookLocator(revision: "r", rendition: .epub, spineID: "s",
+                                    location: .text(spine: 0, utf16: 0, affinity: .downstream))
+        reject(.invalidLocator) {
+            _ = try EBookRegionTarget(anchor: text, normalizedBounds: first.normalizedBounds)
+        }
+        print("Region address, bounds and paired target checks passed")
+    }
+
     static func main() async throws {
+        try checkRegions()
         let samples: [(EBookRendition, EBookSourcePoint?)] = [
             (.epub, .epub(cfi: "epubcfi(/6/4!/4/2:8)", fragment: "intro")),
             (.kf8, .kf8(originalByte: 203, fragmentID: nil, byteInPart: 1)),

@@ -46,6 +46,25 @@ SwiftPM 提供组合产品 SwiftEBook、两个绘制产品和统一入口，格�
 
 **宿主所有权**　[EBookSession](../../Applications/Synomancer/Reader/EBookSession.swift) 持有书库身份、文件授权、同步、Handoff、AI、朗读、搜索索引、标记持久化和阅读历史。[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 与阅读窗口处理手势、视口变换、单双页选择、卷页、页眉及书签按钮。包输出正文、链接、书签叶位置、无障碍语义和选择几何。宿主决定呈现、保存和交互，不能把 SwiftUI、SwiftData、ReaderBook 或应用主题传入包内。
 
+### 专题规范
+
+下表细化包的行为约束。公开 Swift 声明、存储兼容和依赖方向以本文为准。专题中的设备记录来自原 Synomancer 阅读器，表示需要复现的行为。书库与文件授权、窗口交互、历史提交、索引存储和同步仍由宿主负责。专题中涉及这些行为的用例作为集成验收条件。
+
+| 专题 | 内容 |
+| --- | --- |
+| [出版物与原文映射](docs/PublicationCore.md) | 统一输入、资源隔离与逻辑文本边界 |
+| [EPUB 容器与导航](docs/EPUB.md) | 独立补齐导航列表，验证书脊资源和替代链 |
+| [Kindle 与 MOBI 原件](docs/Kindle.md) | 选择正文分支、字节映射和固定版式 |
+| [样式与层叠](docs/CSS.md) | 选择器、媒体条件、继承和固定页可见性 |
+| [分页与连续阅读](docs/Layout.md) | 按阅读方向续排、跨章拼接、表格和浮图 |
+| [文字与注音](docs/Typography.md) | 竖排、基字与读音映射、跨章选区 |
+| [数学公式与嵌入对象](docs/MathML.md) | 行内度量、整块分页与完整对象浏览 |
+| [固定版式](docs/FixedLayout.md) | 表格网格、定位盒、层叠和图形锚点 |
+| [书内 SVG](docs/SVG.md) | 图形与文字解析、合成效果和命中几何 |
+| [原文定位与区域导览](docs/Navigation.md) | 定位单位、引文恢复、面板路线和配对目标 |
+| [页面绘制与命中](docs/Rendering.md) | 快照、裁切、图层顺序和后端验收 |
+| [迁移与回归验收](docs/Validation.md) | 基准样本、异常输入、平台差异与切换条件 |
+
 ### 现有共享依赖的拆法
 
 - [现有格式分发](../../Applications/Synomancer/Reader/EPUBPackage.swift) 中的 openReflow、openKindle 移入 SwiftEBook。宿主只处理授权、书库记录与错误展示。将 ReaderReflowPublication 的书脊、资源与导航类型从 EPUBPackage 解嵌到 PublicationCore。KF8 和 MOBI6 直接实现统一的源协议。
@@ -542,6 +561,123 @@ public extension EBookRenderRequest {
 
 系统上下文的初始变换已包含设备像素比例。MVG 使用 pageToPixels = Scale(pixelsPerPoint) × pageToViewport，平移项也乘一次。canvas 为视口尺寸乘像素比例后向上取整，转换为 Int 前校验范围。脏区先扩展效果边界再变换，最小端向下、最大端向上取整，与 canvas 相交。命中时减去宿主窗口偏移，逆变换一次并检查裁切，禁止再次减去列偏移或重复乘屏幕比例。
 
+### 2.4 导览、嵌入对象与可见原文
+
+以下细化协议按能力转换，不增加既有协议的必选成员。默认实现支持对应内容时必须提供能力，缺失时宿主可继续使用原阅读路径，不得把缺失误判为空目录或空正文。导览和文本投影由出版物提供，定位与对象查询由窗口分页会话提供。
+
+```swift
+// Module: SwiftEBook
+public struct EBookRegionAddress: Hashable, Sendable, Codable {
+    public enum Mode: String, Codable, Sendable { case panel, detail }
+    public let revision: String
+    public let document: String
+    public let path: [Int]
+    public let mode: Mode
+
+    public init(revision: String, document: String, path: [Int], mode: Mode) throws {
+        guard !revision.isEmpty, !document.isEmpty, path.count >= 2,
+              path.allSatisfy({ $0 >= 0 }) else { throw EBookError.invalidLocator }
+        self.revision = revision
+        self.document = document
+        self.path = path
+        self.mode = mode
+    }
+
+    private enum CodingKeys: String, CodingKey { case revision, document, path, mode }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(revision: c.decode(String.self, forKey: .revision),
+                      document: c.decode(String.self, forKey: .document),
+                      path: c.decode([Int].self, forKey: .path),
+                      mode: c.decode(Mode.self, forKey: .mode))
+    }
+}
+
+public struct EBookRegionTarget: Sendable {
+    public let anchor: EBookLocator
+    public let normalizedBounds: CGRect
+    public init(anchor: EBookLocator, normalizedBounds rect: CGRect) throws {
+        guard anchor.normalized != nil,
+              rect.size.width > 0, rect.size.height > 0,
+              rect.minX >= 0, rect.minY >= 0, rect.maxX <= 1, rect.maxY <= 1
+        else { throw EBookError.invalidLocator }
+        self.anchor = anchor
+        self.normalizedBounds = rect
+    }
+}
+
+public struct EBookRegionDestination: Sendable {
+    public let primary: EBookRegionTarget
+    public let companion: EBookRegionTarget?
+    public init(primary: EBookRegionTarget, companion: EBookRegionTarget? = nil) throws {
+        if let other = companion?.anchor {
+            let first = primary.anchor
+            guard first.revision == other.revision, first.rendition == other.rendition,
+                  first.spineID != other.spineID, abs(first.spine - other.spine) == 1
+            else { throw EBookError.invalidLocator }
+        }
+        self.primary = primary
+        self.companion = companion
+    }
+}
+
+public protocol EBookRegionNode: Sendable {
+    var title: String { get }
+    var address: EBookRegionAddress? { get }
+    var children: [any EBookRegionNode] { get }
+}
+
+public protocol EBookRegionNavigating: EBookPublication {
+    func region(in list: PublicationNavigation, at path: [Int]) async throws -> EBookRegionDestination?
+    func regionRoutes() async throws -> [any EBookRegionNode]
+    func destination(at address: EBookRegionAddress) async throws -> EBookRegionDestination
+    func region(for href: String, from spine: Int) async throws -> EBookRegionDestination?
+}
+
+public protocol EBookRegionPaging: EBookPaginationSession {
+    func region(at point: CGPoint, on page: EBookPageID, layout: UUID) async throws -> EBookRegionDestination?
+    func displayUnit(for destination: EBookRegionDestination) async throws -> any EBookDisplayUnit
+}
+
+public enum EBookObjectKind: Sendable { case formula, table }
+public protocol EBookEmbeddedObject: Sendable {
+    var id: UUID { get }
+    var kind: EBookObjectKind { get }
+    var anchor: EBookLocator { get }
+    var ranges: [EBookRange] { get }
+    var alternativeText: String? { get }
+    var page: any EBookPage { get }
+}
+
+public protocol EBookObjectProviding: EBookPaginationSession {
+    func object(id: UUID, on page: EBookPageID, layout: UUID) async throws -> any EBookEmbeddedObject
+}
+
+public enum EBookTextRole: Sendable { case body, ruby, alternative }
+public protocol EBookTextFragment: Sendable {
+    var role: EBookTextRole { get }
+    var text: String { get }
+    var ranges: [EBookRange] { get }
+}
+
+public protocol EBookTextProjection: EBookPublication {
+    func fragments(in range: EBookRange) async throws -> [any EBookTextFragment]
+}
+
+public protocol EBookVisiblePositioning: EBookPaginationSession {
+    func visibleAnchor(on page: EBookPageID, layout: UUID, in visibleRect: CGRect,
+                       preferredSpine: Int?) async throws -> EBookLocator?
+}
+```
+
+**导览**　[路线树](docs/Navigation.md)按书稿顺序返回，每条路线的根及纯分组没有地址。path 由零基路线序号和至少一级原始条目序号组成，保留失效项的序号。panel 使用顶层顺序，detail 使用同一路线最深可选项的深度优先顺序。模式是恢复状态，宿主按进入方式构造地址。document 是规范化包内文档标识，禁止用作文件系统路径。解码后仍须按当前书、修订和路线重验。修订不同抛 staleRevision，无效条目抛 anchorNotFound，直接访问失败不移动，顺读有界跳过。地址作为宿主独立扩展字段保存，Locator V1 的键及编码不变。
+
+**区域与书叶**　非区域链接返回 nil，无效区域抛 invalidLocator。矩形、圆、多边形和图形引用先在原页求可见交集，空交集无效。目标只公开裁切后的归一化外接框，精确命中沿用原图形。配对要求同版相邻固定书脊项，displayUnit 复核文件身份与左右页声明，单页偏好下也可临时组合，查询不改变常规分页索引。将两框分别映射到对应书叶后取并集作为 focusedRegion，两者可见才确认跳转。目录与页码项的原始区域通过 region(in:at:) 按返回导航树中的零基下标路径查询，路径越界抛 invalidIndex。正文点击经 region(at:on:layout:) 按页面逻辑点查询，未命中返回 nil。
+
+**对象与文本**　[公式](docs/MathML.md)和表格的命中 UUID 只在签发页面与布局内有效。返回对象的 page.bounds 是完整逻辑尺寸，使用同一会话 prepare。对象页不计入顺读页数，重复表头映射到同一原文。对象不存在抛 anchorNotFound。文本片段按原文顺序返回，读音和替代文本指回相应基字或对象，空读音保留占位。仅正文参与默认字面检索，宿主可独立索引读音并按 ranges 定位。
+
+**连续定位**　[布局](docs/Layout.md)按实际可见页面局部矩形查询，排除页外和被遮挡内容。重排页返回首个可见正文的合法字素，竖排沿列顺序，裁切脚注以实际可见字素为准。固定页取可见视口中心对应叶，落在中缝时优先保持仍可见的 preferredSpine，否则按可见面积及阅读顺序破同分，关注点裁至叶内。无可见内容返回 nil。无效几何抛 invalidConfiguration。所有会话查询拒绝过期布局与外来页，重排后必须重新查询。宿主只在可见性确认后提交历史与续读。
+
 ### 持久化定位与兼容
 
 EBookLocation 用于当前布局，EBookLocator 用于跨会话存储。schemaVersion 首版取 1。文本位置必须有逻辑偏移和亲和性，固定页位置使用 normalized，两者互斥。source 可为空，存在时必须与 rendition 一致。书签保存一点，选区和高亮分别保存起止点，允许跨章节。条目 ID 在同一修订和版本内稳定且唯一，重复 href 不能合并。
@@ -842,12 +978,14 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
 
 **兼容策略**　V1 保证源码和 Locator V1 读写兼容，未承诺二进制 ABI。公开类型与成员、参数标签和默认行为、协议实现方义务、坐标和资源所有权均受保护。新增能力优先使用独立细化协议或带默认实现的扩展。会破坏既有调用、穷举分支或第三方遵循关系的变更需要新主版本与迁移说明。持久化结构升级必须保留旧版读取器和迁移样本。SwiftMVG V1 仍按其独立基线演进。
 
-**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，包含标明所属模块的首行注释，保留块尾换行，以一个 LF 连接。SHA-256 为 `b9c99427ad05cbd1dde2548c1daa834fb9f409335f02779a3e3c127917f7682f`。文本变化需复核，不能以更新指纹代替兼容性审查。
+**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，包含标明所属模块的首行注释，保留块尾换行，以一个 LF 连接。SHA-256 为 `449804e8d2a11e405cd500d8e86dd5ec3100cae31f12ac6d2552cef8420f0e7f`。文本变化需复核，不能以更新指纹代替兼容性审查。
 
 **复核方法**　在仓库根目录运行 `python3 Tests/verify-swiftebook-v1.py`。使用 Swift 6 分别编译基础模块、统一协调入口、系统绘制协议和对接冻结 SwiftMVG 声明的桥接模块。外部客户端验证两端调用，macOS 另执行定位、范围、预算和请求反例。检查使用提取的声明和测试替身，未安装应用。默认实现的具体类型及入口须在实现落地时以相同客户端验收。
 
-**基线复核**　与上一稿的六段声明逐一比对，除快照协议改名及其引用、EBookRenderOptions 新增可选 targetSize 外，既有声明不变。新增两个声明块分别覆盖显示单元与视口、统一协调入口。旧稿中的快照类型名不保留别名。
+**基线复核**　上一版八个声明块原样保留。第 2.4 节新增独立的导览、对象、文本投影和可见原文协议。既有枚举、遵循者义务及 Locator V1 数据格式保持不变。
 
 **冻结验证记录**　Swift 6 严格编译通过，警告视为错误。arm64 macOS 14 和 iOS 17 两个目标均通过基础模块、单独导入系统后端、单独导入 MVG 后端和同时导入两个后端的外部客户端类型检查，覆盖单章和跨章分页、快照准备及两条绘制接口。macOS 运行验证通过，覆盖固定 JSON 样本、5 组定位往返、4 组非法构造、6 组非法解码、跨章范围往返与 4 组非法范围、非法预算、双章节标记以及过期布局、无限裁切和零缩放。新增测试覆盖 RTL 双叶内的跨章续排片段、图片叶、三种拟合模式、聚焦、逆变换与像素平移、空目标、像素尺寸溢出和越界聚焦。使用测试操作验证系统直达、MVG 成功、预算回退、过期拒绝和回退前取消。两端均编译宿主示例和从快照到 Metal 编码票据的调用，未提交 GPU 工作。
+
+**专题迁移复验**　联合脚本检查 12 份专题的索引、宿主引用和本地链接。两个平台的外部客户端编译了路线树、目录区域和正文命中查询、跨页显示单元、可见位置、文本投影及完整对象快照调用。macOS 另验证导览地址编码与非法路径拒绝，区分整幅与细读模式，检查反向相邻配对及同页、跨版、跨修订、非相邻、越界和非固定目标。第 2.4 节的协议声明与地址值类型已验证，解析器与设备行为按[迁移矩阵](docs/Validation.md)另行验收。
 
 **实施门槛**　三套真实适配器、旧记录迁移、章节换代与并发、资源回收、真实字体和 SVG 差异、Metal 输出及真机性能仍按第 5 节逐项验收。未达标时保留宿主原路径。任何实现缺口都不能靠静默丢弃定位、图层或交互数据规避。

@@ -5,9 +5,29 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = ROOT / "Libraries"
+
+
+def check_topics():
+    root = LIBRARIES / "SwiftEBook"
+    topics = sorted((root / "docs").glob("*.md"))
+    index = (root / "DESIGN.md").read_text(encoding="utf-8")
+    product = (ROOT / "docs/Product Design.md").read_text(encoding="utf-8")
+    if not topics or {p.name for p in topics} != set(re.findall(r"\]\(docs/([^/)]+\.md)\)", index)):
+        raise ValueError("SwiftEBook topic index and files differ")
+    for topic in topics:
+        if f"](../Libraries/SwiftEBook/docs/{topic.name})" not in product:
+            raise ValueError(f"Missing product design reference to {topic}")
+        text = topic.read_text(encoding="utf-8")
+        if not text.startswith("# ") or "](../DESIGN.md)" not in text:
+            raise ValueError(f"Missing title or contract reference in {topic}")
+        for link in re.findall(r"\]\(([^)]+)\)", text):
+            if "://" not in link and not (topic.parent / unquote(link.split("#")[0])).is_file():
+                raise ValueError(f"Missing target in {topic}: {link}")
+    print(f"Checked {len(topics)} SwiftEBook topics and product references", flush=True)
 
 
 def declarations(name, host=None):
@@ -46,7 +66,7 @@ def verify(folder, sdk, target):
         compile_swift("-emit-module", "-module-name", name, *output, path, *sources)
 
     blocks = declarations("SwiftEBook")
-    expected = ["SwiftEBook"] * 5 + ["EBookSystemRenderer", "EBookMVGRenderer", "EBookRenderer"]
+    expected = ["SwiftEBook"] * 6 + ["EBookSystemRenderer", "EBookMVGRenderer", "EBookRenderer"]
     if [b.splitlines()[0] for b in blocks] != [f"// Module: {name}" for name in expected]:
         raise ValueError("Review SwiftEBook V1 module boundaries")
     *base, system, bridge, coordinator = blocks
@@ -92,6 +112,7 @@ def verify(folder, sdk, target):
 
 
 if __name__ == "__main__":
+    check_topics()
     with tempfile.TemporaryDirectory(prefix="ebook-v1-") as tmp:
         verify(Path(tmp) / "mac", "macosx", "arm64-apple-macosx14.0")
         verify(Path(tmp) / "ios", "iphoneos", "arm64-apple-ios17.0")

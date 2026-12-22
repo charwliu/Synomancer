@@ -453,9 +453,7 @@ PDFViewportCoordinator.presented(frameID, timestamp) → 仅接收有效呈现�
 
 AZW3 与 MOBI 共用重排阅读、续读、检索、书签和笔记操作，固定版式能力按格式单独验收。复杂固定版式电子书列入原生阅读器交付范围，包括含逐字旋转或路径文字的 SVG EPUB，以及迁移前通过 WebKit 打开的无 DRM 固定版式 Kindle 原件。CBZ 和 TXT 列为后续扩展。书库以用户持有的本地文件为入口。遇到 DRM 保护时，导入界面会说明文件无法打开，并提示选择可读副本。EPUB 规范定义的嵌入字体混淆单独识别，字体资源仅在该书内使用。 [Apple Books 阅读和导航](https://support.apple.com/en-sa/guide/books/ibks5f526382/mac) · [排版设置](https://support.apple.com/en-ca/guide/books/ibks8923126d/mac) · [高亮和笔记](https://support.apple.com/en-mz/guide/books/ibks3975f128/mac) · [EPUB 3.3](https://www.w3.org/TR/epub-33/) · [EPUB 阅读系统规范](https://www.w3.org/TR/epub-rs-33/)
 
-EPUB 分别从导航文档和 NCX 读取目录与原书页码表。两种来源都有同一类列表时使用导航文档，缺失的列表由 NCX 补齐。一个导航文件损坏时，仍可使用另一个文件提供的列表。两个导航文件都无法读取时，正文仍可按书脊顺序翻页。
-
-Mac 原生会话用六个样本核对了单个及两个索引损坏、两类列表的补齐顺序及跳转确认。iPad M5 模拟器在 Release 阅读窗口用混合索引样书保留 EPUB 3 的章节目录，并从 NCX 补齐原书页码表。点选「42」后显示第二章原文，重新打开面板时该页码仍标记为当前项，书库保存的 CFI 指向同一原文节点。
+目录、原书页码与正文独立加载。缺少索引时保留顺读能力。详见[EPUB 导航与降级](../Libraries/SwiftEBook/docs/EPUB.md)。
 
 排版偏好保存在本机书库，按书恢复。连续调节后立即关闭并重开阅读标签，或切换同一本书的阅读版本时，以最近一次调整重新排版。恢复原书排版仅重置字体、字号、行距、字距、页边距和单双栏，保留主题、阅读模式与翻页效果。
 
@@ -463,12 +461,7 @@ Mac 原生会话用六个样本核对了单个及两个索引损坏、两类列�
 
 Mac 从书库文件选择器或拖放导入 `.mobi`，也可通过 Finder「打开方式」直接阅读。iPad 从书库选择器、系统「文件」打开或拖放导入。两端注册同一 MOBI 文档类型并接受大小写不同的扩展名。打开后使用原文件在阅读标签中排版，本机已有文件时，首次导入和阅读均可离线完成。目录、封面和页码表按书中实际资源显示，无目录时仍可按顺序翻页、检索和设置书签。
 
-| 文件内容 | 书库识别及阅读行为 |
-| --- | --- |
-| 独立 MOBI6 | 识别无 DRM 的重排型旧版正文，格式显示为 MOBI，由 MOBI6 解析器加载文字、插图及书内链接。 |
-| MOBI6/KF8 混合文件 | 作为一本 MOBI 入库。验证旧版头、EXTH 记录 121 指向的第二个头、KF8 版本和两部分的保护标志。优先读取有效 KF8 部分，只建立一份目录、位置和搜索索引。显式声明的第二个头越界或损坏时报告文件损坏。 |
-| 单独 KF8，扩展名为 `.mobi` | 按内容走既有 AZW3/KF8 路径，与字节相同的 `.azw3` 共用书目、续读和批注。 |
-| 受保护、损坏或不支持的文件 | 加密标志有效时提示受保护。截断、记录越界与不支持的版本、编码或压缩方式分别说明原因。仅改名为 `.mobi` 的非书籍及缺少 MOBI 头的 PalmDOC 不纳入本格式。失败后清理临时文件，批量导入继续处理下一本。 |
+书库按原件内容识别格式。混合文件只建立一条书目，使用已验证的正文分支。受保护或损坏的文件说明原因，批量导入继续处理其余书籍。详见[Kindle 选版与错误边界](../Libraries/SwiftEBook/docs/Kindle.md)。
 
 **直接打开与导入。** Mac 的「文件 → 打开」和 Finder「打开方式」直接读取 PDF、EPUB、AZW3 和 MOBI 原件，阅读记录独立保存在本机。iPad「文件」、书库导入和拖放共用第 4 节的存储规则。指定目录内的文件原地登记和打开，目录外的文件按分类存储位置或本机 Inbox 收书。[文档类型声明](../Synomancer-Info.plist) · [现有系统打开入口](../Applications/Synomancer/SynomancerApp.swift) · [现有书库导入与拖放](../Applications/Synomancer/Reader/ReaderLibraryView.swift)
 
@@ -615,7 +608,7 @@ flowchart LR
     Import["文件导入"] --> Library["书库与文件存储"]
     Library --> Reader["Mac 和 iPad 阅读界面"]
     Reader --> PDF["PDFKit 固定页面"]
-    Library --> Parse["共享 Swift 解析器：EPUB / MOBI6 / KF8"]
+    Library --> Parse["SwiftEBook 解析与原文映射（迁移目标）"]
     Parse --> Source["章节、样式、资源与原文位置"]
     Source --> Layout["文字排版（Core Text）"]
     Source --> Fixed["固定页合成（Core Graphics）"]
@@ -643,367 +636,17 @@ flowchart LR
 
 Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原文定位、搜索与排版。交付版本由原生阅读器统一完成 EPUB、AZW3 与 MOBI 的打开、校验、索引、翻页、选区和恢复。普通阅读和笔记出处共用原生路径，WebKit 后备阅读器须一并移除。当前迁移状态见第 7 节。原件仍无法解析时，界面显示具体原因。渲染直接消费原件中的章节和资源，运行时不生成中间电子书文件。
 
-| 原件 | 共享解析层的输入与输出 |
+[SwiftEBook 设计](../Libraries/SwiftEBook/DESIGN.md)维护电子书技术契约。现有原生实现继续作为对照，分阶段通过验收后再切换。宿主负责文件授权、窗口、手势、用户偏好、可见性确认与持久化。
+
+| 环节 | 技术规格 |
 | --- | --- |
-| EPUB 2/3 | 从 ZIP 读取 container、OPF、manifest、spine 及 NCX 或导航文档。按阅读顺序解析 XHTML、CSS 和书内资源，保留原始节点路径、文本偏移、链接目标、语言与书写方向。 |
-| MOBI6 | 从 Palm 数据库记录读取头部、编码、压缩方式、正文和图像。解压后按原始字节建立章节及 `filepos` 映射，再解码文字。保留源码字节到文本范围的对应关系。 |
-| AZW3/KF8 及混合 MOBI | 在原件内验证并固定正文分支，从 KF8 索引、骨架与片段重建章节，保留节、片段标识和原文偏移。资源按书内记录读取。两端共享 PalmDOC 和 HUFF/CDIC 等受支持解压路径与限额。 |
-
-解析结果包含有序章节、文本段落、样式、图片、表格、注音、脚注和原文范围。Swift 样式解析处理继承、书内字体、段落间距、书写方向及用户排版设置。正文、目录、索引和 AI 引用使用同一份内容与位置映射。章节按需加载，取消打开或切书时释放相关任务与缓存。
-
-XHTML 与 SVG 样式可通过属性是否存在、值相等、词项、语言前缀或子字符串选择元素。属性选择器可与类型、类名、子元素和后代条件组合，并参与样式优先级计算。每张样式表独立解析 `@namespace` 的属性前缀，例如 `[epub|type~=footnote]`。SVG 链接与固定版式图形的命中区域按应用样式后的几何计算。 [CSS 属性选择器](https://www.w3.org/TR/selectors-4/#attribute-selectors)
-
-重排 XHTML 与固定 SVG 样式支持相邻元素 `+` 和后续元素 `~`，例如 `h2 + p` 仅对紧接标题的段落应用缩进。两种关系按同一父元素下的原始元素顺序匹配，文本与注释不占元素位置。跳过绘制的元素仍可参与匹配。SVG `use` 只在复用子树内匹配其内部的元素关系。绘制、链接命中和原文位置沿用对应版式的原生坐标。新规则改变 SVG 文字的可见性时，已有书库在下次检索时更新全文索引。 [CSS 元素关系](https://www.w3.org/TR/selectors-4/#combinators) · [SVG 复用子树的样式](https://www.w3.org/TR/SVG2/struct.html#UseStyleInheritance)
-
-Mac 原生回归在适页和原尺寸核对了混合元素关系、被跳过元素对相邻规则的影响、SVG 复用作用域、绘制色值和链接命中。重排用例核对紧接标题的首行缩进及原文锚点。SVG 搜索用例确认相邻规则隐藏的字句已退出搜索，可见字句仍可检索。iPadOS 27.2 的 M5 模拟器从系统文件入口在 Release 阅读器打开固定页样书，七处绘制颜色与预期相符，点按应用相邻规则的图形跳到第 2 页。入库 EPUB 与输入文件逐字节一致。
-
-原生样式表可按宽度、高度、宽高比和横竖方向匹配 `@media`、`<style media>`、`<link media>` 与带媒体条件的 `@import`。条件规则保留原来的层叠次序和资源相对地址。重排正文使用阅读视口，固定页使用原书页框，作为图像嵌入的 SVG 使用分配给图像的独立视口。改变显示缩放时，固定页原有文字位置和链接继续按同一个书页坐标换算。 [CSS 媒体查询](https://www.w3.org/TR/mediaqueries-4/)
-
-原生 XHTML 样式可按原文中的元素顺序选择首个、末个、唯一或第 N 个子元素，支持正向和倒序的 `An+B`。一段内设为块级的诗行分别应用自己的段落样式。`text-indent` 的长度值用于首行，换行后的正文从段落起边续排。缩进随重排字号或固定页缩放而变化，搜索和批注仍使用原文范围。 [CSS 结构选择器](https://www.w3.org/TR/selectors-4/#tree-structural-pseudo-classes) · [CSS 文本缩进](https://www.w3.org/TR/css-text-3/#text-indent-property)
-
-重排 XHTML 和固定 SVG 支持 `:first-of-type`、`:last-of-type`、`:only-of-type`、`:nth-of-type(An+B)` 和 `:nth-last-of-type(An+B)`。在同一父元素下按标签名及命名空间计数，隐藏的同类元素仍占原有位置。SVG `use` 中的同类计数以复用子树为准。绘制、链接和原文锚点沿用各自版式的坐标。全文索引随文字提取版本更新，重新检索时排除经此规则隐藏的 SVG 字句。 [CSS 同类元素选择器](https://www.w3.org/TR/selectors-4/#typed-child-index)
-
-重排 XHTML 和固定 SVG 支持 `:is()`、`:where()` 和 `:not()`，参数可组合已有的元素、属性和元素关系。逻辑选择器最多嵌套 16 层。`:is()` 和 `:where()` 保留参数中可解析的分支。`:not()` 要求每个分支有效，并在所有分支均不匹配时选中元素。`:is()` 和 `:not()` 按参数中最高的选择器优先级参与层叠，`:where()` 的优先级为零。SVG `use` 的参数匹配沿用复用子树范围。全文索引随文字提取版本刷新，检索结果跟随样式控制的文字可见性。 [CSS 逻辑选择器](https://www.w3.org/TR/selectors-4/#logical-combination) · [CSS 选择器优先级](https://www.w3.org/TR/selectors-4/#specificity)
-
-Mac 原生回归用重排样书核对首行缩进、零优先级、ID 与大量类选择器的排序及原文锚点。固定 SVG 在适页和原尺寸下核对嵌套分支、无效参数、实例作用域、隐藏图注和变换后的链接。iPadOS 27.2 的 M5 模拟器从系统文件入口打开固定页样书，八处绘制色值符合预期，点按变换后的图形到达第 2 页。入库 EPUB 与输入文件逐字节一致。
-
-Mac 原生回归通过适页与原尺寸的 SVG 色值、链接及隐藏文字检索检查，覆盖混合命名空间、隐藏同类元素、复用子树根和无效的 `An+B` 规则。重排样书核对首行缩进、行高、字距和原文锚点。既有子元素和兄弟元素选择器用例一同通过。iPadOS 27.2 的 M5 模拟器从系统文件入口在 Release 阅读器打开固定页样书，六处颜色符合预期，点按图形链接后显示目标页。入库 EPUB 与输入文件逐字节一致。
-
-重排 XHTML 与固定 SVG 支持 `:nth-child(An+B of S)` 和 `:nth-last-child(An+B of S)`。先用选择器列表 `S` 筛选同一父元素下的原文元素，再按正向或倒序计算位置。匹配条件的隐藏元素仍计入位置。列表中任一分支无效时整条选择器失效。层叠优先级由位置伪类加上列表中优先级最高的分支计算。SVG `use` 沿用复用子树的匹配范围。重新索引时按样式更新可搜索文字。 [CSS 子元素位置选择器](https://www.w3.org/TR/selectors-4/#the-nth-child-pseudo) · [CSS 选择器优先级](https://www.w3.org/TR/selectors-4/#specificity)
-
-Mac 阅读器完整回归纳入重排和固定版式样书。重排核对正向与倒序筛选、嵌套位置选择器、首行缩进、字距和原文锚点。固定 SVG 在适页和原尺寸下核对八处颜色、列表优先级、无效分支、复用作用域、变换后的链接及隐藏图注检索。iPadOS 27.2 的 M5 模拟器从系统文件入口在 Release 阅读器打开固定页样书，截图中八处色值符合预期，点按变换后的图形跳到第 2 页。入库 EPUB 与输入文件逐字节一致。
-
-原生重排 XHTML、固定 XHTML 和固定 SVG 可按 `:lang()` 应用书籍的分语言样式。元素采用最近的 `xml:lang` 或 `lang`，均未声明时沿用书籍语言。同一元素同时声明时优先使用 `xml:lang`，显式空值终止继承。语言范围支持列表、引号内通配符及 BCP 47 旧标签和扩展语言写法。`"*"` 可匹配声明为 `und` 的元素，`""` 匹配未指定语言的元素。层叠按一个伪类计入优先级。样式控制的可见性会反映在固定版式的全文索引中，原文定位继续使用源坐标。 [CSS 语言选择器](https://www.w3.org/TR/selectors-4/#lang-pseudo) · [BCP 47 扩展匹配](https://www.rfc-editor.org/rfc/rfc4647.html#section-3.3.2)
-
-**重排与固定版式。** Swift 排版层将段落转换为带属性文本，使用 Core Text 生成行和字形，并将行分配到栏、页或连续滚动区域。图片和表格由布局层测量并预留区域，文字单元格仍由 Core Text 排版。固定版式 EPUB 按原书 viewport 组合文字框、图片和静态矢量图形，再整体缩放。实现须覆盖第 1 节的中文竖排、注音、双向文字、嵌入字体和跨章脚注。对未识别的样式保留可读正文与原文位置。[Apple Core Text 排版指南](https://developer.apple.com/library/archive/documentation/StringsTextFonts/Conceptual/CoreText_Programming/LayoutOperations/LayoutOperations.html)
-
-**连续滚动。** 原生重排阅读器预排相邻线性章节，在同一滚动区域中双向接续。每章末页只保留有内容的区域和页边距。横排沿纵向滚动，竖排沿列的阅读方向横向滚动。续读记录视口中主要可见页的首个可见正文位置。重新打开、按锚点跳转或重排时，将对应的正文行定位到阅读方向的视口起始边。相邻章节异步载入时，按实际绘制的页面坐标校准位置，用户开始滚动后交还位置控制。找不到正文行的图像或表格位置沿用页级定位。滚到全书最后一个线性章节的实际末端才记为已读，竖排从右向左时书末位于视口左侧。
-
-竖排正文中的横排脚注在沿行裁切时，保存第一处实际可见的字素。Core Text 回归分别覆盖左起和右起竖排，保存被裁切脚注的可见位置，再以较窄视口和 150% 字号确认该字可见。Mac Release 另用竖排样本实测调至 120% 字号、改为单栏、缩窄窗口和关签重开，记录的原文选择器、引文和阅读版本保持一致。 iPad 模拟器用左起竖排样本从目录打开横排脚注，改字号并在横竖方向间切换，核对脚注原文仍位于阅读视口。
-
-连续阅读按视口两端可见的章节准备前后相邻章节。几章正文不足以填满首屏时，继续向后准备；向任一方向滚动时，已就绪的章节按阅读顺序接入，已显示的正文保持视口位置。预载本身不会更新续读位置。
-
-**竖排、注音和跨章选区。** 段落的书写模式决定行内及列间顺序，书包声明的翻页方向单独决定前后页。Swift 保留 ruby 基字与注音节点的配对，布局时按书中样式为注音留位。换列优先按作者标记的基字与读音配对移动，多字共用一条注音时保留原组关系。注音自身的命中范围与宿主基字范围分别映射到源节点。跨章拖选时按 spine 顺序延伸选区，可在页边缘触发翻页或在连续模式滚入下一章。向前或向后拖选都按原书阅读顺序保存端点。下一章尚未载入时保留待选范围，只有两端均就绪、且用户确认时才提交一条批注。取消后丢弃该次选区的迟到回调。绘制按章分段，共享同一批注 ID。[CSS 书写模式](https://www.w3.org/TR/css-writing-modes-3/)
-
-成组注音中，连续的 `rb` 基字单元与后续 `rt` 按书稿顺序配对，空 `rt` 占用对应基字的位置，后续读音保持自己的配对。旧式 `rbc` 与 `rtc` 中的单层注音支持 `rbspan` 横跨多个基字单元。书稿用于缩进的节点间空白不进入正文检索，基字的 CFI 及注音源节点保留原书路径。已有正文索引在下次检索时重建。 [HTML Ruby 配对规则](https://www.w3.org/TR/html-ruby-extensions/#ruby-segmentation-and-pairing) · [XHTML Ruby 标记](https://www.w3.org/TR/ruby/)
-
-Mac 原生回归覆盖重排横排、左右两种竖排及固定版式右起竖排，核对正文检索、读音命中的绘制和点选、基字 CFI、无障碍文字顺序和旧索引失效。iPadOS 27.2 的 M5 模拟器通过系统文件入口用 Release 阅读器打开右起竖排样书。截图确认「きょう」位于「京」旁、「し」位于「市」旁，中间的「都」保留空注音。旧式标记中的「にほん」对应「日本」，下一条「ご」对应「語」。入库原件与输入 EPUB 的 SHA-256 一致。
-
-固定版式 XHTML 按盒的 `writing-mode` 排版，支持 `vertical-rl`、`vertical-lr` 及 EPUB 旧前缀，并可在同一页混排横排标题与竖排段落。段内从上向下排字，相邻段落按作者指定的方向推进。绝对定位继续使用原书的物理坐标，`inline-size` 与 `block-size` 按书写方向映射到宽高。正文绘制、注音、横排数字组、选择、书内链接和原文锚点共用已经排出的行。SVG 继续由原生图形层绘制，`foreignObject` 内的 XHTML 使用自身文字框的书写方向。[CSS 书写模式](https://www.w3.org/TR/css-writing-modes-3/#writing-mode)
-
-**书中公式。** EPUB 3 的 Presentation MathML 由 Swift 解析成数学结构，原生布局计算分式、根式、上下标及矩阵的尺寸和基线，Core Text 绘制文字，Core Graphics 绘制分数线和根号线。行内公式计入行高，独立公式能装入一页时按整块分页。宽度或高度超过整个视口时，为公式保留一个可打开的原生缩放视图，可平移到全部内容，正文中的占位只参加一次分页。公式保留所属资源和原始节点位置，整式可作为选择范围的一部分。复制及朗读整式时优先用作者提供的可读替代文本，否则按数学结构生成能区分分子、分母及上下标的线性表示。VoiceOver 按原文顺序单独聚焦公式，同一公式只读一次。可放大的公式可从该焦点打开。公式外的原书链接仍可操作，表格中的公式同时沿用单元格的表头关系。原书以 SVG 或图片提供的公式沿用其资源和替代文本。遇到尚未支持的数学结构，优先采用书内提供的静态替代内容，其次显示替代文本，再无替代时留下可定位的占位提示。第 8 节的 Markdown 笔记继续保存 LaTeX 源码。[EPUB 3.3 数学内容规范](https://www.w3.org/TR/epub-33/#sec-mathml)
-
-**表格、图片与固定页。** 表格先确定跨行、跨列和最小列宽，再在单元格内排字。宽表在自身区域横向浏览。长表通常按行分页。单行比一页还高时，按单元格内行边界续排并保留源单元格标识，每个续页至少消费一段新内容。跨页重复的表头只对应一个源节点。重排插图按原始比例分配空间，浮动图为相邻文字留出环绕区域，图注按源阅读顺序保留。图片尺寸已知时先按比例留位，尺寸迟到时从受影响段落重新排版，沿用用户最近一次主动导航的位置。固定页逐页保存原始 viewport 和所属 spine 项。绘制时组合本页缩放、平移和单／双页摆放，命中时按相反顺序逆变换，文字范围和图片书签按第 4 节记录。
-
-固定版式 XHTML 在整理源文字时采用层叠后的 `white-space`。页内及书包内样式表、行内声明、继承、变量和按书页尺寸匹配的媒体查询均可指定空白处理。`pre-wrap` 等保留空白的模式保留连空格和换行，`pre-line` 折叠空格并保留换行，`normal` 也可覆盖 `<pre>` 的默认空白处理。绘制、选区、复制和检索使用同一份整理后的文字，CFI 继续记录原书节点的 UTF-16 偏移。 [CSS 空白与换行](https://www.w3.org/TR/css-text-3/#white-space-property)
-
-Mac 阅读器完整回归在适页和原尺寸核对两种诗行的字距、换行、第二行链接及选区，确认检索段落和 CFI 对应同一原文。另核对 `<pre>` 的默认值及样式覆盖、行内 `pre-line` 和 XHTML 容器隐藏的 SVG 图注。iPadOS 27.2 的 M5 模拟器从系统文件入口在 Release 阅读器打开样书，截图测得两种诗行首对字母的间距分别约为 67.6 和 27.0 原书点，两种模式均保留换行。点按第二行的链接到达第 2 页，入库 EPUB 与来源逐字节一致。
-
-固定版式 XHTML 按层叠后的 `display:none` 省略整段备用内容。隐藏分支中的 XHTML 文字、换行、注音和公式退出正文、选区、搜索及朗读。元素保留原书的结构路径和同级次序，后续可见内容的样式匹配及 CFI 沿用原文。被隐藏的 XHTML 不参与绘制能力判定，可见元素仍按原生绘制条件校验。备用分支内的 SVG 定义仍可用于分支之外的可见实例，链接命中按该实例的绘制位置计算。 [CSS 渲染树](https://www.w3.org/TR/css-display-3/#box-generation)
-
-Mac 阅读器完整回归核对样书中由媒体条件与 CSS 变量隐藏的备用分支、行内隐藏文字及隐藏换行。混合大小写的 `none` 在样式解析后统一处理。隐藏的 `canvas` 不影响打开样书，可见的 `canvas` 仍触发版式提示。适页和原尺寸下，隐藏内联节点前后的文字仍在同一行，相邻选择器的样式、原文锚点及引用隐藏分支定义的 SVG 图形和链接均可用。全文索引随提取版本重建。
-
-iPadOS 27.2 的 M5 模拟器在 Release 阅读器从系统文件入口打开样书，实测两个被隐藏节点隔开的词组均在原来的一行。书内搜索 `Secret` 得到零结果，`Harbor light` 命中第 1 页并可定位。清除搜索选区后，点按可见的 SVG 实例到达第 2 页。入库原件与输入文件逐字节一致。
-
-跨栏插图、图注或内嵌表格占用页内空间后，浮动插图及其图注会一起移到最先能放下它们的栏。剩余空间不足时，保留浮动图的原文位置供下一栏排版。相邻插图即使在提取的正文中共用一个偏移，也按书稿元素顺序放置。图注选区、图片链接和后续正文继续使用各自的原文位置。
-
-横排重排正文支持用 CSS `clear` 结束左侧、右侧或两侧的浮动环绕，另一侧仍可按剩余宽度排字。空块可以结束环绕，浮动插图也可要求从前一幅图的下方开始。当前栏放不下段落时，文字接到下一栏或下一页。用于避让的留白只影响排版，复制、搜索和续读仍使用原文字符位置。 [CSS 浮动环绕](https://www.w3.org/TR/CSS22/visuren.html#flow-control)
-
-浮动插图和带图注的浮动图组使用书稿设置的四边外边距。百分比以当前栏宽计算，环绕和 `clear` 使用外边距框，图片链接用实际图像范围。负外边距让图片与正文重叠时，正文绘制在图片上方，点选可见文字仍定位到原文。 [CSS 浮动框](https://www.w3.org/TR/CSS22/visuren.html#floats)
-
-重排竖排表格沿竖直行内方向布列，沿正文的阅读方向横向续排行。短表可与正文同页。长表保留原表头和单元格身份，按横向空间分段，超长单元格在文字列的边界续排。若行内尺寸超过视口，表格内部可上下滚动。记录和恢复针对实际可见的原文位置，调字号、改变视口或重开时将该位置滚入表格的可见区域。 [CSS 书写模式](https://www.w3.org/TR/css-writing-modes-3/#flow-relative) · [CSS 表格分页](https://www.w3.org/TR/css-tables-3/#fragmentation)
-
-固定版式 XHTML 表格在原书页坐标中计算行列，保留表题、合并行列、行和单元格的背景及作者指定的宽高。单元格内的文字、图片、原生公式和链接随整页缩放。选区、书内链接和续读位置继续指向原书的文字或图像坐标。 [CSS 表格布局规范](https://www.w3.org/TR/CSS22/tables.html#model)
-
-固定版式表格沿行内方向布列，沿块方向布行。`vertical-rl` 的行从右向左，`vertical-lr` 的行从左向右，`direction: rtl` 将首列放在下侧。跨行和跨列仍使用原表的逻辑序号，再把单元格、表题、背景和边框映射到原书页坐标。物理宽高、逻辑尺寸、独立边框间距和合并边框的获胜边都参与定位，跨度内部保留完整单元格。表题位于网格之外，竖排表格的宽度和背景以网格为准。单元格的竖排、选区、注音和书内链接沿用正文的原文锚点。 [CSS 表格方向规则](https://www.w3.org/TR/css-writing-modes-3/#flow-relative)
-
-固定表格支持合并与独立边框。合并模式按每段共享边的隐藏状态、宽度、线型和来源优先级选边，合并单元格内部的网格线消失。排版给单元格保留获胜边框的一半宽度。独立模式保留作者设定的横纵间距，边框占各自盒内的宽度。两种模式的边框随原书页缩放。 [CSS 表格边框规则](https://www.w3.org/TR/CSS22/tables.html#borders)
-
-固定版式 XHTML 书页复用同一套 MathML 排版。行内公式随正文基线排列，`display="block"` 的独立公式占用自己的布局盒。公式绘制、选区和链接均采用书页坐标，切换适页、适宽或原尺寸时一起缩放，选区仍指向原 MathML 节点。超出书页尺寸的公式可打开原生缩放视图。 [MathML 根元素规范](https://www.w3.org/TR/mathml-core/#the-top-level-math-element)
-
-固定版式 XHTML 的块级元素、绝对定位元素、图片和整张表格可使用 CSS 二维平移、旋转、缩放、错切和矩阵。以元素实际布局盒计算百分比和变换原点，支持嵌套变换和旧书使用的 `-webkit-transform`。元素先按原文档流排版，再连同背景、文字、图片和裁剪一起变换。选区与链接命中使用绘制后的坐标，并保留原文位置。 [CSS 二维变换](https://www.w3.org/TR/css-transforms-1/#transform-rendering)
-
-固定版式 XHTML 与 SVG 支持独立声明二维 `translate`、`rotate` 和 `scale`。阅读器在同一参考框和变换原点合成平移、旋转、缩放与既有 `transform` 列表。图形裁剪、链接热区、图形位置和文字选区沿用同一个合成结果。SVG 文字元素的 `rotate` 属性继续指定逐字字形角度。 [CSS 独立变换属性](https://www.w3.org/TR/css-transforms-2/#individual-transforms) · [组合顺序](https://www.w3.org/TR/css-transforms-2/#ctm)
-
-固定版式 XHTML 的独立布局盒按作者指定的边框、内边距和盒尺寸排版。四边可使用不同的线宽、颜色和线型，四角可用独立的水平和垂直半径。背景、溢出内容和图片按相应的边框盒、内边距盒或内容盒裁剪，裁掉的图片区域无法触发书内链接。 [CSS 边框与圆角](https://www.w3.org/TR/css-backgrounds-3/#corners)
-
-固定版式的 XHTML 插图和 SVG 图片遵循作者指定的 `object-fit` 与 `object-position`。支持拉伸填满、等比适配、等比铺满、使用原尺寸和只缩小。位置的百分比按布局盒与缩放后图片之间的可用空间计算，也可用关键字或边缘偏移。XHTML 图片按内容盒和圆角裁切。SVG 先计算 CSS 图片尺寸和位置，再按 `preserveAspectRatio` 和 `overflow` 绘制。图片预览入口、书内链接和图形书签使用实际可见区域。 [CSS 图片尺寸](https://www.w3.org/TR/css-images-3/#the-object-fit) · [SVG 图片放置](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)
-
-固定版式 XHTML 支持 CSS 内外盒阴影，包括多层阴影、偏移、模糊、正负扩展量及继承的文字颜色。外阴影绕边框外缘绘制，内阴影沿内边距裁剪。阴影随元素和页面一起变换与缩放，图片链接、选区和图形书签按原有内容区域定位。 [CSS 盒阴影规范](https://www.w3.org/TR/css-backgrounds-3/#box-shadow)
-
-固定版式 XHTML 可叠放背景色、书包内图像和 CSS 渐变。每层独立解析定位、尺寸、重复和裁剪，按作者指定的顺序绘制。内嵌与外部样式表的图像引用按声明文件解析。背景可按元素布局盒或固定页视口定位，圆角和变换沿用固定页的原生绘制。可点击的背景图片按实际图块命中，图块间隙保留页面原有点击行为。 [CSS 背景规范](https://www.w3.org/TR/css-backgrounds-3/#backgrounds)
-
-固定版式 XHTML 按 CSS 层叠上下文绘制。绝对定位和相对定位的子元素将可参与外层排序的内容交给最近的层叠上下文，位置与溢出裁剪沿用其布局盒。显式 `z-index`、组透明度、变换、混合、隔离、滤镜、裁剪路径和蒙版按各自的层级整体合成。绘制依次应用画布、负层级、普通流内容及非负定位层级，同层级按文档顺序。书内链接、图片预览和指针取字采用实际的叠放顺序，检索及朗读沿用原书文本顺序。 [CSS 层叠顺序](https://www.w3.org/TR/CSS22/zindex.html#painting-order) · [CSS 变换与层叠上下文](https://www.w3.org/TR/css-transforms-1/#transform-rendering)
-
-固定版式 XHTML 的 `position: fixed` 以书稿的原始视口定位。祖先有变换或滤镜时，以最近的这类祖先的内边距盒为准。支持四个方向的偏移、`inset` 简写、百分比和长度算式。固定元素不占普通流空间，并建立自己的层叠上下文。普通祖先的溢出裁剪随包含块关系生效。图文及其链接和原文锚点与书页一起缩放和平移。SVG 的 `foreignObject` 内以嵌入框为初始视口。 [CSS 固定定位](https://www.w3.org/TR/css-position-3/#fixed-positioning) · [CSS 变换与包含块](https://www.w3.org/TR/css-transforms-1/#transform-rendering)
-
-固定版式 XHTML 的块级 Flexbox 沿书稿的书写方向排列图文。行向和列向均支持反向、自动换行、间距、伸缩、尺寸限制与自动外边距。视觉次序使用 `order`，选区和书内引用继续按原文范围定位。链接及批注使用书页最终的图文坐标，并与书页一起缩放和平移。 [CSS Flexbox](https://www.w3.org/TR/css-flexbox-1/#layout-algorithm)
-
-固定版式 XHTML 的块级 CSS Grid 沿书稿的行内轴和块轴布置图文。支持固定长度、百分比、比例轨道、内在尺寸、`minmax()`、`fit-content()`、`grid` 简写和 `repeat()`。在确定尺寸的轴上，`auto-fill` 按原书内容盒可容纳的轨道数重复，`auto-fit` 在摆放完成后收起空轨道并保留网格线编号。网格线与命名区域可跨行跨列，自动摆放可沿行或列推进并填补空位。绝对定位的网格子项可使用所属容器的网格区域定位。SVG、图片和文字使用网格内的最终书页坐标绘制，适页与原尺寸使用同一布局，文字选择和书内链接保留原文位置。 [CSS Grid 规范](https://www.w3.org/TR/css-grid-1/)
-
-绝对定位网格子项的起止边各自解析到对应网格线。声明为 `auto` 或落在已有网格之外的边取容器对应的内边距边缘，子项不创建轨道。跨距可按线名计数。网格线沿书写方向换算，`top`、`right`、`bottom`、`left` 及百分比偏移按子项定位区域的物理坐标计算。绝对定位链接的纯色背景沿绘制边界响应点击，文字仍能按原文位置选取。 [CSS Grid 绝对定位](https://www.w3.org/TR/css-grid-1/#abspos-items)
-
-固定版式 XHTML 的横排与左右两种竖排正文都可在行内放置图片、`inline-block`、`inline-flex` 和 `inline-grid` 盒。竖排沿列方向换列，图片和 SVG 保持直立，盒内可另设书写方向。行内盒与周围文字一起断行，按作者的 `vertical-align` 和外边距定位。普通空白在每个行内盒边界各自合并，保留有明示空格的一侧和不可断行空格。行内网格按自身轨道的内在尺寸和正文可用空间决定行内尺寸，整盒参与换行或换列。 含行内盒的行或列按所选字形段的度量绘制选区和书内高亮。跨过行内盒时继续按原文范围选取，盒内可选文字使用自身绘制位置。默认使用网格的首基线，也可用 `baseline-source: last` 选择末基线。网格内图文随书页缩放，书内链接与选区使用最终坐标，原文引用仍使用原来的字符范围。 [行内盒基线](https://www.w3.org/TR/css-inline-3/#baseline-source) · [网格基线](https://www.w3.org/TR/css-grid-1/#grid-baselines)
-
-固定页的 SVG 图形、文字、渐变和滤镜，以及 XHTML 的前景色、背景、边框和阴影共用颜色解析。支持 148 个 CSS 命名色、带透明度的十六进制、传统和空格分隔的 RGB 与 HSL、HWB，以及 `color()` 的 sRGB、Display P3 和各自的线性空间。实色保留原色彩空间，由 Core Graphics 按输出设备转换。渐变和滤镜继续在各自指定的工作色彩空间内处理。绘制时按属性的继承结果解析 `currentColor`。 [CSS Color 4](https://www.w3.org/TR/css-color-4/)
-
-**原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的坐标、基线、路径和变换摆放这些字形。普通实色文字在定位后可交由系统绘字，渐变、图案、描边及裁剪使用定位后的字形轮廓，通过同一套 SVG 图形绘制规则处理。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
-
-独立 SVG 作为书页时，XML 根元素前的 `xml-stylesheet` 可关联书包内的 CSS。按声明顺序载入默认样式，再处理页内样式。CSS 的相对地址以样式表所在文件为基准，可引用同书内嵌字体和其他样式表。打印样式、备选样式和书包外地址跳过。处理指令不进入正文，也不改变 CFI 节点路径。原书的空白规则参与正文提取，已有索引在下次检索时重新生成。 [XML 样式表规范](https://www.w3.org/TR/xml-stylesheet/)
-
-Mac 上将 Release 阅读器进程与网络隔离，在独立书库用社区公开样书《Sous le vent》的 SVG 版验证。修复前后截取第 1 页并对照标题字形。翻到第 2 页添加书签，冷启动重新打开后，书签仍在侧栏，续读和书签保存的原文位置均指向同一 SVG 页并逐字段一致。 最终构建为已有书库重建了该书的 13 个检索单元，直接查询新版本全文索引在第 2 页命中样书词组。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
-
-SVG 的逐字坐标按空白折叠后的字符归属应用。相邻 `tspan` 之间只显示一个可折叠空格时，该空格沿用最先提供它的原文节点。下一段的首字从该段的第一个 `x`、`y` 或相对位移开始排版。选区和 CFI 保持原文位置。 [SVG 文字排版规范](https://www.w3.org/TR/SVG2/text.html)
-
-在 Mac 阅读窗口用《Sous le vent》书稿第 11 页对照改动前后。修复了 `communale.` 和后续正文因行末空格造成的词内断裂和字母错位。原生绘制使用原书逐字坐标，截图的可读文本与系统浏览器绘制的参考页一致。
-
-同一个 SVG 文字段内，单独指定 `x` 或 `y` 的字符可以开始新的定位片段。连字跨越这一边界时按片段重新塑形，组合重音仍与原字一起绘制。选区、点击命中和 CFI 继续指向原文。 [SVG 文字中的连字](https://www.w3.org/TR/SVG2/text.html#Typography)
-
-《Sous le vent》两版第 2 页和第 5 页的书稿保留了 `Thierry` 的原文字符，`x` 坐标却按字体中的 `Th` 连字分配。原生绘制在简单横排文字的坐标数、词内塑形和连字后的位置均吻合时，按字形簇使用整段坐标。第 5 页的两端对齐词距直接取自书稿坐标，下一词从自己的首字坐标继续核对。选区和 CFI 继续指向原字符。一般的逐字及部分坐标列表沿用 SVG 定位规则。第 11 页首行保留书稿指定的宽词距。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html) · [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html)
-
-含声明式动画的独立 SVG 书页、XHTML 内嵌图形和书包内插图按原稿的静态属性绘制。动画节点及其内容不参与绘制、文字索引或 `switch` 图形分支选择。有效的相邻图形、文字及链接继续可用，CFI 路径仍按原件中的节点次序计数。 [SVG 静态处理模式](https://www.w3.org/TR/SVG/latest/conform.html#static-mode)
-
-独立 SVG 固定书页按 `viewBox` 的宽高确定原尺寸，并以其原点换算图形、文字和书签坐标。同一份 SVG 作为插图时按图片自身的固有尺寸与比例绘制。遇到缺少可用页内尺寸的旧固定版式 EPUB，阅读器可使用书包中 `rendition:viewport` 的数值宽高，先取对应书脊项的声明，再取整本书的默认值。单页和对开页使用同一套书页尺寸。 [EPUB 固定版式书页尺寸](https://www.w3.org/TR/epub-33/#sec-fxl-content-dimensions) · [旧版 EPUB 视口元数据](https://idpf.org/epub/301/spec/epub-publications-20140626.html#property-viewport)
-
-书包内的 SVG 插图可以用 `图.svg#局部名` 选择作者定义的 `view`，也可以用 `svgView(...)` 指定视图盒、宽高比与变换。XHTML 插图、CSS 背景、SVG 图片和图片预览沿用同一个原生视图。不同片段分别解析、测量和缓存，同一资源的多个视图可同时显示。遇到无法解析的片段时，使用图形原有的完整视图。 [SVG 视图规范](https://www.w3.org/TR/SVG2/linking.html#SVGFragmentIdentifiers)
-
-固定书页的 CSS 蒙版和 SVG 滤镜 `feImage` 可使用书包内 SVG 的命名视图或 `svgView(...)`。图像蒙版按选定视图的尺寸和作者指定的透明度或亮度模式合成，滤镜输入按选定视图和参考框绘制。直接指向 `mask` 元素或可绘制图形的链接沿用既有定义，无法定位的资源显示为透明。 [CSS 图像蒙版](https://www.w3.org/TR/css-masking-1/#the-mask-image) · [SVG 滤镜图像输入](https://www.w3.org/TR/filter-effects-1/#feImageElement)
-
-SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支持常见旧式 `tb` 和 `tb-rl` 写法。混排时保留汉字和标点的竖排字形，拉丁文字可侧转，也可显式设为直立。逐字坐标和偏移使用书页物理坐标，锚点和 `textLength` 沿文字前进方向计算。路径文字以曲线切线为基准，填充、描边、裁剪和选区沿用同一字形位置。 [SVG 文字排版规范](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm) · [CSS 竖排字形方向](https://www.w3.org/TR/css-writing-modes-3/#text-orientation)
-
-固定版式 SVG 按文档内和书包内样式表的 `white-space` 规则处理空格及显式换行，并支持旧书的 `xml:space`。保留的换行在横排中向下推进，在竖排中沿作者指定的列方向推进，按 `line-height` 设置间距。每行独立应用文字对齐，逐字坐标、路径文字和裁剪共用原生字形。书内定位和选取保留对应字符的原文偏移。 [SVG 多行文字](https://www.w3.org/TR/SVG2/text.html#TextLayoutPreFormatted) · [CSS 空白处理](https://www.w3.org/TR/css-text-3/#white-space-property)
-
-SVG 与 XHTML 的 `word-spacing` 按原文元素的样式为普通空格和不换行空格增减宽度，与字距叠加。词距和字距可使用 CSS 长度算式，`em` 按元素字号解析，`initial` 恢复默认间距。折叠空格沿用提供该空格的原文样式。词距参与横排和竖排的断行，并保留 SVG 指定的绝对字符坐标。竖排字形的选区按实际定位的字形计算。 [CSS 词距](https://www.w3.org/TR/css-text-3/#word-spacing-property) · [CSS 长度算式](https://www.w3.org/TR/css-values-4/#calc-func)
-
-`font-kerning: none` 关闭字体自带的字偶间距调整。`normal` 和 `auto` 恢复系统字体的调整。字距与词距仍可独立叠加，SVG 逐字指定的绝对坐标仍由原书决定。 [CSS 字偶距](https://www.w3.org/TR/css-fonts-4/#font-kerning-prop)
-
-SVG 和 XHTML 的 `font-variant-ligatures` 支持普通、可选、历史连字及上下文替代字形。关闭可选连字时仍由字体塑形保留书写系统所需的连字。`font-feature-settings` 可指定字体中的 OpenType 特性，例如比例数字。字形按字体内默认设置、`@font-face` 声明、连字属性及显式特性的顺序解析。文字仍保留源字符范围，字形变化后的宽度用于绘制、选区和书内定位。 [CSS 字体特性优先级](https://www.w3.org/TR/css-fonts-4/#feature-precedence) · [CSS 连字属性](https://www.w3.org/TR/css-fonts-4/#font-variant-ligatures-prop)
-
-SVG 和 XHTML 按书稿的 `font-family` 顺序为缺字选择可覆盖整字素的字体，先尝试作者指定的内嵌或系统字体，再使用系统回退。内嵌衬线字体缺少国际音标及语音扩展字形时，若书稿所列字体也未覆盖，优先采用可用的衬线字形。《Sous le vent》将小型大写姓名编码在这些区段。正文绘制使用回退字形的度量，SVG 的绝对定位沿用原稿坐标，选区和 CFI 继续指向原文字素。 [CSS 字体匹配](https://www.w3.org/TR/css-fonts-4/#font-matching-algorithm) · [OpenType OS/2 字体分类](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#panose)
-
-Mac 离屏原生绘制对照《Sous le vent》两种 EPUB 版本的第 2、5、12 页。第 2、5 页的小型大写改用衬线字形，原生选区的横向起点均保持在 0.02 pt 容差内，第 12 页的图像像素一致。M5 iPad 模拟器的 Core Text 诊断核对了同一内嵌字体和作者显式备选字体的顺序。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
-
-书内同一字体族的 `@font-face` 可以用 `unicode-range` 为不同文字提供分包字库。支持单个码位、闭区间、末尾通配符及逗号分隔的并集。每个字库只用于声明范围与实际字形覆盖的交集，同样式有重叠时优先用后声明且能绘制该字素的字库。缺字沿字体列表继续查找。Mac 回归用拉丁字母与希腊字母混排验证了重排 XHTML、固定 SVG，以及固定页的逐字坐标、选区和 CFI。M5 iPad 模拟器上的字体诊断核对了同一组分包字库的使用顺序。 [CSS 字符范围与复合字体](https://www.w3.org/TR/css-fonts-4/#unicode-range-desc)
-
-固定版式 SVG 的文字可按作者指定的 `inline-size` 自动折行。百分比在横排中以视口宽度为准，在竖排中以视口高度为准。SVG 层按 `white-space`、`word-break`、`overflow-wrap` 和实际字形的进宽安排换行，并逐行应用对齐及作者指定的行高。启用溢出裁剪时，字形、文字选区和命中区域共用裁剪后的几何。折行前后的书内文字定位共用原文偏移。 [SVG 自动折行](https://www.w3.org/TR/SVG2/text.html#TextLayoutAutoWrapped)
-
-书页声明 `text-overflow: ellipsis` 时，原生绘制在溢出行的阅读方向末端留出省略号的位置。横排依双向文字的实际显示顺序决定保留哪些字形，竖排使用纵向的省略号。省略号沿用文字元素的字体、填色和描边。选区仍对应绘制出的原文字，搜索和朗读使用完整原文。被省略字词的搜索结果和书内位置跳转到对应行的省略号。 [SVG 文字溢出规范](https://www.w3.org/TR/SVG2/text.html#TextOverflowProperty)
-
-固定版式 SVG 的 `shape-inside` 可用圆、椭圆、多边形和 SVG 图形指定排版区域。图形可位于本页或 EPUB 书包内，按声明顺序接续正文。每行按形状内的可用区间折行，绕开路径镂空和 `shape-subtract` 排除区，并应用 `shape-padding` 和 `shape-margin`。横排遵循实际文字方向，竖排支持两种列推进方向。绘制、链接和选字使用同一裁剪路径，全文搜索和朗读继续使用原文。 [SVG 2 候选推荐规范的形状排版](https://www.w3.org/TR/2018/CR-SVG2-20180807/text.html#ShapeInsideProperty)
-
-旧版 Inkscape 的 `flowRoot` 使用同一套原生形状排版。阅读器按顺序处理 `flowRegion` 的轮廓以及局部和全局排除区，保留 `flowPara` 段落、空段落、`flowSpan` 行内样式，以及 `flowLine` 和 `flowRegionBreak` 指定的换行与换区。区域轮廓沿用 Inkscape 的排版用途。选字、搜索和书内定位以原 SVG 的节点与字偏移为准。 [SVG 1.2 流式文字草案](https://www.w3.org/TR/2004/WD-SVG12-20041027/flow.html) · [Inkscape 旧版流式文字实现](https://sources.debian.org/src/inkscape/0.47.0-2/src/sp-flowtext.cpp)
-
-矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)
-
-SVG 路径支持紧凑数字、指数和相邻弧标志。路径数据遇到语法错误时，绘制截至错误前的最后一段完整线段，后续图形和正文继续显示。空路径不绘制。书页、书包内 SVG、裁剪、路径文字和点按命中共用解析出的几何。CSS `path(...)` 继续要求完整有效的路径。 [SVG 路径解析与错误处理](https://www.w3.org/TR/SVG2/paths.html#PathDataErrorHandling)
-
-固定版式 SVG 的 `d` 几何可由行内样式或书包内样式表指定。有效的 `path(...)` 或路径字符串按 CSS 层叠覆盖原属性，支持自定义属性、显式继承和 `none`。声明语法无效时沿用层叠中优先级较低的有效几何。变量展开后仍无效的几何按初始值处理。引用实例、裁剪、路径文字和书内链接共用计算后的图形。 [SVG d 几何属性](https://www.w3.org/TR/SVG2/paths.html#TheDProperty) · [CSS d 属性](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/d)
-
-固定版式 SVG 的 `foreignObject` 在指定矩形内使用原生 XHTML 排版。段落、图片、表格、公式和内嵌 SVG 随外层图形一起变换和裁剪。选区、链接命中和图形位置使用相同的变换，文字保留原书的位置和 CSS 颜色。书包中作为图片使用的 SVG 也绘制其内嵌的静态 XHTML 文字。 [SVG 内嵌内容规范](https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement)
-
-固定版式书页和书包内独立 SVG 支持 `switch` 条件分支。阅读器按文档顺序选取符合系统语言和所需扩展的第一个图形分支。语言支持区域和文字子标签匹配，扩展支持静态 XHTML 与 MathML。绘制、选区、链接和正文检索共用选中的分支，保留该分支在原件中的 CFI 路径。重启后系统语言发生变化时，阅读器按当前语言重新建立正文索引。 [SVG 条件处理](https://www.w3.org/TR/SVG2/struct.html#ConditionalProcessing)
-
-固定版式 EPUB 的原生阅读器支持 SVG `text` 和 `tspan` 的基线坐标、文字对齐、字体、填色和图形变换，以及逐字 `x`、`y`、`dx`、`dy` 和 `rotate` 列表。列表按 Unicode 码点及嵌套关系应用，组合字符和连字保留 Core Text 的塑形结果。绘制、选字、书内链接和高亮共用坐标变换，固定页缩放后仍能用原 CFI 返回同一段文字。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html)
-
-固定页横排 SVG 使用 `dominant-baseline` 与 `alignment-baseline` 指定字母、居中、悬挂、表意文字和数学基线，以及文字顶边或底边。Core Text 提供字形与字体基线度量，旧版 SVG 的 `text-before-edge` 和 `text-after-edge` 分别对齐文字顶边和底边。`baseline-shift` 支持上标、下标、长度与基于行高的百分比。嵌套偏移相加，后续文字沿用各自的基线。路径文字沿曲线法线应用偏移，绘制、裁剪、选区和链接共用位移后的字形几何。 [SVG 基线规则](https://www.w3.org/TR/SVG2/text.html#DominantBaselineProperty) · [CSS 基线偏移](https://www.w3.org/TR/css-inline-3/#baseline-shift-property)
-
-Mac 适页和原尺寸回归核对了字体度量、嵌套上移与下移、路径文字、符号实例和原文定位。iPad 模拟器从书库打开样书，按截图复核文字及裁剪的位置，点击位移后的文字链接到达第 2 页。
-
-`textLength` 按作者指定的长度调整固定页文字。默认的 `spacing` 调节字形间距，`spacingAndGlyphs` 同时沿行进方向缩放字形。嵌套片段先计算自己的长度，再作为整体参与外层调整。排版使用字形簇的前进距离，重音和连字保留原有塑形。调整后的几何用于文字对齐、路径排字、字形裁剪、选区和链接命中。Mac 适页与原尺寸回归核对了两种调整方式、嵌套片段、从右到左的文字、组合重音及 CFI。iPad 模拟器从书库打开样书，按截图核对字形和裁剪，并长按调整后的文字打开选区菜单。 [SVG 文字长度与定位](https://www.w3.org/TR/SVG2/text.html#TextElement)
-
-SVG 文字的填色和描边支持实色、渐变及重复图案，各自应用透明度。Core Text 提供塑形后的字形及原文范围，SVG 层沿用图形的渐变、图案和描边规则绘制定位后的字形轮廓。`objectBoundingBox` 使用整个 `text` 元素的字形盒，单独定位的 `tspan` 和 `textPath` 也共用这个坐标系。渐变和图案可引用当前文档或 EPUB 书包内的定义，来自样式表的相对引用按样式表位置解析。失效引用沿用作者指定的后备颜色，无后备时保留文字几何。`paint-order` 决定描边位于填色上方或下方，线宽、接角、虚线和 `non-scaling-stroke` 沿用图形的描边计算。选区、链接及 CFI 继续采用字形对应的原文范围。 [SVG 文字绘制](https://www.w3.org/TR/SVG2/text.html#TextRenderingOrder) · [字形包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
-
-Mac 适页和原尺寸回归核对了描边顺序、局部样式、透明度、曲线字形和原文定位。iPad 模拟器从书库打开同一份样书，核对页面色值，并长按描边标题打开选区菜单。
-
-Mac 适页和原尺寸回归还核对了跨 `tspan` 的整段渐变、用户坐标系中的渐变描边、曲线路径字形上的书包图案、失效引用的填色结果，以及链接、选区和 CFI。iPad 模拟器从书库打开该样书，按截图色值核对了渐变、描边、曲线文字和后备颜色，并长按字形打开选区菜单。
-
-原生 `textPath` 的对齐排版支持内联路径，也支持引用同页或书包内独立 SVG 的路径及基本图形。引用形状按文字所在视口解释长度和百分比，应用形状自身的变换。独立 SVG 资源以静态方式解析，使用该文件内嵌的样式，只提取被引用形状的几何。按路径长度计算起始偏移，以字形中心处的切线和法线确定位置和朝向，支持反向行进、单闭合路径绕行及开放路径裁切。同一个字形变换用于绘制、命中、选区、高亮和书内链接。路径定义可放在 `defs` 内，局部几何可通过 `use` 实例化。 [SVG 路径文字规范](https://www.w3.org/TR/SVG2/text.html#TextPathElement)
-
-`textPath method="stretch"` 取 Core Text 塑形后的字形轮廓，将轮廓各点沿路径的法线重新定位，再由 Core Graphics 填充。选区底色、高亮、文字命中、裁剪和蒙版复用同一套曲线映射，书内链接与批注继续使用原文字范围。一个字形组没有可用轮廓时沿用切线定位。 [SVG 拉伸排版规则](https://www.w3.org/TR/SVG2/text.html#TextPathElementMethodAttribute)
-
-Mac 阅读窗口与 iPad 模拟器从正常阅读入口打开固定版式样书，同一行同时跨过斜直线与曲线。截图核对了基线、字形角度与选区，Mac 双击和 iPad 长按均只选中预标的 Copper。自动回归覆盖适页与原尺寸、起始偏移、开放路径裁切、链接及原文锚点。跨文件回归另核对了源 SVG 的内嵌样式、转义片段和引用处的百分比视口。Mac 阅读窗口和 iPad 模拟器从书库打开跨文件样书，核对曲线字形的绘制坐标，点按链接后均到达目标页。
-
-拉伸排版回归比较了同一字形在曲线与直线上的绘制像素，核对适页和原尺寸下的选区、文字链接以及裁剪文字的镂空。Mac 阅读窗口和 iPad 模拟器从书库打开包含两种排版方式的样书，截图确认拉伸的字形轮廓沿曲线弯曲，点击弯曲字形后均到达第 2 页。
-
-固定版式 KF8 可以从 AZW3 原件或混合 MOBI 的 KF8 分支进入原生固定页。原生阅读器优先使用页面的 viewport，其次使用书内默认分辨率，并按书的阅读方向和指定的左右页面组成对开页。可选文本以原件字节位置保存书签与批注。旧阅读器保存的整页图像位置可在原件指纹和页序匹配时按归一化坐标恢复。[Kindle 固定版式指南](https://kdp.amazon.com/en_US/help/topic/GEGU359TQLKDJZZH)
-
-声明为固定版式的旧版 MOBI6 也使用原生固定页合成，包括 SVG 绘制。阅读器按 `mbp:pagebreak` 分页，共用书内样式，优先使用每页声明的 viewport，其次使用书内默认分辨率。单图页缺少这两种尺寸时取图片本身的尺寸，未显式定位的单图在画布内等比居中。`filepos` 跳转和续读保留原件字节位置，首尾仅由分隔符产生的空段从页码和进度条中省略，书中间的空白页计入页数。 [Mobipocket 格式说明](https://www.loc.gov/preservation/digital/formats/fdd/fdd000472.shtml)
-
-Mac Release 阅读器用三页 Windows-1252 合成样书完成系统文件打开验收。封面图片居中显示于第 1 页，点按图片经原文件的 `filepos` 到第 2 页的「Café on the western pier」。RTL 对开页左侧显示第 3 页的 SVG、阴影和竖排表格，右侧保留第 2 页。重复从系统打开同一文件后，继续使用现有标签和原文锚点。退出进程再打开时恢复到第 2 页相同锚点。切成单页和原尺寸后段落仍可见，翻到第 3 页确认 SVG 的绿色填充与紫色阴影像素，再次退出重开后保留第 3 页原文锚点及缩放设置。书库文件的字节与输入原件一致。 [固定版式 MOBI6 回归样本](../Tests/ReaderLibraryTests.swift)
-
-固定页中的 SVG 位图先在其自身坐标系内按 `preserveAspectRatio` 裁切、等比对齐或拉伸，再应用旋转、镜像和页面缩放。点击时将触点反向映射到实际画出的区域，链接热区与位图同幅变化。 [SVG 图片规范](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)
-
-SVG `image` 的 `transform-box: fill-box` 和 `stroke-box` 都以 `x`、`y`、`width`、`height` 确定的图片定位矩形为参考。省略一项尺寸时可按资源比例推算。百分比位移和变换原点基于定位矩形，图片在矩形内的对齐、裁切或留白再随变换一起绘制。位图、外部 SVG 和缺图时的替代文字沿用相同坐标，图片链接和书签使用变换后的绘制区域。 [CSS 变换参考框](https://www.w3.org/TR/css-transforms-1/#transform-box) · [SVG 嵌入内容定位](https://www.w3.org/TR/SVG2/embedded.html#Placement)
-
-旧版原生预检会拒绝带图片变换参考框的样书。Mac 适页和原尺寸回归核对了旋转位图、按固有比例确定高度的 SVG 图片、图片留白、图形书签和缺图替代文字。iPadOS 27.2 的 M5 模拟器使用 Release 阅读器从系统文件入口打开样书，截图确认了两幅图片的显示比例。点按留白留在第 1 页，点按实际画出的位图进入第 2 页。入库 EPUB 与输入文件的 SHA-256 一致。
-
-原生 SVG `use` 可复用同页的图形、图形组、符号和嵌套 SVG，也可指向书包内独立 SVG 的片段或根元素。每个实例独立应用位置、变换、视口尺寸、纵横比及裁剪，符号可用 `refX` 和 `refY` 指定定位点。子元素继承引用处的样式，并在定义所在文档内匹配样式表。跨文件传入的渐变和图案沿用原声明所在文档的引用。缺失、循环和书包外引用按空图形处理。实例内的装饰文字随图形绘制，正文按原有范围选取。书内链接和图形定位使用裁剪后的实例几何。 [SVG 图形复用规范](https://www.w3.org/TR/SVG2/struct.html#UseElement)
-
-Mac 适页与原尺寸回归核对了嵌套实例、跨文件的同名渐变、图形定位和正文选区。iPad 模拟器从书库打开样书并核对绘制色值，点按裁剪区外留在原页，点按可见的外部 SVG 实例进入第 2 页。
-
-固定版式 SVG 的 `image` 和 XHTML 的 `img` 可以显示书包内独立的 SVG 图片。阅读器优先识别 EPUB 清单中的媒体类型，给图片分配独立视口，以原生路径绘制图形、文字、渐变和局部裁剪。SVG `image` 按父元素指定的对齐、裁切和变换放置，XHTML `img` 使用图片自身的视口比例设置。图片以静态资源绘制，内部文字、链接和外部资源不进入宿主书页的阅读顺序或点击流程。原有图片预览复用同一绘制过程。 [EPUB 媒体类型](https://www.w3.org/TR/epub-33/#sec-core-media-types) · [SVG 图片处理模式](https://www.w3.org/TR/SVG2/conform.html#processing-modes-for-svg-sub-resource-documents)
-
-固定版式书页的 XHTML `object` 可以显示书包内可解码的静态 SVG 或位图，沿用插图尺寸、裁剪、图片详情和书内链接。图片成功读取时，替代内容退出绘制和正文索引。图片缺失、损坏或类型无法显示时，使用书中原有的替代内容，保留原文锚点。远程资源和活动文档由原书的替代内容承接。 [HTML object 元素](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element)
-
-SVG 插图可以引用同一书包内的位图和其他 SVG，包括 `foreignObject` 中的 XHTML 图片和 CSS 背景图。相对路径按声明所在文件解析。内层图片沿用各自的尺寸、纵横比、裁剪和变换。同一子图可在多个位置独立绘制。缺失资源沿用原有替代内容规则，循环引用停止在重复的分支。书页与图片详情共用这套绘制逻辑。 [SVG 图片引用](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)
-
-图像引用中的 `data:` 地址可携带 Base64 或百分号编码的图片字节。SVG 图片、XHTML 插图、CSS 背景与蒙版及 SVG 滤镜的图片输入复用原生图片读取。内嵌 SVG 拥有自己的视口和局部片段，内部图像也可直接使用数据地址。位图按实际格式和像素上限校验，内嵌 SVG 和位图的解码字节上限分别为 4 MiB 和 16 MiB。损坏或不支持的图片沿用宿主的替代内容。普通书内链接继续按原件的章节和锚点定位。 [EPUB 数据地址](https://www.w3.org/TR/epub-33/#sec-data-urls) · [RFC 2397](https://www.rfc-editor.org/rfc/rfc2397.html)
-
-Mac 阅读窗口和 iPad 模拟器从书库打开同一本 SVG 样书，截图核对了透明区域、旋转裁切、蒙版中的 SVG 图片和百分比尺寸。两端均验证了点击外层图片链接可跳到目标页。iPad 模拟器还打开图片详情并核对预览内容。
-
-嵌套 `svg` 先在父级用户坐标中确定视口的位置与尺寸，再以自己的 `viewBox` 和 `preserveAspectRatio` 映射子元素。各层子元素的百分比以最近的视口为基准。默认裁切跟随视口的旋转或其他仿射变换，并与 `clipPath` 取交集。可见溢出沿用外层裁切。绘制、链接命中、文字选区与图形定位共用这些几何。蒙版内容以及书包内嵌入的 SVG 图片也采用这套视口变换。 [SVG 嵌套视口](https://www.w3.org/TR/SVG2/coords.html#EstablishingANewSVGViewport) · [SVG 溢出规则](https://www.w3.org/TR/SVG2/render.html#OverflowAndClipProperties)
-
-Mac 阅读窗口和 iPad 模拟器打开嵌套视口样书，截图核对了百分比定位、`meet` 和 `slice`、可见溢出、零尺寸以及蒙版中的视口。两端点按旋转视口的裁切外区域都停在原页，点按保留区域都打开了目标页。适页和原尺寸的回归另核对了选区和图形定位。
-
-原生 SVG 支持样式表和行内 CSS 声明的二维平移、旋转、缩放、错切及矩阵列表。百分比平移和 `transform-origin` 以最近的 SVG 视口为基准。对于基础图元，作者可用 `transform-box: fill-box` 或 `stroke-box` 指定填充盒或描边盒。XHTML 中最外层 SVG 的 CSS 旋转使用其布局盒确定默认中心和裁切位置。变换同时作用于图形、文字、路径文字、裁剪及实例，绘制、选区、书内链接和图形书签共用变换后的坐标。 [CSS 二维变换](https://www.w3.org/TR/css-transforms-1/#transform-property) · [CSS 变换原点与参考盒](https://www.w3.org/TR/css-transforms-1/#transform-origin-property)
-
-SVG 文字的 `fill-box` 取排版后字形格的整体包围盒，`stroke-box` 还计入字形的描边范围。虚线图样和描边透明度不改变参考框。百分比位移和旋转原点按同一文字元素的参考框计算，绘制、原文选区、书内链接及作为裁剪素材的字形按相同变换定位。 [SVG 包围盒规范](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes) · [CSS 变换参考框](https://www.w3.org/TR/css-transforms-1/#transform-box)
-
-Mac 原生回归在适页和原尺寸下核对了旋转字形的中心、选区、链接和 CFI，也核对了实线、虚线和透明描边的参考框及按字形范围移动的裁剪。iPadOS 27.2 的 M5 模拟器用 Release 阅读器从系统文件入口打开同一 EPUB，读取截图像素确认红色文字已旋转、绿色文字裁剪已平移。点按实际绘出的红色字形后打开第 2 页。入库文件与输入 EPUB 的 SHA-256 一致。
-
-SVG 图组 `g` 和链接容器 `a` 的 `fill-box` 使用子元素变换后的几何边界，`stroke-box` 还计入完整描边。子组、`use` 实例和嵌套 SVG 的几何先换算到组内坐标。裁剪改变可见区域及命中范围，参考框依旧取裁剪前的几何。`display: none` 的子元素不参与计算。 [SVG 容器包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes) · [CSS 变换参考框](https://www.w3.org/TR/css-transforms-1/#transform-box)
-
-Mac 原生回归在适页及原尺寸下核对了图组旋转支点、未裁剪的参考框、完整透明描边、实例及嵌套视口的定位、链接和文字 CFI。iPadOS 27.2 的 M5 模拟器用 Release 阅读器从系统文件入口打开合成 EPUB。截图核对了旋转后对齐的红蓝图形、蓝色图形的裁剪边和两个绿色图形的位置。点按红色图形到第 2 页，入库文件与原件的 SHA-256 一致。
-
-SVG `use` 实例可指定自己的 `fill-box` 或 `stroke-box`。先按 `x`、`y` 和实例视口定位引用内容，再以实际图形及完整描边的边界计算百分比位移和旋转原点。引用书包内文件时，使用该文件的样式以及实例传入的 CSS 变量。实例上的裁剪、书内链接和书签沿用最终绘制坐标。 [SVG 实例定位](https://www.w3.org/TR/SVG2/struct.html#UseElement) · [SVG 包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
-
-Mac 原生回归在适页和原尺寸下核对了带偏移的实例旋转、裁剪后的链接、透明虚线描边、嵌套引用和外部符号的书签坐标。iPadOS 27.2 的 M5 模拟器用 Release 阅读器从系统文件打开样书，截图核对了三种实例的显示位置，点按来自书包内另一文件的绿色符号后显示第 2 页。入库文件的 SHA-256 与原件一致。
-
-Mac 适页和原尺寸回归核对了移动后的裁剪链接、不同参考盒的变换原点、路径文字、选区和图形书签。iPad 模拟器从书库打开同一样书，核对了变换后的屏幕像素，点按裁剪区外留在原页，点按可见图形后跳到 XHTML 页并核对其中的 SVG 旋转。
-
-固定页的 SVG 矢量图形由 Core Graphics 绘制。`path` 的椭圆弧按端点、半径、旋转与弧长和扫向标记计算，支持相对坐标、紧凑标记及半径修正。矢量路径的填充、描边、书内链接热区和图形书签使用同一份变换后的几何。[SVG 路径规范](https://www.w3.org/TR/SVG2/paths.html#PathDataEllipticalArcCommands)
-
-固定书页内的 SVG 图元、嵌套视口、嵌入内容和 `use` 定位可用 `calc()`、`min()`、`max()` 和 `clamp()` 计算尺寸。百分比按 SVG 视口的宽、高或归一化对角线解析。绘制、裁剪和书内链接使用相同的计算结果。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html) · [CSS 数学函数](https://www.w3.org/TR/css-values-4/#math)
-
-SVG 图形按继承后的 `shape-rendering` 提示绘制填充和描边。`crispEdges` 和 `optimizeSpeed` 关闭这些路径边缘的抗锯齿，`geometricPrecision` 开启抗锯齿，`auto` 沿用系统绘制设置。提示在绘制时作用于各图形，书页坐标、书内链接热区和文字选区沿用原版几何。 [SVG 图形渲染提示](https://www.w3.org/TR/SVG2/painting.html#ShapeRendering)
-
-固定页中 SVG `image` 元素加载位图时，按 SVG 属性和 CSS 层叠结果应用 `image-rendering`，包括继承、CSS 变量及旧稿使用的 `optimizeSpeed`、`optimizeQuality`。`crisp-edges` 使用最近邻，`smooth` 和 `high-quality` 使用不同的平滑采样设置，`auto` 沿用绘制环境的采样。`pixelated` 根据各轴的实际设备像素选择最近的整数倍，在整数倍上保留像素边缘，非整数倍再作一次轻度平滑。中间缓冲区超过 4,194,304 像素时直接使用最近邻。嵌套 SVG 保留独立样式，由内部的位图元素决定采样。链接及裁剪继续使用元素的原版几何。 [SVG 图像绘制提示](https://www.w3.org/TR/SVG2/painting.html#ImageRendering) · [CSS 图像缩放](https://www.w3.org/TR/css-images-3/#the-image-rendering)
-
-Mac Release 阅读窗口从正常入口打开合成固定页，在屏幕截图中对同一幅两像素黑白素材取样。两组最近邻样本的黑白交界均无混色像素，两组平滑样本分别有 110 和 109 个混色像素，两组 `pixelated` 样本均为 2 个。iPad Release 已完成构建，图像缩放的真机交互仍待核对。
-
-固定页按 SVG 的绘制顺序和元素计算后的 `pointer-events` 确定书内链接、图片预览和指针取字的目标。`none` 允许点按穿过装饰，其他模式可按填充、描边或图形包围盒响应，使用同一几何变换和裁剪。未绘制的路径也可按作者指定的模式作为热区，透明度独立用于绘制，`visibility` 只限制要求可见的命中模式。文字按字格命中，禁止指针交互的可见文字仍可从原文搜索或用书内位置找回。 [SVG 点击区域规范](https://www.w3.org/TR/SVG2/interact.html#PointerEventsProperty)
-
-固定版式的 SVG 文字在 `display:none` 的图形组或 XHTML 容器内时，从搜索、无障碍正文和朗读中跳过。SVG `visibility:hidden` 同样排除这些文字，并保留字形的排版空间。子段显式设为 `visibility:visible` 时可绘制、选取、搜索和朗读。原文范围和 CFI 保持一致，已有索引在下次书内搜索时更新。 [SVG 渲染树与可见性](https://www.w3.org/TR/SVG2/render.html#VisibilityControl)
-
-固定页在解析 SVG 文字时遵循样式级联。设为 `display:none` 的内联文字及其子元素退出字形排版，后续可见字符继续使用该文字元素的坐标列表。复用文字生成的裁剪轮廓也按可见排版生成。可见字符的 CFI 沿用原书节点路径和节点内偏移。 [SVG 文字排版与可见性](https://www.w3.org/TR/SVG2/render.html#VisibilityControl)
-
-Mac 原生回归在适页和原尺寸下核对了逐字坐标、选区、CFI、检索段落及两条等价复用文字裁剪的绘制结果。iPadOS 27.2 的 M5 模拟器从系统文件入口在 Release 阅读器中打开固定版式样书。原始截图中，含省略片段的正文与对照行左右边界一致，复用文字裁剪和直接绘制的字形左右边界各相差一个像素。该样本还核对了样式级联恢复可见的字符，入库原件与输入 EPUB 的 SHA-256 一致。
-
-描边先在图形自己的坐标系中应用线宽、端点、接角和虚线样式，再把描边轮廓变换到页面坐标系。绘制、书内链接命中和图形定位共用轮廓。回归覆盖非等比变换、虚线空隙、路径长度校准及填充和描边透明度。
-
-SVG 图形的 `paint-order` 可指定填充、描边和路径标记的先后顺序，省略的操作按默认次序补到末尾。图形的整体透明度、裁剪和滤镜应用于绘制完成的组合。`vector-effect="non-scaling-stroke"` 在 SVG 外层视口中计算线宽、端点、接角和虚线，因此书内的非等比缩放和错切保持线宽。使用描边宽度作为单位的标记也在该视口设置尺寸。描边的渐变继续使用原图形的坐标，点击采用实际的描边轮廓。阅读器的适页和放大仍整体缩放固定书页。 [SVG 绘制顺序](https://www.w3.org/TR/SVG2/painting.html#PaintOrder) · [SVG 矢量效果](https://www.w3.org/TR/SVG2/painting.html#VectorEffects)
-
-SVG 描边的线宽、虚线段长度和起始偏移支持 `calc()`、`min()` 等 CSS 计算。虚线列表可用空格或逗号分隔，函数内部的空格和逗号仍参与计算。百分比按 SVG 视口的归一化对角线解析，`pathLength` 继续校准虚线及偏移。图形显示、点击区域和按线宽缩放的路径标记共用计算结果。Mac 适页与原尺寸回归均核对了虚线及间隙的像素、书内链接命中、标记尺寸和字形描边。 [SVG 描边与虚线](https://www.w3.org/TR/SVG2/painting.html#StrokeProperties) · [CSS 计算](https://www.w3.org/TR/css-values-4/#calc-notation)
-
-iPad Pro 13 英寸（M5）模拟器使用 iPadOS 27.2 和 `b41fc7e` 的 Release 阅读器，从书库打开两页合成样书。测试书库由正式 EPUB 导入代码生成，入库原件与样书逐字节一致。截图核对了虚线、间隙、计算后的线宽和路径标记。点击间隙留在第 1 页，点击有颜色的虚线段进入第 2 页并显示目标正文。真机与系统「文件」选择器路径待复核。
-
-Mac 适页和原尺寸回归核对了嵌套视口、错切后的渐变描边、`use` 引用、标记叠放和链接命中。iPad 模拟器从书库打开同一份样书，检查了线宽、虚线、标记尺寸和各层覆盖处的色值。
-
-SVG 图表的 `marker-start`、`marker-mid` 和 `marker-end` 按原路径顶点绘制起点、接点及终点标记。自动方向由相邻曲线切线确定，起点可反向，也可指定固定角度。椭圆弧转成 Core Graphics 曲线后，标记仍只落在作者声明的顶点。标记可继承自父图形，可引用同文档或书包内 SVG 定义，按线宽或用户坐标设置尺寸，并应用独立视口、参考点和默认裁剪。标记内图形的 `context-fill` 和 `context-stroke` 使用引用图形的填充或描边，渐变沿用该图形的坐标。标记作为装饰绘制，正文选区、图形书签和链接命中继续使用原图形。 [SVG 标记规范](https://www.w3.org/TR/SVG2/painting.html#Markers)
-
-Mac 适页和原尺寸回归核对了箭头方向、椭圆弧接点、标记独立裁剪、渐变继承、循环引用和原链接命中。iPad 模拟器从书库打开同一份样书，并对照实际页面的标记位置与色值。
-
-图形填充和描边可直接引用同一文档或书包内独立 SVG 的线性与径向渐变，本页的渐变也可引用书包内的模板。CSS 相对路径基于声明所在的样式表，纯片段仍在当前文档查找。Swift 在各定义所属文档内解析色标样式，继承的色标从使用模板的渐变取得 `currentColor`。外部 SVG 按静态资源解析，允许其模板继续引用同文件中的定义。无效的画笔地址使用作者指定的后备颜色，省略后备颜色时保留透明。Core Graphics 按引用处元素的包围盒或 SVG 用户坐标绘制，并将渐变裁在填充或描边轮廓内。线性渐变和焦圆位于终止圆内的径向渐变支持延伸、重复及镜像延伸。焦圆越界时，径向重复和镜像也按原始圆的位置与半径绘制，锥形着色区或等半径条带之外保持透明。焦圆内切时，Swift 根据通过切点的圆直接计算重复或镜像的渐变位置。切线外侧及重复周期小于采样间距的区域使用色标按区间长度加权后的平均色，沿用作者指定的插值色彩空间和透明度。 [SVG 渐变规范](https://www.w3.org/TR/SVG2/pservers.html#RadialGradients) · [CSS 相对 URL](https://www.w3.org/TR/css-values-4/#relative-urls)
-
-渐变回归在适页和原尺寸下核对色值、非等比变换、色标硬边、透明度、图形链接与书签。跨文件样书另外验证了样式表路径、渐变色标克隆、模板继承、循环引用和无效地址的后备颜色。Mac 阅读窗口和 iPad 模拟器从书库打开样书，截图核对填充、描边及后备颜色，点击带渐变的图形都到达第 2 页。
-
-焦圆越界另用合成固定版式 EPUB 回归，覆盖扩张锥形、收缩锥形和沿轴平移的等半径圆，核对周期前后的色值、锥外透明、圆完全覆盖时的空白以及图形内链接。iPad 模拟器从书库打开样书，截图复核了重复填充、镜像描边和锥形区域之外的底色。
-
-焦圆内切样书在 Mac 的适页和原尺寸回归中检验了切线两侧、带旋转的镜像描边、线性 sRGB 平均色、透明度和原图形链接。iPad 模拟器从书库打开同一份样书并对照实际页面色值。
-
-图形填充和描边支持引用同一文档或书包内独立 SVG 的 `pattern`。图案按 `patternUnits` 计算起点和单元尺寸，按 `patternContentUnits` 或 `viewBox` 排布单元内的图形，并应用 `patternTransform`。图案可继承模板，独立 SVG 内的样式和引用按该文件解析。Core Graphics 按绘制密度生成单个图案单元，再重复绘制并裁在填充或描边轮廓内。单元内的图形、文字和图片按原绘制顺序合成，装饰文字不进入书页的可选正文。无效或循环引用沿用作者提供的后备颜色。 [SVG 图案规范](https://www.w3.org/TR/SVG2/pservers.html#Patterns)
-
-Mac 回归在适页和原尺寸下核对了重复单元的位置、位图与透明度、链接命中和文字选区。iPad 模拟器从书库打开样书，核对了本页与书包图案，以及描边、旋转和错切。点按裁剪区外留在原页，点按保留图形跳到含 SVG 图案的 XHTML 页面。
-
-固定页支持引用同一文档或 EPUB 书包内独立 SVG 的 `clipPath`。裁剪以引用处的 SVG 坐标或目标图形及图形组的未裁剪包围盒计算。CSS 相对地址基于声明所在的样式表。独立 SVG 以静态方式解析，形状与裁剪文字使用定义所在文件的内嵌样式，其内部引用在同文件内解析。引用失效时绘制原图形。裁剪定义内的形状、文字和直连 `use` 实例按各自填充规则求并集，嵌套裁剪按交集生效。文字轮廓沿用原生排版的字体、逐字变换和 `textPath`，并按 `use` 实例的样式继承规则排版。裁剪使用字形轮廓，文字的填色、描边和透明度不参与计算。正文绘制、图文链接、图片预览、文字选区和图形书签使用同一裁剪路径。字形的镂空处没有墨迹，也没有链接热区。完全不可见的图形没有可跳转位置。对于彩色 Emoji 等仅含位图的字形，阅读器从 Core Text 绘出的字形覆盖率提取裁剪轮廓。采样按字形自身尺寸进行，适用于 `objectBoundingBox`、`use` 和沿路径拉伸的文字。位图中的镂空保留为透明区域，绘制、链接命中与图形锚点共用同一轮廓。 [SVG 裁剪规则](https://www.w3.org/TR/css-masking-1/#svg-clipping-paths) · [SVG 静态资源](https://www.w3.org/TR/SVG2/linking.html#processingSubresourceDocument)
-
-固定 SVG 图形和有独立布局盒的 XHTML 元素支持 CSS `clip-path` 的 `circle()`、`ellipse()`、`inset()`、`polygon()`、`path()`、`rect()`、`xywh()` 和 `shape()`。圆角可指定各角的水平及垂直半径，路径及多边形可使用不同的填充规则。百分比及常用长度单位按选定的参考框解析。固定 XHTML 使用排出的盒模型，SVG 使用填充边界、描边边界或最近 `viewBox` 的坐标。裁剪随元素变换并与父级裁剪取交集，绘制、点击、选区和图形定位共用结果。 [CSS 裁剪属性](https://www.w3.org/TR/css-masking-1/#the-clip-path) · [CSS 基本形状](https://www.w3.org/TR/css-shapes-1/#basic-shapes)
-
-书页裁剪定义内的 `use` 可直连本页或书包内 SVG 的基本图形和文字。实例沿用引用处的字体及 CSS 变量，并按定义文件解析图形自身的样式、变换和局部裁剪。指向图形组、另一个实例或缺失目标时，忽略该裁剪定义并保留书页。循环中的裁剪定义按失效引用处理。环外的裁剪引用环内定义时，仍使用自身轮廓。裁剪素材不加入选区或阅读顺序。 [SVG 裁剪定义](https://www.w3.org/TR/css-masking-1/#ClipPathElement) · [SVG 循环引用](https://www.w3.org/TR/SVG2/linking.html)
-
-裁剪声明先通过语法检查，再参与层叠。无效声明让有效的样式表、行内声明或 SVG 呈现属性继续生效，其相对路径仍按原声明所在文件解析。层叠选中的声明在变量代换后才失效时，采用初始值 `none`。SVG 的无效呈现属性也按无裁剪处理，书页仍可正常打开。显式 `inherit` 取父元素的计算值，在当前元素的参考框内绘制。 [CSS 语法错误处理](https://www.w3.org/TR/css-syntax-3/#error-handling) · [CSS 变量代换](https://www.w3.org/TR/css-variables-1/#invalid-variables)
-
-适页和原尺寸回归核对了圆角、非零 `viewBox`、描边边界、原文选区及完全裁掉的图形定位。iPad 模拟器从书库打开合成样书，点按镂空区域后留在第 1 页，点按有效图形后跳到第 2 页，并核对了 XHTML 的裁剪像素。
-
-`shape()` 支持移动、直线、水平线、垂直线、二次与三次贝塞尔曲线、平滑续接、椭圆弧和闭合，支持绝对位置及相对前一端点的位移。曲线控制点可相对参考框、曲线起点或终点，多个子路径可形成镂空。裁剪尺寸、位置、半径、路径坐标和弧的旋转角支持嵌套的 CSS 数学表达式。长度与百分比按裁剪参考框计算，同类型值的比值得到数值，角度在计算时统一为弧度。除 `calc()`、`min()`、`max()`、`clamp()` 外，还支持步进取整与取余、三角与反三角函数、幂与对数、平方根、向量长度、绝对值及符号。裁剪轮廓、文字选区和链接命中使用同一计算结果。 [CSS 参数化路径](https://www.w3.org/TR/css-shapes-1/#shape-function) · [CSS 数学表达式](https://www.w3.org/TR/css-values-4/#math)
-
-固定页裁剪中的 `vw`、`vh`、`vi`、`vb`、`vmin`、`vmax` 及其 `sv`、`lv`、`dv` 变体统一取书页原始视口尺寸。百分比按所选裁剪参考框计算，例如嵌套图形的 `viewBox` 或元素包围盒。横排固定页的绝对裁剪位置支持逻辑起点与终点，水平方向随 `direction` 或 `dir` 改变，`shape()` 的相对位移仍按物理坐标计算。XHTML 和 SVG 的绘制与链接命中共用解析后的裁剪路径。 [CSS 视口单位](https://www.w3.org/TR/css-values-4/#viewport-relative-lengths) · [CSS 位置关键字](https://drafts.csswg.org/css-values-5/#position)
-
-Mac 回归在适页及原尺寸核对了 SVG 和 XHTML 裁剪、嵌套视口、书写方向和链接命中。iPad 模拟器从书库打开同一样书，核对可见边缘和裁剪区外的点按，点按可见链接后验证目标页的两个裁剪区域。
-
-原生电子书样式先按层叠规则计算 CSS 自定义属性，再将结果用于 `var()` 所在的属性。变量名区分大小写，支持 `:root`、继承、局部覆盖、嵌套备用值和循环检测。父元素先展开自己的变量，子元素继承展开后的值。SVG `use` 实例从引用处继承变量。裁剪、填色、图形尺寸和文字样式使用展开后的值，包含变量的蒙版与路径标记简写在展开后分解。变量里的相对资源地址按照使用该变量的样式表位置解析。单个值最多展开 64 KiB，超限时按无效值处理。 [CSS 自定义属性规范](https://www.w3.org/TR/css-variables-1/)
-
-Mac 适页和原尺寸回归核对了继承与局部覆盖、循环与超长值的备用值、跨文件资源地址、SVG 实例覆盖及蒙版。iPad 模拟器从书库打开同一份样书，截图核对裁剪和填色，并验证点按裁剪区外留在原页，点按可见图形跳到第 2 页。
-
-适页和原尺寸回归用等价的 SVG 路径对照曲线像素，并核对混合单位、弧旋转、失效算式、镂空区域和文字选区。iPad 模拟器从书库打开合成样书，截图核对曲线轮廓和计算边界，点按镂空处留在原页，点按可见部分跳到使用计算裁剪的 XHTML 页。
-
-跨文件裁剪回归覆盖适页和原尺寸的嵌套裁剪、不同资源的同名定义、引用处视口、字体轮廓、图片预览、文字选区和图形书签。Mac 阅读窗口和 iPad 模拟器从书库打开样书，截图核对裁剪边界及镂空，点击保留区域均到达第 2 页。
-
-裁剪文字按字形段应用 `visibility`。隐藏文字保留字形进宽，子段显式恢复可见时，其轮廓参与裁剪和链接命中。直接文字和 `use` 引用的文字遵循同一规则。 [SVG 可见性](https://www.w3.org/TR/SVG2/render.html#VisibilityControl) · [SVG 裁剪规则](https://www.w3.org/TR/css-masking-1/#svg-clipping-paths)
-
-Mac 原生回归在适页和原尺寸下，对照实际绘制的字形核对直接文字、`use` 引用、镂空、链接和图形锚点。iPadOS 27.2 的 M5 模拟器从系统文件入口在 Release 阅读器中打开固定版式样书。直接裁剪和 `use` 引用各有 627 个墨迹采样点与对照行一致。点按镂空处留在第 1 页，点按复用字形的轮廓到达第 2 页；入库 EPUB 与输入文件的 SHA-256 一致。
-
-Mac 阅读窗口与 iPad 模拟器从书库打开文字裁剪样书，核对了直接字形、沿路径的引用文字和包围盒坐标。两端点按字形的镂空处都停在原页，点按裁剪后保留的色块都跳转至样书的目标页。
-
-Mac 适页和原尺寸回归用同页实际绘出的位图字形作参照，核对了直接裁剪、沿路径拉伸的引用实例和对象包围盒坐标。iPad 模拟器从书库打开同一样书，点按位图字形的镂空处留在原页，点按保留的环形区域跳至目标页。
-
-固定页的 SVG 对象和组、固定 XHTML 独立布局盒支持数值及百分比 `opacity`。Core Graphics 先合成背景、图形、图片、文字及子元素，再应用裁剪和整体透明度。SVG 的填充和描边在同一个透明层内合成，各自保留绘制透明度。嵌套组保留独立的作用范围，明确指定 `inherit` 时使用父元素的计算值。图形几何、正文选区和书内链接沿用原有坐标。 [SVG 对象和组的透明度](https://www.w3.org/TR/SVG2/render.html#ObjectAndGroupOpacity) · [CSS 透明度](https://www.w3.org/TR/css-color-4/#propdef-opacity)
-
-透明度支持数值或百分比的 `calc()`、`min()`、`max()` 和 `clamp()`。百分比使用数值标量乘除，计算结果映射到 0–1 后参与合成。SVG 填充、描边、渐变色标、滤镜填色及 CSS `opacity()` 滤镜复用这套解析。 [CSS 数学表达式类型](https://www.w3.org/TR/css-values-4/#calc-type-checking)
-
-固定页的 SVG 图形、文字和组，以及 XHTML 布局盒支持 `mix-blend-mode` 和 `isolation`。每个混合对象先绘制自身内容，再按绘制顺序与所属组内已绘制的内容混合。滤镜、裁剪、蒙版与整组透明度沿用原生合成，`isolation: isolate` 内的混合从透明背景开始。SVG 的二维变换与单独裁剪保留组外背景。按需隔离书页和作为图片使用的独立 SVG，使阅读器纸张和图片宿主留在合成范围之外。XHTML 多层背景支持 `background-blend-mode`，按原列表位置配对并重复较短的模式列表，在同一个盒子的背景色和图层之间混合。链接、书签和选区使用原有图形与文字几何。 [CSS 合成与混合](https://www.w3.org/TR/compositing-1/)
-
-Mac 适页和原尺寸回归核对了分组合成、百分比与数值表达式、渐变与滤镜、原有链接和文字选区。iPad 模拟器从书库打开同一样书，核对半透明 SVG 的色值，点按图形链接后核对固定 XHTML 与内嵌 SVG 的透明度。
-
-固定页支持引用同一文档或 EPUB 书包内独立 SVG 的 `mask`。蒙版范围和内容可分别使用目标图形的包围盒或引用处的 SVG 坐标。CSS 相对路径基于声明所在的样式表。独立 SVG 以静态方式解析，内部渐变、裁剪、图形引用与嵌套蒙版在同一文件中解析，引用失效的蒙版按全透明覆盖率合成。Core Graphics 复用原生图形、渐变、图片、排版后的文字和嵌套组合绘制蒙版，再按透明度或亮度计算覆盖率。亮度支持 sRGB 与线性 RGB，`mask-mode` 可覆盖源蒙版的 `mask-type`。覆盖率在目标组已合成后应用，绘制时按可见范围及设备像素生成蒙版。蒙版文字按定义文件的内嵌样式排版，支持逐字旋转与 `textPath`，并保存在独立绘制文本中。正文阅读顺序、搜索和选区使用书页原文。图形书签和链接保留原有几何，裁剪路径继续限制点击。[SVG 蒙版规则](https://www.w3.org/TR/css-masking-1/#svg-masks) · [蒙版覆盖率计算](https://www.w3.org/TR/css-masking-1/#mask-processing)
-
-CSS 可通过 `mask` 或 `mask-image` 为固定页图形或独立排版的 XHTML 元素指定多个书内蒙版，SVG `mask` 引用和位图可在同一个列表里使用。各层先按 `mask-mode` 转成覆盖率，再从最底层向上合成，支持 `add`、`subtract`、`intersect` 和 `exclude`。整组覆盖率一次性用于正文。列表中的 `none` 和失效引用视为透明层，单独的 `none` 关闭蒙版。逐层解析 CSS 相对地址，并限制引用展开量、离屏分辨率和像素处理量。 [CSS 蒙版图层合成规则](https://www.w3.org/TR/css-masking-1/#the-mask-composite)
-
-CSS 位图、渐变图像和独立 SVG 图片默认用透明度作为覆盖率，可指定亮度模式。三者支持 `mask-position`、`mask-size`、`mask-repeat`、`mask-origin` 和 `mask-clip`。SVG 元素上的定位和裁切以填充、描边边界或 SVG 视口为基准，再随图形一起变换。固定 XHTML 使用实际排出的盒子和内边距。铺排支持单轴及双轴重复、等距间隔和整张平铺缩放。 [CSS 蒙版图像及定位规则](https://www.w3.org/TR/css-masking-1/#positioned-masks)
-
-引用整个 SVG 文件作蒙版时，阅读器在独立视口内按文件自身的样式和 `preserveAspectRatio` 绘制。尺寸使用固有宽高及比例，缺少固有宽高时由 `viewBox` 比例和定位框决定。读取沿用书包内的静态 SVG 图片规则，图片中的文字、链接和脚本留在资源内部，外部图像和样式表引用不会加载。指向 `mask` 元素的片段地址沿用 SVG 蒙版规则。 [SVG 固有尺寸](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing) · [SVG 静态资源模式](https://www.w3.org/TR/SVG2/conform.html#processing-modes)
-
-CSS 渐变蒙版支持线性、径向、锥形及其重复形式，可与位图、独立 SVG 图片和 SVG `mask` 叠加。渐变使用实际图块尺寸，支持隐式色标位置、同色双位置和过渡提示。固定版式背景和蒙版共用插值与透明度计算，支持显式 sRGB、线性 sRGB、Display P3、线性 Display P3、Oklab 和 OkLCh。OkLCh 支持较短、较长、递增和递减的色相路径，色相独立于预乘透明度计算。Oklab 和 OkLCh 色标可在相邻色标之间补齐缺失分量。线性与径向通过 Core Graphics 着色，锥形在受像素预算约束的缓冲区内按角度采样。未指定插值空间时沿用 sRGB。 [CSS 渐变](https://www.w3.org/TR/css-images-4/#gradients) · [CSS 颜色插值](https://www.w3.org/TR/css-color-4/#interpolation)
-
-跨文件蒙版回归核对适页和原尺寸的透明度、线性亮度、嵌套裁剪、字形镂空、链接与书签位置，并验证同名定义、无效及循环引用和静态资源的文件范围。Mac 绘图回归与双端 Release 构建通过。iPad 模拟器从书库打开样书并核对截图，点击蒙版覆盖的图形到达第 2 页。
-
-Mac 阅读窗口与 iPad 模拟器打开同一固定版式 EPUB，截图核对了透明度和亮度蒙版、旋转后的蒙版范围、嵌套裁剪与位图蒙版。两端另从书库打开文字蒙版样书，将逐字旋转、半透明文字和沿路径文字与同页对照字形比较。回归验证了正文搜索、选区、链接命中与图形定位。
-
-固定页 SVG 可通过 `filter` 属性或 CSS 引用本文件里的滤镜定义，支持高斯模糊、偏移、纯色填充、Porter–Duff 合成、按顺序合并图层和投影。滤镜保留 `SourceGraphic`、`SourceAlpha` 和前序命名结果，在元素自己的坐标中应用 `filterUnits`、`primitiveUnits` 和各步骤的裁切范围。Accelerate 分别处理横纵模糊，Core Graphics 按 sRGB 或线性 sRGB 合成后再应用裁剪、蒙版和整组透明度。离屏图像按设备像素生成并限制像素预算。链接和文字选区继续以原图形和字形的几何为准。 [SVG Filter Effects](https://www.w3.org/TR/filter-effects-1/)
-
-SVG 高斯模糊的 `edgeMode` 支持透明延伸、复制同侧像素和环绕到相反边缘。取样边界以输入步骤的区域为准，绘制仍受当前步骤和滤镜区域裁剪。横纵强度独立计算，小半径用离散高斯权重，大半径用三次盒式卷积。两轴均为零时保留原图。横纵取样复用预乘色值及步骤色彩空间，书内链接仍以原图形为准。 [SVG 高斯模糊规范](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement)
-
-iPad 模拟器从书库打开含投影的固定页样书，通过截图核对原图形、半透明投影和裁剪外的背景。点按投影后留在原页，点按图形后跳到第 2 页。
-
-颜色滤镜支持 `feColorMatrix` 的自定义矩阵、饱和度、色相旋转和亮度转透明度，也支持 `feComponentTransfer` 对 RGBA 各通道分别使用查表、阶梯、线性和伽马函数。颜色矩阵和通道函数在解除预乘后计算，再按输出透明度预乘。`feBlend` 按命名输入合成，支持正片叠底、滤色及其他 SVG 混合模式。`feComposite` 的算术运算直接使用预乘通道，并将输出色值限制在输出透明度内。每一步可独立指定 sRGB 或线性 sRGB，后一步按自身色彩空间读取前一步输出。 [SVG 颜色矩阵、通道与混合规范](https://www.w3.org/TR/filter-effects-1/#FilterPrimitives)
-
-原生绘制回归在适页和原尺寸下核对色相、饱和度、通道曲线、透明度及原语裁切范围。iPad 模拟器从书库打开同一组合成色样，核对了九处屏幕像素，包括半透明混合和跨步骤色彩空间转换。
-
-固定页支持形态滤镜 `feMorphology` 和位移贴图 `feDisplacementMap`。形态滤镜沿矩形范围分别扩张或收缩预乘 RGBA 各通道，横纵半径按 `primitiveUnits` 映射到当前像素网格。位移滤镜从第二输入读取指定的 RGBA 通道，颜色通道先解除预乘，再按位移量反向采样原图。原图保留自身色彩空间，亚像素位置以双线性插值采样。两类滤镜都可引用前序步骤，受滤镜区域与步骤裁切限制。图形链接及文字选区沿用原始几何。 [SVG 形态滤镜](https://www.w3.org/TR/filter-effects-1/#feMorphologyElement) · [SVG 位移贴图](https://www.w3.org/TR/filter-effects-1/#feDisplacementMapElement)
-
-固定页原生支持 `feConvolveMatrix`，用于锐化、浮雕和自定义图像卷积。按书稿指定的矩阵、中心、除数及偏置计算，可在输入边沿复制、环绕或采样透明色。指定 `kernelUnitLength` 时按滤镜坐标计算采样间隔，并在设备像素网格上双线性采样。可保留原透明度，或让卷积同时处理预乘 RGBA。矩阵最多 256 项，绘制分辨率按有效系数数量受限。非法矩阵保留输入供后续步骤使用。滤镜延伸绘制区域时，书内链接仍沿用原图形几何。 [SVG 卷积滤镜](https://www.w3.org/TR/filter-effects-1/#feConvolveMatrixElement)
-
-固定页的 `feImage` 可将书包内位图、独立 SVG 或 SVG 元素片段用作滤镜输入。独立图片按步骤视口和 `preserveAspectRatio` 放置，相对地址按滤镜定义所在文件解析。图形片段在 `primitiveUnits` 坐标中绘制，带独立视口的符号按步骤的尺寸放置。输入图像按滤镜的像素预算栅格化到 sRGB，输出受步骤区域及整个滤镜区域裁剪，可作为命名结果交给后续步骤。后续步骤各自使用指定的工作色彩空间。失效、网络及循环引用按透明输入处理。滤镜图像中的正文和链接留在素材内，点击仍对应原图形。 [SVG 图像滤镜](https://www.w3.org/TR/filter-effects-1/#feImageElement)
-
-固定页原生支持 `feDiffuseLighting` 和 `feSpecularLighting`。以输入 alpha 作为表面高度，用 SVG Sobel 核计算边角和内部的法线，再按远光、点光或聚光的方向与强度计算颜色。`lighting-color` 和 `currentColor` 在步骤的工作色彩空间转换。采样间隔与光源位置遵循 `primitiveUnits`。漫反射为不透明图像，镜面反射的 alpha 取三个颜色通道的最大值。结果继续受滤镜区域裁剪，并可通过命名结果与原图合成。 [SVG 光照滤镜](https://www.w3.org/TR/filter-effects-1/#feDiffuseLightingElement)
-
-固定页可用 `feTurbulence` 生成可复现的分形噪声或湍流纹理。种子、横纵基础频率、倍频层数和工作色彩空间取自书稿，`primitiveUnits` 决定纹理采用用户坐标还是对象包围盒。平铺接缝模式按参考图块调整横纵频率。滤镜像素预算按倍频层数分配，逐像素累计最多 12 层，以适配 8 位滤镜缓冲区。 `feTile` 按 SVG 坐标和输入步骤的起点、尺寸逐像素重复图块，保留图块中的透明部分。像素网格按比例缩放时，相邻的不透明图块仍连续。纹理结果可交给位移贴图等后续步骤。 [SVG 湍流纹理](https://www.w3.org/TR/filter-effects-1/#feTurbulenceElement) · [SVG 滤镜图块](https://www.w3.org/TR/filter-effects-1/#feTileElement)
-
-Mac 适页和原尺寸回归对照独立噪声计算，核对两种纹理、对象包围盒坐标、图块相位、位移和链接几何。iPad 模拟器从书库打开同一样书，逐像素检查缩放下跨多个图块的纯色色带，并验证点按原图形可进入目标页。
-
-Mac 适页和原尺寸回归核对了横纵半径、半透明位移贴图、裁切、书包内引用及选区。iPad 模拟器从书库打开同一样书并核对色值。点按滤镜扩张区域停在原页，点按原图形进入目标页。
-
-SVG 图形和已有独立布局盒的固定 XHTML 元素都可以使用 CSS `filter`。原生支持模糊、亮度、对比度、投影、灰度、色相旋转、反色、透明度、棕褐色及饱和度。列表按书稿顺序执行，支持在 CSS 函数之间穿插同一文档的 SVG `url(#id)` 引用。CSS 函数使用 sRGB 计算，SVG 引用按定义使用自身的工作色彩空间，并把上一步的绘制结果用作 `SourceGraphic`。投影色可继承 `currentColor`，偏移随作者字体单位解析。固定 XHTML 的滤镜盒为绝对定位子元素提供定位基准，并将背景、文字和子元素一起合成。 [CSS Filter Effects](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
-
-滤镜列表也可引用书包内独立 SVG 的 `filter`。外部样式表中的相对地址按声明所在文件解析，纯片段仍指向当前书页。独立 SVG 使用自身的内嵌样式，以静态模式解析。旧式 `href` 和 `xlink:href` 模板可补齐滤镜区域、坐标单位及缺少的滤镜步骤。模板内的步骤沿用定义文件的样式，几何以使用滤镜的对象和视口为准。独立资源内的模板引用限于该文件。目标缺失、类型不符或模板循环时忽略整条滤镜列表，显示原图形。 [CSS 滤镜引用](https://www.w3.org/TR/filter-effects-1/#FilterProperty) · [SVG 1.1 滤镜模板](https://www.w3.org/TR/SVG11/filters.html#FilterElementXLinkHrefAttribute)
-
-适页和原尺寸回归核对了书包滤镜的色值、模板裁切、原文选区和图形链接。iPad 模拟器从书库打开合成样书，核对了模板位移、缺失及循环引用的原色，并点按滤镜图形跳到着色后的 XHTML 页。
-
-Mac 阅读窗口和 iPad 模拟器从正常书库入口打开同一本固定版式样书。两端截图核对了分别定位和旋转的三个字形与椭圆弧填充，Mac 双击和 iPad 长按均只选中预标的 Copper。回归另用适页与原尺寸核对组合字符、选择原文锚点、弧线链接和书签坐标。
+| 读取 | [出版物与原文映射](../Libraries/SwiftEBook/docs/PublicationCore.md)、[EPUB](../Libraries/SwiftEBook/docs/EPUB.md)、[Kindle](../Libraries/SwiftEBook/docs/Kindle.md) |
+| 排版 | [样式](../Libraries/SwiftEBook/docs/CSS.md)、[分页与连续滚动](../Libraries/SwiftEBook/docs/Layout.md)、[文字与注音](../Libraries/SwiftEBook/docs/Typography.md)、[数学公式](../Libraries/SwiftEBook/docs/MathML.md) |
+| 固定页 | [固定版式](../Libraries/SwiftEBook/docs/FixedLayout.md)、[书内 SVG](../Libraries/SwiftEBook/docs/SVG.md)、[区域导览](../Libraries/SwiftEBook/docs/Navigation.md) |
+| 输出 | [页面绘制与命中](../Libraries/SwiftEBook/docs/Rendering.md)、[SwiftMVG 绘制契约](../Libraries/SwiftMVG/DESIGN.md) |
 
 **显示与交互。** Mac 用 AppKit 视图、iPad 用 UIKit 视图承载排版结果，绘制共用 Core Graphics 坐标变换。触控、触控板、方向键和正文边缘按钮驱动同一页序。iPad 卷页使用相邻页面的原生绘制结果。重排分页和完整显示的固定版式可从纸页任一侧边拖动。卷曲网格锁定被抓住的纸面点，使其屏幕投影随触点移动。松手后按位移及速度完成翻页或回弹，完成后才提交位置。固定版式单页或对开页作为一组翻动，超出视口时直接切页。Mac 在分页阅读中水平平移整组页面，向左时当前页从前景退出，向右时相邻页作为前景滑入。松手进度达到 35% 时完成，低于 35% 回弹。画面向右或向左严格超过各自 60% 的默认提前阈值时，立即开始完成过渡，同一手势其余输入均被消费。两个提前阈值分别配置。Mac 方向键和页边按钮也播放同向短过渡。关闭翻页效果或启用系统减少动态效果时直接切页。长按、拖选、键盘选择与 VoiceOver 通过行内命中测试还原原文范围。字号、设备方向、侧栏宽度或字体变化时，先记录可见原文位置，重排后让该位置重新可见。分页缓存按原件、布局参数和引擎版本在本机重建。
 
-- **MOBI6 解码。** 按头部声明解码字符与压缩记录。按记录解压并累计实际字节数，跨记录续接解码状态，受内存预算约束的缓冲区供分章及随机访问使用。导入允许取消，资源超限时释放缓冲区并报告原因。书内 HTML、图片和外链沿用第 5 节的内容隔离规则。旧版目录和脚注的 `filepos` 在当前正文分支内校验目标后跳转，插图从原件的资源记录读取。缺图时保留正文，失效链接保留当前视口。搜索与可见页使用相同的解码与分章结果，核对跨文本记录、多字节文字的命中位置。
 - **AZW3 与 MOBI 原件直读。** Mac 和 iPad 直接打开书库中的原文件。AZW3 使用 KF8 解析器，MOBI 按导入时校验的正文分支解析。导入、重开标签、点击「继续阅读」和从书签或批注跳转，都按书目代次和 SHA-256 选择同一份原件。按第 6 节解析已授权目录中的原件。网盘占位文件由文件提供方下载，旧版资产按其既有引用取得，核验后才打开。独立导入的 EPUB 使用自己的书目和位置记录。
 - **OCR** 对指定扫描页调用 Vision，在识别图像变换的逆变换下把识别框映射回 PDF 页。在「扫描识别 → 识别语言」中可多选当前设备的 Vision 支持语言。默认优先使用简体中文和英语。切换语言后显示对应的本机识别记录，识别同一范围时仅复用语言顺序与识别版本都相同的结果。 [Vision 文本识别](https://developer.apple.com/documentation/vision/recognizing-text-in-images?changes=_7) · [运行时语言列表](https://developer.apple.com/documentation/vision/vnrecognizetextrequest/supportedrecognitionlanguages%28%29?changes=_4)
 - **朗读取文**由共享 Swift 解析层从当前内容修订和原文端点直接生成语音段。EPUB、MOBI、AZW3 取自原件解析出的逻辑段落，PDF 取自原生文字层或已有 OCR 结果并沿用第 1 节的阅读顺序，笔记取自 Markdown 解析出的可见正文。首尾按选区裁剪，跨栏、跨页时同一原文只取一次。链接读可见标题，强调读正文，公式沿用数学结构的可读表示或书中提供的替代文本。每段携带源范围和可用的语言信息。长书按需读取后续段落，字号和视口变化后仍沿原文接读。朗读路径不使用 JavaScript、JavaScriptCore 或 WKWebView。
@@ -1135,90 +778,15 @@ PDF 自带的字段公式由 JavaScriptCore 中的内置解释器计算。支持
 | 格式 | 存储方式 | 恢复规则 |
 | --- | --- | --- |
 | PDF | `pageID`、页框类型、未旋转页坐标，以及选区四边形和可选摘录。原件的页 ID 根据原件指纹和初始页序生成。 | 两端通过相同的页 ID 找到重排后的页面，旋转通过坐标变换还原选区。插页和复制页分配新 ID。删除页让其批注暂不可定位，撤销删除使用原 ID，笔记在侧栏可查。 |
-| 重排 EPUB | 包文档中的 spine 项位置（同一资源可出现多次）、相对包根规范化的资源路径、EPUB CFI（Canonical Fragment Identifier）以及选区原文和前后文。续读附带章内与全书比例。 | 通过规范化内容树解析 CFI 并核对引文。排版变化时从相同文字位置重新分页。换版或结构地址失效时执行引文回退。 |
-| 固定版式 EPUB | spine 条目标识、规范化资源路径和页内归一化坐标。有文本时附带 CFI 和引文。 | 先找对应资源和区域。缩放从归一化坐标重新计算。 |
-| AZW3 | 以原件指纹、KF8 选择器版本和原书内容位置记录锚点。骨架与片段拼接时保留每段文字所属的原始记录或片段及段内偏移，偏移单位由选择器版本固定，同时保存引文。 | 两端按同一原件的结构位置恢复。解析器升级导致结构位置失效时，按唯一引文回退。 |
-| MOBI | 锚点绑定原件指纹与实际使用的正文分支。混合文件的 KF8 分支复用 KF8 选择器。MOBI6 使用解压后正文中的章节起始字节位置、章内结构选区及引文上下文。 | 书内 `filepos` 按原正文的字节偏移解析，再映射到显示文字。两端重新排版后按原分支定位，失效时按唯一引文回退，无法唯一定位则保留原书签或批注。 |
+| EPUB、AZW3、MOBI | 原件指纹、正文分支、书脊身份及原文或固定页定位，必要时附带引文、进度和面板地址 | 按[格式锚点与导览规则](../Libraries/SwiftEBook/docs/Navigation.md)复核，歧义保留原记录。 |
 
-MOBI6 适配器须向阅读层提供每节在解压后、字符解码前的起始字节位置。节标识由该起始字节位置确定。读者停在没有 `filepos` 链接的普通段落，也应保存节起点、可见文本的结构选择器、引文和章内进度。书中已有的 `filepos` 用于解析作者设置的链接。续读锚点绑定书目代次、原件指纹、正文分支和选择器版本。恢复时先核对原件指纹与正文分支，再解析结构位置。解析器升级后节序号即使相同，也须核对引文。
-
-固定版式 EPUB 以页面左上角为坐标原点，水平与垂直坐标各归一化为 0 到 1。图像页书签和续读保存视口关注点，文字选区同时保存其页内位置。双页放大平移时，视口中心落在哪一页便保存该页的坐标，中心落在中缝或留白时沿用当前可见页。整页可见时保留该关注点，切回可滚动的缩放比例后用它恢复阅读区域。捏合缩放、切换适页和调整视口只更新显示。用户平移结束且视口实际移动后，才按新位置记录续读。书内跳转历史也保留页内位置。
-
-混合版式 EPUB 选择连续滚动后，固定页与重排章节按书脊顺序进入同一滚动视口。固定页保留原稿比例。滚过固定页时，以纸面可见范围的中心作为页内关注点。应用从固定页恢复连续阅读时，优先采用之前最近的线性重排章节的书写方向，无前章则采用之后最近的线性重排章节。恢复到保存的页内位置后，可继续向前或向后滚过章界。
-
-书脊直接引用的独立 SVG 和替代资源链解析出的独立 SVG 都以原生图形页显示。即使全书默认重排或该书脊项声明重排，SVG 的图形、文字和链接仍共用原作坐标。页框优先采用 `viewBox`、完整的显式尺寸或书包视口。缺少原稿尺寸时，缺失的宽、高分别取 300 和 150 个 CSS 像素。续读仍绑定原书脊项和实际内容资源。 [EPUB SVG 内容文档](https://www.w3.org/TR/epub-33/#sec-svg) · [EPUB 清单替代资源](https://www.w3.org/TR/epub-33/#sec-manifest-fallbacks)
-
-书脊项有可用的清单替代项时，原生阅读器先核对首选资源能否解码或排版。损坏的位图、无法解析的文档或原生固定页无法绘制的内容沿作者指定的顺序换用下一项。回到已检查的资源时终止解析。同一资源重复出现在书脊时，各次出现的布局声明和视口分别生效，选择器保留原书脊路径。 [EPUB 阅读系统的替代资源规则](https://www.w3.org/TR/epub-rs-33/)
-
-目录、印刷页码和正文链接优先匹配书脊原资源或当前绘制的资源。目标路径只出现在清单替代链时，沿该链找到书脊项，再用实际打开的页面核对目标片段。路径对应多处时，正文链接优先留在发起链接的书脊项，无法确定目标的链接保留当前视口。来自同一版本的文字续读点可沿替代链找到页面，再以保存的引文核对原文位置。 [EPUB 书脊与替代资源](https://www.w3.org/TR/epub-33/#sec-spine-plane)
-
-在连续滚动中，固定页沿滚动方向只占原稿页框的长度。竖向滚动去掉适页画布在原稿外补出的上下留白，横向滚动对应左右留白。原稿内的边距、比例和垂直于滚动方向的居中位置均保留。续读、链接和选区沿用原稿页坐标。
-
-iPad M5 模拟器在同一竖屏视口从《The Voyage of Life》的 Childhood 正文打开两版。前章的文字与页框位置一致，固定画页的滚动高度由 1280 点降为 702.5 点。截图中画页起点提前约 289 点，画页之后可直接看到 Youth 正文。从固定画页冷启动时，截图核对已保存的页内关注点位于视口中央，书库中的位置记录一致。Mac 窄窗口用合成滚轮核对正文与画页的页框相接。原生回归覆盖 SVG 和位图页、适页和原尺寸，以及横排和两种竖排下的定位与链接坐标。
-
-Mac 阅读窗口用公开样书《The Voyage of Life》核对冷启动从 Childhood 画页续读。用合成滚轮向前进入 Youth 正文，再向后返回 Childhood 画页。在同一画页的两个停留位置保存了不同的归一化坐标。分页阅读另核对了正文第 5–6 页、画页第 7 页、下一章正文第 8–9 页，以及反向翻回第 7 页。原生回归覆盖横排和两种竖排方向。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
-
-iPad M5 模拟器以同一份样书从 Childhood 画页冷启动，用竖屏触控自动化拖入 Youth，核对保存的 XHTML 资源和原文 CFI。从该正文位置重开并反向拖动，书库保存 Childhood 画页的书脊项和归一化位置。继续往回滚可看到画页和前一段正文接在同一视口中。
-
-固定版式的书内链接和目录可以指向 SVG 图形、无文字的图形组、图片和有绘制内容的图形锚点。定位使用图形变换和裁剪后的可见边界中心，按原页面坐标换算，放大或切到双页时恢复同一点。目标图形不可见时保留当前页、续读位置和历史。文本片段仍按原文解析。
-
-添加固定版式书签时，若当前视口已经因用户平移而移动，直接用点按时可见的页面与页内关注点，即使这次平移尚未结束。书签使用当前呈现的视口坐标，翻页或重排前的测量结果随之失效。添加书签不主动提交续读位置。
-
-固定页的当前原文点没有可绘字形时（例如独立 SVG 书页从供辅助技术使用的标题开始），位置书签保存具体书脊项和归一化视口关注点。已有书签同时包含原文定位和页内坐标时，能解析到可绘字形便恢复该字形。旧视口书签的原件指纹、资源和原文点均核对成功且没有可绘字形时，使用已保存的页内坐标。文本选区的两个端点继续独立校验。
-
-Mac 阅读窗口使用 EPUB 3 样书《Sous le vent》核对过此路径。打开第 3 页时，从侧栏选择旧版保存的第 2 页书签，可回到原页及其中心点，原书签保留。从第 1 页正常翻到第 2 页后添加书签，保存对应书脊项和页内坐标。
-
-固定版式的末组双页只有在最后一张线性页面获得阅读焦点且实际可见，或其页面中心已进入视口时，才按读完保存。放大后停在倒数第二页或只露出末页边缘时，继续按倒数第二页保存位置和进度。适页显示整个末组双页时可正常标记读完。原生回归覆盖从左到右和从右到左阅读、末页只露边、适页和单页续读。Mac 阅读窗口使用合成滚轮事件，iPad 模拟器使用自动化拖动，两端均核对平移前后保存的位置和书库状态。
+固定页和重排页共享阅读历史。窗口只在实际可见后确认跳转，重排、捏合、适页和旋转不单独推进续读。固定页书签使用当时可见的关注点。导览按路线翻动，成对区域完整可见后才提交。末页仅露边时不标记读完。详见[固定页可见性](../Libraries/SwiftEBook/docs/FixedLayout.md)与[混合版式](../Libraries/SwiftEBook/docs/Layout.md)。
 
 捏合时以双指之间的页内位置为焦点。放大后可滚动的区域跟随文档，Mac 在页面宽于正文视口时将横向触控板滚动交给文档。PDF 的「页面显示」菜单可将触控板的翻页效果从滑动改为直接切页，系统减少动态效果时也使用直接切页。可以在外观菜单使用「重置缩放」回到所选缩放预设，并保留当前页内位置。
 
 同步位置首版为 `schemaVersion = 1`。记录含出版物修订 ID、资源标识、格式与版本明确的结构选择器、可用的引文与前后文，以及续读进度。EPUB CFI 以原件的包文档及 XHTML 源节点为基准。KF8 选择器包含适配器位置编码版本。搜索、高亮和文本定位的字符偏移使用 UTF-16，并保留规范化文本到原始位置的映射。全书进度由页序或稳定内容位置计算，显示用的分页数可随布局变化。 [Readium Locator 各格式实践](https://readium.org/architecture/models/locators/best-practices/format.html)
 
-**从原文到屏幕，再回到原文。** 共享解析层为每段正文维护格式源位置与逻辑文本 UTF-16 范围的双向映射，包括实体解码、空白折叠及跨节点文本。排版层保留带属性文本到该范围的映射。点击或拖选时结合行位置、书写方向和字形簇确定逻辑字符边界，涉及连字、组合字符、代理对或双向文字时按原文阅读顺序保存起点和终点。排版插入的断字、注音标记和装饰字符不能改变正文偏移。单独检索注音时记录注音节点自身的位置。
-
-**定位单位与边界。** 解析输出须标明偏移的单位和起算位置。EPUB 文本偏移在 CFI 指向的源文本节点内计 UTF-16 单元。MOBI6 在解压后的正文流中计字节，跨记录解码时保留文字首尾对应的字节边界。KF8 在指定骨架或片段内计源位置，重组次序由原书决定。举例，UTF-8 文本片段 `甲🙂乙` 中，「乙」的起点距片段开头 7 字节，在解码文本中为 UTF-16 偏移 3。序列化与反序列化必须经格式映射往返，不能直接互用这两个数值。
-
-Core Text 命中得到的是当前排版字符串中的位置。布局层先将触点逆变换到对应栏和行，确认排版字符串的索引基准。若输入是段落切片，将命中索引加上切片在逻辑段落内的起点。若输入是整段，直接使用段内索引。随后用映射表还原源边界。实体展开、空白折叠或 Unicode 组合可能产生多对一映射，须同时保存覆盖的源区间。选区按逻辑阅读顺序采用含起点、不含终点的范围。点击视觉换行和双向文字交界处时保存边界亲和性，即归属前一字符末端还是后一字符起端。遇到自动断字等没有原文的字形，取相邻的真实源边界。重画高亮时按本机行和文字方向分别生成可见片段。[Core Text 行内命中接口](https://developer.apple.com/documentation/coretext/ctlinegetstringindexforposition%28_%3A_%3A%29)
-
-**续读、书签和批注的恢复。** 用户完成一次翻页或滚动后，续读记录按阅读顺序获取活动视口内首个可见正文行的可见原文起点，附短引文。跨页续读落在新布局中包含该起点的页面即可。位置书签保存创建时的原文点，文字批注保存两个完整源端点。跨段或跨资源范围分别记录两个端点所属的阅读顺序项、资源与位置。只有两端点都可还原、顺序有效，且两端点之间的完整原文通过引文校验，才能精确恢复该批注。纯图像固定页使用资源 ID 和书页内归一化坐标。接收端校验书目代次、原件指纹及正文分支，把锚点还原为本机的行范围或图像区域，文字选区核对首尾及引文后才绘制高亮。页号、像素和 Core Text 字形索引只用于本机呈现。
-
-同一原件、同一正文分支内，结构地址有效且引文吻合时，即使同一句在别处重复，也优先采用该地址。只有结构地址失效才按引文回退。解析器升级导致章节标识变化时，可在同一原件内按唯一的目录标题路径定位章节。引文回退优先在同一资源或已映射的章节中，将原文及前后文按同一 Unicode NFC 和空白折叠规则匹配。回退匹配需保留规范化字符到源区间的映射，并结合阅读顺序项、前后文和完整范围消歧。只有唯一匹配时才自动重定位。匹配有歧义或章节缺失时保留笔记和原锚点，提示用户重新定位。精确续读定位失败时，先在已映射的章节内按原来的相对位置打开；章节无法映射或旧记录缺少章内比例时，再按全书进度打开。近似续读保留原候选，书签和批注仍要求精确定位。重排 EPUB、AZW3 和 MOBI 以最后一个线性章节的末页或滚动末端作为自动读完的条件，固定版式以最后一张线性页面为准。
-
-近似续读只有在已确认章节且章内比例有效时才采用该比例。按全书进度恢复时沿用进度条的线性阅读顺序。若进度落在脚注等非线性资源中，进入下一线性章的开头，书末则落在最后一个线性章的末尾。估算的文字位置落在完整字素的边界。仅凭全书进度推算的章节不会被标记为精确恢复。Mac 阅读窗口实测跳过非线性脚注。iPad 模拟器用缺少章内比例的旧记录恢复到全书进度对应章节，旋转后仍可见。两端核对原位置、位置版本和阅读状态均保持原值。
-
-原生阅读器为续读和单资源文字选区保存可唯一识别的完整目录标题路径，并读取旧版已保存的同格式路径。同一原件内结构地址失效时，用该路径确定章节，再按原文及上下文核对引文。同级同名目录指向不同章节时保留原记录。相同末级标题仍可通过不同上级标题区分。Mac 阅读窗口和 iPad 模拟器均用两章同名、引文相同的样书核对了续读、书签和批注都到达指定章节。完整路径也重名时，显示定位失败并保留当前视口。
-
-切换到另一份 EPUB 阅读版本时，按仍可唯一确定的原资源路径核对引文。OPF 清单 ID 和 CFI 包路径仅在生成它们的版本内解析。原生阅读器可使用唯一对应的完整目录路径查找已更名的资源。若章目或引文有歧义，保留书签和批注。固定图像页的坐标仅在保存它的版本中恢复。原生阅读器无法验证跨章批注的完整范围时，保留已保存的摘录。同一资源在原版阅读顺序中多次出现时，原生阅读器按 CFI 指向的具体条目恢复。目录、印刷页码和正文链接可用指向当前 OPF 的 EPUB CFI 指定书脊项与页内位置。固定页的图形目标按绘制后的坐标定位。只指向资源的链接在资源重复出现时须有明确来源，同页内部链接留在用户点按的那一处。含糊的目录和跨页链接保留当前视口与历史。原生阅读器在目标条目实际呈现后，只写入一次由书签或批注触发的续读位置。
-
-带前后文断言的 EPUB CFI 先用解码后的源文核对 UTF-16 位置。比较按文档顺序读取字符，忽略元素边界并合并 XML 空白。若旧路径或偏移已失效，仅在原 CFI 指向的资源内有唯一匹配时恢复，且目标须能映射到可阅读文字。无匹配或有歧义时，链接保留当前阅读位置。选区两端分别核对。 [EPUB CFI 文字断言](https://w3c.github.io/epub-specs/epub33/epubcfi/)
-
-Mac 会话回归覆盖目录、印刷页码和正文链接，核对失效偏移、重复前后文、选区两端及跳转确认后的续读写入。社区样书《Georgia》的 752 至 758 页均按原文顺序定位，其中 752 和 754 两页同时核对了书稿给出的前后文。 [Georgia CFI 样书](https://idpf.github.io/epub3-samples/30/samples.html)
-
-固定版式电子书的目录或印刷页码指向同页多个图形时，按页内阅读焦点与绘制后的锚点位置匹配当前条目，选中状态绑定条目 ID。跳转、后退和页内平移均更新同一状态。
-
-固定版式 EPUB 的 CFI 也能用书脊项及结构路径定位无 `id` 的 XHTML 插图和 SVG 图形。目录和印刷页码为指定目标收集经过变换及裁剪的绘制边界，正文链接在跳转时按需收集。续读位置使用可见边界的中心。无法取得图形的绘制边界时，保留当前视口和跳转历史。
-
-固定页的书内链接、目录和印刷页码可用 `#xywh` 指定像素或百分比区域。超出页边的像素矩形裁到页内，坐标无效时保持当前位置。固定页视图按可用视口适配目标矩形，经视口确认后才写入续读和跳转历史。后退恢复来源位置，离开区域后沿用常规缩放设置。前进按当前视口适配同一区域。跨端续读保存原书页和区域中心。混合版式连续滚动沿用当前比例并定位区域中心。包含 `region-based` 列表的 EPUB 在目录侧栏显示「面板」分组，按书稿顶层顺序提供可单独打开的区域。 [EPUB 区域导航](https://idpf.org/epub/renditions/region-nav/) · [媒体片段坐标](https://www.w3.org/TR/media-frags/)
-
-Mac 会话回归用《Haruko》原书核对 65 个顶层面板的坐标，从目录打开分布在四页的面板并确认整个目标进入视口。另用自制 EPUB 验证部分目标可见时不写续读、像素裁切、无效区域、前进后退及视口变化。 [Haruko 区域导航样书](https://idpf.github.io/epub3-samples/30/samples.html)
-
-从目录的「面板」分组打开条目后，翻页按钮、方向键和横向手势按书稿顶层面板顺序前后移动，可在同一页内移动，也可跨页。实体方向沿用书籍的翻页方向。到达列表边界时停止，遇到无法定位的条目时跳过。翻页过渡预览目标面板，完整进入视口后才写续读。面板间翻动沿用普通翻页的历史规则。外观菜单中的「退出面板阅读」恢复常规页面布局和所选的缩放预设。从普通目录或书内链接跳转时也回到对应的常规阅读位置。 [EPUB 区域导航](https://idpf.org/epub/renditions/region-nav/)
-
-区域链接也可使用 `#xyr` 指定圆形、`#xyn` 指定多边形，或用 `#id=` 引用固定页中的 SVG 图形。圆形半径的百分比以原书页宽为基准，坐标则分别随页宽、页高换算。圆形与多边形使用页内可见部分的外接矩形适配视口。SVG 区域沿用原生绘制已应用变换和裁切的图形范围。找不到图形或区域完全落在页外时保持原位。 [EPUB 区域定义](https://idpf.org/epub/renditions/region-nav/)
-
-目录保留「面板」下的作者层级。点顶层面板按整幅面板顺序翻动，点子区域则按各个最细区域的书稿顺序翻动。两条路径都可在同一页内移动或跨页。作者可在子区域列表中再次指定父面板的范围，使整幅画面成为细读中的独立一步。无目标的分组仍保留其子项，指向固定页且未指定片段的条目适配整页。后退及前进恢复对应区域和当时的翻页顺序。 [EPUB 嵌套区域导航](https://idpf.org/epub/renditions/region-nav/)
-
-书稿提供多条区域导览时，目录在「面板」下按书稿顺序显示各条路线及其标题。第一条可用路线为默认路线。优先使用单独的 `data-nav` 资源，缺少可用路线时可以使用常规目录文档里的区域列表。点选任一路线中的区域后，翻页限制在该路线内。即使两条路线引用同一个区域，目录也会标记当前路线中的条目。后退和前进恢复当时的路线与细读层级。 [EPUB 导览路线](https://idpf.org/epub/renditions/region-nav/)
-
-一条导览可用含两个链接的 `span` 指定相邻固定页上的跨页画面。阅读器按书稿的左右页声明摆放，未声明时沿阅读方向摆放。两页无缝拼合，按两个目标的共同外接范围适配视口。普通单页布局下也可显示这组跨页画面，窄视口会缩放整组。两个目标均可见后才更新续读。该画面在导览中只占一步，跳转历史保留两个目标，前进时按当前视口重新适配。缺页、非相邻页或区域无法定位时，直接点选保留当前位置，顺序翻页跳过该条。 [EPUB 跨页区域](https://idpf.org/epub/renditions/region-nav/)
-
-导览续读在原书页和页内锚点之外，保存当前书稿修订、导览文档路径、作者列表中的条目位置，以及整幅面板或细读状态。Mac 和 iPad 通过原有续读记录同步这些信息。重开同一修订时核对导览条目及其对应的书页，再按当前视口重新适配单页或跨页区域。设备收到的导览定位无法核实时，按已有的页内锚点或进度恢复。旧版客户端回写同一续读事件的书目资料时，保留已有的导览位置。主动退出导览后，在常规书页进入视口时保存退出后的续读位置。
-
-重排 EPUB、AZW3 和 MOBI 保存续读位置时，按段落和显式换行边界提取当前视口的引文，与原件重新排版后的正文使用相同规则匹配。引文及其前后文按 UTF-16 长度截取，截断处保留完整的 Unicode 字符。
-
-跨段高亮按正文段落与换行边界采集引文。超过 4096 个规范化 UTF-16 单元的选区保存开头、结尾、完整长度与全文校验值，换版时用这些信息核对高亮的完整范围。旧笔记的引文若可能因旧版 768 单元上限而被截断，保留已保存的引文和笔记，并提示重新选取原文。
-
-跨章高亮的结构地址失效时，可在同一原件中已确认的首尾资源之间按引文恢复。仅接受同时通过完整范围摘要校验的唯一结果，并核对 Kindle 记录中保存的原文流位置。书库回归故意移动两个结构地址，核对跨章高亮重开和重排后的首尾范围，以及导出中的完整引文。替换选区中段后，保留原批注待重新定位。Mac 阅读窗口与 iPad 模拟器均核对了首尾章的高亮边界，以及从批注侧栏返回选区起点。iPad 模拟器切换到竖屏并重新分页后，起点高亮仍覆盖同一段文字。
+电子书从排版命中回到原文的规则见[双向映射](../Libraries/SwiftEBook/docs/PublicationCore.md)。宿主负责书目代次校验、旧记录转换、跳转历史和接力。严格定位失败后，只接受可确认的唯一引文来迁移批注。近似进度仅用于续读。完整恢复顺序与长引文校验见[定位与恢复](../Libraries/SwiftEBook/docs/Navigation.md)。
 
 PDF 视口完成首次布局后再恢复续读页。以当前修订的稳定页 ID 定位，并核对该页转换到视口后的可见区域。双页中的任一页实际可见即可确认该页的续读位置。主动选择的同步候选可等待阅读器解锁并载入所选修订；跳页和续读均由发起请求的视口确认，用户随后在该视口翻页或滚动时取消尚未确认的请求。打开 PDF 时找不到保存的页 ID，可按进度比例显示邻近页并保留原续读候选。显式选择的目标页已删除时提示用户，保留原候选供恢复页面后续读。旧版 PDF 的页序锚点先映射为原件页 ID，再在当前修订中定位。修订加载期间可继续阅读已打开的副本，临时显示的附近页不改变已保存的目标页 ID。用户在旧版完成翻页时，以新确认的页 ID 恢复新修订。显式书签和继续阅读等待选中修订就绪后再解析。文件返回后核对书目代次及书库当前选择，已被替换的请求无论下载成功或失败均不改变视口。
 
@@ -1255,10 +823,7 @@ Mac 原生窗口用可控的文件交付验证了三个换版场景。新版尚�
 ### 检索与扫描件
 
 - 图书打开后按页或章节增量索引。书内搜索支持中文短词、英文词与短语、上下文预览和点击定位。SQLite FTS5 用词索引与 trigram 候选匹配长查询，一两个字符的中文查询在当前书的段落文本内验证。未索引内容继续按需提取，并在界面显示结果是否完整。索引支持按版本重建、取消和删除。 [SQLite FTS5 与 trigram](https://www.sqlite.org/fts5.html#the_trigram_tokenizer)
-- EPUB、AZW3 和 MOBI 的搜索跳转用当前渲染页核对命中文字。原生阅读器只在匹配范围进入视口后写入位置和跳转历史。宽表需要核对表格内层的横向位置，注音结果需要核对注音本身。上一结果尚在等待视口确认时改选另一结果，只有新结果可以确认。返回时回到发起搜索跳转的原文位置。带注音的正文按连续文字检索，注音单独检索。高亮仅覆盖实际命中的文字。固定版式的命中标记和文本批注随页面一起缩放。
-- 固定版式 SVG 中的无障碍标题、说明和元数据保留在原文映射中。正文索引跳过这些没有绘制字形的内容，命中词仍按原有原文偏移跳转。旧索引会按新版规则重建。 [SVG 描述性元素](https://www.w3.org/TR/SVG2/struct.html#DescriptionAndTitleElements)
-- Mac 阅读窗口和 iPad M5 模拟器使用《Sous le vent》的 SVG 版与同一份旧索引验收。重开后重建 13 个索引单元，仅存在于无障碍说明的词组从正文结果中消失。搜索可见短语并打开结果，两端都定位到第 2 页的同一 EPUB CFI。iPad 模拟器截图核对了短语的命中底色。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
-- Mac 原生窗口和 iPad 模拟器用含宽表及重复注音的同一 EPUB 验证了搜索跳转。目标列完成横向滚动后，各记录一次位置。暂缓可见回调后改选第二个注音、重放旧视口回调或取消跳转，核对仅确认仍有效的结果。返回后回到发起搜索的段落。布局回归另核对了横排及两种竖排中的注音命中范围和固定版式文字的可见区域。
+- 电子书索引沿用[可见文字与命中规则](../Libraries/SwiftEBook/docs/PublicationCore.md)，排除无绘制字形的 SVG 元数据。宽表和注音结果实际可见后才提交跳转，忽略过期回调。
 - 扫描页按页缓存文字、识别置信度、阅读顺序和框坐标，缓存键包含页内容、裁剪范围、语言和识别版本。已有正文的页沿用 PDF 文本，用户可为漏识区域手动触发 OCR。同一行混有原生文字和扫描文字时，按原生字词的页面坐标去重，保留相邻或夹在原生词之间的扫描文字。旧识别结果仍可读，同一范围重新识别完成后采用新版结果。当前阅读窗口会重新载入该页的有效缓存，立即移除已被替代的文字，保留其他已识别区域。整页结果为空时也会替换旧结果。搜索结果、复制选区和批注使用同一份位置映射。
 - PDF 搜索对已识别的扫描文字按页、栏和段定位。同段内的折行可参与短语匹配，英文续行补空格，中文直接拼接。点选标有 OCR 的结果后，阅读器按每一行的命中范围显示临时标记，同一短语的多个位置分别列出。旧缓存只有行框时仍可跳到该行并复制所匹配的文字，局部命中没有精确字框时不提供持久化高亮。
 - 普通 PDF 正文索引使用字框判断同栏、同段的折行。中文词跨行时可按连续文字检索，带连字符的英文词跨行时保留正文连字符。双栏被 PDFKit 按行交错提取时，阅读器按栏重排该段供检索，并为命中保存多段原始页内范围。结果选区和 AI 引文按这些范围恢复，避免选中相邻栏的文字。单行结果只列一次，已确认的栏边界不会拼成一个命中。旧版 PDF 索引在打开书籍后按新版本重建。
@@ -1285,8 +850,7 @@ Mac 原生窗口用可控的文件交付验证了三个换版场景。新版尚�
 
 ### 书籍内容隔离
 
-- EPUB、MOBI 与 AZW3 只读取当前书已校验的本地资源。ZIP 条目和 Palm 记录均校验边界、数量、解压大小与并行读取预算，拒绝路径越界、重复规范化路径和符号链接。
-- Swift 解析器只将静态文档内容转换为排版元素。禁用外部实体、书内脚本、事件处理器、表单提交与远程子资源。CSS、SVG 和字体中的引用也经过同一资源检查。外链经用户操作后交系统浏览器。
+- 电子书仅加载当前书内的已校验资源，执行[内容隔离规则](../Libraries/SwiftEBook/docs/PublicationCore.md)。宿主负责文件授权，只有用户主动操作且通过网页地址校验才打开浏览器。
 - PDF 中的有效书内链接继续使用当前文档和跳转历史。网页链接与 EPUB、AZW3、MOBI 共用 HTTP/HTTPS 检查，只有带主机名的网页地址会交给系统。文档动作仅允许受支持的书内导航和缩放，阅读器不会把启动、提交、远程文件跳转或打印动作交给 PDFKit 默认执行。日志只记录格式、阶段和错误类别。书文件、摘录和笔记遵循第 6 节定义的同步范围。
 
 ## 6. Mac 与 iPad 同步
@@ -1637,35 +1201,11 @@ iPad 随后使用正式阅读器下载并打开两本样书，均从第二章的
 
 ### 中文排版、数学与复杂 EPUB 双端验收（子项部分通过）
 
-以下七项均在 M4 Max Mac 和 M5 iPad 运行，使用相同 SHA-256 的自制 EPUB 原件。制书时先记录预期阅读顺序、基字与注音配对、源选区、公式结构、表格网格及固定页坐标，并保存带标记的参考页。第 4 节的原文范围用于验收定位，截图用于核对版式。重排书允许两端行数和页数不同。
-
-Mac 分别使用宽窗双栏和打开侧栏后的窄窗，以鼠标、键盘或触控板操作。iPad 分别使用竖屏单栏和横屏，在触控选区仍生效时旋转设备。每项都检查默认及放大字号。固定版式改测适页与放大。涉及续读、书签和批注的操作分别从 Mac 发往 iPad、从 iPad 发往 Mac，接收端重开原件核对。
-
-| 场景 | 样本与操作 | 通过条件 |
-| --- | --- | --- |
-| 中文竖排 | 在正文写入连续编号的三列文字，声明 vertical-rl 和从右向左翻页。夹入直排标点、按原书合排的两位数字和一段横排脚注。翻过页界，跳到脚注，返回后改变窗口宽度。 | 每列从上到下、各列从右到左，编号顺序连续。数字在指定的一个字框内横排，标点和脚注方向符合样本。返回后原句可见，箭头、手势各推进正确的一页。 |
-| 注音 | 一节将「重」分别标作 chóng 与 zhòng，另一节使用带声调的竖排注音符号。让一个基字组恰好落在行末或列末。搜索基字、单独搜索读音，再跨两个基字添加高亮。 | 放大或旋转后注音跟随对应基字，声调符号可见，组间不重叠。正文搜索、高亮和复制准确命中基字。按读音搜索只指向对应注音。另一端打开该高亮仍是相同的两个基字。 |
-| 跨章高亮 | 在两个相邻 XHTML 文件的交界设置唯一句，并在下一章后部安排同样首尾、不同中段的干扰句。Mac 鼠标从前章末拖到后章首，iPad 长按后拖动选柄跨页，分别测试分页与连续滚动。同步后编辑批注文字，再导出摘录。 | 侧栏只有同一个批注 ID，起止端点分别命中预标的两个 spine 项，完整摘录逐字一致。两章都只绘制实际选中的范围，修改回传后仍是一条记录。取消拖选时无残留。 |
-| 数学公式 | 正文并列放置行内上下标、行末分式、含根号的独立公式、带负号的 2×2 矩阵，以及一幅有替代文字的公式图。另设含未支持结构及静态替代内容的公式。离线换字号，将书签放在公式段，并高亮前文至公式后的短句。 | 上下标归属、分子分母、根号覆盖范围和四个矩阵元素位置均与样本一致。行内公式没有碰到上下行，分页不会漏掉分母或矩阵行。替代内容可读。换端后书签回到同一段，高亮完整跨过同一公式节点。 |
-| 表格 | 制作含两层表头、跨行及跨列单元格、长中文和数字的多页宽表。在窄窗或竖屏移到最右列，选取含同一数字的第二个单元格，再翻到续页核对表头。 | 表头对应正确行列，合并单元格边界正确。最右列可达，横向查看表格时不误翻书页。续页表头可辨，复制或全文搜索不会多出重复表头。换端高亮仍在第二个单元格。 |
-| 图文混排 | 组合页边浮动图、环绕正文、图注、跨栏大图和图后脚注链接，把图注放在分页边缘。缩窄视口、放大字体，在图注加书签，再打开脚注并返回。另测一幅无资源但有替代文字的插图。 | 图片比例正确，正文不被图片遮挡。分页后的图片和图注顺序与原书一致，图后正文连续。缺图时可读替代文字和后文，脚注返回及跨端书签均命中原图注。 |
-| 固定版式 | 用 1000×1500 的固定页叠加背景图、矢量标记和可选文字，在图上预标 (250, 900)。另设一张纯图页。适页、放大并平移后点标记、选字，在纯图页相同位置设书签，再跨设备恢复。 | 页面保持 2∶3，字号调整不重排固定页。各层在缩放后仍对齐，标记及文字均可命中。纯图页书签属于同一 spine 项，保存的归一化位置为 (0.25, 0.60)，恢复后该点可见。 |
+双端样书、操作步骤、预期原文和失败条件见[SwiftEBook 验收矩阵](../Libraries/SwiftEBook/docs/Validation.md)。原阅读器已记录的结果仅作为迁移基线。应用在 Mac 和 iPad 分别验证文件入口、手势、窗口、续读和同步。模拟器记录不能替代真机验收。
 
 #### 边界与失败用例（待补设备组合）
 
-| 场景 | 操作与判定 |
-| --- | --- |
-| 竖排的列序与翻页方向 | 用内容和竖排样式完全相同的两份样书，分别声明从左向右、从右向左翻页。字号放大到预标短句恰好换列，检查该样本指定的行首行尾禁则（逗号不出现在列首、开引号不落在列尾）及合排数字。两书的列内编号和复制结果应相同，向前翻页的物理方向应相反。在第二列停读，换端后须回到该原句。 |
-| 一对多注音与命中 | 同一页放置逐字注音、多字共用一条注音、无注音的相邻正文，并在另一处重复同音字。缩窄视口使长注音组移到下一列。分别点基字、搜索读音、复制整句并用 VoiceOver 浏览。读音结果应指向该组的注音节点，正文选区与复制结果仅含预标基字。读屏顺序保持组内对应关系，不能将读音附到下一组。 |
-| 反向跨章和延迟载入 | 从第三章倒拖至第一章，完整覆盖第二章。推迟第一章载入，先取消一次，再完成一次。同步后在另一端删除该高亮再回传。取消时即使章节随后载入也没有记录。完成时只生成一个 ID，起止按原书顺序，第二章原文完整且只出现一次。删除后两端三章的可见标记均清除。 |
-| 超大公式和替代内容 | 让宽矩阵超过列宽、高公式超过整页，再准备不受支持但有替代文字、以及无替代文字的两个节点。用触控或触控板查看右下角的预标元素，关闭放大视图并翻到下一段。记录矩阵右下角值、公式节点 ID、复制及 VoiceOver 结果。所有元素可达，节点在正文只出现一次，翻页可前进。后两节点依次显示作者替代文字和可定位提示，后续段落仍可选择。 |
-| 超高表格行和重复表头 | 令带合并单元格的一行高于整个视口，在各单元格每行文字加唯一编号，续页显示重复表头。逐页前进再后退，横向滚动后从第二个同值单元格创建批注。逐格拼接各页可见的正文编号应与源数据完全一致，最后一行可达。另一端的选区属于原单元格，搜索及整表复制各只计一次源表头。VoiceOver 可为单元格读出对应表头，续页表头副本不额外占一个导航位置。 |
-| 迟到的浮动图 | 保持书已离线下载，延迟解码一幅未声明尺寸的浮动图。在图注选中文字，再跳到后文的唯一句，随后让解码完成。检查环绕区结束后正文恢复整栏、图注仍属于原图。当前视口及同步续读都应保留用户最后跳到的句子。重开图注批注，选中文字仍与源端点一致。 |
-| 固定版式双页命中 | 用左右页背景相似、同一归一化坐标放不同链接的对开页，另设单独封面。Mac 双页和 iPad 横屏分别在右页放大平移后命中链接并加书签，再改单页、旋转及跨端恢复。核对链接目标、左右页 spine 项和归一化坐标。点两页中缝或适页留下的空白不能命中邻页。用程序投放的基准点做正反坐标变换，往返误差最多一个设备像素。手动操作另验实际命中的源目标。 |
-
-样书随附独立的期望清单，至少记录难例所在源节点、预期全文或逐格编号，以及固定页基准点和目标链接。两端各自对照清单，分别记录排版、命中或复制、跨端恢复的通过情况。任一方向失败都保留对应样本与步骤，双端结果分别列出。
-
-每次记录设备与系统版本、原件指纹、视口、字号或缩放、选区操作和实际源端点。报告按场景分别给出版式与定位结果，附两端截图及期望与实际的差异。第 9 节「公式保存与同步验收」用等价的 MathML 和 LaTeX 表达式对照电子书与笔记的显示效果，并核对 AI 回答新建或追加后的源码。
+使用同一原件和独立期望清单复测竖排、注音、跨章、超大公式、合并表格、迟到图片及固定双页。保留设备、原件指纹、截图、定位和失败原因。
 
 ### 屏幕取词与跨行翻译双端验收（部分通过）
 
