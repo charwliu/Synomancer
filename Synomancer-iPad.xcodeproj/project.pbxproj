@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F44100000000000000000001 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = F44100000000000000000002 /* CryptoExtras */; };
 		01B9AFF62CA78B0500C1712D /* Synogging in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF52CA78B0500C1712D /* Synogging */; };
 		01B9AFF82CA78B1200C1712D /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF72CA78B1200C1712D /* BeanCountParser */; };
 		01B9AFFA2CA78C8600C1712D /* AsyncAlgorithms in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF92CA78C8600C1712D /* AsyncAlgorithms */; };
@@ -77,6 +78,7 @@
 				A40000000000000000000004 /* HuggingFace in Frameworks */,
 				A50000000000000000000012 /* Qwen3TTS in Frameworks */,
 				01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */,
+				F44100000000000000000001 /* CryptoExtras in Frameworks */,
 				01DDD72B2CAAA865004F1211 /* BeanCountTax in Frameworks */,
 				01B9AFFA2CA78C8600C1712D /* AsyncAlgorithms in Frameworks */,
 				01B9AFF82CA78B1200C1712D /* BeanCountParser in Frameworks */,
@@ -156,6 +158,7 @@
 				A50000000000000000000011 /* Qwen3TTS */,
 				01DF0FE52C92CB2700267DCC /* Logging */,
 				01DF0FEE2C92CBBB00267DCC /* Alamofire */,
+				F44100000000000000000002 /* CryptoExtras */,
 				01B9AFF52CA78B0500C1712D /* Synogging */,
 				01B9AFF72CA78B1200C1712D /* BeanCountParser */,
 				01B9AFF92CA78C8600C1712D /* AsyncAlgorithms */,
@@ -211,6 +214,7 @@
 				0137174D2C927D3100ABDBCB /* XCRemoteSwiftPackageReference "swift-async-algorithms" */,
 				01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */,
 				01DF0FED2C92CBBB00267DCC /* XCRemoteSwiftPackageReference "Alamofire" */,
+				F44100000000000000000003 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 			);
 			productRefGroup = 0169ABA92C7C249D00F166DA /* Products */;
 			projectDirPath = "";
@@ -353,6 +357,11 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		F44100000000000000000003 /* XCRemoteSwiftPackageReference "swift-crypto" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-crypto.git";
+			requirement = {kind = exactVersion; version = 4.5.2; };
+		};
 		0137174D2C927D3100ABDBCB /* XCRemoteSwiftPackageReference "swift-async-algorithms" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/apple/swift-async-algorithms.git";
@@ -388,6 +397,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		F44100000000000000000002 /* CryptoExtras */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F44100000000000000000003 /* XCRemoteSwiftPackageReference "swift-crypto" */;
+			productName = CryptoExtras;
+		};
 		01B9AFF52CA78B0500C1712D /* Synogging */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */;

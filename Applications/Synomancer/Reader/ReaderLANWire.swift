@@ -21,6 +21,18 @@ struct ReaderLANWire: Sendable {
     enum Failure: Error { case disconnected, invalid, unauthorized }
 
     func start() async throws {
+        try await startTransport()
+        guard let tls = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
+              sec_protocol_metadata_get_negotiated_tls_ciphersuite(tls.securityProtocolMetadata).rawValue
+                == TLS_PSK_WITH_AES_128_GCM_SHA256 else { throw Failure.unauthorized }
+    }
+
+    // Only the pairing protocol can use the raw transport. Sync requires authenticated TLS above.
+    func startPairing() async throws {
+        try await startTransport()
+    }
+
+    private func startTransport() async throws {
         let (events, sink) = AsyncStream<NWConnection.State>.makeStream()
         connection.stateUpdateHandler = { state in sink.yield(state) }
         defer { sink.finish() }
@@ -28,9 +40,6 @@ struct ReaderLANWire: Sendable {
         for await state in events {
             switch state {
             case .ready:
-                guard let tls = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
-                      sec_protocol_metadata_get_negotiated_tls_ciphersuite(tls.securityProtocolMetadata).rawValue
-                        == TLS_PSK_WITH_AES_128_GCM_SHA256 else { throw Failure.unauthorized }
                 return
             case .failed, .cancelled, .waiting: throw Failure.disconnected
             default: continue

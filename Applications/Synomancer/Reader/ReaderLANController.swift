@@ -98,38 +98,193 @@ final class ReaderLANController {
         } catch { status = error.localizedDescription }
     }
 
-    func pair(_ code: String?) -> String? {
-        let data: Data
-        if let code {
-            guard let bytes = Data(base64Encoded: code.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  bytes.count == 32 else { status = "配对码无效"; return nil }
-            data = bytes
-        } else {
-            data = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        }
-        guard ReaderPairing.save(data) else { status = "无法保存配对码"; return nil }
-        paired = true
-        setEnabled(true)
-        return code == nil ? data.base64EncodedString() : nil
+    private(set) var ticket: ReaderPairingTicket?
+    private(set) var searching = false
+    private(set) var candidates = [String: NWEndpoint]()
+    private(set) var exchanging = false
+    private(set) var pairingStatus = ""
+    private(set) var invitation = ""
+    private var pairingEpoch = UUID()
+    private var pairingServer: NWListener?
+    private var pairingBrowser: NWBrowser?
+    private var pairingConnection: NWConnection?
+    private var expiry: Task<Void, Never>?
+
+    func cancelPairing(_ message: String = "") {
+        pairingEpoch = UUID()
+        expiry?.cancel()
+        expiry = nil
+        ticket = nil
+        pairingServer?.cancel()
+        pairingServer = nil
+        pairingBrowser?.cancel()
+        pairingBrowser = nil
+        pairingConnection?.cancel()
+        pairingConnection = nil
+        exchanging = false
+        searching = false
+        invitation = ""
+        candidates.removeAll()
+        pairingStatus = message
     }
 
-    func pairingCode() -> String? {
-        ReaderPairing.load()?.base64EncodedString()
+    private static func localTCP() -> NWParameters {
+        let parameters = NWParameters.tcp
+        parameters.prohibitedInterfaceTypes = [.cellular]
+        return parameters
+    }
+
+    func invite() {
+        cancelPairing()
+        let token = pairingEpoch
+        do {
+            let server = try NWListener(using: Self.localTCP())
+            invitation = "Synomancer-" + UUID().uuidString.prefix(6)
+            server.service = .init(name: invitation, type: ReaderPairingExchange.service)
+            server.newConnectionHandler = { connection in
+                Task { @MainActor in
+                    guard self.pairingEpoch == token, !self.exchanging,
+                          self.ticket?.reserve() == true, let code = self.ticket?.code else {
+                        connection.cancel()
+                        return
+                    }
+                    self.exchange(connection, code: code, host: true)
+                }
+            }
+            server.stateUpdateHandler = { state in
+                if case .failed(let error) = state {
+                    Task { @MainActor in
+                        if self.pairingEpoch == token { self.cancelPairing(error.localizedDescription) }
+                    }
+                }
+            }
+            pairingServer = server
+            let value = ReaderPairingTicket()
+            ticket = value
+            let deadline = value.deadline
+            expiry = Task {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                if token == pairingEpoch { cancelPairing("配对码已过期，请重新添加设备") }
+            }
+            server.start(queue: .main)
+        } catch { cancelPairing(error.localizedDescription) }
+    }
+
+    func discoverInvitations() {
+        cancelPairing()
+        guard !paired else { return }
+        let token = pairingEpoch
+        searching = true
+        let discovery = NWBrowser(for: .bonjour(type: ReaderPairingExchange.service, domain: "local."),
+                                  using: Self.localTCP())
+        discovery.browseResultsChangedHandler = { results, _ in
+            Task { @MainActor in
+                guard self.pairingEpoch == token else { return }
+                var available = [String: NWEndpoint]()
+                for result in results {
+                    if case .service(let name, _, _, _) = result.endpoint, name.hasPrefix("Synomancer-") {
+                        available[name] = result.endpoint
+                    }
+                }
+                self.candidates = available
+            }
+        }
+        discovery.stateUpdateHandler = { state in
+            switch state {
+            case .waiting(let error), .failed(let error):
+                Task { @MainActor in
+                    if self.pairingEpoch == token { self.cancelPairing(error.localizedDescription) }
+                }
+            default: break
+            }
+        }
+        pairingBrowser = discovery
+        discovery.start(queue: .main)
+    }
+
+    func join(_ name: String, code: String) {
+        guard searching, !paired, !exchanging, ReaderPairingTicket.valid(code),
+              let endpoint = candidates[name] else { return }
+        exchange(NWConnection(to: endpoint, using: Self.localTCP()), code: code, host: false)
+    }
+
+    private func exchange(_ connection: NWConnection, code: String, host: Bool) {
+        let token = pairingEpoch
+        pairingConnection = connection
+        exchanging = true
+        pairingStatus = ""
+        Task {
+            let timeout = Task {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                connection.cancel()
+            }
+            defer {
+                timeout.cancel()
+                connection.cancel()
+                if token == pairingEpoch { exchanging = false; pairingConnection = nil }
+            }
+            do {
+                let wire = ReaderLANWire(connection: connection)
+                try await wire.startPairing()
+                let exchange = try ReaderPairingExchange(host: host, code: code)
+                if host {
+                    let wrapping = try await exchange.verify(wire)
+                    guard token == pairingEpoch else { return }
+                    guard ticket?.consume() == true else { cancelPairing("配对码已过期"); return }
+                    expiry?.cancel()
+                    pairingServer?.cancel()
+                    pairingServer = nil
+                    ticket = nil
+                    let secret: Data
+                    if paired {
+                        guard let existing = ReaderPairing.load() else { cancelPairing("无法读取同步密钥"); return }
+                        secret = existing
+                    } else {
+                        secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+                        guard ReaderPairing.save(secret) else { cancelPairing("无法保存同步密钥"); return }
+                        paired = true
+                    }
+                    setEnabled(true)
+                    try await ReaderPairingExchange.release(secret, using: wrapping, to: wire)
+                    guard try await wire.read(1) == Data([1]) else { throw ReaderLANWire.Failure.invalid }
+                } else {
+                    let secret = try await exchange.join(wire)
+                    guard token == pairingEpoch, !paired else { return }
+                    guard ReaderPairing.save(secret) else { cancelPairing("无法保存同步密钥"); return }
+                    paired = true
+                    setEnabled(true)
+                    try? await wire.send(Data([1]))
+                }
+                if token == pairingEpoch { cancelPairing("配对成功") }
+            } catch {
+                guard token == pairingEpoch else { return }
+                if host { ticket?.failAttempt() }
+                if host, let ticket {
+                    if ticket.attempts == 0 { cancelPairing("已失败 3 次，配对码已失效") }
+                    else { pairingStatus = "配对失败，还可尝试 \(ticket.attempts) 次" }
+                } else if host {
+                    cancelPairing("未收到设备确认，配对码已失效")
+                } else {
+                    pairingStatus = "配对失败，请检查四位配对码和网络"
+                }
+            }
+        }
     }
 
     func forget() {
         setEnabled(false)
         let result = SecItemDelete(ReaderPairing.query as CFDictionary)
         if result == errSecSuccess || result == errSecItemNotFound { paired = false }
-        else { status = "无法删除配对码" }
+        else { status = "无法删除同步密钥" }
     }
 
     func setEnabled(_ value: Bool) {
+        if !value { cancelPairing() }
         key = value ? ReaderPairing.load() : nil
         enabled = key != nil
         UserDefaults.standard.set(enabled, forKey: Self.preference)
         restart()
-        if value && !enabled { status = "无法读取配对码" }
+        if value && !enabled { status = "无法读取同步密钥" }
     }
 
     private func restart() {
@@ -228,7 +383,7 @@ final class ReaderLANController {
                 guard token == epoch else { return }
                 if peer != nil { status = "已完成接收检查"; scheduleScan() }
             } catch {
-                if token == epoch && peer != nil { status = "连接或同步失败，请检查配对码、网络和主目录" }
+                if token == epoch && peer != nil { status = "连接或同步失败，请检查设备配对、网络和主目录" }
             }
         }
     }
@@ -258,7 +413,7 @@ final class ReaderLANController {
 struct ReaderLANSettings: View {
     private let controller = ReaderLANController.shared
     @State private var code = ""
-    @State private var generated: String?
+    @State private var selected = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -267,24 +422,53 @@ struct ReaderLANSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
             if controller.paired {
                 Toggle("双向同步主目录书籍", isOn: Binding(get: { controller.enabled }, set: controller.setEnabled))
-                if let generated {
-                    Text(generated).textSelection(.enabled).font(.body.monospaced())
-                    Button("隐藏配对码") { self.generated = nil }
-                } else {
-                    Button("显示配对码") { generated = controller.pairingCode() }
-                }
                 HStack {
                     Button("立即同步") { controller.sync() }.disabled(!controller.enabled)
-                    Button("解除配对", role: .destructive) { controller.forget(); generated = nil }
+                    Button("解除配对", role: .destructive) { controller.forget() }
                 }
-            } else {
-                Button("生成配对码并启用直连") { generated = controller.pair(nil) }
-                SecureField("输入另一台设备的配对码", text: $code)
-                Button("配对并启用直连") { _ = controller.pair(code); code = "" }.disabled(code.isEmpty)
             }
+            if let ticket = controller.ticket {
+                Text(controller.invitation).font(.caption)
+                Text(ticket.code).font(.largeTitle.monospacedDigit().bold())
+                Text("请在另一台设备上输入。2 分钟内有效，失败 3 次即失效。").font(.caption)
+            } else if controller.searching {
+                let names = controller.candidates.keys.sorted()
+                let name = names.count == 1 ? names[0] : selected
+                if names.isEmpty {
+                    ProgressView("正在查找附近的设备…")
+                } else {
+                    if names.count == 1 {
+                        Text(name)
+                    } else {
+                        Picker("附近设备", selection: $selected) {
+                            Text("选择设备").tag("")
+                            ForEach(names, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                    SecureField("四位配对码", text: $code)
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                        .onChange(of: code) {
+                            code = String(code.filter { $0.isASCII && $0.isNumber }.prefix(4))
+                        }
+                    Button("配对并启用直连") { controller.join(name, code: code); code = "" }
+                        .disabled(controller.exchanging || !ReaderPairingTicket.valid(code) || !names.contains(name))
+                }
+            } else if !controller.exchanging {
+                Button("添加设备") { controller.invite() }
+                if !controller.paired {
+                    Button("输入配对码") { controller.discoverInvitations() }
+                }
+            }
+            if controller.exchanging { ProgressView("正在配对…") }
+            if controller.searching || controller.ticket != nil {
+                Button("取消配对") { controller.cancelPairing(); selected = ""; code = "" }
+            }
+            if !controller.pairingStatus.isEmpty { Text(controller.pairingStatus).font(.caption) }
             if !controller.status.isEmpty { Text(controller.status).font(.caption) }
         }
         .buttonStyle(.borderless)
-        .onDisappear { generated = nil; code = "" }
+        .onDisappear { controller.cancelPairing(); selected = ""; code = "" }
     }
 }
