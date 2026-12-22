@@ -1,3 +1,4 @@
+import EBookLayout
 import Foundation
 
 struct ReaderEbookPosition: Equatable {
@@ -44,61 +45,8 @@ struct ReaderEbookPosition: Equatable {
         }
     }
 
-    struct ChapterPages: Sendable {
-        struct Table: Sendable {
-            let page: Int
-            let source: Range<Int>
-            let visibleText: [Range<Int>]
-        }
-
-        let length: Int
-        let pageEnds: [Int]
-        let pageLeaves: [Range<Int>]
-        let secondLeafStarts: [Int?]
-        let tables: [Table]
-        let titles: [ChapterTitle]
-        var count: Int { pageEnds.count }
-        var leafCount: Int { pageLeaves.last?.upperBound ?? 0 }
-
-        func leafIndex(at offset: Int) -> Int? {
-            guard let page = pageIndex(at: offset), pageLeaves.indices.contains(page) else { return nil }
-            let first = pageLeaves[page].lowerBound
-            if let threshold = secondLeafStarts[page], offset >= threshold { return first + 1 }
-            return first
-        }
-
-        func sourceOffset(forLeaf leaf: Int) -> Int? {
-            guard let page = pageLeaves.firstIndex(where: { $0.contains(leaf) }) else { return nil }
-            if leaf > pageLeaves[page].lowerBound, let offset = secondLeafStarts[page] { return offset }
-            if let ranges = tables.first(where: { $0.page == page })?.visibleText,
-               let first = ranges.first(where: { !$0.isEmpty }) { return first.lowerBound }
-            return page > 0 ? pageEnds[page - 1] : 0
-        }
-
-        func pageIndex(at offset: Int) -> Int? {
-            guard !pageEnds.isEmpty else { return nil }
-            var tablePage: Int?
-            for table in tables where table.source.contains(offset) {
-                if table.visibleText.contains(where: { $0.contains(offset) }) { return table.page }
-                if tablePage == nil { tablePage = table.page }
-            }
-            if let tablePage { return tablePage }
-            var low = 0
-            var high = pageEnds.count
-            while low < high {
-                let middle = (low + high) / 2
-                if pageEnds[middle] > offset { high = middle }
-                else { low = middle + 1 }
-            }
-            return min(low, pageEnds.count - 1)
-        }
-    }
-
-    struct ChapterTitle: Sendable {
-        let offset: Int
-        let title: String
-        var navigationID: Int? = nil
-    }
+    typealias ChapterTitle = LayoutProgress.ChapterTitle
+    typealias ChapterPages = LayoutProgress.ChapterPages
 
     struct SourcePosition: Equatable {
         let section: Int

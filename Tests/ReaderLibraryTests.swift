@@ -1,3 +1,4 @@
+@testable import EBookLayout
 import struct KindleCore.KindleCompression
 import enum KindleCore.KindleFailure
 import AppKit

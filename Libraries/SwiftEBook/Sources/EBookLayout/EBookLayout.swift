@@ -1,16 +1,19 @@
+import PublicationCore
 import EBookStyles
 import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 import Foundation
-import Synchronization
+import os
 #if os(macOS)
 import AppKit
 #endif
 
 /// Shares decoded illustrations across layouts belonging to the same open book.
-final class EBookDecodedImages: Sendable {
-    struct Request: Sendable {
+public final class EBookDecodedImages: Sendable {
+    public init() {}
+
+    public struct Request: Sendable {
         let reference: EBookReference
         let maxSize: Int
         let removesWhite: Bool
@@ -27,7 +30,7 @@ final class EBookDecodedImages: Sendable {
 
     private let storage = Storage()
 
-    func image(_ request: Request, in package: any ReaderReflowPublication) -> CGImage? {
+    public func image(_ request: Request, in package: any LayoutPublication) -> CGImage? {
         let key = "\(request.reference.path):\(request.maxSize):\(request.removesWhite)" as NSString
         if let cached = storage.images.object(forKey: key) { return cached }
         guard let decoded = EBookLayout.decodedImage(request.reference, in: package,
@@ -41,10 +44,12 @@ final class EBookDecodedImages: Sendable {
 }
 
 /// Retains the incoming column of each section so jumps and sequential turns agree.
-final class EBookChapterOpenings: Sendable {
-    struct Opening: Sendable {
-        let host: Int
-        let frame: CGRect
+public final class EBookChapterOpenings: Sendable {
+    public init() {}
+
+    public struct Opening: Sendable {
+        public let host: Int
+        public let frame: CGRect
     }
 
     private struct Entries: Sendable {
@@ -56,9 +61,9 @@ final class EBookChapterOpenings: Sendable {
         var illustrationHosts: [Int: Int] = [:]
     }
 
-    private let entries = Mutex<[Entries]>([])
+    private let entries = OSAllocatedUnfairLock(initialState: [Entries]())
 
-    func opening(for chapter: EBookChapter, in package: EPUBPackage,
+    public func opening(for chapter: EBookChapter, in package: any ChapterFlowPublication,
                  configuration: EBookLayout.Configuration) -> Opening? {
         guard configuration.columnCount == 2, chapter.spineIndex > 0 else { return nil }
         let boundary = configuration.leftPageSection ?? 0
@@ -66,7 +71,7 @@ final class EBookChapterOpenings: Sendable {
         let resumed = boundary > 0 && chapter.spineIndex > boundary
         var normalized = configuration
         normalized.appearance.pageTurnEffect = nil
-        return entries.withLock { configurations in
+        return entries.withLock { [normalized] configurations in
             let index: Int
             if let cached = configurations.firstIndex(where: { $0.configuration == normalized }) {
                 index = cached
@@ -106,37 +111,58 @@ final class EBookChapterOpenings: Sendable {
         }
     }
 
-    func illustrationHost(for section: Int, configuration: EBookLayout.Configuration) -> Int? {
+    public func illustrationHost(for section: Int, configuration: EBookLayout.Configuration) -> Int? {
         var normalized = configuration
         normalized.appearance.pageTurnEffect = nil
-        return entries.withLock { configurations in
+        return entries.withLock { [normalized] configurations in
             configurations.first(where: { $0.configuration == normalized })?.illustrationHosts[section]
         }
     }
 }
 
 /// All public geometry is in points from the top left of the page.
-final class EBookLayout {
-    struct Configuration: Equatable, Sendable {
-        struct PageStart: Equatable, Sendable {
-            var section: Int
-            var offset: Int
+public final class EBookLayout {
+    public struct Configuration: Equatable, Sendable {
+        public struct PageStart: Equatable, Sendable {
+            public init(section: Int, offset: Int) {
+                self.section = section
+                self.offset = offset
+            }
+
+            public var section: Int
+            public var offset: Int
         }
 
-        var viewport: CGSize
-        var appearance: ReaderWebAppearance
-        var fixedMagnification: CGFloat = 1
-        var fixedScale: CGFloat? = nil
-        var fixedDocumentViewport: CGSize? = nil
-        var singleColumnInPortrait = false
-        var pageStart: PageStart?
-        var leftPageSection: Int?
+        public init(viewport: CGSize, appearance: LayoutAppearance, fixedMagnification: CGFloat = 1,
+                    fixedScale: CGFloat? = nil, fixedDocumentViewport: CGSize? = nil,
+                    singleColumnInPortrait: Bool = false, pageStart: PageStart? = nil,
+                    leftPageSection: Int? = nil, fixedAnchorPaths: [Int: Set<[Int]>] = [:], focusedRegion: CGRect? = nil) {
+            self.viewport = viewport
+            self.appearance = appearance
+            self.fixedMagnification = fixedMagnification
+            self.fixedScale = fixedScale
+            self.fixedDocumentViewport = fixedDocumentViewport
+            self.singleColumnInPortrait = singleColumnInPortrait
+            self.pageStart = pageStart
+            self.leftPageSection = leftPageSection
+            self.fixedAnchorPaths = fixedAnchorPaths
+            self.focusedRegion = focusedRegion
+        }
 
-        func canJoinPreviousPage(_ section: Int) -> Bool {
+        public var viewport: CGSize
+        public var appearance: LayoutAppearance
+        public var fixedMagnification: CGFloat
+        public var fixedScale: CGFloat?
+        public var fixedDocumentViewport: CGSize?
+        public var singleColumnInPortrait: Bool
+        public var pageStart: PageStart?
+        public var leftPageSection: Int?
+        public var fixedAnchorPaths: [Int: Set<[Int]>]
+        public var focusedRegion: CGRect?
+
+        public func canJoinPreviousPage(_ section: Int) -> Bool {
             columnCount != 2 || section != leftPageSection
         }
-        var fixedAnchorPaths: [Int: Set<[Int]>] = [:]
-        var focusedRegion: CGRect?
 
         fileprivate var margin: CGFloat {
             let preferred: CGFloat = switch appearance.margins {
@@ -147,11 +173,11 @@ final class EBookLayout {
             return min(preferred, min(viewport.width, viewport.height) * 0.13)
         }
 
-        var columns: ReaderWebAppearance.Columns {
+        public var columns: LayoutAppearance.Columns {
             singleColumnInPortrait && viewport.width < viewport.height ? .single : appearance.columns
         }
 
-        var columnCount: Int {
+        public var columnCount: Int {
             guard appearance.flow == .paginated else { return 1 }
             switch columns {
             case .single: return 1
@@ -170,7 +196,7 @@ final class EBookLayout {
 
         let spans: [Span]
 
-        func originalIndex(at index: Int, affinity: EBookAffinity) -> Int? {
+        func originalIndex(at index: Int, affinity: TextAffinity) -> Int? {
             let start = EBookLayout.lowerBound(spans.count) { spans[$0].local.upperBound >= index }
             for span in spans.dropFirst(start).prefix(2) {
                 if affinity == .before, span.local.upperBound == index { return span.original.upperBound }
@@ -179,7 +205,7 @@ final class EBookLayout {
             return nil
         }
 
-        func localIndex(at index: Int, affinity: EBookAffinity) -> Int? {
+        func localIndex(at index: Int, affinity: TextAffinity) -> Int? {
             let start = EBookLayout.lowerBound(spans.count) { spans[$0].original.upperBound >= index }
             for span in spans.dropFirst(start).prefix(2) {
                 if affinity == .before, span.original.upperBound == index { return span.local.upperBound }
@@ -204,21 +230,21 @@ final class EBookLayout {
         }
     }
 
-    struct Line {
-        let bounds: CGRect
-        let baseline: CGPoint
-        let layoutRange: Range<Int>
-        let mode: EBookWritingMode
+    public struct Line {
+        public let bounds: CGRect
+        public let baseline: CGPoint
+        public let layoutRange: Range<Int>
+        public let mode: EBookWritingMode
         fileprivate let line: CTLine
         fileprivate var isFloatingCaption = false
         var projection: InlineProjection? = nil
 
-        fileprivate func stringIndex(_ index: Int, affinity: EBookAffinity = .after) -> Int? {
+        fileprivate func stringIndex(_ index: Int, affinity: TextAffinity = .after) -> Int? {
             guard let projection else { return index }
             return projection.localIndex(at: index, affinity: affinity)
         }
 
-        fileprivate func inlineOffset(at index: Int, affinity: EBookAffinity = .after) -> CGFloat? {
+        fileprivate func inlineOffset(at index: Int, affinity: TextAffinity = .after) -> CGFloat? {
             guard let raw = stringIndex(index, affinity: affinity) else { return nil }
             return CTLineGetOffsetForStringIndex(line, raw, nil)
         }
@@ -236,9 +262,9 @@ final class EBookLayout {
         }
     }
 
-    struct Column {
-        let bounds: CGRect
-        let lines: [Line]
+    public struct Column {
+        public let bounds: CGRect
+        public let lines: [Line]
         fileprivate let frame: CTFrame?
         fileprivate var transform: CGAffineTransform = .identity
         fileprivate var clipInPage: CGRect?
@@ -255,47 +281,47 @@ final class EBookLayout {
         }
     }
 
-    struct Page {
-        let size: CGSize
-        var columns: [Column]
-        var layoutRange: Range<Int>
-        var floatingImages: [FloatingImage] = []
-        var spanningImages: [SpanningImage] = []
+    public struct Page {
+        public let size: CGSize
+        public var columns: [Column]
+        public var layoutRange: Range<Int>
+        public var floatingImages: [FloatingImage] = []
+        public var spanningImages: [SpanningImage] = []
         fileprivate var image: ImagePlacement?
         fileprivate var fixedDrawing: FixedDrawing?
-        var table: TablePage?
-        var inlineTables: [TablePage] = []
+        public var table: TablePage?
+        public var inlineTables: [TablePage] = []
         fileprivate var followingIllustration: FollowingIllustration?
-        var continuation: Continuation?
+        public var continuation: Continuation?
         fileprivate var continuedCaption: Int?
     }
 
-    struct Continuation {
-        let layout: EBookLayout
-        let frame: CGRect
-        var isChapterOpening = false
+    public struct Continuation {
+        public let layout: EBookLayout
+        public let frame: CGRect
+        public var isChapterOpening = false
     }
 
-    enum ImageDimensions: Equatable, Sendable {
+    public enum ImageDimensions: Equatable, Sendable {
         case pending, unavailable, measured(CGSize)
     }
 
-    struct TablePage {
-        let fragment: EBookTableLayout.Fragment
-        let whole: EBookTableLayout.Fragment
-        let frame: CGRect
-        var needsHorizontalScroll: Bool { fragment.width > frame.width + 0.5 }
-        var needsVerticalScroll: Bool { fragment.height > frame.height + 0.5 }
-        var needsScroll: Bool { needsHorizontalScroll || needsVerticalScroll }
-        var maximumScrollOffset: CGFloat {
+    public struct TablePage {
+        public let fragment: EBookTableLayout.Fragment
+        public let whole: EBookTableLayout.Fragment
+        public let frame: CGRect
+        public var needsHorizontalScroll: Bool { fragment.width > frame.width + 0.5 }
+        public var needsVerticalScroll: Bool { fragment.height > frame.height + 0.5 }
+        public var needsScroll: Bool { needsHorizontalScroll || needsVerticalScroll }
+        public var maximumScrollOffset: CGFloat {
             max(0, needsVerticalScroll ? fragment.height - frame.height : fragment.width - frame.width)
         }
 
-        func contentOffset(_ visible: CGRect) -> CGFloat {
+        public func contentOffset(_ visible: CGRect) -> CGFloat {
             needsVerticalScroll ? visible.minY : visible.minX
         }
 
-        func displacement(_ offset: CGFloat) -> CGPoint {
+        public func displacement(_ offset: CGFloat) -> CGPoint {
             needsVerticalScroll ? CGPoint(x: 0, y: offset) : CGPoint(x: offset, y: 0)
         }
     }
@@ -311,46 +337,54 @@ final class EBookLayout {
         }
     }
 
-    struct Hit {
-        let logicalOffset: Int
-        let source: EBookPoint
-        let affinity: EBookAffinity
-        var isRuby = false
+    public struct Hit {
+        public let logicalOffset: Int
+        public let source: EBookPoint
+        public let affinity: TextAffinity
+        public var isRuby = false
     }
 
-    struct Highlight: Equatable {
-        let markID: String?
-        let range: Range<Int>
-        let color: ReaderTextMark.Color
-        var style: ReaderTextMark.Style?
+    public struct Highlight: Equatable {
+        public init(markID: String?, range: Range<Int>, color: LayoutDecoration.Color,
+                    style: LayoutDecoration.Style? = nil) {
+            self.markID = markID
+            self.range = range
+            self.color = color
+            self.style = style
+        }
+
+        public let markID: String?
+        public let range: Range<Int>
+        public let color: LayoutDecoration.Color
+        public var style: LayoutDecoration.Style?
     }
 
-    struct SelectionCaret {
-        let bar: CGRect
-        let knob: CGPoint
+    public struct SelectionCaret {
+        public let bar: CGRect
+        public let knob: CGPoint
 
-        func translated(by origin: CGPoint) -> Self {
+        public func translated(by origin: CGPoint) -> Self {
             Self(bar: bar.offsetBy(dx: origin.x, dy: origin.y), knob: CGPoint(x: knob.x + origin.x, y: knob.y + origin.y))
         }
     }
 
-    struct EmbeddedFormula: Identifiable {
+    public struct EmbeddedFormula: Identifiable {
         enum Drawing {
             case math(EBookMathLayout)
             case image(EBookReference)
         }
 
-        let formula: EBookFormula
-        var layoutOffset: Int
+        public let formula: EBookFormula
+        public var layoutOffset: Int
         let drawing: Drawing
-        let width: CGFloat
-        let ascent: CGFloat
-        let descent: CGFloat
-        let pageScale: CGFloat
+        public let width: CGFloat
+        public let ascent: CGFloat
+        public let descent: CGFloat
+        public let pageScale: CGFloat
 
-        var id: Int { formula.range.lowerBound }
-        var size: CGSize { CGSize(width: width, height: ascent + descent) }
-        var canExpand: Bool { pageScale < 0.999 }
+        public var id: Int { formula.range.lowerBound }
+        public var size: CGSize { CGSize(width: width, height: ascent + descent) }
+        public var canExpand: Bool { pageScale < 0.999 }
     }
 
     private struct FormulaPlacement {
@@ -391,12 +425,12 @@ final class EBookLayout {
         }
     }
 
-    struct ImagePreview: Sendable {
-        let reference: EBookReference
-        let description: String
-        fileprivate let package: any ReaderReflowPublication
+    public struct ImagePreview: Sendable {
+        public let reference: EBookReference
+        public let description: String
+        fileprivate let package: any LayoutPublication
 
-        @concurrent func load() async -> CGImage? {
+        @concurrent public func load() async -> CGImage? {
             if package.isSVGImage(reference) {
                 return EBookSVGImages(publication: package).preview(reference)
             }
@@ -404,7 +438,7 @@ final class EBookLayout {
         }
     }
 
-    nonisolated static func withTransparentWhiteBackground(_ image: CGImage) -> CGImage {
+    public nonisolated static func withTransparentWhiteBackground(_ image: CGImage) -> CGImage {
         let width = image.width
         let height = image.height
         let colorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
@@ -433,20 +467,20 @@ final class EBookLayout {
         return removedWhite ? bitmap.makeImage() ?? image : image
     }
 
-    struct FloatingImage {
-        let layoutOffset: Int
-        let reference: EBookReference
-        let rect: CGRect
-        let exclusion: CGRect
-        let link: EBookChapter.Link?
+    public struct FloatingImage {
+        public let layoutOffset: Int
+        public let reference: EBookReference
+        public let rect: CGRect
+        public let exclusion: CGRect
+        public let link: EBookChapter.Link?
         fileprivate let speech: ImageSpeech?
     }
 
-    struct SpanningImage {
-        let layoutOffset: Int
-        let reference: EBookReference
-        let rect: CGRect
-        let link: EBookChapter.Link?
+    public struct SpanningImage {
+        public let layoutOffset: Int
+        public let reference: EBookReference
+        public let rect: CGRect
+        public let link: EBookChapter.Link?
         fileprivate let speech: ImageSpeech?
     }
 
@@ -465,33 +499,33 @@ final class EBookLayout {
         func x(at offset: CGFloat) -> CGFloat { baseline.x + offset * item.group.scale.width }
     }
 
-    let chapter: EBookChapter
-    let configuration: Configuration
-    let writingMode: EBookWritingMode
-    let pages: [Page]
+    public let chapter: EBookChapter
+    public let configuration: Configuration
+    public let writingMode: EBookWritingMode
+    public let pages: [Page]
     private let tablePageIndices: [Int]
-    let imageDimensions: [EBookReference: ImageDimensions]
-    let openingLeaf: CGRect?
+    public let imageDimensions: [EBookReference: ImageDimensions]
+    public let openingLeaf: CGRect?
     private let continuesChapters: Bool
     private let text: EBookLayoutText
-    private let package: any ReaderReflowPublication
+    private let package: any LayoutPublication
     private let imageCache: EBookDecodedImages
     private let svgImages: EBookSVGImages
     private let fixedAuthorSize: CGSize?
 
-    convenience init(package: any ReaderReflowPublication, chapter: EBookChapter, configuration: Configuration,
+    public convenience init(package: any LayoutPublication, chapter: EBookChapter, configuration: Configuration,
                      imageDimensions: [EBookReference: ImageDimensions] = [:], continuesChapters: Bool = false) throws {
         var opening: CGRect?
-        if continuesChapters, let epub = package as? EPUBPackage {
-            opening = epub.chapterOpenings.opening(for: chapter, in: epub, configuration: configuration)?.frame
+        if continuesChapters, let flowBook = package as? any ChapterFlowPublication {
+            opening = flowBook.chapterOpenings.opening(for: chapter, in: flowBook, configuration: configuration)?.frame
         }
         try self.init(package: package, chapter: chapter, configuration: configuration, imageDimensions: imageDimensions,
                       previous: nil, openingLeaf: opening, continuesChapters: continuesChapters)
     }
 
-    static func paginatedSection(package: any ReaderReflowPublication, chapter: EBookChapter,
+    public static func paginatedSection(package: any LayoutPublication, chapter: EBookChapter,
                                  configuration: Configuration, imageDimensions: [EBookReference: ImageDimensions]) throws -> EBookLayout {
-        let continuesChapters = package is EPUBPackage && configuration.columnCount == 2 && !chapter.isFixedPage
+        let continuesChapters = package is any ChapterFlowPublication && configuration.columnCount == 2 && !chapter.isFixedPage
         if !continuesChapters,
            let opening = illustrationHost(for: chapter, in: package, configuration: configuration)?.followingContinuation {
             return opening.layout
@@ -500,12 +534,12 @@ final class EBookLayout {
                                     imageDimensions: imageDimensions, continuesChapters: continuesChapters)
     }
 
-    fileprivate init(package: any ReaderReflowPublication, chapter: EBookChapter, configuration: Configuration,
+    fileprivate init(package: any LayoutPublication, chapter: EBookChapter, configuration: Configuration,
                      imageDimensions: [EBookReference: ImageDimensions], previous: EBookLayout?,
                      openingLeaf: CGRect? = nil, continuesChapters: Bool = false) throws {
         let size = configuration.viewport
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
-            throw EPUBError.resourceLimit
+            throw PublicationReadError.resourceLimit
         }
         self.chapter = chapter
         self.package = package
@@ -519,7 +553,7 @@ final class EBookLayout {
         self.imageDimensions = imageDimensions
         self.openingLeaf = openingLeaf
         self.continuesChapters = continuesChapters
-        imageCache = (package as? EPUBPackage)?.decodedImages ?? previous?.imageCache ?? EBookDecodedImages()
+        imageCache = (package as? any ChapterFlowPublication)?.decodedImages ?? previous?.imageCache ?? EBookDecodedImages()
         let documentViewport = configuration.fixedDocumentViewport ?? size
         let fixedSize = chapter.fixedMarkup ? EBookFixedPage.dimensions(chapter, viewport: documentViewport) : nil
         let css = EBookCSS(chapter: chapter, publication: package, viewport: fixedSize ?? size)
@@ -549,8 +583,7 @@ final class EBookLayout {
                                                      viewport: documentViewport,
                                                      svgResources: svgImages.resources,
                                                      additionalAnchorPaths: configuration.fixedAnchorPaths[chapter.spineIndex] ?? [],
-                                                     legacyPageImage: package is MOBI6Publication
-                                                         ? MOBI6Publication.unpositionedPageImage(in: chapter, css: css) : nil,
+                                                     legacyPageImage: package.legacyPageImage(in: chapter, css: css),
                                                      layoutRange: layoutText.inclusiveLayoutRange,
                                                      alternativeText: { typography.imageAlternative($0, at: $1) },
                                                      svgImageHasAspectRatio: svgImages.hasAspectRatio,
@@ -630,7 +663,7 @@ final class EBookLayout {
         }
     }
 
-    static func reflowImages(in chapter: EBookChapter) -> [EBookReference] {
+    public static func reflowImages(in chapter: EBookChapter) -> [EBookReference] {
         guard !chapter.isFixedPage else { return [] }
         var references: Set<EBookReference> = []
         return chapter.elements.compactMap { element in
@@ -639,7 +672,7 @@ final class EBookLayout {
         }
     }
 
-    static func measureImages(_ references: [EBookReference], in package: any ReaderReflowPublication) throws -> [EBookReference: ImageDimensions] {
+    public static func measureImages(_ references: [EBookReference], in package: any LayoutPublication) throws -> [EBookReference: ImageDimensions] {
         var result: [EBookReference: ImageDimensions] = [:]
         for reference in references {
             try Task.checkCancellation()
@@ -650,7 +683,7 @@ final class EBookLayout {
         return result
     }
 
-    func updatingImageDimensions(_ dimensions: [EBookReference: ImageDimensions]) throws -> EBookLayout {
+    public func updatingImageDimensions(_ dimensions: [EBookReference: ImageDimensions]) throws -> EBookLayout {
         let updated = imageDimensions.merging(dimensions, uniquingKeysWith: { _, measured in measured })
         guard updated != imageDimensions else { return self }
         return try EBookLayout(package: package, chapter: chapter, configuration: configuration,
@@ -681,12 +714,12 @@ final class EBookLayout {
         return Array(prefix)
     }
 
-    func pageIndex(forSelector selector: String) -> Int? {
+    public func pageIndex(forSelector selector: String) -> Int? {
         guard let range = chapter.logicalRange(for: selector) else { return nil }
         return pageIndex(forLogicalOffset: range.lowerBound)
     }
 
-    func pageIndex(forLogicalOffset offset: Int) -> Int? {
+    public func pageIndex(forLogicalOffset offset: Int) -> Int? {
         guard (0...chapter.text.length).contains(offset), !pages.isEmpty else { return nil }
         let target = text.layoutOffset(forSource: offset, affinity: .after)
         var tablePage: Int?
@@ -700,27 +733,27 @@ final class EBookLayout {
         return min(index, pages.count - 1)
     }
 
-    func positionPageCenters(onPage index: Int, includesContinuation: Bool = true) -> [CGFloat] {
+    public func positionPageCenters(onPage index: Int, includesContinuation: Bool = true) -> [CGFloat] {
         positionLeaves(onPage: index, includesContinuation: includesContinuation).map(\.center)
     }
 
-    var followingIllustrationSection: Int? { pages.last?.followingIllustration?.section }
+    public var followingIllustrationSection: Int? { pages.last?.followingIllustration?.section }
 
-    var followingContinuation: Continuation? { pages.last?.continuation }
+    public var followingContinuation: Continuation? { pages.last?.continuation }
 
-    struct BookmarkLeaf: Hashable {
-        let section: Int
-        let start: Int
-        let end: Int
-        let right: CGFloat
+    public struct BookmarkLeaf: Hashable {
+        public let section: Int
+        public let start: Int
+        public let end: Int
+        public let right: CGFloat
     }
 
-    func bookmarkEdge(for leaf: BookmarkLeaf, in crop: CGRect) -> CGFloat? {
+    public func bookmarkEdge(for leaf: BookmarkLeaf, in crop: CGRect) -> CGFloat? {
         guard leaf.right > crop.minX, leaf.right <= crop.maxX + configuration.margin + 1 else { return nil }
         return min(leaf.right, crop.maxX) - crop.minX
     }
 
-    func bookmarkLeaves(onPage index: Int) -> [BookmarkLeaf] {
+    public func bookmarkLeaves(onPage index: Int) -> [BookmarkLeaf] {
         let page = pages[index]
         let range = logicalRange(onPage: index) ?? 0..<0
         let section = chapter.spineIndex
@@ -743,7 +776,7 @@ final class EBookLayout {
         }
     }
 
-    var followingIllustrationLeafNumber: Int? {
+    public var followingIllustrationLeafNumber: Int? {
         guard let page = pages.last, let image = page.followingIllustration else { return nil }
         return positionPageCenters(onPage: pages.count - 1).lastIndex { center in
             (image.placement.rect.minX...image.placement.rect.maxX).contains(center * page.size.width)
@@ -769,13 +802,13 @@ final class EBookLayout {
         return leaves.isEmpty ? [(0.5, nil)] : leaves
     }
 
-    func progressPages(titles: [ReaderEbookPosition.ChapterTitle] = [], includesContinuation: Bool = true) -> ReaderEbookPosition.ChapterPages {
+    public func progressPages(titles: [LayoutProgress.ChapterTitle] = [], includesContinuation: Bool = true) -> LayoutProgress.ChapterPages {
         func sourceBoundary(_ part: Int) -> Int {
             Self.lowerBound(chapter.text.length + 1) {
                 text.layoutOffset(forSource: $0, affinity: .after) >= part
             }
         }
-        let tables: [ReaderEbookPosition.ChapterPages.Table] = tablePageIndices.compactMap { index in
+        let tables: [LayoutProgress.ChapterPages.Table] = tablePageIndices.compactMap { index in
             guard let fragment = pages[index].table?.fragment else { return nil }
             let ranges = fragment.readingRanges.map { sourceBoundary($0.lowerBound)..<sourceBoundary($0.upperBound) }
             return .init(page: index, source: fragment.source, visibleText: ranges)
@@ -793,13 +826,13 @@ final class EBookLayout {
                      pageLeaves: leaves, secondLeafStarts: secondStarts, tables: tables, titles: titles)
     }
 
-    func startSelector(onPage index: Int) -> String? {
+    public func startSelector(onPage index: Int) -> String? {
         guard pages.indices.contains(index) else { return nil }
         let start = logicalRange(onPage: index)?.lowerBound ?? 0
         return chapter.selector(for: start..<start)
     }
 
-    func visibleText(onPage index: Int) -> String {
+    public func visibleText(onPage index: Int) -> String {
         guard let range = logicalRange(onPage: index) else { return "" }
         if let table = pages[index].table {
             let string = chapter.text.string as NSString
@@ -819,7 +852,7 @@ final class EBookLayout {
         return (chapter.text.string as NSString).substring(with: NSRange(range))
     }
 
-    func accessibilityText(onPage index: Int) -> String {
+    public func accessibilityText(onPage index: Int) -> String {
         guard pages.indices.contains(index) else { return "" }
         let source = chapter.text.string as NSString
         if let fixed = pages[index].fixedDrawing {
@@ -856,34 +889,34 @@ final class EBookLayout {
         return text.accessibleText(in: pages[index].layoutRange, source: source)
     }
 
-    struct AccessibilityLink {
-        enum Activation {
+    public struct AccessibilityLink {
+        public enum Activation {
             case text(Hit)
             case graphic
         }
 
-        let destination: EBookChapter.Link
-        let activation: Activation
-        let point: ReaderPagePoint?
+        public let destination: EBookChapter.Link
+        public let activation: Activation
+        public let point: LayoutPagePoint?
     }
 
-    struct AccessibilityBlock: Identifiable {
-        enum ID: Hashable {
+    public struct AccessibilityBlock: Identifiable {
+        public enum ID: Hashable {
             case text(Int)
             case image([Int])
             case followingIllustration(Int)
             case cell(table: Range<Int>, path: [Int], start: Int? = nil)
         }
 
-        let id: ID
-        let source: Range<Int>
-        let label: String
-        let frame: CGRect
-        let headingLevel: Int?
-        var link: AccessibilityLink?
-        var formula: EmbeddedFormula?
+        public let id: ID
+        public let source: Range<Int>
+        public let label: String
+        public let frame: CGRect
+        public let headingLevel: Int?
+        public var link: AccessibilityLink?
+        public var formula: EmbeddedFormula?
 
-        var isImage: Bool {
+        public var isImage: Bool {
             switch id {
             case .image, .followingIllustration: true
             case .cell, .text: false
@@ -891,7 +924,7 @@ final class EBookLayout {
         }
     }
 
-    func accessibilityBlocks(onPage index: Int, in viewport: CGRect) -> [AccessibilityBlock] {
+    public func accessibilityBlocks(onPage index: Int, in viewport: CGRect) -> [AccessibilityBlock] {
         guard let visible = logicalRange(onPage: index) else { return [] }
         let page = pages[index]
         let fixed = page.fixedDrawing
@@ -1084,7 +1117,7 @@ final class EBookLayout {
         return images.enumerated().sorted { ($0.element.offset, $0.offset) < ($1.element.offset, $1.offset) }.map(\.element.block)
     }
 
-    func accessibilityTableBlocks(_ fragment: EBookTableLayout.Fragment, origin: CGPoint = .zero,
+    public func accessibilityTableBlocks(_ fragment: EBookTableLayout.Fragment, origin: CGPoint = .zero,
                                   viewport: CGRect? = nil) -> [AccessibilityBlock] {
         let links = chapter.links(overlapping: fragment.source)
         let string = chapter.text.string as NSString
@@ -1139,7 +1172,7 @@ final class EBookLayout {
         }
     }
 
-    func logicalRange(onPage index: Int) -> Range<Int>? {
+    public func logicalRange(onPage index: Int) -> Range<Int>? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let table = page.table, let first = table.fragment.readingRanges.first, let last = table.fragment.readingRanges.last {
@@ -1151,7 +1184,7 @@ final class EBookLayout {
         return start..<end
     }
 
-    func continuousFrame(onPage index: Int, mode: EBookWritingMode) -> CGRect {
+    public func continuousFrame(onPage index: Int, mode: EBookWritingMode) -> CGRect {
         let page = pages[index]
         let sheet = CGRect(origin: .zero, size: page.size)
         if chapter.isFixedPage, let paper = fixedPageBounds(onPage: index) {
@@ -1188,7 +1221,7 @@ final class EBookLayout {
         }
     }
 
-    func continuousLeadingOffset(forFixedPoint point: ReaderPagePoint, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
+    public func continuousLeadingOffset(forFixedPoint point: LayoutPagePoint, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
         guard let paper = fixedPageBounds(onPage: index) else { return nil }
         let frame = continuousFrame(onPage: index, mode: mode)
         switch mode {
@@ -1198,13 +1231,13 @@ final class EBookLayout {
         }
     }
 
-    func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
+    public func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
         guard let range = logicalRange(onPage: index), offset > range.lowerBound,
               let target = readingAnchorRects(at: offset, onPage: index).first else { return nil }
         return continuousLeadingOffset(of: target, onPage: index, mode: mode)
     }
 
-    func continuousLeadingOffset(forRubyMatch match: EBookChapter.RubySearchMatch, onPage index: Int,
+    public func continuousLeadingOffset(forRubyMatch match: EBookChapter.RubySearchMatch, onPage index: Int,
                                  mode: EBookWritingMode) -> CGFloat? {
         guard let target = searchTargetRects(.ruby(match), onPage: index).first else { return nil }
         return continuousLeadingOffset(of: target, onPage: index, mode: mode)
@@ -1219,21 +1252,21 @@ final class EBookLayout {
         }
     }
 
-    func readingAnchorVisibility(at offset: Int, onPage index: Int, in visible: CGRect,
+    public func readingAnchorVisibility(at offset: Int, onPage index: Int, in visible: CGRect,
                                  tableOffset: CGFloat? = nil) -> Bool? {
         exposed(readingAnchorRects(at: offset, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
     }
 
-    func hasReadingAnchor(at offset: Int, onPage index: Int) -> Bool {
+    public func hasReadingAnchor(at offset: Int, onPage index: Int) -> Bool {
         !readingAnchorRects(at: offset, onPage: index).isEmpty
     }
 
-    func searchTargetVisibility(_ target: EBookChapter.SearchTarget, onPage index: Int, in visible: CGRect,
+    public func searchTargetVisibility(_ target: EBookChapter.SearchTarget, onPage index: Int, in visible: CGRect,
                                 tableOffset: CGFloat? = nil) -> Bool? {
         exposed(searchTargetRects(target, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
     }
 
-    func hasSearchTarget(_ target: EBookChapter.SearchTarget, onPage index: Int) -> Bool {
+    public func hasSearchTarget(_ target: EBookChapter.SearchTarget, onPage index: Int) -> Bool {
         !searchTargetRects(target, onPage: index).isEmpty
     }
 
@@ -1330,7 +1363,7 @@ final class EBookLayout {
         }.filter { !$0.isEmpty }
     }
 
-    func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
+    public func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
         let fixed = page.fixedDrawing?.transform ?? .identity
@@ -1359,7 +1392,7 @@ final class EBookLayout {
         return nil
     }
 
-    func firstVisibleTextOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat?) -> Int? {
+    public func firstVisibleTextOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat?) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
         let columns: [Column]
@@ -1406,7 +1439,7 @@ final class EBookLayout {
         return first
     }
 
-    func continuousAnchorOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat? = nil) -> Int? {
+    public func continuousAnchorOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat? = nil) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
         if page.table != nil {
@@ -1419,7 +1452,7 @@ final class EBookLayout {
         return hasVisibleMedia ? logicalRange(onPage: index)?.lowerBound ?? 0 : nil
     }
 
-    func hit(at point: CGPoint, onPage index: Int) -> Hit? {
+    public func hit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard chapter.text.length > 0, pages.indices.contains(index) else { return nil }
         let page = pages[index]
         guard !page.floatingImages.contains(where: { $0.rect.contains(point) && $0.exclusion.contains(point) }),
@@ -1443,7 +1476,7 @@ final class EBookLayout {
             for line in column.lines where line.bounds.contains(point) {
                 if let formula = formulaPlacements(on: line).first(where: { $0.rect.contains(point) }) {
                     let along = line.mode == .horizontal ? point.x >= formula.rect.midX : point.y >= formula.rect.midY
-                    let affinity: EBookAffinity = along ? .before : .after
+                    let affinity: TextAffinity = along ? .before : .after
                     let offset = along ? formula.item.formula.range.upperBound : formula.item.formula.range.lowerBound
                     if let source = chapter.text.sourcePoint(at: offset, affinity: affinity) {
                         return Hit(logicalOffset: offset, source: source, affinity: affinity)
@@ -1460,7 +1493,7 @@ final class EBookLayout {
         return nil
     }
 
-    private func layoutHit(at coordinate: CGFloat, on line: Line) -> (offset: Int, affinity: EBookAffinity?)? {
+    private func layoutHit(at coordinate: CGFloat, on line: Line) -> (offset: Int, affinity: TextAffinity?)? {
         let candidate = CTLineGetStringIndexForPosition(line.line, CGPoint(x: coordinate, y: 0))
         guard candidate != kCFNotFound else { return nil }
         guard let projection = line.projection else {
@@ -1493,7 +1526,7 @@ final class EBookLayout {
             let index = CTLineGetStringIndexForPosition(group.line, CGPoint(x: x, y: 0))
             if index != kCFNotFound {
                 let local = min(max(0, index), group.source.count)
-                let affinity: EBookAffinity = local == group.source.count ? .before
+                let affinity: TextAffinity = local == group.source.count ? .before
                     : Self.caretAffinity(on: group.line, at: local, to: x)
                 let offset = scalarBoundary(group.source.lowerBound + local, affinity: affinity)
                 if let source = chapter.text.sourcePoint(at: offset, affinity: affinity) {
@@ -1515,12 +1548,12 @@ final class EBookLayout {
         return Hit(logicalOffset: logical, source: point, affinity: affinity)
     }
 
-    func tableHit(at point: CGPoint, onPage index: Int) -> Hit? {
+    public func tableHit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard let cell = tableCell(at: point, onPage: index) else { return nil }
         return tableHit(at: point, in: cell)
     }
 
-    func tableHit(at point: CGPoint, in fragment: EBookTableLayout.Fragment) -> Hit? {
+    public func tableHit(at point: CGPoint, in fragment: EBookTableLayout.Fragment) -> Hit? {
         guard let cell = fragment.cells.first(where: { $0.rect.contains(point) }) else { return nil }
         return tableHit(at: point, in: cell)
     }
@@ -1532,7 +1565,7 @@ final class EBookLayout {
         return nil
     }
 
-    func sourceCharacter(at point: CGPoint, onPage index: Int, inTableFragment: Bool = false) -> Range<Int>? {
+    public func sourceCharacter(at point: CGPoint, onPage index: Int, inTableFragment: Bool = false) -> Range<Int>? {
         let result = inTableFragment ? tableHit(at: point, onPage: index) : hit(at: point, onPage: index)
         guard let hit = result, !hit.isRuby else { return nil }
         let source = chapter.text.string as NSString
@@ -1558,13 +1591,13 @@ final class EBookLayout {
         return nil
     }
 
-    func tableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
+    public func tableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
         guard pages.indices.contains(index) else { return nil }
         return pages[index].table?.fragment.cells.first { $0.rect.contains(point) }
     }
 
     /// Dedicated tables receive points in their scroll content coordinates. Inline tables use page coordinates.
-    func tablePreview(at point: CGPoint, onPage index: Int) -> EBookTableLayout.Fragment? {
+    public func tablePreview(at point: CGPoint, onPage index: Int) -> EBookTableLayout.Fragment? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let table = page.table {
@@ -1574,14 +1607,14 @@ final class EBookLayout {
         return page.inlineTables.first { $0.frame.contains(point) }?.whole
     }
 
-    func inlineTableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
+    public func inlineTableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
         guard pages.indices.contains(index),
               let table = pages[index].inlineTables.first(where: { $0.frame.contains(point) }) else { return nil }
         let local = CGPoint(x: point.x - table.frame.minX, y: point.y - table.frame.minY)
         return table.fragment.cells.first { $0.rect.contains(local) }
     }
 
-    func tableCellText(_ cell: EBookTableLayout.PlacedCell) -> String {
+    public func tableCellText(_ cell: EBookTableLayout.PlacedCell) -> String {
         let string = chapter.text.string as NSString
         let text = cell.lines.map { line in
             self.text.accessibleText(in: line.layoutRange, source: string).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1589,17 +1622,17 @@ final class EBookLayout {
         return (cell.headings + [text]).filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
-    func tableFormula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
+    public func tableFormula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index), let table = pages[index].table else { return nil }
         return tableFormula(at: point, in: table.fragment)
     }
 
-    func tableFormula(at point: CGPoint, in table: EBookTableLayout.Fragment) -> EmbeddedFormula? {
+    public func tableFormula(at point: CGPoint, in table: EBookTableLayout.Fragment) -> EmbeddedFormula? {
         guard let cell = table.cells.first(where: { $0.rect.contains(point) }) else { return nil }
         return cell.lines.lazy.flatMap(formulaPlacements).first { $0.rect.contains(point) }?.item
     }
 
-    func tableScrollOffset(for offset: Int, onPage index: Int, rubyMatch: EBookChapter.RubySearchMatch? = nil) -> CGFloat? {
+    public func tableScrollOffset(for offset: Int, onPage index: Int, rubyMatch: EBookChapter.RubySearchMatch? = nil) -> CGFloat? {
         guard pages.indices.contains(index), let table = pages[index].table else { return nil }
         let rectangles = rubyMatch.map { searchTargetRects(.ruby($0), onPage: index) }
             ?? readingAnchorRects(at: offset, onPage: index)
@@ -1608,20 +1641,20 @@ final class EBookLayout {
         return min(max(0, offset), table.maximumScrollOffset)
     }
 
-    func imagePoint(at point: CGPoint, onPage index: Int) -> ReaderPagePoint? {
+    public func imagePoint(at point: CGPoint, onPage index: Int) -> LayoutPagePoint? {
         guard let rect = fixedPageBounds(onPage: index),
               rect.contains(point) else { return nil }
-        return ReaderPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+        return LayoutPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
     }
 
-    func visibleFixedPoint(onPage index: Int, in visible: CGRect) -> ReaderPagePoint? {
+    public func visibleFixedPoint(onPage index: Int, in visible: CGRect) -> LayoutPagePoint? {
         guard let bounds = fixedPageBounds(onPage: index) else { return nil }
         let exposed = bounds.intersection(visible)
         guard !exposed.isEmpty else { return nil }
         return imagePoint(at: CGPoint(x: exposed.midX, y: exposed.midY), onPage: index)
     }
 
-    func imagePreview(at point: CGPoint, onPage index: Int) -> ImagePreview? {
+    public func imagePreview(at point: CGPoint, onPage index: Int) -> ImagePreview? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         func preview(_ reference: EBookReference, description: String? = nil) -> ImagePreview {
@@ -1663,13 +1696,13 @@ final class EBookLayout {
         return nil
     }
 
-    func imagePanOffset(for point: ReaderPagePoint, onPage index: Int, viewport: CGSize, at viewportPoint: CGPoint? = nil) -> CGPoint? {
+    public func imagePanOffset(for point: LayoutPagePoint, onPage index: Int, viewport: CGSize, at viewportPoint: CGPoint? = nil) -> CGPoint? {
         guard let rect = fixedPageBounds(onPage: index) else { return nil }
-        return EBookSpreadGeometry.panOffset(for: rect, point: point, canvas: pages[index].size, viewport: viewport,
+        return point.panOffset(in: rect, canvas: pages[index].size, viewport: viewport,
                                                  at: viewportPoint ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2))
     }
 
-    func showsFixedPoint(_ point: ReaderPagePoint, onPage index: Int, in visible: CGRect) -> Bool {
+    public func showsFixedPoint(_ point: LayoutPagePoint, onPage index: Int, in visible: CGRect) -> Bool {
         guard let rect = fixedPageBounds(onPage: index), !rect.isEmpty, !visible.isEmpty,
               (0...1).contains(point.x), (0...1).contains(point.y) else { return false }
         let x = rect.minX + rect.width * point.x
@@ -1677,14 +1710,14 @@ final class EBookLayout {
         return (visible.minX...visible.maxX).contains(x) && (visible.minY...visible.maxY).contains(y)
     }
 
-    func showsFixedRegion(_ region: CGRect, onPage index: Int, in visible: CGRect) -> Bool {
+    public func showsFixedRegion(_ region: CGRect, onPage index: Int, in visible: CGRect) -> Bool {
         guard let page = fixedPageBounds(onPage: index), !page.isEmpty, !visible.isEmpty else { return false }
         let target = CGRect(x: page.minX + page.width * region.minX, y: page.minY + page.height * region.minY,
                             width: page.width * region.width, height: page.height * region.height)
         return visible.insetBy(dx: -1, dy: -1).contains(target)
     }
 
-    func fixedRegion(for fragment: String) -> CGRect? {
+    public func fixedRegion(for fragment: String) -> CGRect? {
         guard let fixedAuthorSize else { return nil }
         if let id = EBookPageRegion.svgElementID(fragment),
            let element = chapter.element(withFragment: id), element.namespace == EBookMarkup.svgNamespace,
@@ -1694,18 +1727,18 @@ final class EBookLayout {
         return EBookPageRegion(fragment)?.normalized(in: fixedAuthorSize)
     }
 
-    var focusedRegionMagnification: CGFloat? {
+    public var focusedRegionMagnification: CGFloat? {
         guard configuration.focusedRegion != nil, let fixedAuthorSize,
               let page = fixedPageBounds(onPage: 0) else { return nil }
         return (page.width / fixedAuthorSize.width) / Self.fixedPreset(fixedAuthorSize, configuration: configuration)
     }
 
-    func fixedPageBounds(onPage index: Int) -> CGRect? {
+    public func fixedPageBounds(onPage index: Int) -> CGRect? {
         guard pages.indices.contains(index) else { return nil }
         return pages[index].fixedDrawing?.rect ?? pages[index].image?.rect
     }
 
-    func fixedTextPoint(for offset: Int, onPage index: Int) -> ReaderPagePoint? {
+    public func fixedTextPoint(for offset: Int, onPage index: Int) -> LayoutPagePoint? {
         guard pages.indices.contains(index), let drawing = pages[index].fixedDrawing, chapter.text.length > 0 else { return nil }
         let start = scalarBoundary(min(offset, chapter.text.length - 1), affinity: .before)
         let end = scalarBoundary(start + 1, affinity: .after)
@@ -1715,13 +1748,13 @@ final class EBookLayout {
         return imagePoint(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
     }
 
-    func fixedGraphicPoint(for element: EBookChapter.Element) -> ReaderPagePoint? {
+    public func fixedGraphicPoint(for element: EBookChapter.Element) -> LayoutPagePoint? {
         guard let drawing = pages.first?.fixedDrawing,
               let rect = drawing.page.graphicAnchors[element.path] else { return nil }
-        return ReaderPagePoint(x: rect.midX / drawing.page.size.width, y: rect.midY / drawing.page.size.height)
+        return LayoutPagePoint(x: rect.midX / drawing.page.size.width, y: rect.midY / drawing.page.size.height)
     }
 
-    func graphicalLink(at point: CGPoint, onPage index: Int) -> EBookChapter.Link? {
+    public func graphicalLink(at point: CGPoint, onPage index: Int) -> EBookChapter.Link? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let image = page.floatingImages.last(where: { $0.rect.contains(point) }) {
@@ -1755,7 +1788,7 @@ final class EBookLayout {
     }
 
     /// Keep whole marks in painting order, including those spanning a page break.
-    func pageHighlights(_ highlights: [Highlight], onPage index: Int) -> [Highlight] {
+    public func pageHighlights(_ highlights: [Highlight], onPage index: Int) -> [Highlight] {
         guard !highlights.isEmpty, pages.indices.contains(index) else { return [] }
         let page = pages[index]
         // Fixed drawings and table fragments have their own selection geometry.
@@ -1782,7 +1815,7 @@ final class EBookLayout {
         }
     }
 
-    func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
+    public func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
               selection.upperBound <= chapter.text.length else { return [] }
         if let table = pages[index].table {
@@ -1825,12 +1858,17 @@ final class EBookLayout {
     }
 
     #if os(macOS)
-    struct DictionaryPresentation {
-        let string: NSAttributedString
-        let baseline: CGPoint
+    public struct DictionaryPresentation {
+        public init(string: NSAttributedString, baseline: CGPoint) {
+            self.string = string
+            self.baseline = baseline
+        }
+
+        public let string: NSAttributedString
+        public let baseline: CGPoint
     }
 
-    func dictionaryPresentation(for selection: Range<Int>, word: String, onPage index: Int,
+    public func dictionaryPresentation(for selection: Range<Int>, word: String, onPage index: Int,
                                 at point: CGPoint, inTableFragment: Bool) -> DictionaryPresentation? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -1897,7 +1935,7 @@ final class EBookLayout {
     }
     #endif
 
-    func selectionCaret(at offset: Int, edge: EBookSpineSelection.Edge, onPage index: Int) -> SelectionCaret? {
+    public func selectionCaret(at offset: Int, edge: LayoutSelectionEdge, onPage index: Int) -> SelectionCaret? {
         guard pages.indices.contains(index), pages[index].table == nil, pages[index].fixedDrawing == nil,
               chapter.text.isScalarBoundary(offset) else { return nil }
         let target = text.layoutOffset(forSource: offset, affinity: edge.affinity)
@@ -1945,7 +1983,7 @@ final class EBookLayout {
         return nil
     }
 
-    func tableSelectionRects(for selection: Range<Int>, onPage index: Int, underline: Bool = false) -> [CGRect] {
+    public func tableSelectionRects(for selection: Range<Int>, onPage index: Int, underline: Bool = false) -> [CGRect] {
         guard pages.indices.contains(index), let table = pages[index].table else { return [] }
         let columns = table.fragment.cells.filter { selection.overlaps($0.source.range) }
             .map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
@@ -2015,7 +2053,7 @@ final class EBookLayout {
     }
 
     /// The caller provides a context whose origin is the top left and whose y axis points down.
-    func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = [],
+    public func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = [],
               rubyMatch: EBookChapter.RubySearchMatch? = nil, fillsPaper: Bool = true) {
         guard pages.indices.contains(index) else { return }
         let page = pages[index]
@@ -2085,7 +2123,7 @@ final class EBookLayout {
         }
         for highlight in highlights {
             let underline = highlight.style == .underline
-            context.setFillColor(underline ? ReaderTextMark.underlineInk : highlight.color.epubColor(alpha: 0.40))
+            context.setFillColor(underline ? LayoutDecoration.underlineInk : highlight.color.epubColor(alpha: 0.40))
             fill(highlight.range, underline: underline)
         }
         if let selection {
@@ -2094,7 +2132,7 @@ final class EBookLayout {
         }
     }
 
-    func drawTable(onPage index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
+    public func drawTable(onPage index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
                    rubyMatch: EBookChapter.RubySearchMatch? = nil) {
         guard pages.indices.contains(index), let table = pages[index].table else { return }
         context.saveGState()
@@ -2105,7 +2143,7 @@ final class EBookLayout {
         drawRubyMatch(rubyMatch, page: index, in: context)
     }
 
-    func drawTablePreview(_ fragment: EBookTableLayout.Fragment, in context: CGContext) {
+    public func drawTablePreview(_ fragment: EBookTableLayout.Fragment, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
         drawTableGrid(fragment, in: context, insetOuterBorder: true)
@@ -2143,7 +2181,7 @@ final class EBookLayout {
     }
 
     /// Table results use the scrollable table's local coordinates, like its selection rectangles.
-    func rubySearchRects(for match: EBookChapter.RubySearchMatch, onPage index: Int) -> [CGRect] {
+    public func rubySearchRects(for match: EBookChapter.RubySearchMatch, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index) else { return [] }
         let page = pages[index]
         let columns = page.table.map { table in
@@ -2210,7 +2248,7 @@ final class EBookLayout {
         return CGRect(origin: origin, size: attachment.size)
     }
 
-    func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
+    public func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let table = page.inlineTables.first(where: { $0.frame.contains(point) }) {
@@ -2230,7 +2268,7 @@ final class EBookLayout {
         return nil
     }
 
-    func expandableFormulas(onPage index: Int) -> [EmbeddedFormula] {
+    public func expandableFormulas(onPage index: Int) -> [EmbeddedFormula] {
         guard pages.indices.contains(index) else { return [] }
         if let table = pages[index].table {
             return table.fragment.readingRanges.flatMap { text.formulas(in: $0) }.filter(\.canExpand)
@@ -2260,7 +2298,7 @@ final class EBookLayout {
         }
     }
 
-    func drawFormula(_ item: EmbeddedFormula, in context: CGContext, scale: CGFloat) {
+    public func drawFormula(_ item: EmbeddedFormula, in context: CGContext, scale: CGFloat) {
         switch item.drawing {
         case .math(let math): math.draw(in: context, baseline: CGPoint(x: 0, y: item.ascent * scale), scale: scale)
         case .image(let reference):
@@ -2458,7 +2496,7 @@ final class EBookLayout {
         sampling.draw(image, in: placement.rect, context: context)
     }
 
-    func illustrationsToDecode(onPage index: Int) -> [EBookDecodedImages.Request] {
+    public func illustrationsToDecode(onPage index: Int) -> [EBookDecodedImages.Request] {
         guard pages.indices.contains(index) else { return [] }
         let page = pages[index]
         var illustrations = page.floatingImages.map { ImagePlacement(reference: $0.reference, rect: $0.rect) }
@@ -2480,7 +2518,7 @@ final class EBookLayout {
         return requests + (page.continuation?.layout.illustrationsToDecode(onPage: 0) ?? [])
     }
 
-    private func scalarBoundary(_ offset: Int, affinity: EBookAffinity) -> Int {
+    private func scalarBoundary(_ offset: Int, affinity: TextAffinity) -> Int {
         guard offset > 0, offset < chapter.text.length else { return offset }
         let characters = chapter.text.string as NSString
         let cluster = characters.rangeOfComposedCharacterSequence(at: offset)
@@ -2523,7 +2561,7 @@ final class EBookLayout {
         return CGRect(x: left, y: line.baseline.y + start, width: right - left, height: length)
     }
 
-    private static func caretAffinity(on line: CTLine, at offset: Int, to value: CGFloat) -> EBookAffinity {
+    private static func caretAffinity(on line: CTLine, at offset: Int, to value: CGFloat) -> TextAffinity {
         var secondary: CGFloat = 0
         let primary = CTLineGetOffsetForStringIndex(line, offset, &secondary)
         return abs(value - primary) <= abs(value - secondary) ? .after : .before
@@ -2711,13 +2749,13 @@ final class EBookLayout {
     }
 
     private static func appendFollowingIllustration(to page: inout Page, after chapter: EBookChapter,
-                                                     in package: any ReaderReflowPublication, configuration: Configuration, bounds: [CGRect]) {
+                                                     in package: any LayoutPublication, configuration: Configuration, bounds: [CGRect]) {
         guard chapter.text.length > 0, page.table == nil, page.continuedCaption == nil,
-              page.followingIllustration == nil, let epub = package as? EPUBPackage,
-              let section = epub.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { epub.spine[$0].isLinear }),
+              page.followingIllustration == nil, let flowBook = package as? any ChapterFlowPublication,
+              let section = flowBook.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { flowBook.spine[$0].isLinear }),
               configuration.canJoinPreviousPage(section),
-              let following = try? epub.chapter(at: section), let element = following.standaloneIllustration,
-              let reference = element.image, let original = try? imageSize(reference, in: epub) else { return }
+              let following = try? flowBook.chapter(at: section), let element = following.standaloneIllustration,
+              let reference = element.image, let original = try? imageSize(reference, in: flowBook) else { return }
         let column = bounds[0]
         let scale = min(1, column.width / original.width, column.height / original.height)
         let size = CGSize(width: original.width * scale, height: original.height * scale)
@@ -2741,7 +2779,7 @@ final class EBookLayout {
         return Page(size: viewport, columns: fitted.columns, layoutRange: 0..<fitted.end, floatingImages: fitted.floats)
     }
 
-    private static func continuation(after page: Page, chapter: EBookChapter, in package: any ReaderReflowPublication,
+    private static func continuation(after page: Page, chapter: EBookChapter, in package: any LayoutPublication,
                                      configuration: Configuration, bounds: [CGRect]) -> Continuation? {
         let imageSection: Int
         if let image = page.followingIllustration {
@@ -2766,9 +2804,9 @@ final class EBookLayout {
     }
 
     private static func chapterContinuation(after page: Page, chapter: EBookChapter,
-                                            in package: any ReaderReflowPublication, configuration: Configuration,
+                                            in package: any LayoutPublication, configuration: Configuration,
                                             bounds: [CGRect]) -> Continuation? {
-        guard package is EPUBPackage, bounds.count == 2,
+        guard package is any ChapterFlowPublication, bounds.count == 2,
               page.table == nil, page.continuedCaption == nil, page.followingIllustration == nil,
               page.spanningImages.isEmpty, !page.columns.isEmpty,
               page.columns.allSatisfy({ bounds[0].contains($0.bounds) }),
@@ -2785,18 +2823,18 @@ final class EBookLayout {
         return Continuation(layout: layout, frame: leaf, isChapterOpening: true)
     }
 
-    static func illustrationHost(for chapter: EBookChapter, in package: any ReaderReflowPublication,
+    public static func illustrationHost(for chapter: EBookChapter, in package: any LayoutPublication,
                                  configuration: Configuration) -> EBookLayout? {
-        guard configuration.appearance.flow == .paginated, let epub = package as? EPUBPackage, !chapter.isFixedPage,
-              let image = epub.spine.indices.prefix(chapter.spineIndex).last(where: { epub.spine[$0].isLinear }),
-              let imageChapter = try? epub.chapter(at: image), imageChapter.standaloneIllustration != nil else { return nil }
-        if let previous = epub.spine.indices.prefix(image).last(where: { epub.spine[$0].isLinear }),
-           let preceding = try? epub.chapter(at: previous),
-           let host = try? EBookLayout(package: epub, chapter: preceding, configuration: configuration),
+        guard configuration.appearance.flow == .paginated, let flowBook = package as? any ChapterFlowPublication, !chapter.isFixedPage,
+              let image = flowBook.spine.indices.prefix(chapter.spineIndex).last(where: { flowBook.spine[$0].isLinear }),
+              let imageChapter = try? flowBook.chapter(at: image), imageChapter.standaloneIllustration != nil else { return nil }
+        if let previous = flowBook.spine.indices.prefix(image).last(where: { flowBook.spine[$0].isLinear }),
+           let preceding = try? flowBook.chapter(at: previous),
+           let host = try? EBookLayout(package: flowBook, chapter: preceding, configuration: configuration),
            host.followingIllustrationSection == image {
             return host.followingContinuation?.layout.chapter.spineIndex == chapter.spineIndex ? host : nil
         }
-        let host = try? EBookLayout(package: epub, chapter: imageChapter, configuration: configuration)
+        let host = try? EBookLayout(package: flowBook, chapter: imageChapter, configuration: configuration)
         return host?.followingContinuation?.layout.chapter.spineIndex == chapter.spineIndex ? host : nil
     }
 
@@ -2868,7 +2906,7 @@ final class EBookLayout {
                     guard fragment.end > offset else { break }
                     rendered += fragment.columns
                     lineCount += fragment.columns.reduce(0) { $0 + $1.lines.count }
-                    guard lineCount <= 120_000 else { throw EPUBError.resourceLimit }
+                    guard lineCount <= 120_000 else { throw PublicationReadError.resourceLimit }
                     offset = fragment.end
 
                     if isHorizontal {
@@ -2882,7 +2920,7 @@ final class EBookLayout {
                     }
                 }
             }
-            guard offset > pageStart else { throw EPUBError.resourceLimit }
+            guard offset > pageStart else { throw PublicationReadError.resourceLimit }
             pages.append(Page(size: viewport, columns: rendered, layoutRange: pageStart..<offset))
         }
         return pages
@@ -2949,7 +2987,7 @@ final class EBookLayout {
 
             while offset < end, top < page.maxY {
                 try Task.checkCancellation()
-                guard lineCount <= 120_000 else { throw EPUBError.resourceLimit }
+                guard lineCount <= 120_000 else { throw PublicationReadError.resourceLimit }
                 let remaining = CGRect(x: page.minX, y: top, width: page.width, height: page.maxY - top)
                 if let captionEnd = continuedCaption {
                     let caption = try columns(in: remaining, range: offset..<captionEnd, spanning: true)
@@ -2999,7 +3037,7 @@ final class EBookLayout {
                     top = caption.bottom + spacing
                 }
             }
-            guard offset > start, lineCount <= 120_000 else { throw EPUBError.resourceLimit }
+            guard offset > start, lineCount <= 120_000 else { throw PublicationReadError.resourceLimit }
             pages.append(Page(size: viewport, columns: renderedColumns, layoutRange: start..<offset,
                               floatingImages: floatingImages, spanningImages: spanningImages, continuedCaption: continuedCaption))
         }
@@ -3198,7 +3236,7 @@ final class EBookLayout {
                 offset = end
             }
             lines += chunk
-            guard lines.count <= 120_000 else { throw EPUBError.resourceLimit }
+            guard lines.count <= 120_000 else { throw PublicationReadError.resourceLimit }
             if let extent = chunk.map({ rightToLeft ? -$0.bounds.minX : $0.bounds.maxX }).max() {
                 used = max(used, extent)
             }
@@ -3515,12 +3553,12 @@ final class EBookLayout {
         return (canvas, rect, zoom)
     }
 
-    static func imageSize(_ reference: EBookReference, in package: any ReaderReflowPublication) throws -> CGSize? {
+    public static func imageSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGSize? {
         if package.isSVGImage(reference) { return EBookSVGImages(publication: package).size(of: reference) }
         return try rasterSize(reference, in: package)
     }
 
-    static func rasterSize(_ reference: EBookReference, in package: any ReaderReflowPublication) throws -> CGSize? {
+    static func rasterSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGSize? {
         guard let source = try imageSource(reference, in: package) else { return nil }
         return rasterSize(of: source)
     }
@@ -3534,12 +3572,12 @@ final class EBookLayout {
         return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
-    static func fixedDimensions(_ chapter: EBookChapter, in package: any ReaderReflowPublication, viewport: CGSize) throws -> CGSize? {
+    public static func fixedDimensions(_ chapter: EBookChapter, in package: any LayoutPublication, viewport: CGSize) throws -> CGSize? {
         if let image = chapter.imagePage { return try imageSize(image, in: package) }
         return chapter.fixedMarkup ? EBookFixedPage.dimensions(chapter, viewport: viewport) : nil
     }
 
-    private static func imageSource(_ reference: EBookReference, in package: any ReaderReflowPublication) throws -> CGImageSource? {
+    private static func imageSource(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGImageSource? {
         guard let data = try package.imageData(for: reference),
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
@@ -3550,14 +3588,14 @@ final class EBookLayout {
         return source
     }
 
-    nonisolated static func decodedImage(_ reference: EBookReference, in package: any ReaderReflowPublication,
+    nonisolated static func decodedImage(_ reference: EBookReference, in package: any LayoutPublication,
                                          maxSize: Int) -> CGImage? {
         guard let source = try? imageSource(reference, in: package),
               reference.inlineImage == nil || rasterSize(of: source) != nil else { return nil }
         return thumbnail(source, maxSize: maxSize)
     }
 
-    static func isDecodableRasterImage(_ reference: EBookReference, in package: any ReaderReflowPublication) -> Bool {
+    public static func isDecodableRasterImage(_ reference: EBookReference, in package: any LayoutPublication) -> Bool {
         guard reference.fragment == nil, let source = try? imageSource(reference, in: package),
               let identifier = CGImageSourceGetType(source) as String?, UTType(identifier)?.conforms(to: .image) == true,
               CGImageSourceGetStatus(source) == .statusComplete, rasterSize(of: source) != nil else { return false }
@@ -3573,7 +3611,7 @@ final class EBookLayout {
         ] as CFDictionary)
     }
 
-    static func supportsFixedMarkup(_ chapter: EBookChapter, in package: any ReaderReflowPublication) -> Bool {
+    public static func supportsFixedMarkup(_ chapter: EBookChapter, in package: any LayoutPublication) -> Bool {
         let css = EBookCSS(chapter: chapter, publication: package)
         let svgImages = EBookSVGImages(publication: package)
         guard EBookFixedPage.supports(chapter, css: css, svgResources: svgImages.resources) else { return false }
@@ -3750,7 +3788,7 @@ private struct EBookLayoutText {
     }
 
     init(chapter: EBookChapter, typography: EBookTypography, css: EBookCSS, mode: EBookWritingMode,
-         maxAttachmentSize: CGSize, spanningSize: CGSize?, viewport: CGSize, package: any ReaderReflowPublication,
+         maxAttachmentSize: CGSize, spanningSize: CGSize?, viewport: CGSize, package: any LayoutPublication,
          imageDimensions: [EBookReference: EBookLayout.ImageDimensions]) throws {
         let attributed = typography.attributed
         let originalText = chapter.text.string as NSString
@@ -4071,11 +4109,11 @@ private struct EBookLayoutText {
         return offset + previous.source.upperBound - previous.layout.upperBound
     }
 
-    func layoutOffset(forSource offset: Int, affinity: EBookAffinity) -> Int {
+    func layoutOffset(forSource offset: Int, affinity: TextAffinity) -> Int {
         Self.layoutOffset(forSource: offset, affinity: affinity, edits: offsets)
     }
 
-    private static func layoutOffset(forSource offset: Int, affinity: EBookAffinity, edits offsets: [OffsetEdit]) -> Int {
+    private static func layoutOffset(forSource offset: Int, affinity: TextAffinity, edits offsets: [OffsetEdit]) -> Int {
         let index = EBookLayout.lowerBound(offsets.count) {
             let source = offsets[$0].source
             return source.upperBound > offset || (source.isEmpty && source.lowerBound == offset && affinity == .before)
@@ -4401,7 +4439,7 @@ private struct EBookLayoutText {
     }
 
     private static func formula(_ formula: EBookFormula, in text: NSAttributedString, mode: EBookWritingMode,
-                                limit: CGSize, package: any ReaderReflowPublication) -> EBookLayout.EmbeddedFormula {
+                                limit: CGSize, package: any LayoutPublication) -> EBookLayout.EmbeddedFormula {
         let attributes = text.attributes(at: formula.range.lowerBound, effectiveRange: nil)
         let font = attributes[.init(kCTFontAttributeName as String)]! as! CTFont
         let color = attributes[.init(kCTForegroundColorAttributeName as String)]! as! CGColor
@@ -4464,11 +4502,11 @@ final class AttachmentMetrics {
 }
 
 
-extension ReaderTextMark {
+public extension LayoutDecoration {
     static var underlineInk: CGColor { CGColor(red: 0.88, green: 0.21, blue: 0.24, alpha: 1) }
 }
 
-extension ReaderTextMark.Color {
+public extension LayoutDecoration.Color {
     func epubColor(alpha: CGFloat = 1) -> CGColor {
         let components: (CGFloat, CGFloat, CGFloat) = switch self {
         case .yellow: (0.95, 0.75, 0.13)

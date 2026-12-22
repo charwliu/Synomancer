@@ -1,9 +1,10 @@
+import PublicationCore
 import EBookStyles
 import CoreText
 import Foundation
 
 /// Geometry uses the publication's top-left coordinate system until the page is drawn.
-struct EBookFixedPage {
+public struct EBookFixedPage {
     private static let svgInheritedStyles = Set(["fill", "stroke", "stroke-width", "fill-rule", "color",
         "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering", "image-rendering", "pointer-events", "visibility",
@@ -732,7 +733,7 @@ struct EBookFixedPage {
          imageReference: @escaping (String, String) -> EBookReference? = EBookReference.init(href:from:),
          imageSize: @escaping (EBookReference) -> CGSize?) throws {
         guard let size = embeddedImage?.viewport ?? Self.dimensions(chapter, viewport: viewport) else {
-            throw EPUBError.invalidPackage
+            throw PublicationReadError.invalidPackage
         }
         self.size = size
         let sheet = CGRect(origin: .zero, size: size)
@@ -758,7 +759,7 @@ struct EBookFixedPage {
             let path = scope.chapter.reference.path
             if path == chapter.reference.path { return textLayout }
             if let cached = resourceTextLayouts[path] { return cached }
-            var appearance = ReaderWebAppearance()
+            var appearance = LayoutAppearance()
             appearance.restorePublicationTypography()
             let typography = try EBookTypography(chapter: scope.chapter, stylesheet: scope.css, appearance: appearance)
             let layout = SVGTextLayout(chapter: scope.chapter, css: scope.css, children: scope.children,
@@ -777,7 +778,7 @@ struct EBookFixedPage {
                                   accessibilityArtworkPaths: Set(accessibility.labels.keys),
                                   clipTextLayout: resourceTextLayout(for:),
                                   consumeResourceNode: {
-                                      guard remainingResourceNodes > 0 else { throw EPUBError.resourceLimit }
+                                      guard remainingResourceNodes > 0 else { throw PublicationReadError.resourceLimit }
                                       remainingResourceNodes -= 1
                                   },
                                   resourceComposer: { scope in
@@ -1000,7 +1001,7 @@ struct EBookFixedPage {
         draw(layers.indices, in: context, scale: scale, limit: maskPixels)
     }
 
-    static func isGraphicFragment(_ element: EBookChapter.Element) -> Bool {
+    public static func isGraphicFragment(_ element: EBookChapter.Element) -> Bool {
         if element.name == "img" || (element.name == "object" && element.image != nil) { return true }
         guard element.namespace == EBookMarkup.svgNamespace || element.name == "svg" else { return false }
         switch element.name {
@@ -1084,7 +1085,7 @@ struct EBookFixedPage {
         return (labels, excluded)
     }
 
-    static func dimensions(_ chapter: EBookChapter, viewport: CGSize, embeddedSVG: Bool = false) -> CGSize? {
+    public static func dimensions(_ chapter: EBookChapter, viewport: CGSize, embeddedSVG: Bool = false) -> CGSize? {
         if let root = chapter.elements.first, root.name == "svg" {
             let box = viewBox(root)
             // A standalone EPUB SVG uses its viewBox as the book page's containing block.
@@ -1111,7 +1112,7 @@ struct EBookFixedPage {
         return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.fixedPageSize
     }
 
-    static func viewportDimensions(_ viewport: String, device: CGSize? = nil) -> CGSize? {
+    public static func viewportDimensions(_ viewport: String, device: CGSize? = nil) -> CGSize? {
         var width: CGFloat?
         var height: CGFloat?
         for token in viewport.split(whereSeparator: { $0 == "," || $0 == ";" }) {
@@ -1527,7 +1528,7 @@ struct EBookFixedPage {
                         em: em, reversed: style["side"] == "right")
     }
 
-    static func length(_ source: String?, relative: CGFloat = 0, em: CGFloat = 16) -> CGFloat? {
+    public static func length(_ source: String?, relative: CGFloat = 0, em: CGFloat = 16) -> CGFloat? {
         guard let source else { return nil }
         let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let units: [(String, CGFloat)] = [("rem", 16), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("%", relative / 100)]
@@ -1567,11 +1568,11 @@ struct EBookFixedPage {
         return textAngle(value)
     }
 
-    static func viewBox(_ element: EBookChapter.Element) -> CGRect? {
+    public static func viewBox(_ element: EBookChapter.Element) -> CGRect? {
         (element.attributes["viewBox"] ?? element.attributes["viewbox"]).flatMap(viewBox)
     }
 
-    static func viewBox(_ source: String) -> CGRect? {
+    public static func viewBox(_ source: String) -> CGRect? {
         let parts = source.split(whereSeparator: { $0.isWhitespace || $0 == "," })
         let values = parts.compactMap { part -> CGFloat? in
             guard let value = Double(part), value.isFinite, abs(value) <= 32_768 else { return nil }

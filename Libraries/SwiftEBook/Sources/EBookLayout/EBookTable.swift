@@ -1,3 +1,4 @@
+import PublicationCore
 import EBookStyles
 import CoreText
 import Foundation
@@ -443,24 +444,24 @@ struct EBookTableBorders {
 }
 
 /// A table is typeset once in its own coordinate space. Fragments own complete source lines.
-struct EBookTableLayout {
-    struct PlacedCell {
-        let source: EBookChapter.Element
-        let rect: CGRect
-        let lines: [EBookLayout.Line]
-        let header: Bool
-        let repeatHeading: Bool
-        let caption: Bool
-        let headings: [String]
+public struct EBookTableLayout {
+    public struct PlacedCell {
+        public let source: EBookChapter.Element
+        public let rect: CGRect
+        public let lines: [EBookLayout.Line]
+        public let header: Bool
+        public let repeatHeading: Bool
+        public let caption: Bool
+        public let headings: [String]
     }
 
-    struct Fragment {
-        let cells: [PlacedCell]
-        let width: CGFloat
-        let height: CGFloat
-        let source: Range<Int>
+    public struct Fragment {
+        public let cells: [PlacedCell]
+        public let width: CGFloat
+        public let height: CGFloat
+        public let source: Range<Int>
 
-        var readingRanges: [Range<Int>] {
+        public var readingRanges: [Range<Int>] {
             cells.filter { !$0.repeatHeading }.flatMap { $0.lines.map(\.layoutRange) }.sorted { $0.lowerBound < $1.lowerBound }
         }
     }
@@ -660,7 +661,7 @@ struct EBookTableLayout {
             let extent = min(available, max(headerSpace + end - start, body.map(\.block.upperBound).max() ?? 0))
             fragments.append(fragment((headings + body).map { materialize($0, extent: extent) }, block: extent))
             start = end
-            if fragments.count > 4096 { throw EPUBError.resourceLimit }
+            if fragments.count > 4096 { throw PublicationReadError.resourceLimit }
         }
         return fragments
     }

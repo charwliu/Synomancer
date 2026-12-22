@@ -1,3 +1,4 @@
+import EBookLayout
 import Foundation
 
 /// Pairs adjacent linear pages in spine order while keeping authored left/right assignments.
@@ -161,8 +162,7 @@ struct EBookSpreadGeometry {
 
     static func panOffset(for rect: CGRect, point: ReaderPagePoint, canvas: CGSize, viewport: CGSize,
                           at viewportPoint: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(0, canvas.width - viewport.width), max(0, rect.minX + rect.width * point.x - viewportPoint.x)),
-                y: min(max(0, canvas.height - viewport.height), max(0, rect.minY + rect.height * point.y - viewportPoint.y)))
+        point.panOffset(in: rect, canvas: canvas, viewport: viewport, at: viewportPoint)
     }
 }
 

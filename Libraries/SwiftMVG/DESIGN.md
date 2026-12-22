@@ -527,7 +527,7 @@ prepare 按设备、实际字体、字号、像素相位及目标变换选择资
 
 ### EPUB 页面快照和交互
 
-以下宿主示例使用 [SwiftEBook 的显示单元](../SwiftEBook/DESIGN.md)。当前布局与固定页分别由 [EBookLayout](../../Applications/Synomancer/Reader/EBookLayout.swift) 和 [EBookFixedPage](../../Applications/Synomancer/Reader/EBookFixedPage.swift) 生成，[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 处理手势和卷页。示例独立编译，SwiftMVG 无需导入 SwiftEBook。
+以下宿主示例使用 [SwiftEBook 的显示单元](../SwiftEBook/DESIGN.md)。当前布局与固定页分别由 [EBookLayout](../SwiftEBook/Sources/EBookLayout/EBookLayout.swift) 和 [EBookFixedPage](../SwiftEBook/Sources/EBookLayout/EBookFixedPage.swift) 生成，[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 处理手势和卷页。示例独立编译，SwiftMVG 无需导入 SwiftEBook。
 
 ```swift
 import SwiftEBook

@@ -1,3 +1,4 @@
+import EBookLayout
 import SwiftUI
 
 struct ReaderExcerptSaveRequest: Identifiable {

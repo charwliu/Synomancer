@@ -1,3 +1,4 @@
+import PublicationCore
 import EBookStyles
 import CoreGraphics
 import Foundation
@@ -128,13 +129,13 @@ final class EBookSVGResources {
         init(_ image: Image) { self.image = image }
     }
 
-    private let publication: any ReaderReflowPublication
+    private let publication: any LayoutPublication
     private let inlineImages = EBookInlineImageCache()
     private let documents = NSCache<NSString, Entry>()
     private let images = NSCache<NSString, ImageEntry>()
     private let objectRasters = NSCache<NSString, NSNumber>()
 
-    init(publication: any ReaderReflowPublication) {
+    init(publication: any LayoutPublication) {
         self.publication = publication
         documents.countLimit = 32
         images.countLimit = 32
@@ -212,9 +213,9 @@ final class EBookSVGResources {
                   let size = EBookFixedPage.dimensions(document.chapter, viewport: fallback, embeddedSVG: true),
                   EBookFixedPage.supports(document.chapter, css: document.stylesheet, embeddedSVGSize: size) else { return .unsupported }
             return .document(document, size: size)
-        } catch EPUBError.invalidPackage {
+        } catch PublicationReadError.invalidPackage {
             return .unsupported
-        } catch EPUBError.resourceLimit {
+        } catch PublicationReadError.resourceLimit {
             return .unsupported
         } catch {
             return .missing
@@ -225,9 +226,9 @@ final class EBookSVGResources {
         guard let data = try publication.imageData(for: reference, limit: 4 * 1024 * 1024) else { return nil }
         let root = try EBookMarkup.read(data)
         guard root.name == "svg", root.namespace == nil || root.namespace == EBookMarkup.svgNamespace else {
-            throw EPUBError.invalidPackage
+            throw PublicationReadError.invalidPackage
         }
-        var builder = EBookChapterBuilder(reference: reference)
+        var builder = EBookChapterBuilder(support: publication.chapterStyles, reference: reference)
         try builder.read(root, publicationLanguage: publication.language, fixedMarkup: true)
         func length(_ key: String) -> CGFloat? {
             guard let value = EBookFixedPage.length(root.attributes[key]), value > 0 else { return nil }
@@ -238,7 +239,7 @@ final class EBookSVGResources {
         let fallback = CGSize(width: width ?? 300, height: height ?? 150)
         let chapter = builder.finish(spineIndex: 0, packageSteps: [], imagePage: nil,
                                      fixedMarkup: true, fixedPageSize: fallback)
-        guard let element = chapter.elements.first else { throw EPUBError.invalidPackage }
+        guard let element = chapter.elements.first else { throw PublicationReadError.invalidPackage }
         let stylesheet = EBookCSS(embeddedSVG: chapter)
         let style = stylesheet.declarations(for: element)
         func intrinsicLength(_ key: String) -> CGFloat? {

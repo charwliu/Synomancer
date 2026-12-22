@@ -1,9 +1,10 @@
+import EBookStyles
 import CoreGraphics
 import CoreText
 import Foundation
 
 /// SVG used as an image has its own viewport and style scope, separate from the reading page.
-final class EBookSVGImages {
+public final class EBookSVGImages {
     private final class Layout {
         let page: EBookFixedPage
         let text: CTFramesetter
@@ -26,13 +27,13 @@ final class EBookSVGImages {
         var remainingImages = 256
     }
 
-    private let publication: any ReaderReflowPublication
+    private let publication: any LayoutPublication
     let resources: EBookSVGResources
     private let layouts = NSCache<NSString, Layout>()
     private let rasterSizes = NSCache<NSString, RasterSize>()
     private let rasters = NSCache<NSString, CGImage>()
 
-    init(publication: any ReaderReflowPublication) {
+    public init(publication: any LayoutPublication) {
         self.publication = publication
         resources = EBookSVGResources(publication: publication)
         layouts.countLimit = 16
@@ -126,7 +127,7 @@ final class EBookSVGImages {
         sampling.draw(image, in: rect, context: context)
     }
 
-    func preview(_ reference: EBookReference, fitting limit: CGSize = CGSize(width: 2048, height: 2048),
+    public func preview(_ reference: EBookReference, fitting limit: CGSize = CGSize(width: 2048, height: 2048),
                  background: CGColor? = nil) -> CGImage? {
         guard let size = size(of: reference), size.width > 0, size.height > 0 else { return nil }
         let scale = min(limit.width / size.width, limit.height / size.height)
@@ -153,7 +154,7 @@ final class EBookSVGImages {
               !Task.isCancelled else { return nil }
         let key = "\(viewport.width):\(viewport.height):\(svgImageElement):\(reference.imageCacheKey)" as NSString
         if let layout = layouts.object(forKey: key) { return layout }
-        var appearance = ReaderWebAppearance()
+        var appearance = LayoutAppearance()
         appearance.restorePublicationTypography()
         appearance.theme = .light
         let css = EBookCSS(embeddedSVG: document.chapter, viewport: viewport)

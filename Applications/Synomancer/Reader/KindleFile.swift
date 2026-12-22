@@ -71,3 +71,57 @@ extension KF8Publication {
         try readKindle { try decodedFont(record, limit: limit) }
     }
 }
+
+// Keep the imported format types independent of the layout target and Reader's error model.
+protocol KindleChapterSource: ChapterResources {
+    var spine: [ChapterModel.SpineItem] { get }
+    var language: String? { get }
+    var readingDirection: String? { get }
+    var layout: String? { get }
+    var supportsFixedSpreads: Bool { get }
+    func contentResource(for item: ChapterModel.SpineItem) -> ChapterModel.Resource?
+    func resourceData(for reference: EBookReference, limit: Int) throws -> Data?
+    func parsedNavigation() throws -> ChapterModel.Navigation
+    func parsedChapter(at index: Int) throws -> EBookChapter
+}
+
+extension KF8Source: KindleChapterSource {}
+extension MOBI6Source: KindleChapterSource {}
+
+protocol KindleLayoutPublication: ReaderReflowPublication {
+    associatedtype Source: KindleChapterSource
+    var source: Source { get }
+}
+
+extension KindleLayoutPublication {
+    var spine: [ChapterModel.SpineItem] { source.spine }
+    var language: String? { source.language }
+    var readingDirection: String? { source.readingDirection }
+    var layout: String? { source.layout }
+    var supportsFixedSpreads: Bool { source.supportsFixedSpreads }
+    var externalStyleCache: EBookCSS.RuleCache? { source.externalStyleCache }
+
+    func contentResource(for item: ChapterModel.SpineItem) -> ChapterModel.Resource? {
+        source.contentResource(for: item)
+    }
+
+    func data(for reference: EBookReference, limit: Int) throws -> Data? {
+        try readKindle { try source.resourceData(for: reference, limit: limit) }
+    }
+
+    func navigation() throws -> ChapterModel.Navigation {
+        try readKindle { try source.parsedNavigation() }
+    }
+
+    func styleResource(_ href: String, from path: String) -> EBookReference? {
+        source.styleResource(href, from: path)
+    }
+
+    func stylesheet(for reference: EBookReference, limit: Int) throws -> String? {
+        try source.stylesheet(for: reference, limit: limit)
+    }
+
+    func fixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: EBookSpread] {
+        kindleFixedSpreads(viewport: viewport, columns: columns)
+    }
+}

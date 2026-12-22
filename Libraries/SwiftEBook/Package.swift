@@ -16,10 +16,11 @@ let package = Package(
         .target(name: "EBookStyles", dependencies: ["PublicationCore"]),
         .target(name: "KindleKF8", dependencies: ["PublicationCore", "KindleCore", "BookCompression", "EBookStyles"]),
         .target(name: "KindleMOBI", dependencies: ["PublicationCore", "KindleCore", "EBookStyles"]),
+        .target(name: "EBookLayout", dependencies: ["PublicationCore", "EBookStyles"]),
         .target(name: "SwiftEBook", dependencies: [
-            "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI"
+            "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI", "EBookLayout"
         ]),
         .testTarget(name: "SwiftEBookTests",
-                    dependencies: ["SwiftEBook", "BookCompression", "EBookStyles"])
+                    dependencies: ["SwiftEBook", "BookCompression", "EBookStyles", "EBookLayout"])
     ]
 )

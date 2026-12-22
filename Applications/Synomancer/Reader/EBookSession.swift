@@ -1,3 +1,4 @@
+import EBookLayout
 import EBookStyles
 import Observation
 import SwiftUI
@@ -449,7 +450,7 @@ final class EBookSession: ReaderReflowSession {
             try Task.checkCancellation()
             guard id == sessionID else { return }
             // Start the resumed chapter on the left without paginating earlier chapters.
-            if package is EPUBPackage, !chapter.isFixedPage, opening.section > 0 {
+            if package is any ChapterFlowPublication, !chapter.isFixedPage, opening.section > 0 {
                 openingSection = opening.section
             }
             address = opening
@@ -1086,12 +1087,12 @@ final class EBookSession: ReaderReflowSession {
     private func prefetchIllustrations(around index: Int, in layout: EBookLayout) {
         illustrationPrefetch?.cancel()
         illustrationPrefetch = nil
-        guard let epub = package as? EPUBPackage, layout.configuration.appearance.flow == .paginated,
+        guard let flowBook = package as? any ChapterFlowPublication, layout.configuration.appearance.flow == .paginated,
               !layout.chapter.isFixedPage else { return }
         let requests = [index + 1, index - 1].flatMap(layout.illustrationsToDecode(onPage:))
         guard !requests.isEmpty else { return }
         illustrationPrefetch = Task(priority: .utility) { [readingLease] in
-            await Self.decodeIllustrations(requests, in: epub, lease: readingLease)
+            await Self.decodeIllustrations(requests, in: flowBook, lease: readingLease)
         }
     }
 
@@ -1128,17 +1129,17 @@ final class EBookSession: ReaderReflowSession {
     private func chapterForPageTurn(to section: Int, forward: Bool) async throws -> EBookChapter {
         let target = try await chapter(for: section)
         guard !forward, appearance.flow == .paginated, let package else { return target }
-        if let epub = package as? EPUBPackage, layoutConfiguration.columnCount == 2 {
+        if let flowBook = package as? any ChapterFlowPublication, layoutConfiguration.columnCount == 2 {
             if pageIndex == 1, let layout, layout.openingLeaf != nil,
-               let opening = epub.chapterOpenings.opening(for: layout.chapter, in: epub, configuration: layout.configuration) {
+               let opening = flowBook.chapterOpenings.opening(for: layout.chapter, in: flowBook, configuration: layout.configuration) {
                 return try await chapter(for: opening.host)
             }
-            if let opening = epub.chapterOpenings.opening(for: target, in: epub, configuration: layoutConfiguration),
+            if let opening = flowBook.chapterOpenings.opening(for: target, in: flowBook, configuration: layoutConfiguration),
                let (layout, _) = try? self.layout(for: target, package: package, plan: nil), layout.pages.count == 1 {
                 return try await chapter(for: opening.host)
             }
             if target.standaloneIllustration != nil,
-               let host = epub.chapterOpenings.illustrationHost(for: section, configuration: layoutConfiguration) {
+               let host = flowBook.chapterOpenings.illustrationHost(for: section, configuration: layoutConfiguration) {
                 return try await chapter(for: host)
             }
         } else {
@@ -3539,7 +3540,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     @concurrent
-    private static func decodeIllustrations(_ requests: [EBookDecodedImages.Request], in package: EPUBPackage,
+    private static func decodeIllustrations(_ requests: [EBookDecodedImages.Request], in package: any ChapterFlowPublication,
                                             lease: ReaderReadingLease?) async {
         withExtendedLifetime(lease) {
             for request in requests {

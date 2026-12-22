@@ -1,7 +1,8 @@
+import EBookStyles
 import CoreText
 import Foundation
 
-struct EBookMathLayout {
+public struct EBookMathLayout {
     private indirect enum Drawing {
         case text(CTLine, CGPoint)
         case rule(CGRect)
@@ -21,15 +22,15 @@ struct EBookMathLayout {
         func placed(x: CGFloat, baseline: CGFloat) -> Drawing { .group(drawing, CGPoint(x: x, y: baseline)) }
     }
 
-    let width: CGFloat
-    let ascent: CGFloat
-    let descent: CGFloat
+    public let width: CGFloat
+    public let ascent: CGFloat
+    public let descent: CGFloat
     private let drawing: [Drawing]
     private let color: CGColor
 
-    typealias TokenFont = (String, EBookMathExpression.TokenStyle, CGFloat) -> CTFont?
+    public typealias TokenFont = (String, EBookMathExpression.TokenStyle, CGFloat) -> CTFont?
 
-    init(_ expression: EBookMathExpression, font: CTFont, color: CGColor, display: Bool, tokenFont: TokenFont? = nil) {
+    public init(_ expression: EBookMathExpression, font: CTFont, color: CGColor, display: Bool, tokenFont: TokenFont? = nil) {
         let renderer = Composer(font: font, color: color, tokenFont: tokenFont)
         let box = renderer.layout(expression, em: CTFontGetSize(font), display: display)
         width = max(1, box.width)
@@ -39,7 +40,7 @@ struct EBookMathLayout {
         self.color = color
     }
 
-    func draw(in context: CGContext, baseline: CGPoint, scale: CGFloat = 1) {
+    public func draw(in context: CGContext, baseline: CGPoint, scale: CGFloat = 1) {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: baseline.x, y: baseline.y)

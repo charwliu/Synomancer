@@ -38,14 +38,19 @@ def instrument_ebooks(repo, worktree):
         "                ReaderNativePerformance.didDraw(page)\n"
         "            }",
     )
+    # The package cannot call the application's probe. Expose a flag only
+    # in the temporary benchmark checkout, then inspect it after drawing.
+    layout = worktree / "Libraries/SwiftEBook/Sources/EBookLayout/EBookLayout.swift"
     replace_once(
-        reader / "EBookLayout.swift",
+        layout,
+        "public final class EBookLayout {",
+        "public final class EBookLayout {\n    public private(set) var benchmarkDrewImage = false",
+    )
+    replace_once(
+        layout,
         "        sampling.draw(image, in: placement.rect, context: context)",
         "        sampling.draw(image, in: placement.rect, context: context)\n"
-        "        if Thread.isMainThread {\n"
-        "            let layout = ObjectIdentifier(self)\n"
-        "            MainActor.assumeIsolated { ReaderNativePerformance.didDrawImage(in: layout) }\n"
-        "        }",
+        "        if Thread.isMainThread { benchmarkDrewImage = true }",
     )
 
 

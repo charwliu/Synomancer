@@ -1,15 +1,16 @@
+import PublicationCore
 import EBookStyles
 import CoreText
 import Foundation
 
-enum EBookWritingMode: String {
+public enum EBookWritingMode: String {
     case horizontal, verticalRightToLeft, verticalLeftToRight
 
-    static func cssValue(in declarations: [String: String]) -> String? {
+    public static func cssValue(in declarations: [String: String]) -> String? {
         (declarations["writing-mode"] ?? declarations["-epub-writing-mode"] ?? declarations["-webkit-writing-mode"])?.lowercased()
     }
 
-    static func authored(_ value: String?) -> Self? {
+    public static func authored(_ value: String?) -> Self? {
         switch value {
         case "vertical-rl", "tb-rl", "tb": return .verticalRightToLeft
         case "vertical-lr", "tb-lr": return .verticalLeftToRight
@@ -18,12 +19,12 @@ enum EBookWritingMode: String {
         }
     }
 
-    static func supportsCSS(in declarations: [String: String]) -> Bool {
+    public static func supportsCSS(in declarations: [String: String]) -> Bool {
         guard let value = cssValue(in: declarations) else { return true }
         return authored(value) != nil || ["inherit", "unset", "revert", "revert-layer"].contains(value)
     }
 
-    var progression: CTFrameProgression {
+    public var progression: CTFrameProgression {
         switch self {
         case .horizontal: .topToBottom
         case .verticalRightToLeft: .rightToLeft
@@ -32,7 +33,7 @@ enum EBookWritingMode: String {
     }
 }
 
-struct EBookTypography {
+public struct EBookTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
     private static let localWritingMode = NSAttributedString.Key("SynomancerLocalWritingMode")
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
@@ -240,7 +241,7 @@ struct EBookTypography {
     let floatClearances: [[Int]: String]
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
-    static func reflowWritingMode(in chapter: EBookChapter, stylesheet: EBookCSS) -> EBookWritingMode {
+    public static func reflowWritingMode(in chapter: EBookChapter, stylesheet: EBookCSS) -> EBookWritingMode {
         let path = chapter.elements.first { $0.name == "body" }?.path ?? []
         var style = Style()
         style.size = 18
@@ -252,10 +253,10 @@ struct EBookTypography {
         return style.mode
     }
 
-    init(chapter: EBookChapter, stylesheet: EBookCSS, appearance: ReaderWebAppearance,
-         publication: (any ReaderReflowPublication)? = nil) throws {
+    init(chapter: EBookChapter, stylesheet: EBookCSS, appearance: LayoutAppearance,
+         publication: (any LayoutPublication)? = nil) throws {
         let baseSize = chapter.fixedMarkup ? 16.0 : 18.0
-        let textScale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+        let textScale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         var initialStyle = Style()
         initialStyle.size = baseSize
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
@@ -372,7 +373,7 @@ struct EBookTypography {
             }
             if !chapter.fixedMarkup, documentMode != .horizontal, !element.range.isEmpty, style.mode == .horizontal,
                display == "block" || (display == nil && element.isBlock) {
-                let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+                let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
                 horizontalCandidates.append(.init(element: element, width: declarations["width"], minWidth: declarations["min-width"],
                                                    maxWidth: declarations["max-width"], em: style.size * scale))
             }
@@ -403,7 +404,7 @@ struct EBookTypography {
         // so the root still compares against the document defaults, not its own style.
         for element in chapter.elements {
             try Task.checkCancellation()
-            guard let style = styles[element.path] else { throw EPUBError.invalidPackage }
+            guard let style = styles[element.path] else { throw PublicationReadError.invalidPackage }
             let parentPath = Array(element.path.dropLast())
             let inheritedMode = modeByPath[parentPath]
             let parent = inheritedMode == nil ? documentStyle : styles[parentPath] ?? documentStyle
@@ -613,11 +614,11 @@ struct EBookTypography {
 
     private struct EmbeddedFonts {
         let faces: [String: [EBookCSS.FontFace]]
-        let publication: (any ReaderReflowPublication)?
+        let publication: (any LayoutPublication)?
         private var descriptors: [String: [CTFontDescriptor]] = [:]
         private var remainingBytes = 64 * 1024 * 1024
 
-        init(faces: [EBookCSS.FontFace], publication: (any ReaderReflowPublication)?) {
+        init(faces: [EBookCSS.FontFace], publication: (any LayoutPublication)?) {
             self.faces = Dictionary(grouping: faces.reversed()) { $0.family.lowercased() }
             self.publication = publication
         }
@@ -657,7 +658,7 @@ struct EBookTypography {
             if let cached = descriptors[reference.path] { return cached }
             var result: [CTFontDescriptor] = []
             if remainingBytes > 0, !Task.isCancelled,
-               let data = try? publication?.fontData(for: reference, limit: min(EPUBArchive.resourceLimit, remainingBytes)) {
+               let data = try? publication?.fontData(for: reference, limit: min(LayoutResourceLimit.bytes, remainingBytes)) {
                 remainingBytes -= data.count
                 // The descriptor retains its font data, scoped to the layout without registration.
                 result = (CTFontManagerCreateFontDescriptorsFromData(data as CFData) as? [CTFontDescriptor]) ?? []
@@ -1156,9 +1157,9 @@ struct EBookTypography {
         return EBookCSSMeasurement(value)?.resolve(relative: 0, em: em, rem: rem)
     }
 
-    private static func styledFont(for style: Style, appearance: ReaderWebAppearance,
+    private static func styledFont(for style: Style, appearance: LayoutAppearance,
                                    fonts: inout [FontKey: FontFamily], embedded: inout EmbeddedFonts) -> FontFamily {
-        let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+        let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         let size = style.size * scale
         let families: [String]
         if style.monospace { families = ["monospace"] }
@@ -1177,10 +1178,10 @@ struct EBookTypography {
         return font
     }
 
-    private static func attributes(for style: Style, mode: EBookWritingMode, appearance: ReaderWebAppearance,
+    private static func attributes(for style: Style, mode: EBookWritingMode, appearance: LayoutAppearance,
                                    paragraph: CTParagraphStyle, fonts: inout [FontKey: FontFamily],
                                    embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
-        let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+        let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         let family = styledFont(for: style, appearance: appearance, fonts: &fonts, embedded: &embedded)
         let font = family.primary
         let size = CTFontGetSize(font)
@@ -1402,8 +1403,8 @@ struct EBookTypography {
         let firstLineIndent: CGFloat
     }
 
-    private static func paragraph(_ style: ParagraphKey, appearance: ReaderWebAppearance) -> CTParagraphStyle {
-        let textScale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+    private static func paragraph(_ style: ParagraphKey, appearance: LayoutAppearance) -> CTParagraphStyle {
+        let textScale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         var alignment = style.alignment
         var direction = style.direction
         var gap = 6.0 * textScale
@@ -1433,7 +1434,7 @@ struct EBookTypography {
         }
     }
 
-    static func background(_ theme: ReaderWebAppearance.Theme) -> CGColor {
+    public static func background(_ theme: LayoutAppearance.Theme) -> CGColor {
         switch theme {
         case .light: CGColor(gray: 1, alpha: 1)
         case .paper: CGColor(red: 0.98, green: 0.94, blue: 0.85, alpha: 1)
@@ -1441,11 +1442,11 @@ struct EBookTypography {
         }
     }
 
-    static func foreground(_ theme: ReaderWebAppearance.Theme) -> CGColor {
+    public static func foreground(_ theme: LayoutAppearance.Theme) -> CGColor {
         CGColor(gray: theme == .dark ? 0.93 : 0.10, alpha: 1)
     }
 
-    private static func linkColor(_ theme: ReaderWebAppearance.Theme) -> CGColor {
+    private static func linkColor(_ theme: LayoutAppearance.Theme) -> CGColor {
         theme == .dark ? CGColor(red: 0.55, green: 0.76, blue: 1, alpha: 1) : CGColor(red: 0.05, green: 0.30, blue: 0.68, alpha: 1)
     }
 }

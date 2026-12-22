@@ -1,20 +1,16 @@
+import EBookLayout
 import Foundation
 
-extension MOBI6Publication: ReaderReflowPublication {
+struct MOBI6Publication: KindleLayoutPublication {
+    let source: MOBI6Source
+    var fixedPageSections: Range<Int> { source.fixedPageSections }
+
     init(file: KindleFile) throws {
-        self = try readKindle { try Self(file: file.source, support: ReaderChapterStyles.self) }
-    }
-
-    func data(for reference: EBookReference, limit: Int) throws -> Data? {
-        try readKindle { try resourceData(for: reference, limit: limit) }
-    }
-
-    func navigation() throws -> EPUBPackage.Navigation {
-        try readKindle { try parsedNavigation() }
+        source = try readKindle { try MOBI6Source(file: file.source, support: ReaderChapterStyles.self) }
     }
 
     func chapter(at index: Int) throws -> EBookChapter {
-        var chapter = try readKindle { try parsedChapter(at: index) }
+        var chapter = try readKindle { try source.parsedChapter(at: index) }
         if chapter.isFixedPage, EBookFixedPage.dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) == nil,
            let reference = Self.singlePageImage(in: chapter)?.image {
             chapter.fixedPageSize = try? EBookLayout.imageSize(reference, in: self)
@@ -22,8 +18,8 @@ extension MOBI6Publication: ReaderReflowPublication {
         return chapter
     }
 
-    func fixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: EBookSpread] {
-        kindleFixedSpreads(viewport: viewport, columns: columns)
+    func legacyPageImage(in chapter: EBookChapter, css: EBookCSS) -> [Int]? {
+        Self.unpositionedPageImage(in: chapter, css: css)
     }
 
     private static func singlePageImage(in chapter: EBookChapter) -> EBookChapter.Element? {

@@ -4,7 +4,7 @@
 
 **范围**　将 EPUB 2/3、Kindle KF8（含 AZW3 和混合 MOBI 的 KF8 部分）、传统 MOBI6 纳入同一个 Swift Package。各格式只负责解析、资源和原文映射，共用出版物会话、样式、排版、分页、交互几何和绘制。保留现有 Core Text 系统路径，随后以同一份布局对照 SwiftMVG。按格式与绘制后端分别验收和回退。
 
-**交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。第二阶段已迁入 Kindle 章节重建、共享标记、原文映射、CSS、章节组装与缓存。应用通过过渡接口调用解析器，Reader 仍负责打开分发、排版和绘制，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
+**交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。第二阶段已迁入 Kindle 章节重建、共享标记、原文映射、CSS、章节组装与缓存。第三阶段已迁入 EBookLayout 及其现有 Core Graphics 绘制路径。Reader 通过过渡接口完成打开分发、视图呈现和交互，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
 
 **SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。无需为此修改 V1。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
 
@@ -68,14 +68,20 @@ SwiftPM 提供组合产品 SwiftEBook、两个绘制产品和统一入口，格�
 ### 第二阶段实现边界
 
 - KindleCore 提供[标记扫描](Sources/KindleCore/MarkupScanner.swift)。KindleKF8 和 KindleMOBI 负责各自的章节重建及原文字节映射。[EPUB 章节入口](Sources/EPUBCore/EPUBChapter.swift) 从归档按需读取资源。三条路径共用 EBookStyles 的[章节模型](Sources/EBookStyles/ChapterModel.swift)、CSS 层叠、文本映射和章节构建器。
-- [ChapterResources 和 ChapterStyleSupport](Sources/EBookStyles/ChapterResources.swift) 隔离资源读取和绘制能力判断。Reader 提供当前布局支持的属性、SVG 能力及公式替代文字。包内不持有宿主视图。过渡 SPI 使用 ParsedChapter 和 TextAffinity，保留既有定位语义，冻结的 V1 接口不变。
+- [ChapterResources 和 ChapterStyleSupport](Sources/EBookStyles/ChapterResources.swift) 隔离资源读取和绘制能力判断。第三阶段将属性与 SVG 支持判断移到 EBookLayout，Reader 只提供本地化公式替代文字。包内不持有宿主视图。过渡 SPI 使用 ParsedChapter 和 TextAffinity，保留既有定位语义，冻结的 V1 接口不变。
 - 每次打开分别持有章节和样式缓存。章节加载器合并同章读取，按等待者取消，最后一位取消才中断任务。关闭时唤醒全部等待者，迟到结果按任务身份丢弃。重新打开相同路径也创建新实例，路径不能充当修订身份。
+
+### 第三阶段实现边界
+
+- [排版引擎](Sources/EBookLayout/EBookLayout.swift) 只依赖 PublicationCore、EBookStyles 和系统框架。Core Text 排版、竖排注音、图文续排、表格、公式、Flex/Grid、固定页、SVG 以及选择和命中几何共用同一份页面结果。当前沿用原有 CGContext 绘制方法，尚未拆出第四阶段的 EBookSystemRenderer。
+- [LayoutPublication](Sources/EBookLayout/LayoutPublication.swift) 提供章节和资源。ChapterFlowPublication 额外提供每次打开独立的章节起始栏和插图缓存。EPUB 启用跨章续排，重新打开时以指定章节为左页边界。MOBI6 适配器额外识别没有定位样式的整页图片。两种 Kindle 适配器共用宿主错误转换与资源转发。格式模块无需导入布局模块。
+- [LayoutValues](Sources/EBookLayout/LayoutValues.swift) 定义外观、原文装饰、归一化页内坐标、选择端点和阅读进度。Reader 保留 Codable 字段、枚举原始值和已有数据的读写方式。书库身份、用户设置存储、手势、同步、标注和朗读仍属于宿主。
+- 应用通过 SwiftEBook 产品接入内部排版 Target。宿主在迁移期间直接导入 EBookLayout，兼容接口不属于第 2 至 4 节的冻结声明。独立测试通过 [布局用例](Tests/SwiftEBookTests/LayoutTests.swift) 验证能力接口，[验收规范](docs/Validation.md) 记录两端的对照范围。
 
 ### 后续共享依赖的拆法
 
 - [现有格式分发](../../Applications/Synomancer/Reader/EPUBPackage.swift) 中的 openReflow、openKindle 移入 SwiftEBook。宿主只处理授权、书库记录与错误展示。将 ReaderReflowPublication 的书脊、资源与导航类型从 EPUBPackage 解嵌到 PublicationCore。KF8 和 MOBI6 直接实现统一的源协议。
 - [EPUBArchive](Sources/EPUBCore/EPUBArchive.swift) 负责 OCF 目录、按需读取和校验。[BookCompression](Sources/BookCompression/BookDeflate.swift) 仅依赖 Foundation 与 zlib，供 OCF、KF8 和 PDF 文本层共用。宿主暂时通过 [Reader 适配层](../../Applications/Synomancer/Reader/EPUBArchive.swift) 保持原有调用，PDF 无需依赖电子书排版。
-- [EBookLayout](../../Applications/Synomancer/Reader/EBookLayout.swift) 中的 ReaderWebAppearance 转成纯值配置，ReaderTextMark 转成按源范围描述的装饰，ReaderPagePoint 转成页内坐标。针对具体出版物类型的分支改为能力查询。保留固定页放大、章节从左页起排、跨章插图和区域聚焦等输入。移除具体类型检查前逐条建立等价样例。
 - [章节加载器](Sources/EBookStyles/ChapterLoader.swift) 已在包内实现去重，后续由文档会话统一持有。应用的主线程只处理状态发布。编译脚本按文件名直接收录 Reader 源文件，迁移时同步更新 [书库测试](../../Tests/run-reader-library-tests.sh) 和 [性能测试](../../Tests/run-reader-native-performance.py)，避免同一类型既链接包又编译源码。
 
 ### 三种格式如何接入同一出版物
@@ -498,7 +504,7 @@ public protocol EBookPaginationSession: EBookSnapshotPreparing {
 }
 ```
 
-**配置映射**　[原外观配置](../../Applications/Synomancer/Reader/ReaderWebAppearance.swift) 的百分比除以 100 得到 textScale。间距与边距按逻辑点指定，nil 表示沿用书籍或宿主默认度量，字距可为负但必须能形成有效推进。字号缩放、尺寸、像素密度与倍率必须有限且为正。行距与边距非负且需保留可排区域。固定页面按固有尺寸布局，缩放、裁切和区域聚焦只调整显示。关闭原书样式仍保留结构与可访问性。主题改变度量时显式变更布局配置。配置 Codable 仅用于同版偏好，缓存按字段规范化比较，禁止持久化 Swift hashValue。
+**配置映射**　[外观配置](Sources/EBookLayout/LayoutValues.swift) 的百分比除以 100 得到 textScale。间距与边距按逻辑点指定，nil 表示沿用书籍或宿主默认度量，字距可为负但必须能形成有效推进。字号缩放、尺寸、像素密度与倍率必须有限且为正。行距与边距非负且需保留可排区域。固定页面按固有尺寸布局，缩放、裁切和区域聚焦只调整显示。关闭原书样式仍保留结构与可访问性。主题改变度量时显式变更布局配置。配置 Codable 仅用于同版偏好，缓存按字段规范化比较，禁止持久化 Swift hashValue。
 
 **页面身份**　size 是扣除宿主界面后的完整阅读区域。每个 EBookPage 是一次显示单元，可包含两张书叶。单栏一叶，双栏至多两叶，每叶独立保留锚点和几何。automatic 由布局按可用宽度、书写方向和跨页规则确定，同一输入必须可重复。书写方向决定顺读顺序，previous 与 next 始终按阅读顺序。连续模式使用有序、可拼接的显示单元，宿主按 bounds 布置，平移不重排。空白叶不生成虚构书签。
 

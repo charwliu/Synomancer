@@ -24,7 +24,6 @@ struct ReaderNativePerformance {
     }
 
     private static var frame: Frame?
-    private static var imageLayout: ObjectIdentifier?
     private static weak var pdfView: ReaderPDFNavigationView?
     private nonisolated static let pdfFrames = Mutex<Set<PDFFrame>>([])
     private static var advancePDF: (() -> Void)?
@@ -33,16 +32,12 @@ struct ReaderNativePerformance {
     static func didDraw(_ page: EBookPageView) {
         let layout = ObjectIdentifier(page.layout)
         if page.layout.chapter.isFixedPage {
-            guard imageLayout == layout else { return }
+            guard page.layout.benchmarkDrewImage else { return }
         } else {
             guard let text = page.layout.logicalRange(onPage: page.index), !text.isEmpty else { return }
         }
         guard frame?.layout != layout || frame?.page != page.index else { return }
         frame = Frame(layout: layout, page: page.index, uptime: ProcessInfo.processInfo.systemUptime)
-    }
-
-    static func didDrawImage(in layout: ObjectIdentifier) {
-        imageLayout = layout
     }
 
     static func attachPDF(_ view: ReaderPDFNavigationView, advance: @escaping () -> Void) {

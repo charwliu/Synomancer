@@ -1,3 +1,4 @@
+import PublicationCore
 import EBookStyles
 import CoreGraphics
 import Foundation

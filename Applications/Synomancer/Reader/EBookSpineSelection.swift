@@ -1,13 +1,9 @@
+import EBookLayout
 import CryptoKit
 import Foundation
 
 struct EBookSpineSelection {
-    enum Edge: CaseIterable, Hashable, Sendable {
-        case start, end
-
-        var affinity: EBookAffinity { self == .start ? .after : .before }
-        var opposite: Self { self == .start ? .end : .start }
-    }
+    typealias Edge = LayoutSelectionEdge
 
     struct Point: Comparable, Sendable {
         let section: Int

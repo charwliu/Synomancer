@@ -1,3 +1,4 @@
+import EBookLayout
 import CoreGraphics
 import CryptoKit
 import FileProvider
@@ -111,10 +112,7 @@ struct ReaderQuoteExtent: Codable, Equatable, Sendable {
     let checksum: UInt32
 }
 
-struct ReaderPagePoint: Codable, Equatable, Sendable {
-    let x: Double
-    let y: Double
-}
+typealias ReaderPagePoint = LayoutPagePoint
 
 struct ReaderPDFPagePoint: Codable, Equatable, Sendable {
     let x: Double
@@ -1090,25 +1088,9 @@ struct ReaderPDFEditHistory {
 }
 
 struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
-    enum Style: String, Codable, Sendable {
-        case highlight, underline
-    }
-
-    enum Color: String, Codable, CaseIterable, Identifiable, Sendable {
-        case yellow, green, blue, pink, purple
-
-        var id: Self { self }
-
-        var name: String {
-            switch self {
-            case .yellow: String(appLocalized: "Yellow")
-            case .green: String(appLocalized: "Green")
-            case .blue: String(appLocalized: "Blue")
-            case .pink: String(appLocalized: "Pink")
-            case .purple: String(appLocalized: "Purple")
-            }
-        }
-    }
+    typealias Style = LayoutDecoration.Style
+    typealias Color = LayoutDecoration.Color
+    static var underlineInk: CGColor { LayoutDecoration.underlineInk }
 
     var id = UUID().uuidString
     let bookID: String
@@ -1391,6 +1373,18 @@ enum ReaderFailure: LocalizedError {
             String(appLocalized: "This PDF cannot be rewritten with the requested changes.")
         case .storage(let message):
             message
+        }
+    }
+}
+
+extension ReaderTextMark.Color {
+    var name: String {
+        switch self {
+        case .yellow: String(appLocalized: "Yellow")
+        case .green: String(appLocalized: "Green")
+        case .blue: String(appLocalized: "Blue")
+        case .pink: String(appLocalized: "Pink")
+        case .purple: String(appLocalized: "Purple")
         }
     }
 }
