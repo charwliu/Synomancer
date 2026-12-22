@@ -9,8 +9,17 @@
 #if os(macOS) || os(visionOS)
 import SwiftUI
 
+struct CloseReaderChatAction {
+    let isPresented: Binding<Bool>
+
+    @MainActor
+    func callAsFunction() {
+        isPresented.wrappedValue = false
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var closeReaderChat: (@MainActor () -> Void)? = nil
+    @Entry var closeReaderChat: CloseReaderChatAction? = nil
 }
 
 struct ChatView: View {
@@ -215,7 +224,9 @@ struct ChatView: View {
     @ViewBuilder
     private var closePanelButton: some View {
         if let closeReaderChat {
-            Button("Close AI Chat", systemImage: "xmark", action: closeReaderChat)
+            Button("Close AI Chat", systemImage: "xmark") {
+                closeReaderChat()
+            }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .help("Close AI Chat")

@@ -4477,7 +4477,7 @@ struct ReaderPDFView: View {
     private var aiPanel: some View {
         #if os(macOS)
         ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
-            .environment(\.closeReaderChat, { showsAI = false })
+            .environment(\.closeReaderChat, CloseReaderChatAction(isPresented: $showsAI))
         #else
         var panel = ReaderBookAIPanel(book: book, revisionID: revision?.id,
                           pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
