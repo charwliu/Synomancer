@@ -686,6 +686,55 @@ struct ReaderPDFRenderingTests {
     }
 
     @MainActor
+    private static func checkMutableInk(_ buffer: ReaderPDFPageBuffer, _ page: PDFPage, in view: PDFView) throws {
+        #if os(macOS)
+        typealias Path = NSBezierPath
+        #else
+        typealias Path = UIBezierPath
+        #endif
+        let bounds = CGRect(x: 10, y: 10, width: 120, height: 120)
+        func check(_ annotation: PDFAnnotation, edit: () -> Void) throws {
+            page.addAnnotation(annotation)
+            defer { page.removeAnnotation(annotation) }
+            func draw() throws -> CGImage {
+                buffer.present(page, in: view, viewport: nil)
+                guard let image = buffer.mountedTiles.first?.ink?.image else { throw CancellationError() }
+                return image
+            }
+            let original = try draw()
+            let paper = buffer.mountedTiles.first?.image
+            edit()
+            let changed = try draw()
+            let repeated = try draw()
+            try requireWindow(original !== changed && changed === repeated && paper === buffer.mountedTiles.first?.image)
+            annotation.modificationDate = Date()
+            let forced = try draw()
+            guard let before = original.dataProvider?.data, let after = changed.dataProvider?.data,
+                  let reference = forced.dataProvider?.data else { throw CancellationError() }
+            try requireWindow(before as Data != after as Data && after as Data == reference as Data)
+        }
+        let square = PDFAnnotation(bounds: bounds, forType: .square, withProperties: nil)
+        square.border = PDFBorder()
+        try check(square) {
+            let border = PDFBorder()
+            border.lineWidth = square.border!.lineWidth
+            border.style = .dashed
+            border.dashPattern = [4, 3]
+            square.border = border
+        }
+        let stroke = PDFAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
+        stroke.add(Path(rect: CGRect(x: 12, y: 12, width: 50, height: 50)))
+        try check(stroke) {
+            stroke.add(Path(rect: CGRect(x: 65, y: 65, width: 30, height: 30)))
+        }
+        let line = PDFAnnotation(bounds: bounds, forType: .line, withProperties: nil)
+        line.startPoint = CGPoint(x: 20, y: 20)
+        line.endPoint = CGPoint(x: 90, y: 90)
+        try check(line) { line.endLineStyle = .closedArrow }
+        print("Mutable border, ink and line changes match fresh renders and reuse paper.")
+    }
+
+    @MainActor
     private static func benchmarkView(_ document: PDFDocument) throws -> (PDFView, CGFloat, @MainActor () -> Void) {
         #if os(macOS)
         _ = NSApplication.shared
@@ -754,7 +803,8 @@ struct ReaderPDFRenderingTests {
             go(page)
             let start = CACurrentMediaTime()
             let shown = await buffer.presentOpening(page, in: view, viewport: nil)
-            try requireWindow(shown && buffer.mountedTiles.count == 2)
+            try requireWindow(shown && buffer.mountedTiles.count == 2,
+                              "Spread index \(index), shown \(shown), tiles \(buffer.mountedTiles.count), viewport \(view.bounds)")
             if index == 0 { try requireWindow((buffer.mountedTiles.first?.ink != nil) == annotated) }
             turns.append((CACurrentMediaTime() - start) * 1000)
             sample()
@@ -1099,6 +1149,7 @@ struct ReaderPDFRenderingTests {
         buffer.present(first, in: view, viewport: nil)
         try requireWindow(layers().count == 2 && layers()[1].ink?.image != nil)
         rightPage.removeAnnotation(note)
+        try checkMutableInk(buffer, first, in: view)
         let mark = PDFAnnotation(bounds: CGRect(x: 30, y: 100, width: 110, height: 14),
                                  forType: .highlight, withProperties: nil)
         mark.color = .yellow
@@ -1278,6 +1329,31 @@ struct ReaderPDFRenderingTests {
         let previous = layers().first!.frame.origin
         await buffer.prepare(first, in: view, viewport: nil)
         buffer.present(first, in: view, viewport: nil)
+        // Synthetic 1024 x 512 page at 200%. Move a highlight across
+        // tile boundaries without invalidating an unrelated overlay.
+        let edge = 512 / (view.scaleFactor * window.backingScaleFactor)
+        let a = PDFAnnotation(bounds: CGRect(x: 30, y: 468, width: 40, height: 10),
+                              forType: .highlight, withProperties: nil)
+        let b = PDFAnnotation(bounds: CGRect(x: 2 * edge + 30, y: 468, width: 40, height: 10),
+                              forType: .highlight, withProperties: nil)
+        first.addAnnotation(a)
+        first.addAnnotation(b)
+        buffer.present(first, in: view, viewport: nil)
+        let initial = buffer.mountedOverlays.compactMap { $0.2 }
+        try requireWindow(initial.count == 2)
+        a.bounds.origin.x += edge
+        buffer.present(first, in: view, viewport: nil)
+        let moved = buffer.mountedOverlays.compactMap { $0.2 }
+        try requireWindow(buffer.mountedOverlays.filter { $0.2 != nil }.map { $0.0.region.minX } == [512, 1024])
+        try requireWindow(moved.count == 2 && moved.contains { $0 === initial[1] } &&
+                          !moved.contains { $0 === initial[0] })
+        first.removeAnnotation(a)
+        buffer.present(first, in: view, viewport: nil)
+        let remaining = buffer.mountedOverlays.compactMap { $0.2 }
+        try requireWindow(remaining.count == 1 && remaining.first === initial[1])
+        first.removeAnnotation(b)
+        buffer.present(first, in: view, viewport: nil)
+        try requireWindow(buffer.mountedOverlays.allSatisfy { $0.2 == nil })
         let tiles = layers()
         try requireWindow(tiles.count > 2 && tiles.allSatisfy { $0.image != nil })
         try requireWindow(tiles[0].frame.origin == previous)
@@ -1479,12 +1555,15 @@ extension ReaderPDFRenderingTests {
                                  forType: .highlight, withProperties: nil)
         mark.color = .yellow
         first.addAnnotation(mark)
-        defer { first.removeAnnotation(mark) }
         let prior = ReaderPDFRenderScheduler.shared.backgroundOverlayDraws
         await buffer.prepare(first, in: view, viewport: nil)
         buffer.present(first, in: view, viewport: nil)
         try requireWindow(count() == 2 && ReaderPDFRenderScheduler.shared.backgroundOverlayDraws > prior)
         try requireWindow(buffer.mountedTiles.contains { $0.ink?.image != nil })
+        first.removeAnnotation(mark)
+        buffer.reset()
+        await buffer.prepare(first, in: view, viewport: nil)
+        try checkMutableInk(buffer, first, in: view)
         buffer.reset()
         let native = ReaderPDFPageBuffer()
         first.addAnnotation(PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 35, height: 18),

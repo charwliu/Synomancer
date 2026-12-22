@@ -305,12 +305,23 @@ private actor ReaderPDFRenderWorker {
 /// A transparent overlay is independent of the paper. Only simple markup with
 /// fully described geometry and color may survive the current presentation.
 struct ReaderPDFOverlayKey: Hashable, Sendable {
+    struct Stroke: Hashable, Sendable {
+        let style: Int
+        let dash: [Double]
+    }
+    struct Line: Hashable, Sendable {
+        let start: CGPoint
+        let end: CGPoint
+        let startStyle: Int
+        let endStyle: Int
+    }
     struct Mark: Hashable, Sendable {
         let type: String
         let bounds: CGRect
         let points: [CGPoint]
         let color: [CGFloat]
         let width: CGFloat
+        let stroke: Stroke?
     }
     let paper: ReaderPDFRaster
     let crop: CGRect
@@ -326,13 +337,28 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
         let color: [CGFloat]
         let fill: [CGFloat]
         let lineWidth: CGFloat
+        let stroke: Stroke?
+        let line: Line?
+        let paths: [[CGFloat]]
         let font: String?
         let fontSize: CGFloat
         let ink: [CGFloat]
         let points: [CGPoint]
         let stream: Bool
+        let simple: Bool
     }
     let transient: [Appearance]?
+
+    // Only a few revisions can coexist for one tile. Hash its location and
+    // counts in constant time. Synthesized equality still checks every mark,
+    // including full paths, when a revision actually changes.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(paper)
+        hasher.combine(crop)
+        hasher.combine(marks.count)
+        hasher.combine(transient?.count)
+    }
+
     var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
     var bytes: Int { ReaderPDFSurface.charge(stride * Int(crop.height)) }
 }
