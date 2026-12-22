@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_synoread._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>发现已配对的 Mac 和 iPad，直接同步主目录书籍并为接力补齐缺少的文件。</string>
 	<key>ReaderCloudEnvironment</key>
 	<string>$(READER_CLOUD_ENVIRONMENT)</string>
 	<key>NSUserActivityTypes</key>

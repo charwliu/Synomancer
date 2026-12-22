@@ -38,6 +38,8 @@ struct ReaderCloudSettingsView: View {
                     }
                 Divider()
             }
+            ReaderLANSettings()
+            Divider()
             Toggle("Sync Library with iCloud", isOn: Binding(get: { cloud.enabled }, set: cloud.setEnabled))
             Text("Synomancer syncs books and reading progress across devices signed in to the same Apple Account. The sync library uses Synomancer’s folder in iCloud Drive automatically.")
                 .font(.caption).foregroundStyle(.secondary)

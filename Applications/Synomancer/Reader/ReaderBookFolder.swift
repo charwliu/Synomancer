@@ -2,6 +2,8 @@ import Foundation
 import Darwin
 
 enum ReaderBookFolder {
+    // Reserved local reference. Resolve against this installation's work directory.
+    static let home = "4D9E3245-03CE-4C2B-8BC1-B842F138609C"
     // Providers may omit or coalesce notifications. A change is only a prompt to revalidate.
     static let changed = Notification.Name("ReaderAuthorizedBookFolderChanged")
 

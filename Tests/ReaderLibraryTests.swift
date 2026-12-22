@@ -365,6 +365,19 @@ struct ReaderLibraryTests {
             try await checkLinkedBookFolder(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--lan-sync" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkLANSync(in: root)
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--home-index" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkHomeIndex(in: root)
+            print("Home index and local reading merge passed")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--work-inbox" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -7710,6 +7723,117 @@ struct ReaderLibraryTests {
         precondition(hasRedStroke(near: CGPoint(x: 75, y: 100), on: graphicsPage), "Flattened freehand stroke was missing")
         let unchanged = try Data(contentsOf: original) == originalBytes
         precondition(unchanged)
+    }
+
+    private static func checkLANSync(in root: URL) async throws {
+        let manager = FileManager.default
+        let left = root.appending(path: "Mac", directoryHint: .isDirectory)
+        let right = root.appending(path: "Pad", directoryHint: .isDirectory)
+        try manager.createDirectory(at: left, withIntermediateDirectories: true)
+        try manager.createDirectory(at: right, withIntermediateDirectories: true)
+        let a = ReaderLibrary(root: root.appending(path: "A"))
+        let b = ReaderLibrary(root: root.appending(path: "B"))
+        try await a.setWorkDirectory(left)
+        try await b.setWorkDirectory(right)
+        let mac = ReaderHomeIndex(library: a)
+        let pad = ReaderHomeIndex(library: b)
+        let pdf = left.appending(path: "Same.pdf")
+        try makePDF(pdf, pages: 3)
+        try makePDF(right.appending(path: "Same.pdf"), pages: 4)
+        let epub = try makeEPUB(in: left, name: "Sample")
+        let digest = try ReaderLibrary.hashBookFile(epub).0
+        let account = UUID()
+        try await mac.register(ReaderImportSource(left), account: account)
+        try await pad.register(ReaderImportSource(right), account: account)
+        let initial = try await a.snapshot()
+        precondition(initial.books.count == 2)
+        let hidden = left.appending(path: ".hidden.pdf")
+        try makePDF(hidden, pages: 1)
+        let linked = left.appending(path: "shortcut.pdf")
+        try manager.createSymbolicLink(at: linked, withDestinationURL: right.appending(path: "Same.pdf"))
+        let visible = try await mac.scan(left)
+        precondition(visible.count == 2)
+        for path in ["../escape.pdf", "/outside.pdf", ".private/a.epub", "test.txt"] {
+            let item = ReaderHomeIndex.Item(path: path, digest: digest, bytes: 100)
+            precondition((try? item.file(in: left)) == nil)
+        }
+        try await ReaderLANTests.exercise { sender, client in
+            async let targeted: Void = mac.serve(sender, root: left)
+            try await pad.pull(client, root: right, target: digest)
+            try await targeted
+            let first = try await pad.scan(right)
+            precondition(first.count == 2 && first.contains { $0.digest == digest })
+            async let forward: Void = mac.serve(sender, root: left)
+            try await pad.pull(client, root: right, target: nil)
+            try await forward
+            async let reverse: Void = pad.serve(client, root: right)
+            try await mac.pull(sender, root: left, target: nil)
+            try await reverse
+            let onMac = try await mac.scan(left)
+            let onPad = try await pad.scan(right)
+            precondition(onMac.count == 3 && onPad.count == 3 && Set(onMac.map(\.digest)) == Set(onPad.map(\.digest)))
+        }
+    }
+
+    private static func checkHomeIndex(in root: URL) async throws {
+        let manager = FileManager.default
+        let home = root.appending(path: "Home", directoryHint: .isDirectory)
+        try manager.createDirectory(at: home, withIntermediateDirectories: true)
+        let first = ReaderLibrary(root: root.appending(path: "Local"))
+        try await first.setWorkDirectory(home)
+        let pdf = home.appending(path: "Book.pdf")
+        try makePDF(pdf, pages: 2)
+        let digest = try ReaderLibrary.hashBookFile(pdf).0
+        let book = try expect(await first.registerHomeBook(path: "Book.pdf", root: home, digest: digest, automatic: true))
+        let original = try await first.originalForReading(book)
+        precondition(original.resolvingSymlinksInPath().path == pdf.resolvingSymlinksInPath().path)
+        try manager.copyItem(at: pdf, to: home.appending(path: "Duplicate.pdf"))
+        _ = try await first.registerHomeBook(path: "Duplicate.pdf", root: home, digest: digest, automatic: true)
+        let epub = try makeEPUB(in: home, name: "New")
+        let epubID = try ReaderLibrary.hashBookFile(epub).0
+        _ = try await first.registerHomeBook(path: "New.epub", root: home, digest: epubID, automatic: true)
+        let snapshot = try await first.snapshot()
+        precondition(snapshot.books.count == 2)
+        let index = ReaderHomeIndex(library: first)
+        let account = UUID()
+        try await index.register(ReaderImportSource(home), account: account)
+        let duplicate = home.appending(path: "Duplicate.pdf")
+        try manager.removeItem(at: pdf)
+        try await index.register(ReaderImportSource(home), account: account)
+        let surviving = try await first.originalForReading(book)
+        precondition(surviving.resolvingSymlinksInPath() == duplicate.resolvingSymlinksInPath())
+        let folder = home.appending(path: "External", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let incoming = folder.appending(path: "New.pdf")
+        try Data("%PDF-".utf8).write(to: incoming)
+        try await index.register(ReaderImportSource(home), account: account)
+        let partial = try await first.snapshot()
+        precondition(partial.books.count == 2)
+        try makePDF(incoming, pages: 5)
+        try await index.register(ReaderImportSource(home), account: account)
+        let afterCopy = try await first.snapshot()
+        precondition(afterCopy.books.count == 3)
+        let moved = home.appending(path: "Moved.pdf")
+        try manager.moveItem(at: incoming, to: moved)
+        try await index.register(ReaderImportSource(home), account: account)
+        let movedID = try ReaderLibrary.hashBookFile(moved).0
+        let existing = try expect(afterCopy.books.first { $0.id == movedID })
+        let relocated = try await first.originalForReading(existing)
+        precondition(relocated.resolvingSymlinksInPath() == moved.resolvingSymlinksInPath())
+        let second = ReaderLibrary(root: root.appending(path: "Peer"))
+        let peerBook = try await second.importBook(from: duplicate)
+        let position = ReaderLocation(pageIndex: 1, progression: 0.5)
+        try await first.savePosition(position, for: book.id, reachedEnd: false)
+        try await first.addBookmark(.init(bookID: book.id, location: position, title: "Page two"))
+        let records = try await first.homeReadingRecords([digest])
+        precondition(records.count == 2 && peerBook.id == digest)
+        _ = try await second.mergeHomeReading(records, fingerprints: [digest])
+        _ = try await second.mergeHomeReading(records, fingerprints: [digest])
+        let merged = try await second.snapshot()
+        precondition(merged.bookmarks.count == 1 && merged.books.first?.location?.pageIndex == 1)
+        try await first.setRemoved(true, for: book.id)
+        let removed = try await first.registerHomeBook(path: "Duplicate.pdf", root: home, digest: digest, automatic: true)
+        precondition(removed == nil)
     }
 
     @MainActor

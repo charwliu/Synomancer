@@ -343,9 +343,15 @@ struct ReaderBookFolderView: View {
             opening = entry.id
             defer { opening = nil }
             if location == nil, let root = listing.root {
-                let book = try await library.openLocalBookWorkspaceEntry(entry, from: root)
-                try Task.checkCancellation()
-                openDirect(book)
+                if entry.format == .pdf || entry.format == .epub {
+                    guard let book = try await library.openHomeBook(entry, root: root) else { throw ReaderFailure.missingBook }
+                    try Task.checkCancellation()
+                    open(book)
+                } else {
+                    let book = try await library.openLocalBookWorkspaceEntry(entry, from: root)
+                    try Task.checkCancellation()
+                    openDirect(book)
+                }
             } else {
                 let book = try await library.openBookFolderEntry(entry)
                 try Task.checkCancellation()

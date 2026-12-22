@@ -34,7 +34,7 @@ sources=(
     ReaderPDFAnnotations ReaderPDFBodyText ReaderPDFEditing ReaderPDFFormula ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageBuffer ReaderPDFRendering ReaderPDFPresentation ReaderPDFPageContent ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting ReaderPDFScript
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTrackpadSlide ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderNoteEmbed ReaderNoteGraph ReaderNoteLinkCompletion ReaderNoteLinkIndex ReaderNoteLinkPreview ReaderNoteViewport ReaderNoteWikiLink ReaderRawMarkdownEditor ReaderStickyTextEditor
-    ReaderPublicationValidation ReaderSearch ReaderHandoff ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWordSelection
+    ReaderHomeIndex ReaderLANWire ReaderPublicationValidation ReaderSearch ReaderHandoff ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWordSelection
     ReaderWebSpeech
     ReaderEPUBContinuousSpine ReaderPageCurlMesh ReaderPageTurnScene
 )
@@ -51,7 +51,7 @@ fi
 
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \
-    Tests/ReaderLibraryTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
+    Tests/ReaderLibraryTests.swift Tests/ReaderLANTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
     Applications/Synomancer/Utilities/{AppInterfaceLanguage,UserVisiblePath}.swift \
     Applications/Synomancer/Services/{TranslationSource,PDFTranslationSource,BookTranslation,TranslationWorkspace,AgentReceiptRecovery}.swift \
     Applications/Synomancer/Services/AssistantMessageContent.swift \

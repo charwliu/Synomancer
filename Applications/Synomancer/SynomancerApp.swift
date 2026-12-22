@@ -57,6 +57,7 @@ struct SynomancerApp: App {
                         }
                     }
                     ReaderCloudController.shared.restore()
+                    ReaderLANController.shared.restore()
                     await LocalChatAPIServer.shared.restore()
                 }
                 .onChange(of: scenePhase, refreshReaderWhenActive)
@@ -321,6 +322,7 @@ private final class ReaderApplicationDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         SpeechCacheAccess.excludeManagedSpeechModelsFromBackup()
         ReaderCloudController.shared.restore()
+        ReaderLANController.shared.restore()
         return true
     }
 }

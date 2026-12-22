@@ -623,6 +623,7 @@ struct ReaderLibraryView: View {
                 .padding()
             }
             .onReceive(NotificationCenter.default.publisher(for: .readerWorkDirectoryChanged)) { _ in
+                ReaderLANController.shared.scheduleScan()
                 pendingImports.insert(contentsOf: importsAwaitingWorkDirectory, at: 0)
                 importsAwaitingWorkDirectory.removeAll()
                 resumeImports()
@@ -781,7 +782,13 @@ struct ReaderLibraryView: View {
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             perform(sync: false) {}
         }
-        .onChange(of: cloud.libraryRevision) { resetLibraryAccount() }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderHomeIndex.changed).receive(on: RunLoop.main)) { _ in
+            perform(sync: false) {}
+        }
+        .onChange(of: cloud.libraryRevision) {
+            resetLibraryAccount()
+            ReaderLANController.shared.scheduleScan()
+        }
     }
 
     private var readerSurface: some View {
@@ -2577,8 +2584,21 @@ struct ReaderLibraryView: View {
         guard request.account == cloud.libraryRevision else { return }
         do {
             let payload = request.payload
-            if !snapshot.books.contains(where: payload.matches) {
-                try await cloud.refreshCitationCatalog(account: request.account)
+            let catalogMatch = snapshot.books.contains(where: payload.matches)
+            if !catalogMatch || (ReaderLANController.shared.enabled && !snapshot.localBooks.contains(payload.generation.bookID)) {
+                if let local = try? await ReaderLANController.shared.resolve(payload) {
+                    guard !Task.isCancelled, incomingReading?.id == request.id, request.account == cloud.libraryRevision else { return }
+                    if !snapshot.books.contains(where: payload.matches) { try await loadSnapshot() }
+                    guard !Task.isCancelled, incomingReading?.id == request.id, request.account == cloud.libraryRevision else { return }
+                    handoffInbox.pending = request
+                    readingTabs.open(local)
+                    readingTabs.replacePrimaryPDF(in: local.id, with: local)
+                    return
+                }
+                try Task.checkCancellation()
+                if cloud.enabled && !snapshot.books.contains(where: payload.matches) {
+                    try await cloud.refreshCitationCatalog(account: request.account)
+                }
                 try await loadSnapshot()
             }
             guard !Task.isCancelled, incomingReading?.id == request.id, request.account == cloud.libraryRevision else { return }

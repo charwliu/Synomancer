@@ -626,6 +626,7 @@ final class ReaderDatabase {
     }
 
     func bookFolderBookmark(_ location: String = "") throws -> Data? {
+        if location == ReaderBookFolder.home { return try workDirectoryBookmark() }
         if !location.isEmpty { return try categoryLocations().first { $0.id == location }?.bookmark }
         return try withStatement("SELECT bookmark FROM reader_book_folder WHERE id = 1") {
             switch sqlite3_step($0) {
@@ -1517,10 +1518,11 @@ final class ReaderDatabase {
         }
     }
 
-    func backupRecords() throws -> [ReaderBackupRecord] {
-        try withStatement("""
+    func backupRecords(readingOnly: Bool = false) throws -> [ReaderBackupRecord] {
+        let filter = readingOnly ? "entry.kind IN ('book', 'bookmark', 'pdfMark', 'textMark') AND " : ""
+        return try withStatement("""
             SELECT entry.kind, entry.id, entry.payload FROM reader_records entry
-            WHERE entry.kind != 'bookClosure' AND (entry.kind != 'membership' OR EXISTS(
+            WHERE \(filter)entry.kind != 'bookClosure' AND (entry.kind != 'membership' OR EXISTS(
                 SELECT 1 FROM reader_records collection WHERE collection.kind = 'collection'
                     AND collection.id = json_extract(CAST(entry.payload AS TEXT), '$.collectionID')
             ))
