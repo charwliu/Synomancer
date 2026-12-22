@@ -1889,16 +1889,12 @@ struct ReaderPDFView: View {
             startedResume = available
             resume(request)
         }
+        #if os(iOS)
         .onChange(of: usesPageBuffer, initial: true) { _, enabled in
             pdfView.pageBuffer.setEnabled(enabled)
-            guard enabled else { return }
-            #if os(macOS)
-            if pansPDF, let page = pdfView.readingCurrentPage {
-                pdfView.pageBuffer.refreshVisible(page, in: pdfView)
-            }
-            #endif
-            pdfView.prefetchPDFPages()
+            if enabled { pdfView.prefetchPDFPages() }
         }
+        #endif
         .onAppear { pdfView.setReadingViewportActive(isTabActive) }
         .onChange(of: isTabActive) { _, active in
             pdfView.setReadingViewportActive(active)
@@ -1947,13 +1943,11 @@ struct ReaderPDFView: View {
         } message: {
             Text(readingRetryMessage ?? "")
         }
+        #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: ReaderPDFPageBuffer.didTakeOver, object: pdfView)) { _ in
             storeCurrentPage()
-            #if os(macOS)
-            pdfView.pageBuffer.resumePageKeys(enabled: canFocusPageArrows && pdfView.window?.isKeyWindow == true,
-                                              turn: turnWithArrow)
-            #endif
         }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: pdfView)) { _ in
             guard !pdfView.isFitting else { return }
             #if os(iOS)
@@ -1999,7 +1993,12 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
             pdfView.updateReaderWord()
             selectedText = pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false
-            if selectedText { pdfView.pageBuffer.suspend(keepingPaper: false); pdfView.clearPassageHighlights() }
+            if selectedText {
+                #if os(iOS)
+                pdfView.pageBuffer.suspend(keepingPaper: false)
+                #endif
+                pdfView.clearPassageHighlights()
+            }
         }
         .onChange(of: tools) { oldMode, mode in
             if mode == .annotate, let presets = try? ReaderPDFSignaturePreset.load() {
@@ -5298,15 +5297,9 @@ struct ReaderPDFView: View {
     }
     #endif
 
-    private var usesPageBuffer: Bool {
-        guard !showingPages else { return false }
-        #if os(macOS)
-        // The hand tool lives inside editing toolbars, but only moves the
-        // viewport. Keep native ownership for all actual editing operations.
-        if pansPDF { return true }
-        #endif
-        return tools == .read
-    }
+    #if os(iOS)
+    private var usesPageBuffer: Bool { !showingPages && tools == .read }
+    #endif
 
     private var documentToolOptions: AnyView? {
         guard document != nil, !locked, tools != .read else { return nil }
@@ -10226,7 +10219,6 @@ struct ReaderPDFView: View {
             #if os(iOS)
             // PDFKit requests page overlays when the document becomes visible.
             pdfView.pageOverlayViewProvider = pencilOverlay
-            #endif
             pdfView.pageBuffer.reset()
             if !library.opensExternalFile,
                readingLease?.permitsPDFSharing(source, generation: sourceBook.generation, revision: revision) == true {
@@ -10234,6 +10226,7 @@ struct ReaderPDFView: View {
                     generation: sourceBook.generation.key, revision: revision?.id,
                     fingerprint: revision?.file.fingerprint ?? sourceBook.id))
             }
+            #endif
             pdfView.document = document
             pdfView.configureFormCalculation(canFill && protection == .calculatedForm
                 ? ReaderPDFEditing.formCalculation(in: document) : nil)
@@ -10461,9 +10454,11 @@ struct ReaderPDFView: View {
     }
 
     private func cancelPendingPageRequest(wheel: Bool = false) {
+        #if os(iOS)
         // Scrolling changes the visible rows, but does not invalidate draws
         // for rows that remain visible. Interrupt only an actual navigation.
         if !wheel || pdfView.pageBuffer.defersPosition { pdfView.pageBuffer.cancelRequest() }
+        #endif
         pendingJump = nil
         pendingBookmarkJump = nil
         if let request = resumeRequest { finishResume(request, at: nil) }
@@ -11632,6 +11627,7 @@ struct ReaderPDFView: View {
         }
         attachRenderedAnnotation(replacement, for: mark, to: page)
         applyAnnotationStacking()
+        pdfView.annotationsChanged(on: page)
         pdfView.updateAnnotationSurface()
     }
 
@@ -11754,7 +11750,13 @@ struct ReaderPDFView: View {
             let snapshotsChanged = pendingSnapshotAnnotations != presentation.waitingFor
             let annotationsChanged = snapshotsChanged || marks != incomingMarks
             defer {
-                if annotationsChanged { pdfView.pageBuffer.annotationsChanged(in: pdfView) }
+                if annotationsChanged {
+                    #if os(macOS)
+                    for page in pdfView.visiblePages { pdfView.annotationsChanged(on: page) }
+                    #else
+                    pdfView.pageBuffer.annotationsChanged(in: pdfView)
+                    #endif
+                }
             }
             if snapshotsChanged {
                 for item in manifest {
@@ -11843,12 +11845,9 @@ struct ReaderPDFView: View {
                   mark.id != hiddenInlineTextID else { continue }
             pageAnnotations[page, default: []].append((mark, annotation))
         }
-        var stacked: [PDFPage: Set<PDFAnnotation>] = [:]
         for (page, annotations) in pageAnnotations where annotations.contains(where: { $0.0.stackOrder != nil }) {
             ReaderPDFAnnotations.applyStacking(annotations, on: page)
-            stacked[page] = Set(annotations.map(\.1))
         }
-        pdfView.setStackedAnnotationPages(stacked)
     }
     #endif
 
@@ -13864,7 +13863,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             if view.pageBuffer.ignoresScrollMomentum(event) { return true }
             guard event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0 else { return false }
             didNavigate?(true)
-            return view.handleLimitedWheel(event)
+            return false // PDFKit handles the original wheel event.
         }
 
         private func receive(_ event: NSEvent) {
@@ -13897,7 +13896,6 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     view.clearOCRSelection()
                 }
                 pane?.activate()
-                view.pageBuffer.cancelRequest()
                 if let parent = view.superview, view.hitTest(parent.convert(event.locationInWindow, from: nil)) is NSScroller {
                     didNavigate?(false)
                 }

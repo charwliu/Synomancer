@@ -4033,7 +4033,7 @@ struct ReaderLibraryTests {
         view.restoreReadingTarget(.page(page, region: nil), firstFrameReady: {
             precondition(aligned && view.isReadingPageVisible(page))
             let layers = view.documentView?.layer?.sublayers ?? []
-            precondition(layers.contains { $0.name == "ReaderPDFMetalSpread" && !$0.isHidden })
+            precondition(!layers.contains { $0.name == "ReaderPDFMetalSpread" })
             reveals += 1
         }) { result in
             precondition(result == .visible)
@@ -4063,8 +4063,8 @@ struct ReaderLibraryTests {
         precondition(jump == .visible && cancelled == 1 && !view.defersReadingPosition)
         precondition(view.isReadingPageVisible(destination))
         let committed = view.documentView?.layer?.sublayers ?? []
-        precondition(committed.contains { $0.name == "ReaderPDFMetalSpread" && !$0.isHidden })
-        print("PDF opened on buffered page \(document.index(for: page) + 1) after alignment. Silent cancellation released the opening cover.")
+        precondition(!committed.contains { $0.name == "ReaderPDFMetalSpread" })
+        print("PDF opened on native page \(document.index(for: page) + 1) after alignment. Silent cancellation released the opening cover.")
     }
 
     @MainActor
@@ -4093,12 +4093,21 @@ struct ReaderLibraryTests {
         view.autoScales = false
         view.scaleFactor = 2
         view.layoutSubtreeIfNeeded()
+        // Exercise the shared buffer explicitly. Production Mac navigation must
+        // never mount a Metal canvas, even for a file-backed document.
+        var synchronous = false
+        view.requestPageStep(to: document.page(at: 1)!, viewport: nil) {
+            view.go(toAdjacentReaderPage: document.page(at: 1)!, viewport: nil)
+            synchronous = true
+        }
+        precondition(synchronous && view.pageBuffer.mountedTiles.isEmpty && !view.defersReadingPosition)
         let buffer = view.pageBuffer
         func layers() -> [ReaderPDFPageBuffer.Tile] { buffer.mountedTiles }
         let first = document.page(at: 0)!
         let next = document.page(at: 1)!
         await buffer.prepare(first, in: view, viewport: nil)
         view.go(toAdjacentReaderPage: first, viewport: nil)
+        buffer.present(first, in: view, viewport: nil)
         precondition(layers().count == 1)
         let original = layers()[0]
         let image = original.image!
@@ -4112,17 +4121,19 @@ struct ReaderLibraryTests {
         buffer.stage(next, in: view, viewport: nil)
         precondition(layers().count == 2)
         let staged = layers()[1]
-        view.requestPageStep(to: next, viewport: nil) {
+        buffer.request(next, in: view, viewport: nil) {
             view.go(toAdjacentReaderPage: next, viewport: nil)
+            buffer.present(next, in: view, viewport: nil)
         }
         precondition(layers().count == 1 && layers()[0] === staged && original.host == nil)
         var stale = false
-        view.requestPageStep(to: document.page(at: 5)!, viewport: nil) { stale = true }
+        buffer.request(document.page(at: 5)!, in: view, viewport: nil) { stale = true }
         precondition(buffer.requestedPage != nil && layers()[0] === staged)
         var committed = false
         let target = document.page(at: 4)!
-        view.requestPageStep(to: target, viewport: nil) {
+        buffer.request(target, in: view, viewport: nil) {
             view.go(toAdjacentReaderPage: target, viewport: nil)
+            buffer.present(target, in: view, viewport: nil)
             committed = true
         }
         await buffer.prepare(target, in: view, viewport: nil)
@@ -4146,6 +4157,7 @@ struct ReaderLibraryTests {
         do {
             let renderer = buffer
             view.go(toAdjacentReaderPage: first, viewport: nil)
+            buffer.present(first, in: view, viewport: nil)
             // A staged tile is not a confirmed rollback front. Await the
             // actual drawable before injecting a fault into the next spread.
             guard await buffer.presentOpening(first, in: view, viewport: nil) else {
@@ -4159,8 +4171,9 @@ struct ReaderLibraryTests {
             let prepared = await buffer.prepare(target, in: view, viewport: nil)
             precondition(prepared == .ready && front.count == 2)
             CATransaction.begin()
-            view.requestPageStep(to: target, viewport: nil) {
+            buffer.request(target, in: view, viewport: nil) {
                 view.go(toAdjacentReaderPage: target, viewport: nil)
+                buffer.present(target, in: view, viewport: nil)
             }
             precondition(layers() != front && layers().count == 2 && buffer.defersPosition)
             layers().last?.host = nil
@@ -4237,8 +4250,30 @@ struct ReaderLibraryTests {
                 precondition(view.readingCurrentPage === page && view.readingFocusPage === page,
                              "A neighboring page stole the discrete step to page \(index + 1) with \(fit) fit")
             }
+            let clip = try expect(view.documentView?.enclosingScrollView?.contentView)
+            let originalOpacity = clip.layer?.opacity
+            let lastTarget = document.page(at: 0)!
+            for index in [3, 1, 2, 0] {
+                let page = document.page(at: index)!
+                view.requestPageStep(to: page, viewport: nil) {
+                    view.clearContinuousReadingStep()
+                    view.go(toAdjacentReaderPage: page, viewport: nil)
+                }
+            }
+            let reversed = view.convert(lastTarget.bounds(for: .cropBox), from: lastTarget)
+            try await Task.sleep(for: .milliseconds(90))
+            let settled = view.convert(lastTarget.bounds(for: .cropBox), from: lastTarget)
+            precondition(view.readingFocusPage === lastTarget && view.isReadingPageVisible(lastTarget)
+                         && abs(reversed.minY - settled.minY) < 0.5 && abs(reversed.minX - settled.minX) < 0.5,
+                         "A superseded PDF turn moved the page after rapid reversal")
+            precondition(clip.layer?.opacity == originalOpacity && originalOpacity == 1,
+                         "A superseded PDF turn left the native viewport covered")
             view.go(toAdjacentReaderPage: document.page(at: 1)!, viewport: nil)
+            view.refreshBufferedScale()
+            precondition(clip.layer?.opacity == originalOpacity, "Zoom must release the previous scale's viewport")
+            view.go(toAdjacentReaderPage: document.page(at: 2)!, viewport: nil)
             view.clearContinuousReadingStep()
+            precondition(clip.layer?.opacity == originalOpacity, "Scrolling must reveal the native viewport immediately")
             view.scrollToPositionFraction(0)
             view.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(60))
@@ -4549,16 +4584,16 @@ struct ReaderLibraryTests {
             return shape
         }
         view.updateAnnotationSurface()
+        precondition(ink.shouldDisplay && vertices.allSatisfy(\.shouldDisplay) && !view.hasSurfaceAnnotations)
+        view.previewAnnotationMove(ink, offset: CGSize(width: 1, height: 1))
         guard let surface = hostDocument.subviews.first(where: { !previousSubviews.contains(ObjectIdentifier($0)) }) else {
             preconditionFailure("Vector annotations must scroll inside the PDFKit document view")
         }
         precondition(view.screenAnnotations(on: page).contains(ink))
         view.updateAnnotationSurface(redraw: false)
-        for shape in vertices {
-            precondition(!shape.shouldDisplay && view.screenAnnotations(on: page).filter { $0 === shape }.count == 1)
-            view.withVisiblePDFAnnotations { precondition(shape.shouldDisplay) }
-            precondition(!shape.shouldDisplay)
-        }
+        precondition(!ink.shouldDisplay && vertices.allSatisfy(\.shouldDisplay))
+        view.withVisiblePDFAnnotations { precondition(ink.shouldDisplay) }
+        precondition(!ink.shouldDisplay)
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
         // Native scroller suppression is dispatched to the main actor.
@@ -4588,6 +4623,8 @@ struct ReaderLibraryTests {
                             && abs((newInkOrigin.y - inkOrigin.y) - (newSurfaceOrigin.y - surfaceOrigin.y)) < 0.5,
                          "Vector annotations must move together with the PDF page on both axes")
         }
+        view.previewAnnotationMove(nil)
+        precondition(ink.shouldDisplay && !view.hasSurfaceAnnotations && surface.superview == nil)
         for annotation in vertices + [ink] {
             view.forgetScreenAnnotation(annotation)
             page.removeAnnotation(annotation)
@@ -5577,7 +5614,7 @@ struct ReaderLibraryTests {
         }
         for (mark, fixture) in zip(marks, fixtures) {
             let annotation = rendered[mark.id]!
-            precondition(!annotation.shouldDisplay, "Expected a vector surface for \(mark.kind)")
+            precondition(annotation.shouldDisplay && !view.hasSurfaceAnnotations, "Expected PDFKit ownership for \(mark.kind)")
             precondition(hit(fixture.hit)?.id == mark.id, "Could not click \(mark.kind)")
         }
         precondition(hit(CGPoint(x: 38, y: 138)) == nil, "Empty space next to the ink stroke was selected")
