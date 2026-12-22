@@ -2,12 +2,14 @@
 
 Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，无第三方包依赖。[V1 设计](DESIGN.md) 给出了完整接口和迁移验收要求。
 
-当前提供两个 SwiftPM 产品。
+当前提供四个 SwiftPM 产品。
 
 - `SwiftEBook` 提供出版物、资源、导航和定位值类型，以及 `PublicationSource` 协议。内部的 EPUBCore 按需读取 OCF 资源，KindleCore 读取 PalmDB 记录、选择 MOBI6 或 KF8 版本并解码正文和索引。KindleKF8 与 KindleMOBI 重建章节，三种格式共用 EBookStyles 的 CSS、原文定位、章节解析和缓存。
+- `EBookSystemRenderer` 提供同步 Core Graphics 绘制，负责正文、固定页、表格和标注的合成。
+- `EBookRenderer` 接受注入的绘制操作，协调显示单元、取消和后端回退，无需链接 Metal。
 - `BookCompression` 提供共享的 zlib 和原始 DEFLATE 解压。整段解压要求输入完全消耗，前缀解压返回实际消耗的字节数，供 PDF 内联图像等使用。
 
-应用通过 `@_spi(Reader)` 接入格式解析和章节加载。该过渡接口不属于冻结的公开 API。文件授权、书库错误提示和封面缩略图策略由宿主处理。Reader 负责打开分发、视图呈现和交互。内部模块 [EBookLayout](Sources/EBookLayout/EBookLayout.swift) 提供排版、原文与页面几何映射，以及当前的系统绘制路径。当前包尚未提供完整的文档打开入口。
+应用通过 `@_spi(Reader)` 接入格式解析和章节加载。该过渡接口不属于冻结的公开 API。文件授权、书库错误提示和封面缩略图策略由宿主处理。Reader 负责打开分发、视图呈现和交互。内部模块 [EBookLayout](Sources/EBookLayout/EBookLayout.swift) 提供排版、原文与页面几何映射，以及系统绘制所需的排版片段。当前包尚未提供完整的文档打开入口。
 
 ## 验证
 

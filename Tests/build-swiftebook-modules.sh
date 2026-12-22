@@ -5,8 +5,8 @@ build_swiftebook_modules() {
     shift
     mkdir -p "$out"
     swiftebook_flags=(-I "$out")
-    for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout SwiftEBook; do
-        xcrun swiftc -swift-version 6 "$@" -parse-as-library -module-name "$module" \
+    for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout SwiftEBook EBookSystemRenderer EBookRenderer; do
+        xcrun swiftc -swift-version 6 "$@" -parse-as-library -package-name SwiftEBook -module-name "$module" \
             -I "$out" -emit-module -emit-module-path "$out/$module.swiftmodule" \
             -emit-library -static Libraries/SwiftEBook/Sources/"$module"/*.swift \
             -o "$out/lib$module.a"

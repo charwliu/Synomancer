@@ -75,6 +75,18 @@ def verify(folder, sdk, target):
     frozen_model = base[0].split("\n", 1)[1].split("public protocol EBookPublication:", 1)[0]
     if model.read_text(encoding="utf-8").strip() != frozen_model.strip():
         raise ValueError("PublicationCore differs from the frozen SwiftEBook V1 model")
+    sources = model.parents[1]
+    request = (sources / "SwiftEBook/RenderRequest.swift").read_text(encoding="utf-8")
+    # The request uses a subset of the layout, session and display-unit declarations.
+    for declaration in re.split(r"(?m)(?=^public )", request)[1:]:
+        if declaration.strip() not in "\n".join(base):
+            raise ValueError(f"SwiftEBook V1 mismatch: {declaration.splitlines()[0]}")
+    renderer = (sources / "EBookRenderer/RenderCoordinator.swift").read_text(encoding="utf-8")
+    if renderer.strip() != coordinator.split("\n", 1)[1].strip():
+        raise ValueError("EBookRenderer differs from the frozen V1 coordinator")
+    drawing = (sources / "EBookSystemRenderer/SystemPageRenderer.swift").read_text(encoding="utf-8")
+    if system[system.index("public protocol EBookPageDrawing"):].strip() not in drawing:
+        raise ValueError("EBookSystemRenderer differs from the frozen V1 drawing protocol")
     module("SwiftEBook", "\n".join(base))
     client = ROOT / "Tests" / "SwiftEBookV1Tests.swift"
     compile_swift("-parse-as-library", "-typecheck", client)

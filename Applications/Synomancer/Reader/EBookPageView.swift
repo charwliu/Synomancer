@@ -1,6 +1,23 @@
+@_spi(Reader) import SwiftEBook
+@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookSystemRenderer
 import EBookLayout
 import EBookStyles
 import SwiftUI
+
+enum ReaderPageRenderer {
+    static let display = EBookDisplayRenderer(system: SystemPageRenderer())
+}
+
+extension EBookLayout {
+    func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil,
+              highlights: [Highlight] = [], rubyMatch: EBookChapter.RubySearchMatch? = nil,
+              fillsPaper: Bool = true, tableOnly: Bool = false, origin: CGPoint = .zero) {
+        let page = EBookNativePage(layout: self, index: index, selection: selection, highlights: highlights,
+                                   rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: tableOnly)
+        ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, origin: origin), in: context)
+    }
+}
 
 struct EBookPageFrames: PreferenceKey {
     struct Address: Hashable, Sendable {
@@ -338,15 +355,10 @@ struct EBookPageView: View {
     }
 
     fileprivate func draw(in context: CGContext, fillsPaper: Bool = true) {
-        if table != nil {
-            layout.drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
-        } else {
-            context.saveGState()
-            if let viewportCrop { context.translateBy(x: -viewportCrop.minX, y: -viewportCrop.minY) }
-            layout.draw(page: index, in: context, selection: selection, highlights: highlights,
-                        rubyMatch: rubyMatch, fillsPaper: fillsPaper)
-            context.restoreGState()
-        }
+        let crop = table == nil ? viewportCrop : nil
+        layout.draw(page: index, in: context, selection: selection, highlights: highlights,
+                    rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil,
+                    origin: crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero)
     }
 
     fileprivate func hit(_ point: CGPoint) {

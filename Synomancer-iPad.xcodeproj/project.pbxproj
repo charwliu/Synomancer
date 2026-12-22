@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		B4D780AD9300000000000005 /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* SwiftEBook */; };
+		B4D780AD9500000000000005 /* EBookRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9500000000000004 /* EBookRenderer */; };
+		B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9400000000000004 /* EBookSystemRenderer */; };
 		B4D780AD9300000000000003 /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000002 /* BookCompression */; };
 		F44100000000000000000001 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = F44100000000000000000002 /* CryptoExtras */; };
 		01B9AFF62CA78B0500C1712D /* Synogging in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF52CA78B0500C1712D /* Synogging */; };
@@ -103,6 +105,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				B4D780AD9300000000000005 /* SwiftEBook in Frameworks */,
+				B4D780AD9500000000000005 /* EBookRenderer in Frameworks */,
+				B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */,
 				B4D780AD9300000000000003 /* BookCompression in Frameworks */,
 				A40000000000000000000004 /* HuggingFace in Frameworks */,
 				A50000000000000000000012 /* Qwen3TTS in Frameworks */,
@@ -188,6 +192,8 @@
 			name = Synomancer;
 			packageProductDependencies = (
 				B4D780AD9300000000000004 /* SwiftEBook */,
+				B4D780AD9500000000000004 /* EBookRenderer */,
+				B4D780AD9400000000000004 /* EBookSystemRenderer */,
 				B4D780AD9300000000000002 /* BookCompression */,
 				A40000000000000000000003 /* HuggingFace */,
 				A50000000000000000000011 /* Qwen3TTS */,
@@ -513,6 +519,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
 			productName = SwiftEBook;
+		};
+		B4D780AD9500000000000004 /* EBookRenderer */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = EBookRenderer;
+		};
+		B4D780AD9400000000000004 /* EBookSystemRenderer */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = EBookSystemRenderer;
 		};
 		B4D780AD9300000000000002 /* BookCompression */ = {
 			isa = XCSwiftPackageProductDependency;

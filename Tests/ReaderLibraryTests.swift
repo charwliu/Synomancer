@@ -1,3 +1,4 @@
+@_spi(Reader) import EBookSystemRenderer
 @testable import EBookLayout
 import struct KindleCore.KindleCompression
 import enum KindleCore.KindleFailure
@@ -20574,7 +20575,7 @@ struct ReaderLibraryTests {
             let item = page.fragment.cells.first { $0.source.id == "second" }!
             precondition(layout.tableCellText(item) == "Remarks, Batch A, 42")
             let buffer = FormulaBitmap.make(size: CGSize(width: page.fragment.width, height: page.fragment.height))
-            layout.drawTable(onPage: secondPage, in: buffer, selection: second, highlights: [])
+            layout.draw(page: secondPage, in: buffer, selection: second, tableOnly: true)
             precondition(FormulaBitmap.hasInk(buffer: buffer))
             for overhang in [CGFloat.zero, 0.375] {
                 let tile = CGRect(x: 0, y: whole.height - 160 - overhang, width: whole.width, height: 160 + overhang)

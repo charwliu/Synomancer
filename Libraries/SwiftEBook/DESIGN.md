@@ -4,7 +4,7 @@
 
 **范围**　将 EPUB 2/3、Kindle KF8（含 AZW3 和混合 MOBI 的 KF8 部分）、传统 MOBI6 纳入同一个 Swift Package。各格式只负责解析、资源和原文映射，共用出版物会话、样式、排版、分页、交互几何和绘制。保留现有 Core Text 系统路径，随后以同一份布局对照 SwiftMVG。按格式与绘制后端分别验收和回退。
 
-**交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。第二阶段已迁入 Kindle 章节重建、共享标记、原文映射、CSS、章节组装与缓存。第三阶段已迁入 EBookLayout 及其现有 Core Graphics 绘制路径。Reader 通过过渡接口完成打开分发、视图呈现和交互，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
+**交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。第二阶段已迁入 Kindle 章节重建、共享标记、原文映射、CSS、章节组装与缓存。第三阶段已迁入 EBookLayout。第四阶段已拆分系统绘制和渲染协调，接入 Mac 与 iPad 阅读器。Reader 通过过渡接口完成打开分发、视图呈现和交互，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
 
 **SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。无需为此修改 V1。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
 
@@ -73,10 +73,16 @@ SwiftPM 提供组合产品 SwiftEBook、两个绘制产品和统一入口，格�
 
 ### 第三阶段实现边界
 
-- [排版引擎](Sources/EBookLayout/EBookLayout.swift) 只依赖 PublicationCore、EBookStyles 和系统框架。Core Text 排版、竖排注音、图文续排、表格、公式、Flex/Grid、固定页、SVG 以及选择和命中几何共用同一份页面结果。当前沿用原有 CGContext 绘制方法，尚未拆出第四阶段的 EBookSystemRenderer。
+- [排版引擎](Sources/EBookLayout/EBookLayout.swift) 只依赖 PublicationCore、EBookStyles 和系统框架。Core Text 排版、竖排注音、图文续排、表格、公式、Flex/Grid、固定页、SVG 以及选择和命中几何共用同一份页面结果。排版模块保留依赖私有排版数据的片段操作，整页绘制顺序由系统后端决定。
 - [LayoutPublication](Sources/EBookLayout/LayoutPublication.swift) 提供章节和资源。ChapterFlowPublication 额外提供每次打开独立的章节起始栏和插图缓存。EPUB 启用跨章续排，重新打开时以指定章节为左页边界。MOBI6 适配器额外识别没有定位样式的整页图片。两种 Kindle 适配器共用宿主错误转换与资源转发。格式模块无需导入布局模块。
 - [LayoutValues](Sources/EBookLayout/LayoutValues.swift) 定义外观、原文装饰、归一化页内坐标、选择端点和阅读进度。Reader 保留 Codable 字段、枚举原始值和已有数据的读写方式。书库身份、用户设置存储、手势、同步、标注和朗读仍属于宿主。
 - 应用通过 SwiftEBook 产品接入内部排版 Target。宿主在迁移期间直接导入 EBookLayout，兼容接口不属于第 2 至 4 节的冻结声明。独立测试通过 [布局用例](Tests/SwiftEBookTests/LayoutTests.swift) 验证能力接口，[验收规范](docs/Validation.md) 记录两端的对照范围。
+
+### 第四阶段实现边界
+
+- SwiftEBook 提供[视口、交互图、请求与快照协议](Sources/SwiftEBook/RenderRequest.swift)。宿主通过[同步页面输入](Sources/SwiftEBook/NativeDrawing.swift)借用原生布局，Core Text 行和视图上下文均留在当前执行域。
+- EBookSystemRenderer 负责[页面合成](Sources/EBookSystemRenderer/SystemDrawing.swift)和[系统快照重放](Sources/EBookSystemRenderer/SystemPageRenderer.swift)。EBookRenderer 只依赖 SwiftEBook，通过注入的后端完成[同步显示单元绘制](Sources/EBookRenderer/DisplayRenderer.swift)或[异步结果协调](Sources/EBookRenderer/RenderCoordinator.swift)。
+- 阅读器的普通页、表格和卷页使用同步入口。视图仍掌握屏幕比例、手势、动画时机和阅读状态。异步入口支持按类型回退，当前未启用 MVG，尚未把原生布局转换为跨后端可重放的资源快照。详见[页面绘制](docs/Rendering.md)及[验收范围](docs/Validation.md)。
 
 ### 后续共享依赖的拆法
 

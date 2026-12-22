@@ -1,3 +1,5 @@
+@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookSystemRenderer
 import EBookLayout
 import EBookStyles
 import XCTest
@@ -114,5 +116,29 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(corner.panOffset(in: CGRect(origin: .zero, size: size), canvas: size,
                                         viewport: CGSize(width: 300, height: 400), at: .zero),
                        CGPoint(x: 180, y: 240))
+    }
+}
+
+extension LayoutTests {
+    func testDisplayUnitPreflightAndPlacement() throws {
+        let book = try LayoutBook(["<p>Native page</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                                     configuration: .init(viewport: CGSize(width: 400, height: 600),
+                                                          appearance: .init(columns: .single)))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        let renderer = EBookDisplayRenderer(system: SystemPageRenderer())
+        let page = EBookNativePage(layout: layout, index: 0)
+        let left = EBookRenderSheet(page: page, clip: CGRect(x: 0, y: 0, width: 20, height: 40))
+        let right = EBookRenderSheet(page: page, origin: CGPoint(x: 40, y: 0))
+        let invalid = EBookRenderSheet(page: EBookNativePage(layout: layout, index: layout.pages.count))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertFalse(renderer.draw([left, invalid], in: context))
+        XCTAssertEqual(pixels[0], 0)
+        XCTAssertTrue(renderer.draw([left, right], in: context))
+        XCTAssertGreaterThan(pixels[0], 0)
+        XCTAssertEqual(pixels[30], 0)
+        XCTAssertGreaterThan(pixels[40], 0)
+        XCTAssertEqual(context.ctm, .identity)
     }
 }

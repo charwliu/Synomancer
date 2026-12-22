@@ -1,3 +1,6 @@
+@_spi(Reader) import SwiftEBook
+@_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookSystemRenderer
 import EBookLayout
 import EBookStyles
 import SwiftUI
@@ -1752,13 +1755,6 @@ struct EBookReadingSurface: View {
             else { ReaderPageTurnMotion.slideCanvasOrigin(viewport: viewport, canvas: canvas,
                                                           centeredVertically: pageMode && !layout.chapter.isFixedPage) }
         let viewportBounds = CGRect(origin: .zero, size: viewport)
-        struct Sheet {
-            let placement: PagePlacement
-            let origin: CGPoint
-            let selection: Range<Int>?
-            let highlights: [EBookLayout.Highlight]
-            let rubyMatch: EBookChapter.RubySearchMatch?
-        }
         var paperBounds = CGRect.null
         let sheets = placements.pages.map { page in
             let size = page.layout.pages[page.index].size
@@ -1768,9 +1764,11 @@ struct EBookReadingSurface: View {
                 ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x, dy: origin.y))
             let isCurrent = session.layout === page.layout && session.pageIndex == page.index
             let markup = pageMarkup(in: page.layout)
-            return Sheet(placement: page, origin: origin, selection: markup.selection,
-                         highlights: markup.highlights,
-                         rubyMatch: isCurrent ? session.rubySearchMatch : nil)
+            let input = EBookNativePage(layout: page.layout, index: page.index, selection: markup.selection,
+                                        highlights: markup.highlights, rubyMatch: isCurrent ? session.rubySearchMatch : nil,
+                                        fillsPaper: page.clip == nil)
+            return EBookRenderSheet(page: input, origin: ReaderPageTurnMotion.pixelAligned(origin, scale: displayScale),
+                                    clip: page.clip)
         }
         let background = paperColor
         let paper = paperBounds.intersection(viewportBounds)
@@ -1779,16 +1777,7 @@ struct EBookReadingSurface: View {
                                    background: background) { context in
             context.setFillColor(paperColor)
             context.fill(CGRect(origin: canvasOrigin, size: canvas))
-            for sheet in sheets {
-                context.saveGState()
-                let origin = ReaderPageTurnMotion.pixelAligned(sheet.origin, scale: displayScale)
-                context.translateBy(x: origin.x, y: origin.y)
-                if let clip = sheet.placement.clip { context.clip(to: clip) }
-                sheet.placement.layout.draw(page: sheet.placement.index, in: context, selection: sheet.selection,
-                                            highlights: sheet.highlights, rubyMatch: sheet.rubyMatch,
-                                            fillsPaper: sheet.placement.clip == nil)
-                context.restoreGState()
-            }
+            ReaderPageRenderer.display.draw(sheets, in: context)
         }
     }
 

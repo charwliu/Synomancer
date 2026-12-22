@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "SwiftEBook", targets: ["SwiftEBook"]),
+        .library(name: "EBookSystemRenderer", targets: ["EBookSystemRenderer"]),
+        .library(name: "EBookRenderer", targets: ["EBookRenderer"]),
         .library(name: "BookCompression", targets: ["BookCompression"])
     ],
     targets: [
@@ -20,7 +22,10 @@ let package = Package(
         .target(name: "SwiftEBook", dependencies: [
             "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI", "EBookLayout"
         ]),
+        .target(name: "EBookSystemRenderer", dependencies: ["SwiftEBook", "EBookLayout", "EBookStyles", "PublicationCore"]),
+        .target(name: "EBookRenderer", dependencies: ["SwiftEBook"]),
         .testTarget(name: "SwiftEBookTests",
-                    dependencies: ["SwiftEBook", "BookCompression", "EBookStyles", "EBookLayout"])
+                    dependencies: ["SwiftEBook", "BookCompression", "EBookStyles", "EBookLayout",
+                                   "EBookSystemRenderer", "EBookRenderer"])
     ]
 )
