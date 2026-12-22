@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = ROOT / "Libraries"
 
 
-def declarations(name):
+def declarations(name, host=None):
     path = LIBRARIES / name / "DESIGN.md"
     doc = path.read_text(encoding="utf-8")
     for link in re.findall(r"\]\(([^)]+)\)", doc):
@@ -19,9 +19,9 @@ def declarations(name):
     blocks = re.findall(r"^```swift\n(.*?)^```$", doc, re.M | re.S)
     if name == "SwiftMVG":
         # Section 6 is an application example outside the frozen module.
-        if len(blocks) != 9:
+        if len(blocks) != 10:
             raise ValueError("Review SwiftMVG block boundaries")
-        del blocks[5]
+        host.write_text(blocks.pop(5), encoding="utf-8")
     digest = hashlib.sha256("\n".join(blocks).encode()).hexdigest()
     if f"SHA-256 为 `{digest}`" not in doc:
         raise ValueError(f"{name} contract changed: {digest}")
@@ -41,32 +41,53 @@ def verify(folder, sdk, target):
     def module(name, code, sources=()):
         path = folder / f"{name}.swift"
         path.write_text(code, encoding="utf-8")
-        output = ["-emit-library", "-static"] if sdk == "macosx" and name == "SwiftEBook" else []
+        link = sdk == "macosx" and name in ("SwiftEBook", "EBookRenderer")
+        output = ["-emit-library", "-static"] if link else []
         compile_swift("-emit-module", "-module-name", name, *output, path, *sources)
 
     blocks = declarations("SwiftEBook")
-    expected = ["SwiftEBook"] * 4 + ["EBookSystemRenderer", "EBookMVGRenderer"]
+    expected = ["SwiftEBook"] * 5 + ["EBookSystemRenderer", "EBookMVGRenderer", "EBookRenderer"]
     if [b.splitlines()[0] for b in blocks] != [f"// Module: {name}" for name in expected]:
         raise ValueError("Review SwiftEBook V1 module boundaries")
-    core, layout, budget, request, system, bridge = blocks
-    module("SwiftEBook", "\n".join([core, layout, budget, request]))
+    *base, system, bridge, coordinator = blocks
+    module("SwiftEBook", "\n".join(base))
     client = ROOT / "Tests" / "SwiftEBookV1Tests.swift"
     compile_swift("-parse-as-library", "-typecheck", client)
+    module("EBookRenderer", coordinator)
+    compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_COORDINATOR", client)
     if sdk == "macosx":
-        compile_swift("-parse-as-library", client, "-L", ".", "-lSwiftEBook", "-o", "checks")
+        compile_swift("-parse-as-library", "-D", "CHECK_COORDINATOR", client,
+                      "-L", ".", "-lSwiftEBook", "-lEBookRenderer", "-o", "checks")
         subprocess.run([folder / "checks"], cwd=folder, check=True)
 
     module("EBookSystemRenderer", system)
     compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_SYSTEM", client)
 
     # Combine existing value types with future declarations. No kernels run here.
-    mvg = "\n".join(declarations("SwiftMVG")).replace("import SwiftMVG\n", "")
+    host = folder / "Host.swift"
+    mvg = "\n".join(declarations("SwiftMVG", host)).replace("import SwiftMVG\n", "")
     mvg += "\nextension Bundle { static var module: Bundle { .main } }\n"
     sources = sorted((LIBRARIES / "SwiftMVG/Sources/SwiftMVG").glob("*.swift"))
     module("SwiftMVG", mvg, sources)
+    # Refer to the initializer itself, so failures cannot be due to missing arguments.
+    opaque = ["DisplayList", "CompiledScene", "PreparedScene", "RenderedTile", "EncodedRender"]
+    probe = folder / "Construction.swift"
+    probe.write_text("import SwiftMVG\n" + "".join(
+        f"let construct{kind} = {kind}.init\n" for kind in opaque
+    ), encoding="utf-8")
+    result = subprocess.run([*compiler, "-typecheck", probe], cwd=folder, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    errors = [line for line in result.stdout.splitlines() if ": error:" in line]
+    if result.returncode != 1 or len(errors) != len(opaque) or any(
+        not any(f"'{kind}'" in line and "inaccessible" in line for line in errors)
+        for kind in opaque
+    ):
+        raise RuntimeError(f"Unexpected initializer visibility on {target}:\n{result.stdout}")
+
     module("EBookMVGRenderer", bridge)
     compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_MVG", client)
-    compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_SYSTEM", "-D", "CHECK_MVG", client)
+    compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_SYSTEM", "-D", "CHECK_MVG",
+                  "-D", "CHECK_COORDINATOR", client, host)
     print(f"Swift 6 contract clients passed on {target}")
 
 

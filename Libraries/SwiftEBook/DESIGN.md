@@ -1,6 +1,6 @@
 # SwiftEBook V1 设计
 
-**状态**　V1 源码接口已按新模块名重新冻结。冻结范围包含第 1 节的三个公开模块名，以及第 2 至 4 节的公开 Swift 声明、默认入口、数据格式和行为约定。SwiftEBook、EBookSystemRenderer、EBookMVGRenderer 分别提供基础、系统绘制与可选矢量绘制接口。下层 Target 拆分、格式解码器、存储结构、调度算法和性能参数属于实现细节。第 5 节定义后续迁移验收。
+**状态**　V1 源码接口已重新冻结。冻结范围包含第 1 节的四个公开模块名，以及第 2 至 4 节的公开 Swift 声明、默认入口、数据格式和行为约定。SwiftEBook、EBookSystemRenderer、EBookMVGRenderer、EBookRenderer 分别提供基础、系统绘制、可选矢量绘制和统一协调接口。下层 Target 拆分、格式解码器、存储结构、调度算法和性能参数属于实现细节。第 5 节定义后续迁移验收。
 
 **范围**　将 EPUB 2/3、Kindle KF8（含 AZW3 和混合 MOBI 的 KF8 部分）、传统 MOBI6 纳入同一个 Swift Package。各格式只负责解析、资源和原文映射，共用出版物会话、样式、排版、分页、交互几何和绘制。保留现有 Core Text 系统路径，随后以同一份布局对照 SwiftMVG。按格式与绘制后端分别验收和回退。
 
@@ -13,7 +13,8 @@
 首版面向 Swift 6、macOS 14 和 iOS 17。模块名表示职责，以下每行只列直接依赖。依赖沿箭头方向，禁止反向导入。
 
 ```text
-Synomancer → SwiftEBook, EBookSystemRenderer
+Synomancer → SwiftEBook, EBookSystemRenderer, EBookRenderer
+EBookRenderer → SwiftEBook
 Synomancer → EBookMVGRenderer, SwiftMVG                         [可选]
 SwiftEBook → PublicationCore, EPUBCore, KindleKF8, KindleMOBI, EBookLayout
 SwiftEBook → KindleCore, EBookStyles
@@ -39,10 +40,9 @@ KindleCore → PublicationCore
 | EBookSystemRenderer | 将片段按原顺序绘入 CGContext | 同步使用宿主上下文，禁止跨并发域持有 |
 | EBookMVGRenderer | 将同一批片段和资源快照录为 MVGPage | 不重新断行，不持有窗口、阅读历史或设备队列 |
 | SwiftEBook | 识别文件、选择适配器、管理章节任务、缓存与会话 | 组合入口，宿主无需按格式选择布局或渲染器 |
+| EBookRenderer | 注入后端、按显示单元回退、协调输出缓存 | 仅依赖 SwiftEBook，不要求 Metal，两个后端均可独立使用 |
 
-**预留统一入口**　EBookRenderer 留给后续统一渲染入口，负责后端选择、渲染缓存协调和按页回退。V1 不提供同名产品、模块或类型，不要求调用方导入。当前由宿主直接调用两个后端并管理回退。未来入口应复用同一份 EBookRenderSnapshot，保持系统绘制可独立使用，两个后端均不反向依赖该入口。
-
-SwiftPM 提供组合产品 SwiftEBook 与两个绘制产品，格式产品暂不单独公开。组合产品通过显式类型别名或包装公开下层类型。只定义一份页面模型，包内用 package 可见性共享绘制片段。基础产品无需链接 Metal。第五阶段加入 EBookMVGRenderer 后，SwiftPM 仍需解析清单中的 SwiftMVG 路径。若要完全独立分发桥接包，应先定义可跨包访问的片段协议。
+SwiftPM 提供组合产品 SwiftEBook、两个绘制产品和统一入口，格式产品暂不单独公开。组合产品通过显式类型别名或包装公开下层类型。只定义一份页面模型，包内用 package 可见性共享绘制片段。基础产品无需链接 Metal。第五阶段加入 EBookMVGRenderer 后，SwiftPM 仍需解析清单中的 SwiftMVG 路径。若要完全独立分发桥接包，应先定义可跨包访问的片段协议。
 
 **宿主所有权**　[EBookSession](../../Applications/Synomancer/Reader/EBookSession.swift) 持有书库身份、文件授权、同步、Handoff、AI、朗读、搜索索引、标记持久化和阅读历史。[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 与阅读窗口处理手势、视口变换、单双页选择、卷页、页眉及书签按钮。包输出正文、链接、书签叶位置、无障碍语义和选择几何。宿主决定呈现、保存和交互，不能把 SwiftUI、SwiftData、ReaderBook 或应用主题传入包内。
 
@@ -485,6 +485,63 @@ public protocol EBookPaginationSession: EBookSnapshotPreparing {
 
 **定位语义**　文本使用章节逻辑字符串的 UTF-16 半开区间。保留 [CFI](../../Applications/Synomancer/Reader/EPUBCFI.swift) 所需的原始节点、空白折叠、断字符、附件和排版偏移映射。插入点按亲和性落在有效字素边界。一个页面可有零到多个不同章节的 span，同一章节允许不连续片段。固定页归一化坐标相对固有页面，左上为原点，取值 0 到 1。视觉缩放不改锚点。链接、图片、注音和脚注另外提供有序命中目标，不能仅凭矩形恢复语义。
 
+### 2.3 显示单元和视口
+
+新增细化协议，已有 EBookPage 和 EBookBookmarkLeaf 的实现无需增加成员。默认布局输出符合 EBookDisplayUnit。readingLeaves 只含实际书叶，按原文阅读顺序排列，RTL 时首叶可在右侧。其 bounds 已含列偏移，位于页面坐标中。interaction.leaves 与之逐项同序同锚点，页面 spans 是逐叶 spans 的顺序拼接。无文字的固定叶可有空 spans。旧页面缺少逐叶范围时使用整页接口，禁止按页宽猜测书脊归属。
+
+```swift
+// Module: SwiftEBook
+public protocol EBookLeaf: EBookBookmarkLeaf {
+    var spans: [EBookSpan] { get }
+}
+
+public protocol EBookDisplayUnit: EBookPage {
+    var readingLeaves: [any EBookLeaf] { get }
+}
+
+public extension EBookRenderRequest {
+    var viewportSize: CGSize { options.targetSize ?? page.bounds.size }
+
+    func viewportTransform() throws -> CGAffineTransform {
+        let v = options.viewport
+        let size = viewportSize
+        func valid(_ rect: CGRect) -> Bool {
+            rect.size.width > 0 && rect.size.height > 0 && !rect.isInfinite &&
+            [rect.minX, rect.maxX, rect.minY, rect.maxY].allSatisfy { $0.isFinite }
+        }
+        func validPixels(_ length: CGFloat) -> Bool {
+            let pixels = (length * v.pixelsPerPoint).rounded(.up)
+            return pixels > 0 && Int(exactly: pixels) != nil
+        }
+        guard valid(page.bounds), valid(v.crop), valid(CGRect(origin: .zero, size: size)),
+              validPixels(size.width), validPixels(size.height),
+              v.focusedRegion.map(valid) ?? true else { throw EBookError.invalidConfiguration }
+        let clip = page.bounds.intersection(v.crop)
+        let source = clip.intersection(v.focusedRegion ?? clip)
+        guard valid(source) else { throw EBookError.invalidConfiguration }
+        let fit: CGFloat
+        switch v.fit {
+        case .page: fit = min(size.width / source.width, size.height / source.height)
+        case .width: fit = size.width / source.width
+        case .actualSize: fit = 1
+        }
+        let scale = fit * CGFloat(v.zoom)
+        let x = size.width / 2 - source.midX * scale
+        let y = v.fit == .width ? -source.minY * scale : size.height / 2 - source.midY * scale
+        let pixels = scale * CGFloat(v.pixelsPerPoint)
+        guard scale > 0, pixels > 0,
+              [scale, scale * scale, 1 / (scale * scale), pixels, x, y, x / scale, y / scale,
+               x * v.pixelsPerPoint, y * v.pixelsPerPoint].allSatisfy({ $0.isFinite })
+        else { throw EBookError.invalidConfiguration }
+        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x, ty: y)
+    }
+}
+```
+
+出版物原始坐标经格式层和布局层一次性转换为左上原点、向右向下的页面逻辑点。prepare 必须调用 viewportTransform() 并将结果写入 pageToViewport。targetSize 是目标视口逻辑点尺寸，省略时等于页面尺寸。页面与 crop 的交集为硬裁切，focusedRegion 只选取交集内的拟合基准。适页取两轴较小比例，适宽顶部对齐，原尺寸为 1，随后乘 zoom。水平方向居中，除适宽外垂直居中。空交集、非有限值、不可逆变换和像素溢出抛 invalidConfiguration。固定页缩放无需重排。
+
+系统上下文的初始变换已包含设备像素比例。MVG 使用 pageToPixels = Scale(pixelsPerPoint) × pageToViewport，平移项也乘一次。canvas 为视口尺寸乘像素比例后向上取整，转换为 Int 前校验范围。脏区先扩展效果边界再变换，最小端向下、最大端向上取整，与 canvas 相交。命中时减去宿主窗口偏移，逆变换一次并检查裁切，禁止再次减去列偏移或重复乘屏幕比例。
+
 ### 持久化定位与兼容
 
 EBookLocation 用于当前布局，EBookLocator 用于跨会话存储。schemaVersion 首版取 1。文本位置必须有逻辑偏移和亲和性，固定页位置使用 normalized，两者互斥。source 可为空，存在时必须与 rendition 一致。书签保存一点，选区和高亮分别保存起止点，允许跨章节。条目 ID 在同一修订和版本内稳定且唯一，重复 href 不能合并。
@@ -543,7 +600,7 @@ public protocol EBookCache: Sendable {
 }
 ```
 
-预算覆盖文档拥有的解析、解码、布局和记录资源，按分配身份去重。会话共享不可变资源，不共享翻页状态。显式预算前使用有界平台默认值。分配前预留，超额先淘汰无租约项，仍不足抛 resourceLimit。新预算小于已固定用量时拒绝变更并保留旧值。临时满载排队，合并请求继承最高优先级，同级先进先出。prefetch 预热章节，不能改变可见页面或阻塞前台依赖。warning 回收冷资源，critical 另取消纯预取并释放无租约项。statistics 是自打开起的累计快照，时间按实际任务计算。GPU 字节与呈现时间由 SwiftMVG 及宿主单独上报。
+预算覆盖文档拥有的解析、解码、布局和快照输入资源，不包括后端独立持有的绘制列表、编译场景和最终输出，按分配身份去重。会话共享不可变资源，不共享翻页状态。显式预算前使用有界平台默认值。分配前预留，超额先淘汰无租约项，仍不足抛 resourceLimit。新预算小于已固定用量时拒绝变更并保留旧值。临时满载排队，合并请求继承最高优先级，同级先进先出。prefetch 预热章节，不能改变可见页面或阻塞前台依赖。warning 回收冷资源，critical 另取消纯预取并释放无租约项。statistics 是自打开起的累计快照，时间按实际任务计算。GPU 字节与呈现时间由 SwiftMVG 及宿主单独上报。
 
 ### 3.2 SwiftEBook 共享绘制输入
 
@@ -584,6 +641,7 @@ public struct EBookOverlay: Sendable {
 public struct EBookRenderOptions: Sendable {
     public var viewport: EBookViewport
     public var appearance: EBookAppearance
+    public var targetSize: CGSize? = nil
     public var fillsPaper = true
     public var priority: EBookPriority = .visible
     public var dirtyRects: [CGRect]?
@@ -614,14 +672,14 @@ public struct EBookRenderRequest: Sendable {
     }
 }
 
-public protocol EBookRenderSnapshot: Sendable {
+public protocol EBookPageSnapshot: Sendable {
     var request: EBookRenderRequest { get }
     var interaction: any EBookInteractionMap { get }
     var pageToViewport: CGAffineTransform { get }
 }
 
 public protocol EBookSnapshotPreparing: Sendable {
-    func prepare(_ request: EBookRenderRequest) async throws -> any EBookRenderSnapshot
+    func prepare(_ request: EBookRenderRequest) async throws -> any EBookPageSnapshot
 }
 ```
 
@@ -631,7 +689,7 @@ public protocol EBookSnapshotPreparing: Sendable {
 
 ## 4. 统一渲染接口与 SwiftMVG V1 适配核查
 
-两个绘制产品消费同一个 EBookRenderSnapshot。系统绘制器和 MVG 适配器使用相同的逻辑边界、图层顺序与资源快照，禁止根据文件后缀选择绘制代码。两种结果的生命周期不同，系统路径同步绘制，MVG 返回异步可重放的页面。宿主按页面能力选择后端，失败时复用原快照。
+两个绘制产品消费同一个 EBookPageSnapshot。系统绘制器和 MVG 适配器使用相同的逻辑边界、图层顺序与资源快照，禁止根据文件后缀选择绘制代码。两种结果的生命周期不同，系统路径同步绘制，MVG 返回异步可重放的页面。宿主可直接使用单个后端，或由统一入口按页面能力选择并在回退时复用原快照。
 
 下列协议属于 EBookSystemRenderer。默认实现为公开结构体 SystemPageRenderer，提供 public init()。同步 draw 前宿主设置视口逻辑点上下文，绘制器应用 pageToViewport 并在成功或失败时恢复图形状态。传入不支持的外部快照时抛 unsupportedFeature。
 
@@ -641,7 +699,7 @@ import CoreGraphics
 import SwiftEBook
 
 public protocol EBookPageDrawing {
-    func draw(_ snapshot: any EBookRenderSnapshot, in context: CGContext) throws
+    func draw(_ snapshot: any EBookPageSnapshot, in context: CGContext) throws
 }
 ```
 
@@ -650,9 +708,9 @@ public protocol EBookPageDrawing {
 
 | 共享页面场景 | V1 对应能力 | 对接结论与处理 |
 | --- | --- | --- |
-| 按需章节、双页、连续滚动 | MVGPage.bounds、displayList()，RenderOptions 的页面到像素变换和区域 | 单页即可接入。MVGDocument 要求已知页数，仅用于已完成的稳定分页。双页分别取页，宿主原子提交同代组合 |
+| 按需章节、双页、连续滚动 | MVGPage.bounds、displayList()，RenderOptions 的页面到像素变换和区域 | 单页即可接入。MVGDocument 要求已知页数，仅用于已完成的稳定分页。双页取一个显示单元，两叶共用一份快照并原子提交 |
 | 正文、竖排、双向文字、注音、路径文字 | CoreTextLayoutAdapter.extract、GlyphRun、drawGlyphs | 保留 CTLine 的断行和实际字体。字号、逐字变换、行原点与坐标翻转各应用一次。按 run 分配画刷，装饰线单独绘制。不能将 TextLayoutEngine 当作 EPUB 分页器 |
-| 内嵌字体、系统回退、彩色字形 | FontProvider.register/resolve、MVGResources.outline/bitmap | 需共享字体作用域。公开接口没有直接从任意 CTFont 取得 FontID 的保证。提取器与资源提供者必须共用实际字体映射，验证字体面、可变轴、合成样式和位图。不能只按字体名重建 |
+| 内嵌字体、系统回退、彩色字形 | FontProvider.register/resolve、MVGResources.outline/bitmap | 通过 CoreTextFontBridge 由同一对象提供提取器与记录资源，在布局域按实际 CTFont 取得 FontID，验证字体面、可变轴、合成样式和位图。不能只按字体名重建 |
 | 图片、渐变、表格、普通固定页 | ImageID、drawImage、Brush、clip、concat、draw(child) | 可表达基础操作。按布局片段顺序记录，优先复用子列表。finish 前固定资源，不能在同步资源回调中等待异步读取 |
 | SVG 图层、蒙版、滤镜和 CSS 阴影 | LayerOptions、MaskID、线性和径向等画刷 | 可表达的混合与蒙版需核对色彩及组语义。V1 没有通用滤镜图，也不能直接描述任意双圆焦点渐变。可隔离且分辨率足够时先离屏生成图片，涉及背景采样或无法保证等价时整页使用系统路径 |
 | 跨章续排、选区、朗读和无障碍 | GlyphCluster、CaretStop、run ID，宿主自有交互映射 | 单一 chapterID 和范围无法表达续排。每个片段保存书脊条目、源范围、变换、裁剪、插入点和文档阅读顺序。纯图片页不制造文字范围。MVG 不保存 CFI |
@@ -668,10 +726,10 @@ import SwiftEBook
 import SwiftMVG
 
 public protocol EBookPageRecording: Sendable {
-    func makePage(_ snapshot: any EBookRenderSnapshot) async throws -> any MVGPage
+    func makePage(_ snapshot: any EBookPageSnapshot) async throws -> any MVGPage
 }
 
-public func compilePage(_ snapshot: any EBookRenderSnapshot,
+public func compilePage(_ snapshot: any EBookPageSnapshot,
                         adapter: any EBookPageRecording,
                         renderer: any MVGRendering) async throws -> CompiledScene {
     let page = try await adapter.makePage(snapshot)
@@ -680,10 +738,77 @@ public func compilePage(_ snapshot: any EBookRenderSnapshot,
 }
 ```
 
-1. 布局在自己的隔离域内提取 CTFrame、CTLine 和 CTRun 的不可变数据。CoreTextLayoutAdapter 本身没有 Sendable 要求，不跨任务传递。以页面逻辑点为统一空间，视口裁剪、列及双页偏移进入宿主变换，命中走逆变换。只在一次明确的坐标转换中处理 Core Text 的 Y 轴。
+1. 每次打开按 scope 分配 CoreTextFontBridge，由包内布局集成层在提取前接入。基础模块不导入 SwiftMVG，集成层只向布局请求同步访问实际 run，快照保留不可变字形和资源租约。若使用已发布的旧快照且无法恢复实际字体，回退系统路径。布局在自己的隔离域内提取 CTFrame、CTLine 和 CTRun 的不可变数据。CoreTextLayoutAdapter 本身没有 Sendable 要求，不跨任务传递。以页面逻辑点为统一空间，视口裁剪、列及双页偏移进入宿主变换，命中走逆变换。只在一次明确的坐标转换中处理 Core Text 的 Y 轴。
 2. 普通页按背景及浮图、选区与高亮、正文及附件、跨栏图、注音搜索结果分段。表格先画背景网格，再画高亮和单元格正文。固定页按原始图层与 SVG、变形后选区、搜索结果顺序。动态层应插入原绘制位置。禁止直接把所有高亮盖在正文上。compilePage 录制完整快照，内部按静态和动态片段复用。
 3. 对页面 ID、文档修订、layout、appearance 和 overlay 做发布校验。静态缓存键不含 overlay。选区变化只更新旧范围与新范围的联合脏区。卷页锁定起止快照，取消或重排后丢弃迟到结果。画面、命中映射和无障碍数据同代替换。
 4. 区分不可表达效果、资源或字体缺失、预算不足和 GPU 失败。记录原因、页类型和回退次数。无效资源及缺字禁止静默跳过。可恢复故障按 V1 有限重试，取消不触发重试。无法完整呈现时保留上一帧，切换同一布局的完整系统绘制结果。若两条路径都失败则报告错误。
+
+### 4.1 统一渲染入口
+
+EBookRenderer 提供独立的协调入口。宿主注入一个必需的系统绘制操作和可选的 MVG 操作，共用同一快照及输出类型。没有 MVG 依赖时可以单独使用。每次调用对应一个完整显示单元。下列方法只返回可供发布的结果，发布权属于宿主。
+
+```swift
+// Module: EBookRenderer
+import SwiftEBook
+
+public enum EBookFallbackReason: Error, Sendable {
+    case unsupported, missingResource, budget, gpu
+}
+
+public enum EBookRenderPath: Sendable {
+    case system, mvg, fallback(EBookFallbackReason)
+}
+
+public typealias EBookDrawOperation<Output: Sendable> =
+    @Sendable (any EBookPageSnapshot) async throws -> Output
+
+public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
+    private let system: EBookDrawOperation<Output>
+    private let mvg: EBookDrawOperation<Output>?
+
+    public init(system: @escaping EBookDrawOperation<Output>,
+                mvg: EBookDrawOperation<Output>? = nil) {
+        self.system = system
+        self.mvg = mvg
+    }
+
+    public func render(_ snapshot: any EBookPageSnapshot) async throws
+        -> (output: Output, path: EBookRenderPath) {
+        try Task.checkCancellation()
+        var path = EBookRenderPath.system
+        if let mvg {
+            do {
+                let result = try await mvg(snapshot)
+                try Task.checkCancellation()
+                return (result, .mvg)
+            } catch let reason as EBookFallbackReason {
+                try Task.checkCancellation()
+                path = .fallback(reason)
+            }
+        }
+        let result = try await system(snapshot)
+        try Task.checkCancellation()
+        return (result, path)
+    }
+}
+```
+
+仅适配层把明确可恢复的错误转换为 EBookFallbackReason。无法等价表达、字体或图像不可用、预算耗尽和 GPU 提交失败分别映射到四个原因。设备不匹配、无效几何、过期结果、取消与命令缓冲区违约直接向上传递。MVG 内部容量重试受 maxRetries 限制，统一入口只允许整页回退一次。系统失败保持上一完整帧并报告。后端不能直接发布。系统操作在任务内创建并使用 CGContext，输出独立的不可变图像或资源租约。MVG 操作只能在 GPU 票据成功后返回，取消后已提交资源仍由票据保护到终态。
+
+### 4.2 缓存、调度与发布
+
+| 所有者 | 缓存及回收边界 |
+| --- | --- |
+| SwiftEBook | 每次打开的章节、样式、布局、交互和快照依赖。关闭时拒绝新任务，已签发的快照保留读取租约 |
+| EBookSystemRenderer | 上下文内的中间绘制资源，用完释放，不保存最终页面 |
+| EBookMVGRenderer | 按资源域、布局和片段复用静态子列表，动态标记另录，根列表保留实际顺序 |
+| SwiftMVG | 编译场景、图集、设备资源和在途票据。启用上层缓存时关闭内部完成纹理缓存 |
+| EBookRenderer | 组合层按窗口协调可见、相邻和后台请求，管理最终输出缓存及分项预算。协调器本身无状态，缓存和统计由注入操作共享的会话持有 |
+| Synomancer | 接收结果租约，按窗口和显示槽发布。仅保留当前画面和动画需要的租约 |
+
+最终输出键还需包含实际后端、有效颜色、纸张填充、动态标记内容或窗口内代次、裁切与变换、画布尺寸、设备、像素格式和抗锯齿模式。系统回退结果不能计为 MVG 命中。脏区是更新范围，合成前核验底图来源。相同不可变请求共享任务，最后一个等待者退出才取消，后台预取不得挤占可见页名额。分配按实际存储唯一记账，共享租约不重复计费，峰值取同一时刻各活跃分配之和。压力下先撤预取，再逐出无租约结果，仍不足时报告预算错误。记录分层字节、命中、等待、回退原因及提交到实际呈现时间。
+
+每个窗口的每个显示槽维护独立请求令牌。发布时在同一宿主隔离域内同时校验最新令牌、会话、页面、内容、布局、外观、标记和视口。仅成功结果可连同交互及无障碍映射原子替换。换向或关闭使旧令牌失效。并发预取只能填充缓存，不能替换前台。
 
 ## 5. 迁移次序与验收
 
@@ -694,7 +819,7 @@ public func compilePage(_ snapshot: any EBookRenderSnapshot,
 | 一 | 抽取 PublicationCore、EPUBCore、KindleCore 和文件访问边界 | 正常样本的书脊顺序、元数据、导航目标、资源字节及 CFI 节点定位一致。损坏 ZIP、CRC 错误、受保护内容、越界路径和超限输入得到预期错误。PDF、KF8 解压回归通过 |
 | 二 | 接入 KindleKF8、KindleMOBI，抽取共享标记、CSS、章节与缓存 | 对照逻辑文本、计算样式、资源解析和 CFI 往返。并发读取同一章节只解析一次。取消一个请求不影响其他请求，关闭时无悬挂等待者。相同路径替换文件不得命中旧修订 |
 | 三 | 抽取 EBookLayout | 同系统、字体、尺寸和配置下逐页比较断行、每个片段的书脊及 UTF-16 边界，要求完全一致。无跳字、重复或空白占位误选。固定页、插图续排和表格命中误差不超过 1 个设备像素 |
-| 四 | 宿主接入 SwiftEBook 和 EBookSystemRenderer | 原阅读位置、旧书签、高亮笔记和 Handoff 双向往返均恢复相同原文。横竖屏切换、从左页重开、连续滚动、卷页取消和多窗口不串页。EPUB、KF8、MOBI6 及 PDF 共享依赖回归全部通过 |
+| 四 | 宿主接入 SwiftEBook、EBookRenderer 和 EBookSystemRenderer | 原阅读位置、旧书签、高亮笔记和 Handoff 双向往返均恢复相同原文。横竖屏切换、从左页重开、连续滚动、卷页取消和多窗口不串页。EPUB、KF8、MOBI6 及 PDF 共享依赖回归全部通过 |
 | 五 | 引入 EBookMVGRenderer，按页面能力对照 | 同一页面只布局一次。普通正文、图片和表格样例强制走 MVG，回退不得计为成功。固定版式按能力清单逐项验证。页界与命中不变，无缺字、错色、图层错序或页角漂移。已知不支持的样例必须走预期回退且记录原因 |
 | 六 | 性能、内存和上线 | 两平台分别通过下列门槛后才调整对应页面类型的默认路径。未达标类型保留系统绘制。保留宿主开关，可独立撤回 MVG 或包接入 |
 
@@ -711,14 +836,18 @@ public func compilePage(_ snapshot: any EBookRenderSnapshot,
 
 ## 6. 版本与冻结验证
 
-**更名迁移**　本次在首个包发布前重新冻结模块名。使用旧稿的调用方需同步更新产品依赖、import 和模块限定名，系统绘制使用 EBookSystemRenderer，矢量绘制使用 EBookMVGRenderer。协议、默认类型、方法签名与 Locator V1 编码保持不变，不提供旧模块别名。
+**快照迁移**　此次首发前修订将原绘制快照协议统一命名为 EBookPageSnapshot。旧稿调用方与遵循者必须同步替换类型名，不提供兼容别名。它代表完整显示单元，保留 request、interaction 和 pageToViewport。新增的书叶协议与字体桥接为可选细化，原 Locator 数据无需迁移。
+
+**更名迁移**　本次在首个包发布前重新冻结模块名。使用旧稿的调用方需同步更新产品依赖、import 和模块限定名，系统绘制使用 EBookSystemRenderer，矢量绘制使用 EBookMVGRenderer。两个后端的产品更名本身不改变绘制行为与 Locator V1 编码，不提供旧模块别名。
 
 **兼容策略**　V1 保证源码和 Locator V1 读写兼容，未承诺二进制 ABI。公开类型与成员、参数标签和默认行为、协议实现方义务、坐标和资源所有权均受保护。新增能力优先使用独立细化协议或带默认实现的扩展。会破坏既有调用、穷举分支或第三方遵循关系的变更需要新主版本与迁移说明。持久化结构升级必须保留旧版读取器和迁移样本。SwiftMVG V1 仍按其独立基线演进。
 
-**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，包含标明所属模块的首行注释，保留块尾换行，以一个 LF 连接。SHA-256 为 `f894ea15fef4d948100bf3c873e232f540da87a0aba08441b8d1e7c6a13df556`。文本变化需复核，不能以更新指纹代替兼容性审查。
+**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，包含标明所属模块的首行注释，保留块尾换行，以一个 LF 连接。SHA-256 为 `b9c99427ad05cbd1dde2548c1daa834fb9f409335f02779a3e3c127917f7682f`。文本变化需复核，不能以更新指纹代替兼容性审查。
 
-**复核方法**　在仓库根目录运行 `python3 Tests/verify-swiftebook-v1.py`。使用 Swift 6 分别编译基础模块、系统绘制协议和对接冻结 SwiftMVG 声明的桥接模块。外部客户端验证两端调用，macOS 另执行定位、范围、预算和请求反例。检查使用提取的声明和测试替身，未安装应用。默认实现的具体类型及入口须在实现落地时以相同客户端验收。
+**复核方法**　在仓库根目录运行 `python3 Tests/verify-swiftebook-v1.py`。使用 Swift 6 分别编译基础模块、统一协调入口、系统绘制协议和对接冻结 SwiftMVG 声明的桥接模块。外部客户端验证两端调用，macOS 另执行定位、范围、预算和请求反例。检查使用提取的声明和测试替身，未安装应用。默认实现的具体类型及入口须在实现落地时以相同客户端验收。
 
-**冻结验证记录**　Swift 6 严格编译通过，警告视为错误。arm64 macOS 14 和 iOS 17 两个目标均通过基础模块、单独导入系统后端、单独导入 MVG 后端和同时导入两个后端的外部客户端类型检查，覆盖单章和跨章分页、快照准备及两条绘制接口。macOS 运行验证通过，覆盖固定 JSON 样本、5 组定位往返、4 组非法构造、6 组非法解码、跨章范围往返与 4 组非法范围、非法预算、双章节标记以及过期布局、无限裁切和零缩放。
+**基线复核**　与上一稿的六段声明逐一比对，除快照协议改名及其引用、EBookRenderOptions 新增可选 targetSize 外，既有声明不变。新增两个声明块分别覆盖显示单元与视口、统一协调入口。旧稿中的快照类型名不保留别名。
+
+**冻结验证记录**　Swift 6 严格编译通过，警告视为错误。arm64 macOS 14 和 iOS 17 两个目标均通过基础模块、单独导入系统后端、单独导入 MVG 后端和同时导入两个后端的外部客户端类型检查，覆盖单章和跨章分页、快照准备及两条绘制接口。macOS 运行验证通过，覆盖固定 JSON 样本、5 组定位往返、4 组非法构造、6 组非法解码、跨章范围往返与 4 组非法范围、非法预算、双章节标记以及过期布局、无限裁切和零缩放。新增测试覆盖 RTL 双叶内的跨章续排片段、图片叶、三种拟合模式、聚焦、逆变换与像素平移、空目标、像素尺寸溢出和越界聚焦。使用测试操作验证系统直达、MVG 成功、预算回退、过期拒绝和回退前取消。两端均编译宿主示例和从快照到 Metal 编码票据的调用，未提交 GPU 工作。
 
 **实施门槛**　三套真实适配器、旧记录迁移、章节换代与并发、资源回收、真实字体和 SVG 差异、Metal 输出及真机性能仍按第 5 节逐项验收。未达标时保留宿主原路径。任何实现缺口都不能靠静默丢弃定位、图层或交互数据规避。

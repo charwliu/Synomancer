@@ -1,12 +1,12 @@
 # SwiftMVG V1 绘制与渲染接口设计
 
-**状态**　SwiftMVG V1 源代码接口已冻结。当前可用 API 见 [README](README.md)。第一至三阶段按契约交付，尚未切换 PDF 或 EPUB 阅读路径。
+**状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一至三阶段按契约交付，尚未切换 PDF 或 EPUB 阅读路径。
 
 **版本边界**　第 2 至 5 节及第 7 节的 Swift 声明、坐标与文字语义、资源所有权、错误与提交规则构成 V1。第 6 节是宿主适配示例。内部存储、Target 拆分、性能调优参数、第四至七阶段的格式功能和应用策略允许独立演进。破坏调用方或协议实现方兼容性的改动需要新的主版本和迁移说明。新增可选能力使用独立细化协议或带默认实现的扩展。
 
-**冻结验证**　用 Swift 6 分别为 arm64 macOS 14 和 iOS 17 编译声明模块，并从模块外检查绘制、文字布局、宿主适配和异步提交调用。两端均拒绝外部直接构造 DisplayList、CompiledScene、PreparedScene、RenderedTile 和 EncodedRender。第 9 节的渲染与性能验收随实现分阶段执行。
+**冻结验证**　原八段冻结声明保持不变，第 7 节增加可选 CoreTextFontBridge。使用 Swift 6 为 arm64 macOS 14 和 iOS 17 编译声明模块，外部客户端核对字体提取与记录器共享资源、宿主页面快照及 compile、prepare、encode 的调用。两端均拒绝外部直接构造 DisplayList、CompiledScene、PreparedScene、RenderedTile 和 EncodedRender。第 9 节的渲染与性能验收随实现分阶段执行。
 
-**接口文本基线**　按文档顺序提取第 2 至 5 节及第 7 节的八个 Swift 代码块，去掉围栏，保留各块末尾换行，以单个 LF 连接。UTF-8、LF 文本的 SHA-256 为 `a3083357dd0b673907d647c5f956c1572a4bfbcb3f26fb5038ce83c9de9f3462`。文本变化时需复核兼容性，示例内部存储方式不属于公开接口。
+**接口文本基线**　按文档顺序提取第 2 至 5 节及第 7 节的九个 Swift 代码块，去掉围栏，保留各块末尾换行，以单个 LF 连接。UTF-8、LF 文本的 SHA-256 为 `7a779607df4901ef92c82b22017ce521ed4e942b6fda8c0704545fa7b11d4deb`。文本变化时需复核兼容性，示例内部存储方式不属于公开接口。
 
 **目标**　SVG、PDF 和 EPUB 共用绘制列表、文字资源、Metal 栅格化和呈现能力。EPUB 继续由阅读器解释 XHTML/CSS、排版和分页。每份布局只记录一次静态内容，选区和朗读跟随只更新受影响的动态内容。固定版式可以直接缩放，可重排章节在可用行宽等排版条件改变时重新布局。
 
@@ -527,42 +527,33 @@ prepare 按设备、实际字体、字号、像素相位及目标变换选择资
 
 ### EPUB 页面快照和交互
 
-[EBookLayout](../../Applications/Synomancer/Reader/EBookLayout.swift) 保留断行、分页、列布局、表格、注音和命中几何。[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 负责视口裁切、手势及卷页快照。[EBookFixedPage](../../Applications/Synomancer/Reader/EBookFixedPage.swift) 保留固定页的变换、路径文字、嵌入图片和可访问性信息。适配器消费这些布局结果，输出以下阅读器侧快照。该类型不进入 SwiftMVG 公共产品。
+以下宿主示例使用 [SwiftEBook 的显示单元](../SwiftEBook/DESIGN.md)。当前布局与固定页分别由 [EBookLayout](../../Applications/Synomancer/Reader/EBookLayout.swift) 和 [EBookFixedPage](../../Applications/Synomancer/Reader/EBookFixedPage.swift) 生成，[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 处理手势和卷页。示例独立编译，SwiftMVG 无需导入 SwiftEBook。
 
 ```swift
-public struct PageRevision: Hashable, Sendable {
-    public let layout: UInt64
-    public let appearance: UInt64
-    public let overlay: UInt64
+import SwiftEBook
+import SwiftMVG
+import Foundation
+
+struct TextCluster: Sendable {
+    let span: EBookSpan
+    let runID: UUID
+    let glyphRange: Range<Int>
+    let hitBounds: CGRect
 }
 
-public struct TextCluster: Sendable {
-    public let sourceUTF16: Range<Int>
-    public let runID: UUID
-    public let glyphRange: Range<Int>
-    public let hitBounds: CGRect
-}
-
-public protocol InteractionMap: Sendable {
-    var clusters: [TextCluster] { get }
-    func sourceOffset(at pagePoint: CGPoint) -> Int?
-    func selectionRects(for sourceUTF16: Range<Int>) -> [CGRect]
-    func hitIDs(at pagePoint: CGPoint) -> [UUID]
-}
-
-public struct ReaderPageSnapshot: Sendable {
-    public let chapterID: String
-    public let sourceUTF16: Range<Int>
-    public let revision: PageRevision
-    public let displayList: DisplayList
-    public let interactionMap: any InteractionMap
+struct ReaderPageSnapshot: Sendable {
+    let snapshot: any EBookPageSnapshot
+    let displayList: DisplayList
+    let links: [TextCluster]
+    var spans: [EBookSpan] { snapshot.request.page.spans }
+    var interactionMap: any EBookInteractionMap { snapshot.interaction }
 }
 ```
 
-- 快照隶属书籍会话和内容修订。以章节内 UTF-16 半开区间衔接现有 NSRange，保存与 EPUB CFI、锚点及原文范围的映射。页码只用于当前布局。重新分页后按阅读锚点定位，双页的左右页各持有自己的快照。
+- 一次 EBookPage 对应一个完整显示单元、一份快照和一份根列表。左右叶可分别录制子列表，原子发布同一显示单元。按 EBookDisplayUnit.readingLeaves 读取逐叶锚点与片段。跨章时每个 EBookSpan 保留书脊下标和章节内 UTF-16 半开范围。图片叶无需伪造文字。链接、朗读与书签沿用格式层的原文定位。
 - TextCluster.runID 引用同一布局快照中的 GlyphRun.id，glyphRange 为该 run 内的字形下标半开区间。仅更新高亮时保留 run ID。重排后重新建立映射，持久化书签使用原文锚点。
 - 字符、字形和视觉顺序可能是多对多关系。一个簇可跨多个 run，用多条映射记录。连字、组合符号、双向文本、注音、合字、附件和合成断字符由排版层维护源位置与插入点。选择和朗读不能根据图集像素或字形数组下标反推原文。
-- hitBounds 用于粗筛。链接、脚注、图片、笔记与高亮按原有变换和裁剪精确命中，必要时保留路径几何。无障碍阅读顺序来自文档。页面坐标转屏幕坐标时统一应用 viewportCrop、列及双页偏移，命中走逆变换。不可将依赖主线程的视图对象放进 Sendable 快照。
+- hitBounds 用于粗筛。链接、脚注、图片、笔记与高亮按原有变换和裁剪精确命中，必要时保留路径几何。无障碍阅读顺序来自文档。页面坐标转屏幕坐标时只应用一次 pageToViewport 和窗口偏移，列和双页偏移已在页面几何中，命中走逆变换。不可将依赖主线程的视图对象放进 Sendable 快照。
 - 呈现时原子替换同一布局修订的画面与交互映射。布局变化前继续使用上一份完整快照。卷页动画固定起止快照，页眉、工具栏和页角书签留在阅读器视图层。取消翻页或窗口尺寸变化后丢弃过期结果。
 
 | 页面 | 现有绘制顺序，按片段保留 |
@@ -575,7 +566,9 @@ public struct ReaderPageSnapshot: Sendable {
 
 ### 共享呈现的范围
 
-PDF 和 EPUB 可共享预算管理、在途任务去重、前后向预渲染、纹理池、提交票据和显示统计。队列按会话与窗口隔离，按实际分配统一记账。PDF 保留按视口预测瓦片的策略。EPUB 按阅读方向预取相邻完整页或双页组合，连续模式可复用局部请求。卷页、窗口工具栏、PDFKit 交互和 Handoff 继续由应用管理。
+电子书由 EBookRenderer 组合层统一管理完成输出，SwiftMVG 保留编译和在途资源。显示单元内任一子任务失败均不得发布部分书叶。页面局部点经 pageToViewport 转为视口点，再乘一次设备比例得到 pageToPixels。命中使用相反顺序。详见 [SwiftEBook 统一入口](../SwiftEBook/DESIGN.md)。
+
+PDF 和 EPUB 可共享预算管理、在途任务去重、前后向预渲染、纹理池、提交票据和显示统计。队列按会话与窗口隔离，按实际分配统一记账。PDF 保留按视口预测瓦片的策略。EPUB 按阅读方向预取相邻完整显示单元，连续模式可复用局部请求。卷页、窗口工具栏、PDFKit 交互和 Handoff 继续由应用管理。
 
 ## 7. MVGText 和 Core Text 的边界
 
@@ -848,6 +841,19 @@ public protocol CoreTextLayoutAdapter {
 
 CoreTextFontProvider、CoreTextShaper 和 CoreTextLayoutEngine 首先实现系统后端。普通样式文本允许排版器在断行后按上下文重新塑形。EPUB 已有分页时只用提取适配器，逐 run 读取实际字体、字形、位置、推进量、文本矩阵、方向和源字符串索引。保留原有行原点和裁剪。横中横、竖排、Ruby、上标、下标和路径文字按各自变换录制。附件占位符由图片或公式片段绘制。下划线、波浪线、删除线、强调符号及阴影由布局输出的装饰几何独立绘制。精确源区间和插入点由阅读器适配器同步导出，不能仅依赖 TextLine 的整体范围。
 
+### 实际字体桥接
+
+```swift
+public protocol CoreTextFontBridge: FontProvider, MVGResources {
+    func fontID(for actualFont: CTFont) throws -> FontID
+    func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter
+}
+```
+
+这是可选细化协议，原有 FontProvider、MVGResources 与 CoreTextLayoutAdapter 保持原签名。逻辑上由 MVGCoreText 的集成层实现，依赖字体与资源协议，不能让 MVGFont 反向导入绘制层。每次打开分配独立 scopeID。同一桥接对象生成提取器并作为 MVGRecording 的 resources。提取器在布局任务内同步读取每个 CTRun 的实际 CTFont，调用 fontID(for:)。禁止跨隔离域传递行、框或延迟回读这些对象。
+
+身份包含作用域、字体数据版本、面索引、有效可变轴、合成样式及影响轮廓的矩阵与光学尺寸。字号与定位按 GlyphRun 约定应用一次。相同实例稳定复用，回退字体逐 run 解析。注册阶段无法确认字体身份抛 invalidResource，缺少轮廓及可用位图抛 missingGlyph。彩色字形必须保留颜色与位图比例。finish 固定被引用字体及其数据的不可变租约，关闭文档后仍能按 ID 生成轮廓与位图。跨书拒绝解析其他作用域的 ID。无桥接能力时，适配器须证明等价或回到同一快照的系统绘制。
+
 ### 字形策略
 
 | 策略 | 适用条件和约束 |
@@ -902,6 +908,9 @@ CoreTextFontProvider、CoreTextShaper 和 CoreTextLayoutEngine 首先实现系�
 呈现目标用于第七阶段。120 Hz 的周期约为 8.33 ms，60 Hz 约为 16.67 ms。单页冷栅格化另行报告耗时和吞吐量，不能把 8.33 ms 当成每张复杂页面的硬上限。同步报告每秒滚动的屏幕高度、预取命中率与资源配置，避免靠降低滚速掩盖退化。
 
 ### EPUB 和文字专项验收
+
+- 使用跨章双叶、RTL 反序叶、图片叶和同章跨叶样例，按书脊与 UTF-16 区间验证命中。坐标往返误差不超过 0.01 逻辑点。不同书籍注册同名字体、不同轴和系统回退字体，核验 run 与资源 ID、彩色字形及关书后重放。正文不重新塑形。
+- 以 [联合验证脚本](../../Tests/verify-swiftebook-v1.py) 编译宿主示例、桥接协议和外部调用。脚本只验证声明衔接。真实字形轮廓、像素与 GPU 票据仍需实现后验收。
 
 - 一、二阶段用合成 GlyphRun 和页面片段验证。切换抗锯齿和文字策略后位置不变。替换选区或朗读片段时静态子列表 ID 和排版次数保持不变。第二阶段另验证可独立合成且缓存命中的正文不重复编码，依赖背景的混合组按需重放。多次放置同一子列表时各自裁剪正确。
 - 第三阶段在同一设备、字体版本、页面尺寸和缩放下对照 CTLineDraw 与新输出。覆盖中英文、阿拉伯文、连字、组合符、字体回退、竖排、横中横、Ruby、Emoji 和小字号正文。逐项核对字形位置、基线和缺字。强制图集淘汰与三帧在途，确认无槽位串用。

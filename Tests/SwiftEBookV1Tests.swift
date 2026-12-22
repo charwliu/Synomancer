@@ -6,7 +6,7 @@ import SwiftEBook
 #if CHECK_SYSTEM
 import EBookSystemRenderer
 
-func checkSystem(_ snapshot: any EBookRenderSnapshot, in context: CGContext,
+func checkSystem(_ snapshot: any EBookPageSnapshot, in context: CGContext,
                  system: any EBookPageDrawing) throws {
     try system.draw(snapshot, in: context)
 }
@@ -15,8 +15,38 @@ func checkSystem(_ snapshot: any EBookRenderSnapshot, in context: CGContext,
 #if CHECK_MVG
 import EBookMVGRenderer
 import SwiftMVG
+import CoreText
+import Metal
 
-func checkMVG(_ snapshot: any EBookRenderSnapshot, adapter: any EBookPageRecording,
+func checkEncodedPage(_ snapshot: any EBookPageSnapshot, adapter: any EBookPageRecording,
+                      renderer: any MVGMetalRendering, texture: any MTLTexture,
+                      buffer: any MTLCommandBuffer) async throws -> EncodedRender {
+    let compiled = try await compilePage(snapshot, adapter: adapter, renderer: renderer)
+    let size = snapshot.request.viewportSize
+    let density = snapshot.request.options.viewport.pixelsPerPoint
+    guard let width = Int(exactly: ceil(size.width * density)), width > 0,
+          let height = Int(exactly: ceil(size.height * density)), height > 0
+    else { throw EBookError.invalidConfiguration }
+    let canvas = PixelRect(x: 0, y: 0, width: width, height: height)
+    let pixels = snapshot.pageToViewport.concatenating(
+        CGAffineTransform(scaleX: density, y: density))
+    let options = RenderOptions(canvas: canvas, pageToPixels: pixels, region: canvas)
+    let prepared = try await renderer.prepare(compiled, options: options)
+    return try renderer.encode(prepared, into: texture, commandBuffer: buffer)
+}
+
+func checkFontBridge<Recorder: MVGRecording>(_ bridge: any CoreTextFontBridge,
+                                            font: CTFont, line: CTLine, bounds: CGRect,
+                                            recorder: Recorder.Type) throws {
+    let actual = try bridge.fontID(for: font)
+    _ = try bridge.metrics(for: actual)
+    let adapter = try bridge.makeLayoutAdapter()
+    let runs = try adapter.extract(line, lineToUser: .identity).shaped.runs
+    for run in runs { _ = try bridge.metrics(for: run.font) }
+    _ = try recorder.init(bounds: bounds, resources: bridge)
+}
+
+func checkMVG(_ snapshot: any EBookPageSnapshot, adapter: any EBookPageRecording,
               renderer: any MVGRendering) async throws {
     _ = try await compilePage(snapshot, adapter: adapter, renderer: renderer)
 }
@@ -61,17 +91,71 @@ func checkReader<Opening: EBookOpening>(_ reader: Opening.Type, file: URL,
     await book.close()
 }
 
-private struct Page: EBookPage, EBookInteractionMap {
+#if CHECK_COORDINATOR
+import EBookRenderer
+
+private struct Snapshot: EBookPageSnapshot {
+    let request: EBookRenderRequest
+    var interaction: any EBookInteractionMap { request.page.interaction }
+    let pageToViewport: CGAffineTransform
+}
+
+private func checkRouting(_ request: EBookRenderRequest) async throws {
+    let snapshot = Snapshot(request: request, pageToViewport: try request.viewportTransform())
+    let system: EBookDrawOperation<UUID> = { $0.request.page.id }
+    let unused: EBookDrawOperation<UUID> = { _ in fatalError("Unexpected system fallback") }
+    let direct = try await EBookRenderCoordinator(system: system).render(snapshot)
+    guard case .system = direct.path else { fatalError("Expected system path") }
+    let success = try await EBookRenderCoordinator(system: unused, mvg: system).render(snapshot)
+    guard case .mvg = success.path else { fatalError("Expected MVG") }
+    let fallback = try await EBookRenderCoordinator(system: system, mvg: { _ in
+        throw EBookFallbackReason.budget
+    }).render(snapshot)
+    guard case .fallback(.budget) = fallback.path else { fatalError("Expected budget fallback") }
+    precondition([direct.output, success.output, fallback.output].allSatisfy { $0 == request.page.id })
+    do {
+        _ = try await EBookRenderCoordinator(system: unused, mvg: { _ in
+            throw EBookError.staleRevision
+        }).render(snapshot)
+        fatalError("Stale output accepted")
+    } catch EBookError.staleRevision {}
+    do {
+        _ = try await EBookRenderCoordinator(system: unused, mvg: { _ in
+            throw CancellationError()
+        }).render(snapshot)
+        fatalError("Cancellation ignored")
+    } catch is CancellationError {}
+    let task = Task {
+        try await EBookRenderCoordinator(system: unused, mvg: { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw EBookFallbackReason.gpu
+        }).render(snapshot)
+    }
+    do {
+        _ = try await task.value
+        fatalError("Cancellation before fallback ignored")
+    } catch is CancellationError {}
+}
+#endif
+
+private struct Leaf: EBookLeaf {
+    let bounds: CGRect
+    let anchor: EBookLocator
+    let spans: [EBookSpan]
+}
+
+private struct Page: EBookDisplayUnit, EBookInteractionMap {
     let id = UUID()
     let sessionID = UUID()
     let layoutID = UUID()
     let contentRevision = "r"
     let bounds = CGRect(x: 0, y: 0, width: 400, height: 600)
-    let spans = [EBookSpan(spine: 0, utf16: 10..<20), EBookSpan(spine: 1, utf16: 0..<4)]
+    let readingLeaves: [any EBookLeaf]
+    var spans: [EBookSpan] { readingLeaves.flatMap { $0.spans } }
     var interaction: any EBookInteractionMap { self }
     var clusters: [any EBookTextCluster] { [] }
     var accessibility: [any EBookAccessibilityElement] { [] }
-    var leaves: [any EBookBookmarkLeaf] { [] }
+    var leaves: [any EBookBookmarkLeaf] { readingLeaves }
     func hits(at point: CGPoint) -> [EBookHitResult] { [] }
     func caret(at point: CGPoint) -> EBookCaret? { nil }
     func selectionRects(for span: EBookSpan) -> [CGRect] { [] }
@@ -90,7 +174,7 @@ enum ContractChecks {
         }
     }
 
-    static func main() throws {
+    static func main() async throws {
         let samples: [(EBookRendition, EBookSourcePoint?)] = [
             (.epub, .epub(cfi: "epubcfi(/6/4!/4/2:8)", fragment: "intro")),
             (.kf8, .kf8(originalByte: 203, fragmentID: nil, byteInPart: 1)),
@@ -149,18 +233,70 @@ enum ContractChecks {
         let reversed = try encoder.encode(["start": last, "end": first])
         reject(.invalidLocator) { _ = try decoder.decode(EBookRange.self, from: reversed) }
         reject(.invalidConfiguration) { _ = try EBookBudget(bytes: 0, maxInFlight: 1) }
-        let page = Page()
+        let page = Page(readingLeaves: [
+            Leaf(bounds: CGRect(x: 0, y: 0, width: 400, height: 600), anchor: first,
+                 spans: [EBookSpan(spine: 0, utf16: 8..<20), EBookSpan(spine: 1, utf16: 0..<4)])
+        ])
         let rev = EBookRevision(content: "r", layout: page.layoutID, appearance: 1, overlay: 2)
         var options = EBookRenderOptions(viewport: .init(crop: page.bounds))
         let marks = page.spans.map { EBookOverlay(id: UUID(), kind: .speech, geometry: .text($0), rgba: 0xFFDD0080) }
         let request = try EBookRenderRequest(page: page, revision: rev, options: options, overlays: marks)
         precondition(request.overlays.count == 2)
-        reject(.staleRevision) { _ = try EBookRenderRequest(page: Page(), revision: rev, options: options) }
+        let unrelated = Page(readingLeaves: page.readingLeaves)
+        reject(.staleRevision) { _ = try EBookRenderRequest(page: unrelated, revision: rev, options: options) }
         options.viewport.crop.size.width = .infinity
         reject(.invalidConfiguration) { _ = try EBookRenderRequest(page: page, revision: rev, options: options) }
         options.viewport.crop = page.bounds
         options.viewport.zoom = 0
         reject(.invalidConfiguration) { _ = try EBookRenderRequest(page: page, revision: rev, options: options) }
+        // RTL spread. Chapter 1 starts on the right leaf and continues on the left.
+        let spread = Page(readingLeaves: [
+            Leaf(bounds: CGRect(x: 200, y: 0, width: 200, height: 600), anchor: first,
+                 spans: [EBookSpan(spine: 0, utf16: 8..<20), EBookSpan(spine: 1, utf16: 0..<4)]),
+            Leaf(bounds: CGRect(x: 0, y: 0, width: 200, height: 600),
+                 anchor: try EBookLocator(revision: "r", rendition: .epub, spineID: "b",
+                                          location: .text(spine: 1, utf16: 4, affinity: .downstream)),
+                 spans: [EBookSpan(spine: 1, utf16: 4..<10)])
+        ])
+        precondition(spread.spans.map(\.spine) == [0, 1, 1])
+        precondition(spread.interaction.leaves.map(\.anchor.spineID) == ["a", "b"])
+        let image = Page(readingLeaves: [Leaf(bounds: page.bounds, anchor: locators[4], spans: [])])
+        precondition(image.spans.isEmpty && image.interaction.leaves.count == 1)
+
+        var viewport = EBookRenderOptions(viewport: .init(crop: page.bounds))
+        viewport.targetSize = CGSize(width: 800, height: 600)
+        func transform() throws -> CGAffineTransform {
+            try EBookRenderRequest(page: page, revision: rev, options: viewport).viewportTransform()
+        }
+        let fit = try transform()
+        precondition(fit.a == 1 && fit.tx == 200 && fit.ty == 0)
+        viewport.viewport.fit = .width
+        viewport.viewport.crop = CGRect(x: 50, y: 20, width: 200, height: 300)
+        viewport.viewport.pixelsPerPoint = 2
+        let width = try transform()
+        precondition(width.a == 4 && width.tx == -200 && width.ty == -80)
+        let pixels = width.concatenating(CGAffineTransform(scaleX: 2, y: 2))
+        precondition(pixels.a == 8 && pixels.tx == -400 && pixels.ty == -160)
+        viewport.viewport.fit = .actualSize
+        viewport.viewport.zoom = 1.5
+        viewport.viewport.focusedRegion = CGRect(x: 100, y: 100, width: 40, height: 20)
+        let actual = try transform()
+        let point = CGPoint(x: 120, y: 110)
+        let center = point.applying(actual)
+        precondition(actual.a == 1.5 && center == CGPoint(x: 400, y: 300))
+        let restored = center.applying(actual.inverted())
+        precondition(hypot(restored.x - point.x, restored.y - point.y) < 0.01)
+        viewport.viewport.focusedRegion = CGRect(x: 500, y: 700, width: 10, height: 10)
+        reject(.invalidConfiguration) { _ = try transform() }
+        viewport.viewport.focusedRegion = nil
+        viewport.targetSize = CGSize(width: CGFloat(Int.max / 2), height: 600)
+        reject(.invalidConfiguration) { _ = try transform() }
+        viewport.targetSize = .zero
+        reject(.invalidConfiguration) { _ = try transform() }
+        #if CHECK_COORDINATOR
+        try await checkRouting(request)
+        #endif
+        print("Display units, viewport geometry and renderer routing checks passed")
         print("Locator, range, budget and render request checks passed")
     }
 }
