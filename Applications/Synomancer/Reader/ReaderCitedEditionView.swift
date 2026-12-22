@@ -14,7 +14,7 @@ struct ReaderCitedEditionPresentation: Identifiable {
 struct ReaderCitedEditionView: View {
     private enum Content {
         case pdf(ReaderCitedPDFView, ReaderReadingLease)
-        case reflow(URL, ReaderEPUBSession, ReaderReadingLease)
+        case reflow(URL, EBookSession, ReaderReadingLease)
     }
 
     let presentation: ReaderCitedEditionPresentation
@@ -122,10 +122,10 @@ struct ReaderCitedEditionView: View {
                 content = .pdf(view, lease)
             } else {
                 let format: ReaderFormat = if case .epub = edition.content { .epub } else { edition.book.format }
-                try await ReaderEPUBSession.validateNative(file: file, format: format)
+                try await EBookSession.validateNative(file: file, format: format)
                 try Task.checkCancellation()
                 guard cloud.libraryRevision == presentation.account else { throw ReaderFailure.cloudAccountChanged }
-                content = .reflow(file, ReaderEPUBSession(library: library, readingLease: lease, readOnly: true), lease)
+                content = .reflow(file, EBookSession(library: library, readingLease: lease, readOnly: true), lease)
             }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
@@ -136,7 +136,7 @@ struct ReaderCitedEditionView: View {
 private struct ReaderCitedReflowView: View {
     let presentation: ReaderCitedEditionPresentation
     let file: URL
-    let session: ReaderEPUBSession
+    let session: EBookSession
     let passageVerified: () -> Void
     @State private var verified = false
     @State private var validationFailed = false

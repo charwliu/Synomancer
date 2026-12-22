@@ -91,7 +91,7 @@ final class ReaderWebPageCurl: UIImageView {
 }
 
 /// A viewport-sized transition keeps the two pages of a fixed-layout spread in one curl.
-struct ReaderEPUBFixedPageCurl: UIViewRepresentable {
+struct EBookFixedPageCurl: UIViewRepresentable {
     struct Scene {
         let sections: [Int]
         let viewport: CGSize

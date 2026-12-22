@@ -42,7 +42,7 @@ struct ReaderNoteMathFonts {
         })
     }
 
-    func font(for text: String, style: ReaderEPUBMathExpression.TokenStyle, size: CGFloat, bold: Bool) -> CTFont? {
+    func font(for text: String, style: EBookMathExpression.TokenStyle, size: CGFloat, bold: Bool) -> CTFont? {
         let italic = style == .identifier || style == .italic
         let variant: Variant = switch (bold || style == .bold, italic) {
         case (false, false): .roman

@@ -92,7 +92,7 @@ struct BookTeXTests {
         precondition(package == confirmation)
         let archive = try await BookCloudArchive.prepare(name: "PDF.zip", package: confirmation)
         let exported = try await BookCloudArchive.save(archive.archive, name: archive.name, in: root)
-        let zip = try ReaderEPUBArchive(file: exported)
+        let zip = try EPUBArchive(file: exported)
         for (key, bytes) in package.files {
             let read = try zip.data(for: key)
             precondition(bytes == read)

@@ -24,14 +24,14 @@ def replace_once(path, marker, replacement):
     path.write_text(source.replace(marker, replacement, 1))
 
 
-def build(repo, worktree, scratch, source_packages):
+def instrument_ebooks(repo, worktree):
     reader = worktree / "Applications/Synomancer/Reader"
-    replace_once(reader.parent / "SynomancerApp.swift", "@main\nstruct SynomancerApp", "struct SynomancerApp")
+    replace_once(reader.parent / "SynomancerApp.swift", "@main\nenum SynomancerLauncher", "enum SynomancerLauncher")
     (reader / "ReaderNativePerformance.swift").write_bytes(
         (repo / "Tests/ReaderNativePerformance.swift").read_bytes()
     )
     replace_once(
-        reader / "ReaderEPUBPageView.swift",
+        reader / "EBookPageView.swift",
         "            page?.draw(in: context, fillsPaper: fillsPaper)",
         "            if let page {\n"
         "                page.draw(in: context, fillsPaper: fillsPaper)\n"
@@ -39,15 +39,17 @@ def build(repo, worktree, scratch, source_packages):
         "            }",
     )
     replace_once(
-        reader / "ReaderEPUBLayout.swift",
-        "        context.restoreGState()\n    }\n\n    private func scalarBoundary",
-        "        context.restoreGState()\n"
+        reader / "EBookLayout.swift",
+        "        sampling.draw(image, in: placement.rect, context: context)",
+        "        sampling.draw(image, in: placement.rect, context: context)\n"
         "        if Thread.isMainThread {\n"
         "            let layout = ObjectIdentifier(self)\n"
         "            MainActor.assumeIsolated { ReaderNativePerformance.didDrawImage(in: layout) }\n"
-        "        }\n"
-        "    }\n\n    private func scalarBoundary",
+        "        }",
     )
+
+
+def instrument_heavy_suite(reader):
     replace_once(
         reader / "ReaderPDFNavigation.swift",
         "final class ReaderPDFNavigationView: PDFView {",
@@ -71,6 +73,12 @@ def build(repo, worktree, scratch, source_packages):
         reader / "ReaderPDFRecognition.swift", "        try handler.perform([request])",
         "        ReaderNativePerformance.willRecognizePDFImage()\n        try handler.perform([request])",
     )
+
+
+def build(repo, worktree, scratch, source_packages, *, heavy=False):
+    instrument_ebooks(repo, worktree)
+    if heavy:
+        instrument_heavy_suite(worktree / "Applications/Synomancer/Reader")
     derived = scratch / "DerivedData"
     log = scratch / "build.log"
     command = [
@@ -232,7 +240,7 @@ def main():
         scratch = Path(temporary)
         checkout = scratch / "app"
         subprocess.run(["git", "clone", "--quiet", "--shared", str(repo), str(checkout)], check=True)
-        probe = build(repo, checkout, scratch, source_packages)
+        probe = build(repo, checkout, scratch, source_packages, heavy=heavy)
         if ebooks:
             mobi6, hybrid = scratch / "legacy.mobi", scratch / "hybrid.mobi"
             for path, kind in ((mobi6, "old"), (hybrid, "both")):

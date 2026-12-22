@@ -2,7 +2,7 @@ import Foundation
 
 /// Parses the supported LaTeX math syntax into the same boxes used by EPUB MathML.
 enum ReaderLaTeXMath {
-    static func expression(_ source: String, display: Bool) -> ReaderEPUBMathExpression? {
+    static func expression(_ source: String, display: Bool) -> EBookMathExpression? {
         guard source.utf8.count <= 8192 else { return nil }
         var parser = Parser(input: Array(source), display: display)
         guard let result = try? parser.sequence(), parser.current == nil else { return nil }
@@ -12,7 +12,7 @@ enum ReaderLaTeXMath {
     private enum InvalidMath: Error { case syntax }
 
     private struct Parser {
-        typealias Expression = ReaderEPUBMathExpression
+        typealias Expression = EBookMathExpression
 
         let input: [Character]
         let display: Bool

@@ -410,7 +410,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .menuIndicator(.hidden)
-            .foregroundStyle(Color(cgColor: ReaderEPUBTypography.foreground(toolbarTheme)))
+            .foregroundStyle(Color(cgColor: EBookTypography.foreground(toolbarTheme)))
             .environment(\.colorScheme, toolbarTheme == .dark ? .dark : .light)
             .readerTitlebarControls()
             .opacity(controlsVisible ? 1 : 0)
@@ -827,7 +827,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         if current == .ai, publicationTitle != nil, usesFullReader {
             column
                 .background(.background, ignoresSafeAreaEdges: .vertical)
-                .backgroundStyle(Color(cgColor: ReaderEPUBTypography.background(publicationTheme)))
+                .backgroundStyle(Color(cgColor: EBookTypography.background(publicationTheme)))
                 .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
         } else {
             column
@@ -839,7 +839,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         chatWidth.column(in: width) {
             panelView(.ai, close: close, showsSections: false)
         }
-        .backgroundStyle(Color(cgColor: ReaderEPUBTypography.background(publicationTheme)))
+        .backgroundStyle(Color(cgColor: EBookTypography.background(publicationTheme)))
         .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
     }
     #endif
@@ -1333,7 +1333,7 @@ private struct ReaderPublicationNavigator<Content: View>: View {
             #if os(macOS)
             if let popoverTheme {
                 navigationContent
-                    .background(Color(cgColor: ReaderEPUBTypography.background(popoverTheme)).opacity(0.85))
+                    .background(Color(cgColor: EBookTypography.background(popoverTheme)).opacity(0.85))
             } else {
                 ReaderPublicationPanel(close: { if !deleting { close() } }) { navigationContent }
             }

@@ -527,7 +527,7 @@ prepare 按设备、实际字体、字号、像素相位及目标变换选择资
 
 ### EPUB 页面快照和交互
 
-[ReaderEPUBLayout](../../Applications/Synomancer/Reader/ReaderEPUBLayout.swift) 保留断行、分页、列布局、表格、注音和命中几何。[ReaderEPUBPageView](../../Applications/Synomancer/Reader/ReaderEPUBPageView.swift) 负责视口裁切、手势及卷页快照。[ReaderEPUBFixedPage](../../Applications/Synomancer/Reader/ReaderEPUBFixedPage.swift) 保留固定页的变换、路径文字、嵌入图片和可访问性信息。适配器消费这些布局结果，输出以下阅读器侧快照。该类型不进入 SwiftMVG 公共产品。
+[EBookLayout](../../Applications/Synomancer/Reader/EBookLayout.swift) 保留断行、分页、列布局、表格、注音和命中几何。[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 负责视口裁切、手势及卷页快照。[EBookFixedPage](../../Applications/Synomancer/Reader/EBookFixedPage.swift) 保留固定页的变换、路径文字、嵌入图片和可访问性信息。适配器消费这些布局结果，输出以下阅读器侧快照。该类型不进入 SwiftMVG 公共产品。
 
 ```swift
 public struct PageRevision: Hashable, Sendable {

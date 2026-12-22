@@ -6,7 +6,7 @@ struct ReaderMarkdownMath {
         let range: Range<Int>
         let source: String
         let display: Bool
-        let expression: ReaderEPUBMathExpression?
+        let expression: EBookMathExpression?
 
         var usesDisplayFractionSize: Bool { display || source.hasPrefix("$$") }
     }

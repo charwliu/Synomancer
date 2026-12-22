@@ -73,10 +73,10 @@ struct ReaderLocation: Codable, Equatable, Sendable {
     var sectionProgression: Double?
     var reachedPublicationEnd: Bool?
     var pagePoint: ReaderPagePoint?
-    var kf8Source: ReaderKF8SourceRange?
-    var epubRangeEnd: ReaderEPUBRangeEnd?
+    var kf8Source: KF8SourceRange?
+    var epubRangeEnd: EPUBRangeEnd?
     var pdfPagePoint: ReaderPDFPagePoint?
-    var epubPanel: ReaderEPUBPanelAnchor?
+    var epubPanel: EBookPanelAnchor?
 
     func matchesLocationFromOlderReader(_ older: Self) -> Bool {
         var comparable = self
@@ -92,26 +92,26 @@ struct ReaderLocation: Codable, Equatable, Sendable {
     }
 }
 
-struct ReaderEPUBPanelLocator: Codable, Equatable, Sendable {
+struct EBookPanelLocator: Codable, Equatable, Sendable {
     let document: String
     /// The authored route index followed by the nested list-item indices.
     let path: [Int]
 }
 
-struct ReaderEPUBPanelAnchor: Codable, Equatable, Sendable {
-    let locator: ReaderEPUBPanelLocator
+struct EBookPanelAnchor: Codable, Equatable, Sendable {
+    let locator: EBookPanelLocator
     let detailed: Bool
 }
 
-struct ReaderEPUBRangeEnd: Codable, Equatable, Sendable {
+struct EPUBRangeEnd: Codable, Equatable, Sendable {
     let selector: String
     let resource: String
     let spineID: String
     let textDigest: String
-    var kf8Source: ReaderKF8SourcePoint? = nil
+    var kf8Source: KF8SourcePoint? = nil
 }
 
-struct ReaderKF8SourcePoint: Codable, Equatable, Sendable {
+struct KF8SourcePoint: Codable, Equatable, Sendable {
     // Offsets refer to the decompressed original text stream and the original
     // skeleton or fragment, respectively, before inserting fragment markup.
     let originalByte: Int
@@ -121,10 +121,10 @@ struct ReaderKF8SourcePoint: Codable, Equatable, Sendable {
     var fragmentByte: Int? { fragmentID == nil ? nil : byteInPart }
 }
 
-struct ReaderKF8SourceRange: Codable, Equatable, Sendable {
+struct KF8SourceRange: Codable, Equatable, Sendable {
     var version = 1
-    let start: ReaderKF8SourcePoint
-    let end: ReaderKF8SourcePoint?
+    let start: KF8SourcePoint
+    let end: KF8SourcePoint?
 }
 
 struct ReaderQuoteExtent: Codable, Equatable, Sendable {

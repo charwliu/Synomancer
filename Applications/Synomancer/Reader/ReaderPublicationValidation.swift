@@ -5,9 +5,9 @@ enum ReaderPublicationValidation {
         try Task.checkCancellation()
         switch format {
         case .epub:
-            return try await ReaderEPUBImport.read(file: file)
+            return try await EPUBImport.read(file: file)
         case .mobi, .azw3:
-            return try await ReaderKindleFile.validateForImport(file: file, format: format)
+            return try await KindleFile.validateForImport(file: file, format: format)
         case .pdf:
             throw ReaderFailure.invalidFormat
         }

@@ -156,7 +156,7 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
                                    pageIDs: pageIDs, recognized: recognized)
         }
         let format: ReaderFormat = edition.revisionID == nil ? edition.book.format : .epub
-        let package = try ReaderEPUBPackage.openReflow(file: file, format: format)
+        let package = try EPUBPackage.openReflow(file: file, format: format)
         guard let location = target.reflowLocation else { return nil }
         for (index, item) in package.spine.enumerated() {
             try Task.checkCancellation()
@@ -298,18 +298,18 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
     private static func reflowMatches(_ excerpt: Query, in edition: ReaderCitedBookEdition,
                                       at file: URL) throws -> [Match] {
         let format: ReaderFormat = edition.revisionID == nil ? edition.book.format : .epub
-        let package = try ReaderEPUBPackage.openReflow(file: file, format: format)
+        let package = try EPUBPackage.openReflow(file: file, format: format)
         let query = ReaderSearchText.normalize(excerpt.quote)
         var matches: [Match] = []
         for (index, item) in package.spine.enumerated() {
             try Task.checkCancellation()
-            let chapter: ReaderEPUBChapter
+            let chapter: EBookChapter
             do { chapter = try package.chapter(at: index) }
             catch is CancellationError { throw CancellationError() }
             catch { continue }
             for hit in exactHits(chapter.text.string, query: query, excerpt: excerpt, unit: index) {
                 let range = hit.range.location..<NSMaxRange(hit.range)
-                guard let location = ReaderEPUBAnchor.location(in: chapter, range: range, revision: edition.file.fingerprint,
+                guard let location = EBookAnchor.location(in: chapter, range: range, revision: edition.file.fingerprint,
                                                               spineID: item.resource.id, sectionCount: package.spine.count)
                 else { continue }
                 let target = ReaderAICitationTarget(label: String(appLocalized: "Section \(index + 1)"),

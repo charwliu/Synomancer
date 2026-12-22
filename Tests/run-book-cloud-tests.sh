@@ -14,7 +14,7 @@ elif [[ $# != 0 ]]; then
     exit 2
 fi
 "${compiler[@]}" Applications/Synomancer/Services/{BookPublication,BookCloudArchive,BookICloud}.swift \
-    Applications/Synomancer/Reader/ReaderEPUBArchive.swift Tests/BookVersionFixture.swift Tests/BookCloudTests.swift -o "$dir/test"
+    Applications/Synomancer/Reader/EPUBArchive.swift Tests/BookVersionFixture.swift Tests/BookCloudTests.swift -o "$dir/test"
 if [[ $# == 0 ]]; then
     "$dir/test"
 else

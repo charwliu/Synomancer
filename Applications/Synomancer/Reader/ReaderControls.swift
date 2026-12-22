@@ -546,7 +546,7 @@ class ReaderPageKeySurface: UIView {
     }
 }
 
-struct ReaderEPUBPageKeyboard: UIViewRepresentable {
+struct EBookPageKeyboard: UIViewRepresentable {
     let presentation: UUID
     let spaceTurnsRight: Bool
     let turn: (Bool) -> Void

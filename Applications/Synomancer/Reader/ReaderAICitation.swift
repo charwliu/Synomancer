@@ -111,7 +111,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
         }
     }
 
-    func reflowRange(in chapter: ReaderEPUBChapter, revision: String, requiringExactAnchor: Bool = false,
+    func reflowRange(in chapter: EBookChapter, revision: String, requiringExactAnchor: Bool = false,
                      spineID: String? = nil) -> Range<Int>? {
         guard let location = reflowLocation,
               location.publicationRevision == revision, location.resource == chapter.reference.path else { return nil }
@@ -119,17 +119,17 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
         if legacy {
             guard isValid, let spineID, location.spineID == nil || location.spineID == spineID else { return nil }
         }
-        guard let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision,
+        guard let range = EBookAnchor.resolve(location, in: chapter, revision: revision,
                                                    requiringExactAnchor: requiringExactAnchor || legacy),
               !range.isEmpty else { return nil }
         let text = chapter.text.string as NSString
         guard matches(text.substring(with: NSRange(range))),
-              !legacy || ReaderEPUBAnchor.hasTextContext(location, around: range, in: text) else { return nil }
+              !legacy || EBookAnchor.hasTextContext(location, around: range, in: text) else { return nil }
         return range
     }
 
     private static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(ReaderEPUBAnchor.normalize(text).utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(EBookAnchor.normalize(text).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -168,7 +168,7 @@ struct ReaderAICurrentText {
         return lower < upper ? lower..<upper : nil
     }
 
-    static func reflow(in chapter: ReaderEPUBChapter, within section: Range<Int>, at offset: Int,
+    static func reflow(in chapter: EBookChapter, within section: Range<Int>, at offset: Int,
                        revision: String, spineID: String, sectionCount: Int, label: String,
                        limit: Int = maximumCharacters) -> Self? {
         let source = chapter.text.string as NSString
@@ -187,7 +187,7 @@ struct ReaderAICurrentText {
         let range = chapter.expandingFormulas(in: lower..<upper).clamped(to: section)
         let text = source.substring(with: NSRange(range))
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= limit else { return nil }
-        let target = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision, spineID: spineID,
+        let target = EBookAnchor.location(in: chapter, range: range, revision: revision, spineID: spineID,
                                                 sectionCount: sectionCount).map { location in
             ReaderAICitationTarget(label: label, anchor: .reflow(location), text: text)
         }
@@ -279,7 +279,7 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
 
     static func reviewProse(document: ReaderMarkdownDocument, passages: [Int: String]) -> ProseReview {
         let text = document.text as NSString
-        let sources = passages.mapValues { ReaderEPUBAnchor.normalize($0) }
+        let sources = passages.mapValues { EBookAnchor.normalize($0) }
         var supported: Set<Int> = []
         var mismatched: Set<Int> = []
         var unsupported = false
@@ -340,7 +340,7 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
         for group in 1..<match.numberOfRanges {
             let range = match.range(at: group)
             if range.location != NSNotFound {
-                let quote = ReaderEPUBAnchor.normalize(text.substring(with: range))
+                let quote = EBookAnchor.normalize(text.substring(with: range))
                 return quote.isEmpty ? nil : quote
             }
         }

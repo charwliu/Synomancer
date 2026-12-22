@@ -25,8 +25,8 @@ final class ReaderCloudController {
 }
 
 // The session tests control the viewport reports directly.
-struct ReaderEPUBReadingSurface: View {
-    let session: ReaderEPUBSession
+struct EBookReadingSurface: View {
+    let session: EBookSession
     let acceptsArrows: Bool
     let pageMode: Bool
 
@@ -1694,7 +1694,7 @@ struct ReaderLibraryTests {
                                 additionalChapters: [chapter("First live search result."), chapter("Second live search result.")])
         let library = ReaderLibrary(root: root.appending(path: "Cancel Search Library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         var locations: [(ReaderLocation, Bool)] = []
         let size = CGSize(width: 420, height: 360)
         session.setViewport(size)
@@ -1719,9 +1719,9 @@ struct ReaderLibraryTests {
         }
         precondition(!session.searching && !session.canGoBack && locations.count == locationCount)
 
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapterTwo = try publication.chapter(at: 2)
-        let bookmark = ReaderEPUBAnchor.location(in: chapterTwo, range: 0..<0, revision: book.id,
+        let bookmark = EBookAnchor.location(in: chapterTwo, range: 0..<0, revision: book.id,
                                                  spineID: publication.spine[2].resource.id, sectionCount: 3)!
         let jump = Task { await session.goToAnchor(bookmark, recordsReading: true) }
         try await waitFor("The bookmark destination was not mounted") { session.layout?.chapter.spineIndex == 2 }
@@ -5437,14 +5437,14 @@ struct ReaderLibraryTests {
 
         let publication = try makeEPUB(in: root, name: "Reading checkpoints",
                                        chapterMarkup: "<html><body><p>First visible line</p><p>Latest visible line</p></body></html>")
-        let package = try ReaderEPUBPackage(file: publication)
+        let package = try EPUBPackage(file: publication)
         let chapter = try package.chapter(at: 0)
         let ebook = try await library.importBook(from: publication)
         let latestOffset = (chapter.text.string as NSString).range(of: "Latest visible line").location
         precondition(latestOffset != NSNotFound)
-        guard let firstLine = ReaderEPUBAnchor.location(in: chapter, range: 0..<0, revision: ebook.id,
+        guard let firstLine = EBookAnchor.location(in: chapter, range: 0..<0, revision: ebook.id,
                                                         spineID: package.spine[0].resource.id, sectionCount: package.spine.count),
-              let latestLine = ReaderEPUBAnchor.location(in: chapter, range: latestOffset..<latestOffset, revision: ebook.id,
+              let latestLine = EBookAnchor.location(in: chapter, range: latestOffset..<latestOffset, revision: ebook.id,
                                                          spineID: package.spine[0].resource.id, sectionCount: package.spine.count) else {
             preconditionFailure("Expected source anchors for both ebook lines")
         }
@@ -9595,7 +9595,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkNoteInbox(in root: URL, pdf: ReaderNoteExcerptDraft, ebook: ReaderNoteExcerptDraft,
-                                       document: PDFDocument, chapter: ReaderEPUBChapter) async throws {
+                                       document: PDFDocument, chapter: EBookChapter) async throws {
         let folder = root.appending(path: "Excerpt Library")
         let library = ReaderLibrary(root: folder)
         let operation = UUID()
@@ -9909,7 +9909,7 @@ struct ReaderLibraryTests {
         let document = PDFDocument(url: pdf)!
         precondition(ReaderAIPDFCitation.resolve(refs[0].citation.target, in: document, fingerprint: pdfSource.file.fingerprint,
                                                  pageIDs: ReaderPDFAnchor.originalPages(count: 1)) != nil)
-        let chapter = try ReaderEPUBPackage(file: epub).chapter(at: 0)
+        let chapter = try EPUBPackage(file: epub).chapter(at: 0)
         precondition(refs[1].citation.target.reflowRange(in: chapter, revision: epubSource.file.fingerprint) != nil)
         var stale = ReaderComparison(project: current, question: "待核对", rows: [draft.rows[2]])
         _ = try await reopened.savePersonalNote(noteID: note.noteID, revisionID: UUID(), baseID: note.id,
@@ -10434,7 +10434,7 @@ struct ReaderLibraryTests {
 
         let epub = try makeEPUB(in: root, name: "Excerpt EPUB")
         let ebook = try await library.importBook(from: epub)
-        let publication = try ReaderEPUBPackage(file: epub)
+        let publication = try EPUBPackage(file: epub)
         let chapter = try publication.chapter(at: 0)
         let content = ReaderAICurrentText.reflow(in: chapter, within: 0..<chapter.text.length, at: 0,
                                                 revision: ebook.id, spineID: publication.spine[0].resource.id,
@@ -12851,7 +12851,7 @@ struct ReaderLibraryTests {
             .map { "<p>" + $0.replacingOccurrences(of: "火车", with: "火<strong>车</strong>") + "</p>" }
             .joined() + "<p>火<br/>車</p></body></html>"
         let file = try makeEPUB(in: root, name: "Shared Chinese Words", chapterMarkup: markup)
-        let chapter = try ReaderEPUBPackage(file: file).chapter(at: 0)
+        let chapter = try EPUBPackage(file: file).chapter(at: 0)
         let source = chapter.text.string as NSString
         let markdown = ReaderMarkdownDocument(plain
             .map { $0.replacingOccurrences(of: "火车", with: "火**车**") }
@@ -12896,7 +12896,7 @@ struct ReaderLibraryTests {
         </body></html>
         """
         let file = try makeEPUB(in: root, name: "Native Translation", chapterMarkup: markup)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let text = chapter.text
         let source = text.string as NSString
@@ -12913,7 +12913,7 @@ struct ReaderLibraryTests {
         let end = NSMaxRange(source.range(of: "丙在记"))
         for columns: ReaderWebAppearance.Columns in [.single, .double] {
             let width: CGFloat = columns == .double ? 630 : 270
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: width, height: 240), appearance: .init(columns: columns)))
             let start = long.location + 1
             precondition(layout.pageIndex(forLogicalOffset: start)! < layout.pageIndex(forLogicalOffset: end)!)
@@ -12929,7 +12929,7 @@ struct ReaderLibraryTests {
                                chapterMarkup: "<html><body lang='zh-Hans'><p>甲一转身。二转身。</p></body></html>",
                                notesMarkup: "<html><body lang='zh-Hans'><p>乙一靠岸。</p><p>乙二入城。</p></body></html>",
                                notesLinear: true)
-        let publication = try ReaderEPUBPackage(file: url)
+        let publication = try EPUBPackage(file: url)
         let first = try publication.chapter(at: 0)
         let second = try publication.chapter(at: 1)
         try await checkSharedChapterReads(second)
@@ -12937,7 +12937,7 @@ struct ReaderLibraryTests {
         let start = SpeechReadingStream.Position(section: 0, offset: offset)
         let end = SpeechReadingStream.Position(section: 1, offset: 3)
         var loads: [Int] = []
-        let selected = ReaderEPUBSpeech(start: start, end: end, publication: publication, currentChapter: first) { index in
+        let selected = EBookSpeech(start: start, end: end, publication: publication, currentChapter: first) { index in
             loads.append(index)
             if loads.count == 1 { throw ReadError.unavailable }
             return try publication.chapter(at: index)
@@ -12974,7 +12974,7 @@ struct ReaderLibraryTests {
         let exhausted = try await stream.load(stream.position)
         precondition(exhausted == nil && stream.position == end && loads == [1, 1])
 
-        let rest = ReaderEPUBSpeech(start: start, end: nil, publication: publication, currentChapter: first) {
+        let rest = EBookSpeech(start: start, end: nil, publication: publication, currentChapter: first) {
             try publication.chapter(at: $0)
         }
         var cursor = start
@@ -12987,7 +12987,7 @@ struct ReaderLibraryTests {
         let lastCharacter = SpeechReadingStream.Position(section: 1, offset: second.text.length - 1)
         let last = try await rest.segment(after: lastCharacter)
         precondition(last?.text == "。" && last?.end.offset == second.text.length)
-        let layout = try ReaderEPUBLayout(package: publication, chapter: second,
+        let layout = try EBookLayout(package: publication, chapter: second,
             configuration: .init(viewport: CGSize(width: 420, height: 360), appearance: .init(columns: .single)))
         let bank = (second.text.string as NSString).range(of: "岸")
         for cluster in [bank.location..<NSMaxRange(bank), (second.text.length - 1)..<second.text.length] {
@@ -13020,13 +13020,13 @@ struct ReaderLibraryTests {
         let last = "<html><body lang='zh-Hant'><p>船返港。</p></body></html>"
         let url = try makeEPUB(in: root, name: "Multilingual Native Speech", chapterMarkup: mixed,
                                notesMarkup: empty, notesLinear: true, additionalChapters: [spaces, last, empty])
-        let publication = try ReaderEPUBPackage(file: url)
+        let publication = try EPUBPackage(file: url)
         let first = try publication.chapter(at: 0)
         let source = first.text.string as NSString
         let start = SpeechReadingStream.Position(section: 0, offset: 0)
         let target = SpeechReadingStream.Position(section: 3, offset: 2)
         var loads: [Int] = []
-        let speech = ReaderEPUBSpeech(start: start, end: nil, publication: publication, currentChapter: first) { index in
+        let speech = EBookSpeech(start: start, end: nil, publication: publication, currentChapter: first) { index in
             loads.append(index)
             return try publication.chapter(at: index)
         }
@@ -13050,7 +13050,7 @@ struct ReaderLibraryTests {
         precondition(loads == [1, 2, 3, 4] && cursor.section == 3)
 
         let insideEnglish = SpeechReadingStream.Position(section: 0, offset: source.range(of: "operate").location)
-        let selection = ReaderEPUBSpeech(start: insideEnglish, end: target, publication: publication,
+        let selection = EBookSpeech(start: insideEnglish, end: target, publication: publication,
                                          currentChapter: first) { try publication.chapter(at: $0) }
         cursor = insideEnglish
         let initial = try await selection.segment(after: cursor)!
@@ -13064,7 +13064,7 @@ struct ReaderLibraryTests {
 
         loads.removeAll()
         let chapterBoundary = SpeechReadingStream.Position(section: 3, offset: 0)
-        let beforeLast = ReaderEPUBSpeech(start: start, end: chapterBoundary, publication: publication,
+        let beforeLast = EBookSpeech(start: start, end: chapterBoundary, publication: publication,
                                           currentChapter: first) { index in
             loads.append(index)
             return try publication.chapter(at: index)
@@ -13080,16 +13080,16 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
-    private static func checkSharedChapterReads(_ chapter: ReaderEPUBChapter) async throws {
-        typealias ChapterResult = Result<ReaderEPUBChapter, any Error>
+    private static func checkSharedChapterReads(_ chapter: EBookChapter) async throws {
+        typealias ChapterResult = Result<EBookChapter, any Error>
         enum ReadError: Error { case unavailable }
 
         @MainActor final class Source {
             var next = 0
-            var requested: [Int: CheckedContinuation<ReaderEPUBChapter, any Error>] = [:]
+            var requested: [Int: CheckedContinuation<EBookChapter, any Error>] = [:]
             var cancelled: [Int: Bool] = [:]
 
-            func read(_ section: Int) async throws -> ReaderEPUBChapter {
+            func read(_ section: Int) async throws -> EBookChapter {
                 let id = next
                 next += 1
                 defer { cancelled[id] = Task.isCancelled }
@@ -13104,7 +13104,7 @@ struct ReaderLibraryTests {
         let section = chapter.spineIndex
         let source = Source()
         var replies: [Int: ChapterResult] = [:]
-        func request(_ loader: ReaderEPUBChapterLoader, _ id: Int) -> Task<Void, Never> {
+        func request(_ loader: EBookChapterLoader, _ id: Int) -> Task<Void, Never> {
             Task { @MainActor in
                 do { replies[id] = .success(try await loader.chapter(at: section)) }
                 catch { replies[id] = .failure(error) }
@@ -13123,7 +13123,7 @@ struct ReaderLibraryTests {
             }
         }
 
-        let shared = ReaderEPUBChapterLoader(read: source.read)
+        let shared = EBookChapterLoader(read: source.read)
         let first = request(shared, 0)
         _ = request(shared, 1)
         try await awaitEvent("both waiters on the same chapter") {
@@ -13150,7 +13150,7 @@ struct ReaderLibraryTests {
         let deliveryOrders = oldResults.flatMap { [($0, true), ($0, false)] }
         for (round, delivery) in deliveryOrders.enumerated() {
             let (result, oldFirst) = delivery
-            let loader = ReaderEPUBChapterLoader(read: source.read)
+            let loader = EBookChapterLoader(read: source.read)
             let oldRead = source.next, oldWaiter = 2 + 2 * round
             let abandoned = request(loader, oldWaiter)
             try await awaitEvent("the old chapter load") { source.requested[oldRead] != nil }
@@ -13185,7 +13185,7 @@ struct ReaderLibraryTests {
             loader.close()
         }
 
-        let closing = ReaderEPUBChapterLoader(read: source.read)
+        let closing = EBookChapterLoader(read: source.read)
         let closingRead = source.next
         let closingWaiter = 2 + 2 * deliveryOrders.count
         _ = request(closing, closingWaiter)
@@ -13203,7 +13203,7 @@ struct ReaderLibraryTests {
     private static func checkNarrationViewport(file: URL, root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Narration Viewport Library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         let initialSize = CGSize(width: 420, height: 360)
         var positions = 0
         session.setViewport(initialSize)
@@ -13221,8 +13221,8 @@ struct ReaderLibraryTests {
         let anchor = (second.chapter.text.string as NSString).range(of: "岸")
         let char = second.selectionRects(for: anchor.location..<NSMaxRange(anchor), onPage: 0).first!
         let clipped = char.insetBy(dx: char.width * 0.22, dy: char.height * 0.22)
-        let visible = ReaderEPUBSession.NarrationPage(layout: second, index: 0, visible: clipped, tableOffset: nil)
-        let margin = ReaderEPUBSession.NarrationPage(layout: first, index: 0,
+        let visible = EBookSession.NarrationPage(layout: second, index: 0, visible: clipped, tableOffset: nil)
+        let margin = EBookSession.NarrationPage(layout: first, index: 0,
                                                     visible: CGRect(x: 0, y: 0, width: 2, height: 2), tableOffset: nil)
         let presentation = session.presentation
         var streams: [SpeechReadingStream] = []
@@ -13258,7 +13258,7 @@ struct ReaderLibraryTests {
         let library = ReaderLibrary(root: root.appending(path: "Narration Following Library"))
         let book = try await library.importBook(from: file)
         for flow: ReaderWebAppearance.Flow in [.paginated, .scrolled] {
-            let session = ReaderEPUBSession(library: library, readingLease: nil)
+            let session = EBookSession(library: library, readingLease: nil)
             defer { session.stop(); SpeechSynthesizer.shared.onRead = nil }
             session.setViewport(CGSize(width: 340, height: 290))
             await session.open(file: file, book: book, edition: nil, initialPosition: nil,
@@ -14567,7 +14567,7 @@ struct ReaderLibraryTests {
 
         let matrix = rendered.first { $0.formula!.display }!.formula!.expression!
         let font = CTFontCreateWithName("Times" as CFString, 22, nil)
-        let layout = ReaderEPUBMathLayout(matrix, font: font, color: CGColor(gray: 0, alpha: 1), display: true)
+        let layout = EBookMathLayout(matrix, font: font, color: CGColor(gray: 0, alpha: 1), display: true)
         let size = CGSize(width: 180, height: 120)
         let bitmap = FormulaBitmap.make(size: size)
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
@@ -14589,7 +14589,7 @@ struct ReaderLibraryTests {
         let baseFont = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
         let ink = CGColor(gray: 0, alpha: 1)
         let layouts = fractions.map { formula in
-            ReaderEPUBMathLayout(formula.expression!, font: baseFont, color: ink,
+            EBookMathLayout(formula.expression!, font: baseFont, color: ink,
                                  display: formula.usesDisplayFractionSize) { text, style, size in
                 fonts.font(for: text, style: style, size: size, bold: false)
             }
@@ -14600,8 +14600,8 @@ struct ReaderLibraryTests {
         precondition(heights[2] == heights[3] && layouts[2].width == layouts[3].width)
         precondition(heights[2] == heights[4] && layouts[2].width == layouts[4].width)
         precondition(heights[0] == heights[5] && layouts[0].width == layouts[5].width)
-        let automatic = ReaderEPUBMathExpression.fraction(.token("1", .text), .token("2", .text), rule: 1)
-        let mathML = ReaderEPUBMathLayout(automatic, font: baseFont, color: ink, display: false) { text, style, size in
+        let automatic = EBookMathExpression.fraction(.token("1", .text), .token("2", .text), rule: 1)
+        let mathML = EBookMathLayout(automatic, font: baseFont, color: ink, display: false) { text, style, size in
             fonts.font(for: text, style: style, size: size, bold: false)
         }
         precondition(mathML.width > layouts[1].width && mathML.ascent + mathML.descent > heights[1])
@@ -14611,7 +14611,7 @@ struct ReaderLibraryTests {
     private static func checkBundledNoteMathFonts() {
         let fonts = ReaderNoteMathFonts.bundled
         let size: CGFloat = 20
-        func name(_ text: String, style: ReaderEPUBMathExpression.TokenStyle, bold: Bool = false) -> String? {
+        func name(_ text: String, style: EBookMathExpression.TokenStyle, bold: Bool = false) -> String? {
             fonts.font(for: text, style: style, size: size, bold: bold).map { CTFontCopyPostScriptName($0) as String }
         }
         precondition(name("123", style: .text) == "CMUSerif-Roman")
@@ -14627,7 +14627,7 @@ struct ReaderLibraryTests {
         bitmap.fill(CGRect(x: 0, y: 0, width: 280, height: 120))
         let fallback = CTFontCreateWithName("Helvetica" as CFString, size, nil)
         var selected = Set<String>()
-        let layout = ReaderEPUBMathLayout(formula, font: fallback, color: CGColor(gray: 0, alpha: 1), display: true) {
+        let layout = EBookMathLayout(formula, font: fallback, color: CGColor(gray: 0, alpha: 1), display: true) {
             text, style, tokenSize in
             guard let font = fonts.font(for: text, style: style, size: tokenSize, bold: false) else { return nil }
             precondition(CTFontGetSize(font) == tokenSize)
@@ -14676,15 +14676,15 @@ struct ReaderLibraryTests {
 
     private static func checkNativeEPUBSpineSelection(in root: URL) async throws {
         let file = try makeSpineSelectionEPUB(in: root)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let first = try book.chapter(at: 0)
         let middle = try book.chapter(at: 2)
         let last = try book.chapter(at: 3)
         let lower = (first.text.string as NSString).range(of: "Begin").location
         let upper = NSMaxRange((last.text.string as NSString).range(of: "harbor."))
-        let start = ReaderEPUBSpineSelection.Point(section: 0, offset: lower)
-        let end = ReaderEPUBSpineSelection.Point(section: 3, offset: upper)
-        let picked = try ReaderEPUBSpineSelection.location(from: end, to: start, in: book, revision: "same-edition")!
+        let start = EBookSpineSelection.Point(section: 0, offset: lower)
+        let end = EBookSpineSelection.Point(section: 3, offset: upper)
+        let picked = try EBookSpineSelection.location(from: end, to: start, in: book, revision: "same-edition")!
         let original = "Begin selected text at the old stone bridge.\n\n" + middle.text.string
             + "\n\nFinish selected text by the harbor."
         precondition(picked.content.start == start && picked.content.text == original)
@@ -14693,54 +14693,54 @@ struct ReaderLibraryTests {
         precondition(picked.content.range(in: 0) == lower..<first.text.length)
         precondition(picked.content.range(in: 2) == 0..<middle.text.length && picked.content.range(in: 3) == 0..<upper)
         precondition(picked.location.mayHaveTruncatedQuote)
-        let forward = try ReaderEPUBSpineSelection.location(from: start, to: end, in: book, revision: "same-edition")!
+        let forward = try EBookSpineSelection.location(from: start, to: end, in: book, revision: "same-edition")!
         precondition(forward.location == picked.location)
         let translation = "Begin selected text at the old stone bridge.\n" + middle.text.string
             + "\nFinish selected text by the harbor."
         precondition(picked.content.translationText == translation && forward.content.translationText == translation)
-        let upToBoundary = try ReaderEPUBSpineSelection.location(from: start, to: .init(section: 2, offset: 0),
+        let upToBoundary = try EBookSpineSelection.location(from: start, to: .init(section: 2, offset: 0),
                                                                 in: book, revision: "same-edition")!
         precondition(upToBoundary.location.epubRangeEnd == nil && upToBoundary.content.fragments.map(\.section) == [0])
         precondition(upToBoundary.content.translationText == "Begin selected text at the old stone bridge.")
-        precondition(ReaderEPUBAnchor.resolve(upToBoundary.location, in: first, revision: "same-edition") == lower..<first.text.length)
-        let afterBoundary = try ReaderEPUBSpineSelection.location(from: .init(section: 0, offset: first.text.length), to: end,
+        precondition(EBookAnchor.resolve(upToBoundary.location, in: first, revision: "same-edition") == lower..<first.text.length)
+        let afterBoundary = try EBookSpineSelection.location(from: .init(section: 0, offset: first.text.length), to: end,
                                                                  in: book, revision: "same-edition")!
         precondition(afterBoundary.content.start == .init(section: 2, offset: 0))
         precondition(afterBoundary.content.fragments.map(\.section) == [2, 3])
         precondition(afterBoundary.content.translationText == middle.text.string + "\nFinish selected text by the harbor.")
         let decoded = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(picked.location))
-        let roundTrip = try ReaderEPUBSpineSelection.resolve(decoded, in: book, revision: "same-edition")
+        let roundTrip = try EBookSpineSelection.resolve(decoded, in: book, revision: "same-edition")
         precondition(roundTrip?.text == original)
         var displaced = decoded
         displaced.selector = first.pointSelector(at: 0, affinity: .after)
         let savedEnd = decoded.epubRangeEnd!
-        displaced.epubRangeEnd = ReaderEPUBRangeEnd(selector: last.pointSelector(at: last.text.length, affinity: .before)!,
+        displaced.epubRangeEnd = EPUBRangeEnd(selector: last.pointSelector(at: last.text.length, affinity: .before)!,
                                                     resource: savedEnd.resource, spineID: savedEnd.spineID, textDigest: savedEnd.textDigest)
-        let recovered = try ReaderEPUBSpineSelection.resolve(displaced, in: book, revision: "same-edition")
+        let recovered = try EBookSpineSelection.resolve(displaced, in: book, revision: "same-edition")
         precondition(recovered?.bounds == picked.content.bounds && recovered?.text == original,
                      "Displaced selectors must recover both endpoints from the complete, unique quote")
-        let exactOnly = try ReaderEPUBSpineSelection.resolve(displaced, in: book, revision: "same-edition", requiringExactAnchor: true)
+        let exactOnly = try EBookSpineSelection.resolve(displaced, in: book, revision: "same-edition", requiringExactAnchor: true)
         precondition(exactOnly == nil)
         var missingSelectors = displaced
         missingSelectors.selector = nil
-        missingSelectors.epubRangeEnd = ReaderEPUBRangeEnd(selector: "unavailable-selector",
+        missingSelectors.epubRangeEnd = EPUBRangeEnd(selector: "unavailable-selector",
                                                            resource: savedEnd.resource, spineID: savedEnd.spineID, textDigest: savedEnd.textDigest)
-        let recoveredFromResources = try ReaderEPUBSpineSelection.resolve(missingSelectors, in: book, revision: "same-edition")
+        let recoveredFromResources = try EBookSpineSelection.resolve(missingSelectors, in: book, revision: "same-edition")
         precondition(recoveredFromResources?.bounds == picked.content.bounds)
-        let wrongRevision = try ReaderEPUBSpineSelection.resolve(decoded, in: book, revision: "other-edition")
+        let wrongRevision = try EBookSpineSelection.resolve(decoded, in: book, revision: "other-edition")
         precondition(wrongRevision == nil)
-        let modified = try ReaderEPUBPackage(file: makeSpineSelectionEPUB(in: root, changed: true))
-        let stale = try ReaderEPUBSpineSelection.resolve(decoded, in: modified, revision: "same-edition")
+        let modified = try EPUBPackage(file: makeSpineSelectionEPUB(in: root, changed: true))
+        let stale = try EBookSpineSelection.resolve(decoded, in: modified, revision: "same-edition")
         precondition(stale == nil, "Matching endpoints cannot validate different text in the middle")
-        let staleFallback = try ReaderEPUBSpineSelection.resolve(displaced, in: modified, revision: "same-edition")
+        let staleFallback = try EBookSpineSelection.resolve(displaced, in: modified, revision: "same-edition")
         precondition(staleFallback == nil, "A matching quote prefix and tail cannot validate a replaced middle")
         var wrongEndpoint = decoded
         let endPoint = decoded.epubRangeEnd!
-        wrongEndpoint.epubRangeEnd = ReaderEPUBRangeEnd(selector: endPoint.selector, resource: "start.xhtml",
+        wrongEndpoint.epubRangeEnd = EPUBRangeEnd(selector: endPoint.selector, resource: "start.xhtml",
                                                       spineID: endPoint.spineID, textDigest: endPoint.textDigest)
-        let wrong = try ReaderEPUBSpineSelection.resolve(wrongEndpoint, in: book, revision: "same-edition")
+        let wrong = try EBookSpineSelection.resolve(wrongEndpoint, in: book, revision: "same-edition")
         precondition(wrong == nil)
-        let tiny = try ReaderEPUBLayout(package: book, chapter: last, configuration: .init(viewport: .init(width: 300, height: 210), appearance: .init(textSize: 145)))
+        let tiny = try EBookLayout(package: book, chapter: last, configuration: .init(viewport: .init(width: 300, height: 210), appearance: .init(textSize: 145)))
         let selection = roundTrip!.range(in: 3)!
         let page = tiny.pageIndex(forLogicalOffset: selection.lowerBound)!
         precondition(!tiny.selectionRects(for: selection, onPage: page).isEmpty)
@@ -14764,7 +14764,7 @@ struct ReaderLibraryTests {
         _ = try await receiver.applyCloudCatalogPage([.init(change: create, systemFields: Data([1]))], account: "spine", checkpoint: Data([1]))
         let received = try await receiver.textMarks(for: imported.id)
         precondition(received == [mark])
-        let lastPosition = ReaderEPUBAnchor.location(in: last, range: 0..<0, revision: imported.id,
+        let lastPosition = EBookAnchor.location(in: last, range: 0..<0, revision: imported.id,
                                                      spineID: book.spine[end.section].resource.id, sectionCount: book.spine.count)!
         try await checkRecoveredSpineMark(in: file, library: receiver, book: imported, mark: mark, content: picked.content,
                                           lastPosition: lastPosition)
@@ -14786,9 +14786,9 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkRecoveredSpineMark(in file: URL, library: ReaderLibrary, book: ReaderBook, mark: ReaderTextMark,
-                                                content: ReaderEPUBSpineSelection.Resolved, lastPosition: ReaderLocation) async throws {
+                                                content: EBookSpineSelection.Resolved, lastPosition: ReaderLocation) async throws {
         for position in [nil, lastPosition] {
-            let session = ReaderEPUBSession(library: library, readingLease: nil)
+            let session = EBookSession(library: library, readingLease: nil)
             defer { session.stop() }
             var readingWrites = 0
             session.setViewport(.init(width: 680, height: 650))
@@ -14814,7 +14814,7 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkNativeEPUBCitation(in file: URL, library: ReaderLibrary, book: ReaderBook,
                                                 anchor: ReaderLocation, text: String) async throws {
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         var navigationWrites = 0
         var locationEvents = 0
         session.setViewport(.init(width: 600, height: 650))
@@ -14880,7 +14880,7 @@ struct ReaderLibraryTests {
     private static func checkReadOnlyEPUB(in file: URL) async throws {
         let library = ReaderLibrary(root: file.deletingLastPathComponent().appending(path: "Read-only EPUB QA"))
         let book = try await library.importBook(from: file)
-        let editable = ReaderEPUBSession(library: library, readingLease: nil)
+        let editable = EBookSession(library: library, readingLease: nil)
         editable.setViewport(.init(width: 620, height: 580))
         await editable.open(file: file, book: book, edition: nil, initialPosition: nil,
                             appearance: .init(), location: { _, _, _ in }, restored: nil, external: { _ in })
@@ -14899,7 +14899,7 @@ struct ReaderLibraryTests {
         let existing = saved[0]
         let changes = try await library.pendingCloudChanges()
 
-        let archive = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let archive = EBookSession(library: library, readingLease: nil, readOnly: true)
         let appearance = await archive.appearanceStore.load(for: book.generation)
         archive.setViewport(.init(width: 620, height: 580))
         await archive.open(file: file, book: book, edition: nil, initialPosition: nil,
@@ -14943,7 +14943,7 @@ struct ReaderLibraryTests {
                                 ])
         let library = ReaderLibrary(root: root.appending(path: "Native approximate resume library"))
         let imported = try await library.importBook(from: file)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let first = try publication.chapter(at: 0)
         let note = try publication.chapter(at: 1)
         let last = try publication.chapter(at: 3)
@@ -14969,7 +14969,7 @@ struct ReaderLibraryTests {
         end.progression = 1
         var onlyOldChapterFraction = missing
         onlyOldChapterFraction.progression = nil
-        var exact = ReaderEPUBAnchor.location(in: note, range: 10..<10, revision: imported.id,
+        var exact = EBookAnchor.location(in: note, range: 10..<10, revision: imported.id,
                                               spineID: publication.spine[1].resource.id, sectionCount: 4)!
         exact.progression = 0.875
         exact.sectionProgression = 0.99
@@ -14992,7 +14992,7 @@ struct ReaderLibraryTests {
         ]
         let book = state!.book
         for scenario in scenarios {
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             var confirmed = false
             var readingWrites = 0
@@ -15007,10 +15007,10 @@ struct ReaderLibraryTests {
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
             precondition(confirmed == scenario.exact && readingWrites == 0, scenario.name)
         }
-        let beginning = ReaderEPUBAnchor.location(in: first, range: 0..<0, revision: imported.id,
+        let beginning = EBookAnchor.location(in: first, range: 0..<0, revision: imported.id,
                                                   spineID: publication.spine[0].resource.id, sectionCount: 4)!
         for scenario in scenarios {
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             var locations: [(position: ReaderLocation, writing: Bool)] = []
             session.setViewport(.init(width: 520, height: 475))
@@ -15076,11 +15076,11 @@ struct ReaderLibraryTests {
             <ul style="padding-left:1em"><li id="idx2_1" style="padding-left:0.8em;text-indent:-0.8em">Nested</li></ul>
             </li></ul></body></html>
             """)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let index = book.spine.firstIndex { $0.resource.reference?.path.hasSuffix("/index.xhtml") == true } ?? 0
         let chapter = try book.chapter(at: index)
         for scale in [100, 145] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 470, height: 760), appearance: .init(textSize: scale)))
             func left(_ offset: Int) throws -> CGFloat {
                 guard let page = layout.pageIndex(forLogicalOffset: offset),
@@ -15115,7 +15115,7 @@ struct ReaderLibraryTests {
                                 navigationLists: navigation)
         let library = ReaderLibrary(root: root.appending(path: "Library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         defer { session.stop() }
         var writes = 0
         session.setViewport(.init(width: 620, height: 540))
@@ -15128,7 +15128,7 @@ struct ReaderLibraryTests {
         }
         expose()
         precondition(session.chapterNavigation?.hasPrevious == false)
-        func jump(_ direction: ReaderEPUBSession.ChapterJump, section: Int, text: String) async throws {
+        func jump(_ direction: EBookSession.ChapterJump, section: Int, text: String) async throws {
             let before = writes
             session.jumpChapter(direction)
             for _ in 0..<200 where writes == before {
@@ -15170,7 +15170,7 @@ struct ReaderLibraryTests {
                                 navigationLists: navigation)
         let library = ReaderLibrary(root: root.appending(path: "Native chapter path library"))
         let book = try await library.importBook(from: file)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let first = try package.chapter(at: 0)
         let second = try package.chapter(at: 1)
         let matched = (second.text.string as NSString).range(of: quote)
@@ -15186,7 +15186,7 @@ struct ReaderLibraryTests {
         let mark = ReaderTextMark(bookID: book.id, location: highlight, color: .yellow, note: "Legacy highlight")
         try await library.saveTextMark(mark)
 
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         defer { session.stop() }
         var emitted: ReaderLocation?
         var confirmed = false
@@ -15226,7 +15226,7 @@ struct ReaderLibraryTests {
             session.clearPositionError()
         }
 
-        let other = ReaderEPUBSession(library: library, readingLease: nil)
+        let other = EBookSession(library: library, readingLease: nil)
         defer { other.stop() }
         other.setViewport(.init(width: 330, height: 240))
         await other.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(textSize: 145),
@@ -15274,20 +15274,20 @@ struct ReaderLibraryTests {
         let library = ReaderLibrary(root: root.appending(path: "Edition scope library"))
         let book = try await library.importBook(from: current)
         let originalRevision = SHA256.hash(data: try Data(contentsOf: original)).map { String(format: "%02x", $0) }.joined()
-        let originalChapter = try ReaderEPUBPackage(file: original).chapter(at: 0)
+        let originalChapter = try EPUBPackage(file: original).chapter(at: 0)
         let match = (originalChapter.text.string as NSString).range(of: quote)
         let point = match.location..<match.location
         let range = match.location..<NSMaxRange(match)
-        let anchor = ReaderEPUBAnchor.location(in: originalChapter, range: point, revision: originalRevision,
+        let anchor = EBookAnchor.location(in: originalChapter, range: point, revision: originalRevision,
                                                spineID: "chapter", sectionCount: 2)!
-        let highlight = ReaderEPUBAnchor.location(in: originalChapter, range: range, revision: originalRevision,
+        let highlight = EBookAnchor.location(in: originalChapter, range: range, revision: originalRevision,
                                                   spineID: "chapter", sectionCount: 2)!
         let bookmark = ReaderBookmark(bookID: book.id, location: anchor, title: "North Pier bookmark")
         let mark = ReaderTextMark(bookID: book.id, location: highlight, color: .yellow, note: "North Pier annotation")
         try await library.addBookmark(bookmark)
         try await library.saveTextMark(mark)
 
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         defer { session.stop() }
         session.setViewport(.init(width: 620, height: 510))
         var readingWrites = 0
@@ -15469,14 +15469,14 @@ struct ReaderLibraryTests {
             """
         let file = try makeEPUB(in: root, name: "Authored CFI text assertions", chapterMarkup: opening,
                                 additionalChapters: [content], navigationLists: toc)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 1)
         let text = chapter.text.string as NSString
         let target = text.range(of: "destination 詞")
         let range = target.location..<NSMaxRange(target)
         let point = range.lowerBound..<range.lowerBound
         let exact = "epubcfi(/6/4!/4/2[bridge]/4/1:0[Marker^, 🙂 ,destination;s=a])"
-        precondition(ReaderEPUBCFI(exact)?.selector == exact)
+        precondition(EPUBCFI(exact)?.selector == exact)
         precondition(chapter.logicalRange(for: exact) == point)
         precondition(chapter.logicalRange(for: destination) == point, "Recover a stale source offset across inline elements")
         precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/2[bridge]/4/1:0[Wrong ,destination])") == nil,
@@ -15498,7 +15498,7 @@ struct ReaderLibraryTests {
         precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/18/3:0[Cross,edge])") == edge..<edge,
                      "An empty character-data chunk can distinguish otherwise identical matches")
         let assertedRange = "epubcfi(/6/4!/4/2[bridge],/1:1[Marker^, 🙂 ,destination],/1:2[詞, tail.])"
-        precondition(ReaderEPUBCFI(assertedRange)?.selector == assertedRange)
+        precondition(EPUBCFI(assertedRange)?.selector == assertedRange)
         precondition(chapter.logicalRange(for: assertedRange) == range)
         precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
 
@@ -15506,7 +15506,7 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         enum Entry: CaseIterable { case contents, printedPage, bodyLink }
         for entry in Entry.allCases {
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             session.setViewport(CGSize(width: 640, height: 540))
             var writes: [ReaderLocation] = []
@@ -15551,38 +15551,38 @@ struct ReaderLibraryTests {
             <p>Original chapter anchor</p></body></html>
             """
         let file = try makeEPUB(in: root, name: "Native anchors", chapterMarkup: markup)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         let text = chapter.text.string as NSString
         let first = text.range(of: passage)
         let second = text.range(of: passage, options: .backwards)
         let firstRange = first.location..<NSMaxRange(first)
         let secondRange = second.location..<NSMaxRange(second)
-        guard var current = ReaderEPUBAnchor.location(in: chapter, range: secondRange, revision: "original",
+        guard var current = EBookAnchor.location(in: chapter, range: secondRange, revision: "original",
                                                        spineID: "chapter", sectionCount: 1) else {
             preconditionFailure("Missing native selection anchor")
         }
-        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "original") == secondRange)
+        precondition(EBookAnchor.resolve(current, in: chapter, revision: "original") == secondRange)
         let revision = String(repeating: "a", count: 64)
         let subsection = chapter.text.paragraphs[1]
         let currentText = ReaderAICurrentText.reflow(in: chapter, within: subsection, at: secondRange.lowerBound,
                                                     revision: revision, spineID: "chapter", sectionCount: 1, label: "Second section")!
         precondition(!currentText.scope.isPartial && currentText.passage.text == "Two \(passage) then.")
         precondition(currentText.passage.citation?.reflowRange(in: chapter, revision: revision) == subsection)
-        var mismatchedAnchor = ReaderEPUBAnchor.location(in: chapter, range: secondRange, revision: revision,
+        var mismatchedAnchor = EBookAnchor.location(in: chapter, range: secondRange, revision: revision,
                                                         spineID: "chapter", sectionCount: 1)!
         mismatchedAnchor.selector = "epubcfi(/999/999)"
         mismatchedAnchor.prefix = "Two"
         mismatchedAnchor.suffix = "then."
         let mismatchedCitation = ReaderAICitationTarget(label: "Second occurrence", anchor: .reflow(mismatchedAnchor), text: passage)
-        guard ReaderEPUBAnchor.resolve(mismatchedAnchor, in: chapter, revision: revision) == secondRange,
+        guard EBookAnchor.resolve(mismatchedAnchor, in: chapter, revision: revision) == secondRange,
               mismatchedCitation.reflowRange(in: chapter, revision: revision, requiringExactAnchor: true) == nil else {
             throw ReaderFailure.storage("A citation must require the saved anchor even when quote search finds the passage.")
         }
         let longText = String(repeating: "👩‍💻", count: 1_500)
         let currentSectionFile = try makeEPUB(in: root, name: "Current section",
                                               chapterMarkup: "<html><body><p>\(longText) Friday \(longText)</p></body></html>")
-        let longChapter = try ReaderEPUBPackage(file: currentSectionFile).chapter(at: 0)
+        let longChapter = try EPUBPackage(file: currentSectionFile).chapter(at: 0)
         let longScope = 0..<longChapter.text.length
         let bounded = ReaderAICurrentText.reflow(in: longChapter, within: longScope, at: longText.utf16.count,
                                                 revision: revision, spineID: "chapter", sectionCount: 1, label: "Long section")!
@@ -15593,7 +15593,7 @@ struct ReaderLibraryTests {
         let atEnd = ReaderAICurrentText.reflow(in: longChapter, within: longScope, at: longScope.upperBound,
                                               revision: revision, spineID: "chapter", sectionCount: 1, label: "Long section")!
         precondition(atEnd.scope.isPartial && atEnd.passage.text.last == "👩‍💻")
-        let location = ReaderEPUBAnchor.location(in: chapter, range: secondRange, revision: revision,
+        let location = EBookAnchor.location(in: chapter, range: secondRange, revision: revision,
                                                  spineID: "chapter", sectionCount: 1)!
         let cite = ReaderAICitationTarget(label: "Chapter", anchor: .reflow(location), text: passage)
         precondition(cite.reflowRange(in: chapter, revision: revision) == secondRange)
@@ -15615,29 +15615,29 @@ struct ReaderLibraryTests {
         current.suffix = "then."
         current.selector = chapter.selector(for: firstRange)
         // On this revision the quote agrees with a valid structural address, even if repeated.
-        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "original") == firstRange)
-        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "revised") == secondRange)
+        precondition(EBookAnchor.resolve(current, in: chapter, revision: "original") == firstRange)
+        precondition(EBookAnchor.resolve(current, in: chapter, revision: "revised") == secondRange)
         current.prefix = nil
         current.suffix = nil
-        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "revised") == nil)
+        precondition(EBookAnchor.resolve(current, in: chapter, revision: "revised") == nil)
 
         let decomposed = try makeEPUB(in: root, name: "Canonical anchors",
                                      chapterMarkup: "<html><body><p>Cafe\u{0301}🙂  脚注结尾</p></body></html>")
-        let composed = try ReaderEPUBPackage(file: decomposed).chapter(at: 0)
+        let composed = try EPUBPackage(file: decomposed).chapter(at: 0)
         let hint = ReaderLocation(selector: "unsupported", resource: "chapter.xhtml", publicationRevision: "older",
                                   quote: "Café🙂 脚注结尾")
-        precondition(ReaderEPUBAnchor.resolve(hint, in: composed, revision: "changed") == 0..<composed.text.length)
+        precondition(EBookAnchor.resolve(hint, in: composed, revision: "changed") == 0..<composed.text.length)
 
         let longBody = "开始" + String(repeating: "書庫 ", count: 1600) + "结束"
         let longFile = try makeEPUB(in: root, name: "Native large excerpt", chapterMarkup: "<html><body><p>\(longBody)</p></body></html>")
-        let partlySaved = try ReaderEPUBPackage(file: longFile).chapter(at: 0)
-        guard var extended = ReaderEPUBAnchor.location(in: partlySaved, range: 0..<partlySaved.text.length, revision: "before",
+        let partlySaved = try EPUBPackage(file: longFile).chapter(at: 0)
+        guard var extended = EBookAnchor.location(in: partlySaved, range: 0..<partlySaved.text.length, revision: "before",
                                                         spineID: "chapter", sectionCount: 1), let extent = extended.quoteExtent else {
             preconditionFailure("Missing long quotation extent")
         }
-        precondition(ReaderEPUBAnchor.resolve(extended, in: partlySaved, revision: "after") == 0..<partlySaved.text.length)
+        precondition(EBookAnchor.resolve(extended, in: partlySaved, revision: "after") == 0..<partlySaved.text.length)
         extended.quoteExtent = ReaderQuoteExtent(length: extent.length, tail: extent.tail, checksum: extent.checksum &+ 1)
-        precondition(ReaderEPUBAnchor.resolve(extended, in: partlySaved, revision: "after") == nil)
+        precondition(EBookAnchor.resolve(extended, in: partlySaved, revision: "after") == nil)
         print("Native EPUB anchor matching, Unicode normalization, duplicate quote recovery and long excerpt verification passed")
     }
 
@@ -15648,10 +15648,10 @@ struct ReaderLibraryTests {
                                <h2><span id="number">CHAPTER 9</span> <span class="subtitle" id="subtitle">BMP Case Studies</span></h2>
                                <p>Reading continues here.</p></body></html>
                                """, stylesheet: ".subtitle { display: block; }")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 900, height: 680), appearance: .init(columns: .single))
-        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+        let config = EBookLayout.Configuration(viewport: .init(width: 900, height: 680), appearance: .init(columns: .single))
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
         let first = chapter.element(withFragment: "number")!.range
         let second = chapter.element(withFragment: "subtitle")!.range
         let firstLine = layout.selectionRects(for: first, onPage: 0).first!
@@ -15676,10 +15676,10 @@ struct ReaderLibraryTests {
                 : "<div><p>\(title)</p><img style=\"max-height:70%;max-width:66%\" src=\"cover.png\"/><p>Source</p></div>"
             let file = try makeEPUB(in: root, name: "Portrait chart \(inline)",
                                     chapterMarkup: "<html><body>\(markup)<p>Next paragraph</p></body></html>", coverImage: image)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             for width in [940, 2560] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: width, height: 980), appearance: .init(columns: .double)))
                 let texts = layout.pages.indices.map { layout.visibleText(onPage: $0) }
                 precondition(texts.first?.contains(title) == true && texts.joined() == chapter.text.string)
@@ -15702,7 +15702,7 @@ struct ReaderLibraryTests {
 
         let sentence = "A final sentence before a separate illustration."
         let head = #"<head><link rel="stylesheet" href="layout.css"/></head>"#
-        let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 800, height: 600), appearance: .init(columns: .single))
+        let config = EBookLayout.Configuration(viewport: .init(width: 800, height: 600), appearance: .init(columns: .single))
         let cases = [
             ("Plain justified paragraph", "<p>Caption</p>"),
             ("Image after justified paragraph", #"<div><img src="cover.png"/><p>Caption</p></div>"#)
@@ -15712,9 +15712,9 @@ struct ReaderLibraryTests {
             let markup = "<html>\(head)<body><p id=\"sample\">\(sentence)</p>\(following)</body></html>"
             let file = try makeEPUB(in: root, name: name, chapterMarkup: markup,
                                     stylesheet: "body { text-align: justify; }", coverImage: image)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
             let range = chapter.element(withFragment: "sample")!.range
             let rects = layout.selectionRects(for: range, onPage: 0)
             precondition(rects.count == 1 && chapter.logicalRange(for: chapter.selector(for: range)!) == range)
@@ -15735,10 +15735,10 @@ struct ReaderLibraryTests {
         let url = try makeEPUB(in: root, name: "Native Layout", chapterMarkup: horizontal, notesMarkup: vertical, notesLinear: true,
                                stylesheet: "@charset \"UTF-8\"; body.vertical { writing-mode: vertical-rl; font-size: 22px; }\n"
                                  + "html > body p { line-height: 1.4; }", pageDirection: "rtl")
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
-        let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 385, height: 365), appearance: ReaderWebAppearance(columns: .single))
-        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+        let config = EBookLayout.Configuration(viewport: CGSize(width: 385, height: 365), appearance: ReaderWebAppearance(columns: .single))
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
         precondition(layout.writingMode == .horizontal && layout.pages.count > 3)
         precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
         let match = (chapter.text.string as NSString).range(of: "原文定位測試")
@@ -15760,7 +15760,7 @@ struct ReaderLibraryTests {
         precondition(layout.selectionCaret(at: emoji + 1, edge: .start, onPage: layout.pageIndex(forLogicalOffset: emoji)!) == nil)
         var large = config.appearance
         large.textSize = 155
-        let reflow = try ReaderEPUBLayout(package: book, chapter: chapter,
+        let reflow = try EBookLayout(package: book, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 520, height: 430), appearance: large))
         guard let newIndex = reflow.pageIndex(forSelector: selector) else { preconditionFailure("CFI lost after reflow") }
         precondition(reflow.visibleText(onPage: newIndex).contains("原文定位測試"))
@@ -15775,12 +15775,12 @@ struct ReaderLibraryTests {
         let rtlEnd = layout.selectionCaret(at: NSMaxRange(rtl), edge: .end, onPage: bidiPage)!
         precondition(rtlStart.knob.x > rtlEnd.knob.x)
 
-        let columns = try ReaderEPUBLayout(package: book, chapter: chapter,
+        let columns = try EBookLayout(package: book, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 840, height: 370), appearance: ReaderWebAppearance(columns: .double)))
         let spread = columns.pages[0].columns
         precondition(spread.count == 2 && spread[0].bounds.minX > spread[1].bounds.minX)
         let verticalChapter = try book.chapter(at: 1)
-        let verticalLayout = try ReaderEPUBLayout(package: book, chapter: verticalChapter, configuration: config)
+        let verticalLayout = try EBookLayout(package: book, chapter: verticalChapter, configuration: config)
         precondition(verticalLayout.writingMode == .verticalRightToLeft && verticalLayout.pages.count > 1)
         precondition(verticalLayout.pages.indices.map { verticalLayout.visibleText(onPage: $0) }.joined() == verticalChapter.text.string)
         let verticalLines = verticalLayout.pages[0].columns[0].lines
@@ -15797,18 +15797,18 @@ struct ReaderLibraryTests {
         precondition(verticalStart.bar.width > verticalStart.bar.height && verticalStart.knob.x > verticalStart.bar.maxX)
         precondition(verticalEnd.knob.x < verticalEnd.bar.minX && verticalStart.knob.y < verticalEnd.knob.y)
 
-        let verticalCSS = ReaderEPUBCSS(sources: ["body { writing-mode: vertical-rl; font-size: 22px; }"], chapter: verticalChapter)
-        let typography = try ReaderEPUBTypography(chapter: verticalChapter, stylesheet: verticalCSS,
+        let verticalCSS = EBookCSS(sources: ["body { writing-mode: vertical-rl; font-size: 22px; }"], chapter: verticalChapter)
+        let typography = try EBookTypography(chapter: verticalChapter, stylesheet: verticalCSS,
                                                   appearance: config.appearance)
         var tight = config.appearance
         tight.letterSpacing = .tight
-        let override = try ReaderEPUBTypography(chapter: verticalChapter, stylesheet: verticalCSS,
+        let override = try EBookTypography(chapter: verticalChapter, stylesheet: verticalCSS,
                                                 appearance: tight)
         let authored = verticalChapter.element(withFragment: "authored")!.range.lowerBound + 2
         let english = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 6
         let plain = english + 2
         let spacing = NSAttributedString.Key(kCTKernAttributeName as String)
-        let liftKey = ReaderEPUBTypography.verticalDescenderLift
+        let liftKey = EBookTypography.verticalDescenderLift
         let authoredKern = typography.attributed.attribute(spacing, at: authored, effectiveRange: nil) as? NSNumber
         let tightKern = override.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
         let descenderLift = typography.attributed.attribute(liftKey, at: plain, effectiveRange: nil) as? NSNumber
@@ -15862,12 +15862,12 @@ struct ReaderLibraryTests {
             """
         let url = try makeEPUB(in: root, name: "Native floating illustrations", chapterMarkup: left, notesMarkup: right,
                                notesLinear: true, stylesheet: ".left { float: left; width: 80px; }")
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let viewport = CGSize(width: 360, height: 420)
         var appearance = ReaderWebAppearance(columns: .single)
         for section in 0...1 {
             let chapter = try book.chapter(at: section)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
             let first = layout.pages[0]
             precondition(first.floatingImages.count == 1)
             let float = first.floatingImages[0]
@@ -15895,7 +15895,7 @@ struct ReaderLibraryTests {
                 let marked = layout.selectionRects(for: caption, onPage: 0)
                 precondition(!marked.isEmpty && marked.allSatisfy { !$0.intersects(float.rect) })
                 appearance.textSize = 140
-                let resized = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let resized = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: CGSize(width: 275, height: 285), appearance: appearance))
                 let page = resized.pageIndex(forSelector: selector)!
                 precondition(resized.visibleText(onPage: page).contains("The caption"))
@@ -15920,9 +15920,9 @@ struct ReaderLibraryTests {
               <p>\(prose)</p>
             </body></html>
             """)
-        let boundaryBook = try ReaderEPUBPackage(file: boundaryURL)
+        let boundaryBook = try EPUBPackage(file: boundaryURL)
         let chapter = try boundaryBook.chapter(at: 0)
-        let boundary = try ReaderEPUBLayout(package: boundaryBook, chapter: chapter,
+        let boundary = try EBookLayout(package: boundaryBook, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 350, height: 260), appearance: appearance))
         precondition(boundary.pages[0].floatingImages.isEmpty)
         precondition(boundary.pages[1].floatingImages.count == 1)
@@ -15933,10 +15933,10 @@ struct ReaderLibraryTests {
             <html><body><p><img style="float:left;width:62px" src="cover.png"/>
             <img style="float:right;width:58px" src="cover.png"/>\(prose)</p></body></html>
             """)
-        let spreadBook = try ReaderEPUBPackage(file: spreadURL)
+        let spreadBook = try EPUBPackage(file: spreadURL)
         let spreadChapter = try spreadBook.chapter(at: 0)
         appearance.columns = .double
-        let spread = try ReaderEPUBLayout(package: spreadBook, chapter: spreadChapter,
+        let spread = try EBookLayout(package: spreadBook, chapter: spreadChapter,
             configuration: .init(viewport: CGSize(width: 660, height: 330), appearance: appearance))
         let first = spread.pages[0]
         precondition(first.columns.count == 2 && first.floatingImages.count == 2)
@@ -15971,12 +15971,12 @@ struct ReaderLibraryTests {
         }
         let url = try makeEPUB(in: root, name: "Floating figure groups", chapterMarkup: markup(side: "left", before: ""),
                                notesMarkup: markup(side: "inline-end", before: introduction), notesLinear: true)
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let viewport = CGSize(width: 400, height: 504)
         let appearance = ReaderWebAppearance(columns: .single)
         for section in 0...1 {
             let chapter = try book.chapter(at: section)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: appearance))
             let range = chapter.element(withFragment: "label")!.range
             let selector = chapter.selector(for: range)!
@@ -16015,14 +16015,14 @@ struct ReaderLibraryTests {
             let caret = layout.selectionCaret(at: range.lowerBound, edge: .start, onPage: index)!
             precondition(last.exclusion.insetBy(dx: -1, dy: 0).contains(caret.bar))
             let imagePoint = CGPoint(x: first.rect.midX, y: first.rect.midY)
-            let target = ReaderEPUBReference(path: section == 0 ? "chapter.xhtml" : "notes.xhtml", fragment: "following")
+            let target = EBookReference(path: section == 0 ? "chapter.xhtml" : "notes.xhtml", fragment: "following")
             precondition(layout.hit(at: imagePoint, onPage: index) == nil)
             precondition(layout.graphicalLink(at: imagePoint, onPage: index) == .book(target))
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
 
             var larger = appearance
             larger.textSize = 140
-            let resized = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let resized = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 320, height: 400), appearance: larger))
             let newPage = resized.pageIndex(forSelector: selector)!
             precondition(resized.pages[newPage].floatingImages.count == 2)
@@ -16042,13 +16042,13 @@ struct ReaderLibraryTests {
                                <img src="cover.png" alt="Balance sheet"/></div></body></html>
                                """, notesLinear: true,
                                additionalChapters: ["<html><body>\(following)</body></html>"])
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let preceding = try package.chapter(at: 0)
         let illustration = try package.chapter(at: 1)
         precondition(illustration.text.length == 0 && illustration.standaloneIllustration?.image?.path == "cover.png")
-        let configuration = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 960, height: 630),
+        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 960, height: 630),
                                                            appearance: .init(columns: .double))
-        let spread = try ReaderEPUBLayout(package: package, chapter: preceding, configuration: configuration)
+        let spread = try EBookLayout(package: package, chapter: preceding, configuration: configuration)
         let point = CGPoint(x: 240, y: 150)
         precondition(spread.pages.count == 1 && spread.followingIllustrationSection == 1)
         let preview = spread.imagePreview(at: point, onPage: 0)
@@ -16071,7 +16071,7 @@ struct ReaderLibraryTests {
                      == followingLayout.chapter.text.string)
         var shorter = configuration
         shorter.viewport.height = 230
-        let fitted = try ReaderEPUBLayout(package: package, chapter: preceding, configuration: shorter)
+        let fitted = try EBookLayout(package: package, chapter: preceding, configuration: shorter)
         precondition(fitted.imagePreview(at: point, onPage: 0) == nil)
         precondition(fitted.imagePreview(at: CGPoint(x: 720, y: 110), onPage: 0)?.description == "Balance sheet")
         precondition(fitted.followingContinuation == nil)
@@ -16079,12 +16079,12 @@ struct ReaderLibraryTests {
         var portrait = configuration
         portrait.viewport = CGSize(width: 430, height: 680)
         portrait.singleColumnInPortrait = true
-        let singleColumn = try ReaderEPUBLayout(package: package, chapter: preceding, configuration: portrait)
+        let singleColumn = try EBookLayout(package: package, chapter: preceding, configuration: portrait)
         precondition(singleColumn.followingIllustrationSection == 1)
         let below = singleColumn.followingContinuation!
         precondition(below.frame.minY > 180 && below.layout.logicalRange(onPage: 0)?.lowerBound == 0)
 
-        let separate = try ReaderEPUBLayout(package: package, chapter: illustration, configuration: configuration)
+        let separate = try EBookLayout(package: package, chapter: illustration, configuration: configuration)
         let previewPoints = separate.pages[0].columns.flatMap(\.lines).map { CGPoint(x: $0.bounds.midX, y: $0.bounds.midY) }
         let center = previewPoints.first { separate.imagePreview(at: $0, onPage: 0) != nil }!
         precondition(separate.hit(at: center, onPage: 0) == nil)
@@ -16092,9 +16092,9 @@ struct ReaderLibraryTests {
 
         let library = ReaderLibrary(root: root.appending(path: "Illustration library"))
         let entry = try await library.importBook(from: file)
-        let shortSession = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let shortSession = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { shortSession.stop() }
-        let imageSession = ReaderEPUBSession(library: library, readingLease: nil, readOnly: false)
+        let imageSession = EBookSession(library: library, readingLease: nil, readOnly: false)
         defer { imageSession.stop() }
         imageSession.setViewport(configuration.viewport)
         await imageSession.open(file: file, book: entry, edition: nil,
@@ -16124,7 +16124,7 @@ struct ReaderLibraryTests {
         precondition(afterInsert?.layout.chapter.spineIndex == 2 && shortSession.commitPageTurn(afterInsert!))
         let backToInsert = try await shortSession.previewPageTurn(right: false)
         precondition(backToInsert?.layout === beforeInsert && shortSession.commitPageTurn(backToInsert!))
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: false)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: false)
         session.setViewport(configuration.viewport)
         await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
                            appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
@@ -16132,7 +16132,7 @@ struct ReaderLibraryTests {
         for _ in 0..<300 where session.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
         precondition(session.ebookFooter?.pages.map(\.center) == spread.positionPageCenters(onPage: 0))
-        let followingBookmark = ReaderEPUBAnchor.location(in: followingLayout.chapter, range: next.lowerBound..<next.lowerBound,
+        let followingBookmark = EBookAnchor.location(in: followingLayout.chapter, range: next.lowerBound..<next.lowerBound,
                                                            revision: entry.id, spineID: package.spine[2].resource.id,
                                                            sectionCount: package.spine.count)!
         precondition(!session.showsBookmark(followingBookmark))
@@ -16168,11 +16168,11 @@ struct ReaderLibraryTests {
     private static func checkNativeEPUBPageUpdates(in root: URL) throws {
         let text = String(repeating: "<p>Page drawing and accessibility.</p>", count: 50)
         let file = try makeEPUB(in: root, name: "Page updates", chapterMarkup: "<html><body>\(text)</body></html>")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let settings = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 480, height: 640), appearance: .init(columns: .single))
-        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: settings)
-        let page = ReaderEPUBPageView(layout: layout, index: 0)
+        let settings = EBookLayout.Configuration(viewport: CGSize(width: 480, height: 640), appearance: .init(columns: .single))
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: settings)
+        let page = EBookPageView(layout: layout, index: 0)
         precondition(page.updateKind(comparedTo: nil) == .content && layout.pages.count > 1)
         var next = page
         next.onBlankHit = {}
@@ -16192,14 +16192,14 @@ struct ReaderLibraryTests {
         next = page
         next.frameAddress = .init(layout: ObjectIdentifier(layout), page: 0, presentation: UUID())
         precondition(next.updateKind(comparedTo: page) == .redraw)
-        let other = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: settings)
-        precondition(ReaderEPUBPageView(layout: other, index: 0).updateKind(comparedTo: page) == .content)
-        precondition(ReaderEPUBPageView(layout: layout, index: 1).updateKind(comparedTo: page) == .content)
+        let other = try EBookLayout(package: book, chapter: chapter, configuration: settings)
+        precondition(EBookPageView(layout: other, index: 0).updateKind(comparedTo: page) == .content)
+        precondition(EBookPageView(layout: layout, index: 1).updateKind(comparedTo: page) == .content)
 
         let last = layout.pages.count - 1
-        let start = ReaderEPUBLayout.Highlight(markID: "first", range: 0..<4, color: .yellow)
-        let end = ReaderEPUBLayout.Highlight(markID: "last", range: layout.logicalRange(onPage: last)!, color: .blue)
-        let across = ReaderEPUBLayout.Highlight(markID: "across", range: 0..<chapter.text.length,
+        let start = EBookLayout.Highlight(markID: "first", range: 0..<4, color: .yellow)
+        let end = EBookLayout.Highlight(markID: "last", range: layout.logicalRange(onPage: last)!, color: .blue)
+        let across = EBookLayout.Highlight(markID: "across", range: 0..<chapter.text.length,
                                                 color: .green, style: .underline)
         let marks = [end, across, start]
         precondition(layout.pageHighlights(marks, onPage: 0) == [across, start])
@@ -16229,7 +16229,7 @@ struct ReaderLibraryTests {
                                notesLinear: true)
         let library = ReaderLibrary(root: root.appending(path: "Shared chapter library"))
         let entry = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: false)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: false)
         defer { session.stop() }
         session.setViewport(CGSize(width: 960, height: 630))
         await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
@@ -16241,7 +16241,7 @@ struct ReaderLibraryTests {
             preconditionFailure("The second chapter must start in the trailing column")
         }
         precondition(opening.layout.visibleText(onPage: 0).hasPrefix("Chapter Two"))
-        var turnSources: [ReaderEPUBSession.TurnSource] = []
+        var turnSources: [EBookSession.TurnSource] = []
         session.animatePageTurn = { _, source in
             turnSources.append(source)
             return true
@@ -16289,7 +16289,7 @@ struct ReaderLibraryTests {
                                         for: session.presentation)
         }
         #if os(macOS)
-        let resumed = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let resumed = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { resumed.stop() }
         resumed.setViewport(CGSize(width: 960, height: 630))
         await resumed.open(file: file, book: entry, edition: nil, initialPosition: location,
@@ -16323,16 +16323,16 @@ struct ReaderLibraryTests {
         precondition(archive[signature..<(signature + 4)].elementsEqual([0x50, 0x4b, 0x03, 0x04]))
         archive[signature] = 0
         try archive.write(to: file)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         precondition(package.spine.count == 3)
         do {
             _ = try package.chapter(at: 1)
             preconditionFailure("The middle chapter should have an unreadable local ZIP header")
-        } catch ReaderEPUBError.invalidArchive {}
+        } catch EPUBError.invalidArchive {}
 
         let library = ReaderLibrary(root: root.appending(path: "Progress preview recovery library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         defer { session.stop() }
         var writes: [ReaderLocation] = []
         session.setViewport(CGSize(width: 340, height: 340))
@@ -16407,12 +16407,12 @@ struct ReaderLibraryTests {
             <html><body><p><img src="cover.png" width="80" height="160" style="float:left" alt="Missing atlas"/>
               A declared reserve holds the image space.</p></body></html>
             """, notesLinear: true)
-        let package = try ReaderEPUBPackage(file: url)
+        let package = try EPUBPackage(file: url)
         let chapter = try package.chapter(at: 0)
-        let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 400, height: 370), appearance: .init(columns: .single))
-        let images = ReaderEPUBLayout.reflowImages(in: chapter)
+        let config = EBookLayout.Configuration(viewport: CGSize(width: 400, height: 370), appearance: .init(columns: .single))
+        let images = EBookLayout.reflowImages(in: chapter)
         precondition(images.map(\.path) == ["cover.png"])
-        let pending = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config,
+        let pending = try EBookLayout(package: package, chapter: chapter, configuration: config,
                                            imageDimensions: [.init(path: "cover.png"): .pending])
         let caption = chapter.element(withFragment: "label")!.range
         let savedCaption = chapter.selector(for: caption)!
@@ -16420,10 +16420,10 @@ struct ReaderLibraryTests {
         precondition(pending.pages.flatMap(\.floatingImages).isEmpty && beforePage > 2)
         precondition(!pending.selectionRects(for: caption, onPage: beforePage).isEmpty)
 
-        let measured = try ReaderEPUBLayout.measureImages(images, in: package)
+        let measured = try EBookLayout.measureImages(images, in: package)
         precondition(measured == [.init(path: "cover.png"): .measured(CGSize(width: 80, height: 160))])
         let updated = try pending.updatingImageDimensions(measured)
-        let eager = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
+        let eager = try EBookLayout(package: package, chapter: chapter, configuration: config)
         precondition(updated.pages.map(\.layoutRange) == eager.pages.map(\.layoutRange))
         precondition(updated.pages.map { $0.floatingImages.map(\.rect) } == eager.pages.map { $0.floatingImages.map(\.rect) })
         precondition(updated.pages.flatMap(\.inlineTables).count == 1)
@@ -16442,7 +16442,7 @@ struct ReaderLibraryTests {
         }
 
         let notes = try package.chapter(at: 1)
-        let declared = try ReaderEPUBLayout(package: package, chapter: notes, configuration: config,
+        let declared = try EBookLayout(package: package, chapter: notes, configuration: config,
                                             imageDimensions: [.init(path: "cover.png"): .pending])
         let placed = declared.pages[0].floatingImages[0].rect
         precondition(placed.size == CGSize(width: 80, height: 160))
@@ -16484,11 +16484,11 @@ struct ReaderLibraryTests {
         let url = root.appending(path: "Wide figure.epub")
         try zipEPUB(url, source: staging, entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png",
                                                     "chapter.xhtml", "notes.xhtml", "layout.css"])
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
         let appearance = ReaderWebAppearance(columns: .double)
         let viewport = CGSize(width: 660, height: 540)
-        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
         precondition(layout.pages.flatMap(\.spanningImages).count == 1 && layout.pages[0].spanningImages.count == 1)
         let first = layout.pages[0]
         let image = first.spanningImages[0]
@@ -16517,7 +16517,7 @@ struct ReaderLibraryTests {
         precondition(layout.hit(at: center, onPage: 0) == nil)
         precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
 
-        let tight = try ReaderEPUBLayout(package: book, chapter: chapter,
+        let tight = try EBookLayout(package: book, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 660, height: 485), appearance: appearance))
         precondition(tight.pages[0].spanningImages.count == 1)
         precondition(tight.pageIndex(forLogicalOffset: afterOffset) == 1)
@@ -16535,7 +16535,7 @@ struct ReaderLibraryTests {
 
         var narrow = appearance
         narrow.textSize = 145
-        let single = try ReaderEPUBLayout(package: book, chapter: chapter,
+        let single = try EBookLayout(package: book, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 310, height: 365), appearance: narrow))
         precondition(single.pages.flatMap(\.spanningImages).isEmpty)
         let restored = single.pageIndex(forSelector: selector)!
@@ -16543,7 +16543,7 @@ struct ReaderLibraryTests {
         precondition(chapter.logicalRange(for: selector) == caption)
 
         let long = try book.chapter(at: 1)
-        let shortPages = try ReaderEPUBLayout(package: book, chapter: long,
+        let shortPages = try EBookLayout(package: book, chapter: long,
             configuration: .init(viewport: CGSize(width: 590, height: 220), appearance: appearance))
         precondition(shortPages.pages.flatMap(\.spanningImages).count == 1 && shortPages.pages[0].spanningImages.count == 1)
         precondition(shortPages.visibleText(onPage: 0).hasPrefix("A long atlas caption"))
@@ -16571,11 +16571,11 @@ struct ReaderLibraryTests {
                 </body></html>
                 """
             let url = try makeEPUB(in: root, name: "Float after a spanning plate \(hasLeadCaption)", chapterMarkup: markup)
-            let book = try ReaderEPUBPackage(file: url)
+            let book = try EPUBPackage(file: url)
             let chapter = try book.chapter(at: 0)
             let viewport = CGSize(width: 660, height: 420)
             let appearance = ReaderWebAppearance(columns: .double)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
             precondition(layout.pages[0].spanningImages.count == 1 && layout.pages[0].floatingImages.isEmpty,
                          "The large plate must keep its original position before the float")
             let places = layout.pages.enumerated().flatMap { index, page in page.floatingImages.map { (index, $0) } }
@@ -16622,11 +16622,11 @@ struct ReaderLibraryTests {
                 </body></html>
                 """
             let file = try makeEPUB(in: root, name: "Native float clearance \(side)", chapterMarkup: markup)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             for flow in [ReaderWebAppearance.Flow.paginated, .scrolled] {
                 let viewport = CGSize(width: 445, height: 460)
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: viewport, appearance: .init(flow: flow, columns: .single)))
                 let floats = layout.pages[0].floatingImages
                 precondition(floats.count == 2)
@@ -16657,10 +16657,10 @@ struct ReaderLibraryTests {
               <div style="clear:both"></div><p id="after">No text before this paragraph.</p></body></html>
             """
         let empty = try makeEPUB(in: root, name: "Empty float clearance", chapterMarkup: sameOffset)
-        let book = try ReaderEPUBPackage(file: empty)
+        let book = try EPUBPackage(file: empty)
         let chapter = try book.chapter(at: 0)
-        let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 445, height: 360), appearance: .init(columns: .single))
-        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+        let config = EBookLayout.Configuration(viewport: .init(width: 445, height: 360), appearance: .init(columns: .single))
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
         let image = layout.pages[0].floatingImages.first!
         let range = chapter.element(withFragment: "after")!.range
         precondition(layout.selectionRects(for: range, onPage: 0).first!.minY >= image.exclusion.maxY - 0.1)
@@ -16672,9 +16672,9 @@ struct ReaderLibraryTests {
               Paragraph text wraps beside the figures without crossing the clear edge.</p></body></html>
             """
         let floated = try makeEPUB(in: root, name: "Float clears another float", chapterMarkup: pair)
-        let pairBook = try ReaderEPUBPackage(file: floated)
+        let pairBook = try EPUBPackage(file: floated)
         let pairChapter = try pairBook.chapter(at: 0)
-        let pairLayout = try ReaderEPUBLayout(package: pairBook, chapter: pairChapter, configuration: config)
+        let pairLayout = try EBookLayout(package: pairBook, chapter: pairChapter, configuration: config)
         let floats = pairLayout.pages[0].floatingImages
         precondition(floats.count == 2 && floats[1].rect.minY >= floats[0].exclusion.maxY - 0.1)
 
@@ -16685,13 +16685,13 @@ struct ReaderLibraryTests {
             </body></html>
             """
         let boundaryFile = try makeEPUB(in: root, name: "Clearance at a column boundary", chapterMarkup: boundary)
-        let boundaryBook = try ReaderEPUBPackage(file: boundaryFile)
+        let boundaryBook = try EPUBPackage(file: boundaryFile)
         let boundaryChapter = try boundaryBook.chapter(at: 0)
         let resume = boundaryChapter.element(withFragment: "resume")!.range
         let locator = boundaryChapter.selector(for: resume)!
         for columns in [ReaderWebAppearance.Columns.single, .double] {
             let viewport = CGSize(width: columns == .single ? 445 : 700, height: 300)
-            let layout = try ReaderEPUBLayout(package: boundaryBook, chapter: boundaryChapter,
+            let layout = try EBookLayout(package: boundaryBook, chapter: boundaryChapter,
                 configuration: .init(viewport: viewport, appearance: .init(columns: columns)))
             let index = layout.pageIndex(forSelector: locator)!
             let placed = layout.selectionRects(for: resume, onPage: index).first!
@@ -16725,12 +16725,12 @@ struct ReaderLibraryTests {
               <span id="overlap">Selection stays above the overlapping picture.</span></p><p id="end">End of the chapter.</p></body></html>
             """
         let file = try makeEPUB(in: root, name: "Native float margins", chapterMarkup: left, additionalChapters: [right, figure, negative])
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         for section in 0..<4 {
             let chapter = try book.chapter(at: section)
             for viewport in [CGSize(width: 440, height: 490), CGSize(width: 730, height: 490)] {
                 let appearance = ReaderWebAppearance(columns: viewport.width > 600 ? .double : .single)
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: viewport, appearance: appearance))
                 let page = layout.pages[0]
                 let image = page.floatingImages.first!
@@ -16814,10 +16814,10 @@ struct ReaderLibraryTests {
             </body></html>
             """
         let url = try makeEPUB(in: root, name: "Missing illustration alternatives", chapterMarkup: markup)
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
         let appearance = ReaderWebAppearance(theme: .dark, columns: .single)
-        let large = try ReaderEPUBLayout(package: book, chapter: chapter,
+        let large = try EBookLayout(package: book, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 360, height: 320), appearance: appearance))
         let original = large.pages.indices.map { large.visibleText(onPage: $0) }.joined()
         precondition(original == chapter.text.string && !original.contains("Bridge g̈"))
@@ -16825,7 +16825,7 @@ struct ReaderLibraryTests {
         precondition(audible.contains("Before Bridge g̈ after."))
         precondition(audible.components(separatedBy: long).count == 2)
         precondition(audible.components(separatedBy: "Existing image label").count == 2 && !audible.contains("Hidden image label"))
-        func readBlocks(_ layout: ReaderEPUBLayout) -> [ReaderEPUBLayout.AccessibilityBlock] {
+        func readBlocks(_ layout: EBookLayout) -> [EBookLayout.AccessibilityBlock] {
             layout.pages.indices.flatMap { index in
                 let blocks = layout.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: layout.pages[index].size))
                 precondition(Set(blocks.map(\.id)).count == blocks.count)
@@ -16838,7 +16838,7 @@ struct ReaderLibraryTests {
         precondition(blocks.last?.label == "Existing image label" && blocks.last?.isImage == true)
 
         let line = large.pages[0].columns[0].lines[0]
-        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter.xhtml", fragment: "tail"))
+        let target = EBookChapter.Link.book(.init(path: "chapter.xhtml", fragment: "tail"))
         var linked: [CGPoint] = []
         for x in stride(from: line.bounds.minX + 1, to: line.bounds.maxX - 1, by: 1) {
             let point = CGPoint(x: x, y: line.bounds.midY)
@@ -16861,7 +16861,7 @@ struct ReaderLibraryTests {
         let cfi = chapter.selector(for: caption)!
         var larger = appearance
         larger.textSize = 145
-        let narrow = try ReaderEPUBLayout(package: book, chapter: chapter,
+        let narrow = try EBookLayout(package: book, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 228, height: 235), appearance: larger))
         let captionPage = narrow.pageIndex(forSelector: cfi)!
         precondition(captionPage > 1 && narrow.visibleText(onPage: captionPage).contains("Caption"))
@@ -16878,9 +16878,9 @@ struct ReaderLibraryTests {
             <html><head><style>body { writing-mode: vertical-rl; }</style></head>
             <body><p><img src="cover.png" alt="\(altOnly)"/></p></body></html>
             """)
-        let damagedBook = try ReaderEPUBPackage(file: damaged)
+        let damagedBook = try EPUBPackage(file: damaged)
         let damagedChapter = try damagedBook.chapter(at: 0)
-        let vertical = try ReaderEPUBLayout(package: damagedBook, chapter: damagedChapter,
+        let vertical = try EBookLayout(package: damagedBook, chapter: damagedChapter,
             configuration: .init(viewport: CGSize(width: 280, height: 260), appearance: appearance))
         precondition(vertical.writingMode == .verticalRightToLeft && vertical.visibleText(onPage: 0).isEmpty)
         precondition(vertical.accessibilityText(onPage: 0) == altOnly)
@@ -16912,7 +16912,7 @@ struct ReaderLibraryTests {
         bitmap.setFillColor(CGColor(gray: 0.99, alpha: 1))
         bitmap.fill(CGRect(x: 5, y: 3, width: 1, height: 1))
         let original = bitmap.makeImage()!
-        let themed = ReaderEPUBLayout.withTransparentWhiteBackground(original)
+        let themed = EBookLayout.withTransparentWhiteBackground(original)
 
         func centerRow(_ image: CGImage) -> [[UInt8]] {
             bitmap.clear(bounds)
@@ -16939,12 +16939,12 @@ struct ReaderLibraryTests {
             <p><img src="cover.png" style="float:left; width:70px" alt="Ledger"/>Illustration with white background.</p>
             </body></html>
             """, coverImage: asset)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let viewport = CGSize(width: 300, height: 260)
         func render(_ theme: ReaderWebAppearance.Theme) throws -> (paper: [UInt8], edge: [UInt8], gray: [UInt8], center: [UInt8],
-                                                                    preview: ReaderEPUBLayout.ImagePreview) {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                                                                    preview: EBookLayout.ImagePreview) {
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(theme: theme, columns: .single)))
             let rect = layout.pages[0].floatingImages.first!.rect
             let page = FormulaBitmap.make(size: viewport)
@@ -17103,26 +17103,26 @@ struct ReaderLibraryTests {
             "OPS/fonts/broken.ttf", "OPS/fonts/regular face.ttf", "OPS/fonts/bold.ttc", "OPS/fonts/italic.ttc",
             "OPS/fonts/ligatures.ttc", "OPS/fonts/greek.otf", "OPS/fonts/serif.ttf"])
 
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         for (path, original) in [("OPS/fonts/regular face.ttf", regular), ("OPS/fonts/bold.ttc", bold), ("OPS/fonts/italic.ttc", italic)] {
-            let reference = ReaderEPUBReference(path: path)
-            let decoded = try book.fontData(for: reference, limit: ReaderEPUBArchive.resourceLimit)
+            let reference = EBookReference(path: path)
+            let decoded = try book.fontData(for: reference, limit: EPUBArchive.resourceLimit)
             precondition(decoded == original)
         }
         let size = CGSize(width: 360, height: 480)
         var appearance = ReaderWebAppearance(columns: .single)
-        func layout(_ publication: ReaderEPUBPackage, _ chapter: ReaderEPUBChapter) throws -> ReaderEPUBLayout {
-            try ReaderEPUBLayout(package: publication, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
+        func layout(_ publication: EPUBPackage, _ chapter: EBookChapter) throws -> EBookLayout {
+            try EBookLayout(package: publication, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
         }
         let fontAttribute = NSAttributedString.Key(kCTFontAttributeName as String)
-        let css = ReaderEPUBCSS(chapter: chapter, publication: book)
+        let css = EBookCSS(chapter: chapter, publication: book)
         precondition(css.fontFaces.count == 11)
         let subsetRanges = css.fontFaces.filter { $0.family == "Book Subsets" }.map { $0.unicodeRange! }
         precondition(subsetRanges[0].contains("A") && !subsetRanges[0].contains("α"))
         precondition(subsetRanges[1].contains("α") && subsetRanges[1].contains("𝐀") && !subsetRanges[1].contains("A"))
         precondition(subsetRanges[3].contains("B") && !subsetRanges[3].contains("C"))
-        func shapedFonts(_ text: NSAttributedString, in chapter: ReaderEPUBChapter, id: String) -> [String] {
+        func shapedFonts(_ text: NSAttributedString, in chapter: EBookChapter, id: String) -> [String] {
             let range = chapter.element(withFragment: id)!.range
             let line = CTLineCreateWithAttributedString(text.attributedSubstring(from: NSRange(range)))
             return (CTLineGetGlyphRuns(line) as! [CTRun]).map { run in
@@ -17131,7 +17131,7 @@ struct ReaderLibraryTests {
             }
         }
         let authoredCascade = ["Monaco", "CMUSerif-Roman", "AppleSymbols"]
-        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+        let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
         precondition(shapedFonts(typography.attributed, in: chapter, id: "cascade") == authoredCascade,
                      "A missing character must try the next authored family before the installed fallback")
         let subsetOrder = ["Monaco", "Menlo-Regular", "CMUSerif-Roman", "Monaco"]
@@ -17149,7 +17149,7 @@ struct ReaderLibraryTests {
                                       "Monaco", "Monaco", "Georgia", "Georgia", "Monaco"],
                      "Respect subset gaps and keep combining marks with their base inside ASCII runs")
         func fonts() throws -> [CTFont] {
-            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+            let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
             return ["regular", "bold", "italic"].map { id in
                 let offset = chapter.element(withFragment: id)!.range.lowerBound
                 return typography.attributed.attribute(fontAttribute, at: offset, effectiveRange: nil) as! CTFont
@@ -17160,7 +17160,7 @@ struct ReaderLibraryTests {
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [fontAttribute: font]))
             return CTLineGetTypographicBounds(line, nil, nil, nil)
         }
-        func firstLineWidth(_ layout: ReaderEPUBLayout) -> CGFloat { layout.pages[0].columns[0].lines[0].bounds.width }
+        func firstLineWidth(_ layout: EBookLayout) -> CGFloat { layout.pages[0].columns[0].lines[0].bounds.width }
         let published = try fonts()
         precondition(families(published) == ["Monaco", "Menlo", "Courier"], "Embedded faces: \(families(published))")
         precondition(CTFontGetSize(published[0]) == 20)
@@ -17176,19 +17176,19 @@ struct ReaderLibraryTests {
         let restored = try fonts()
         precondition(families(restored) == families(published))
 
-        let other = try ReaderEPUBPackage(file: makeEPUB(in: root, name: "Missing Book Fonts", chapterMarkup:
+        let other = try EPUBPackage(file: makeEPUB(in: root, name: "Missing Book Fonts", chapterMarkup:
             "<html><head><link rel=\"stylesheet\" href=\"styles/book.css\"/></head><body>Fallback text.</body></html>",
             stylesheet: stylesheet, stylesheetPath: "styles/book.css"))
         let fallback = try firstLineWidth(layout(other, other.chapter(at: 0)))
         let georgia = CTFontCreateWithName("Georgia" as CFString, 18, nil)
         precondition(abs(fallback - textWidth("Fallback text.", in: georgia)) < 0.1)
         let svg = try book.chapter(at: 1)
-        let svgCSS = ReaderEPUBCSS(chapter: svg, publication: book)
+        let svgCSS = EBookCSS(chapter: svg, publication: book)
         let caption = svg.element(withFragment: "caption")!
         let svgStyle = svgCSS.svgDeclarations(for: caption)
         precondition(svg.fixedMarkup && svgCSS.fontFaces.count == 11)
         precondition(svgStyle["font-size"] == "18px" && svgStyle["fill"] == "darkgreen")
-        let svgTypography = try ReaderEPUBTypography(chapter: svg, stylesheet: svgCSS, appearance: appearance, publication: book)
+        let svgTypography = try EBookTypography(chapter: svg, stylesheet: svgCSS, appearance: appearance, publication: book)
         let svgFont = svgTypography.attributed.attribute(fontAttribute, at: caption.range.lowerBound, effectiveRange: nil) as! CTFont
         precondition(CTFontCopyFamilyName(svgFont) as String == "Monaco" && CTFontGetSize(svgFont) == 18)
         for (id, expected) in [("faceDefault", 2), ("faceOverride", 1)] {
@@ -17222,8 +17222,8 @@ struct ReaderLibraryTests {
         let plainXML = xml.split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("<?xml-stylesheet") }
             .joined(separator: "\n")
-        var plainBuilder = ReaderEPUBChapterBuilder(reference: svg.reference)
-        try plainBuilder.read(ReaderEPUBMarkup.read(Data(plainXML.utf8)), publicationLanguage: book.language, fixedMarkup: true)
+        var plainBuilder = EBookChapterBuilder(reference: svg.reference)
+        try plainBuilder.read(EBookMarkup.read(Data(plainXML.utf8)), publicationLanguage: book.language, fixedMarkup: true)
         let plain = plainBuilder.finish(spineIndex: 1, packageSteps: [], imagePage: nil, fixedMarkup: true)
         let originalText = (svg.text.string as NSString).substring(with: NSRange(caption.range))
         guard caption.path == plain.element(withFragment: "caption")?.path, originalText == "Authored  caption",
@@ -17253,17 +17253,17 @@ struct ReaderLibraryTests {
             return record
         }
         for key in [[], Array(UInt8(1)...16), Array(UInt8(1)...20)] {
-            let decoded = try ReaderKF8Publication.decodeFontRecord(record(key: key), limit: original.count)
+            let decoded = try KF8Publication.decodeFontRecord(record(key: key), limit: original.count)
             precondition(decoded == original)
         }
         do {
-            _ = try ReaderKF8Publication.decodeFontRecord(record(key: []), limit: original.count - 1)
+            _ = try KF8Publication.decodeFontRecord(record(key: []), limit: original.count - 1)
             preconditionFailure("KF8 font ignored the expanded limit")
         } catch ReaderFailure.publicationResourceLimit {}
         var truncatedKey = record(key: Array(UInt8(1)...20))
         truncatedKey[19] = 21
         do {
-            _ = try ReaderKF8Publication.decodeFontRecord(truncatedKey, limit: original.count)
+            _ = try KF8Publication.decodeFontRecord(truncatedKey, limit: original.count)
             preconditionFailure("KF8 font key extended into the payload")
         } catch ReaderFailure.damagedKindleBook {}
         print("Native KF8 FONT plain records, both obfuscation prefixes, and resource bounds passed")
@@ -17296,21 +17296,21 @@ struct ReaderLibraryTests {
             process.waitUntilExit()
             precondition(process.terminationStatus == 0)
 
-            let book = try ReaderKF8ReflowPublication(file: file)
+            let book = try KF8ReflowPublication(file: file)
             let passage = "Native embedded Kindle font."
             let chapters = try book.spine.indices.map { try book.chapter(at: $0) }
             let chapter = chapters.first { $0.text.string.contains(passage) }!
-            let css = ReaderEPUBCSS(chapter: chapter, publication: book)
+            let css = EBookCSS(chapter: chapter, publication: book)
             let reference = css.fontFaces.flatMap(\.sources).first!
             let decoded = try book.fontData(for: reference, limit: original.count)
             precondition(decoded == original && reference.path.hasPrefix("kindle:embed:"))
-            let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 430, height: 510), appearance: .init(columns: .single))
-            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: config.appearance, publication: book)
+            let config = EBookLayout.Configuration(viewport: CGSize(width: 430, height: 510), appearance: .init(columns: .single))
+            let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: config.appearance, publication: book)
             let offset = (chapter.text.string as NSString).range(of: passage).location
             let attribute = NSAttributedString.Key(kCTFontAttributeName as String)
             let selected = typography.attributed.attribute(attribute, at: offset, effectiveRange: nil) as! CTFont
             precondition(CTFontCopyFamilyName(selected) as String == "Monaco")
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: passage, attributes: [attribute: selected]))
             let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
             let destination = layout.pageIndex(forLogicalOffset: offset)!
@@ -17341,7 +17341,7 @@ struct ReaderLibraryTests {
         </body></html>
         """
         let url = try makeEPUB(in: root, name: "MathML fixture", chapterMarkup: markup)
-        let package = try ReaderEPUBPackage(file: url)
+        let package = try EPUBPackage(file: url)
         let chapter = try package.chapter(at: 0)
         let ids = ["script", "frac", "root", "matrix", "diagram", "static", "alt", "unknown", "large"]
         precondition(chapter.formulas.count == ids.count)
@@ -17354,26 +17354,26 @@ struct ReaderLibraryTests {
         precondition(excerpt("alt") == "Accessible substitute" && excerpt("unknown") == String(localized: "Formula"))
         precondition(excerpt("large").contains("R14C14"))
         for id in ids {
-            guard let selector = chapter.selector(for: range(id)), let parsed = ReaderEPUBCFI(selector) else {
+            guard let selector = chapter.selector(for: range(id)), let parsed = EPUBCFI(selector) else {
                 preconditionFailure("No whole-formula CFI for \(id)")
             }
             precondition(parsed.start.offset != nil && parsed.end?.offset != nil)
             precondition(parsed.start.affinity == nil && parsed.end?.affinity == nil)
             precondition(chapter.logicalRange(for: selector) == range(id), "Formula CFI failed to round-trip for \(id)")
-            precondition(chapter.offset(for: ReaderEPUBReference(path: "chapter.xhtml", fragment: id)) == range(id).lowerBound)
+            precondition(chapter.offset(for: EBookReference(path: "chapter.xhtml", fragment: id)) == range(id).lowerBound)
         }
         let sentence = range("sentence")
-        let highlight = ReaderEPUBAnchor.location(in: chapter, range: sentence, revision: "math", spineID: "chapter", sectionCount: 1)!
-        precondition(ReaderEPUBAnchor.resolve(highlight, in: chapter, revision: "math") == sentence)
+        let highlight = EBookAnchor.location(in: chapter, range: sentence, revision: "math", spineID: "chapter", sectionCount: 1)!
+        precondition(EBookAnchor.resolve(highlight, in: chapter, revision: "math") == sentence)
         let inside = range("frac").lowerBound + 1
         precondition(chapter.expandingFormulas(in: inside..<(inside + 1)) == range("frac"))
-        let point = ReaderEPUBAnchor.location(in: chapter, range: inside..<inside, revision: "math", spineID: "chapter", sectionCount: 1)
+        let point = EBookAnchor.location(in: chapter, range: inside..<inside, revision: "math", spineID: "chapter", sectionCount: 1)
         let start = range("frac").lowerBound
-        precondition(point.flatMap { ReaderEPUBAnchor.resolve($0, in: chapter, revision: "math") } == start..<start)
+        precondition(point.flatMap { EBookAnchor.resolve($0, in: chapter, revision: "math") } == start..<start)
 
         var fractionHeight: CGFloat?
         for (size, font) in [(CGSize(width: 320, height: 250), 100), (CGSize(width: 440, height: 300), 145)] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: size, appearance: .init(textSize: font, columns: .single)))
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
             let oversized = layout.pages.indices.flatMap { layout.expandableFormulas(onPage: $0) }
@@ -17455,9 +17455,9 @@ struct ReaderLibraryTests {
           <math xmlns="\(namespace)" display="block" style="display:none"><mtext>\(wide)</mtext></math>
         </body></html>
         """, additionalChapters: [next], fixedLayout: true)
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
-        precondition(chapter.fixedMarkup && ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        precondition(chapter.fixedMarkup && EBookLayout.supportsFixedMarkup(chapter, in: book))
         func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
         let fraction = range("fraction")
         let source = chapter.selector(for: fraction)
@@ -17465,7 +17465,7 @@ struct ReaderLibraryTests {
 
         var fractionInAuthorSpace: CGRect?
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage, .fitWidth] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration:
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration:
                 .init(viewport: CGSize(width: 460, height: 380), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -17492,7 +17492,7 @@ struct ReaderLibraryTests {
                 let interior = expected.lowerBound + 1
                 precondition(layout.selectionRects(for: interior..<(interior + 1), onPage: 0) == [rect])
                 if id == "fraction", let hit = layout.hit(at: point(0.5), onPage: 0) {
-                    let target = ReaderEPUBReference(path: "chapter-2.xhtml", fragment: "target")
+                    let target = EBookReference(path: "chapter-2.xhtml", fragment: "target")
                     precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(target))
                     precondition(exposed[0].link?.destination == .book(target))
                     precondition(exposed[0].label == "Thirty-five divided by seventy-nine")
@@ -17519,7 +17519,7 @@ struct ReaderLibraryTests {
         print("Native fixed MathML bitmap, display flow, fallback image, expandable bounds, zoom and whole-formula CFI passed")
         let library = ReaderLibrary(root: root.appending(path: "Fixed MathML library"))
         let imported = try await library.importBook(from: url)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(CGSize(width: 460, height: 380))
         await session.open(file: url, book: imported, edition: nil, initialPosition: nil, appearance: .init(),
@@ -17541,10 +17541,10 @@ struct ReaderLibraryTests {
               <tr><td>Sample</td><td><a href="https://example.org/ratio">\(formula)</a></td></tr>
             </table></body></html>
             """)
-        let package = try ReaderEPUBPackage(file: url)
+        let package = try EPUBPackage(file: url)
         let chapter = try package.chapter(at: 0)
         let source = chapter.element(withFragment: "formula")!.range
-        let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+        let layout = try EBookLayout(package: package, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 470, height: 360), appearance: .init(columns: .single)))
         guard let table = layout.pages[0].inlineTables.first else { preconditionFailure("Inline table did not fit") }
         let viewport = CGRect(origin: .zero, size: layout.pages[0].size)
@@ -17607,15 +17607,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Fixed Table", chapterMarkup: start,
                                additionalChapters: [next], fixedLayout: true)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
-        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: package))
+        precondition(EBookLayout.supportsFixedMarkup(chapter, in: package))
         let viewport = CGSize(width: 440, height: 370)
         var previous: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
-            func element(_ id: String) -> ReaderEPUBChapter.Element { chapter.element(withFragment: id)! }
+            func element(_ id: String) -> EBookChapter.Element { chapter.element(withFragment: id)! }
             func rect(_ id: String) -> CGRect {
                 guard let bounds = layout.selectionRects(for: element(id).range, onPage: 0).first else {
                     preconditionFailure("Fixed table missing the text bounds for \(id)")
@@ -17632,7 +17632,7 @@ struct ReaderLibraryTests {
             precondition(layout.formula(at: CGPoint(x: fraction.midX, y: fraction.midY), onPage: 0)?.formula.range == element("fraction").range)
             let site = rect("site")
             let hit = layout.hit(at: CGPoint(x: site.midX, y: site.midY), onPage: 0)!
-            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+            let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
             precondition(element("site").range.contains(hit.logicalOffset))
             precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
             let location = layout.fixedTextPoint(for: element("site").range.lowerBound, onPage: 0)!
@@ -17663,7 +17663,7 @@ struct ReaderLibraryTests {
         }
         let library = ReaderLibrary(root: root.appending(path: "Fixed Table library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(viewport)
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
@@ -17729,18 +17729,18 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native fixed vertical tables", chapterMarkup: source,
                                 additionalChapters: [target], fixedLayout: true)
-        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opens = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opens)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         let next = try package.chapter(at: 1)
         let jump = chapter.element(withFragment: "jump")!.range
-        let anchor = ReaderEPUBAnchor.location(in: chapter, range: jump, revision: "fixed-vertical-table",
+        let anchor = EBookAnchor.location(in: chapter, range: jump, revision: "fixed-vertical-table",
             spineID: package.spine[0].resource.id, sectionCount: 2)!
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 520, height: 372),
+            let configuration = EBookLayout.Configuration(viewport: .init(width: 520, height: 372),
                 appearance: .init(fixedZoom: zoom))
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: configuration)
+            let layout = try EBookLayout(package: package, chapter: chapter, configuration: configuration)
             let sheet = layout.fixedPageBounds(onPage: 0)!
             let scale = sheet.width / 640
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -17803,8 +17803,8 @@ struct ReaderLibraryTests {
             let hit = layout.hit(at: CGPoint(x: link.midX, y: link.minY + 7 * scale), onPage: 0)
             precondition(hit.map { jump.contains($0.logicalOffset) && chapter.link(at: $0.logicalOffset, affinity: $0.affinity) ==
                 .book(.init(path: "chapter-2.xhtml", fragment: "destination")) } == true)
-            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixed-vertical-table", requiringExactAnchor: true) == jump)
-            let inherited = try ReaderEPUBLayout(package: package, chapter: next, configuration: configuration)
+            precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixed-vertical-table", requiringExactAnchor: true) == jump)
+            let inherited = try EBookLayout(package: package, chapter: next, configuration: configuration)
             let cell = next.element(withFragment: "targetCell")!.range
             let targetText = inherited.selectionRects(for: cell, onPage: 0).first!
             precondition(targetText.height > targetText.width * 2)
@@ -17853,39 +17853,39 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Fixed Table Borders", chapterMarkup: markup,
                                additionalChapters: [next], fixedLayout: true)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: chapter, publication: package)
+        let css = EBookCSS(chapter: chapter, publication: package)
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
-        func element(_ id: String) -> ReaderEPUBChapter.Element { chapter.element(withFragment: id)! }
-        let table = ReaderEPUBTable(element: element("shared"), children: children)!
-        let model = ReaderEPUBTableBorders(table: table, children: children, css: css, collapses: true,
+        func element(_ id: String) -> EBookChapter.Element { chapter.element(withFragment: id)! }
+        let table = EBookTable(element: element("shared"), children: children)!
+        let model = EBookTableBorders(table: table, children: children, css: css, collapses: true,
                                            axes: .init(mode: .horizontal, rightToLeft: false),
                                            spacing: CGSize(width: 10, height: 12)) {
-            (em: 16, color: ReaderEPUBCSSColor.resolve(css.declarations(for: $0)["color"]))
+            (em: 16, color: EBookCSSColor.resolve(css.declarations(for: $0)["color"]))
         }
         let paints = model.collapsedPaints(columns: [0, 130, 308], rows: [0, 36, 82, 134],
                                            logicalSize: CGSize(width: 308, height: 134), origin: .zero)
         func paint(_ x: CGFloat, _ y: CGFloat) -> CGColor? {
             paints.last(where: { $0.path.contains(CGPoint(x: x, y: y)) })?.color
         }
-        let purple = ReaderEPUBCSSColor.resolve("#840096")
+        let purple = EBookCSSColor.resolve("#840096")
         precondition(model.spacing == .zero && paint(130, 61) == purple)
         precondition(paint(130, 112) == nil && paint(130, 18) == nil, "A hidden or spanning edge was painted")
         precondition(paint(130, 34) == nil && paint(129, 86) == nil, "An edge cap extended into a spanning cell")
-        precondition(paint(-1, -1) == ReaderEPUBCSSColor.resolve("#326eae"), "The outside corner was left open")
-        precondition(paint(64, 82) == nil && paint(182, 82) == ReaderEPUBCSSColor.resolve("#e36e00"),
+        precondition(paint(-1, -1) == EBookCSSColor.resolve("#326eae"), "The outside corner was left open")
+        precondition(paint(64, 82) == nil && paint(182, 82) == EBookCSSColor.resolve("#e36e00"),
                      "A border crossed a row span, or a dashed tie beat a solid edge")
-        precondition(paint(64, 0) == ReaderEPUBCSSColor.resolve("#326eae"), "A row or table beat an equivalent cell border")
-        precondition(paint(64, 134) == ReaderEPUBCSSColor.resolve("#006e80"), "A shared edge lost its currentColor")
-        precondition(paint(160, 134) == ReaderEPUBCSSColor.resolve("#e36e00"))
+        precondition(paint(64, 0) == EBookCSSColor.resolve("#326eae"), "A row or table beat an equivalent cell border")
+        precondition(paint(64, 134) == EBookCSSColor.resolve("#006e80"), "A shared edge lost its currentColor")
+        precondition(paint(160, 134) == EBookCSSColor.resolve("#e36e00"))
         precondition(model.insets(for: table.cells.first { $0.element.id == "merge" }!).right == 4)
         precondition(model.insets(for: table.cells.first { $0.element.id == "last" }!).left == 0)
 
-        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: package))
+        precondition(EBookLayout.supportsFixedMarkup(chapter, in: package))
         let viewport = CGSize(width: 420, height: 385)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
             func textBounds(_ id: String) -> CGRect {
                 layout.selectionRects(for: element(id).range, onPage: 0).first!
@@ -17910,7 +17910,7 @@ struct ReaderLibraryTests {
         }
         let library = ReaderLibrary(root: root.appending(path: "Fixed Borders library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(viewport)
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
@@ -17976,11 +17976,11 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG conditional artwork", chapterMarkup: markup,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/conditional.svg": image])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
-        let reference = ReaderEPUBReference(path: "chapter.svg")
-        let source = try ReaderEPUBMarkup.read(publication.data(for: reference)!)
+        let publication = try EPUBPackage(file: file)
+        let reference = EBookReference(path: "chapter.svg")
+        let source = try EBookMarkup.read(publication.data(for: reference)!)
         let library = ReaderLibrary(root: root.appending(path: "Conditional search"))
         var followingSelector: String?
         for (language, active, text, expected) in [
@@ -17988,7 +17988,7 @@ struct ReaderLibraryTests {
             ("fr-CA", "french", "Inscription française", [222, 80, 16]),
             ("de-DE", "alternative", "Common inscription", [16, 78, 204])
         ] {
-            var builder = ReaderEPUBChapterBuilder(reference: reference, preferredSVGLanguages: [language])
+            var builder = EBookChapterBuilder(reference: reference, preferredSVGLanguages: [language])
             try builder.read(source, publicationLanguage: publication.language, fixedMarkup: true)
             let chapter = builder.finish(spineIndex: 0, packageSteps: publication.spine[0].cfiSteps, imagePage: nil, fixedMarkup: true)
             let passages = chapter.searchPassages()
@@ -18002,14 +18002,14 @@ struct ReaderLibraryTests {
             if let followingSelector { precondition(selector == followingSelector) }
             followingSelector = selector
             let document = ReaderSearchDocument(bookID: "conditional", fingerprint: "synthetic", format: .epub,
-                                                textVersion: ReaderEPUBChapter.searchTextVersion, languagePreferences: [language])
+                                                textVersion: EBookChapter.searchTextVersion, languagePreferences: [language])
             let indexed = try await library.indexedSearchUnits(for: document)
             precondition(indexed.isEmpty)
             try await library.indexSearchUnit(0, passages: passages, in: document)
             let hits = try await library.searchIndexedText("inscription", in: document, unit: nil, limit: 8)
             precondition(hits.count == 1 && chapter.searchTarget(for: hits[0]) != nil)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: .init(width: 480, height: 330), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 540
@@ -18029,7 +18029,7 @@ struct ReaderLibraryTests {
                 check(380, 45, [255, 255, 255])
                 check(480, 140, [255, 255, 255])
                 check(80, 200, [104, 35, 152])
-                let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+                let target: EBookChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
                 precondition(layout.graphicalLink(at: point(60, 35), onPage: 0) == (active == "english" ? target : nil))
                 let label = chapter.elements.first { $0.name == "text" && chapter.element(at: Array($0.path.dropLast()))?.id == active }!
                 precondition(!layout.selectionRects(for: label.range, onPage: 0).isEmpty)
@@ -18077,21 +18077,21 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native static SVG animation", chapterMarkup: markup,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/animated.svg": artwork])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Animation declarations must not reject static fixed-layout artwork")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let inscription = chapter.element(withFragment: "inscription")!
         let source = chapter.text.sourcePoint(at: inscription.range.lowerBound, affinity: .after)
-        precondition(source == ReaderEPUBPoint(path: [12, 3], offset: 0))
+        precondition(source == EBookPoint(path: [12, 3], offset: 0))
         precondition(chapter.logicalRange(for: chapter.selector(for: inscription.range)!) == inscription.range)
         precondition(chapter.searchPassages().contains("Static inscription"))
         let second = try book.chapter(at: 1)
         let secondRange = second.element(withFragment: "destination")!.range
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 270, height: 205),
+            let configuration = EBookLayout.Configuration(viewport: .init(width: 270, height: 205),
                 appearance: .init(fixedZoom: zoom))
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: configuration)
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: configuration)
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 320
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -18105,11 +18105,11 @@ struct ReaderLibraryTests {
                 let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
                 precondition((0..<3).map { Int(pixels[offset + $0]) } == expected, "Incorrect base-state artwork at x=\(x)")
             }
-            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+            let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
             precondition(layout.graphicalLink(at: point(40, 35), onPage: 0) == target)
             precondition(layout.graphicalLink(at: point(140, 35), onPage: 0) == nil)
             precondition(!layout.selectionRects(for: inscription.range, onPage: 0).isEmpty)
-            let inline = try ReaderEPUBLayout(package: book, chapter: second, configuration: configuration)
+            let inline = try EBookLayout(package: book, chapter: second, configuration: configuration)
             precondition(!inline.selectionRects(for: secondRange, onPage: 0).isEmpty)
         }
         print("Native SVG drew static animation artwork at both zooms and preserved links, selection and original CFI offsets")
@@ -18162,13 +18162,13 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native fixed XHTML backgrounds", chapterMarkup: markup,
                                 additionalChapters: [next], stylesheet: stylesheet, stylesheetPath: "styles/layout.css",
                                 fixedLayout: true, svgImages: ["art/checker.svg": checker])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let target: EBookChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 480, height: 324), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 540
@@ -18267,20 +18267,20 @@ struct ReaderLibraryTests {
         """
         let invalid = ["#12gf", "rgb(1, 2%, 3)", "rgb(1 2 3 0.5)", "rgb(1 2 3 / .5 / .3)",
                        "hwb(120,0%,0%)", "rgb(10px 0 0)", "rgb(1,,2,3)", "color(display-p3 too dark here)"]
-        precondition(invalid.allSatisfy { ReaderEPUBCSSColor.resolve($0) == nil })
-        precondition(ReaderEPUBCSSColor.resolve("hsla(240deg 100% 50% / none)")?.alpha == 0)
-        let wide = ReaderEPUBCSSColor.resolve("color(display-p3-linear .5 .2 .1 / 25%)")
+        precondition(invalid.allSatisfy { EBookCSSColor.resolve($0) == nil })
+        precondition(EBookCSSColor.resolve("hsla(240deg 100% 50% / none)")?.alpha == 0)
+        let wide = EBookCSSColor.resolve("color(display-p3-linear .5 .2 .1 / 25%)")
         precondition(wide?.alpha == 0.25 && wide?.colorSpace?.name == CGColorSpace.extendedLinearDisplayP3)
         let file = try makeEPUB(in: root, name: "Native fixed CSS colors", chapterMarkup: page,
                                 additionalChapters: [destination], fixedLayout: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let caption = (chapter.text.string as NSString).range(of: "Selectable scarlet")
         precondition(caption.location != NSNotFound)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 529, height: 375), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -18375,13 +18375,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML vertical inline flow", chapterMarkup: xhtml, fixedLayout: true,
                                 svgImages: ["art/flag.svg": flag])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Vertical inline boxes must enter the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let destination = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        let destination = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 640, height: 560), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 740
@@ -18491,14 +18491,14 @@ struct ReaderLibraryTests {
         }
         let file = try makeEPUB(in: root, name: "Fixed XHTML inline spacing", chapterMarkup: markup, fixedLayout: true,
                                svgImages: ["art/blue.svg": artwork("#0040ff"), "art/red.svg": artwork("#e02000")])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let source = chapter.text.string as NSString
-        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 530, height: 675), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 610
@@ -18599,13 +18599,13 @@ struct ReaderLibraryTests {
         let swatch = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"52\" height=\"28\"><rect width=\"52\" height=\"28\" fill=\"blue\"/></svg>"
         let file = try makeEPUB(in: root, name: "Fixed XHTML inline flow", chapterMarkup: article,
                                 fixedLayout: true, svgImages: ["art/swatch.svg": swatch])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Inline flex must enter the native reader")
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
-        let destination = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        let destination = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 570, height: 492), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 640
@@ -18739,13 +18739,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML repeated grid", chapterMarkup: markup, fixedLayout: true,
                                 svgImages: ["art/square.svg": art])
-        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let canOpen = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(canOpen, "Repeated fixed grid should open in the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let white: [UInt8] = [255, 255, 255], blue: [UInt8] = [0, 0, 255]
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 710, height: 590), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 880
@@ -18760,7 +18760,7 @@ struct ReaderLibraryTests {
                 let p = point(x, y)
                 let byte = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
                 let actual = (0..<3).map { pixels[byte + $0] }
-                let target: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let target: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 if actual != rgb || layout.graphicalLink(at: p, onPage: 0) != target {
                     failures.append("\(x),\(y): \(actual), expected \(rgb), link \(String(describing: target))")
                 }
@@ -18873,13 +18873,13 @@ struct ReaderLibraryTests {
         </body></html>
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML inline grid", chapterMarkup: markup, fixedLayout: true)
-        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let canOpen = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(canOpen, "Fixed inline grid must open in the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
 
-        func paintBounds(in layout: ReaderEPUBLayout, selection: Range<Int>? = nil,
-                         highlights: [ReaderEPUBLayout.Highlight] = []) -> CGRect {
+        func paintBounds(in layout: EBookLayout, selection: Range<Int>? = nil,
+                         highlights: [EBookLayout.Highlight] = []) -> CGRect {
             let size = layout.pages[0].size
             let base = FormulaBitmap.make(size: size)
             let colored = FormulaBitmap.make(size: size)
@@ -18904,7 +18904,7 @@ struct ReaderLibraryTests {
         }
 
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 742, height: 590), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 840
@@ -18925,7 +18925,7 @@ struct ReaderLibraryTests {
                              "Inline grid glyph \(id) at \(point) expected \(range), targeted \(String(describing: character))")
                 return bounds
             }
-            func sourceLine(_ id: String) -> ReaderEPUBLayout.Line {
+            func sourceLine(_ id: String) -> EBookLayout.Line {
                 let range = chapter.element(withFragment: id)!.range
                 let line = layout.pages[0].columns.flatMap(\.lines).first { line in
                     guard line.layoutRange.overlaps(range) else { return false }
@@ -18956,7 +18956,7 @@ struct ReaderLibraryTests {
                 return regions
             }
             func checkLink(_ swatch: CGRect, _ fragment: String) {
-                let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: fragment))
+                let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: fragment))
                 precondition(layout.graphicalLink(at: CGPoint(x: swatch.midX, y: swatch.midY), onPage: 0) == target,
                              "Inline grid artwork lost its link to \(fragment)")
             }
@@ -19041,7 +19041,7 @@ struct ReaderLibraryTests {
         let libraryRoot = root.appending(path: "Inline grid selection library")
         let library = ReaderLibrary(root: libraryRoot)
         let book = try await library.importBook(from: file)
-        let editing = ReaderEPUBSession(library: library, readingLease: nil)
+        let editing = EBookSession(library: library, readingLease: nil)
         defer { editing.stop() }
         editing.setViewport(.init(width: 713, height: 566))
         await editing.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(fixedZoom: .fitPage),
@@ -19060,7 +19060,7 @@ struct ReaderLibraryTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         precondition(marks.count == 1 && marks[0].location.quote == "春" && marks[0].location.selector == selector)
-        let reopened = ReaderEPUBSession(library: ReaderLibrary(root: libraryRoot), readingLease: nil)
+        let reopened = EBookSession(library: ReaderLibrary(root: libraryRoot), readingLease: nil)
         defer { reopened.stop() }
         reopened.setViewport(.init(width: 688, height: 558))
         await reopened.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(fixedZoom: .actualSize),
@@ -19142,12 +19142,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML grid", chapterMarkup: markup, fixedLayout: true,
                                 svgImages: ["art/chip.svg": artwork])
-        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let canOpen = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(canOpen, "Fixed XHTML grid did not enter the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 720, height: 590), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 800
@@ -19162,7 +19162,7 @@ struct ReaderLibraryTests {
                 let byte = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
                 let actual = (0..<3).map { pixels[byte + $0] }
                 precondition(actual == rgb, "Grid pixel \(x), \(y) was \(actual), expected \(rgb)")
-                let target: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let target: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: p, onPage: 0) == target, "Grid link at \(x), \(y) did not follow artwork")
             }
             let blue: [UInt8] = [0, 0, 255], white: [UInt8] = [255, 255, 255]
@@ -19207,9 +19207,9 @@ struct ReaderLibraryTests {
 
     private static func checkNativeEPUBPositionedGrid(in root: URL) async throws {
         let names = ["first": [0], "band": [2, 3], "end": [3]]
-        let forward = ReaderEPUBGridLayout.AxisPlacement(.init("first"), .init("span 2 band"), explicit: 3, names: names)
+        let forward = EBookGridLayout.AxisPlacement(.init("first"), .init("span 2 band"), explicit: 3, names: names)
         precondition(forward.start == 0 && forward.count == 3)
-        let backward = ReaderEPUBGridLayout.AxisPlacement(.init("band 2 span"), .init("end"), explicit: 3, names: names)
+        let backward = EBookGridLayout.AxisPlacement(.init("band 2 span"), .init("end"), explicit: 3, names: names)
         precondition(backward.start == -1 && backward.count == 4)
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=690,height=545"/>
@@ -19247,14 +19247,14 @@ struct ReaderLibraryTests {
         </body></html>
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML positioned grid", chapterMarkup: markup, fixedLayout: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let caption = chapter.element(withFragment: "wide")!.range
         precondition(chapter.selector(for: caption).flatMap(chapter.logicalRange(for:)) == caption)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 610, height: 480), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 690
@@ -19269,7 +19269,7 @@ struct ReaderLibraryTests {
                 let offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == rgb, "Positioned grid pixel \(x), \(y) was \(actual), expected \(rgb)")
-                let link = id.map { ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: $0)) }
+                let link = id.map { EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: p, onPage: 0) == link, "Positioned grid link at \(x), \(y) did not follow artwork")
             }
             let white: [UInt8] = [255, 255, 255]
@@ -19350,15 +19350,15 @@ struct ReaderLibraryTests {
         </body></html>
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML flex", chapterMarkup: markup, fixedLayout: true)
-        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let canOpen = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(canOpen, "Fixed XHTML flex did not enter the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let alpha = chapter.element(withFragment: "late")!.range
         let beta = chapter.element(withFragment: "early")!.range
         precondition(alpha.upperBound < beta.lowerBound, "Visual ordering must keep source offsets intact")
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 590, height: 535), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 720
@@ -19373,7 +19373,7 @@ struct ReaderLibraryTests {
                 let rgb = (0..<3).map { pixels[byte + $0] }
                 precondition(rgb == (id == nil ? [255, 255, 255] : [0, 0, 255]),
                              "Unexpected flex item pixel at \(x), \(y): \(rgb), wanted \(id ?? "empty")")
-                let target: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let target: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: p, onPage: 0) == target, "Flex link at \(x), \(y) did not follow the artwork")
             }
             check(182, 60, id: "two")
@@ -19458,15 +19458,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native XHTML fixed position", chapterMarkup: html,
                                 additionalChapters: [destination], fixedLayout: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let text = chapter.element(withFragment: "bottom-text")!.range
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         let white = [255, 255, 255]
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 490, height: 330), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -19594,17 +19594,17 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native fixed compositing", chapterMarkup: markup,
                                 additionalChapters: [destination], fixedLayout: true,
                                 svgImages: ["art/blended.svg": asset])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let caption = (chapter.text.string as NSString).range(of: "Selectable blend text")
         precondition(caption.location != NSNotFound)
         let cyan = [0, 255, 255], red = [255, 0, 0], black = [0, 0, 0], white = [255, 255, 255]
         let halfCyan = [0, 127, 127]
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 570, height: 395), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 620
@@ -19684,14 +19684,14 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native fixed XHTML shadows", chapterMarkup: markup,
                                 additionalChapters: [next], fixedLayout: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let image = chapter.element(withFragment: "picture")!
-        let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let target: EBookChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 480, height: 324), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 540
@@ -19774,15 +19774,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native fixed XHTML box decoration", chapterMarkup: markup,
                                 additionalChapters: [next], fixedLayout: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let label = chapter.element(withFragment: "label")!
         let image = chapter.element(withFragment: "image")!
-        let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let target: EBookChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 490, height: 324), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 540
@@ -19868,15 +19868,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML native transforms", chapterMarkup: markup,
                                 additionalChapters: [target], fixedLayout: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Block transforms should open natively")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let link: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link: EBookChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         let rotated = chapter.element(withFragment: "rotated")!
         let photo = chapter.element(withFragment: "photo")!
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 525, height: 320), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -19959,20 +19959,20 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Fixed SVG XHTML", chapterMarkup: markup, additionalChapters: [next],
                                fixedLayout: true, svgChapter: true, svgImages: ["plate.svg": plate])
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let second = try book.chapter(at: 1)
-        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book) && ReaderEPUBLayout.supportsFixedMarkup(second, in: book))
+        precondition(EBookLayout.supportsFixedMarkup(chapter, in: book) && EBookLayout.supportsFixedMarkup(second, in: book))
         precondition(chapter.text.string.contains("field record") && !chapter.text.string.contains("Forbidden document script"))
-        func element(_ id: String) -> ReaderEPUBChapter.Element { chapter.element(withFragment: id)! }
+        func element(_ id: String) -> EBookChapter.Element { chapter.element(withFragment: id)! }
         let link = element("text-link").range
         let cfi = chapter.selector(for: link)!
         precondition(chapter.logicalRange(for: cfi) == link)
         var sourcePoint: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let view = CGSize(width: 460, height: 360)
-            let config = ReaderEPUBLayout.Configuration(viewport: view, appearance: .init(fixedZoom: zoom))
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let config = EBookLayout.Configuration(viewport: view, appearance: .init(fixedZoom: zoom))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
             let canvas = layout.fixedPageBounds(onPage: 0)!
             let scale = canvas.width / 560
             func project(_ location: ReaderPagePoint) -> CGPoint {
@@ -19983,7 +19983,7 @@ struct ReaderLibraryTests {
                 return CGPoint(x: first.midX, y: first.midY)
             }
             let hit = layout.hit(at: center(link), onPage: 0)!
-            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+            let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
             precondition(link.contains(hit.logicalOffset) && chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
             let anchor = layout.fixedTextPoint(for: link.lowerBound, onPage: 0)!
             if let sourcePoint { precondition(abs(sourcePoint.x - anchor.x) < 0.0001 && abs(sourcePoint.y - anchor.y) < 0.0001) }
@@ -20007,7 +20007,7 @@ struct ReaderLibraryTests {
             }
             let green = pixel(dot, in: buffer)
             precondition(green[1] > green[0] + 80 && green[1] > green[2] + 55)
-            let plate = try ReaderEPUBLayout(package: book, chapter: second, configuration: config)
+            let plate = try EBookLayout(package: book, chapter: second, configuration: config)
             let plateBounds = plate.fixedPageBounds(onPage: 0)!
             let plateBuffer = FormulaBitmap.make(size: plate.pages[0].size)
             plate.draw(page: 0, in: plateBuffer)
@@ -20023,7 +20023,7 @@ struct ReaderLibraryTests {
         }
         let library = ReaderLibrary(root: root.appending(path: "ForeignObject library"))
         let imported = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(CGSize(width: 460, height: 360))
         await session.open(file: file, book: imported, edition: nil, initialPosition: nil, appearance: .init(),
@@ -20077,7 +20077,7 @@ struct ReaderLibraryTests {
         let visible = CGRect(origin: .zero, size: size)
         for flow in [ReaderWebAppearance.Flow.paginated, .scrolled] {
             var updates: [ReaderLocation] = []
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             session.setViewport(size)
             let appearance = ReaderWebAppearance(flow: flow, columns: .single)
@@ -20107,7 +20107,7 @@ struct ReaderLibraryTests {
             precondition(layout.readingAnchorVisibility(at: anchor, onPage: index, in: visible, tableOffset: offset) == true)
             precondition(layout.continuousAnchorOffset(onPage: index, in: visible, tableOffset: offset) == anchor)
 
-            let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { reopened.stop() }
             let resized = CGSize(width: 390, height: 490)
             reopened.setViewport(resized)
@@ -20151,13 +20151,13 @@ struct ReaderLibraryTests {
                   <p id="end">表の後の最終段落。</p>
                 </body></html>
                 """)
-            let package = try ReaderEPUBPackage(file: file)
+            let package = try EPUBPackage(file: file)
             let chapter = try package.chapter(at: 0)
             func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
             let viewport = CGSize(width: 365, height: 300)
             let visible = CGRect(origin: .zero, size: viewport)
             let appearance = ReaderWebAppearance(columns: .single)
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: appearance))
             func pageIndex(_ id: String) -> Int { layout.pageIndex(forLogicalOffset: source(id).lowerBound)! }
             let inlineIndex = pageIndex("near")
@@ -20202,7 +20202,7 @@ struct ReaderLibraryTests {
 
             let book = try await library.importBook(from: file)
             for flow in [ReaderWebAppearance.Flow.paginated, .scrolled] {
-                let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+                let session = EBookSession(library: library, readingLease: nil, readOnly: true)
                 defer { session.stop() }
                 var updates: [ReaderLocation] = []
                 session.setViewport(viewport)
@@ -20227,7 +20227,7 @@ struct ReaderLibraryTests {
                 let anchor = session.readingOffset!
                 precondition(updates.count == 1 && bottom.contains(anchor))
 
-                let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+                let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
                 defer { reopened.stop() }
                 let resized = CGSize(width: 310, height: 340)
                 reopened.setViewport(resized)
@@ -20249,7 +20249,7 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkNativeEPUBAccessibleTableLinks(in root: URL) async throws {
         let website = URL(string: "https://example.test/table-reference")!
-        let note = ReaderEPUBChapter.Link.book(.init(path: "notes.xhtml", fragment: "receipt"))
+        let note = EBookChapter.Link.book(.init(path: "notes.xhtml", fragment: "receipt"))
         let viewport = CGSize(width: 460, height: 380)
         let library = ReaderLibrary(root: root.appending(path: "Table link library"))
         for wide in [false, true] {
@@ -20268,7 +20268,7 @@ struct ReaderLibraryTests {
                 <html xmlns="http://www.w3.org/1999/xhtml"><body><p id="receipt">Receipt for the northern route.</p></body></html>
                 """, notesLinear: true)
             let book = try await library.importBook(from: file)
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             session.setViewport(viewport)
             var locations: [ReaderLocation] = []
@@ -20365,23 +20365,23 @@ struct ReaderLibraryTests {
         </body></html>
         """
         let file = try makeEPUB(in: root, name: "Native table fixture", chapterMarkup: markup)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
-        let table = ReaderEPUBTable.read(chapter).first!
+        let table = EBookTable.read(chapter).first!
         precondition(table.columnCount == 4 && table.rowCount == 6 && table.headerCount == 2)
-        func cell(_ id: String) -> ReaderEPUBTable.Cell { table.cells.first { $0.element.id == id }! }
+        func cell(_ id: String) -> EBookTable.Cell { table.cells.first { $0.element.id == id }! }
         precondition(cell("totals").columns == 1..<3 && cell("site").rows == 0..<2)
         precondition(cell("batch").rows == 2..<4 && cell("overflow").rows == 4..<6)
         precondition(cell("second").column == 3 && table.headings(for: cell("second")).map(\.element.id) == ["remarks", "batch"])
         let second = cell("second").element.range
         let first = cell("first").element.range
-        let anchor = ReaderEPUBAnchor.location(in: chapter, range: second, revision: "table", spineID: "chapter", sectionCount: 1)!
-        precondition(anchor.quote == "42" && ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "table") == second)
+        let anchor = EBookAnchor.location(in: chapter, range: second, revision: "table", spineID: "chapter", sectionCount: 1)!
+        precondition(anchor.quote == "42" && EBookAnchor.resolve(anchor, in: chapter, revision: "table") == second)
         let encoded = try JSONEncoder().encode(anchor)
         let otherDevice = try JSONDecoder().decode(ReaderLocation.self, from: encoded)
 
         for (size, font) in [(CGSize(width: 310, height: 330), 100), (CGSize(width: 460, height: 350), 140)] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: size, appearance: .init(textSize: font, columns: .single)))
             let previewPages = layout.progressPages()
             precondition(previewPages.count == layout.pages.count)
@@ -20485,9 +20485,9 @@ struct ReaderLibraryTests {
             }
         }
         let spreadSize = CGSize(width: 960, height: 620)
-        let spreadConfiguration = ReaderEPUBLayout.Configuration(viewport: spreadSize, appearance: .init(columns: .double),
+        let spreadConfiguration = EBookLayout.Configuration(viewport: spreadSize, appearance: .init(columns: .double),
                                                                  singleColumnInPortrait: true)
-        let wideSpread = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: spreadConfiguration)
+        let wideSpread = try EBookLayout(package: package, chapter: chapter, configuration: spreadConfiguration)
         let wideTables = wideSpread.pages.compactMap(\.table)
         precondition(!wideTables.isEmpty && wideTables.allSatisfy { $0.needsHorizontalScroll && $0.frame.maxX < spreadSize.width / 2 })
 
@@ -20507,9 +20507,9 @@ struct ReaderLibraryTests {
         </body></html>
         """
         let inlineFile = try makeEPUB(in: root, name: "Inline table spread", chapterMarkup: inlineMarkup)
-        let inlineBook = try ReaderEPUBPackage(file: inlineFile)
+        let inlineBook = try EPUBPackage(file: inlineFile)
         let inlineChapter = try inlineBook.chapter(at: 0)
-        let spread = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: spreadConfiguration)
+        let spread = try EBookLayout(package: inlineBook, chapter: inlineChapter, configuration: spreadConfiguration)
         let leading = inlineChapter.element(withFragment: "leading")!.range
         let target = inlineChapter.element(withFragment: "target")!.range
         let between = inlineChapter.element(withFragment: "between")!.range
@@ -20535,7 +20535,7 @@ struct ReaderLibraryTests {
         precondition(spread.accessibilityText(onPage: index).contains("Industrial company, Revenue, 100 million"))
         let blocks = spread.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: spreadSize))
         let tableID = spreadPage.inlineTables[0].whole.source
-        let targetID = ReaderEPUBLayout.AccessibilityBlock.ID.cell(table: tableID,
+        let targetID = EBookLayout.AccessibilityBlock.ID.cell(table: tableID,
                                                                   path: inlineChapter.element(withFragment: "target")!.path)
         let targetOrder = blocks.firstIndex { $0.id == targetID }!
         let betweenOrder = blocks.firstIndex { $0.id == .text(between.lowerBound) }!
@@ -20552,19 +20552,19 @@ struct ReaderLibraryTests {
         precondition(FormulaBitmap.hasInk(buffer: bitmap))
         var shallow = spreadConfiguration
         shallow.viewport.height = ceil(firstTable.height / 0.74) + 7
-        let trailingTable = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: shallow)
+        let trailingTable = try EBookLayout(package: inlineBook, chapter: inlineChapter, configuration: shallow)
         let trailingIndex = trailingTable.pageIndex(forLogicalOffset: target.lowerBound)!
         precondition(trailingTable.pages[trailingIndex].inlineTables.first!.frame.minX > spreadSize.width / 2)
         precondition(trailingTable.positionPageCenters(onPage: trailingIndex).count == 2)
         var portrait = spreadConfiguration
         portrait.viewport = CGSize(width: 820, height: 1120)
         precondition(portrait.columnCount == 1 && portrait.appearance.columns == .double)
-        let portraitLayout = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: portrait)
+        let portraitLayout = try EBookLayout(package: inlineBook, chapter: inlineChapter, configuration: portrait)
         let portraitIndex = portraitLayout.pageIndex(forLogicalOffset: target.lowerBound)!
         precondition(portraitLayout.positionPageCenters(onPage: portraitIndex) == [0.5])
         precondition(portraitLayout.pageIndex(forLogicalOffset: leading.lowerBound) == portraitIndex)
         portrait.pageStart = .init(section: inlineChapter.spineIndex, offset: between.lowerBound)
-        let rotated = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: portrait)
+        let rotated = try EBookLayout(package: inlineBook, chapter: inlineChapter, configuration: portrait)
         let rotatedIndex = rotated.pageIndex(forLogicalOffset: between.lowerBound)!
         precondition(rotated.logicalRange(onPage: rotatedIndex)?.lowerBound == between.lowerBound)
         precondition(rotated.pages[rotatedIndex].columns.first!.lines.first!.bounds.minY < 45)
@@ -20624,21 +20624,21 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native fixed vertical XHTML", chapterMarkup: mixed,
                                 additionalChapters: [inherited], fixedLayout: true)
-        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opensNatively = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opensNatively)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         let next = try package.chapter(at: 1)
         let jump = chapter.element(withFragment: "jump")!.range
-        let anchor = ReaderEPUBAnchor.location(in: chapter, range: jump, revision: "fixed-vertical",
+        let anchor = EBookAnchor.location(in: chapter, range: jump, revision: "fixed-vertical",
             spineID: package.spine[0].resource.id, sectionCount: 2)!
         let reading = chapter.rubyReadings.first!
-        let ruby = ReaderEPUBChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
-        let destination = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let ruby = EBookChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
+        let destination = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 495, height: 355), appearance: .init(fixedZoom: zoom))
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
-            let second = try ReaderEPUBLayout(package: package, chapter: next, configuration: config)
+            let config = EBookLayout.Configuration(viewport: .init(width: 495, height: 355), appearance: .init(fixedZoom: zoom))
+            let layout = try EBookLayout(package: package, chapter: chapter, configuration: config)
+            let second = try EBookLayout(package: package, chapter: next, configuration: config)
             precondition(layout.chapter.isFixedPage && second.chapter.isFixedPage)
             let modes = layout.pages[0].columns.flatMap(\.lines).map(\.mode)
             precondition(modes.contains(.verticalLeftToRight) && modes.contains(.verticalRightToLeft) && modes.contains(.horizontal))
@@ -20647,7 +20647,7 @@ struct ReaderLibraryTests {
             func sourcePoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: sheet.minX + x * scale, y: sheet.minY + y * scale)
             }
-            func rects(_ id: String, in layout: ReaderEPUBLayout) -> [CGRect] {
+            func rects(_ id: String, in layout: EBookLayout) -> [CGRect] {
                 let range = layout.chapter.element(withFragment: id)!.range
                 let rects = layout.selectionRects(for: range, onPage: 0)
                 precondition(!rects.isEmpty, "Missing fixed text geometry for \(id) at \(zoom)")
@@ -20667,7 +20667,7 @@ struct ReaderLibraryTests {
             precondition(hit.map {
                 jump.contains($0.logicalOffset) && chapter.link(at: $0.logicalOffset, affinity: $0.affinity) == destination
             } == true)
-            let resolved = ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixed-vertical", requiringExactAnchor: true)
+            let resolved = EBookAnchor.resolve(anchor, in: chapter, revision: "fixed-vertical", requiringExactAnchor: true)
             precondition(resolved == jump)
             let rubyRects = layout.rubySearchRects(for: ruby, onPage: 0)
             precondition(!rubyRects.isEmpty)
@@ -20732,20 +20732,20 @@ struct ReaderLibraryTests {
         let url = try makeEPUB(in: root, name: "Native fixed EPUB", chapterMarkup: markup,
                                notesMarkup: "<html><body><p>Reflowable override</p></body></html>", stylesheet: css,
                                stylesheetPath: "styles/layout.css", fixedLayout: true, coverInSpine: true)
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
         let image = try book.chapter(at: 1)
         let reflowable = try book.chapter(at: 2)
         precondition(chapter.fixedMarkup && chapter.viewport == "width=1000, height=1500")
         precondition(image.imagePage != nil && image.isFixedPage && !reflowable.isFixedPage)
-        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        precondition(EBookLayout.supportsFixedMarkup(chapter, in: book))
         let range = chapter.element(withFragment: "caption")!.range
         let size = CGSize(width: 800, height: 600)
         var previousTextFrame: CGRect?
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage, .fitWidth] {
             var appearance = ReaderWebAppearance(theme: .dark, font: .sansSerif, textSize: 160, fixedZoom: zoom)
-            let configuration = ReaderEPUBLayout.Configuration(viewport: size, appearance: appearance)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: configuration)
+            let configuration = EBookLayout.Configuration(viewport: size, appearance: appearance)
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: configuration)
             guard let page = layout.fixedPageBounds(onPage: 0), let frame = layout.selectionRects(for: range, onPage: 0).first else {
                 preconditionFailure("Missing authored page or selectable text")
             }
@@ -20757,7 +20757,7 @@ struct ReaderLibraryTests {
             let marker = project(250, 900)
             let focus = layout.imagePoint(at: marker, onPage: 0)
             precondition(focus.map { abs($0.x - 0.25) < 0.0001 && abs($0.y - 0.6) < 0.0001 } == true)
-            precondition(layout.graphicalLink(at: marker, onPage: 0) == .book(ReaderEPUBReference(path: "chapter.xhtml", fragment: "caption")))
+            precondition(layout.graphicalLink(at: marker, onPage: 0) == .book(EBookReference(path: "chapter.xhtml", fragment: "caption")))
             precondition(layout.graphicalLink(at: project(310, 900), onPage: 0) == nil)
             if zoom == .fitPage { precondition(layout.imagePoint(at: CGPoint(x: 20, y: 20), onPage: 0) == nil) }
             let authorText = CGRect(x: (frame.minX - page.minX) / scale, y: (frame.minY - page.minY) / scale,
@@ -20777,10 +20777,10 @@ struct ReaderLibraryTests {
             let visibleLetter = letter.insetBy(dx: letter.width * 0.22, dy: letter.height * 0.22)
             precondition(layout.firstVisibleTextOffset(onPage: 0, in: visibleLetter, tableOffset: nil) == caption.location)
             precondition(layout.firstVisibleTextOffset(onPage: 0, in: away, tableOffset: nil) == nil)
-            let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture", spineID: "chapter", sectionCount: 3)!
-            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture") == range)
+            let anchor = EBookAnchor.location(in: chapter, range: range, revision: "fixture", spineID: "chapter", sectionCount: 3)!
+            precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture") == range)
             appearance.restorePublicationTypography()
-            let defaults = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
+            let defaults = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
             precondition(defaults.selectionRects(for: range, onPage: 0) == layout.selectionRects(for: range, onPage: 0))
             let bitmap = CGContext(data: nil, width: Int(layout.pages[0].size.width), height: Int(layout.pages[0].size.height),
                                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -20797,7 +20797,7 @@ struct ReaderLibraryTests {
             precondition(red[0] > 225 && red[1] < 50 && red[2] < 50, "Marker was \(red) at \(marker) in \(zoom)")
             let corner = rgb(project(10, 10))
             precondition(corner[2] > 140 && corner[0] < 60 && corner[1] < 100)
-            let raster = try ReaderEPUBLayout(package: book, chapter: image, configuration: configuration)
+            let raster = try EBookLayout(package: book, chapter: image, configuration: configuration)
             let bounds = raster.fixedPageBounds(onPage: 0)!
             let imageFocus = ReaderPagePoint(x: 0.25, y: 0.60)
             let imagePoint = CGPoint(x: bounds.minX + bounds.width * imageFocus.x, y: bounds.minY + bounds.height * imageFocus.y)
@@ -20892,27 +20892,27 @@ struct ReaderLibraryTests {
             try Data(contents.utf8).write(to: source.appending(path: path))
         }
         try zipEPUB(target, source: source, entries: files.keys.filter { $0 != "mimetype" }.sorted())
-        let opens = await ReaderEPUBSession.canOpenNative(file: target, format: .epub)
+        let opens = await EBookSession.canOpenNative(file: target, format: .epub)
         precondition(opens)
-        let book = try ReaderEPUBPackage(file: target)
+        let book = try EPUBPackage(file: target)
         let chapters = try book.spine.indices.map(book.chapter(at:))
         let viewport = CGSize(width: 510, height: 340)
         let sizes: [CGSize] = [.init(width: 800, height: 400), .init(width: 680, height: 520),
                                .init(width: 600, height: 450), .init(width: 660, height: 420)]
         for (chapter, size) in zip(chapters, sizes) {
-            let actual = try ReaderEPUBLayout.fixedDimensions(chapter, in: book, viewport: viewport)
+            let actual = try EBookLayout.fixedDimensions(chapter, in: book, viewport: viewport)
             precondition(actual == size, "\(chapter.reference.path) has dimensions \(String(describing: actual)), expected \(size)")
         }
         precondition(!chapters[4].isFixedPage && chapters[4].fixedPageSize == nil)
-        let imageSize = try ReaderEPUBLayout.imageSize(.init(path: "art.svg"), in: book)
+        let imageSize = try EBookLayout.imageSize(.init(path: "art.svg"), in: book)
         precondition(imageSize == CGSize(width: 900, height: 900))
-        let spread = try ReaderEPUBFixedSpread(plan: .init(left: 0, right: 1, joinsArtwork: true),
+        let spread = try EBookFixedSpread(plan: .init(left: 0, right: 1, joinsArtwork: true),
             chapters: Array(chapters.prefix(2)), package: book,
             configuration: .init(viewport: viewport, appearance: .init(fixedZoom: .actualSize)))
         precondition(spread?.geometry.rect(for: 0)?.size == sizes[0] && spread?.geometry.rect(for: 1)?.size == sizes[1])
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             for index in 0...1 {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapters[index],
+                let layout = try EBookLayout(package: book, chapter: chapters[index],
                     configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
                 let frame = layout.fixedPageBounds(onPage: 0)!
                 let scale = frame.width / sizes[index].width
@@ -20967,15 +20967,15 @@ struct ReaderLibraryTests {
                 """
             let url = try makeEPUB(in: root, name: "Fixed SVG text \(standalone)", chapterMarkup: fixture,
                                    fixedLayout: true, svgChapter: standalone)
-            let book = try ReaderEPUBPackage(file: url)
+            let book = try EPUBPackage(file: url)
             let chapter = try book.chapter(at: 0)
-            precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+            precondition(EBookLayout.supportsFixedMarkup(chapter, in: book))
             precondition(!chapter.text.string.contains("Title metadata"))
             func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
 
             for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
                 let appearance = ReaderWebAppearance(font: .sansSerif, textSize: 160, fixedZoom: zoom)
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 520, height: 420), appearance: appearance))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 600
@@ -21002,11 +21002,11 @@ struct ReaderLibraryTests {
                     preconditionFailure("Unable to hit the transformed SVG text")
                 }
                 precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
-                    == .book(ReaderEPUBReference(path: chapter.reference.path, fragment: "centered")))
+                    == .book(EBookReference(path: chapter.reference.path, fragment: "centered")))
                 precondition(layout.hit(at: CGPoint(x: rotated.minX + 1, y: rotated.maxY - 1), onPage: 0) == nil)
-                let anchor = ReaderEPUBAnchor.location(in: chapter, range: source("rotated"), revision: "fixture",
+                let anchor = EBookAnchor.location(in: chapter, range: source("rotated"), revision: "fixture",
                                                         spineID: book.spine[0].resource.id, sectionCount: 1)!
-                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture",
+                precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture",
                                                        requiringExactAnchor: true) == source("rotated"))
 
                 let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -21047,12 +21047,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "SVG per-glyph positioning", chapterMarkup: positioned,
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "An EPUB with supported character positions must open through the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 360), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -21113,9 +21113,9 @@ struct ReaderLibraryTests {
                 precondition(id == "second" ? highlight > 15 : highlight == 0,
                              "Unexpected highlight coverage for \(id): \(highlight) pixels")
             }
-            let anchor = ReaderEPUBAnchor.location(in: chapter, range: source("second"), revision: "fixture",
+            let anchor = EBookAnchor.location(in: chapter, range: source("second"), revision: "fixture",
                                                     spineID: publication.spine[0].resource.id, sectionCount: 1)!
-            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture",
+            precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture",
                                                    requiringExactAnchor: true) == source("second"))
         }
         print("Fixed EPUB SVG text preserved author size, alignment, color, rotated hits and highlights, links and source anchors")
@@ -21154,9 +21154,9 @@ struct ReaderLibraryTests {
             """
         let file = try makeEPUB(in: root, name: "SVG export with glyph coordinates", chapterMarkup: markup,
                                 fixedLayout: true, svgChapter: true)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+        let layout = try EBookLayout(package: publication, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 300, height: 240), appearance: .init(fixedZoom: .actualSize)))
         func check(_ range: Range<Int>, x: CGFloat, line: UInt = #line) {
             guard let rect = layout.selectionRects(for: range, onPage: 0).first else {
@@ -21216,13 +21216,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG vertical text", chapterMarkup: markup, fixedLayout: true,
                                 svgChapter: true, svgImages: ["vertical-clip.svg": external])
-        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
-        let package = try ReaderEPUBPackage(file: file)
+        try await EBookSession.validateNative(file: file, format: .epub)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         let canvas = CGSize(width: 600, height: 460)
         let library = ReaderLibrary(root: root.appending(path: "SVG vertical library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(canvas)
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
@@ -21230,7 +21230,7 @@ struct ReaderLibraryTests {
         precondition(session.ready && session.fixed, "The normal reader did not accept the vertical SVG page")
         var stablePoint: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: canvas, appearance: .init(fixedZoom: zoom)))
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 480
@@ -21309,7 +21309,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkNativeEPUBWordSpacing(in root: URL) throws {
-        let ratio = ReaderEPUBCSSMeasurement("calc(8px * (4px / (1rem - 16px)))")!
+        let ratio = EBookCSSMeasurement("calc(8px * (4px / (1rem - 16px)))")!
         precondition(ratio.resolve(relative: 0, em: 20, rem: 18) == 16)
 
         let svg = """
@@ -21328,10 +21328,10 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "SVG authored word spacing", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let viewport = CGSize(width: 620, height: 500)
-        func gap(_ element: String, in chapter: ReaderEPUBChapter, layout: ReaderEPUBLayout, vertical: Bool = false) -> CGFloat {
+        func gap(_ element: String, in chapter: EBookChapter, layout: EBookLayout, vertical: Bool = false) -> CGFloat {
             let range = chapter.element(withFragment: element)!.range
             let first = range.lowerBound..<(range.lowerBound + 1)
             let last = (range.upperBound - 1)..<range.upperBound
@@ -21342,7 +21342,7 @@ struct ReaderLibraryTests {
             return vertical ? b.minY - a.minY : b.maxX - a.maxX
         }
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 480
@@ -21380,9 +21380,9 @@ struct ReaderLibraryTests {
         for fixed in [false, true] {
             let file = try makeEPUB(in: root, name: "XHTML word spacing \(fixed)", chapterMarkup: xhtml,
                                     stylesheet: styles, fixedLayout: fixed)
-            let package = try ReaderEPUBPackage(file: file)
+            let package = try EPUBPackage(file: file)
             let chapter = try package.chapter(at: 0)
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(textSize: 125)))
             let scale = layout.fixedPageBounds(onPage: 0).map { $0.width / 480 } ?? 1.25
             let size = layout.pages[0].size
@@ -21431,10 +21431,10 @@ struct ReaderLibraryTests {
                 """
             let file = try makeEPUB(in: root, name: "SVG font kerning \(standalone)", chapterMarkup: markup,
                                     fixedLayout: true, svgChapter: standalone)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 520, height: 560), appearance: .init(fixedZoom: zoom)))
                 let scale = layout.fixedPageBounds(onPage: 0)!.width / 480
                 let pageSize = layout.pages[0].size
@@ -21495,11 +21495,11 @@ struct ReaderLibraryTests {
                 """
             let file = try makeEPUB(in: root, name: "OpenType features \(standalone)", chapterMarkup: markup,
                                     fixedLayout: true, svgChapter: standalone)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             let appearance = ReaderWebAppearance(fixedZoom: .actualSize)
-            let css = ReaderEPUBCSS(chapter: chapter, publication: book)
-            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+            let css = EBookCSS(chapter: chapter, publication: book)
+            let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
             let expectedGlyphs = [("normal", 1), ("inherited", 2), ("reset", 1), ("override", 1),
                                   ("variable", 2), ("required", 1), ("xhtml", 2)]
             for (id, count) in expectedGlyphs
@@ -21508,7 +21508,7 @@ struct ReaderLibraryTests {
                 let run = typography.attributed.attributedSubstring(from: NSRange(range))
                 precondition(CTLineGetGlyphCount(CTLineCreateWithAttributedString(run)) == count, id)
             }
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 320, height: 460), appearance: appearance))
             func span(_ id: String) -> CGRect {
                 let range = chapter.element(withFragment: id)!.range
@@ -21574,7 +21574,7 @@ struct ReaderLibraryTests {
         """
         let url = try makeEPUB(in: root, name: "Fixed XHTML hidden alternate branch", chapterMarkup: markup,
                                additionalChapters: [destination], stylesheet: styles, fixedLayout: true)
-        let package = try ReaderEPUBPackage(file: url)
+        let package = try EPUBPackage(file: url)
         let chapter = try package.chapter(at: 0)
         let result = chapter.text.string
         precondition(!result.contains("Secret"), "Hidden fixed XHTML leaked into the text: \(result.debugDescription)")
@@ -21585,13 +21585,13 @@ struct ReaderLibraryTests {
         let prose = result as NSString
         precondition(chapter.narrationParagraphs().map { prose.substring(with: NSRange($0)) } ==
             ["Harbor light", "Visible route", "Same line"])
-        try await ReaderEPUBSession.validateNative(file: url, format: .epub)
+        try await EBookSession.validateNative(file: url, format: .epub)
         let second = chapter.element(withFragment: "second")!
         precondition(chapter.logicalRange(for: chapter.selector(for: second.range)!) == second.range)
-        let css = ReaderEPUBCSS(chapter: chapter, publication: package)
+        let css = EBookCSS(chapter: chapter, publication: package)
         precondition(css.declarations(for: second)["color"] == "#118342")
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 300, height: 218), appearance: .init(fixedZoom: zoom)))
             let words = layout.accessibilityText(onPage: 0)
             precondition(words.contains("Harbor light") && words.contains("Visible route") && !words.contains("Secret"))
@@ -21617,7 +21617,7 @@ struct ReaderLibraryTests {
         let visible = try makeEPUB(in: root, name: "Visible fixed canvas still requires support",
                                    chapterMarkup: markup, stylesheet: "", fixedLayout: true)
         do {
-            try await ReaderEPUBSession.validateNative(file: visible, format: .epub)
+            try await EBookSession.validateNative(file: visible, format: .epub)
             preconditionFailure("The visible canvas must still be detected")
         } catch ReaderFailure.unsupportedFixedLayout(page: 1) {}
         print("Fixed XHTML skipped authored hidden branches in layout, search, speech and accessibility, retaining CSS order, CFI and SVG references")
@@ -21664,8 +21664,8 @@ struct ReaderLibraryTests {
         """
         let url = try makeEPUB(in: root, name: "Fixed XHTML authored whitespace", chapterMarkup: markup,
                                additionalChapters: [destination], stylesheet: css, fixedLayout: true)
-        try await ReaderEPUBSession.validateNative(file: url, format: .epub)
-        let package = try ReaderEPUBPackage(file: url)
+        try await EBookSession.validateNative(file: url, format: .epub)
+        let package = try EPUBPackage(file: url)
         let chapter = try package.chapter(at: 0)
         func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
         let text = chapter.text.string as NSString
@@ -21683,7 +21683,7 @@ struct ReaderLibraryTests {
         let cSource = chapter.element(withFragment: "c")!.path + [1]
         precondition(chapter.text.sourcePoint(at: range("c").lowerBound, affinity: .after) == .init(path: cSource, offset: 0))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 300, height: 210), appearance: .init(fixedZoom: zoom)))
             func bounds(_ id: String) -> CGRect {
                 layout.selectionRects(for: range(id), onPage: 0).reduce(CGRect.null) { $0.union($1) }
@@ -21736,8 +21736,8 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG authored whitespace", chapterMarkup: svg,
                                 stylesheet: styles, fixedLayout: true, svgChapter: true)
-        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
-        let book = try ReaderEPUBPackage(file: file)
+        try await EBookSession.validateNative(file: file, format: .epub)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let plain = chapter.text.string as NSString
         func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
@@ -21756,8 +21756,8 @@ struct ReaderLibraryTests {
         let viewport = CGSize(width: 620, height: 470)
         var anchor: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let config = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let config = EBookLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 500
             func boxes(_ range: Range<Int>) -> [CGRect] { layout.selectionRects(for: range, onPage: 0) }
@@ -21832,7 +21832,7 @@ struct ReaderLibraryTests {
               <text x="10" y="20" style="WHITE-SPACE: PRE">A  B&#10;C</text>
             </svg>
             """, fixedLayout: true, svgChapter: true)
-        let inlineBook = try ReaderEPUBPackage(file: inlineOnly)
+        let inlineBook = try EPUBPackage(file: inlineOnly)
         let inlineText = try inlineBook.chapter(at: 0).text.string
         precondition(inlineText == "A  B\nC")
         print("Native SVG preserved authored spaces, forced horizontal and vertical lines, zoomed source selection, path text and glyph clips")
@@ -21862,15 +21862,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG automatic wrapping", chapterMarkup: svg,
                                 stylesheet: stylesheet, fixedLayout: true, svgChapter: true)
-        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
-        let book = try ReaderEPUBPackage(file: file)
+        try await EBookSession.validateNative(file: file, format: .epub)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
         let selector = chapter.selector(for: source("b"))!
         precondition(chapter.logicalRange(for: selector) == source("b"))
         var anchor: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 650, height: 492), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 540
@@ -21962,8 +21962,8 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG overflow ellipsis", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
-        let book = try ReaderEPUBPackage(file: file)
+        try await EBookSession.validateNative(file: file, format: .epub)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let plain = chapter.text.string as NSString
         func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
@@ -21972,7 +21972,7 @@ struct ReaderLibraryTests {
         precondition(chapter.logicalRange(for: selector) == hidden && plain.substring(with: NSRange(hidden)) == "CDEFG")
         precondition(chapter.searchPassages().contains { $0.contains("ABCDEFG") })
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 646, height: 419), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 520
@@ -22004,7 +22004,7 @@ struct ReaderLibraryTests {
             precondition(layout.sourceCharacter(at: screen(.init(x: 79, y: extent("lead").midY)), onPage: 0) == nil)
             let markerOrigin = screen(.init(x: 72, y: 36))
             let marker = CGRect(origin: markerOrigin, size: CGSize(width: 14 * scale, height: 24 * scale))
-            let target = ReaderEPUBChapter.SearchTarget.body(hidden)
+            let target = EBookChapter.SearchTarget.body(hidden)
             precondition(layout.searchTargetVisibility(target, onPage: 0, in: marker) == true)
             let anchor = layout.fixedTextPoint(for: hidden.lowerBound, onPage: 0)!
             precondition(layout.showsFixedPoint(anchor, onPage: 0, in: marker))
@@ -22094,8 +22094,8 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG text shape flow", chapterMarkup: svg,
                                 stylesheet: stylesheet, stylesheetPath: "styles/layout.css", fixedLayout: true,
                                 svgChapter: true, svgImages: ["frames.svg": region])
-        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
-        let book = try ReaderEPUBPackage(file: file)
+        try await EBookSession.validateNative(file: file, format: .epub)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let plain = chapter.text.string as NSString
         func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
@@ -22107,7 +22107,7 @@ struct ReaderLibraryTests {
 
         var anchor: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 659, height: 469), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 550
@@ -22210,8 +22210,8 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native legacy SVG flowed text", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
-        let book = try ReaderEPUBPackage(file: file)
+        try await EBookSession.validateNative(file: file, format: .epub)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let plain = chapter.text.string as NSString
         func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
@@ -22228,7 +22228,7 @@ struct ReaderLibraryTests {
                      == chapter.element(withFragment: "right")!.path + [1])
         var anchor: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 645, height: 400), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 530
@@ -22292,11 +22292,11 @@ struct ReaderLibraryTests {
         """
         let embedded = try makeEPUB(in: root, name: "Legacy SVG inside XHTML", chapterMarkup: html,
                                     fixedLayout: true, svgImages: ["art/old.svg": svg])
-        try await ReaderEPUBSession.validateNative(file: embedded, format: .epub)
-        let embeddedBook = try ReaderEPUBPackage(file: embedded)
+        try await EBookSession.validateNative(file: embedded, format: .epub)
+        let embeddedBook = try EPUBPackage(file: embedded)
         let embeddedChapter = try embeddedBook.chapter(at: 0)
         precondition(embeddedChapter.searchPassages() == ["Printed caption"])
-        let embeddedLayout = try ReaderEPUBLayout(package: embeddedBook, chapter: embeddedChapter,
+        let embeddedLayout = try EBookLayout(package: embeddedBook, chapter: embeddedChapter,
             configuration: .init(viewport: .init(width: 550, height: 360), appearance: .init(fixedZoom: .actualSize)))
         let paper = embeddedLayout.fixedPageBounds(onPage: 0)!
         let bitmap = FormulaBitmap.make(size: embeddedLayout.pages[0].size)
@@ -22343,12 +22343,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG outlined text", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -22391,9 +22391,9 @@ struct ReaderLibraryTests {
                     return fragment != "below" || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                         == .book(.init(path: chapter.reference.path, fragment: "above"))
                 })
-                let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture",
+                let anchor = EBookAnchor.location(in: chapter, range: range, revision: "fixture",
                                                         spineID: publication.spine[0].resource.id, sectionCount: 1)!
-                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
+                precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
             }
         }
         print("Native SVG outlined text preserved fill order, styled spans, curved glyphs, opacity, selection and anchors")
@@ -22440,12 +22440,12 @@ struct ReaderLibraryTests {
                                 stylesheet: ".packaged { fill: url(../../art/tile.svg#tile) #ee0088; }",
                                 stylesheetPath: "css/deep/paint.css", fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/tile.svg": tile])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "SVG glyph paint fixture must use the native fixed-layout reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -22488,9 +22488,9 @@ struct ReaderLibraryTests {
                     return !["left-ink", "right-ink"].contains(fragment) || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                         == .book(.init(path: chapter.reference.path, fragment: "fallback"))
                 })
-                let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture",
+                let anchor = EBookAnchor.location(in: chapter, range: range, revision: "fixture",
                                                         spineID: publication.spine[0].resource.id, sectionCount: 1)!
-                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
+                precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
             }
         }
         print("Native SVG glyph paints preserve whole-text gradients, reference-based strokes, curved patterns and anchors")
@@ -22522,12 +22522,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG calibrated text", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 350), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -22571,9 +22571,9 @@ struct ReaderLibraryTests {
                     return fragment != "scaled" || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                         == .book(.init(path: chapter.reference.path, fragment: "nested"))
                 })
-                let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture",
+                let anchor = EBookAnchor.location(in: chapter, range: range, revision: "fixture",
                                                         spineID: publication.spine[0].resource.id, sectionCount: 1)!
-                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
+                precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
             }
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
             layout.draw(page: 0, in: bitmap)
@@ -22662,14 +22662,14 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG graphical instances", chapterMarkup: svg,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/Paper Set.svg": sprite])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "SVG instance fixture must enter the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(chapter.text.string == "Source text", "Template labels must not become original page text")
-        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 510, height: 356), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -22756,13 +22756,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "SVG use transform boxes", chapterMarkup: svg,
             additionalChapters: [destination], fixedLayout: true, svgChapter: true, svgImages: ["art/panels.svg": sprite])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "SVG instance transform reference boxes must open in the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 530, height: 370), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -22843,12 +22843,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG baseline positions", chapterMarkup: svg,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true)
-        let supports = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supports = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supports, "Native preflight must recognize SVG baseline controls")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 508, height: 352), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -22893,9 +22893,9 @@ struct ReaderLibraryTests {
                 precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                              == .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
             }
-            let anchor = ReaderEPUBAnchor.location(in: chapter, range: original, revision: "fixture",
+            let anchor = EBookAnchor.location(in: chapter, range: original, revision: "fixture",
                                                     spineID: publication.spine[0].resource.id, sectionCount: 2)!
-            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == original)
+            precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == original)
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
             layout.draw(page: 0, in: bitmap, selection: original)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
@@ -22992,17 +22992,17 @@ struct ReaderLibraryTests {
                                 additionalChapters: [destination], stylesheet: stylesheet,
                                 stylesheetPath: "styles/layout.css", fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/palette.svg": art])
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported, "Variable-valued graphics must pass native preflight")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: chapter, publication: publication)
+        let css = EBookCSS(chapter: chapter, publication: publication)
         let literal = chapter.element(withFragment: "literal")!
         precondition(css.declarations(for: literal)["font-family"] == "'var(--preserve)', Menlo")
         precondition(css.declarations(for: literal)["font-size"] == "22px")
         precondition(!chapter.text.string.contains("AB"), "Variable-styled symbols are artwork")
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 510, height: 362), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -23085,12 +23085,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native EPUB logical selectors", chapterMarkup: svg,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -23138,9 +23138,9 @@ struct ReaderLibraryTests {
         </section></body></html>
         """
         let reflowFile = try makeEPUB(in: root, name: "Reflow EPUB logical selectors", chapterMarkup: xhtml)
-        let reflow = try ReaderEPUBPackage(file: reflowFile)
+        let reflow = try EPUBPackage(file: reflowFile)
         let reflowChapter = try reflow.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let css = EBookCSS(chapter: reflowChapter, publication: reflow)
         let first = reflowChapter.element(withFragment: "first")!
         let second = reflowChapter.element(withFragment: "second")!
         let firstStyle = css.declarations(for: first)
@@ -23150,7 +23150,7 @@ struct ReaderLibraryTests {
         precondition(firstStyle["word-spacing"] == "3px" && secondStyle["word-spacing"] == "3px")
         precondition(firstStyle["line-height"] == "2" && secondStyle["line-height"] == nil)
         precondition(firstStyle["text-indent"] == "24px" && secondStyle["text-indent"] == nil)
-        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+        let layout = try EBookLayout(package: reflow, chapter: reflowChapter,
             configuration: .init(viewport: .init(width: 390, height: 540), appearance: .init(columns: .single)))
         let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
         let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
@@ -23212,12 +23212,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native EPUB filtered siblings", chapterMarkup: svg,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -23261,9 +23261,9 @@ struct ReaderLibraryTests {
         </section></body></html>
         """
         let reflowFile = try makeEPUB(in: root, name: "Reflow EPUB filtered siblings", chapterMarkup: xhtml)
-        let reflow = try ReaderEPUBPackage(file: reflowFile)
+        let reflow = try EPUBPackage(file: reflowFile)
         let reflowChapter = try reflow.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let css = EBookCSS(chapter: reflowChapter, publication: reflow)
         let first = reflowChapter.element(withFragment: "first")!
         let second = reflowChapter.element(withFragment: "second")!
         let firstStyle = css.declarations(for: first)
@@ -23272,7 +23272,7 @@ struct ReaderLibraryTests {
         precondition(firstStyle["letter-spacing"] == "1px" && secondStyle["letter-spacing"] == nil)
         precondition(firstStyle["font-weight"] == nil && secondStyle["font-weight"] == "bold")
         precondition(firstStyle["line-height"] == nil && secondStyle["line-height"] == "1.7")
-        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+        let layout = try EBookLayout(package: reflow, chapter: reflowChapter,
             configuration: .init(viewport: .init(width: 390, height: 540), appearance: .init(columns: .single)))
         let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
         let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
@@ -23330,12 +23330,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native EPUB language selectors", chapterMarkup: svg,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -23384,9 +23384,9 @@ struct ReaderLibraryTests {
           <p id="second" lang="zh" xml:lang="">Unknown language at the margin</p>
         </section></body></html>
         """#
-        let reflow = try ReaderEPUBPackage(file: makeEPUB(in: root, name: "Reflow EPUB language selectors", chapterMarkup: xhtml))
+        let reflow = try EPUBPackage(file: makeEPUB(in: root, name: "Reflow EPUB language selectors", chapterMarkup: xhtml))
         let reflowChapter = try reflow.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let css = EBookCSS(chapter: reflowChapter, publication: reflow)
         let first = reflowChapter.element(withFragment: "first")!
         let second = reflowChapter.element(withFragment: "second")!
         let firstStyle = css.declarations(for: first)
@@ -23396,7 +23396,7 @@ struct ReaderLibraryTests {
         precondition(firstStyle["font-style"] == "italic" && secondStyle["font-style"] == nil)
         precondition(firstStyle["font-weight"] == nil && secondStyle["font-weight"] == "bold")
         precondition(firstStyle["letter-spacing"] == "1px")
-        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+        let layout = try EBookLayout(package: reflow, chapter: reflowChapter,
             configuration: .init(viewport: .init(width: 390, height: 540), appearance: .init(columns: .single)))
         let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
         let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
@@ -23457,12 +23457,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native EPUB type selectors", chapterMarkup: svg,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -23508,9 +23508,9 @@ struct ReaderLibraryTests {
         </body></html>
         """#
         let reflowFile = try makeEPUB(in: root, name: "Reflow EPUB type selectors", chapterMarkup: html)
-        let reflow = try ReaderEPUBPackage(file: reflowFile)
+        let reflow = try EPUBPackage(file: reflowFile)
         let reflowChapter = try reflow.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let css = EBookCSS(chapter: reflowChapter, publication: reflow)
         let first = reflowChapter.element(withFragment: "first")!
         let second = reflowChapter.element(withFragment: "second")!
         let only = reflowChapter.element(withFragment: "only")!
@@ -23521,7 +23521,7 @@ struct ReaderLibraryTests {
         precondition(firstStyle["line-height"] == "2" && secondStyle["line-height"] == "2")
         precondition(firstStyle["font-weight"] == nil && secondStyle["font-weight"] == "bold")
         precondition(css.declarations(for: only)["letter-spacing"] == "2px")
-        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+        let layout = try EBookLayout(package: reflow, chapter: reflowChapter,
             configuration: .init(viewport: .init(width: 390, height: 540), appearance: .init(columns: .single)))
         let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
         let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
@@ -23593,13 +23593,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native EPUB sibling selectors", chapterMarkup: svg,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         precondition(chapter.searchPassages() == ["Visible caption"])
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -23641,9 +23641,9 @@ struct ReaderLibraryTests {
         </body></html>
         """#
         let reflowFile = try makeEPUB(in: root, name: "Reflow EPUB sibling selectors", chapterMarkup: html)
-        let reflow = try ReaderEPUBPackage(file: reflowFile)
+        let reflow = try EPUBPackage(file: reflowFile)
         let reflowChapter = try reflow.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let css = EBookCSS(chapter: reflowChapter, publication: reflow)
         let first = reflowChapter.element(withFragment: "first")!
         let second = reflowChapter.element(withFragment: "second")!
         precondition(css.declarations(for: first)["text-indent"] == "24px")
@@ -23652,7 +23652,7 @@ struct ReaderLibraryTests {
         for span in reflowChapter.elements where span.name == "span" {
             precondition(css.declarations(for: span)["font-weight"] == "bold")
         }
-        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+        let layout = try EBookLayout(package: reflow, chapter: reflowChapter,
             configuration: .init(viewport: .init(width: 390, height: 420), appearance: .init(columns: .single)))
         let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
         let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
@@ -23711,12 +23711,12 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native EPUB attribute selectors", chapterMarkup: svg,
                                 additionalChapters: [html], stylesheet: stylesheet,
                                 stylesheetPath: "styles/layout.css", fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 240, height: 180), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 300
@@ -23742,7 +23742,7 @@ struct ReaderLibraryTests {
             precondition(layout.graphicalLink(at: point(95, 47), onPage: 0) == nil)
         }
         let textChapter = try publication.chapter(at: 1)
-        let css = ReaderEPUBCSS(chapter: textChapter, publication: publication)
+        let css = EBookCSS(chapter: textChapter, publication: publication)
         let caption = textChapter.element(withFragment: "destination")!
         let note = textChapter.element(withFragment: "note")!
         let captionStyle = css.declarations(for: caption)
@@ -23750,7 +23750,7 @@ struct ReaderLibraryTests {
         precondition(captionStyle["font-size"] == "22px")
         precondition(captionStyle["background-color"] == "#edc454")
         precondition(css.declarations(for: note)["color"] == "#178651")
-        let layout = try ReaderEPUBLayout(package: publication, chapter: textChapter,
+        let layout = try EBookLayout(package: publication, chapter: textChapter,
             configuration: .init(viewport: .init(width: 300, height: 150), appearance: .init(fixedZoom: .actualSize)))
         precondition(!layout.selectionRects(for: caption.range, onPage: 0).isEmpty)
         let selector = textChapter.selector(for: caption.range)
@@ -23760,8 +23760,8 @@ struct ReaderLibraryTests {
 
     private static func checkEPUBTextSourceOffsets() throws {
         let parts = ["  one two three ", " 中文 é e\u{301} 📖 ", "tail  end\t next\r\n line", " words between tags "]
-        func build(tracking: Bool) throws -> ReaderEPUBText {
-            var builder = ReaderEPUBTextBuilder()
+        func build(tracking: Bool) throws -> EBookText {
+            var builder = EBookTextBuilder()
             builder.tracksInlineWhitespace = tracking
             for (index, value) in parts.enumerated() {
                 try builder.append(value, at: [index], preservingWhitespace: false, sourceOffset: 3)
@@ -23774,21 +23774,21 @@ struct ReaderLibraryTests {
         precondition(flow.string.utf16.elementsEqual(fixed.string.utf16) && flow.paragraphs == fixed.paragraphs)
         // The final emoji occupies four UTF-8 bytes but only two UTF-16 units.
         let endOfEmoji = (flow.string as NSString).range(of: "📖").upperBound
-        let point = ReaderEPUBPoint(path: [1], offset: 3 + parts[1].utf16.count - 1)
+        let point = EBookPoint(path: [1], offset: 3 + parts[1].utf16.count - 1)
         precondition(flow.sourcePoint(at: endOfEmoji, affinity: .before) == point)
         precondition(flow.logicalOffset(of: point, affinity: .before) == endOfEmoji)
-        for affinity in [ReaderEPUBAffinity.before, .after] {
+        for affinity in [EBookAffinity.before, .after] {
             for offset in 0...flow.length {
                 precondition(flow.sourcePoint(at: offset, affinity: affinity) == fixed.sourcePoint(at: offset, affinity: affinity))
             }
             for (index, value) in parts.enumerated() {
                 for offset in 0...value.utf16.count {
-                    let point = ReaderEPUBPoint(path: [index], offset: 3 + offset)
+                    let point = EBookPoint(path: [index], offset: 3 + offset)
                     precondition(flow.logicalOffset(of: point, affinity: affinity) == fixed.logicalOffset(of: point, affinity: affinity))
                 }
             }
         }
-        var builder = ReaderEPUBTextBuilder()
+        var builder = EBookTextBuilder()
         precondition(builder.finish().paragraph(containing: 0) == nil)
         for (index, value) in ["甲📖", "two", "三"].enumerated() {
             try builder.append(value, at: [index], preservingWhitespace: false)
@@ -23823,26 +23823,26 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Shared external styles", chapterMarkup: markup(16),
                                 notesMarkup: markup(24), notesLinear: true, stylesheet: sheet)
-        weak var cache: ReaderEPUBParsedChapters?
+        weak var cache: EBookParsedChapters?
         do {
-            let probe = try ReaderEPUBPackage(file: file)
+            let probe = try EPUBPackage(file: file)
             cache = probe.parsedChapters
             _ = try probe.chapter(at: 0, using: probe.spine[0].resource)
             precondition(probe.parsedChapters.chapter(at: 0) == nil)
             let chapter = try probe.chapter(at: 0)
             precondition(probe.parsedChapters.chapter(at: 0)?.reference == chapter.reference)
-            let limited = ReaderEPUBParsedChapters()
+            let limited = EBookParsedChapters()
             limited.insert(chapter, sourceBytes: 1024 * 1024)
             precondition(limited.chapter(at: 0) == nil)
         }
         precondition(cache == nil, "Lazy CFI sources must not retain the chapter cache")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapters = try [0, 1].map { try publication.chapter(at: $0) }
         precondition(chapters[0].stylesheets.count == 1 && chapters[0].stylesheets == chapters[1].stylesheets)
         let probe = chapters[0].element(withFragment: "probe")!
-        let inline = ReaderEPUBCSS(sources: [], chapter: chapters[0])
+        let inline = EBookCSS(sources: [], chapter: chapters[0])
         precondition(inline.declarations(for: probe)["color"] == "red")
-        let cascade = ReaderEPUBCSS(sources: ["""
+        let cascade = EBookCSS(sources: ["""
             * { text-align: center; }
             .lead { text-align: left; }
             .note { text-align: right; }
@@ -23854,7 +23854,7 @@ struct ReaderLibraryTests {
         for width: CGFloat in [400, 800, 400] {
             for index in [0, 1, 0] {
                 let chapter = try publication.chapter(at: index)
-                let css = ReaderEPUBCSS(chapter: chapter, publication: publication,
+                let css = EBookCSS(chapter: chapter, publication: publication,
                                         viewport: CGSize(width: width, height: 720))
                 let style = css.declarations(for: chapter.element(withFragment: "probe")!)
                 precondition(style["font-size"] == (index == 0 ? "16px" : "24px"))
@@ -23865,9 +23865,9 @@ struct ReaderLibraryTests {
         }
         let otherFile = try makeEPUB(in: root, name: "Other external styles", chapterMarkup: markup(16),
                                      stylesheet: "p { text-align: center; }")
-        let other = try ReaderEPUBPackage(file: otherFile)
+        let other = try EPUBPackage(file: otherFile)
         let chapter = try other.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: chapter, publication: other, viewport: CGSize(width: 400, height: 720))
+        let css = EBookCSS(chapter: chapter, publication: other, viewport: CGSize(width: 400, height: 720))
         precondition(css.declarations(for: chapter.element(withFragment: "probe")!)["text-align"] == "center")
         print("PASS shared EPUB stylesheets preserve chapter variables, viewport rules and publication isolation")
     }
@@ -23895,7 +23895,7 @@ struct ReaderLibraryTests {
         """#
         let file = try makeEPUB(in: root, name: "Native EPUB media queries", chapterMarkup: markup,
                                 stylesheet: "p { letter-spacing: 1px; }", stylesheetPath: "styles/view.css")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let caption = chapter.element(withFragment: "probe")!
         let locator = chapter.selector(for: caption.range)!
@@ -23908,11 +23908,11 @@ struct ReaderLibraryTests {
         ]
         var widths: [CGFloat] = []
         for (viewport, font, spacing, alignment) in cases {
-            let css = ReaderEPUBCSS(chapter: chapter, publication: publication, viewport: viewport)
+            let css = EBookCSS(chapter: chapter, publication: publication, viewport: viewport)
             let style = css.declarations(for: caption)
             precondition(style["font-size"] == font && style["letter-spacing"] == spacing && style["text-align"] == alignment,
                          "Unexpected media styles at \(viewport): \(style)")
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(columns: .single)))
             widths.append(layout.selectionRects(for: caption.range, onPage: 0).first!.width)
             precondition(layout.chapter.logicalRange(for: locator) == caption.range)
@@ -23940,10 +23940,10 @@ struct ReaderLibraryTests {
         let target = #"<html><head><meta name="viewport" content="width=240,height=320"/></head><body><p id="target">Target</p></body></html>"#
         let fixedFile = try makeEPUB(in: root, name: "Fixed EPUB media queries", chapterMarkup: fixed,
                                      additionalChapters: [target], fixedLayout: true, svgChapter: true, svgImages: ["art.svg": image])
-        let fixedPublication = try ReaderEPUBPackage(file: fixedFile)
+        let fixedPublication = try EPUBPackage(file: fixedFile)
         let fixedChapter = try fixedPublication.chapter(at: 0)
         for viewport in [CGSize(width: 230, height: 360), CGSize(width: 700, height: 320)] {
-            let layout = try ReaderEPUBLayout(package: fixedPublication, chapter: fixedChapter,
+            let layout = try EBookLayout(package: fixedPublication, chapter: fixedChapter,
                 configuration: .init(viewport: viewport, appearance: .init(fixedZoom: .fitPage)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -23990,9 +23990,9 @@ struct ReaderLibraryTests {
         </body></html>
         """#
         let file = try makeEPUB(in: root, name: "EPUB verse indentation", chapterMarkup: markup)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let css = ReaderEPUBCSS(chapter: chapter, publication: publication, viewport: .init(width: 390, height: 730))
+        let css = EBookCSS(chapter: chapter, publication: publication, viewport: .init(width: 390, height: 730))
         let plain = chapter.element(withFragment: "plain")!
         precondition(css.declarations(for: plain)["font-size"] == "17px")
         let first = chapter.element(withFragment: "one")!
@@ -24006,9 +24006,9 @@ struct ReaderLibraryTests {
         let locator = chapter.selector(for: second.range)!
         for scale in [100, 150] {
             let settings = ReaderWebAppearance(textSize: scale, columns: .single)
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 390, height: 730), appearance: settings))
-            func rect(_ element: ReaderEPUBChapter.Element) -> CGRect {
+            func rect(_ element: EBookChapter.Element) -> CGRect {
                 layout.selectionRects(for: element.range, onPage: 0).first!
             }
             let one = rect(first), two = rect(second), three = rect(third), four = rect(fourth)
@@ -24046,10 +24046,10 @@ struct ReaderLibraryTests {
         </html>
         """#
         let fixedFile = try makeEPUB(in: root, name: "Fixed EPUB paragraph indentation", chapterMarkup: fixed, fixedLayout: true)
-        let fixedPublication = try ReaderEPUBPackage(file: fixedFile)
+        let fixedPublication = try EPUBPackage(file: fixedFile)
         let fixedChapter = try fixedPublication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: fixedPublication, chapter: fixedChapter,
+            let layout = try EBookLayout(package: fixedPublication, chapter: fixedChapter,
                 configuration: .init(viewport: .init(width: 240, height: 240), appearance: .init(fixedZoom: zoom)))
             let scale = layout.fixedPageBounds(onPage: 0)!.width / 320
             func selection(_ id: String) -> CGRect {
@@ -24081,12 +24081,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Fixed SVG Elliptical Arcs", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -24101,7 +24101,7 @@ struct ReaderLibraryTests {
                 let byte = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
                 return Array(UnsafeBufferPointer(start: pixels.advanced(by: byte), count: 3))
             }
-            func link(_ x: CGFloat, _ y: CGFloat) -> ReaderEPUBChapter.Link? {
+            func link(_ x: CGFloat, _ y: CGFloat) -> EBookChapter.Link? {
                 layout.graphicalLink(at: project(x, y), onPage: 0)
             }
             for (x, y, id, expected) in [(100.0, 92.0, "disc", [255, 0, 0]), (100, 148, "disc", [255, 0, 0]),
@@ -24144,12 +24144,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG shape rendering", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 255), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -24224,13 +24224,13 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "SVG image transform boxes", chapterMarkup: svg,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true,
                                 coverImage: raster, svgImages: ["swatch.svg": vector])
-        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opensNatively = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opensNatively, "An SVG image transform box must not make a fixed-layout publication unsupported")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 380, height: 310), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 460
@@ -24307,10 +24307,10 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG image sampling", chapterMarkup: svg, fixedLayout: true,
                                 svgChapter: true, coverImage: raster, svgImages: ["art/sampling.svg": external])
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 400, height: 144), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 480
@@ -24405,12 +24405,12 @@ struct ReaderLibraryTests {
         }
         let file = try makeEPUB(in: root, name: "Native SVG pointer events", chapterMarkup: svg,
                                 additionalChapters: files, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -24422,7 +24422,7 @@ struct ReaderLibraryTests {
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, chapter: Int, rgb: [UInt8]? = nil) {
                 let point = project(x, y)
-                let expected = ReaderEPUBChapter.Link.book(.init(path: "chapter-\(chapter).xhtml"))
+                let expected = EBookChapter.Link.book(.init(path: "chapter-\(chapter).xhtml"))
                 let link = layout.graphicalLink(at: point, onPage: 0)
                 precondition(link == expected, "Wrong SVG target at \(x), \(y): \(String(describing: link))")
                 if let rgb {
@@ -24495,11 +24495,11 @@ struct ReaderLibraryTests {
           </body>
         </html>
         """, fixedLayout: true)
-        let embeddedNative = await ReaderEPUBSession.canOpenNative(file: embedded, format: .epub)
+        let embeddedNative = await EBookSession.canOpenNative(file: embedded, format: .epub)
         precondition(embeddedNative)
-        let hybrid = try ReaderEPUBPackage(file: embedded)
+        let hybrid = try EPUBPackage(file: embedded)
         let page = try hybrid.chapter(at: 0)
-        let mixed = try ReaderEPUBLayout(package: hybrid, chapter: page,
+        let mixed = try EBookLayout(package: hybrid, chapter: page,
             configuration: .init(viewport: .init(width: 600, height: 360), appearance: .init(fixedZoom: .actualSize)))
         func point(in word: String) -> CGPoint {
             let start = (page.text.string as NSString).range(of: word).location
@@ -24540,12 +24540,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG shape radii", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -24558,7 +24558,7 @@ struct ReaderLibraryTests {
                 let rgb = (0..<3).map { pixels[byte + $0] }
                 let expected: [UInt8] = id == nil ? [255, 255, 255] : [0, 0, 255]
                 precondition(rgb == expected, "Wrong shape pixel at \(x), \(y): \(rgb)")
-                let link: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let link: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Wrong shape link at \(x), \(y)")
             }
             check(25, 25)
@@ -24604,12 +24604,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG geometry mathematics", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -24622,7 +24622,7 @@ struct ReaderLibraryTests {
                 let rgb = (0..<3).map { pixels[byte + $0] }
                 let expected: [UInt8] = id == nil ? [255, 255, 255] : [0, 0, 255]
                 precondition(rgb == expected, "Wrong calculated SVG shape pixel at \(x), \(y): \(rgb)")
-                let link: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let link: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Wrong SVG link at \(x), \(y)")
             }
             check(202, 42)
@@ -24675,12 +24675,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG stroke geometry", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -24693,7 +24693,7 @@ struct ReaderLibraryTests {
                 let color = (0..<3).map { Int(pixels[offset + $0]) }
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) < 12 },
                              "Unexpected stroke color at \(x), \(y): \(color)")
-                let expected: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let expected: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: point, onPage: 0) == expected,
                              "Stroke hit did not match the painted path at \(x), \(y)")
             }
@@ -24759,12 +24759,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG stroke effects", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -24803,7 +24803,7 @@ struct ReaderLibraryTests {
             check(245, 224, blue)
             check(402, 224, [248, 218, 142])
             check(375, 224, [127, 204, 127])
-            let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+            let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
             precondition(layout.graphicalLink(at: point(117, 69), onPage: 0) == target)
             precondition(layout.graphicalLink(at: point(122, 69), onPage: 0) == nil)
             precondition(layout.graphicalLink(at: point(124, 125), onPage: 0) == nil)
@@ -24873,12 +24873,12 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG blur edges", chapterMarkup: svg,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/blur.svg": external])
-        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opensNatively = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opensNatively)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 315), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -24960,14 +24960,14 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG filters", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let caption = (chapter.text.string as NSString).range(of: "Selectable caption")
         precondition(caption.location != NSNotFound)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 365, height: 330), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 410
@@ -25011,7 +25011,7 @@ struct ReaderLibraryTests {
                                                    with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"invalid\"/>")
         let invalid = try makeEPUB(in: root, name: "Unsupported SVG filter", chapterMarkup: unsupported,
                                    fixedLayout: true, svgChapter: true)
-        let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
+        let accepted = await EBookSession.canOpenNative(file: invalid, format: .epub)
         precondition(!accepted)
         print("Native SVG filters blurred and composited fixed pages while retaining link and text geometry")
     }
@@ -25079,16 +25079,16 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG spatial filters", chapterMarkup: svg,
                                 additionalChapters: [xhtml], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/spatial.svg": shared])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Spatial filters must open in the native fixed reader")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let caption = (chapter.text.string as NSString).range(of: "Selectable outline caption")
         precondition(caption.location != NSNotFound)
         let red = [255, 0, 0], blue = [0, 0, 255], green = [0, 128, 0]
         let orange = [255, 128, 0], white = [255, 255, 255]
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -25208,13 +25208,13 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG convolution", chapterMarkup: svg,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/filters.svg": definitions])
-        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opensNatively = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opensNatively)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let red = [255, 0, 0], blue = [0, 0, 255], white = [255, 255, 255]
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 325), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -25333,13 +25333,13 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG lighting", chapterMarkup: svg,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/light.svg": external])
-        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opensNatively = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opensNatively)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 520, height: 330), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -25484,23 +25484,23 @@ struct ReaderLibraryTests {
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true, coverImage: cover,
                                 svgImages: ["assets/checker.svg": artSVG, "assets/templates/filters.svg": externalFilter,
                                             "assets/fragments.svg": fragmentSVG, "assets/nested.svg": nested])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let next = try publication.chapter(at: 1)
         let white = [255, 255, 255], red = [255, 0, 0], blue = [0, 0, 255]
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 568, height: 375), appearance: .init(fixedZoom: zoom))
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter, configuration: config)
-            let destination = try ReaderEPUBLayout(package: publication, chapter: next, configuration: config)
-            func point(_ x: CGFloat, _ y: CGFloat, in result: ReaderEPUBLayout) -> CGPoint {
+            let config = EBookLayout.Configuration(viewport: .init(width: 568, height: 375), appearance: .init(fixedZoom: zoom))
+            let layout = try EBookLayout(package: publication, chapter: chapter, configuration: config)
+            let destination = try EBookLayout(package: publication, chapter: next, configuration: config)
+            func point(_ x: CGFloat, _ y: CGFloat, in result: EBookLayout) -> CGPoint {
                 let page = result.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 620
                 return CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            func render(_ result: ReaderEPUBLayout) -> CGContext {
+            func render(_ result: EBookLayout) -> CGContext {
                 let bitmap = FormulaBitmap.make(size: result.pages[0].size)
                 result.draw(page: 0, in: bitmap)
                 return bitmap
@@ -25605,13 +25605,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG textures", chapterMarkup: svg, additionalChapters: [xhtml],
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "SVG turbulence and tiles must be supported in fixed pages")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let white = [255, 255, 255], red = [255, 0, 0], blue = [0, 0, 255]
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -25734,12 +25734,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG color filters", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 390, height: 310), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 460
@@ -25811,12 +25811,12 @@ struct ReaderLibraryTests {
         """
         for (markup, isSVG) in [(svg, true), (xhtml, false)] {
             let file = try makeEPUB(in: root, name: "CSS filters \(isSVG)", chapterMarkup: markup, fixedLayout: true, svgChapter: isSVG)
-            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            let native = await EBookSession.canOpenNative(file: file, format: .epub)
             precondition(native)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 430, height: 330), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 460
@@ -25867,7 +25867,7 @@ struct ReaderLibraryTests {
         for (name, value) in [("negative blur", "blur(-1px)"), ("missing argument delimiter", "brightness(.5")] {
             let invalid = try makeEPUB(in: root, name: "Invalid CSS filter \(name)", chapterMarkup: svg
                 .replacingOccurrences(of: "brightness(50%) invert(1)", with: value), fixedLayout: true, svgChapter: true)
-            let native = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
+            let native = await EBookSession.canOpenNative(file: invalid, format: .epub)
             precondition(!native)
         }
         print("Native CSS filter chains preserved sRGB ordering, SVG references, cropped shadows, XHTML containing blocks and selection")
@@ -25937,13 +25937,13 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native packaged SVG filters", chapterMarkup: svg, additionalChapters: [xhtml],
                                 stylesheet: stylesheet, stylesheetPath: "css/deep/book.css", fixedLayout: true,
                                 svgChapter: true, svgImages: resources)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Packaged filter sample must open through the native fixed-page reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         for chapterIndex in 0...1 {
             let chapter = try publication.chapter(at: chapterIndex)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: .init(width: 440, height: 330), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 480
@@ -25980,7 +25980,7 @@ struct ReaderLibraryTests {
         let unsupported = try makeEPUB(in: root, name: "Unsupported packaged filter", chapterMarkup: svg.replacingOccurrences(
             of: "art/Page%20Filters.shape#paint%E5%A2%A8", with: "art/Page%20Filters.shape#unknown"),
             stylesheet: stylesheet, stylesheetPath: "css/deep/book.css", fixedLayout: true, svgChapter: true, svgImages: resources)
-        let supportsUnknown = await ReaderEPUBSession.canOpenNative(file: unsupported, format: .epub)
+        let supportsUnknown = await EBookSession.canOpenNative(file: unsupported, format: .epub)
         precondition(!supportsUnknown)
         print("Native packaged filters resolved style paths, template units and scope, invalid references, links and original ranges")
     }
@@ -26021,12 +26021,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG gradient paints", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -26039,7 +26039,7 @@ struct ReaderLibraryTests {
                 let color = (0..<3).map { Int(pixels[offset + $0]) }
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) <= tolerance },
                              "Unexpected gradient at \(x), \(y): \(color), expected \(rgb)")
-                let expected: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let expected: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: point, onPage: 0) == expected)
             }
             check(55, 60, rgb: [191, 0, 64], link: "primary")
@@ -26089,12 +26089,12 @@ struct ReaderLibraryTests {
         """
         let fixture = try makeEPUB(in: root, name: "Radial repetition with an external focal circle", chapterMarkup: source,
                                    fixedLayout: true, svgChapter: true)
-        let canOpenNative = await ReaderEPUBSession.canOpenNative(file: fixture, format: .epub)
+        let canOpenNative = await EBookSession.canOpenNative(file: fixture, format: .epub)
         precondition(canOpenNative)
-        let focusedPublication = try ReaderEPUBPackage(file: fixture)
+        let focusedPublication = try EPUBPackage(file: fixture)
         let focusedChapter = try focusedPublication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: focusedPublication, chapter: focusedChapter,
+            let layout = try EBookLayout(package: focusedPublication, chapter: focusedChapter,
                 configuration: .init(viewport: .init(width: 497, height: 322), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -26127,7 +26127,7 @@ struct ReaderLibraryTests {
             check(430, 195, [64, 0, 191])
             check(302, 195, [255, 255, 255])
             check(520, 249, [255, 255, 255])
-            let link = ReaderEPUBChapter.Link.book(.init(path: focusedChapter.reference.path, fragment: "detail"))
+            let link = EBookChapter.Link.book(.init(path: focusedChapter.reference.path, fragment: "detail"))
             precondition(layout.graphicalLink(at: point(145, 70), onPage: 0) == link)
             precondition(layout.graphicalLink(at: point(275, 70), onPage: 0) == nil)
         }
@@ -26161,12 +26161,12 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG tangent gradient", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -26196,7 +26196,7 @@ struct ReaderLibraryTests {
             check(533, 193, [255, 255, 255])
             // Average red and blue in linear RGB before compositing the combined alpha onto white.
             check(382, 195, [238, 191, 238])
-            let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+            let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
             precondition(layout.graphicalLink(at: point(175, 70), onPage: 0) == link)
         }
         print("Native SVG tangent gradients preserved repeated and reflected circles, weighted average, clipping and link geometry")
@@ -26283,9 +26283,9 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG pattern paints", chapterMarkup: svg, additionalChapters: [xhtml],
                                 stylesheet: stylesheet, stylesheetPath: "css/deep/book.css", fixedLayout: true,
                                 svgChapter: true, svgImages: ["art/Tile Palette.shape": external, "art/stamp.svg": stamp])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let white = [255, 255, 255]
         let red = [255, 0, 0]
         let green = [0, 128, 0]
@@ -26294,7 +26294,7 @@ struct ReaderLibraryTests {
             let chapter = try book.chapter(at: chapterIndex)
             precondition(!chapter.text.string.contains("Tile prose"))
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 500, height: 316), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 540
@@ -26341,7 +26341,7 @@ struct ReaderLibraryTests {
                     check(190, 278, white)
                     let textPixels = (194..<252).flatMap { y in (350..<520).map { x in pixel(CGFloat(x), CGFloat(y)) } }
                     precondition(textPixels.contains(where: { $0[0] < 100 && $0[2] > 200 }))
-                    let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "caption"))
+                    let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "caption"))
                     precondition(layout.graphicalLink(at: point(27, 29), onPage: 0) == link)
                     precondition(layout.graphicalLink(at: point(37, 29), onPage: 0) == link)
                     precondition(layout.graphicalLink(at: point(130, 29), onPage: 0) == nil)
@@ -26417,13 +26417,13 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG diagram markers", chapterMarkup: svg,
                                 stylesheet: stylesheet, stylesheetPath: "css/deep/marks.css",
                                 fixedLayout: true, svgChapter: true, svgImages: ["art/Terminal Marks.svg": packaged])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(!chapter.text.string.contains("Marker label"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -26465,7 +26465,7 @@ struct ReaderLibraryTests {
                 }
             }
             precondition(showsDecorativeText)
-            let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+            let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
             precondition(layout.graphicalLink(at: point(82, 60), onPage: 0) == target)
             precondition(layout.graphicalLink(at: point(47, 60), onPage: 0) == nil)
         }
@@ -26533,12 +26533,12 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG packaged gradient paints", chapterMarkup: svg,
                                 stylesheet: stylesheet, stylesheetPath: "styles/deep/book.css", fixedLayout: true,
                                 svgChapter: true, svgImages: ["art/Colors and Stops.shape": palette, "art/static.svg": image, "blocked.svg": blocked])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 525, height: 340), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -26551,7 +26551,7 @@ struct ReaderLibraryTests {
                 let color = (0..<3).map { Int(pixels[offset + $0]) }
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) <= 13 },
                              "Unexpected packaged gradient at \(x), \(y): \(color), expected \(rgb)")
-                let target: ReaderEPUBChapter.Link? = linked ? .book(.init(path: chapter.reference.path, fragment: "destination")) : nil
+                let target: EBookChapter.Link? = linked ? .book(.init(path: chapter.reference.path, fragment: "destination")) : nil
                 precondition(layout.graphicalLink(at: point, onPage: 0) == target)
             }
             check(55, 54, [191, 0, 64], linked: true)
@@ -26616,14 +26616,14 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG clipping", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let hidden = chapter.element(withFragment: "hidden-word")!.range
         let visible = chapter.element(withFragment: "visible-word")!.range
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 520, height: 350), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 680
@@ -26638,7 +26638,7 @@ struct ReaderLibraryTests {
                 let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
                 let color = (0..<3).map { Int(pixels[offset + $0]) }
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) < 12 }, "Unexpected clip pixel at \(x), \(y): \(color)")
-                let expected: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                let expected: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
                 precondition(layout.graphicalLink(at: sample, onPage: 0) == expected, "Unexpected link at \(x), \(y)")
             }
             let white = [255, 255, 255]
@@ -26687,7 +26687,7 @@ struct ReaderLibraryTests {
             </svg>
             """
             let recovered = try makeEPUB(in: root, name: name, chapterMarkup: markup, fixedLayout: true, svgChapter: true)
-            let canOpenNative = await ReaderEPUBSession.canOpenNative(file: recovered, format: .epub)
+            let canOpenNative = await EBookSession.canOpenNative(file: recovered, format: .epub)
             precondition(canOpenNative, "Invalid clip prevented the page from opening: \(name)")
         }
         print("Native SVG clip paths preserved painted geometry, image and text hits, selection, visible anchors and compatibility routing")
@@ -26739,9 +26739,9 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native CSS clipping shapes", chapterMarkup: svg, additionalChapters: [xhtml],
                                 fixedLayout: true, svgChapter: true)
-        let supportsNative = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supportsNative = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supportsNative, "Native fixed pages should accept supported CSS clip shapes")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let white = [255, 255, 255]
         let red = [255, 0, 0]
         let blue = [0, 0, 255]
@@ -26753,7 +26753,7 @@ struct ReaderLibraryTests {
             let visible = (chapter.text.string as NSString).range(of: "Visible")
             precondition(hidden.location != NSNotFound && visible.location != NSNotFound)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: .init(width: 470, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 520
@@ -26816,7 +26816,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkNativeEPUBCSSCalculatedClips(in root: URL) async throws {
-        let calculations: [(String, ReaderEPUBCSSMeasurement.Dimension, CGFloat)] = [
+        let calculations: [(String, EBookCSSMeasurement.Dimension, CGFloat)] = [
             ("round(-12.5px, 5px)", .length, -10),
             ("round(to-zero, -13px, 5px)", .length, -10),
             ("round(down, -13px, 5px)", .length, -15),
@@ -26851,13 +26851,13 @@ struct ReaderLibraryTests {
             ("calc(10px * mod(2, 0))", .length, 0)
         ]
         for (expression, dimension, expected) in calculations {
-            let measurement = ReaderEPUBCSSMeasurement(expression, dimension: dimension, allowsViewportUnits: true)
+            let measurement = EBookCSSMeasurement(expression, dimension: dimension, allowsViewportUnits: true)
             let actual = measurement?.resolve(relative: dimension == .length ? 100 : 0, em: 20,
                                               viewport: CGSize(width: 300, height: 300))
             precondition(actual.map { abs($0 - expected) < 0.0001 } == true, "Unexpected result for \(expression): \(String(describing: actual))")
         }
-        precondition(ReaderEPUBCSSMeasurement.numberOrPercentage("sign(10% - 50%)") == -1)
-        precondition(ReaderEPUBCSSMeasurement.numberOrPercentage("round(85%, 10%)") == 0.9)
+        precondition(EBookCSSMeasurement.numberOrPercentage("sign(10% - 50%)") == -1)
+        precondition(EBookCSSMeasurement.numberOrPercentage("round(85%, 10%)") == 0.9)
 
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="540" height="340">
@@ -26910,21 +26910,21 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native CSS calculated clips", chapterMarkup: svg, additionalChapters: [html],
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let white = [255, 255, 255]
         let red = [255, 0, 0]
         let blue = [0, 0, 255]
         let green = [0, 128, 0]
-        let destination = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "caption"))
+        let destination = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "caption"))
         for index in 0...1 {
             let chapter = try publication.chapter(at: index)
             let hidden = (chapter.text.string as NSString).range(of: "XX")
             let visible = (chapter.text.string as NSString).range(of: "Visible")
             precondition(hidden.location != NSNotFound && visible.location != NSNotFound)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: CGSize(width: 470, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 540
@@ -26990,13 +26990,13 @@ struct ReaderLibraryTests {
                       "inset(round(2px))", "circle(hypot(2px, 1deg))", "circle(sqrt(4px))", "inset(mod(1px, 2))",
                       "shape(from 0 0, arc to 10px 10px cw ccw of 5px)", "shape(from 0 0, curve by 10px 10px)",
                       "shape(from 0 0, line by 1deg 2px)"] {
-            precondition(ReaderEPUBSVGClips.declarationValue(value) == nil, "Accepted malformed clip \(value)")
+            precondition(EBookSVGClips.declarationValue(value) == nil, "Accepted malformed clip \(value)")
             let malformed = try makeEPUB(in: root, name: UUID().uuidString, chapterMarkup: """
                 <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
                   <rect width="40" height="40" clip-path="\(value)"/>
                 </svg>
                 """, fixedLayout: true, svgChapter: true)
-            let supportsMalformed = await ReaderEPUBSession.canOpenNative(file: malformed, format: .epub)
+            let supportsMalformed = await EBookSession.canOpenNative(file: malformed, format: .epub)
             precondition(supportsMalformed, "An invalid clip made a readable page unavailable: \(value)")
         }
         print("Native calculated clips kept the CSS cascade, reference boxes, hit holes and original text selection")
@@ -27042,9 +27042,9 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native CSS viewport clips", chapterMarkup: svg, additionalChapters: [html],
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Viewport clips should be supported by the native reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let white = [255, 255, 255]
         let blue = [0, 0, 255]
         let red = [255, 0, 0]
@@ -27052,7 +27052,7 @@ struct ReaderLibraryTests {
         for index in 0...1 {
             let chapter = try publication.chapter(at: index)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: CGSize(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let canvas = FormulaBitmap.make(size: layout.pages[0].size)
@@ -27159,16 +27159,16 @@ struct ReaderLibraryTests {
         let assets = ["art/Clip Library.shape": library, "second.svg": second]
         let file = try makeEPUB(in: root, name: "Native SVG packaged clips", chapterMarkup: svg, stylesheet: stylesheet,
                                 stylesheetPath: "styles/deep/book.css", fixedLayout: true, svgChapter: true, svgImages: assets)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(!chapter.text.string.contains("Stamp"))
-        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         let hidden = chapter.element(withFragment: "hidden")!.range
         let visible = chapter.element(withFragment: "visible")!.range
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 530, height: 365), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 640
@@ -27226,7 +27226,7 @@ struct ReaderLibraryTests {
         """
         let cycleBook = try makeEPUB(in: root, name: "Native SVG cycle in packaged clip", chapterMarkup: cyclic,
                                      fixedLayout: true, svgChapter: true, svgImages: assets)
-        let acceptsCycle = await ReaderEPUBSession.canOpenNative(file: cycleBook, format: .epub)
+        let acceptsCycle = await EBookSession.canOpenNative(file: cycleBook, format: .epub)
         precondition(acceptsCycle)
         print("Native SVG clips resolved packaged shapes, scoped glyph contours, links, exposed images and visible anchors")
     }
@@ -27269,15 +27269,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG clip reference fallback", chapterMarkup: svg,
                                 additionalChapters: [html], fixedLayout: true, svgChapter: true, svgImages: ["art/Clip Parts.svg": resource])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(chapter.text.string.trimmingCharacters(in: .whitespacesAndNewlines) == "Clip reference plate")
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         let white = [255, 255, 255]
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 480, height: 280), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -27332,9 +27332,9 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native omitted SVG text", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let supports = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supports = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supports, "A hidden text subtree must not reject the fixed page")
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         precondition(chapter.searchPassages() == ["AB word", "AB word", "XYZ"])
         let hidden = chapter.element(withFragment: "hidden")!
@@ -27347,7 +27347,7 @@ struct ReaderLibraryTests {
             == chapter.element(withFragment: "remaining")!.path + [1])
         for (zoom, size) in [(ReaderWebAppearance.FixedZoom.fitPage, CGSize(width: 256, height: 200)),
                              (.actualSize, CGSize(width: 320, height: 250))] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: size, appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 320
@@ -27428,14 +27428,14 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG text clips", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(chapter.searchPassages() == ["O", "SO", "O", "Outline test", "O", "O"])
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let viewport = zoom == .actualSize ? CGSize(width: 540, height: 790) : CGSize(width: 450, height: 660)
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 540
@@ -27454,7 +27454,7 @@ struct ReaderLibraryTests {
             for (name, rows) in clipSamples {
                 var ink = 0
                 var mismatches = 0
-                let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: name))
+                let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: name))
                 for y in stride(from: rows.lowerBound, to: rows.upperBound, by: 2) {
                     for x in stride(from: 8, to: 208, by: 2) {
                         if name == "ink", (63...79).contains(x), (89...100).contains(y) { continue }
@@ -27523,13 +27523,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG bitmap clips", chapterMarkup: svg, additionalChapters: [xhtml],
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 380), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -27607,16 +27607,16 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG opacity", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let reference = chapter.element(withFragment: "reference")!.range
         let sample = chapter.element(withFragment: "sample")!.range
         let span = chapter.element(withFragment: "soft-span")!.range
         precondition(reference.count == 3 && sample.count == 3 && span == (sample.lowerBound + 1)..<(sample.lowerBound + 2))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 520, height: 350), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -27717,13 +27717,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "SVG text transform boxes", chapterMarkup: svg,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported, "SVG text transform reference boxes must open in the native reader")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 490, height: 340), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -27802,13 +27802,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "SVG group transform boxes", chapterMarkup: svg,
                                 additionalChapters: [target], fixedLayout: true, svgChapter: true)
-        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let supported = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(supported, "SVG group transform boxes must open in the native reader")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 530, height: 380), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -27894,15 +27894,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG CSS transforms", chapterMarkup: svg, additionalChapters: [xhtml],
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "CSS 2D transforms in SVG should open through the native reader")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let white = [255, 255, 255], red = [255, 0, 0], green = [0, 128, 0], blue = [0, 0, 255]
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for index in 0...1 {
             let chapter = try book.chapter(at: index)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 600
@@ -28002,17 +28002,17 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native CSS individual transforms", chapterMarkup: svg,
                                 additionalChapters: [xhtml], fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Individual 2D transforms should open through the native reader")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], magenta: [UInt8] = [255, 0, 255]
         let white: [UInt8] = [255, 255, 255], green: [UInt8] = [0, 128, 0]
         for index in 0...1 {
             let chapter = try book.chapter(at: index)
-            let target = index == 0 ? ReaderEPUBReference(path: "chapter-2.xhtml")
-                : ReaderEPUBReference(path: "chapter.svg", fragment: "moved")
+            let target = index == 0 ? EBookReference(path: "chapter-2.xhtml")
+                : EBookReference(path: "chapter.svg", fragment: "moved")
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 510, height: 340), appearance: .init(fixedZoom: zoom)))
                 let frame = layout.fixedPageBounds(onPage: 0)!
                 let scale = frame.width / 600
@@ -28109,16 +28109,16 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native CSS opacity expressions", chapterMarkup: svg,
                                 additionalChapters: [xhtml], fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Opacity expressions must open through the native fixed reader")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let redOnWhite = [255, 128, 128], blueOnWhite = [128, 128, 255]
         for index in 0...1 {
             let chapter = try publication.chapter(at: index)
             let caption = (chapter.text.string as NSString).range(of: "Selectable")
             precondition(caption.location != NSNotFound)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
@@ -28159,7 +28159,7 @@ struct ReaderLibraryTests {
             }
         }
         for value in ["calc(.25 + 25%)", "calc(0px)", "calc(.5 / 0)", "calc(.2+.3)"] {
-            precondition(ReaderEPUBFixedPage.svgOpacity(value, inheriting: 1) == nil, "Accepted invalid opacity \(value)")
+            precondition(EBookFixedPage.svgOpacity(value, inheriting: 1) == nil, "Accepted invalid opacity \(value)")
         }
         print("Native fixed pages resolved CSS opacity math for groups, paint, filters, XHTML and nested SVG")
     }
@@ -28225,12 +28225,12 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG masks", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 520, height: 345), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 680
@@ -28285,7 +28285,7 @@ struct ReaderLibraryTests {
             """
             let unsupported = try makeEPUB(in: root, name: "SVG mask compatibility \(name)", chapterMarkup: source,
                                            fixedLayout: true, svgChapter: true)
-            let opensNatively = await ReaderEPUBSession.canOpenNative(file: unsupported, format: .epub)
+            let opensNatively = await EBookSession.canOpenNative(file: unsupported, format: .epub)
             precondition(!opensNatively, "Unsupported mask entered native layout: \(name)")
         }
         print("Native SVG masks preserved alpha and luminance, object units, transforms, nested effects, bitmap sources and hit geometry")
@@ -28341,13 +28341,13 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Layered SVG masks", chapterMarkup: svg, stylesheet: stylesheet,
                                 stylesheetPath: "styles/deep/book.css", fixedLayout: true, svgChapter: true,
                                 svgImages: ["art/Masks, Book.shape": library])
-        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opensNatively = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opensNatively, "Layered SVG masks should use native fixed-page layout")
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
-        let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "target"))
+        let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "target"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 480, height: 360), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
@@ -28380,7 +28380,7 @@ struct ReaderLibraryTests {
         """
         let oversized = try makeEPUB(in: root, name: "SVG mask expansion limit", chapterMarkup: explosive,
                                      fixedLayout: true, svgChapter: true)
-        let acceptsExpansion = await ReaderEPUBSession.canOpenNative(file: oversized, format: .epub)
+        let acceptsExpansion = await EBookSession.canOpenNative(file: oversized, format: .epub)
         precondition(!acceptsExpansion, "An acyclic mask tree exceeded the native expansion budget")
         print("Native SVG mask lists honored resource URLs, masking modes, CSS cascade and four bottom-up composite operators")
     }
@@ -28458,12 +28458,12 @@ struct ReaderLibraryTests {
             let file = try makeEPUB(in: root, name: "Positioned CSS image mask \(isSVG)", chapterMarkup: markup,
                                     stylesheet: stylesheet, stylesheetPath: "styles/deep/book.css",
                                     fixedLayout: true, svgChapter: isSVG, coverImage: image)
-            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            let native = await EBookSession.canOpenNative(file: file, format: .epub)
             precondition(native, "Packaged bitmaps should be available in the native CSS mask path")
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 460, height: 260), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 530
@@ -28552,12 +28552,12 @@ struct ReaderLibraryTests {
         for (markup, isSVG, samples) in [(svg, true, svgSamples), (html, false, htmlSamples)] {
             let file = try makeEPUB(in: root, name: "CSS gradient masks \(isSVG)", chapterMarkup: markup,
                                     stylesheet: stylesheet, stylesheetPath: "styles/masks.css", fixedLayout: true, svgChapter: isSVG)
-            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            let native = await EBookSession.canOpenNative(file: file, format: .epub)
             precondition(native, "Fixed CSS gradient masks use the native reading path")
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 500, height: 340), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 650
@@ -28621,12 +28621,12 @@ struct ReaderLibraryTests {
         </html>
         """
         let file = try makeEPUB(in: root, name: "Native CSS gradient colors", chapterMarkup: html, fixedLayout: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 455, height: 425), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 500
@@ -28740,13 +28740,13 @@ struct ReaderLibraryTests {
             let file = try makeEPUB(in: root, name: "Packaged SVG mask image \(isSVG)", chapterMarkup: markup,
                                     stylesheet: stylesheet, stylesheetPath: "styles/deep/masks.css",
                                     fixedLayout: true, svgChapter: isSVG, svgImages: assets)
-            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            let native = await EBookSession.canOpenNative(file: file, format: .epub)
             precondition(native, "Packaged SVG mask images should use the native engine")
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             precondition(!chapter.text.string.contains("Isolated asset label"))
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 500, height: 255), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 650
@@ -28778,7 +28778,7 @@ struct ReaderLibraryTests {
                   <rect width="80" height="80" filter="url(#effect)"/>
                 </svg>
                 """])
-        let acceptsUnsupported = await ReaderEPUBSession.canOpenNative(file: unsupported, format: .epub)
+        let acceptsUnsupported = await EBookSession.canOpenNative(file: unsupported, format: .epub)
         precondition(!acceptsUnsupported, "Mask images honor the SVG renderer's static capability check")
         print("CSS SVG mask images preserved intrinsic dimensions, viewport scaling, layer composition, isolation and link geometry")
     }
@@ -28860,14 +28860,14 @@ struct ReaderLibraryTests {
         let assets = ["art/Mask Library.shape": library, "neighbor.svg": neighbor]
         let file = try makeEPUB(in: root, name: "Native SVG packaged masks", chapterMarkup: svg, stylesheet: stylesheet,
                                 stylesheetPath: "styles/deep/book.css", fixedLayout: true, svgChapter: true, svgImages: assets)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(chapter.text.string.trimmingCharacters(in: .whitespacesAndNewlines) == "Packaged mask verified")
-        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 520, height: 360), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 660
@@ -28927,7 +28927,7 @@ struct ReaderLibraryTests {
             """
             let fixture = try makeEPUB(in: root, name: "SVG packaged mask \(id)", chapterMarkup: markup,
                                        fixedLayout: true, svgChapter: true, svgImages: assets)
-            let accepts = await ReaderEPUBSession.canOpenNative(file: fixture, format: .epub)
+            let accepts = await EBookSession.canOpenNative(file: fixture, format: .epub)
             precondition(!accepts)
         }
         print("Native SVG masks resolved packaged compositing, scoped text and effects, link geometry, and blocked subresources")
@@ -28980,15 +28980,15 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG nested viewports", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "target"))
+        let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "target"))
         let paper = [255, 242, 196]
         let rotate = CGAffineTransform(translationX: 230, y: 265).rotated(by: .pi / 6)
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 485, height: 380), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
@@ -29066,13 +29066,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG text masks", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(chapter.searchPassages() == ["OB", "Notes", "Visible caption"])
         precondition(chapter.svgDefinitionText.string.contains("Hidden decoration"))
-        let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+        let layout = try EBookLayout(package: publication, chapter: chapter,
             configuration: .init(viewport: .init(width: 420, height: 310), appearance: .init(fixedZoom: .actualSize)))
         let page = layout.fixedPageBounds(onPage: 0)!
         precondition(page.size == CGSize(width: 420, height: 310))
@@ -29124,15 +29124,15 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG text on path", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Same-document and inline paths must use the native entry point")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(!chapter.text.string.contains("Forbidden decoration"))
         let reference = chapter.reference.path
         func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 540, height: 350), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 650
@@ -29170,9 +29170,9 @@ struct ReaderLibraryTests {
                 precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) }
                     == .book(.init(path: reference, fragment: "calibrated")))
             }
-            let anchor = ReaderEPUBAnchor.location(in: chapter, range: range("slope"), revision: "path-fixture",
+            let anchor = EBookAnchor.location(in: chapter, range: range("slope"), revision: "path-fixture",
                                                    spineID: publication.spine[0].resource.id, sectionCount: 1)!
-            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "path-fixture",
+            precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "path-fixture",
                                                    requiringExactAnchor: true) == range("slope"))
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
             let selected = FormulaBitmap.make(size: layout.pages[0].size)
@@ -29241,14 +29241,14 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG external text path", chapterMarkup: svg,
                                 fixedLayout: true, svgChapter: true, svgImages: ["art/Curves and Lines.shape": source])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "A path reference needs only the source shape, even if the source contains unsupported artwork")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(!chapter.text.string.contains("External definition prose"))
         func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 610, height: 440), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 610
@@ -29266,7 +29266,7 @@ struct ReaderLibraryTests {
             precondition(!rects("destination").isEmpty)
             let glyphs = rects("slope")
             precondition(glyphs.count == 6 && glyphs.last!.midY > glyphs.first!.midY + 20 * scale)
-            let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+            let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
@@ -29305,15 +29305,15 @@ struct ReaderLibraryTests {
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG stretched text on path", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "Stretch must use the standard native reading entry point")
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         precondition(!chapter.text.string.contains("O"), "Clipping text must stay out of the reading order")
-        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 540, height: 480), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 620
@@ -29420,17 +29420,17 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG image placements", chapterMarkup: author, fixedLayout: true,
                                 svgChapter: true, coverImage: source)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        precondition(EBookLayout.supportsFixedMarkup(chapter, in: book))
         let meet = CGAffineTransform(translationX: 155, y: 155).rotated(by: .pi / 6)
         let slice = CGAffineTransform(translationX: 430, y: 115).rotated(by: -.pi / 9)
         let mirrored = CGAffineTransform(translationX: 440, y: 375).scaledBy(x: -1, y: 1.3)
-        let target = ReaderEPUBChapter.Link.book(ReaderEPUBReference(path: "chapter.svg", fragment: "target"))
+        let target = EBookChapter.Link.book(EBookReference(path: "chapter.svg", fragment: "target"))
         let viewport = CGSize(width: 480, height: 395)
 
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 640
@@ -29502,10 +29502,10 @@ struct ReaderLibraryTests {
             </svg>
             """
         let file = try makeEPUB(in: root, name: "SVG accessibility artwork", chapterMarkup: markup, fixedLayout: true, svgChapter: true)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         for canvas in [CGSize(width: 500, height: 420), CGSize(width: 800, height: 520)] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: canvas, appearance: .init(fixedZoom: .fitPage)))
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 500
@@ -29568,19 +29568,19 @@ struct ReaderLibraryTests {
             </body></html>
             """
         let url = try makeEPUB(in: root, name: "Fixed illustration alternatives", chapterMarkup: markup, fixedLayout: true)
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
-        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        precondition(EBookLayout.supportsFixedMarkup(chapter, in: book))
         let caption = chapter.element(withFragment: "caption")!.range
         let selector = chapter.selector(for: caption)!
-        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter.xhtml", fragment: "caption"))
+        let target = EBookChapter.Link.book(.init(path: "chapter.xhtml", fragment: "caption"))
         let viewport = CGSize(width: 660, height: 520)
         let svg = CGAffineTransform(rotationAngle: 18 * .pi / 180)
             .concatenating(CGAffineTransform(translationX: 380, y: 100))
 
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .fitWidth, .actualSize] {
             let appearance = ReaderWebAppearance(theme: .dark, textSize: 155, fixedZoom: zoom)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: viewport, appearance: appearance))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
@@ -29712,7 +29712,7 @@ struct ReaderLibraryTests {
         try FileManager.default.copyItem(at: source.appending(path: "right.xhtml"), to: source.appending(path: "tail.xhtml"))
         let entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "left.xhtml", "right.xhtml", "tail.xhtml"]
         try zipEPUB(target, source: source, entries: entries)
-        let book = try ReaderEPUBPackage(file: target)
+        let book = try EPUBPackage(file: target)
         let landscape = CGSize(width: 960, height: 680)
         let portrait = CGSize(width: 680, height: 960)
         let plans = book.fixedSpreads(viewport: landscape, columns: .automatic)
@@ -29722,16 +29722,16 @@ struct ReaderLibraryTests {
         precondition(book.fixedSpreads(viewport: portrait, columns: .automatic).isEmpty)
         precondition(book.fixedSpreads(viewport: landscape, columns: .single).isEmpty)
         precondition(book.fixedSpreads(viewport: portrait, columns: .double)[2] == plan)
-        let rtl = ReaderEPUBSpread.plan([.init(section: 1, side: .right), .init(section: 2, side: .left),
+        let rtl = EBookSpread.plan([.init(section: 1, side: .right), .init(section: 2, side: .left),
                                         .init(section: 3, fixed: false), .init(section: 4, side: .left)], rightToLeft: true)
         precondition(rtl[1]?.left == 2 && rtl[1]?.right == 1 && rtl[1]?.sections == [1, 2])
         precondition(rtl[3] == nil && rtl[4]?.left == 4 && rtl[4]?.right == nil)
         let chapters = try [book.chapter(at: 1), book.chapter(at: 2)]
         let focus = ReaderPagePoint(x: 0.25, y: 0.60)
         for (zoom, magnification) in [(ReaderWebAppearance.FixedZoom.fitPage, 1.0), (.actualSize, 1.0), (.fitWidth, 1.8)] {
-            let settings = ReaderEPUBLayout.Configuration(viewport: landscape, appearance: .init(fixedZoom: zoom),
+            let settings = EBookLayout.Configuration(viewport: landscape, appearance: .init(fixedZoom: zoom),
                                                           fixedMagnification: magnification)
-            let spread = try ReaderEPUBFixedSpread(plan: plan, chapters: chapters, package: book, configuration: settings)!
+            let spread = try EBookFixedSpread(plan: plan, chapters: chapters, package: book, configuration: settings)!
             let canvas = spread.geometry
             let left = canvas.rect(for: 1)!
             let right = canvas.rect(for: 2)!
@@ -29774,8 +29774,8 @@ struct ReaderLibraryTests {
                 }
             }
         }
-        let synthetic = ReaderEPUBSpread.plan([.init(section: 1), .init(section: 2)], rightToLeft: false)[1]!
-        let gutter = ReaderEPUBSpreadGeometry(spread: synthetic, dimensions: [1: .init(width: 1000, height: 1600),
+        let synthetic = EBookSpread.plan([.init(section: 1), .init(section: 2)], rightToLeft: false)[1]!
+        let gutter = EBookSpreadGeometry(spread: synthetic, dimensions: [1: .init(width: 1000, height: 1600),
                                                      2: .init(width: 1000, height: 1500)], viewport: landscape, zoom: .fitPage)!
         precondition(gutter.page(at: CGPoint(x: gutter.rect(for: 1)!.maxX + 6, y: gutter.rect(for: 2)!.midY)) == nil)
         precondition(gutter.focus(in: .zero, preferredSection: 2) == nil)
@@ -29785,7 +29785,7 @@ struct ReaderLibraryTests {
         let decoded = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(location))
         precondition(book.fixedSection(for: decoded, revision: "fixture") == 2 && book.fixedSection(for: decoded, revision: "different") == nil)
         precondition(book.spine[2].fixedLocationID != book.spine[3].fixedLocationID)
-        let single = try ReaderEPUBLayout(package: book, chapter: chapters[1],
+        let single = try EBookLayout(package: book, chapter: chapters[1],
             configuration: .init(viewport: portrait, appearance: .init(columns: .single, fixedZoom: .actualSize)))
         let canvas = single.fixedPageBounds(onPage: 0)!
         let marker = CGPoint(x: canvas.minX + canvas.width * focus.x, y: canvas.minY + canvas.height * focus.y)
@@ -29884,30 +29884,30 @@ struct ReaderLibraryTests {
         let circle = "xyr=percent:50,50,20"
         let triangle = "xyn=pixel:100,250,350,250,180,550"
         let named = "id=translated-art"
-        let region = ReaderEPUBPageRegion(percent)!.normalized(in: pageSize)!
-        let clipped = ReaderEPUBPageRegion(pixels)!.normalized(in: pageSize)!
+        let region = EBookPageRegion(percent)!.normalized(in: pageSize)!
+        let clipped = EBookPageRegion(pixels)!.normalized(in: pageSize)!
         let circularRegion = CGRect(x: 0.3, y: 0.25, width: 0.4, height: 0.5)
         let polygonalRegion = CGRect(x: 0.1, y: 0.3125, width: 0.25, height: 0.375)
         let namedRegion = CGRect(x: 0.08, y: 0.53125, width: 0.22, height: 0.0625)
-        precondition(ReaderEPUBPageRegion(circle)?.normalized(in: pageSize) == circularRegion)
-        precondition(ReaderEPUBPageRegion("xyr=pixel:500,400,200")?.normalized(in: pageSize) == circularRegion)
-        precondition(ReaderEPUBPageRegion("xyr=1000,800,200")?.normalized(in: pageSize) ==
+        precondition(EBookPageRegion(circle)?.normalized(in: pageSize) == circularRegion)
+        precondition(EBookPageRegion("xyr=pixel:500,400,200")?.normalized(in: pageSize) == circularRegion)
+        precondition(EBookPageRegion("xyr=1000,800,200")?.normalized(in: pageSize) ==
                      CGRect(x: 0.8, y: 0.75, width: 0.2, height: 0.25))
-        precondition(ReaderEPUBPageRegion("xyr=1150,950,200")?.normalized(in: pageSize) == nil)
-        precondition(ReaderEPUBPageRegion(triangle)?.normalized(in: pageSize) == polygonalRegion)
-        precondition(ReaderEPUBPageRegion("xyn=percent:10,31.25,35,31.25,18,68.75")?.normalized(in: pageSize) == polygonalRegion)
-        precondition(ReaderEPUBPageRegion("xyn=900,950,1100,1100,1150,650")?.normalized(in: pageSize) == nil)
-        let clippedPolygon = ReaderEPUBPageRegion("xyn=900,400,1100,400,900,600")!.normalized(in: pageSize)!
+        precondition(EBookPageRegion("xyr=1150,950,200")?.normalized(in: pageSize) == nil)
+        precondition(EBookPageRegion(triangle)?.normalized(in: pageSize) == polygonalRegion)
+        precondition(EBookPageRegion("xyn=percent:10,31.25,35,31.25,18,68.75")?.normalized(in: pageSize) == polygonalRegion)
+        precondition(EBookPageRegion("xyn=900,950,1100,1100,1150,650")?.normalized(in: pageSize) == nil)
+        let clippedPolygon = EBookPageRegion("xyn=900,400,1100,400,900,600")!.normalized(in: pageSize)!
         precondition(abs(clippedPolygon.minX - 0.9) < 1e-6 && abs(clippedPolygon.maxX - 1) < 1e-6 &&
                      abs(clippedPolygon.minY - 0.5) < 1e-6 && abs(clippedPolygon.maxY - 0.75) < 1e-6)
         precondition(region == CGRect(x: 0.65, y: 0.2, width: 0.2, height: 0.25))
         precondition(clipped == CGRect(x: 0.83, y: 0.75, width: 0.17, height: 0.25))
-        precondition(ReaderEPUBPageRegion("xywh=830,600,300,300")?.normalized(in: pageSize) == clipped)
-        precondition(ReaderEPUBPageRegion("xywh=pixel:1000,10,1,1")?.normalized(in: pageSize) == nil)
+        precondition(EBookPageRegion("xywh=830,600,300,300")?.normalized(in: pageSize) == clipped)
+        precondition(EBookPageRegion("xywh=pixel:1000,10,1,1")?.normalized(in: pageSize) == nil)
         for malformed in ["xywh=1,2,3", "xywh=0,0,0,3", "xywh=-1,0,2,3", "xywh=percent:90,0,20,3",
                           "xywh=other:0,0,2,3", "xywh=0,0,99999999999999999999999999999999,1",
                           "xyr=0,0,0", "xyr=0,0,10,10", "xyn=0,0,10,10", "xyn=percent:0,0,101,0,10,10"] {
-            precondition(ReaderEPUBPageRegion(malformed) == nil, malformed)
+            precondition(EBookPageRegion(malformed) == nil, malformed)
         }
         let opening = """
             <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=1000,height=800"/></head>
@@ -29953,7 +29953,7 @@ struct ReaderLibraryTests {
                                 fixedLayout: true, coverInSpine: true)
         let library = ReaderLibrary(root: root.appending(path: "EPUB regions library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         var viewport = CGSize(width: 500, height: 400)
         session.setViewport(viewport)
@@ -29991,7 +29991,7 @@ struct ReaderLibraryTests {
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == count + 1)
             if let expected {
-                precondition(writes.last?.pagePoint == ReaderEPUBPageRegion.center(of: expected))
+                precondition(writes.last?.pagePoint == EBookPageRegion.center(of: expected))
             }
         }
         try await present({ session.tapLink(link, on: initialLayout, point: nil) }, region: region, verifyPartial: true)
@@ -30023,7 +30023,7 @@ struct ReaderLibraryTests {
         session.navigate("location", session.outline.first { $0.label == "Missing SVG region" }!.href!)
         for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.positionError != nil && session.presentation == circularPresentation && writes.count == circularWrites)
-        let rasterRegion = ReaderEPUBPageRegion(raster)!.normalized(in: pageSize)!
+        let rasterRegion = EBookPageRegion(raster)!.normalized(in: pageSize)!
         try await present({ session.navigate("location", session.outline.first { $0.label == "Raster panel" }!.href!) },
                           region: rasterRegion)
         precondition(writes.last?.resource == "cover.png" && session.layout?.chapter.imagePage?.path == "cover.png")
@@ -30146,7 +30146,7 @@ struct ReaderLibraryTests {
             """
         let file = try makeEPUB(in: root, name: "Fixed EPUB region routes", chapterMarkup: markup,
                                 navigationLists: contents, dataNavigationLists: routes, fixedLayout: true)
-        let navigation = try ReaderEPUBPackage(file: file).navigation()
+        let navigation = try EPUBPackage(file: file).navigation()
         precondition(navigation.contents.map(\.title) == ["Preview artwork"])
         precondition(navigation.regionRoutes.map(\.title) == [nil, "Text only", nil])
         precondition(navigation.regionRoutes.map { $0.items.count } == [3, 2, 1])
@@ -30154,12 +30154,12 @@ struct ReaderLibraryTests {
         let fallbackFile = try makeEPUB(in: root, name: "Fixed EPUB incomplete guide", chapterMarkup: markup,
                                         navigationLists: contents, dataNavigationLists: #"<nav epub:type="region-based"><ol/></nav>"#,
                                         fixedLayout: true)
-        let fallback = try ReaderEPUBPackage(file: fallbackFile).navigation()
+        let fallback = try EPUBPackage(file: fallbackFile).navigation()
         precondition(fallback.regionRoutes.map(\.title) == ["Fallback"])
 
         let library = ReaderLibrary(root: root.appending(path: "EPUB route library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         let viewport = CGSize(width: 510, height: 430)
         session.setViewport(viewport)
@@ -30175,7 +30175,7 @@ struct ReaderLibraryTests {
         func arrive(_ title: String, at selector: String, after action: () -> Void, line: UInt = #line) async throws {
             let previous = session.presentation
             let count = writes.count
-            let region = ReaderEPUBPageRegion(selector)!.normalized(in: CGSize(width: 800, height: 600))!
+            let region = EBookPageRegion(selector)!.normalized(in: CGSize(width: 800, height: 600))!
             action()
             for _ in 0..<150 where session.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
             precondition(session.presentation != previous && writes.count == count, line: line)
@@ -30184,7 +30184,7 @@ struct ReaderLibraryTests {
                          session.layout!.showsFixedRegion(region, onPage: session.pageIndex, in: visible), line: line)
             session.showReadingViewport(visible, for: session.presentation)
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
-            precondition(writes.count == count + 1 && writes.last?.pagePoint == ReaderEPUBPageRegion.center(of: region)
+            precondition(writes.count == count + 1 && writes.last?.pagePoint == EBookPageRegion.center(of: region)
                          && session.progress?.chapterID == item(title).id, line: line)
         }
         try await arrive("Shared artwork", at: shared) { jump("Preview artwork") }
@@ -30244,12 +30244,12 @@ struct ReaderLibraryTests {
                                     additionalChapters: [sheet(width: 800, height: 600, color: "navy"),
                                                          sheet(width: 600, height: 800, color: "green")],
                                     dataNavigationLists: navigation, pageDirection: direction, fixedLayout: true)
-            let index = try ReaderEPUBPackage(file: file).navigation().regionRoutes[0].items
+            let index = try EPUBPackage(file: file).navigation().regionRoutes[0].items
             precondition(index.map(\.title) == ["Before", "Joined panel", "Distant sheets", "After"])
             precondition(index[1].target?.path == "chapter.xhtml" && index[1].companionTarget?.path == "chapter-2.xhtml")
             let library = ReaderLibrary(root: root.appending(path: "Cross-page panels \(direction) library"))
             let book = try await library.importBook(from: file)
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             var viewport = CGSize(width: 550, height: 390)
             session.setViewport(viewport)
@@ -30380,7 +30380,7 @@ struct ReaderLibraryTests {
         let peerRoot = root.appending(path: "Guided reading peer")
         let peerLibrary = ReaderLibrary(root: peerRoot)
         let book = try await firstLibrary.importBook(from: file)
-        let first = ReaderEPUBSession(library: firstLibrary, readingLease: nil, readOnly: true)
+        let first = EBookSession(library: firstLibrary, readingLease: nil, readOnly: true)
         defer { first.stop() }
         let wide = CGSize(width: 550, height: 390)
         let narrow = CGSize(width: 360, height: 600)
@@ -30388,8 +30388,8 @@ struct ReaderLibraryTests {
         var sent: [ReaderLocation] = []
         await first.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
                          location: { if $2 { sent.append($0) } }, restored: nil, external: { _ in })
-        func row(_ title: String, in session: ReaderEPUBSession) -> ReaderReflowOutlineItem { session.outline.first { $0.label == title }! }
-        func expose(_ session: ReaderEPUBSession, size: CGSize) {
+        func row(_ title: String, in session: EBookSession) -> ReaderReflowOutlineItem { session.outline.first { $0.label == title }! }
+        func expose(_ session: EBookSession, size: CGSize) {
             let offset = session.fixedPanOffset()!
             let visible = CGRect(origin: offset, size: size)
             let local = session.fixedSpread?.geometry.rect(for: session.layout!.chapter.spineIndex)
@@ -30434,7 +30434,7 @@ struct ReaderLibraryTests {
             precondition(imported.readingPositions == [candidate])
         }
 
-        let peer = ReaderEPUBSession(library: cached, readingLease: nil, readOnly: true)
+        let peer = EBookSession(library: cached, readingLease: nil, readOnly: true)
         defer { peer.stop() }
         var restored = 0
         var received: [ReaderLocation] = []
@@ -30448,9 +30448,9 @@ struct ReaderLibraryTests {
         precondition(restored == 1 && peer.progress?.chapterID == row("Saved joint scene", in: peer).id)
         var savedFromRight = saved
         savedFromRight.resource = "chapter-2.xhtml"
-        savedFromRight.spineID = try ReaderEPUBPackage(file: peerFile).spine[1].fixedLocationID
+        savedFromRight.spineID = try EPUBPackage(file: peerFile).spine[1].fixedLocationID
         savedFromRight.pagePoint = .init(x: 0.1, y: 0.4)
-        let rightSession = ReaderEPUBSession(library: cached, readingLease: nil, readOnly: true)
+        let rightSession = EBookSession(library: cached, readingLease: nil, readOnly: true)
         defer { rightSession.stop() }
         rightSession.setViewport(narrow)
         await rightSession.open(file: peerFile, book: peerBook, edition: nil, initialPosition: savedFromRight,
@@ -30479,7 +30479,7 @@ struct ReaderLibraryTests {
 
         var unavailable = saved
         unavailable.epubPanel = .init(locator: .init(document: "guides/replaced.xhtml", path: [1, 0, 0]), detailed: true)
-        let fallback = ReaderEPUBSession(library: cached, readingLease: nil, readOnly: true)
+        let fallback = EBookSession(library: cached, readingLease: nil, readOnly: true)
         defer { fallback.stop() }
         fallback.setViewport(narrow)
         await fallback.open(file: peerFile, book: peerBook, edition: nil, initialPosition: unavailable,
@@ -30539,7 +30539,7 @@ struct ReaderLibraryTests {
         """, to: "plate.svg")
         let indexedFile = root.appending(path: "Repeated target skeleton.epub")
         try zipEPUB(indexedFile, source: source, entries: ["META-INF/container.xml", "book.opf", "plate.svg"])
-        let indexed = try ReaderEPUBPackage(file: indexedFile)
+        let indexed = try EPUBPackage(file: indexedFile)
         func graphicSelector(section: Int, unnamed: String? = nil) throws -> String {
             let chapter = try indexed.chapter(at: section)
             let element = if let unnamed { chapter.elements.first { $0.attributes["data-target"] == unnamed }! }
@@ -30547,9 +30547,9 @@ struct ReaderLibraryTests {
             var path: [Int] = []
             let steps = element.path.map { index in
                 path.append(index)
-                return ReaderEPUBCFI.Step(index: index, id: chapter.element(at: path)?.id)
+                return EPUBCFI.Step(index: index, id: chapter.element(at: path)?.id)
             }
-            return ReaderEPUBCFI(package: indexed.spine[section].cfiSteps, start: .init(steps: steps)).selector
+            return EPUBCFI(package: indexed.spine[section].cfiSteps, start: .init(steps: steps)).selector
         }
         let firstTarget = try graphicSelector(section: 1)
         let secondTarget = try graphicSelector(section: 2)
@@ -30590,9 +30590,9 @@ struct ReaderLibraryTests {
 
         let library = ReaderLibrary(root: root.appending(path: "Repeated fixed targets library"))
         let book = try await library.importBook(from: file)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let viewport = CGSize(width: 600, height: 400)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(viewport)
         var writes: [ReaderLocation] = []
@@ -30631,7 +30631,7 @@ struct ReaderLibraryTests {
         }
         let cover = session.layout!
         let coverBounds = cover.fixedPageBounds(onPage: 0)!
-        func coverLink(_ x: CGFloat) -> ReaderEPUBChapter.Link {
+        func coverLink(_ x: CGFloat) -> EBookChapter.Link {
             cover.graphicalLink(at: CGPoint(x: coverBounds.minX + x, y: coverBounds.minY + 165), onPage: 0)!
         }
         try await verifyNoJump { navigate("Ambiguous plate") }
@@ -30653,7 +30653,7 @@ struct ReaderLibraryTests {
         precondition(session.progress?.page == "11" && session.ebookFooter?.pages.map(\.number) == [2])
         try await arrive(2) { session.navigate("back", "") }
         precondition(session.progress?.page == "12")
-        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(.init(width: 470, height: 660))
         await reopened.open(file: file, book: book, edition: nil, initialPosition: saved,
@@ -30683,7 +30683,7 @@ struct ReaderLibraryTests {
         precondition(writes.last?.pagePoint == transformed && writes.last?.spineID == saved.spineID)
         precondition(session.layout?.fixedGraphicPoint(for: bodyGraphic) == transformed)
 
-        let clippedReopen = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let clippedReopen = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { clippedReopen.stop() }
         clippedReopen.setViewport(.init(width: 470, height: 660))
         await clippedReopen.open(file: file, book: book, edition: nil, initialPosition: clippedPosition,
@@ -30700,7 +30700,7 @@ struct ReaderLibraryTests {
         precondition(focused == CGRect(x: 365.0 / 600, y: 210.0 / 400, width: 90.0 / 600, height: 70.0 / 400))
         let fittedViewport = CGRect(origin: session.fixedPanOffset()!, size: viewport)
         precondition(session.layout!.showsFixedRegion(focused, onPage: session.pageIndex, in: fittedViewport))
-        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == ReaderEPUBPageRegion.center(of: focused))
+        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == EBookPageRegion.center(of: focused))
 
         let htmlFile = try makeEPUB(in: root, name: "Unnamed fixed XHTML image", chapterMarkup: """
             <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
@@ -30708,10 +30708,10 @@ struct ReaderLibraryTests {
               style="position:absolute;left:70px;top:90px;width:100px;height:80px;transform:translate(240px,20px)"/></body>
             </html>
             """, fixedLayout: true)
-        let htmlBook = try ReaderEPUBPackage(file: htmlFile)
+        let htmlBook = try EPUBPackage(file: htmlFile)
         let htmlChapter = try htmlBook.chapter(at: 0)
         let picture = htmlChapter.elements.first { $0.name == "img" }!
-        let imageLayout = try ReaderEPUBLayout(package: htmlBook, chapter: htmlChapter,
+        let imageLayout = try EBookLayout(package: htmlBook, chapter: htmlChapter,
             configuration: .init(viewport: viewport, appearance: .init(), fixedAnchorPaths: [0: [picture.path]]))
         precondition(imageLayout.fixedGraphicPoint(for: picture) == .init(x: 360.0 / 600, y: 150.0 / 400))
         print("Native fixed targets resolved named and unnamed artwork, clipped geometry, repeated spine entries and history")
@@ -30787,7 +30787,7 @@ struct ReaderLibraryTests {
 
         let library = ReaderLibrary(root: root.appending(path: "Reading order library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         defer { session.stop() }
         let viewport = CGSize(width: 960, height: 680)
         session.setViewport(viewport)
@@ -30838,7 +30838,7 @@ struct ReaderLibraryTests {
         try await arrive(4) { session.jumpToEbookPage(2) }
         precondition(session.ebookFooter?.pages.map(\.number) == [2, 3])
         try await arrive(3) { session.navigate("back", "") }
-        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(viewport)
         await reopened.open(file: file, book: book, edition: nil, initialPosition: answer, appearance: .init(columns: .single),
@@ -30852,15 +30852,15 @@ struct ReaderLibraryTests {
         try write(#"<html xmlns="http://www.w3.org/1999/xhtml"><body>\#(paragraphs)</body></html>"#, to: "right.xhtml")
         try zipEPUB(mixedFile, source: source, entries: entries)
         let mixedBook = try await library.importBook(from: mixedFile)
-        let mixed = ReaderEPUBSession(library: library, readingLease: nil)
+        let mixed = EBookSession(library: library, readingLease: nil)
         defer { mixed.stop() }
         let mixedViewport = CGSize(width: 640, height: 490)
         let appearance = ReaderWebAppearance(columns: .single)
         mixed.setViewport(mixedViewport)
         await mixed.open(file: mixedFile, book: mixedBook, edition: nil, initialPosition: nil, appearance: appearance,
                          location: { _, _, _ in }, restored: nil, external: { _ in })
-        let mixedPackage = try ReaderEPUBPackage(file: mixedFile)
-        let reflow = try ReaderEPUBLayout(package: mixedPackage, chapter: mixedPackage.chapter(at: 4),
+        let mixedPackage = try EPUBPackage(file: mixedFile)
+        let reflow = try EBookLayout(package: mixedPackage, chapter: mixedPackage.chapter(at: 4),
             configuration: .init(viewport: mixedViewport, appearance: appearance))
         let count = reflow.progressPages().leafCount + 3
         for _ in 0..<160 where mixed.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -30875,7 +30875,7 @@ struct ReaderLibraryTests {
             mixed.showReadingViewport(CGRect(origin: .zero, size: layout.pages[mixed.pageIndex].size), for: mixed.presentation)
         }
 
-        let directions: [(ReaderEPUBWritingMode, String)] = [
+        let directions: [(EBookWritingMode, String)] = [
             (.horizontal, "horizontal-tb"), (.verticalRightToLeft, "vertical-rl"), (.verticalLeftToRight, "vertical-lr"),
         ]
         for (mode, cssMode) in directions {
@@ -30893,12 +30893,12 @@ struct ReaderLibraryTests {
                 try zipEPUB(scrollFile, source: source, entries: entries)
             }
             let scrollBook = try await library.importBook(from: scrollFile)
-            let scrollPackage = try ReaderEPUBPackage(file: scrollFile)
+            let scrollPackage = try EPUBPackage(file: scrollFile)
             let text = try scrollPackage.chapter(at: 4)
-            let start = ReaderEPUBAnchor.location(in: text, range: 0..<0, revision: scrollBook.id,
+            let start = EBookAnchor.location(in: text, range: 0..<0, revision: scrollBook.id,
                                                    spineID: scrollPackage.spine[4].resource.id, sectionCount: paths.count)
             let settings = ReaderWebAppearance(flow: .scrolled, columns: .double, fixedZoom: .actualSize)
-            let scrolled = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let scrolled = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { scrolled.stop() }
             scrolled.setViewport(CGSize(width: 360, height: 320))
             var saved: [ReaderLocation] = []
@@ -30912,7 +30912,7 @@ struct ReaderLibraryTests {
             let bounds = page.fixedPageBounds(onPage: 0)!
             let first = CGRect(x: bounds.minX, y: bounds.minY + 40, width: 100, height: 40)
             let second = CGRect(x: bounds.minX + 240, y: bounds.minY + 200, width: 100, height: 40)
-            let id = ReaderEPUBContinuousPageID(section: 5, page: 0)
+            let id = EBookContinuousPageID(section: 5, page: 0)
             let presentation = scrolled.presentation
             for exposure in [first, second] {
                 let focus = page.visibleFixedPoint(onPage: 0, in: exposure)!
@@ -30923,7 +30923,7 @@ struct ReaderLibraryTests {
             precondition(saved.count == 2 && saved[0].pagePoint != saved[1].pagePoint)
             let position = saved[1]
             precondition(position.spineID == scrollPackage.spine[5].fixedLocationID)
-            let restarted = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let restarted = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { restarted.stop() }
             restarted.setViewport(CGSize(width: 360, height: 320))
             var restored = false
@@ -30980,16 +30980,16 @@ struct ReaderLibraryTests {
         try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png",
             "chapter.xhtml", "chapter-2.xhtml", "artwork.foreign", "artwork.svg", "diagram.svg"])
 
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         precondition(publication.spine.count == 4 &&
                      publication.spine.map { publication.isFixedPage($0) } == [false, true, true, false])
         let art = try publication.chapter(at: 1)
         let diagram = try publication.chapter(at: 2)
         let viewport = CGSize(width: 640, height: 490)
         let paginated = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
-        let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: paginated)
-        let page = try ReaderEPUBLayout(package: publication, chapter: art, configuration: configuration)
-        let second = try ReaderEPUBLayout(package: publication, chapter: diagram, configuration: configuration)
+        let configuration = EBookLayout.Configuration(viewport: viewport, appearance: paginated)
+        let page = try EBookLayout(package: publication, chapter: art, configuration: configuration)
+        let second = try EBookLayout(package: publication, chapter: diagram, configuration: configuration)
         let bounds = page.fixedPageBounds(onPage: 0)!
         let spot = CGPoint(x: bounds.minX + 85, y: bounds.minY + 70)
         precondition(bounds.size == CGSize(width: 360, height: 240) &&
@@ -31008,7 +31008,7 @@ struct ReaderLibraryTests {
         let library = ReaderLibrary(root: root.appending(path: "Mixed standalone SVG library"))
         let book = try await library.importBook(from: file)
         let settings = ReaderWebAppearance(flow: .scrolled, columns: .single, fixedZoom: .actualSize)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(viewport)
         var position: ReaderLocation?
@@ -31022,7 +31022,7 @@ struct ReaderLibraryTests {
         guard let position else { preconditionFailure("No saved standalone SVG viewport") }
         precondition(position.resource == "artwork.svg" && position.pagePoint == focus &&
                      position.spineID == publication.spine[1].fixedLocationID)
-        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(CGSize(width: 380, height: 500))
         await reopened.open(file: file, book: book, edition: nil, initialPosition: position, appearance: settings,
@@ -31088,10 +31088,10 @@ struct ReaderLibraryTests {
         let destinationByte = try legacyMOBIBytes(opening).count
         let markup = opening.replacingOccurrences(of: "AAAAAAAAAA", with: String(format: "%010d", destinationByte)) + second + third
         let file = try makeLegacyFixedMOBI(in: root, name: "Fixed Legacy MOBI", markup: markup)
-        let original = try ReaderKindleFile(file: file)
+        let original = try KindleFile(file: file)
         precondition(original.isFixedLayout && !original.usesKF8 && original.originalResolution == CGSize(width: 640, height: 480))
-        let package = try ReaderEPUBPackage.openReflow(file: file, format: .mobi)
-        precondition(package is ReaderMOBI6Publication && package.layout == "pre-paginated"
+        let package = try EPUBPackage.openReflow(file: file, format: .mobi)
+        precondition(package is MOBI6Publication && package.layout == "pre-paginated"
                      && package.spine.map(\.isLinear) == [true, true, true, false])
         let delimiter = try legacyMOBIBytes(markup).range(of: Data("<mbp:pagebreak".utf8))!.lowerBound
         precondition(package.spine[1].resource.id == "mobi6:1:\(delimiter)")
@@ -31101,19 +31101,19 @@ struct ReaderLibraryTests {
         precondition(middle.text.string == "Café on the western pier")
         precondition(!last.text.string.contains("Inactive MOBI text"))
         let viewport = CGSize(width: 450, height: 520)
-        let firstSize = try ReaderEPUBLayout.fixedDimensions(first, in: package, viewport: viewport)
-        let lastSize = try ReaderEPUBLayout.fixedDimensions(last, in: package, viewport: viewport)
+        let firstSize = try EBookLayout.fixedDimensions(first, in: package, viewport: viewport)
+        let lastSize = try EBookLayout.fixedDimensions(last, in: package, viewport: viewport)
         precondition(firstSize == CGSize(width: 640, height: 480) && lastSize == CGSize(width: 520, height: 430))
         let spread = package.fixedSpreads(viewport: CGSize(width: 940, height: 620), columns: .automatic)
         precondition(spread[0] == nil && spread[1]?.right == 1 && spread[1]?.left == 2 && spread[1] == spread[2])
         let portrait = package.fixedSpreads(viewport: viewport, columns: .automatic)
         precondition(portrait.isEmpty)
-        let expectedTarget = ReaderEPUBReference(path: "1", fragment: "filepos" + String(format: "%010d", destinationByte))
+        let expectedTarget = EBookReference(path: "1", fragment: "filepos" + String(format: "%010d", destinationByte))
         let caption = middle.element(withFragment: "caption")!
         precondition(middle.offset(for: expectedTarget) == caption.range.lowerBound)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
-            let cover = try ReaderEPUBLayout(package: package, chapter: first, configuration: configuration)
+            let configuration = EBookLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
+            let cover = try EBookLayout(package: package, chapter: first, configuration: configuration)
             let bounds = cover.fixedPageBounds(onPage: 0)!
             let scale = bounds.width / 640
             func coverPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -31131,7 +31131,7 @@ struct ReaderLibraryTests {
             }
             let art = pixel(220, 40)
             precondition(art[0] < 80 && art[2] > 145 && pixel(60, 40) == [255, 255, 255])
-            let positioned = try ReaderEPUBLayout(package: package, chapter: middle, configuration: configuration)
+            let positioned = try EBookLayout(package: package, chapter: middle, configuration: configuration)
             let sheet = positioned.fixedPageBounds(onPage: 0)!
             let selection = positioned.selectionRects(for: caption.range, onPage: 0).first!
             precondition(abs((selection.minX - sheet.minX) / scale - 110) < 1)
@@ -31139,7 +31139,7 @@ struct ReaderLibraryTests {
             precondition(positioned.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: 0)
                 .map { caption.range.contains($0.logicalOffset) } == true)
 
-            let vectorPage = try ReaderEPUBLayout(package: package, chapter: last, configuration: configuration)
+            let vectorPage = try EBookLayout(package: package, chapter: last, configuration: configuration)
             let vectorBounds = vectorPage.fixedPageBounds(onPage: 0)!
             let tableFirst = vectorPage.selectionRects(for: last.element(withFragment: "tableFirst")!.range, onPage: 0).first!
             let tableNext = vectorPage.selectionRects(for: last.element(withFragment: "tableNext")!.range, onPage: 0).first!
@@ -31170,11 +31170,11 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         let prepared = try await library.prepareReading(book.id, resolveFile: { target, _ in
             try await library.file(for: target)
-        }, validatePublication: { file, format in try await ReaderEPUBSession.validateNative(file: file, format: format) })
+        }, validatePublication: { file, format in try await EBookSession.validateNative(file: file, format: format) })
         let point = ReaderPagePoint(x: 0.4, y: 0.55)
         let position = ReaderLocation(resource: "0", spineID: package.spine[0].fixedLocationID,
                                       selectorVersion: 1, publicationRevision: book.id, pagePoint: point)
-        let session = ReaderEPUBSession(library: library, readingLease: prepared.lease, readOnly: true)
+        let session = EBookSession(library: library, readingLease: prepared.lease, readOnly: true)
         defer { session.stop() }
         session.setViewport(viewport)
         await session.open(file: prepared.file, book: prepared.book, edition: nil, initialPosition: position,
@@ -31191,9 +31191,9 @@ struct ReaderLibraryTests {
         for _ in 0..<150 where session.presentation == initialPresentation { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.layout?.chapter.spineIndex == 1 && session.readingOffset == caption.range.lowerBound)
         session.showReadingViewport(CGRect(origin: .zero, size: viewport), for: session.presentation)
-        let textLocation = ReaderEPUBAnchor.location(in: middle, range: caption.range.lowerBound..<caption.range.lowerBound,
+        let textLocation = EBookAnchor.location(in: middle, range: caption.range.lowerBound..<caption.range.lowerBound,
             revision: book.id, spineID: package.spine[1].resource.id, sectionCount: package.spine.count)!
-        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(viewport)
         await reopened.open(file: prepared.file, book: prepared.book, edition: nil, initialPosition: textLocation,
@@ -31204,13 +31204,13 @@ struct ReaderLibraryTests {
         let implicit = try makeLegacyFixedMOBI(in: root, name: "Fixed Legacy MOBI with intrinsic images",
             markup: "<html><body><mbp:pagebreak/><img recindex=\"0001\"><mbp:pagebreak/><img recindex=\"0001\"><mbp:pagebreak/></body></html>",
             resolution: nil)
-        let implicitPackage = try ReaderEPUBPackage.openReflow(file: implicit, format: .mobi)
-        let implicitNative = await ReaderEPUBSession.canOpenNative(file: implicit, format: .mobi)
+        let implicitPackage = try EPUBPackage.openReflow(file: implicit, format: .mobi)
+        let implicitNative = await EBookSession.canOpenNative(file: implicit, format: .mobi)
         let implicitChapter = try implicitPackage.chapter(at: 1)
         precondition(implicitNative && implicitPackage.spine.map(\.isLinear) == [false, true, true, false])
         precondition(implicitChapter.fixedPageSize == CGSize(width: 80, height: 160))
         let implicitBook = try await library.importBook(from: implicit)
-        let implicitSession = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let implicitSession = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { implicitSession.stop() }
         implicitSession.setViewport(viewport)
         await implicitSession.open(file: implicit, book: implicitBook, edition: nil, initialPosition: nil,
@@ -31225,14 +31225,14 @@ struct ReaderLibraryTests {
         precondition(implicitSession.ebookFooter?.pages.map(\.number) == [2] && implicitSession.ebookFooter?.count == 2)
         let unknown = try makeLegacyFixedMOBI(in: root, name: "Fixed Legacy MOBI without canvas",
             markup: "<html><body><p>Text with no fixed viewport</p></body></html>", resolution: nil)
-        let unknownNative = await ReaderEPUBSession.canOpenNative(file: unknown, format: .mobi)
+        let unknownNative = await EBookSession.canOpenNative(file: unknown, format: .mobi)
         precondition(!unknownNative, "A fixed text page needs authored dimensions")
         let unsupportedBook = try await library.importBook(from: unknown)
         do {
             _ = try await library.prepareReading(unsupportedBook.id) { target, _ in
                 try await library.file(for: target)
             } validatePublication: { file, format in
-                try await ReaderEPUBSession.validateNative(file: file, format: format)
+                try await EBookSession.validateNative(file: file, format: format)
             }
             preconditionFailure("An unsupported fixed layout passed native preparation")
         } catch ReaderFailure.unsupportedFixedLayout(page: 1) {}
@@ -31412,12 +31412,12 @@ struct ReaderLibraryTests {
         for hybrid in [false, true] {
             let file = try makeFixedKindle(in: root, hybrid: hybrid)
             let format: ReaderFormat = hybrid ? .mobi : .azw3
-            let original = try ReaderKindleFile(file: file)
+            let original = try KindleFile(file: file)
             precondition(original.isFixedLayout && original.originalResolution == CGSize(width: 640, height: 480))
             precondition(original.headerRecord == (hybrid ? 3 : 0))
-            let native = await ReaderEPUBSession.canOpenNative(file: file, format: format)
+            let native = await EBookSession.canOpenNative(file: file, format: format)
             precondition(native, "Fixed Kindle did not qualify for the normal native entry point")
-            let package = try ReaderEPUBPackage.openReflow(file: file, format: format)
+            let package = try EPUBPackage.openReflow(file: file, format: format)
             let book = try await library.importBook(from: file)
             precondition(book.format == format && package.spine.count == 3 && package.layout == "pre-paginated")
             let cover = try package.chapter(at: 0)
@@ -31426,8 +31426,8 @@ struct ReaderLibraryTests {
             precondition(cover.text.length == 0 && leading.text.string.contains("Copper harbor passage"))
             precondition(!leading.text.string.contains("Inactive Kindle text"))
             precondition(leading.fixedMarkup && trailing.fixedMarkup)
-            let coverSize = try ReaderEPUBLayout.fixedDimensions(cover, in: package, viewport: portrait)
-            let trailingSize = try ReaderEPUBLayout.fixedDimensions(trailing, in: package, viewport: portrait)
+            let coverSize = try EBookLayout.fixedDimensions(cover, in: package, viewport: portrait)
+            let trailingSize = try EBookLayout.fixedDimensions(trailing, in: package, viewport: portrait)
             precondition(coverSize == CGSize(width: 640, height: 480) && trailingSize == CGSize(width: 520, height: 430))
             let spreads = package.fixedSpreads(viewport: landscape, columns: .automatic)
             precondition(spreads[0] == nil && spreads[1] == spreads[2])
@@ -31435,13 +31435,13 @@ struct ReaderLibraryTests {
             precondition(authored.left == (hybrid ? 2 : 1) && authored.right == (hybrid ? 1 : 2) && authored.joinsArtwork)
             precondition(package.fixedSpreads(viewport: portrait, columns: .automatic).isEmpty)
             let range = leading.element(withFragment: "caption")!.range
-            let textBookmark = ReaderEPUBAnchor.location(in: leading, range: range.lowerBound..<range.lowerBound,
+            let textBookmark = EBookAnchor.location(in: leading, range: range.lowerBound..<range.lowerBound,
                                                          revision: book.id, spineID: package.spine[1].resource.id,
                                                          sectionCount: 3)!
             precondition(textBookmark.kf8Source != nil)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let config = ReaderEPUBLayout.Configuration(viewport: portrait, appearance: .init(fixedZoom: zoom))
-                let sheet = try ReaderEPUBLayout(package: package, chapter: leading, configuration: config)
+                let config = EBookLayout.Configuration(viewport: portrait, appearance: .init(fixedZoom: zoom))
+                let sheet = try EBookLayout(package: package, chapter: leading, configuration: config)
                 let rect = sheet.fixedPageBounds(onPage: 0)!
                 let tableFirst = sheet.selectionRects(for: leading.element(withFragment: "tableFirst")!.range, onPage: 0).first!
                 let tableNext = sheet.selectionRects(for: leading.element(withFragment: "tableNext")!.range, onPage: 0).first!
@@ -31485,7 +31485,7 @@ struct ReaderLibraryTests {
                     }
                 }
                 precondition(red > 25 && changed > 25, "Positioned text or selection was not drawn")
-                let picture = try ReaderEPUBLayout(package: package, chapter: cover, configuration: config)
+                let picture = try EBookLayout(package: package, chapter: cover, configuration: config)
                 let image = FormulaBitmap.make(size: picture.pages[0].size)
                 picture.draw(page: 0, in: image)
                 let bounds = picture.fixedPageBounds(onPage: 0)!
@@ -31496,7 +31496,7 @@ struct ReaderLibraryTests {
             let point = ReaderPagePoint(x: 0.32, y: 0.59)
             let web = ReaderLocation(selector: "epubcfi(/6/2)", resource: "0", selectorVersion: 1,
                                      publicationRevision: book.id, pagePoint: point)
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             session.setViewport(landscape)
             var imageBookmark: ReaderLocation?
@@ -31506,7 +31506,7 @@ struct ReaderLibraryTests {
             precondition(session.fixed && session.supportsFixedSpreads && session.layout?.chapter.spineIndex == 0)
             precondition(session.fixedPagePoint == point && imageBookmark?.pagePoint == point)
             precondition(imageBookmark.flatMap { package.fixedSection(for: $0, revision: book.id) } == 0)
-            let saved = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let saved = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { saved.stop() }
             saved.setViewport(landscape)
             await saved.open(file: file, book: book, edition: nil, initialPosition: textBookmark,
@@ -31520,10 +31520,10 @@ struct ReaderLibraryTests {
             let tideRect = companion.selectionRects(for: tide, onPage: 0).first!
             let readingRect = companion.selectionRects(for: reading, onPage: 0).first!
             precondition(tideRect.maxX < readingRect.minX && abs(tideRect.minY - readingRect.minY) < 0.01)
-            let tableBookmark = ReaderEPUBAnchor.location(in: trailing, range: reading, revision: book.id,
+            let tableBookmark = EBookAnchor.location(in: trailing, range: reading, revision: book.id,
                 spineID: package.spine[2].resource.id, sectionCount: 3)!
             precondition(tableBookmark.kf8Source != nil)
-            precondition(ReaderEPUBAnchor.resolve(tableBookmark, in: trailing, revision: book.id) == reading)
+            precondition(EBookAnchor.resolve(tableBookmark, in: trailing, revision: book.id) == reading)
         }
         print("Native fixed Kindle used original dimensions, page images, authored spreads, shaped text and verified source positions")
     }
@@ -31545,11 +31545,11 @@ struct ReaderLibraryTests {
             """, fixedLayout: true, coverInSpine: true, svgChapter: true)
         let library = ReaderLibrary(root: root.appending(path: "Native fixed SVG bookmark library"))
         let book = try await library.importBook(from: file)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let svg = try package.chapter(at: 0)
         let oldIndex = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub,
                                             generation: book.generation.number, textVersion: 8,
-                                            languagePreferences: ReaderEPUBChapterBuilder.preferredSVGLanguages)
+                                            languagePreferences: EBookChapterBuilder.preferredSVGLanguages)
         let oldPassages = svg.text.paragraphs.map { (svg.text.string as NSString).substring(with: NSRange($0)) }
         try await library.indexSearchUnit(0, passages: oldPassages, in: oldIndex)
         let oldMatches = try await library.searchIndexedText(ReaderSearchText.normalize("Visible caption"),
@@ -31561,7 +31561,7 @@ struct ReaderLibraryTests {
         let point = ReaderPagePoint(x: 0.31, y: 0.72)
         let viewport = CGSize(width: 360, height: 340)
         let appearance = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
-        let sheet = try ReaderEPUBLayout(package: package, chapter: svg, configuration: .init(viewport: viewport, appearance: appearance))
+        let sheet = try EBookLayout(package: package, chapter: svg, configuration: .init(viewport: viewport, appearance: appearance))
         precondition(svg.text.string.hasPrefix("Accessible title") && sheet.fixedTextPoint(for: 0, onPage: 0) == nil)
         let hidden = svg.element(withFragment: "hidden")!.range
         let removed = svg.element(withFragment: "removed")!.range
@@ -31576,13 +31576,13 @@ struct ReaderLibraryTests {
                      "SVG accessibility exposed hidden text or dropped a visible descendant")
         let suspended = SpeechReadingStream.Position(section: 0, offset: removed.lowerBound)
         let endOfCaption = SpeechReadingStream.Position(section: 0, offset: revealed.upperBound)
-        let narration = ReaderEPUBSpeech(start: suspended, end: endOfCaption, publication: package, currentChapter: svg) { index in
+        let narration = EBookSpeech(start: suspended, end: endOfCaption, publication: package, currentChapter: svg) { index in
             try package.chapter(at: index)
         }
         let segment = try await narration.segment(after: suspended)
         precondition(segment?.text == "Restored wording" && segment?.start.offset == revealed.lowerBound && segment?.end == endOfCaption,
                      "SVG narration read through hidden text or changed its source cursor")
-        var legacy = ReaderEPUBAnchor.location(in: svg, range: 0..<0, revision: book.id,
+        var legacy = EBookAnchor.location(in: svg, range: 0..<0, revision: book.id,
                                                spineID: package.spine[0].resource.id, sectionCount: 2)!
         legacy.pagePoint = point
         let bookmark = ReaderBookmark(bookID: book.id, location: legacy, title: "Existing fixed viewport bookmark")
@@ -31591,7 +31591,7 @@ struct ReaderLibraryTests {
         let cover = try package.chapter(at: 1)
         let origin = ReaderLocation(resource: cover.reference.path, spineID: package.spine[1].fixedLocationID,
                                     publicationRevision: book.id, pagePoint: .init(x: 0.5, y: 0.5))
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         defer { session.stop() }
         var writes: [ReaderLocation] = []
         session.setViewport(viewport)
@@ -31602,7 +31602,7 @@ struct ReaderLibraryTests {
         obsolete.publicationRevision = "another-edition"
         var altered = legacy
         altered.selector = "epubcfi(/6/2!/200/1:0)"
-        var selection = ReaderEPUBAnchor.location(in: svg, range: 0..<"Accessible title".utf16.count, revision: book.id,
+        var selection = EBookAnchor.location(in: svg, range: 0..<"Accessible title".utf16.count, revision: book.id,
                                                   spineID: package.spine[0].resource.id, sectionCount: 2)!
         selection.pagePoint = point
         for invalid in [obsolete, altered, selection] {
@@ -31631,11 +31631,11 @@ struct ReaderLibraryTests {
         precondition(retained == [bookmark])
 
         let glyph = svg.element(withFragment: "caption")!.range.lowerBound
-        var caret = ReaderEPUBAnchor.location(in: svg, range: glyph..<glyph, revision: book.id,
+        var caret = EBookAnchor.location(in: svg, range: glyph..<glyph, revision: book.id,
                                               spineID: package.spine[0].resource.id, sectionCount: 2)!
         caret.pagePoint = point
         for saved in [nil, legacy, caret] {
-            let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { reopened.stop() }
             var published: ReaderLocation?
             var confirmed = false
@@ -31698,9 +31698,9 @@ struct ReaderLibraryTests {
               <text x="10" y="40">Visible embedded caption</text>
             </svg></body></html>
             """, fixedLayout: true)
-        let embeddedPackage = try ReaderEPUBPackage(file: embeddedFile)
+        let embeddedPackage = try EPUBPackage(file: embeddedFile)
         let embedded = try embeddedPackage.chapter(at: 0)
-        let embeddedSheet = try ReaderEPUBLayout(package: embeddedPackage, chapter: embedded,
+        let embeddedSheet = try EBookLayout(package: embeddedPackage, chapter: embedded,
             configuration: .init(viewport: viewport, appearance: appearance))
         let embeddedSearch = embedded.searchPassages().joined(separator: "\n")
         let embeddedSpeech = embeddedSheet.accessibilityText(onPage: 0)
@@ -31715,8 +31715,8 @@ struct ReaderLibraryTests {
     private static func checkNativeFixedGraphicLinks(_ file: URL, in root: URL, viewport: CGSize) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Fixed graphical links library"))
         let book = try await library.importBook(from: file)
-        let package = try ReaderEPUBPackage(file: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let package = try EPUBPackage(file: file)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(viewport)
         let source = ReaderPagePoint(x: 0.13, y: 360.0 / 1600)
@@ -31803,7 +31803,7 @@ struct ReaderLibraryTests {
                                                           rightToLeft: Bool) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Fixed spread completion library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         let size = CGRect(origin: .zero, size: viewport)
         var updates: [(location: ReaderLocation, finished: Bool)] = []
@@ -31886,7 +31886,7 @@ struct ReaderLibraryTests {
         try await library.savePosition(previous.location, for: book.id, reachedEnd: previous.finished)
         let reading = try await library.snapshot().books.first { $0.id == book.id }
         precondition(reading?.status == .reading && reading?.location == previous.location)
-        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(portrait)
         await reopened.open(file: file, book: book, edition: nil, initialPosition: reading?.location,
@@ -31909,7 +31909,7 @@ struct ReaderLibraryTests {
         precondition(finished?.status == .finished && finished?.location == final.location)
 
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .fitWidth] {
-            let fit = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let fit = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { fit.stop() }
             updates = []
             fit.setViewport(viewport)
@@ -31946,16 +31946,16 @@ struct ReaderLibraryTests {
                   <p>丙<span class="combine" id="late">56</span>丁</p>
                 </body></html>
                 """)
-            let book = try ReaderEPUBPackage(file: url)
+            let book = try EPUBPackage(file: url)
             let chapter = try book.chapter(at: 0)
             let appearance = ReaderWebAppearance(columns: .single)
-            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: .init(sources: [css], chapter: chapter), appearance: appearance)
+            let typography = try EBookTypography(chapter: chapter, stylesheet: .init(sources: [css], chapter: chapter), appearance: appearance)
             let source = chapter.text.string as NSString
             let collected = typography.combinedText.map { source.substring(with: NSRange($0.source)) }
             let vertical = mode != "horizontal-tb"
             precondition(collected == (vertical ? ["12", "23", "8", "1842", "AB", "56"] : []), "\(mode): \(collected)")
             let viewport = CGSize(width: 360, height: 360)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
             guard vertical else { continue }
             let pair = chapter.element(withFragment: "pair")!.range
@@ -31971,7 +31971,7 @@ struct ReaderLibraryTests {
             let caret = layout.selectionCaret(at: middle, edge: .start, onPage: page)!
             precondition(caret.bar.height > caret.bar.width && abs(caret.bar.midX - left.maxX) < 0.1)
             let hit = layout.hit(at: CGPoint(x: caret.bar.midX, y: cell.midY), onPage: page)!
-            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter.xhtml", fragment: "target"))
+            let target = EBookChapter.Link.book(.init(path: "chapter.xhtml", fragment: "target"))
             precondition(hit.logicalOffset == middle && chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
             let edge = layout.hit(at: CGPoint(x: cell.maxX - 0.25, y: cell.midY), onPage: page)!
             precondition(edge.logicalOffset == pair.upperBound && chapter.link(at: edge.logicalOffset, affinity: edge.affinity) == target)
@@ -32005,7 +32005,7 @@ struct ReaderLibraryTests {
 
             var larger = appearance
             larger.textSize = 150
-            let resized = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let resized = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 275, height: 230), appearance: larger))
             let late = chapter.element(withFragment: "late")!.range
             let lateSelector = chapter.selector(for: late)!
@@ -32034,13 +32034,13 @@ struct ReaderLibraryTests {
                 <p>丁戊“<span class="combine" id="after-quote">34</span>”庚辛。</p>
                 </body></html>
                 """, notesLinear: true)
-            let book = try ReaderEPUBPackage(file: url)
+            let book = try EPUBPackage(file: url)
             let chapter = try book.chapter(at: 0)
             let text = chapter.text.string as NSString
             var runs: [String] = []
             for height: CGFloat in [75, 84, 135, 168] {
                 let appearance = ReaderWebAppearance(columns: .single)
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: CGSize(width: 225, height: height), appearance: appearance))
                 let lines = layout.pages.flatMap(\.columns).flatMap(\.lines)
                 let content = lines.map { text.substring(with: NSRange($0.layoutRange)) }
@@ -32062,7 +32062,7 @@ struct ReaderLibraryTests {
             results.append(runs)
 
             let mixed = try book.chapter(at: 1)
-            let combined = try ReaderEPUBLayout(package: book, chapter: mixed,
+            let combined = try EBookLayout(package: book, chapter: mixed,
                 configuration: .init(viewport: CGSize(width: 225, height: 75), appearance: .init(columns: .single)))
             for (fragment, previous) in [("before-comma", false), ("after-quote", true)] {
                 let number = mixed.element(withFragment: fragment)!.range
@@ -32098,11 +32098,11 @@ struct ReaderLibraryTests {
                 <p id="tail">回到竖排结尾。</p>
                 </body></html>
                 """, pageDirection: mode == "vertical-rl" ? "rtl" : "ltr")
-            let book = try ReaderEPUBPackage(file: url)
+            let book = try EPUBPackage(file: url)
             let chapter = try book.chapter(at: 0)
             let appearance = ReaderWebAppearance(columns: .single)
             let viewport = CGSize(width: 490, height: 390)
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
             let source = chapter.element(withFragment: "source")!.range
             let note = chapter.element(withFragment: "note")!.range
             let after = chapter.element(withFragment: "after")!.range
@@ -32153,15 +32153,15 @@ struct ReaderLibraryTests {
             var reading = appearance
             reading.textSize = 150
             reading.flow = .scrolled
-            let narrow = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let narrow = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 280, height: 300), appearance: reading))
             let restored = narrow.pageIndex(forSelector: saved)!
             precondition(chapter.logicalRange(for: saved) == back && !narrow.selectionRects(for: back, onPage: restored).isEmpty)
             precondition(narrow.selectionCaret(at: back.lowerBound, edge: .start, onPage: restored)!.bar.height > 2)
-            let position = ReaderEPUBAnchor.location(in: chapter, range: firstVisible..<firstVisible,
+            let position = EBookAnchor.location(in: chapter, range: firstVisible..<firstVisible,
                                                       revision: "mixed-writing", spineID: book.spine[0].resource.id,
                                                       sectionCount: book.spine.count)!
-            let recovered = ReaderEPUBAnchor.resolve(position, in: chapter, revision: "mixed-writing")
+            let recovered = EBookAnchor.resolve(position, in: chapter, revision: "mixed-writing")
             precondition(recovered == firstVisible..<firstVisible)
             let visiblePage = narrow.pageIndex(forLogicalOffset: firstVisible)!
             let visibleMode = narrow.writingMode
@@ -32189,13 +32189,13 @@ struct ReaderLibraryTests {
         <p style="letter-spacing:0.12em">gl ql yl pl jl</p><p>甲 gl 乙 g\u{0308}l</p></body></html>
         """
         let url = try makeEPUB(in: root, name: "Vertical Descenders \(writingMode)", chapterMarkup: markup)
-        let book = try ReaderEPUBPackage(file: url)
+        let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
         let size = CGSize(width: 320, height: 320)
         let appearance = ReaderWebAppearance(columns: .single)
-        let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+        let layout = try EBookLayout(package: book, chapter: chapter,
                                          configuration: .init(viewport: size, appearance: appearance))
-        let original = try ReaderEPUBTypography(chapter: chapter, stylesheet: .init(sources: [styles], chapter: chapter), appearance: appearance)
+        let original = try EBookTypography(chapter: chapter, stylesheet: .init(sources: [styles], chapter: chapter), appearance: appearance)
         let bounds = layout.pages[0].columns[0].bounds
         let rect = CGRect(x: bounds.minX, y: size.height - bounds.maxY, width: bounds.width, height: bounds.height)
         let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(original.attributed), CFRange(),
@@ -32207,7 +32207,7 @@ struct ReaderLibraryTests {
                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
             context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            context.setFillColor(ReaderEPUBTypography.background(appearance.theme))
+            context.setFillColor(EBookTypography.background(appearance.theme))
             context.fill(CGRect(origin: .zero, size: size))
             return context
         }
@@ -32237,7 +32237,7 @@ struct ReaderLibraryTests {
             let l = NSMaxRange(pair) - 1
             let descenderRect = layout.selectionRects(for: descender..<l, onPage: 0)[0].insetBy(dx: -2, dy: 0)
             let lRect = layout.selectionRects(for: l..<(l + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-            let lift = original.attributed.attribute(ReaderEPUBTypography.verticalDescenderLift, at: descender, effectiveRange: nil) as! CGFloat
+            let lift = original.attributed.attribute(EBookTypography.verticalDescenderLift, at: descender, effectiveRange: nil) as! CGFloat
             let area = descenderRect.union(descenderRect.offsetBy(dx: 0, dy: -lift))
             let oldInk = ink(in: before, rect: area)
             let newInk = ink(in: after, rect: area)
@@ -32268,7 +32268,7 @@ struct ReaderLibraryTests {
             """
         let file = try makeEPUB(in: root, name: "Native Chapter", chapterMarkup: markup,
                                 notesMarkup: "<html><body><p id=\"脚注\">注释</p></body></html>")
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
         let text = chapter.text
         precondition(text.string == "甲🙂乙丙& 下一段 终\n再行漢\n末行\n a  b\nc", "Native chapter text: \(text.string)")
@@ -32284,17 +32284,17 @@ struct ReaderLibraryTests {
         guard chapter.stylesheets.count == 2, case .embedded(let css, _) = chapter.stylesheets[0],
               case .resource(let stylesheet, _) = chapter.stylesheets[1] else { preconditionFailure("Missing local stylesheets") }
         precondition(css.contains("a  b") && stylesheet.path == "local style.css")
-        let source = ReaderEPUBPoint(path: [4, 2, 1], offset: 5)
+        let source = EBookPoint(path: [4, 2, 1], offset: 5)
         precondition(text.sourcePoint(at: 3, affinity: .after) == source)
         precondition(text.logicalOffset(of: source, affinity: .after) == 3)
         let collapsed = text.sourcePoint(at: 7, affinity: .before)
-        precondition(collapsed == ReaderEPUBPoint(path: [4, 2, 2, 1], offset: 3))
+        precondition(collapsed == EBookPoint(path: [4, 2, 2, 1], offset: 3))
         precondition(collapsed.flatMap { text.logicalOffset(of: $0, affinity: .before) } == 7)
         let ruby = chapter.elements.first { $0.name == "rt" }
         precondition(ruby?.auxiliaryText?.string == "かん")
         if let ruby {
             let reading = ruby.auxiliaryText?.sourcePoint(at: 1, affinity: .after)
-            precondition(reading == ReaderEPUBPoint(path: ruby.path + [1], offset: 1))
+            precondition(reading == EBookPoint(path: ruby.path + [1], offset: 1))
         }
         let range = 3..<10
         guard let selector = chapter.selector(for: range) else { preconditionFailure("Missing native range CFI") }
@@ -32304,9 +32304,9 @@ struct ReaderLibraryTests {
         precondition(chapter.selector(for: 2..<3) == nil)
         precondition(chapter.logicalRange(for: "epubcfi(/6/2!/4/2[wrong]/1:5)") == nil)
         precondition(chapter.logicalRange(for: "epubcfi(/6/2!/4/2[first]/1:5)") == 3..<3)
-        let escaped = ReaderEPUBCFI(package: [.init(index: 6), .init(index: 2, id: "a[乙],;^=()")],
+        let escaped = EPUBCFI(package: [.init(index: 6), .init(index: 2, id: "a[乙],;^=()")],
                                     start: .init(steps: [.init(index: 4), .init(index: 1)], offset: 5, affinity: .before))
-        precondition(ReaderEPUBCFI(escaped.selector) == escaped)
+        precondition(EPUBCFI(escaped.selector) == escaped)
 
         let browser = try await openPublicationFixture(file, handler: OpenCapture())
         let legacy = try await browser.callAsyncJavaScript("""
@@ -32323,7 +32323,7 @@ struct ReaderLibraryTests {
 
         let malformed = try makeEPUB(in: root, name: "Older XHTML",
                                      chapterMarkup: "<!doctype html><p hidden id=\"gone\">hidden<p>旧&nbsp;文<br>末行")
-        let olderPackage = try ReaderEPUBPackage(file: malformed)
+        let olderPackage = try EPUBPackage(file: malformed)
         let older = try olderPackage.chapter(at: 0)
         precondition(older.text.string == "旧\u{00a0}文\n末行" && older.element(withFragment: "gone") == nil)
         precondition(older.logicalRange(for: "epubcfi(/6/2!/4/4/1:0)") == 0..<0)
@@ -32334,7 +32334,7 @@ struct ReaderLibraryTests {
 
     private static func checkNativeEPUBPackage(in root: URL, valid: URL, protected: URL, oversized: URL,
                                                truncated: URL) throws {
-        let epub = try ReaderEPUBPackage(file: valid)
+        let epub = try EPUBPackage(file: valid)
         precondition(epub.version == "3.0" && epub.title == "书内标题" && epub.language == "zh")
         precondition(epub.authors == ["Archive Author"] && epub.cover?.path == "cover.png")
         guard let item = epub.spine.first, let target = epub.contentResource(for: item)?.reference,
@@ -32343,11 +32343,11 @@ struct ReaderLibraryTests {
         let nav = try epub.navigation()
         precondition(nav.contents.map(\.title) == ["Chapter"] && nav.contents.first?.target == target)
 
-        for (file, failure) in [(protected, ReaderEPUBError.protectedBook), (oversized, .resourceLimit), (truncated, .invalidArchive)] {
+        for (file, failure) in [(protected, EPUBError.protectedBook), (oversized, .resourceLimit), (truncated, .invalidArchive)] {
             do {
-                _ = try ReaderEPUBPackage(file: file)
+                _ = try EPUBPackage(file: file)
                 preconditionFailure("Native EPUB validation accepted \(file.lastPathComponent)")
-            } catch let error as ReaderEPUBError {
+            } catch let error as EPUBError {
                 precondition(error == failure)
             }
         }
@@ -32359,11 +32359,11 @@ struct ReaderLibraryTests {
         damaged[payload.lowerBound] = 0
         let wrongCRC = root.appending(path: "Wrong CRC.epub")
         try damaged.write(to: wrongCRC)
-        let archive = try ReaderEPUBArchive(file: wrongCRC)
+        let archive = try EPUBArchive(file: wrongCRC)
         do {
             _ = try archive.data(for: "mimetype")
             preconditionFailure("Native ZIP reader accepted a wrong CRC")
-        } catch ReaderEPUBError.invalidArchive {}
+        } catch EPUBError.invalidArchive {}
 
         let source = root.appending(path: "EPUB 2 Contents")
         let files = [
@@ -32403,7 +32403,7 @@ struct ReaderLibraryTests {
         }
         let legacy = root.appending(path: "Native EPUB 2.epub")
         try zipEPUB(legacy, source: source, entries: files.keys.filter { $0 != "mimetype" }.sorted())
-        let package = try ReaderEPUBPackage(file: legacy)
+        let package = try EPUBPackage(file: legacy)
         precondition(package.version == "2.0" && package.cover?.path == "OPS/Images/front.jpg" && package.readingDirection == "rtl")
         guard let first = package.spine.first, let fallback = package.contentResource(for: first) else {
             preconditionFailure("Missing EPUB 2 fallback chapter")
@@ -32417,8 +32417,8 @@ struct ReaderLibraryTests {
         let firstSelector = firstChapter.selector(for: 0..<1)
         precondition(firstChapter.reference == repeatedChapter.reference && firstSelector != repeatedChapter.selector(for: 0..<1))
         precondition(firstSelector.flatMap { repeatedChapter.logicalRange(for: $0) } == nil)
-        precondition(ReaderEPUBReference(href: "../../outside.xhtml", from: "OPS/book.opf") == nil)
-        precondition(ReaderEPUBReference(href: "%2e%2e/%2foutside.xhtml", from: "OPS/book.opf") == nil)
+        precondition(EBookReference(href: "../../outside.xhtml", from: "OPS/book.opf") == nil)
+        precondition(EBookReference(href: "%2e%2e/%2foutside.xhtml", from: "OPS/book.opf") == nil)
         print("Native EPUB 2 and 3 archive, spine, NCX, navigation, path and resource checks passed")
     }
 
@@ -32474,7 +32474,7 @@ struct ReaderLibraryTests {
         precondition(!inserted)
 
         let lease = try await library.acquireReadingLease(for: book.generation)
-        let session = ReaderEPUBSession(library: library, readingLease: lease)
+        let session = EBookSession(library: library, readingLease: lease)
         defer { session.stop() }
         session.setViewport(CGSize(width: 540, height: 460))
         let storedFile = try await library.file(for: book)
@@ -32576,7 +32576,7 @@ struct ReaderLibraryTests {
                 try database.save(legacy, kind: .book, id: legacy.id)
                 let stored = try await library.file(for: book)
                 let lease = try await library.acquireReadingLease(for: book.generation)
-                let session = ReaderEPUBSession(library: library, readingLease: lease)
+                let session = EBookSession(library: library, readingLease: lease)
                 defer { session.stop() }
                 session.setViewport(CGSize(width: 520, height: 450))
                 await session.open(file: stored, book: legacy, edition: nil, initialPosition: nil, appearance: .init(),
@@ -32657,10 +32657,10 @@ struct ReaderLibraryTests {
                        "alternate.svg", "unsupported.svg", "broken.png", "cycle-a.bin", "cycle-b.bin"]
         let file = root.appending(path: "Manifest fallback spine.epub")
         try zipEPUB(file, source: source, entries: entries)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let resources = publication.spine.map { publication.contentResource(for: $0)?.id }
         precondition(resources == ["vector0", "chapter", "vector0", "chapter", "cover", nil], "\(resources)")
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
         let first = try publication.chapter(at: 0)
         let repeated = try publication.chapter(at: 2)
@@ -32690,7 +32690,7 @@ struct ReaderLibraryTests {
         let readable = root.appending(path: "Readable manifest fallbacks.epub")
         try zipEPUB(readable, source: source, entries: entries)
         let book = try await library.importBook(from: readable)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(CGSize(width: 540, height: 460))
         var writes: [ReaderLocation] = []
@@ -32739,7 +32739,7 @@ struct ReaderLibraryTests {
 
         var olderPosition = ReaderLocation(resource: "unsupported.svg", publicationRevision: book.id)
         olderPosition.quote = "Second point in artwork"
-        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(CGSize(width: 420, height: 440))
         await reopened.open(file: readable, book: book, edition: nil, initialPosition: olderPosition,
@@ -32777,7 +32777,7 @@ struct ReaderLibraryTests {
             let file = try makeEPUB(in: root, name: example.name, additionalChapters: [second],
                                     navigationLists: example.nav, ncx: example.ncx)
             let book = try await library.importBook(from: file)
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             session.setViewport(CGSize(width: 640, height: 540))
             var writes: [ReaderLocation] = []
@@ -32850,7 +32850,7 @@ struct ReaderLibraryTests {
         fixture.append(title)
         fixture.append(content)
         try fixture.write(to: legacy)
-        let decoded = try ReaderKindleFile(file: legacy)
+        let decoded = try KindleFile(file: legacy)
         try decoded.readTextRecords { range, data in
             precondition(range == 0..<content.count && data == content)
             precondition(decoded.encoding.decode(data).contains("Café."))
@@ -32903,19 +32903,19 @@ struct ReaderLibraryTests {
             document.querySelector('foliate-view').renderer.getContents()[0]?.doc.body.textContent
             """)
         precondition(resumed as? String == destination as? String)
-        let native = try ReaderMOBI6Publication(file: ReaderKindleFile(file: installed))
+        let native = try MOBI6Publication(file: KindleFile(file: installed))
         let first = try native.chapter(at: 0)
         let second = try native.chapter(at: 1)
         precondition(first.text.string.contains("Café.") && native.spine[1].resource.id == location.spineID)
         guard case let .book(target)? = first.elements.first(where: { $0.link != nil })?.link,
-              let range = ReaderEPUBAnchor.resolve(location, in: second, revision: book.id),
+              let range = EBookAnchor.resolve(location, in: second, revision: book.id),
               let offset = second.offset(for: target) else {
             preconditionFailure("A saved legacy MOBI6 bookmark or its filepos link did not migrate")
         }
         precondition(target.path == "1" && range.lowerBound == offset)
         var large = ReaderWebAppearance(columns: .single)
         large.textSize = 150
-        let layout = try ReaderEPUBLayout(package: native, chapter: second,
+        let layout = try EBookLayout(package: native, chapter: second,
             configuration: .init(viewport: .init(width: 410, height: 460), appearance: large))
         precondition(layout.visibleText(onPage: layout.pageIndex(forLogicalOffset: offset)!) == destination as? String)
         let legacyRange = try await reopened.callAsyncJavaScript("""
@@ -32940,9 +32940,9 @@ struct ReaderLibraryTests {
         else { throw ReaderFailure.storage("The native MOBI6 reader did not resolve the old citation.") }
         precondition((second.text.string as NSString).substring(with: NSRange(cited)) == destination as? String)
 
-        let start = ReaderEPUBSpineSelection.Point(section: 0, offset: 1)
-        let end = ReaderEPUBSpineSelection.Point(section: 1, offset: "The destination".utf16.count)
-        let crossChapter = try ReaderEPUBSpineSelection.location(from: end, to: start, in: native, revision: book.id)!
+        let start = EBookSpineSelection.Point(section: 0, offset: 1)
+        let end = EBookSpineSelection.Point(section: 1, offset: "The destination".utf16.count)
+        let crossChapter = try EBookSpineSelection.location(from: end, to: start, in: native, revision: book.id)!
         precondition(crossChapter.content.translationText == "afé.\nNext topic\nThe destination")
         precondition(crossChapter.location.spineID == "mobi6:1:0" && crossChapter.location.epubRangeEnd?.spineID == location.spineID)
         let mark = ReaderTextMark(bookID: book.id, location: crossChapter.location, color: .yellow, note: "Cross-chapter MOBI6")
@@ -32953,7 +32953,7 @@ struct ReaderLibraryTests {
                                                 account: "mobi", checkpoint: Data([2]))
         let replica = try await peer.textMarks(for: book.id)
         precondition(replica == [mark])
-        let restored = try ReaderEPUBSpineSelection.resolve(replica[0].location, in: native, revision: book.id)!
+        let restored = try EBookSpineSelection.resolve(replica[0].location, in: native, revision: book.id)!
         precondition(restored.text == "afé.\nNext topic\n\nThe destination")
         precondition(restored.bounds?[.start] == start && restored.bounds?[.end] == end)
         precondition(!layout.selectionRects(for: restored.range(in: 1)!, onPage: 0).isEmpty)
@@ -33033,7 +33033,7 @@ struct ReaderLibraryTests {
         let nativeURL = folder.appending(path: "Native PalmDOC.mobi")
         let bytes = makeFile(header: compressedHeader, records: [first, second])
         try bytes.write(to: nativeURL)
-        let native = try ReaderKindleFile(file: nativeURL)
+        let native = try KindleFile(file: nativeURL)
         var raw = Data()
         var ranges: [Range<Int>] = []
         try native.readTextRecords { range, bytes in
@@ -33121,13 +33121,13 @@ struct ReaderLibraryTests {
         write(4, width: 2, at: 16, to: &cdic)
         write(8, width: 2, at: 18, to: &cdic)
         cdic.append(contentsOf: [0x80, 2, 0x4F, 0x4B, 0, 1, 1])
-        let decoder = try ReaderKindleCompression(.huffman, dictionaryCount: 2) { [huff, cdic][$0] }
+        let decoder = try KindleCompression(.huffman, dictionaryCount: 2) { [huff, cdic][$0] }
         let unpacked = try decoder.decode(Data([0, 0, 1]))
         precondition(unpacked == Data("OKOK".utf8))
         cdic[22] = 0
         cdic[23] = 0
         cdic[20] = 0
-        let cycling = try ReaderKindleCompression(.huffman, dictionaryCount: 2) { [huff, cdic][$0] }
+        let cycling = try KindleCompression(.huffman, dictionaryCount: 2) { [huff, cdic][$0] }
         do {
             _ = try cycling.decode(Data([1]))
             preconditionFailure("Cyclic HUFF/CDIC dictionary was accepted")
@@ -33140,7 +33140,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkNativeMOBI6Navigation(_ file: URL, expectedChapterStart: Int) throws {
-        let publication = try ReaderMOBI6Publication(file: ReaderKindleFile(file: file))
+        let publication = try MOBI6Publication(file: KindleFile(file: file))
         precondition(publication.spine.count == 4 && publication.spine[1].resource.id == "mobi6:1:\(expectedChapterStart)")
         precondition(publication.spine.map(\.isLinear) == [true, true, true, false])
         let outline = try publication.navigation().contents
@@ -33162,9 +33162,9 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkArchivedMOBI6Samples(in source: URL, to scratch: URL) async throws {
         let cp1252 = source.appending(path: "sample-cp1252.mobi")
-        let book = try ReaderKindleFile(file: cp1252)
+        let book = try KindleFile(file: cp1252)
         precondition(!book.usesKF8 && book.encoding == .windows1252)
-        let sample = try ReaderMOBI6Publication(file: book)
+        let sample = try MOBI6Publication(file: book)
         let first = try sample.chapter(at: 0)
         precondition(sample.spine.count == 3 && first.text.string.contains("This is a sample for testing libmobi project."))
         var images = 0
@@ -33193,13 +33193,13 @@ struct ReaderLibraryTests {
         hybrid.replaceSubrange(boundary + 8..<boundary + 12, with: [0xFF, 0xFF, 0xFF, 0xFF])
         let old = scratch.appending(path: "KindleGen Legacy HUFF.mobi")
         try hybrid.write(to: old)
-        let original = try ReaderKindleFile(file: old)
+        let original = try KindleFile(file: old)
         precondition(!original.usesKF8)
         var hash = SHA256()
         try original.readTextRecords { _, record in hash.update(data: record) }
         let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
         precondition(digest == "5b71c8e745d6a9d0e7d2df6913722dee4d02b88eddc985122365598b0fb9c003")
-        let huff = try ReaderMOBI6Publication(file: original)
+        let huff = try MOBI6Publication(file: original)
         let opening = try huff.chapter(at: 0)
         precondition(huff.spine.count == 3 && opening.text.string.contains("This is a sample for testing libmobi project."))
         print("Published Mobipocket CP1252 illustrations and KindleGen legacy HUFF/CDIC markup passed")
@@ -33217,7 +33217,7 @@ struct ReaderLibraryTests {
         ]
         for (name, size, expected, firstHash) in fixtures {
             let url = folder.appending(path: name)
-            let file = try ReaderKindleFile(file: url)
+            let file = try KindleFile(file: url)
             precondition(file.format == .mobi && file.usesKF8 && file.headerRecord > 0)
             var hasher = SHA256()
             var end = 0
@@ -33228,26 +33228,26 @@ struct ReaderLibraryTests {
             }
             let hash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
             precondition(end == size && hash == expected, "KindleGen record mismatch for \(name), \(end) bytes, \(hash)")
-            let book = try ReaderKF8Publication(file: file)
+            let book = try KF8Publication(file: file)
             precondition(book.sections.count == 2 && book.outline.count == 2)
             try checkKF8Chapter(book, at: 0, hash: firstHash)
             try checkKF8Chapter(book, at: 1, hash: "327f4d9d948ae8500e71a53eb1da5f1e73a190d69f5e0c0502c4e32b45cf7460")
-            let reflow = try ReaderKF8ReflowPublication(file: url)
+            let reflow = try KF8ReflowPublication(file: url)
             let chapter = try reflow.chapter(at: 0)
             let passage = (chapter.text.string as NSString).range(of: "This is a sample for testing libmobi project.")
             precondition(passage.location != NSNotFound)
             let range = passage.location..<NSMaxRange(passage)
-            let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "kindlegen",
+            let anchor = EBookAnchor.location(in: chapter, range: range, revision: "kindlegen",
                                                    spineID: reflow.spine[0].resource.id, sectionCount: reflow.spine.count)
             precondition(anchor?.kf8Source?.end != nil)
-            precondition(anchor.flatMap { ReaderEPUBAnchor.resolve($0, in: chapter, revision: "kindlegen") } == range)
+            precondition(anchor.flatMap { EBookAnchor.resolve($0, in: chapter, revision: "kindlegen") } == range)
             let imported = try await library.importBook(from: url)
             precondition(imported.format == .mobi)
         }
         print("KindleGen KF8 HUFF/CDIC, uncompressed records and reconstructed chapters matched independent extraction")
     }
 
-    private static func checkKF8Chapter(_ book: ReaderKF8Publication, at index: Int, hash: String) throws {
+    private static func checkKF8Chapter(_ book: KF8Publication, at index: Int, hash: String) throws {
         let chapter = try book.chapter(at: index)
         let digest = SHA256.hash(data: chapter.bytes).map { String(format: "%02x", $0) }.joined()
         precondition(hash == digest, "KF8 reconstructed chapter \(index) has SHA-256 \(digest)")
@@ -33255,14 +33255,14 @@ struct ReaderLibraryTests {
 
     private static func checkLargeNativeKF8(_ url: URL) throws {
         guard url.lastPathComponent == "kf8-30mib.azw3" else { return }
-        let book = try ReaderKF8Publication(file: ReaderKindleFile(file: url))
+        let book = try KF8Publication(file: KindleFile(file: url))
         precondition(book.sections.count == 81 && book.outline.count == 80)
         precondition(book.outline.first?.title == "Field notes 001" && book.outline.last?.title == "Field notes 080")
         try checkKF8Chapter(book, at: 80, hash: "ed03723d8cc83cca08f9b9126ddebc69f63cd4d8225454cfa5a8b2384e155d07")
         try checkKF8Chapter(book, at: 0, hash: "001e5dab09214311db308582fcb963f6762188df56e23b7fb0d42a4cb3bd22c6")
         print("30 MiB KF8 read both ends on demand with exact chapter bytes and all 80 outline entries")
 
-        let publication = try ReaderKF8ReflowPublication(file: url)
+        let publication = try KF8ReflowPublication(file: url)
         let first = try publication.chapter(at: 0)
         let middle = try publication.chapter(at: 1)
         let last = try publication.chapter(at: 2)
@@ -33271,10 +33271,10 @@ struct ReaderLibraryTests {
         let firstMatch = (first.text.string as NSString).range(of: opening)
         let lastMatch = (last.text.string as NSString).range(of: ending)
         precondition(firstMatch.location != NSNotFound && lastMatch.location != NSNotFound, "The KF8 fixture text changed")
-        let start = ReaderEPUBSpineSelection.Point(section: first.spineIndex, offset: firstMatch.location)
-        let end = ReaderEPUBSpineSelection.Point(section: last.spineIndex, offset: NSMaxRange(lastMatch))
-        let selection = try ReaderEPUBSpineSelection.location(from: end, to: start, in: publication, revision: "kf8-edition")!
-        let forward = try ReaderEPUBSpineSelection.location(from: start, to: end, in: publication, revision: "kf8-edition")!
+        let start = EBookSpineSelection.Point(section: first.spineIndex, offset: firstMatch.location)
+        let end = EBookSpineSelection.Point(section: last.spineIndex, offset: NSMaxRange(lastMatch))
+        let selection = try EBookSpineSelection.location(from: end, to: start, in: publication, revision: "kf8-edition")!
+        let forward = try EBookSpineSelection.location(from: start, to: end, in: publication, revision: "kf8-edition")!
         precondition(selection.location == forward.location)
         let expected = (first.text.string as NSString).substring(from: start.offset) + "\n\n" + middle.text.string
             + "\n\n" + (last.text.string as NSString).substring(to: end.offset)
@@ -33289,20 +33289,20 @@ struct ReaderLibraryTests {
         precondition(source.start == rawFirst.source(at: rawStart, affinity: .after) && source.end == nil)
         precondition(endSource == rawLast.source(at: rawEnd, affinity: .before))
         let saved = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(selection.location))
-        let restored = try ReaderEPUBSpineSelection.resolve(saved, in: publication, revision: "kf8-edition")!
+        let restored = try EBookSpineSelection.resolve(saved, in: publication, revision: "kf8-edition")!
         precondition(restored.text == expected && restored.bounds?[.start] == start && restored.bounds?[.end] == end)
         var damaged = saved
         damaged.epubRangeEnd?.kf8Source = .init(originalByte: endSource.originalByte + 1, fragmentID: endSource.fragmentID,
                                                byteInPart: endSource.byteInPart + 1)
-        let mismatched = try ReaderEPUBSpineSelection.resolve(damaged, in: publication, revision: "kf8-edition")
+        let mismatched = try EBookSpineSelection.resolve(damaged, in: publication, revision: "kf8-edition")
         precondition(mismatched == nil)
         print("Native KF8 cross-chapter selection verified both original byte endpoints and the full excerpt")
     }
 
     private static func checkMOBIOfflineRestore(_ file: URL, root: URL, isLegacy: Bool) async throws {
         func publication(at url: URL) throws -> any ReaderReflowPublication {
-            if isLegacy { return try ReaderMOBI6Publication(file: ReaderKindleFile(file: url)) }
-            return try ReaderKF8ReflowPublication(file: url)
+            if isLegacy { return try MOBI6Publication(file: KindleFile(file: url)) }
+            return try KF8ReflowPublication(file: url)
         }
 
         let source = ReaderLibrary(root: root.appending(path: "Source"))
@@ -33319,9 +33319,9 @@ struct ReaderLibraryTests {
         let range = match.location..<(match.location + match.length)
         let point = range.lowerBound..<range.lowerBound
         let spineID = sourcePublication.spine[chapter.spineIndex].resource.id
-        let position = ReaderEPUBAnchor.location(in: chapter, range: point, revision: book.id, spineID: spineID,
+        let position = EBookAnchor.location(in: chapter, range: point, revision: book.id, spineID: spineID,
                                                    sectionCount: sourcePublication.spine.count)!
-        let selection = ReaderEPUBAnchor.location(in: chapter, range: range, revision: book.id, spineID: spineID,
+        let selection = EBookAnchor.location(in: chapter, range: range, revision: book.id, spineID: spineID,
                                                     sectionCount: sourcePublication.spine.count)!
         let bookmark = ReaderBookmark(bookID: book.id, location: selection, title: "Original paragraph")
         let mark = ReaderTextMark(bookID: book.id, location: selection, color: .blue, note: "Offline annotation")
@@ -33364,10 +33364,10 @@ struct ReaderLibraryTests {
         let parsed = try publication(at: restoredFile)
         let restoredChapter = try parsed.chapter(at: chapter.spineIndex)
         precondition(parsed.spine[restoredChapter.spineIndex].resource.id == spineID)
-        precondition(ReaderEPUBAnchor.resolve(restoredPosition, in: restoredChapter, revision: book.id) == point)
-        precondition(ReaderEPUBAnchor.resolve(restoredBookmark.location, in: restoredChapter, revision: book.id) == range)
-        precondition(ReaderEPUBAnchor.resolve(marks[0].location, in: restoredChapter, revision: book.id) == range)
-        let layout = try ReaderEPUBLayout(package: parsed, chapter: restoredChapter,
+        precondition(EBookAnchor.resolve(restoredPosition, in: restoredChapter, revision: book.id) == point)
+        precondition(EBookAnchor.resolve(restoredBookmark.location, in: restoredChapter, revision: book.id) == range)
+        precondition(EBookAnchor.resolve(marks[0].location, in: restoredChapter, revision: book.id) == range)
+        let layout = try EBookLayout(package: parsed, chapter: restoredChapter,
             configuration: .init(viewport: CGSize(width: 410, height: 460), appearance: .init(textSize: 150, columns: .single)))
         let page = layout.pageIndex(forLogicalOffset: point.lowerBound)!
         precondition(layout.visibleText(onPage: page).contains(phrase))
@@ -33398,19 +33398,19 @@ struct ReaderLibraryTests {
             validIDs.insert(book.id)
             let managed = try await library.file(for: book)
             if variant == "old" {
-                let native = try ReaderMOBI6Publication(file: ReaderKindleFile(file: managed))
+                let native = try MOBI6Publication(file: KindleFile(file: managed))
                 let chapters = try native.spine.indices.map { try native.chapter(at: $0) }
                 let content = chapters.filter { $0.text.string.contains("中文与 English 排版样本。") }
                 precondition(content.count == 1)
                 guard let image = content[0].elements.compactMap(\.image).first, image.path.hasPrefix("recindex:"),
                       let asset = try native.data(for: image) else { preconditionFailure("Missing native MOBI6 illustration") }
                 precondition(CGImageSourceCreateWithData(asset as CFData, nil) != nil)
-                let layout = try ReaderEPUBLayout(package: native, chapter: content[0],
+                let layout = try EBookLayout(package: native, chapter: content[0],
                     configuration: .init(viewport: .init(width: 430, height: 510), appearance: .init(columns: .single)))
                 precondition(layout.pages.indices.contains { layout.visibleText(onPage: $0).contains("中文与 English") })
             } else {
-                let native = try ReaderKF8Publication(file: ReaderKindleFile(file: managed))
-                let reflow = try ReaderKF8ReflowPublication(file: managed)
+                let native = try KF8Publication(file: KindleFile(file: managed))
+                let reflow = try KF8ReflowPublication(file: managed)
                 var images: [String] = []
                 for index in native.sections.indices {
                     let document = try native.chapter(at: index).markup()
@@ -33422,7 +33422,7 @@ struct ReaderLibraryTests {
                 precondition(images.count == 1)
                 let resource = try native.resource(for: images[0])
                 precondition(resource.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) } != nil)
-                let image = ReaderEPUBReference(path: images[0])
+                let image = EBookReference(path: images[0])
                 let reflowResource = try reflow.data(for: image)
                 precondition(reflowResource == resource)
                 do {
@@ -33525,7 +33525,7 @@ struct ReaderLibraryTests {
         let next = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Next</title></head><body>Continuation</body></html>"
         let file = try makeEPUB(in: root, name: "Grouped Outline", chapterMarkup: chapter, notesMarkup: next,
                                 notesLinear: true, navigationLists: lists)
-        let native = try ReaderEPUBPackage(file: file).navigation()
+        let native = try EPUBPackage(file: file).navigation()
         precondition(native.contents.first?.title == "Part One" && native.contents.first?.target == nil)
         precondition(native.contents.first?.children.map(\.title) == ["Chapter", "Chapter"])
         precondition(native.contents.first?.children.last?.target?.fragment == "second")
@@ -33801,7 +33801,7 @@ struct ReaderLibraryTests {
         precondition(edition.file.fingerprint == book.id)
 
         // Resolve the exact pre-upgrade anchor with the native chapter and native selection geometry.
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let first = try publication.chapter(at: 0)
         let second = try publication.chapter(at: 1)
         let spineID = publication.spine[1].resource.id
@@ -33826,7 +33826,7 @@ struct ReaderLibraryTests {
         precondition(unrelated.reflowRange(in: second, revision: book.id, spineID: spineID) == nil)
         let mismatched = ReaderAICitationTarget(label: "Wrong digest", anchor: .web(anchor), text: "Changed quote.")
         precondition(mismatched.reflowRange(in: second, revision: book.id, spineID: spineID) == nil)
-        let placed = try ReaderEPUBLayout(package: publication, chapter: second,
+        let placed = try EBookLayout(package: publication, chapter: second,
                                          configuration: .init(viewport: .init(width: 600, height: 800), appearance: .init()))
         let page = placed.pageIndex(forLogicalOffset: nativeRange.lowerBound)!
         precondition(!placed.selectionRects(for: nativeRange, onPage: page).isEmpty)
@@ -34002,7 +34002,7 @@ struct ReaderLibraryTests {
         try await restored.selectEdition(nil, for: selected)
         let switched = try await restored.snapshot().books.first { $0.id == kindle.id }
         precondition(switched?.epubRevisionID == nil && switched?.preferredEditionID == kindle.id)
-        let native = try ReaderEPUBPackage(file: restoredURL)
+        let native = try EPUBPackage(file: restoredURL)
         let chapter = try native.chapter(at: 0)
         let cited = ReaderAICurrentText.reflow(in: chapter, within: 0..<chapter.text.length, at: 0,
                                               revision: edition.file.fingerprint, spineID: native.spine[0].resource.id,
@@ -34026,7 +34026,7 @@ struct ReaderLibraryTests {
         precondition(reopened.source == .book(newEdition.generation, revision: newEdition.id.lowercased()))
         let reopenedFile = try await restored.file(for: newEdition)
         try await ReaderLibrary.verifyCitedBookFile(reopenedFile, identity: historical.file)
-        let reopenedPackage = try ReaderEPUBPackage(file: reopenedFile)
+        let reopenedPackage = try EPUBPackage(file: reopenedFile)
         let reopenedChapter = try reopenedPackage.chapter(at: 0)
         precondition(reference.target.reflowRange(in: reopenedChapter, revision: newEdition.file.fingerprint,
                                                  requiringExactAnchor: true) != nil)
@@ -34104,7 +34104,7 @@ struct ReaderLibraryTests {
     }
 
     private static func checkContinuousChapterFrames(in root: URL) throws {
-        let spine = ReaderEPUBContinuousSpine(linear: [0, 1, 3, 4, 5, 7])
+        let spine = EBookContinuousSpine(linear: [0, 1, 3, 4, 5, 7])
         precondition(spine.window(around: 0) == [0, 1, 3])
         precondition(spine.window(around: 7) == [4, 5, 7])
         let window = spine.window(around: 3)
@@ -34123,13 +34123,13 @@ struct ReaderLibraryTests {
         precondition(spine.contiguous(in: shortChapterViewport, around: 0, available: [0, 1, 3, 5]) == [0, 1, 3])
 
         let viewport = CGSize(width: 500, height: 620)
-        for (rule, mode) in [("", ReaderEPUBWritingMode.horizontal), ("writing-mode: vertical-rl", .verticalRightToLeft),
+        for (rule, mode) in [("", EBookWritingMode.horizontal), ("writing-mode: vertical-rl", .verticalRightToLeft),
                              ("writing-mode: vertical-lr", .verticalLeftToRight)] {
             let file = try makeEPUB(in: root, name: "Continuous Tails \(mode)",
                                     chapterMarkup: "<html><body style='\(rule)'><p>始於初章。</p><p>相接於下一章。</p></body></html>")
-            let package = try ReaderEPUBPackage(file: file)
+            let package = try EPUBPackage(file: file)
             let chapter = try package.chapter(at: 0)
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                                               configuration: .init(viewport: viewport, appearance: .init(flow: .scrolled)))
             precondition(layout.writingMode == mode && layout.pages.count == 1)
             let progressPages = layout.progressPages()
@@ -34184,17 +34184,17 @@ struct ReaderLibraryTests {
               <a href="#inset"><rect id="inset" x="220" y="110" width="100" height="70" fill="darkgreen"/></a>
             </svg>
             """, fixedLayout: true, coverInSpine: true, svgChapter: true)
-        let publication = try ReaderEPUBPackage(file: artwork)
+        let publication = try EPUBPackage(file: artwork)
         for section in publication.spine.indices {
             let chapter = try publication.chapter(at: section)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: viewport, appearance: .init(flow: .scrolled, fixedZoom: zoom)))
                 let paper = layout.fixedPageBounds(onPage: 0)!
                 let canvas = layout.pages[0].size
                 let anchor = ReaderPagePoint(x: 0.42, y: 0.56)
                 let point = CGPoint(x: paper.minX + anchor.x * paper.width, y: paper.minY + anchor.y * paper.height)
-                for mode in [ReaderEPUBWritingMode.horizontal, .verticalLeftToRight, .verticalRightToLeft] {
+                for mode in [EBookWritingMode.horizontal, .verticalLeftToRight, .verticalRightToLeft] {
                     let crop = layout.continuousFrame(onPage: 0, mode: mode)
                     let expected: CGFloat
                     // Keep the author's interior margins, and remove only the inset around the paper in the scroll axis.
@@ -34260,8 +34260,8 @@ struct ReaderLibraryTests {
         let bytes = Data("""
         <html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>甲🙂乙&amp;丙<!--gap--><![CDATA[丁]]><em>戊</em>己</p></body></html>
         """.utf8)
-        let root = try ReaderEPUBMarkup.readChapter(bytes, mediaType: "application/xhtml+xml")
-        let lexical = try ReaderKF8TextSource.read(bodyIn: root, bytes: bytes, encoding: .utf8)
+        let root = try EBookMarkup.readChapter(bytes, mediaType: "application/xhtml+xml")
+        let lexical = try KF8TextSource.read(bodyIn: root, bytes: bytes, encoding: .utf8)
         let path = [4, 2, 1]
         let thirdCharacter = bytes.range(of: Data("乙".utf8))!.lowerBound
         let ampersand = bytes.range(of: Data("&amp;".utf8))!
@@ -34278,23 +34278,23 @@ struct ReaderLibraryTests {
 
         let authored = "<html><head></head><body><p>café&copy; &#128512;</p></body></html>"
         let cp1252 = authored.data(using: .windowsCP1252)!
-        let html = try ReaderEPUBMarkup.readChapter(Data(authored.utf8), mediaType: "text/html")
-        let windows = try ReaderKF8TextSource.read(bodyIn: html, bytes: cp1252, encoding: .windows1252)
+        let html = try EBookMarkup.readChapter(Data(authored.utf8), mediaType: "text/html")
+        let windows = try KF8TextSource.read(bodyIn: html, bytes: cp1252, encoding: .windows1252)
         precondition(windows?.byte(at: .init(path: path, offset: 3), affinity: .after) == cp1252.firstIndex(of: 233))
         let numericEntity = cp1252.range(of: Data("&#128512;".utf8))!
         precondition(windows?.point(at: numericEntity.upperBound, affinity: .before)?.offset == 8)
         var different = bytes
         different[ampersand.lowerBound] = 65
-        let mismatch = try ReaderKF8TextSource.read(bodyIn: root, bytes: different, encoding: .utf8)
+        let mismatch = try KF8TextSource.read(bodyIn: root, bytes: different, encoding: .utf8)
         precondition(mismatch == nil)
         print("KF8 UTF-16 byte mapping passed for astral characters, entities, markup gaps, CDATA and Windows-1252")
     }
 
     @MainActor
     private static func checkNativeKF8Footnote(_ url: URL) async throws {
-        let file = try ReaderKindleFile(file: url)
-        let book = try ReaderKF8Publication(file: file)
-        let publication = try ReaderKF8ReflowPublication(file: url)
+        let file = try KindleFile(file: url)
+        let book = try KF8Publication(file: file)
+        let publication = try KF8ReflowPublication(file: url)
         for index in book.sections.indices {
             let document = try book.chapter(at: index).markup()
             guard let href = document.firstDescendant(where: { $0.name == "a" && $0.label == "Note one" })?.attributes["href"] else {
@@ -34325,42 +34325,42 @@ struct ReaderLibraryTests {
                 preconditionFailure("The Core Text chapter could not locate the Kindle footnote")
             }
             precondition(range.contains(offset))
-            let location = ReaderEPUBAnchor.location(in: note, range: offset..<offset, revision: "kindle",
+            let location = EBookAnchor.location(in: note, range: offset..<offset, revision: "kindle",
                                                      spineID: publication.spine[target.section].resource.id,
                                                      sectionCount: publication.spine.count)!
-            let restored = ReaderEPUBAnchor.resolve(location, in: note, revision: "kindle")
+            let restored = EBookAnchor.resolve(location, in: note, revision: "kindle")
             precondition(location.spineID?.hasPrefix("kf8:1:0:") == true && restored == offset..<offset)
             let expectedText = chapter.bytes.range(of: Data("The exact footnote target.".utf8))!
             let expectedStart = book.source(at: .init(section: target.section, byte: expectedText.lowerBound))
             precondition(expectedStart?.fragmentID != nil && location.kf8Source?.start == expectedStart && location.kf8Source?.end == nil)
             let longRange = (range.lowerBound - 10_000)..<(range.upperBound + 6_000)
-            let annotation = ReaderEPUBAnchor.location(in: note, range: longRange, revision: "kindle",
+            let annotation = EBookAnchor.location(in: note, range: longRange, revision: "kindle",
                                                        spineID: location.spineID!, sectionCount: publication.spine.count)!
             precondition(annotation.kf8Source?.start.fragmentID != nil && annotation.kf8Source?.end?.fragmentID != nil)
             precondition(annotation.kf8Source?.start.fragmentID != annotation.kf8Source?.end?.fragmentID)
             var restoredAnnotation = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(annotation))
             precondition(restoredAnnotation == annotation)
             restoredAnnotation.selector = nil
-            precondition(ReaderEPUBAnchor.resolve(restoredAnnotation, in: note, revision: "kindle") == longRange)
+            precondition(EBookAnchor.resolve(restoredAnnotation, in: note, revision: "kindle") == longRange)
             var unsupported = location
             unsupported.kf8Source?.version = 2
             unsupported.selector = nil
-            precondition(ReaderEPUBAnchor.resolve(unsupported, in: note, revision: "kindle") == offset..<offset)
+            precondition(EBookAnchor.resolve(unsupported, in: note, revision: "kindle") == offset..<offset)
             let repeated = (note.text.string as NSString).range(of: "A paragraph set before the reference.")
             let repeatedRange = repeated.location..<NSMaxRange(repeated)
-            var ambiguous = ReaderEPUBAnchor.location(in: note, range: repeatedRange, revision: "kindle",
+            var ambiguous = EBookAnchor.location(in: note, range: repeatedRange, revision: "kindle",
                                                       spineID: location.spineID!, sectionCount: publication.spine.count)!
             ambiguous.prefix = nil
             ambiguous.suffix = nil
-            precondition(ambiguous.kf8Source != nil && ReaderEPUBAnchor.resolve(ambiguous, in: note, revision: "kindle") == repeatedRange)
+            precondition(ambiguous.kf8Source != nil && EBookAnchor.resolve(ambiguous, in: note, revision: "kindle") == repeatedRange)
             ambiguous.kf8Source?.version = 2
-            precondition(ReaderEPUBAnchor.resolve(ambiguous, in: note, revision: "kindle") == nil)
+            precondition(EBookAnchor.resolve(ambiguous, in: note, revision: "kindle") == nil)
             try await checkKF8StoredAnchors(file: url, section: target.section, position: location, annotation: annotation,
                                             expectedPoint: offset..<offset, expectedSelection: longRange)
             for (width, textSize) in [(420.0, 100), (680.0, 160)] {
                 var appearance = ReaderWebAppearance(columns: .single)
                 appearance.textSize = textSize
-                let layout = try ReaderEPUBLayout(package: publication, chapter: note,
+                let layout = try EBookLayout(package: publication, chapter: note,
                     configuration: .init(viewport: .init(width: width, height: 530), appearance: appearance))
                 let page = layout.pageIndex(forLogicalOffset: offset)!
                 precondition(layout.visibleText(onPage: page).contains("The exact footnote target."))
@@ -34374,16 +34374,16 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
-    private static func checkNativeKF8FootnoteHistory(file: URL, publication: ReaderKF8ReflowPublication,
-                                                       origin: ReaderEPUBChapter, reference: ReaderEPUBChapter.Element,
-                                                       target: ReaderEPUBChapter, offset: Int) async throws {
+    private static func checkNativeKF8FootnoteHistory(file: URL, publication: KF8ReflowPublication,
+                                                       origin: EBookChapter, reference: EBookChapter.Element,
+                                                       target: EBookChapter, offset: Int) async throws {
         let root = file.deletingLastPathComponent().appending(path: "Native KF8 History Library")
         let library = ReaderLibrary(root: root)
         let book = try await library.importBook(from: file)
         let initialOffset = reference.range.lowerBound
-        let initial = ReaderEPUBAnchor.location(in: origin, range: initialOffset..<initialOffset, revision: book.id,
+        let initial = EBookAnchor.location(in: origin, range: initialOffset..<initialOffset, revision: book.id,
             spineID: publication.spine[origin.spineIndex].resource.id, sectionCount: publication.spine.count)!
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         var writes: [ReaderLocation] = []
         let viewport = CGSize(width: 420, height: 540)
@@ -34455,9 +34455,9 @@ struct ReaderLibraryTests {
         let replicaMarks = try await replica.textMarks(for: book.id)
         precondition(replicaBook.books.first?.location == savedPosition && replicaBook.bookmarks == [bookmark])
         precondition(replicaMarks == [mark])
-        let received = try ReaderKF8ReflowPublication(file: receivedFile).chapter(at: section)
-        precondition(ReaderEPUBAnchor.resolve(replicaBook.bookmarks[0].location, in: received, revision: book.id) == expectedPoint)
-        precondition(ReaderEPUBAnchor.resolve(replicaMarks[0].location, in: received, revision: book.id) == expectedSelection)
+        let received = try KF8ReflowPublication(file: receivedFile).chapter(at: section)
+        precondition(EBookAnchor.resolve(replicaBook.bookmarks[0].location, in: received, revision: book.id) == expectedPoint)
+        precondition(EBookAnchor.resolve(replicaMarks[0].location, in: received, revision: book.id) == expectedSelection)
         print("KF8 source endpoints survived SQLite storage, catalog replication and opening the received original")
     }
 
@@ -34541,12 +34541,12 @@ struct ReaderLibraryTests {
               let selector = fields["selector"], let quote = fields["quote"] else {
             preconditionFailure("The legacy Kindle reader did not produce a saved position")
         }
-        let publication = try ReaderKF8ReflowPublication(file: file)
+        let publication = try KF8ReflowPublication(file: file)
         let chapter = try publication.chapter(at: index)
         let fingerprint = SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
         let savedMark = ReaderLocation(selector: selector, resource: path, selectorVersion: 1,
                                        publicationRevision: fingerprint, quote: quote)
-        let range = ReaderEPUBAnchor.resolve(savedMark, in: chapter, revision: fingerprint)
+        let range = EBookAnchor.resolve(savedMark, in: chapter, revision: fingerprint)
         let citation = ReaderAICitationTarget(label: "Legacy KF8", anchor: .web(savedMark), text: quote)
         let cited = citation.reflowRange(in: chapter, revision: fingerprint, spineID: publication.spine[index].resource.id)
         precondition(cited != nil && cited == range, "The native KF8 reader did not resolve the old citation")
@@ -34554,7 +34554,7 @@ struct ReaderLibraryTests {
         var savedViewport = savedMark
         savedViewport.sectionProgression = 0.5
         savedViewport.selector = nil
-        let point = ReaderEPUBAnchor.resolve(savedViewport, in: chapter, revision: fingerprint)
+        let point = EBookAnchor.resolve(savedViewport, in: chapter, revision: fingerprint)
         precondition(point?.lowerBound == range?.lowerBound && point?.isEmpty == true)
         print("Legacy WebKit KF8 bookmark and quote-only viewport restored in the native chapter")
     }
@@ -34755,11 +34755,11 @@ struct ReaderLibraryTests {
             """
             let file = try makeEPUB(in: root, name: "Native Ruby Search \(mode)", chapterMarkup: markup)
             let book = try await library.importBook(from: file)
-            let package = try ReaderEPUBPackage(file: file)
+            let package = try EPUBPackage(file: file)
             let chapter = try package.chapter(at: 0)
             let oldIndex = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub, textVersion: 3)
             let index = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub,
-                                             textVersion: ReaderEPUBChapter.searchTextVersion)
+                                             textVersion: EBookChapter.searchTextVersion)
             try await library.indexSearchUnit(0, passages: [chapter.text.string], in: oldIndex)
             let existing = try await library.indexedSearchUnits(for: index)
             precondition(existing.isEmpty)
@@ -34774,7 +34774,7 @@ struct ReaderLibraryTests {
             var appearance = ReaderWebAppearance(columns: .single)
             for size in [100, 140] {
                 appearance.textSize = size
-                let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                let layout = try EBookLayout(package: package, chapter: chapter,
                     configuration: .init(viewport: CGSize(width: 340, height: 360), appearance: appearance))
                 for (offset, id) in ["first", "second"].enumerated() {
                     guard case .ruby(let match) = chapter.searchTarget(for: partial[offset]),
@@ -34827,7 +34827,7 @@ struct ReaderLibraryTests {
                 <body><p>Some introductory note text.</p><p id="chapter-note">Here is the chapter note.</p></body></html>
                 """, notesLinear: true, fixedLayout: fixed)
             let book = try await library.importBook(from: file)
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             session.setViewport(viewport)
             var locations: [ReaderLocation] = []
@@ -34837,7 +34837,7 @@ struct ReaderLibraryTests {
             let layout = session.layout!
             let chapter = layout.chapter
             for offset in 0...chapter.text.length {
-                for affinity in [ReaderEPUBAffinity.before, .after] {
+                for affinity in [EBookAffinity.before, .after] {
                     let character = affinity == .before ? offset - 1 : offset
                     let expected = chapter.elements.last { $0.link != nil && $0.range.contains(character) }?.link
                     precondition(chapter.link(at: offset, affinity: affinity) == expected)
@@ -34900,7 +34900,7 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkNativeEPUBAccessibleGraphicLinks(in root: URL) async throws {
         let external = URL(string: "https://example.test/plate")!
-        let target = ReaderEPUBChapter.Link.book(.init(path: "notes.xhtml", fragment: "figure-note"))
+        let target = EBookChapter.Link.book(.init(path: "notes.xhtml", fragment: "figure-note"))
         let viewport = CGSize(width: 640, height: 540)
         let library = ReaderLibrary(root: root.appending(path: "Accessible illustrations library"))
         for fixed in [false, true] {
@@ -34914,7 +34914,7 @@ struct ReaderLibraryTests {
                 <body><p id="figure-note">Here is the illustrated note.</p></body></html>
                 """, notesLinear: true, fixedLayout: fixed)
             let book = try await library.importBook(from: file)
-            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            let session = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { session.stop() }
             session.setViewport(viewport)
             var locations: [ReaderLocation] = []
@@ -34972,10 +34972,10 @@ struct ReaderLibraryTests {
             <h2>\(heading)</h2><p>\(prose)</p><h2>終わり</h2><p>おしまい。</p></body></html>
             """
             let file = try makeEPUB(in: root, name: "Paragraph accessibility \(mode)", chapterMarkup: markup)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             for size in [100, 155] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: CGSize(width: 270, height: 280), appearance: .init(textSize: size, columns: .single)))
                 let blocks = layout.pages.indices.flatMap { index in
                     let viewport = CGRect(origin: .zero, size: layout.pages[index].size)
@@ -35033,7 +35033,7 @@ struct ReaderLibraryTests {
             </body></html>
             """
             let file = try makeEPUB(in: root, name: "Grouped ruby \(mode) \(fixed)", chapterMarkup: markup, fixedLayout: fixed)
-            let package = try ReaderEPUBPackage(file: file)
+            let package = try EPUBPackage(file: file)
             let chapter = try package.chapter(at: 0)
             let passages = chapter.searchPassages()
             precondition(passages == ["甲京都市乙漢字丙", "日本語丁重い戊"] + expected.map(\.reading),
@@ -35041,14 +35041,14 @@ struct ReaderLibraryTests {
             let book = try await library.importBook(from: file)
             let oldIndex = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub, textVersion: 11)
             let index = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub,
-                                             textVersion: ReaderEPUBChapter.searchTextVersion)
+                                             textVersion: EBookChapter.searchTextVersion)
             try await library.indexSearchUnit(0, passages: [chapter.text.string, "きょう"], in: oldIndex)
             let oldUnits = try await library.indexedSearchUnits(for: index)
             precondition(oldUnits.isEmpty)
             try await library.indexSearchUnit(0, passages: passages, in: index)
             let bodyHits = try await library.searchIndexedText("京都市", in: index, unit: nil, limit: 8)
             precondition(bodyHits.count == 1)
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 370, height: 420), appearance: .init(columns: .single)))
             for (reading, id, base) in expected {
                 let hits = try await library.searchIndexedText(ReaderSearchText.normalize(reading), in: index, unit: nil, limit: 8)
@@ -35081,12 +35081,12 @@ struct ReaderLibraryTests {
             <p>\(sentence)</p>\(filler)<p>甲<ruby>重<rt>chóng</rt></ruby>乙<ruby>重<rt>zhòng</rt></ruby>丙。</p></body></html>
             """
             let file = try makeEPUB(in: root, name: "Ruby speech \(mode)", chapterMarkup: markup)
-            let book = try ReaderEPUBPackage(file: file)
+            let book = try EPUBPackage(file: file)
             let chapter = try book.chapter(at: 0)
             let expected = chapter.text.string.replacingOccurrences(of: "先東京再日本語末。", with: spoken)
                 .replacingOccurrences(of: "甲重乙重丙。", with: "甲重 (chóng)乙重 (zhòng)丙。")
             for size in [100, 155] {
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                let layout = try EBookLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: CGSize(width: 265, height: 275), appearance: .init(textSize: size, columns: .single)))
                 precondition(layout.pages.count > 1)
                 let labels = layout.pages.indices.map { layout.accessibilityText(onPage: $0) }.joined()
@@ -35103,10 +35103,10 @@ struct ReaderLibraryTests {
         <p style="position:absolute;left:35px;top:240px;width:280px">終頁</p></body></html>
         """
         let fixedFile = try makeEPUB(in: root, name: "Fixed ruby speech", chapterMarkup: fixedMarkup, fixedLayout: true)
-        let fixedBook = try ReaderEPUBPackage(file: fixedFile)
+        let fixedBook = try EPUBPackage(file: fixedFile)
         let fixedChapter = try fixedBook.chapter(at: 0)
-        let configuration = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 340, height: 380), appearance: .init(columns: .single))
-        let fixed = try ReaderEPUBLayout(package: fixedBook, chapter: fixedChapter, configuration: configuration)
+        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 340, height: 380), appearance: .init(columns: .single))
+        let fixed = try EBookLayout(package: fixedBook, chapter: fixedChapter, configuration: configuration)
         precondition(fixed.accessibilityText(onPage: 0) == "\(spoken)\nDiagram\n終頁")
         precondition(fixed.visibleText(onPage: 0) == fixedChapter.text.string)
 
@@ -35116,9 +35116,9 @@ struct ReaderLibraryTests {
         <tbody><tr><td id="reading">\(sentence)</td></tr>\(rows)</tbody></table></body></html>
         """
         let tableFile = try makeEPUB(in: root, name: "Table ruby speech", chapterMarkup: tableMarkup)
-        let tableBook = try ReaderEPUBPackage(file: tableFile)
+        let tableBook = try EPUBPackage(file: tableFile)
         let tableChapter = try tableBook.chapter(at: 0)
-        let table = try ReaderEPUBLayout(package: tableBook, chapter: tableChapter, configuration: configuration)
+        let table = try EBookLayout(package: tableBook, chapter: tableChapter, configuration: configuration)
         let tablePages = table.pages.indices.filter { table.pages[$0].table != nil }
         precondition(tablePages.count > 1 && table.pages[tablePages[1]].table!.fragment.cells.contains(where: \.repeatHeading))
         let labels = tablePages.map { table.accessibilityText(onPage: $0) }.joined(separator: " ")
@@ -35126,7 +35126,7 @@ struct ReaderLibraryTests {
         let cells = tablePages.flatMap { table.pages[$0].table!.fragment.cells.filter { $0.source.id == "reading" } }
         precondition(cells.map { table.tableCellText($0) }.joined(separator: " ").contains(spoken))
         let reading = tableChapter.rubyReadings.first { $0.text.string == "にほんご" }!
-        let match = ReaderEPUBChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
+        let match = EBookChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
         let index = table.pageIndex(forLogicalOffset: reading.base.lowerBound)!
         let rect = table.rubySearchRects(for: match, onPage: index).first!
         let hit = table.tableHit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
@@ -35328,19 +35328,19 @@ struct ReaderLibraryTests {
         let svg = try makeEPUB(in: root, name: "Embedded SVG image", chapterMarkup: markup,
             stylesheet: ".accent { fill: yellow !important; }", stylesheetPath: "art/foreign.css",
             fixedLayout: true, svgChapter: true, svgImages: [imagePath: graphic, "art/responsive.svg": responsive])
-        let native = await ReaderEPUBSession.canOpenNative(file: svg, format: .epub)
+        let native = await EBookSession.canOpenNative(file: svg, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: svg)
+        let book = try EPUBPackage(file: svg)
         let chapter = try book.chapter(at: 0)
-        let expectedLink = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+        let expectedLink = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
         precondition(chapter.searchPassages() == ["Packaged vector image"])
         let paper = [255, 244, 192]
         let red = [255, 0, 0]
         let blue = [0, 0, 255]
         let amber = [235, 181, 41]
-        func render(_ chapter: ReaderEPUBChapter, in book: ReaderEPUBPackage, size: CGSize,
-                    zoom: ReaderWebAppearance.FixedZoom) throws -> (ReaderEPUBLayout, CGContext) {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+        func render(_ chapter: EBookChapter, in book: EPUBPackage, size: CGSize,
+                    zoom: ReaderWebAppearance.FixedZoom) throws -> (EBookLayout, CGContext) {
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: size, appearance: .init(fixedZoom: zoom)))
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
             layout.draw(page: 0, in: bitmap)
@@ -35383,7 +35383,7 @@ struct ReaderLibraryTests {
         """
         let html = try makeEPUB(in: root, name: "XHTML embedded SVG image", chapterMarkup: xhtml,
                                fixedLayout: true, svgImages: [imagePath: graphic])
-        let htmlBook = try ReaderEPUBPackage(file: html)
+        let htmlBook = try EPUBPackage(file: html)
         let htmlChapter = try htmlBook.chapter(at: 0)
         let (layout, bitmap) = try render(htmlChapter, in: htmlBook, size: .init(width: 460, height: 320), zoom: .actualSize)
         check(bitmap, .init(x: 25, y: 20), paper)
@@ -35399,9 +35399,9 @@ struct ReaderLibraryTests {
         """
         let filteredFile = try makeEPUB(in: root, name: "Embedded SVG with Gaussian filter", chapterMarkup: xhtml,
                                         fixedLayout: true, svgImages: [imagePath: filtered])
-        let opensFiltered = await ReaderEPUBSession.canOpenNative(file: filteredFile, format: .epub)
+        let opensFiltered = await EBookSession.canOpenNative(file: filteredFile, format: .epub)
         precondition(opensFiltered)
-        let filteredBook = try ReaderEPUBPackage(file: filteredFile)
+        let filteredBook = try EPUBPackage(file: filteredFile)
         let filteredChapter = try filteredBook.chapter(at: 0)
         let (_, filteredBitmap) = try render(filteredChapter, in: filteredBook, size: .init(width: 460, height: 320), zoom: .actualSize)
         check(filteredBitmap, .init(x: 100, y: 50), red)
@@ -35410,7 +35410,7 @@ struct ReaderLibraryTests {
                                                          with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"invalid\"/>")
         let compatibility = try makeEPUB(in: root, name: "Embedded SVG with unsupported filter", chapterMarkup: xhtml,
                                          fixedLayout: true, svgImages: [imagePath: unsupported])
-        let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
+        let usesNative = await EBookSession.canOpenNative(file: compatibility, format: .epub)
         precondition(!usesNative)
         print("Embedded native SVG preserved viewport fitting, transparent paint, masks, image previews, host links and static resource isolation")
     }
@@ -35437,16 +35437,16 @@ struct ReaderLibraryTests {
         let percent = "data:image/png," + red.map { String(format: "%%%02X", $0) }.joined()
         let wrapped = "DATA:IMAGE/PNG;BASE64," + body.trimmingCharacters(in: CharacterSet(charactersIn: "="))
             .replacingOccurrences(of: "+", with: "%2B").replacingOccurrences(of: "/", with: "%2F") + "%0A"
-        let ref = ReaderEPUBReference(inlineImageURL: encoded)!
-        precondition(ref.inlineImage?.bytes == red && ref == ReaderEPUBReference(inlineImageURL: wrapped))
-        precondition(ref == ReaderEPUBReference(inlineImageURL: percent))
-        precondition(ReaderEPUBReference(href: encoded, from: "chapter.svg") == nil)
-        precondition(ReaderEPUBReference(href: "cover.png", from: ref.path) == nil)
-        precondition(ReaderEPUBReference(inlineImageURL: "data:image/png,%FF%00%A") == nil)
-        precondition(ReaderEPUBReference(inlineImageURL: "data:image/png;base64,AP*9") == nil)
-        precondition(ReaderEPUBReference(inlineImageURL: "data:text/html,abc") == nil)
-        let oversized = String(repeating: "a", count: ReaderEPUBReference.InlineImage.Format.svg.byteLimit + 1)
-        precondition(ReaderEPUBReference(inlineImageURL: "data:image/svg+xml," + oversized) == nil)
+        let ref = EBookReference(inlineImageURL: encoded)!
+        precondition(ref.inlineImage?.bytes == red && ref == EBookReference(inlineImageURL: wrapped))
+        precondition(ref == EBookReference(inlineImageURL: percent))
+        precondition(EBookReference(href: encoded, from: "chapter.svg") == nil)
+        precondition(EBookReference(href: "cover.png", from: ref.path) == nil)
+        precondition(EBookReference(inlineImageURL: "data:image/png,%FF%00%A") == nil)
+        precondition(EBookReference(inlineImageURL: "data:image/png;base64,AP*9") == nil)
+        precondition(EBookReference(inlineImageURL: "data:text/html,abc") == nil)
+        let oversized = String(repeating: "a", count: EBookReference.InlineImage.Format.svg.byteLimit + 1)
+        precondition(EBookReference(inlineImageURL: "data:image/svg+xml," + oversized) == nil)
 
         let art = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 50">
@@ -35496,23 +35496,23 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native inline image URLs", chapterMarkup: svg, additionalChapters: [html],
                                 stylesheet: style, fixedLayout: true, svgChapter: true)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let artwork = try package.chapter(at: 0)
         precondition(!artwork.text.string.contains("Artwork only"))
         precondition(artwork.elements.allSatisfy { $0.link != .web(URL(string: "data:text/html,%3Cp%3EInvalid%3C%2Fp%3E")!) })
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 495, height: 335),
+            let configuration = EBookLayout.Configuration(viewport: .init(width: 495, height: 335),
                                                                 appearance: .init(fixedZoom: zoom))
-            func draw(_ index: Int) throws -> (ReaderEPUBLayout, CGPoint, CGFloat, CGContext) {
-                let layout = try ReaderEPUBLayout(package: package, chapter: package.chapter(at: index), configuration: configuration)
+            func draw(_ index: Int) throws -> (EBookLayout, CGPoint, CGFloat, CGContext) {
+                let layout = try EBookLayout(package: package, chapter: package.chapter(at: index), configuration: configuration)
                 let frame = layout.fixedPageBounds(onPage: 0)!
                 let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
                 layout.draw(page: 0, in: image)
                 return (layout, frame.origin, frame.width / 600, image)
             }
-            func color(_ drawing: (ReaderEPUBLayout, CGPoint, CGFloat, CGContext), _ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+            func color(_ drawing: (EBookLayout, CGPoint, CGFloat, CGContext), _ x: CGFloat, _ y: CGFloat) -> [UInt8] {
                 let (_, origin, scale, image) = drawing
                 let column = Int(origin.x + x * scale)
                 let row = Int(origin.y + y * scale)
@@ -35533,7 +35533,7 @@ struct ReaderLibraryTests {
             precondition(color(first, 275, 60) == red)
             precondition(color(first, 436, 55) == red)
             precondition(color(first, 514, 55) == green, "A data SVG should not resolve relative archive paths")
-            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+            let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml"))
             precondition(layout.graphicalLink(at: project(60, 60), onPage: 0) == target)
             precondition(layout.graphicalLink(at: project(60, 30), onPage: 0) == nil)
             precondition(layout.graphicalLink(at: project(50, 318), onPage: 0) == nil)
@@ -35553,12 +35553,12 @@ struct ReaderLibraryTests {
         let kindleRoot = root.appending(path: "Inline Kindle images")
         try FileManager.default.createDirectory(at: kindleRoot, withIntermediateDirectories: true)
         func checkKindle(_ file: URL, format: ReaderFormat) async throws {
-            let native = await ReaderEPUBSession.canOpenNative(file: file, format: format)
+            let native = await EBookSession.canOpenNative(file: file, format: format)
             precondition(native)
-            let book = try ReaderEPUBPackage.openReflow(file: file, format: format)
+            let book = try EPUBPackage.openReflow(file: file, format: format)
             let chapter = try book.chapter(at: 0)
             precondition(chapter.elements.compactMap(\.image).contains(ref))
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 640, height: 480), appearance: .init(fixedZoom: .actualSize)))
             let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
             layout.draw(page: 0, in: image)
@@ -35645,15 +35645,15 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native fixed image placement", chapterMarkup: svg, additionalChapters: [html],
                                 stylesheet: stylesheet, fixedLayout: true, svgChapter: true, coverImage: bitmap,
                                 svgImages: ["panel.svg": panel])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 510, height: 355),
+            let configuration = EBookLayout.Configuration(viewport: .init(width: 510, height: 355),
                                                                 appearance: .init(fixedZoom: zoom))
             for index in book.spine.indices {
                 let chapter = try book.chapter(at: index)
-                let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: configuration)
+                let layout = try EBookLayout(package: book, chapter: chapter, configuration: configuration)
                 let frame = layout.fixedPageBounds(onPage: 0)!
                 let scale = frame.width / 600
                 func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -35668,7 +35668,7 @@ struct ReaderLibraryTests {
                     let actual = (0..<3).map { pixels[offset + $0] }
                     precondition(actual == expected, "Page \(index + 1) at \(x), \(y): \(actual), expected \(expected)")
                     if let link {
-                        let target = ReaderEPUBChapter.Link.book(.init(path: index == 0 ? "chapter-2.xhtml" : "chapter.svg"))
+                        let target = EBookChapter.Link.book(.init(path: index == 0 ? "chapter-2.xhtml" : "chapter.svg"))
                         precondition(layout.graphicalLink(at: point, onPage: 0) == (link ? target : nil),
                                      "Unexpected link on page \(index + 1) at \(x), \(y)")
                         precondition((layout.imagePreview(at: point, onPage: 0) != nil) == link,
@@ -35798,12 +35798,12 @@ struct ReaderLibraryTests {
         })
         let file = try makeEPUB(in: root, name: "Native fixed XHTML stacking", chapterMarkup: html,
                                 additionalChapters: destinations, fixedLayout: true, svgImages: swatches)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 510, height: 375), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
@@ -35815,7 +35815,7 @@ struct ReaderLibraryTests {
                 let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == color, "Unexpected paint at \(x), \(y): \(actual), expected \(color)")
-                let link = target.map { ReaderEPUBChapter.Link.book(.init(path: "chapter-\($0).xhtml")) }
+                let link = target.map { EBookChapter.Link.book(.init(path: "chapter-\($0).xhtml")) }
                 precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Unexpected link at \(x), \(y)")
             }
             let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255]
@@ -35885,13 +35885,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Native SVG image views", chapterMarkup: dashboard,
                                 additionalChapters: [destination], fixedLayout: true, svgImages: ["atlas.svg": atlas])
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native, "A named SVG view must be accepted in the normal reader")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0], white: [UInt8] = [255, 255, 255]
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 540, height: 315), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
@@ -35936,11 +35936,11 @@ struct ReaderLibraryTests {
             <html><body><p>Atlas views</p><figure><img src="atlas.svg#harbour"/><img src="atlas.svg#strip"/>
             <img src="atlas.svg#harbour"/></figure></body></html>
             """, svgImages: ["atlas.svg": atlas])
-        let flowing = try ReaderEPUBPackage(file: reflow)
+        let flowing = try EPUBPackage(file: reflow)
         let flowChapter = try flowing.chapter(at: 0)
-        let references = ReaderEPUBLayout.reflowImages(in: flowChapter)
+        let references = EBookLayout.reflowImages(in: flowChapter)
         precondition(references.map(\.fragment) == ["harbour", "strip"])
-        let measured = try ReaderEPUBLayout.measureImages(references, in: flowing)
+        let measured = try EBookLayout.measureImages(references, in: flowing)
         precondition(measured[.init(path: "atlas.svg", fragment: "harbour")] == .measured(.init(width: 100, height: 100)))
         precondition(measured[.init(path: "atlas.svg", fragment: "strip")] == .measured(.init(width: 300, height: 60)))
         print("Native SVG named and explicit image views painted independently, kept links and previews, and measured by reference")
@@ -35949,14 +35949,14 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkNativeSVGPathRecovery(in root: URL) async throws {
         for source in ["M10,10,,20,20", "M,10,10L20,20", "M10,10 L20,20,", "M10,10 L20,20 @ M0,0", "M10,10L5e,20"] {
-            precondition(ReaderEPUBFixedPage.path(source) == nil)
+            precondition(EBookFixedPage.path(source) == nil)
         }
-        let numbers = ReaderEPUBFixedPage.path("M.5.6 L2e1+4e0 30-3 L4. 2.")!
+        let numbers = EBookFixedPage.path("M.5.6 L2e1+4e0 30-3 L4. 2.")!
         precondition(numbers.currentPoint == CGPoint(x: 4, y: 2))
         precondition(numbers.boundingBoxOfPath == CGRect(x: 0.5, y: -3, width: 29.5, height: 7))
-        let packedArc = ReaderEPUBFixedPage.path("M2 8a10 6 0 0119-4")!
+        let packedArc = EBookFixedPage.path("M2 8a10 6 0 0119-4")!
         precondition(abs(packedArc.currentPoint.x - 21) < 0.001 && abs(packedArc.currentPoint.y - 4) < 0.001)
-        precondition(ReaderEPUBFixedPage.path(String(repeating: " ", count: 256 * 1024 + 1)) == nil)
+        precondition(EBookFixedPage.path(String(repeating: " ", count: 256 * 1024 + 1)) == nil)
 
         let artwork = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 350">
@@ -36000,22 +36000,22 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG path recovery", chapterMarkup: artwork,
                                 additionalChapters: [destination], fixedLayout: true, svgChapter: true,
                                 svgImages: ["art.svg": external])
-        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opens = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opens, "An SVG syntax error must not invalidate a fixed-layout book")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0]
         let white: [UInt8] = [255, 255, 255], magenta: [UInt8] = [255, 0, 255]
-        let destinationLink = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        let destinationLink = EBookChapter.Link.book(.init(path: "chapter-2.xhtml"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 480, height: 300), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 560
             let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
-            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: ReaderEPUBChapter.Link? = nil) {
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: EBookChapter.Link? = nil) {
                 let point = CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
                 let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
@@ -36101,22 +36101,22 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native CSS SVG paths", chapterMarkup: artwork, additionalChapters: [destination],
                                 stylesheet: stylesheet, stylesheetPath: "styles/geometry.css", fixedLayout: true,
                                 svgImages: ["art.svg": external])
-        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opens = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opens)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0]
         let white: [UInt8] = [255, 255, 255], magenta: [UInt8] = [255, 0, 255], cyan: [UInt8] = [0, 255, 255]
-        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 528, height: 330), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 640
             let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
-            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: ReaderEPUBChapter.Link? = nil) {
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: EBookChapter.Link? = nil) {
                 let point = CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
                 let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
@@ -36218,11 +36218,11 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native fixed object artwork", chapterMarkup: artwork,
                                 additionalChapters: [destination], fixedLayout: true, coverImage: bitmapURL,
                                 svgImages: ["art.svg": sprites, "unsupported.svg": unsupported, "damaged.svg": "Not an image."])
-        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opens = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opens, "Inactive fallback or a broken optional object must not invalidate a fixed-layout book")
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let reference = ReaderEPUBReference(path: "art.svg", fragment: "green")
+        let reference = EBookReference(path: "art.svg", fragment: "green")
         for id in ["primary", "nested", "embedded"] {
             precondition(chapter.element(withFragment: id)?.image == reference)
         }
@@ -36232,9 +36232,9 @@ struct ReaderLibraryTests {
         let selector = chapter.selector(for: fallback)!
         let reparsed = try book.chapter(at: 0)
         precondition(reparsed.logicalRange(for: selector) == fallback)
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 510, height: 357), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
@@ -36244,7 +36244,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
             }
-            func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8], destination: ReaderEPUBChapter.Link? = nil) {
+            func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8], destination: EBookChapter.Link? = nil) {
                 let p = point(x, y)
                 let offset = Int(p.y) * context.bytesPerRow + Int(p.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
@@ -36337,15 +36337,15 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native SVG effect image views", chapterMarkup: artwork,
                                 additionalChapters: [destination], stylesheet: stylesheet, stylesheetPath: "styles/effects.css",
                                 fixedLayout: true, svgImages: ["sprite.svg": sprite])
-        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let opens = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(opens)
-        let book = try ReaderEPUBPackage(file: file)
+        let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
         let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0]
         let white: [UInt8] = [255, 255, 255], magenta: [UInt8] = [255, 0, 255], cyan: [UInt8] = [0, 255, 255]
-        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+            let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 510, height: 340), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
@@ -36419,13 +36419,13 @@ struct ReaderLibraryTests {
         """
         let file = try makeEPUB(in: root, name: "Nested SVG artwork", chapterMarkup: start, additionalChapters: [next],
                                fixedLayout: true, svgImages: ["art/composite.svg": composite, "art/sub/leaf.pic": leaf])
-        let package = try ReaderEPUBPackage(file: file)
+        let package = try EPUBPackage(file: file)
         let chapter = try package.chapter(at: 0)
-        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
         precondition(chapter.searchPassages() == ["Packaged artwork"])
-        let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 420, height: 340), appearance: .init(fixedZoom: .actualSize))
-        let layout = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
+        let config = EBookLayout.Configuration(viewport: CGSize(width: 420, height: 340), appearance: .init(fixedZoom: .actualSize))
+        let layout = try EBookLayout(package: package, chapter: chapter, configuration: config)
         let buffer = FormulaBitmap.make(size: layout.pages[0].size)
         layout.draw(page: 0, in: buffer)
         let artwork = CGPoint(x: 24, y: 56)
@@ -36458,7 +36458,7 @@ struct ReaderLibraryTests {
         }
         let library = ReaderLibrary(root: root.appending(path: "Nested SVG library"))
         let book = try await library.importBook(from: file)
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
         session.setViewport(config.viewport)
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: config.appearance,
@@ -39089,10 +39089,10 @@ struct ReaderLibraryTests {
                                 notesMarkup: "<html><body><p>The newer remote reading position.</p></body></html>", notesLinear: true)
         let origin = ReaderLibrary(root: root.appending(path: "Sender"))
         let book = try await origin.importBook(from: file)
-        let publication = try ReaderEPUBPackage(file: file)
+        let publication = try EPUBPackage(file: file)
         func position(in index: Int) throws -> ReaderLocation {
             let chapter = try publication.chapter(at: index)
-            return ReaderEPUBAnchor.location(in: chapter, range: 4..<4, revision: book.id,
+            return EBookAnchor.location(in: chapter, range: 4..<4, revision: book.id,
                                              spineID: publication.spine[index].resource.id,
                                              sectionCount: publication.spine.count)!
         }
@@ -39103,7 +39103,7 @@ struct ReaderLibraryTests {
         let existingBookmark = ReaderBookmark(bookID: book.id, location: first, title: "Visible before downloading")
         try await origin.addBookmark(existingBookmark)
         let firstChapter = try publication.chapter(at: 0)
-        let highlight = ReaderEPUBAnchor.location(in: firstChapter, range: 4..<12, revision: book.id,
+        let highlight = EBookAnchor.location(in: firstChapter, range: 4..<12, revision: book.id,
                                                    spineID: publication.spine[0].resource.id,
                                                    sectionCount: publication.spine.count)!
         var note = ReaderTextMark(bookID: book.id, location: highlight, color: .green, note: "Catalog note")
@@ -39151,9 +39151,9 @@ struct ReaderLibraryTests {
         let afterOpening = try await peer.readingPreview(for: book.id)
         precondition(afterOpening?.marks == [updatedNote])
         precondition(prepared.edition == nil)
-        let receivedPublication = try ReaderEPUBPackage(file: prepared.file)
+        let receivedPublication = try EPUBPackage(file: prepared.file)
         let receivedChapter = try receivedPublication.chapter(at: 1)
-        precondition(ReaderEPUBAnchor.resolve(prepared.book.location!, in: receivedChapter, revision: book.id) == 4..<4)
+        precondition(EBookAnchor.resolve(prepared.book.location!, in: receivedChapter, revision: book.id) == 4..<4)
 
         do {
             _ = try await peer.prepareReading(book.id) { target, _ in
@@ -39555,7 +39555,7 @@ struct ReaderLibraryTests {
             let prepared = try await direct.library.prepareReading(direct.book.id) { book, _ in
                 try await direct.library.originalForReading(book)
             } validatePublication: { file, format in
-                try await ReaderEPUBSession.validateNative(file: file, format: format)
+                try await EBookSession.validateNative(file: file, format: format)
             }
             precondition(prepared.book.format == format && prepared.file.standardizedFileURL == file.standardizedFileURL)
         }
@@ -39688,9 +39688,9 @@ struct ReaderLibraryTests {
         let stillDirect = try await direct.library.readingState(for: imported.id)!
         precondition(stillDirect.bookmarks.count == 2 && stillDirect.book.pdfRevisionID == result.revision.id)
         let ebook = try await ReaderLibrary.openDirect(ReaderImportSource(epub), storage: storage)
-        let chapter = try ReaderEPUBPackage(file: epub).chapter(at: 0)
+        let chapter = try EPUBPackage(file: epub).chapter(at: 0)
         let range = chapter.text.paragraphs.first!
-        let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: ebook.book.id,
+        let anchor = EBookAnchor.location(in: chapter, range: range, revision: ebook.book.id,
                                               spineID: "chapter", sectionCount: 1)!
         let highlight = ReaderTextMark(bookID: ebook.book.id, location: anchor, color: .yellow)
         try await ebook.library.saveTextMark(highlight)
@@ -39704,8 +39704,8 @@ struct ReaderLibraryTests {
         let sourceBytes = try Data(contentsOf: epub)
         precondition(fromDisk == sourceBytes && importedEPUB.deletingLastPathComponent().lastPathComponent == "Inbox")
         precondition(highlights.map(\.id) == [highlight.id])
-        let importedChapter = try ReaderEPUBPackage(file: importedEPUB).chapter(at: 0)
-        precondition(ReaderEPUBAnchor.resolve(highlights[0].location, in: importedChapter, revision: ebook.book.id) == range)
+        let importedChapter = try EPUBPackage(file: importedEPUB).chapter(at: 0)
+        precondition(EBookAnchor.resolve(highlights[0].location, in: importedChapter, revision: ebook.book.id) == range)
         print("PASS independent PDF notes on the same page and EPUB Inbox import with highlight")
         print("PASS direct history rollback, stale original, deleted bookmark, generation remap and source retention")
         print("PASS direct history fingerprint, version isolation, two positions, independent bookmarks, PDF revision, in-place import and retry")
@@ -41057,8 +41057,8 @@ extension ReaderLibraryTests {
         let broken = blocks.first { $0.source.contains("Broken") }!
         precondition(broken.issue?.contains("引用") == true && broken.structure?.references == nil)
         let location = try await source.location(for: linked)
-        let chapter = try ReaderEPUBPackage.openReflow(file: source.url, format: .epub).chapter(at: 0)
-        let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: source.document.fingerprint)!
+        let chapter = try EPUBPackage.openReflow(file: source.url, format: .epub).chapter(at: 0)
+        let range = EBookAnchor.resolve(location, in: chapter, revision: source.document.fingerprint)!
         precondition((chapter.text.string as NSString).substring(with: NSRange(range)) == linked.source)
         var incorrect = linked
         incorrect.structure = .init(kind: .paragraph, offset: 0)

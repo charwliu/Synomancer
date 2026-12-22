@@ -355,7 +355,7 @@
 
 | 设计范围 | 已有入口及证据 | 尚缺或待验收 |
 | --- | --- | --- |
-| §1–7 阅读与同步 | ReaderLibrary、ReaderBookFolder、ReaderCloudSession、ReaderPDFEditing、ReaderEPUBLayout | 关联书架为只读。缺可写目录、Inbox、分类发布及中断恢复、旧书分批迁移。第 7 节的双端与触控板验收仍需实测 |
+| §1–7 阅读与同步 | ReaderLibrary、ReaderBookFolder、ReaderCloudSession、ReaderPDFEditing、EBookLayout | 关联书架为只读。缺可写目录、Inbox、分类发布及中断恢复、旧书分批迁移。第 7 节的双端与触控板验收仍需实测 |
 | §8–9 笔记与单来源问答 | ReaderPersonalNotesView、ReaderMarkdownWorkspace、ReaderGitHubNotes、ReaderBookAIPanel、ReaderAICitation | 已有修订、摘录与引文。历史修订乱序到达、离线追加及公式同步仍需双端验收 |
 | §10 阅读到写作 | ReaderExcerptSaveView、ReaderNoteGraph、ReaderPersonalNote | 缺阅读记录模板、笔记收件箱、共享 PARA、主题对照、带版本出处的组稿和归档复用 |
 | §11 知识库 | ReaderDatabase 已有笔记搜索 | 缺知识库成员、权限过滤、多来源索引失效、范围问答和导出。笔记搜索不等于知识库 |

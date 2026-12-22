@@ -6670,7 +6670,7 @@ actor ReaderLibrary {
             try checkCancellation()
             try ReaderBookFolder.validateFile(url)
             if entry.format == .epub {
-                return ReaderEPUBImport.readCoverPreview(in: try ReaderEPUBPackage(file: url))
+                return EPUBImport.readCoverPreview(in: try EPUBPackage(file: url))
             }
             guard let document = PDFDocument(url: url), !document.isEncrypted, !document.isLocked,
                   document.allowsCopying else { return nil }
@@ -7607,11 +7607,11 @@ extension ReaderLibrary {
                     target = citation
                     quote = part.text
                 } else {
-                    let publication = try ReaderEPUBPackage.openReflow(file: file.url, format: file.document.format)
+                    let publication = try EPUBPackage.openReflow(file: file.url, format: file.document.format)
                     guard publication.spine.indices.contains(index) else { throw unavailable }
                     let chapter = try publication.chapter(at: index)
                     guard case .body(let range) = chapter.searchTarget(for: hit),
-                          let location = ReaderEPUBAnchor.location(in: chapter, range: range, revision: fingerprint,
+                          let location = EBookAnchor.location(in: chapter, range: range, revision: fingerprint,
                               spineID: publication.spine[index].resource.id, sectionCount: publication.spine.count) else { throw unavailable }
                     quote = (chapter.text.string as NSString).substring(with: NSRange(range))
                     target = .init(label: "章节 \(row.unit) · 段落 \(row.paragraph)", anchor: .reflow(location), text: quote)
@@ -7628,7 +7628,7 @@ extension ReaderLibrary {
                 let pages = file.pages ?? ReaderPDFAnchor.originalPages(count: pdf.pageCount)
                 passage = ReaderAIPDFCitation.currentPage(in: pdf, index: index, fingerprint: fingerprint, pageIDs: pages)
             case .epub:
-                let package = try ReaderEPUBPackage(file: file.url)
+                let package = try EPUBPackage(file: file.url)
                 guard package.spine.indices.contains(index) else { throw unavailable }
                 let chapter = try package.chapter(at: index)
                 guard chapter.text.paragraphs.indices.contains(row.paragraph - 1) else { throw unavailable }
@@ -7904,7 +7904,7 @@ extension ReaderLibrary {
             guard let pdf = PDFDocument(url: source.url) else { throw ReaderFailure.missingBook }
             total = pdf.pageCount
         } else {
-            let package = try ReaderEPUBPackage.openReflow(file: source.url, format: source.document.format)
+            let package = try EPUBPackage.openReflow(file: source.url, format: source.document.format)
             publication = package
             total = package.spine.count
         }
@@ -8167,8 +8167,8 @@ extension ReaderLibrary {
         if format == .pdf {
             guard let pdf = PDFDocument(url: url), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying else { throw missing }
         } else {
-            doc.textVersion = ReaderEPUBChapter.searchTextVersion
-            doc.languagePreferences = ReaderEPUBChapterBuilder.preferredSVGLanguages
+            doc.textVersion = EBookChapter.searchTextVersion
+            doc.languagePreferences = EBookChapterBuilder.preferredSVGLanguages
         }
         return (doc, book, url, pages, stamp, identity)
     }
@@ -8462,7 +8462,7 @@ extension ReaderLibrary {
             case .ruby(let reading): range = reading.base
             case nil: throw missing
             }
-            guard let location = ReaderEPUBAnchor.location(in: chapter, range: range, revision: fingerprint,
+            guard let location = EBookAnchor.location(in: chapter, range: range, revision: fingerprint,
                 spineID: publication.spine[ref.unit].resource.id, sectionCount: publication.spine.count) else { throw missing }
             let target = ReaderAICitationTarget(label: ref.label, anchor: .reflow(location),
                 text: (chapter.text.string as NSString).substring(with: NSRange(range)))

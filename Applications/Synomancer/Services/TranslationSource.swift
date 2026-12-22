@@ -45,7 +45,7 @@ struct TranslationSource: Sendable {
             try await validate()
             return result
         }
-        let package = try ReaderEPUBPackage.openReflow(file: url, format: document.format)
+        let package = try EPUBPackage.openReflow(file: url, format: document.format)
         var result = BookTranslation.Catalog(units: package.spine.count)
         var paths = [String: Set<Int>]()
         for (i, item) in package.spine.enumerated() {
@@ -53,14 +53,14 @@ struct TranslationSource: Sendable {
                 if let ref { paths[ref.path, default: []].insert(i) }
             }
         }
-        var pending: [ReaderEPUBPackage.NavigationItem]
+        var pending: [EPUBPackage.NavigationItem]
         do { pending = try package.navigation().contents.reversed() }
         catch is CancellationError { throw CancellationError() }
         catch {
             result.unresolved.append("无法读取原书目录，已按阅读顺序核对。")
             pending = []
         }
-        var current: ReaderEPUBChapter?
+        var current: EBookChapter?
         while let entry = pending.popLast() {
             try Task.checkCancellation()
             pending.append(contentsOf: entry.children.reversed())
@@ -102,7 +102,7 @@ struct TranslationSource: Sendable {
             }
             result = location
         } else {
-            let package = try ReaderEPUBPackage.openReflow(file: url, format: document.format)
+            let package = try EPUBPackage.openReflow(file: url, format: document.format)
             guard package.spine.indices.contains(block.unit) else { throw ReaderFailure.externalBookChanged }
             let chapter = try package.chapter(at: block.unit)
             let text = chapter.text.string as NSString
@@ -110,7 +110,7 @@ struct TranslationSource: Sendable {
             let length = block.structure == nil ? 0 : (block.structure?.anchorLength ?? block.source.utf16.count)
             guard (0...text.length).contains(start), length <= text.length - start,
                   length == 0 || block.source.utf16.prefix(length).elementsEqual(text.substring(with: NSRange(location: start, length: length)).utf16),
-                  let anchor = ReaderEPUBAnchor.location(in: chapter, range: start..<(start + length),
+                  let anchor = EBookAnchor.location(in: chapter, range: start..<(start + length),
                     revision: document.fingerprint, spineID: package.spine[block.unit].resource.id,
                     sectionCount: package.spine.count) else { throw ReaderFailure.externalBookChanged }
             result = anchor
@@ -142,11 +142,11 @@ struct TranslationSource: Sendable {
                 try extraction.append(page, index: index, lines: lines, fingerprint: document.fingerprint)
             }
         } else {
-            let package = try ReaderEPUBPackage.openReflow(file: url, format: document.format)
+            let package = try EPUBPackage.openReflow(file: url, format: document.format)
             var extraction = TranslationExtraction()
             for index in package.spine.indices {
                 try Task.checkCancellation()
-                let chapter: ReaderEPUBChapter
+                let chapter: EBookChapter
                 do { chapter = try package.chapter(at: index) }
                 catch is CancellationError { throw CancellationError() }
                 catch { extraction.missing(index); continue }
@@ -180,7 +180,7 @@ private struct TranslationExtraction {
 
     private struct Link {
         let from: Int
-        let target: ReaderEPUBReference
+        let target: EBookReference
         let note: Bool
     }
     private var links = [Link]()
@@ -208,7 +208,7 @@ private struct TranslationExtraction {
 
     mutating func resolve(_ package: any ReaderReflowPublication) throws {
         var confirmed = Set<Int>()
-        var kindle: ReaderEPUBChapter?
+        var kindle: EBookChapter?
         for link in links {
             let path = link.target.path
             try Task.checkCancellation()
@@ -298,7 +298,7 @@ private struct TranslationExtraction {
     }
 
     // Reader offsets and NSString ranges both count UTF-16 code units.
-    mutating func append(_ chapter: ReaderEPUBChapter, unit: Int, package: any ReaderReflowPublication, epub: Bool) throws {
+    mutating func append(_ chapter: EBookChapter, unit: Int, package: any ReaderReflowPublication, epub: Bool) throws {
         let start = rows.count
         let text = chapter.text.string as NSString
         var boundaries: Set<Int> = [0, text.length]
@@ -309,7 +309,7 @@ private struct TranslationExtraction {
             objects[0] = [try image(page, package, layout: Layout(kind: .figure, offset: 0))]
         }
         var targets = [String: Int]()
-        var references = [(Int, ReaderEPUBReference, Bool)]()
+        var references = [(Int, EBookReference, Bool)]()
         var noteRanges = [Range<Int>]()
         var preformatted = [Range<Int>]()
         for element in chapter.elements {
@@ -445,7 +445,7 @@ private struct TranslationExtraction {
     private struct TableRow {
         let group: [Int]
         let head: Bool
-        var cells = [ReaderEPUBChapter.Element]()
+        var cells = [EBookChapter.Element]()
     }
 
     // Resolve occupied coordinates before changing any block. A malformed span
@@ -502,16 +502,16 @@ private struct TranslationExtraction {
         }
     }
 
-    private mutating func restoreTables(_ chapter: ReaderEPUBChapter, from start: Int) throws {
+    private mutating func restoreTables(_ chapter: EBookChapter, from start: Int) throws {
         let cells = Dictionary(grouping: (start..<rows.count).filter { rows[$0].structure?.kind == .tableCell },
                                by: { rows[$0].structure!.offset })
         guard chapter.elements.contains(where: { $0.name == "table" }) else { return }
-        var table: ReaderEPUBChapter.Element?
+        var table: EBookChapter.Element?
         var head: [Int]?
         var grid = [TableRow]()
         var unsupported = false
         var cursor = start
-        func finish(_ table: ReaderEPUBChapter.Element, blocks: inout [BookTranslation.Block]) {
+        func finish(_ table: EBookChapter.Element, blocks: inout [BookTranslation.Block]) {
             // Source order is monotonic. Visit each fallback block at most once.
             while cursor < blocks.count, (blocks[cursor].structure?.offset ?? 0) < table.range.lowerBound {
                 cursor += 1
@@ -564,7 +564,7 @@ private struct TranslationExtraction {
         if let table { finish(table, blocks: &rows) }
     }
 
-    private mutating func image(_ ref: ReaderEPUBReference?, _ package: any ReaderReflowPublication,
+    private mutating func image(_ ref: EBookReference?, _ package: any ReaderReflowPublication,
                                 layout: Layout) throws -> Layout {
         var result = layout
         result.warning = layout.kind == .equation ? "无法转换公式，请核对原式。" : "插图缺失或格式不支持，请检查原图。"
@@ -609,7 +609,7 @@ private struct TranslationExtraction {
     }
 }
 
-private extension ReaderEPUBMathExpression {
+private extension EBookMathExpression {
     var translationFormula: BookTranslation.Formula {
         switch self {
         case .token(let token, _): return .atom(token)

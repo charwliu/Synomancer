@@ -99,7 +99,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     }
 
     private var toolbarBackground: AnyShapeStyle {
-        if let ebookTheme { return AnyShapeStyle(Color(cgColor: ReaderEPUBTypography.background(ebookTheme))) }
+        if let ebookTheme { return AnyShapeStyle(Color(cgColor: EBookTypography.background(ebookTheme))) }
         return AnyShapeStyle(.background)
     }
 

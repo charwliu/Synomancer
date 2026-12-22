@@ -30,7 +30,7 @@ struct ReaderNativePerformance {
     private static var advancePDF: (() -> Void)?
     private nonisolated static let ocrStarted = DispatchSemaphore(value: 0)
 
-    static func didDraw(_ page: ReaderEPUBPageView) {
+    static func didDraw(_ page: EBookPageView) {
         let layout = ObjectIdentifier(page.layout)
         if page.layout.chapter.isFixedPage {
             guard imageLayout == layout else { return }
@@ -104,10 +104,10 @@ struct ReaderNativePerformance {
             }
             return
         }
-        guard await ReaderEPUBSession.canOpenNative(file: file, format: book.format) else {
+        guard await EBookSession.canOpenNative(file: file, format: book.format) else {
             throw InvalidRun(message: "Book cannot open in the native reader")
         }
-        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let session = EBookSession(library: library, readingLease: nil)
         let window = host(session.readingSurface(acceptsArrows: true, pageMode: true))
         defer { session.stop(); window.orderOut(nil) }
         var appearance = ReaderWebAppearance()
@@ -159,11 +159,11 @@ struct ReaderNativePerformance {
             else { throw InvalidRun(message: "The OCR fixture must be a 500-page scan without a text layer") }
         case "epub", "fixed-images":
             guard book.format == .epub else { throw InvalidRun(message: "Imported file is not EPUB") }
-            if branch == "fixed-images", try ReaderEPUBPackage(file: file).layout != "pre-paginated" {
+            if branch == "fixed-images", try EPUBPackage(file: file).layout != "pre-paginated" {
                 throw InvalidRun(message: "The image fixture is not a fixed-layout EPUB")
             }
         case "mobi6", "kf8":
-            let kindle = try ReaderKindleFile(file: file)
+            let kindle = try KindleFile(file: file)
             guard kindle.usesKF8 == (branch == "kf8"),
                   book.format == (file.pathExtension == "azw3" ? .azw3 : .mobi)
             else { throw InvalidRun(message: "Imported file does not match expected Kindle branch") }
@@ -258,13 +258,13 @@ struct ReaderNativePerformance {
         }
     }
 
-    private static func drawnCurrentPage(_ session: ReaderEPUBSession) -> Frame? {
+    private static func drawnCurrentPage(_ session: EBookSession) -> Frame? {
         guard session.ready, let layout = session.layout, let frame,
               frame.layout == ObjectIdentifier(layout), frame.page == session.pageIndex else { return nil }
         return frame
     }
 
-    private static func wait(_ session: ReaderEPUBSession? = nil, for label: String, until condition: () -> Bool) async throws {
+    private static func wait(_ session: EBookSession? = nil, for label: String, until condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(45)
         repeat {
             if let error = session?.error ?? session?.textIndex.error { throw InvalidRun(message: error) }

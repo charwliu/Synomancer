@@ -18,7 +18,7 @@ struct ReaderReflowBookView: View {
     let onPositionRestored: (() -> Void)?
     let onResume: ((UUID, ReaderLocation?, Bool) -> Void)?
     let previewMarks: [ReaderTextMark]
-    @State private var session: ReaderEPUBSession
+    @State private var session: EBookSession
     @Binding var sidebarSection: ReaderSidebarSection?
     @State private var query = ""
     @State private var submittedSearchQuery = ""
@@ -47,7 +47,7 @@ struct ReaderReflowBookView: View {
     #if os(macOS)
     @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
     #endif
-    init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: ReaderEPUBSession, edition: ReaderDerivedEPUB? = nil,
+    init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: EBookSession, edition: ReaderDerivedEPUB? = nil,
          sidebarSection: Binding<ReaderSidebarSection?>, previewMarks: [ReaderTextMark],
          initialPosition: ReaderLocation? = nil,
          onLocation: @escaping (ReaderLocation, Bool, Bool) -> Void, bookmarkPanel: ReaderBookmarkPanel? = nil,
@@ -336,8 +336,8 @@ struct ReaderReflowBookView: View {
         let footerOptionsWidth: CGFloat = hasIPadEPUBToolbar ? 0 : 48
         let position = canScrub ? session.ebookPosition : nil
         let theme = session.layout?.configuration.appearance.theme ?? appearance.theme
-        let paper = Color(cgColor: ReaderEPUBTypography.background(theme))
-        let footerInk = progressInFooter ? Color(cgColor: ReaderEPUBTypography.foreground(theme)) : nil
+        let paper = Color(cgColor: EBookTypography.background(theme))
+        let footerInk = progressInFooter ? Color(cgColor: EBookTypography.foreground(theme)) : nil
         return ZStack {
             session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance
                                        && !showingPublicationPanel,
@@ -742,7 +742,7 @@ struct ReaderReflowBookView: View {
         return toolbar
     }
 
-    private var pageBookmarks: ReaderEPUBPageBookmarks? {
+    private var pageBookmarks: EBookPageBookmarks? {
         #if os(macOS)
         let supportsPageBookmarks = editsDesktopBookmarks
         let showsUnmarked = true
@@ -828,7 +828,7 @@ struct ReaderReflowBookView: View {
         .sheet(isPresented: Binding(get: { editingNote && usesFullReader },
                                     set: { if !$0 { editingNote = false } })) {
             if let mark = noteTarget {
-                ReaderEPUBNoteEditor(mark: mark, theme: appearance.theme, note: $noteText, save: saveBookNote)
+                EBookNoteEditor(mark: mark, theme: appearance.theme, note: $noteText, save: saveBookNote)
                     .presentationSizing(.form)
                     .preferredColorScheme(appearance.theme == .dark ? .dark : .light)
             }
@@ -957,7 +957,7 @@ struct ReaderReflowBookView: View {
         if !usesFullReader { searchFocused = true }
     }
 
-    private func publicationSearchPanel(_ native: ReaderEPUBSession, close: @escaping () -> Void) -> some View {
+    private func publicationSearchPanel(_ native: EBookSession, close: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
             Text("Search Book")
                 .font(.title3.weight(.semibold))
@@ -1019,7 +1019,7 @@ struct ReaderReflowBookView: View {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(native.textIndex.matches) { hit in
-                                ReaderEPUBSearchHitRow(session: native, hit: hit) {
+                                EBookSearchHitRow(session: native, hit: hit) {
                                     searchFocused = false
                                     native.openSearchHit(hit)
                                     close()
@@ -1188,8 +1188,8 @@ struct ReaderReflowBookView: View {
 
 }
 
-private struct ReaderEPUBSearchHitRow: View {
-    let session: ReaderEPUBSession
+private struct EBookSearchHitRow: View {
+    let session: EBookSession
     let hit: ReaderSearchHit
     let open: () -> Void
     @State private var offset: Int?
@@ -1239,7 +1239,7 @@ private struct ReaderEPUBSearchHitRow: View {
     }
 }
 
-private struct ReaderEPUBNoteEditor: View {
+private struct EBookNoteEditor: View {
     let mark: ReaderTextMark
     let theme: ReaderWebAppearance.Theme
     @Binding var note: String
@@ -1247,7 +1247,7 @@ private struct ReaderEPUBNoteEditor: View {
     @FocusState private var editorFocused: Bool
 
     var body: some View {
-        let paper = Color(cgColor: ReaderEPUBTypography.background(theme))
+        let paper = Color(cgColor: EBookTypography.background(theme))
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 Text(mark.createdAt, format: .dateTime.hour().minute())

@@ -8,7 +8,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
     let scene: ReaderPageTurnScene?
     let windowTurn: Bool
     let canTurn: (Bool) -> Bool
-    let configureCommands: (((Bool, ReaderEPUBSession.TurnSource) -> Bool)?) -> Void
+    let configureCommands: (((Bool, EBookSession.TurnSource) -> Bool)?) -> Void
     let destination: (Bool) async -> ReaderPageTurnDestination?
 
     func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
@@ -114,14 +114,14 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             return bounds.intersects(convert(view.bounds, from: view))
         }
 
-        func turn(_ right: Bool, source: ReaderEPUBSession.TurnSource) -> Bool {
+        func turn(_ right: Bool, source: EBookSession.TurnSource) -> Bool {
             if grab != nil { return true }
             guard windowTurn, let scene, canTurn?(right) == true else { return false }
             let edge = CGPoint(x: right ? scene.paper.maxX : scene.paper.minX, y: scene.paper.maxY * 0.9)
             return begin(Grab(origin: edge, right: right), source: source)
         }
 
-        private func begin(_ candidate: Grab, source: ReaderEPUBSession.TurnSource?) -> Bool {
+        private func begin(_ candidate: Grab, source: EBookSession.TurnSource?) -> Bool {
             let command = source != nil
             guard let scene, let window, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return false }
             let scale = traitCollection.displayScale

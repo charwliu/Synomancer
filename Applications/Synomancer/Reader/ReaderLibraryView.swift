@@ -1021,7 +1021,7 @@ struct ReaderLibraryView: View {
             if let theme = request.theme {
                 excerpt
                     .presentationSizing(.fitted)
-                    .presentationBackground(Color(cgColor: ReaderEPUBTypography.background(theme)))
+                    .presentationBackground(Color(cgColor: EBookTypography.background(theme)))
                     .preferredColorScheme(theme == .dark ? .dark : .light)
             } else {
                 excerpt

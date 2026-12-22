@@ -42,7 +42,7 @@ struct BookCloudTests {
         for (file, archive) in zip(saved + [c], [first, second, third]) {
             let bytes = try Data(contentsOf: file)
             precondition(bytes == archive.archive)
-            let reader = try ReaderEPUBArchive(file: file)
+            let reader = try EPUBArchive(file: file)
             for (path, expected) in archive.package.files {
                 let decoded = try reader.data(for: path)
                 precondition(decoded == expected)

@@ -280,7 +280,7 @@ struct ReaderBookView: View {
         } else {
             previewMarks = []
         }
-        let session = ReaderEPUBSession(library: library, readingLease: readingLease)
+        let session = EBookSession(library: library, readingLease: readingLease)
         return ReaderReflowBookView(file: file, book: book, jump: jump, session: session, edition: edition,
                              sidebarSection: $reflowSidebar, previewMarks: previewMarks,
                              initialPosition: handoffStart ?? initialLocation, onLocation: { location, end, read in
@@ -428,7 +428,7 @@ struct ReaderBookView: View {
                 if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
                 return try await cloud.file(for: target, library: resolvedLibrary, account: expected)
             } validatePublication: { file, format in
-                try await ReaderEPUBSession.validateNative(file: file, format: format)
+                try await EBookSession.validateNative(file: file, format: format)
             } beforeOpening: { [positionWriter, positionKey] in
                 if keepOpen { await positionWriter.flush(bookID: positionKey) }
             }

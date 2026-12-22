@@ -932,15 +932,15 @@ private struct ReaderMarkdownTextView {
         return attachment
     }
 
-    private func mathAttachment(_ expression: ReaderEPUBMathExpression, font: PreviewFont, bold: Bool,
+    private func mathAttachment(_ expression: EBookMathExpression, font: PreviewFont, bold: Bool,
                                 displayFractions: Bool) -> NSTextAttachment {
         let textFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
         let color = colorScheme == .dark ? PreviewColor.white : PreviewColor.black
         let fonts = useComputerModern ? ReaderNoteMathFonts.bundled : nil
-        let tokenFont = fonts.map { faces -> ReaderEPUBMathLayout.TokenFont in
+        let tokenFont = fonts.map { faces -> EBookMathLayout.TokenFont in
             { text, style, size in faces.font(for: text, style: style, size: size, bold: bold) }
         }
-        let layout = ReaderEPUBMathLayout(expression, font: textFont, color: color.cgColor,
+        let layout = EBookMathLayout(expression, font: textFont, color: color.cgColor,
                                           display: displayFractions, tokenFont: tokenFont)
         let height = layout.ascent + layout.descent
         let scale = min(1, max(1, width - 38) / layout.width, 480 / height)
