@@ -1974,13 +1974,37 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     func changeReadingLayout(to mode: PDFDisplayMode, displaysAsBook: Bool? = nil, finished: @escaping () -> Void) {
+        #if os(macOS)
+        // A jump near the bottom of a page can leave the viewport center on the next page.
+        // Keep the confirmed page only while its reading point is still on screen.
+        let page = confirmedReadingPoint.flatMap { location -> PDFPage? in
+            guard location.page.document === document,
+                  let region = readingRegion(for: location.point, on: location.page),
+                  isReadingPageVisible(location.page, region: region) else { return nil }
+            return location.page
+        } ?? readingFocusPage
+        #else
         let page = readingFocusPage
+        #endif
         let anchor = page.flatMap { readingPagePoint(on: $0) }
+        #if os(macOS)
+        let previousPosition = anchor.flatMap { point in
+            page.map { convert(CGPoint(x: point.x, y: point.y), from: $0) }
+        }
+        #endif
         prepareNavigation {
             if let displaysAsBook, self.displaysAsBook != displaysAsBook { self.displaysAsBook = displaysAsBook }
             configureReadingLayout(mode)
         }
         refreshFit(preservingReadingPoint: false)
+        #if os(macOS)
+        if pendingRestore == nil, let page, let anchor, let previousPosition {
+            prepareNavigation {
+                layoutReadingViewport()
+                position(.init(page: page, point: CGPoint(x: anchor.x, y: anchor.y)), at: previousPosition)
+            }
+        }
+        #endif
         restoreReadingPoint(anchor, on: page, finished: finished)
     }
 

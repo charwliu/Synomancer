@@ -3762,11 +3762,11 @@ struct ReaderLibraryTests {
         try await checkPDFDestinationHistory(view, page: textPage, upper: upper, lower: lower, window: window)
         try await checkPDFBookmarkAndAnnotationAnchors(view, document: document, scanRegion: scanBox,
                                                       source: url, in: temporary)
+        try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
         if navigationOnly { return }
         try await checkPDFScrollPositionHandoff(source: url, in: temporary)
         try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
         try await checkPDFReadingEnd(source: url)
-        try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
         try await checkPDFFitPreservesReadingPoint()
         checkPDFSidebarPlacement()
         try await checkPDFZoomAndSidebarViewport()
