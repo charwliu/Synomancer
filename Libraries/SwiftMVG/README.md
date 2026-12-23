@@ -25,7 +25,7 @@ func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -
 }
 ```
 
-创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。已支持外部命令缓冲区，实际字体提取属于第三阶段，详见[设计说明](DESIGN.md)。
+创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。已支持外部命令缓冲区，可直接导出 Core Text 的实际字形，详见[设计说明](DESIGN.md)。
 
 ## 局部重放
 
@@ -67,7 +67,7 @@ func submitTile(_ prepared: PreparedScene, renderer: any MVGMetalRendering,
 
 宿主在提交后调用 `try await ticket.completion()`，确认成功且页面代次仍有效才发布结果。取消等待不代表 GPU 已完成。提交前若要放弃，调用任一票据的 `abandon()` 并丢弃整个命令缓冲区。同一缓冲区上的多个输出共用终态，每次编码独占一个名额。外部路径遇到争用立即返回 `resourceBusy`，溢出时需换新命令缓冲区重试。
 
-`automatic` 优先使用已定位的字形轮廓，只有资源没有轮廓时才请求字形位图。`outline` 可强制矢量路径。MSAA 下的文字面积覆盖层按目标倍率绘制，再按原像素合成。包内尚无系统字体提取器和常驻字形图集。
+`automatic` 优先使用已定位的字形轮廓，只有资源没有轮廓时才请求字形位图。`outline` 可强制矢量路径。MSAA 下的文字面积覆盖层按目标倍率绘制，再按原像素合成。
 
 ## 同步绘制示例
 
@@ -119,3 +119,25 @@ MVG_PNG="$PWD/.build/tiger.png" swift test -c release
 xcodebuild -scheme SwiftMVG -configuration Release -destination 'generic/platform=iOS' \
     -derivedDataPath "$PWD/.build/iOS" CODE_SIGNING_ALLOWED=NO build
 ```
+
+## Core Text 与字形图集
+
+每个文档复用一个 `CoreTextFontProvider`。在持有 CTLine 的线程提取字形，传入从行基线到页面的完整变换。下例使用向下为正的页面坐标，输入为单色正文。
+
+```swift
+import CoreText
+import SwiftMVG
+
+func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: CGRect,
+                baseline: CGPoint) throws -> DisplayList {
+    let transform = Matrix64(a: 1, b: 0, c: 0, d: -1, tx: baseline.x, ty: baseline.y)
+    let text = try fonts.makeLayoutAdapter().extract(line, lineToUser: transform)
+    let recorder = try MVGRecorder(bounds: bounds, resources: fonts)
+    for run in text.shaped.runs {
+        try recorder.drawGlyphs(run, paint: .solid(.black))
+    }
+    return try recorder.finish()
+}
+```
+
+对 CTFrame 使用 `extract(_:frameToUser:)`，返回的 run 已包含行原点。设置 `RenderOptions` 的 `textRasterization` 为 `.glyphAtlas` 可将轮廓覆盖率按像素相位缓存并由 Metal 批量绘制。使用上述字体资源时，`.nativeBitmap` 直接按目标位置调用 Core Text 绘制字形再送入图集。图集支持普通混合的纯色填充，单字含留边最多 1024 × 1024 像素。大倍率、描边或渐变文字使用轮廓路径。

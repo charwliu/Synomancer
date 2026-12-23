@@ -29,9 +29,10 @@ extension PageReplay {
             let i = indices?[offset] ?? offset
             let glyph = run.glyphs[i]
             let toUser = try run.placement(at: i)
-            if options.textRasterization != .nativeBitmap,
-               let outline = plan.outlines[GlyphKey(font: run.font, glyph: glyph)] {
-                guard !outline.path.isEmpty else { continue }
+            let path = plan.outlines[GlyphKey(font: run.font, glyph: glyph)]
+            // Spacing glyphs carry advance only, even in native bitmap mode.
+            if path?.path.isEmpty == true { continue }
+            if options.textRasterization != .nativeBitmap, let outline = path {
                 let shape = try outline.applying(toUser)
                 func draw(_ paint: Brush, stroke: Stroke64? = nil) throws {
                     try self.paint(shape, brush: paint, rule: .nonZero, stroke: stroke, state: state,

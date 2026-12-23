@@ -4,6 +4,7 @@ import Metal
 enum RasterSource: Sendable {
     case bitmap(CGImage, RGBA?)
     case text(Scene, [RasterSource])
+    case atlas(AtlasPage)
 }
 
 struct BitmapUpload: Sendable {
@@ -35,11 +36,13 @@ struct Surface: Sendable {
     let width, height: Int
     var upload: BitmapUpload?
     var floating = false
+    var renderTarget = false
 
     var descriptor: MTLTextureDescriptor {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? .rgba32Float : .rgba8Unorm,
                                                         width: width, height: height, mipmapped: false)
         d.usage = upload == nil ? [.shaderRead, .shaderWrite] : .shaderRead
+        if renderTarget { d.usage = [.shaderRead, .renderTarget] }
         d.storageMode = .shared
         return d
     }
@@ -78,9 +81,10 @@ private extension Scene.Draw {
 struct RasterPlan: Sendable {
     private(set) var surfaces = [Surface]()
     private(set) var batches = [RasterBatch]()
+    var atlases = [(page: AtlasPage, target: Int, source: Int)]()
     let output: Surface
 
-    init(_ page: PagePlan, options: RenderOptions, indexed: Bool?) throws {
+    init(_ page: PagePlan, options: RenderOptions, indexed: Bool?, atlas: GlyphAtlasCache) throws {
         let sample = options.sample
         output = Surface(width: sample.width, height: sample.height)
         // Large samples are subdivided before building any command streams.
@@ -94,7 +98,7 @@ struct RasterPlan: Sendable {
                                       region: part, background: options.background,
                                       antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                       textAntialiasing: options.textAntialiasing, priority: options.priority)
-            let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas))
+            let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas), atlas: atlas)
             try replay.record(page)
             try append(replay.scene, sources: replay.textures, aa: options.antialiasing,
                        target: -1, rect: .init(x: 0, y: y, width: part.width, height: part.height))
@@ -113,6 +117,10 @@ struct RasterPlan: Sendable {
             case .bitmap(let image, let tint):
                 surfaces.append(.init(width: image.width, height: image.height,
                                       upload: .init(image: image, tint: tint)))
+            case .atlas(let page):
+                surfaces.append(.init(width: Int(page.bounds.width), height: Int(page.bounds.height), renderTarget: true))
+                atlases.append((page, id, surfaces.count))
+                surfaces.append(.init(width: page.width, height: page.height))
             case .text(let text, let inputs):
                 surfaces.append(.init(width: rect.width, height: rect.height))
                 try append(text, sources: inputs, aa: .area, target: id, rect: local)

@@ -11,6 +11,26 @@ public enum VectorError: Error, Equatable {
 struct Pipelines {
     private var states: [String: MTLComputePipelineState] = [:]
     private var multisampleLibrary: MTLLibrary?
+    private var glyphLibrary: MTLLibrary?
+    private var glyphPipeline: MTLRenderPipelineState?
+
+    mutating func atlasState() throws -> MTLRenderPipelineState {
+        if let state = glyphPipeline { return state }
+        guard let library = glyphLibrary else { throw VectorError.missingKernel("glyph_atlas") }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = library.makeFunction(name: "glyph_vertex")
+        descriptor.fragmentFunction = library.makeFunction(name: "glyph_fragment")
+        let color = descriptor.colorAttachments[0]!
+        color.pixelFormat = .rgba8Unorm
+        color.isBlendingEnabled = true
+        color.sourceRGBBlendFactor = .one
+        color.sourceAlphaBlendFactor = .one
+        color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        let state = try library.device.makeRenderPipelineState(descriptor: descriptor)
+        glyphPipeline = state
+        return state
+    }
 
     // Avoid building the two additional pipeline states for area-only clients.
     mutating func state(for name: String) throws -> MTLComputePipelineState {
@@ -47,6 +67,7 @@ struct Pipelines {
         for file in files.sorted() where file.hasSuffix(".metal") {
             var seen = Set<String>()
             let library = try device.makeLibrary(source: expand(file, seen: &seen), options: nil)
+            if file == "glyph_atlas.metal" { glyphLibrary = library; continue }
             for name in library.functionNames {
                 if name.hasPrefix("fine_msaa") {
                     multisampleLibrary = library

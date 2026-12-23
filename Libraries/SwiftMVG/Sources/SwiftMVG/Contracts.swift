@@ -380,3 +380,240 @@ public protocol MVGMetalRendering: MVGRendering {
         commandBuffer: any MTLCommandBuffer
     ) throws -> EncodedRender
 }
+
+public struct FontDescriptor: Sendable {
+    public let family: String
+    public let face: String?
+    public let variations: [String: Double]
+
+    public init(
+        family: String, face: String?, variations: [String: Double]
+    ) {
+        self.family = family
+        self.face = face
+        self.variations = variations
+    }
+}
+
+public struct FontMetrics: Sendable {
+    public let unitsPerEm: Int
+    public let ascent: Double
+    public let descent: Double
+    public let leading: Double
+    public let capHeight: Double?
+    public let xHeight: Double?
+
+    public init(
+        unitsPerEm: Int, ascent: Double, descent: Double, leading: Double, capHeight: Double?,
+        xHeight: Double?
+    ) {
+        self.unitsPerEm = unitsPerEm
+        self.ascent = ascent
+        self.descent = descent
+        self.leading = leading
+        self.capHeight = capHeight
+        self.xHeight = xHeight
+    }
+}
+
+public protocol FontProvider: Sendable {
+    var scopeID: UUID { get }
+    func register(data: Data, faceIndex: Int) throws -> FontID
+    func resolve(_ descriptor: FontDescriptor) throws -> FontID
+    func metrics(for font: FontID) throws -> FontMetrics
+}
+
+public protocol StyledText: Sendable {
+    var string: String { get }
+    var spans: [TextSpan] { get }
+    var attachments: [InlineObject] { get }
+}
+
+public struct TextSpan: Sendable {
+    public let sourceUTF16: Range<Int>
+    public let preferredFonts: [FontID]
+    public let fontSize: Double
+    public let language: String?
+    public let script: String?
+    public let rightToLeft: Bool?
+    public let features: [String: Int]
+
+    public init(
+        sourceUTF16: Range<Int>, preferredFonts: [FontID], fontSize: Double, language: String?,
+        script: String?, rightToLeft: Bool?, features: [String: Int]
+    ) {
+        self.sourceUTF16 = sourceUTF16
+        self.preferredFonts = preferredFonts
+        self.fontSize = fontSize
+        self.language = language
+        self.script = script
+        self.rightToLeft = rightToLeft
+        self.features = features
+    }
+}
+
+public struct GlyphCluster: Sendable {
+    public let sourceUTF16: Range<Int>
+    public let runID: UUID
+    public let glyphRange: Range<Int>
+
+    public init(
+        sourceUTF16: Range<Int>, runID: UUID, glyphRange: Range<Int>
+    ) {
+        self.sourceUTF16 = sourceUTF16
+        self.runID = runID
+        self.glyphRange = glyphRange
+    }
+}
+
+public enum CaretAffinity: Sendable { case upstream, downstream }
+
+public struct CaretStop: Sendable {
+    public let sourceUTF16: Int
+    public let position: Point64
+    public let affinity: CaretAffinity
+
+    public init(
+        sourceUTF16: Int, position: Point64, affinity: CaretAffinity
+    ) {
+        self.sourceUTF16 = sourceUTF16
+        self.position = position
+        self.affinity = affinity
+    }
+}
+
+public struct ShapedText: Sendable {
+    public let runs: [GlyphRun]
+    public let clusters: [GlyphCluster]
+    public let caretStops: [CaretStop]
+
+    public init(
+        runs: [GlyphRun], clusters: [GlyphCluster], caretStops: [CaretStop]
+    ) {
+        self.runs = runs
+        self.clusters = clusters
+        self.caretStops = caretStops
+    }
+}
+
+public enum LineBreakMode: Sendable { case word, character, clip }
+public enum TextAlignment: Sendable { case leading, trailing, center, justified }
+
+public struct LayoutConstraints: Sendable {
+    public let bounds: CGRect
+    public let orientation: TextOrientation
+    public let alignment: TextAlignment
+    public let lineBreak: LineBreakMode
+    public let firstLineIndent: Double
+    public let lineSpacing: Double
+    public let paragraphBefore: Double
+    public let paragraphAfter: Double
+
+    public init(
+        bounds: CGRect, orientation: TextOrientation, alignment: TextAlignment,
+        lineBreak: LineBreakMode, firstLineIndent: Double, lineSpacing: Double,
+        paragraphBefore: Double, paragraphAfter: Double
+    ) {
+        self.bounds = bounds
+        self.orientation = orientation
+        self.alignment = alignment
+        self.lineBreak = lineBreak
+        self.firstLineIndent = firstLineIndent
+        self.lineSpacing = lineSpacing
+        self.paragraphBefore = paragraphBefore
+        self.paragraphAfter = paragraphAfter
+    }
+}
+
+public struct InlineObject: Sendable {
+    public let id: UUID
+    public let sourceUTF16: Range<Int>
+    public let advance: Double
+    public let ascent: Double
+    public let descent: Double
+    public let baselineOffset: Double
+
+    public init(
+        id: UUID, sourceUTF16: Range<Int>, advance: Double, ascent: Double, descent: Double,
+        baselineOffset: Double
+    ) {
+        self.id = id
+        self.sourceUTF16 = sourceUTF16
+        self.advance = advance
+        self.ascent = ascent
+        self.descent = descent
+        self.baselineOffset = baselineOffset
+    }
+}
+
+public struct PlacedInlineObject: Sendable {
+    public let object: InlineObject
+    public let bounds: CGRect
+
+    public init(
+        object: InlineObject, bounds: CGRect
+    ) {
+        self.object = object
+        self.bounds = bounds
+    }
+}
+
+public struct TextLine: Sendable {
+    public let sourceUTF16: Range<Int>
+    public let baseline: Point64
+    public let ascent: Double
+    public let descent: Double
+    public let leading: Double
+    public let typographicBounds: CGRect
+    public let inkBounds: CGRect
+    public let shaped: ShapedText
+    public let attachments: [PlacedInlineObject]
+
+    public init(
+        sourceUTF16: Range<Int>, baseline: Point64, ascent: Double, descent: Double,
+        leading: Double, typographicBounds: CGRect, inkBounds: CGRect, shaped: ShapedText,
+        attachments: [PlacedInlineObject]
+    ) {
+        self.sourceUTF16 = sourceUTF16
+        self.baseline = baseline
+        self.ascent = ascent
+        self.descent = descent
+        self.leading = leading
+        self.typographicBounds = typographicBounds
+        self.inkBounds = inkBounds
+        self.shaped = shaped
+        self.attachments = attachments
+    }
+}
+
+public struct TextFrame: Sendable {
+    public let lines: [TextLine]
+    public let consumedUTF16: Range<Int>
+
+    public init(
+        lines: [TextLine], consumedUTF16: Range<Int>
+    ) {
+        self.lines = lines
+        self.consumedUTF16 = consumedUTF16
+    }
+}
+
+public protocol TextShaper: Sendable {
+    func shape(_ text: any StyledText, orientation: TextOrientation) throws -> ShapedText
+}
+
+public protocol TextLayoutEngine: Sendable {
+    func layout(_ text: any StyledText, constraints: LayoutConstraints) throws -> TextFrame
+}
+
+import CoreText
+
+public protocol CoreTextLayoutAdapter {
+    func extract(_ line: CTLine, lineToUser: Matrix64) throws -> TextLine
+    func extract(_ frame: CTFrame, frameToUser: Matrix64) throws -> TextFrame
+}
+
+public protocol CoreTextFontBridge: FontProvider, MVGResources {
+    func fontID(for actualFont: CTFont) throws -> FontID
+    func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter
+}

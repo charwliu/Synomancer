@@ -54,6 +54,8 @@ final class PageReplay {
     let options: RenderOptions
     let canvas: CGRect
     let indexed: Bool
+    let atlasCache: GlyphAtlasCache
+    var atlasBuilder: AtlasBuilder?
     var scene: Scene
     var textures: [RasterSource] = []
     private struct TextureKey: Hashable {
@@ -67,7 +69,8 @@ final class PageReplay {
     private var slots: [TextureKey: (CGImage, Int)] = [:]
     private var bitmaps: [BitmapKey: CGImage] = [:]
 
-    init(options: RenderOptions, indexed: Bool = false) {
+    init(options: RenderOptions, indexed: Bool = false, atlas: GlyphAtlasCache) {
+        atlasCache = atlas
         self.indexed = indexed
         self.options = options
         canvas = CGRect(x: 0, y: 0, width: options.sample.width, height: options.sample.height)
@@ -114,6 +117,18 @@ final class PageReplay {
                 }
                 continue
             }
+            if options.textRasterization == .glyphAtlas ||
+                (options.textRasterization == .nativeBitmap && plan.supportsNativeGlyphs) {
+                if case .text(let run, let brush, let state) = command {
+                    let group = plan.spatial.textGroups[index]
+                    if group != previousGroup { flushAtlas() }
+                    previousGroup = group
+                    try atlasGlyphs(run, brush: brush, state: state,
+                                    matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)
+                    continue
+                }
+                flushAtlas()
+            }
             if options.antialiasing != .area,
                case .text(let run, let brush, let state) = command {
                 guard state.blend == .normal else { throw MVGError.unsupportedFeature }
@@ -124,7 +139,7 @@ final class PageReplay {
                 }
                 previousGroup = group
                 if !run.glyphs.isEmpty {
-                    let layer = textLayer ?? PageReplay(options: options)
+                    let layer = textLayer ?? PageReplay(options: options, atlas: atlasCache)
                     layer.scene.background = .clear
                     try layer.glyphs(run, brush: brush, state: state,
                                      matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)
@@ -159,6 +174,7 @@ final class PageReplay {
                              plan: plan, indices: indices)
             }
         }
+        flushAtlas()
         if let layer = textLayer { try compositeText(layer) }
     }
 

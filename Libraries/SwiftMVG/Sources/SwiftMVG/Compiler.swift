@@ -25,6 +25,7 @@ func resolveOutlines(_ commands: [Command], resources: any MVGResources) throws 
 /// Compiled sublists retain their own resource domains. Repeated placements
 /// share the same plan without flattening a potentially exponential tree.
 final class PagePlan: Sendable {
+    let id: UUID
     let spatial: SpatialIndex
     let bounds: CGRect
     let recording: Recording
@@ -33,6 +34,7 @@ final class PagePlan: Sendable {
 
     init(list: DisplayList, recording: Recording, children: [UUID: PagePlan],
          outlines: [GlyphKey: Geometry64]) throws {
+        id = list.id
         spatial = try SpatialIndex(bounds: list.bounds, commands: recording.commands, outlines: outlines)
         self.bounds = list.bounds
         self.recording = recording

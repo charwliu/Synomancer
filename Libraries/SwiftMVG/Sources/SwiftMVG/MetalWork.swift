@@ -38,6 +38,10 @@ struct AllocationPlan {
             total += n
         }
         for surface in plan.surfaces { try add(size(surface)) }
+        for atlas in plan.atlases {
+            let bytes = device.heapBufferSizeAndAlign(length: atlas.page.bufferLength, options: .storageModeShared).size
+            try add(aligned(bytes))
+        }
         var scratch = [Arena]()
         var tables = [Surface]()
         for batch in plan.batches {
@@ -60,6 +64,7 @@ struct AllocationPlan {
 /// All allocations, uploads and pipeline checks precede the first encoder.
 /// No command buffer is retained by its own completion record.
 final class MetalWork: @unchecked Sendable {
+    let glyphBuffers: [any MTLBuffer]
     let scratch: [any MTLBuffer]
     let offsets: [Int]
     let textures: [any MTLTexture]
@@ -93,6 +98,21 @@ final class MetalWork: @unchecked Sendable {
         output = try target ?? make(plan.output)
         if target == nil && output.allocatedSize > allocation.outputBytes { throw MVGError.capacityExceeded }
         textures = try plan.surfaces.map(make)
+        var glyphs = [any MTLBuffer]()
+        for atlas in plan.atlases {
+            let page = atlas.page
+            let texture = textures[atlas.source]
+            page.pixels.withUnsafeBytes {
+                texture.replace(region: MTLRegionMake2D(0, 0, page.width, page.height), mipmapLevel: 0,
+                                withBytes: $0.baseAddress!, bytesPerRow: page.width * 4)
+            }
+            guard let buffer = page.instances.withUnsafeBytes({
+                device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }) else { throw MVGError.capacityExceeded }
+            try charge(buffer.allocatedSize)
+            glyphs.append(buffer)
+        }
+        glyphBuffers = glyphs
         var buffers = [any MTLBuffer]()
         var tables = [any MTLTexture]()
         for (i, arena) in allocation.arenas.enumerated() {
@@ -134,6 +154,26 @@ final class MetalWork: @unchecked Sendable {
 
     func encode(_ plan: RasterPlan, allocation: AllocationPlan, command: any MTLCommandBuffer,
                 pipelines: inout Pipelines) throws {
+        for (i, atlas) in plan.atlases.enumerated() {
+            let state = try pipelines.atlasState()
+            let target = textures[atlas.target]
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw MVGError.gpuFailure }
+            var size = SIMD2<Float>(Float(target.width), Float(target.height))
+            var color: UInt32 = atlas.page.color ? 1 : 0
+            encoder.setRenderPipelineState(state)
+            encoder.setVertexBuffer(glyphBuffers[i], offset: 0, index: 0)
+            encoder.setVertexBytes(&size, length: MemoryLayout.size(ofValue: size), index: 1)
+            encoder.setFragmentTexture(textures[atlas.source], index: 0)
+            encoder.setFragmentBytes(&color, length: 4, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
+                                   instanceCount: atlas.page.instances.count)
+            encoder.endEncoding()
+        }
         for (i, batch) in plan.batches.enumerated() {
             try allocation.arenas[i].encode(command, pipelines: &pipelines, scratch: scratch[i],
                                             output: batch.target == -1 ? output : textures[batch.target],

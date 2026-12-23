@@ -27,6 +27,9 @@ public actor MVGRenderer: MVGMetalRendering {
     private nonisolated let queue = DispatchSerialQueue(label: "SwiftMVG.prepare")
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private var compiler = Compiler()
+    private let atlas = GlyphAtlasCache()
+    var atlasStats: (hits: Int, misses: Int) { (atlas.hits, atlas.misses) }
+    func evictAtlas() { atlas.clear() }
     // Remember overflow feedback when a host prepares the same tile again.
     // No textures or scenes are retained by the hints.
     private struct Key: Hashable {
@@ -57,7 +60,7 @@ public actor MVGRenderer: MVGMetalRendering {
         try Task.checkCancellation()
         try options.validatePage()
         guard let page = scene.storage as? PagePlan else { throw MVGError.invalidResource }
-        let plan = try RasterPlan(page, options: options, indexed: indexed)
+        let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas)
         try backend.warm(plan)
         try Task.checkCancellation()
         let m = options.pageToPixels
@@ -136,7 +139,7 @@ extension RenderOptions {
               region.x >= 0, region.y >= 0, region.width > 0, region.height > 0,
               region.width <= canvas.width - region.x, region.height <= canvas.height - region.y,
               bleed >= 0, background.validMVGColor else { throw MVGError.invalidTarget }
-        guard textRasterization != .glyphAtlas, textAntialiasing != .none
+        guard textAntialiasing != .none
         else { throw MVGError.unsupportedFeature }
         let area = sample
         guard CGFloat(exactly: area.x) != nil, CGFloat(exactly: area.y) != nil else {
