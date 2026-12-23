@@ -1,3 +1,5 @@
+import struct GraphicsCore.GlyphRun
+import struct GraphicsCore.TextSnapshot
 import struct GraphicsCore.ResourceSnapshot
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
@@ -27,7 +29,10 @@ private func recordLine(_ line: CTLine, provider: CoreTextFontProvider, color: R
                     transform: Affine2D = baseline) throws -> DisplayList {
     let result = try provider.makeLayoutAdapter().extract(line, lineToUser: transform)
     let recorder = try MVGRecorder(bounds: bounds, resources: provider.resources(for: result.shaped.runs))
-    for run in result.shaped.runs { try recorder.drawGlyphs(run, paint: .solid(color)) }
+    let runs = result.shaped.runs
+    let snapshot = try TextSnapshot(drawingOnly: runs, fonts: provider.snapshot(for: Set(runs.map(\.font))))
+    let rgba = SIMD4<Double>(color.value)
+    try recorder.draw(text: snapshot, paint: .init(fill: .solid(.init(rgba.x, rgba.y, rgba.z, rgba.w))))
     return try recorder.finish()
 }
 
@@ -97,8 +102,10 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             XCTAssertThrowsError(try other.snapshot(for: ids))
             XCTAssertThrowsError(try ResourceSnapshot(scope: other.scope, images: [], fonts: lease, maxImageBytes: 0))
             let foreign = try MVGRecorder(bounds: bounds, resources: other.resources(for: []))
-            for run in runs { try foreign.drawGlyphs(run, brush: .solid(.init(1, 1, 1))) }
-            XCTAssertThrowsError(try foreign.finish()) { XCTAssertEqual($0 as? MVGError, .invalidResource) }
+            let text = try TextSnapshot(drawingOnly: runs, fonts: lease)
+            XCTAssertThrowsError(try foreign.draw(text: text, paint: .init(fill: .solid(.init(1, 1, 1))))) {
+                XCTAssertEqual($0 as? MVGError, .invalidResource)
+            }
             list = try recordLine(line, provider: owner)
             XCTAssertEqual(list.resources.scope, owner.scope)
             XCTAssertEqual(list.resources.fonts?.fonts, ids)
@@ -127,17 +134,17 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         for (run, source) in zip(result.shaped.runs, native) {
             let attrs = CTRunGetAttributes(source) as NSDictionary
             XCTAssertEqual(run.font, try provider.fontID(for: attrs[kCTFontAttributeName] as! CTFont))
-            var points = [CGPoint](repeating: .zero, count: run.positions.count)
+            var points = [CGPoint](repeating: .zero, count: run.glyphs.count)
             CTRunGetPositions(source, CFRange(location: 0, length: points.count), &points)
-            for (p, raw) in zip(run.positions, points) {
-                XCTAssertEqual(run.runToUser.mapPoint(p), baseline.mapPoint(.init(raw.x, raw.y)))
+            for (p, raw) in zip(run.glyphs, points) {
+                XCTAssertEqual(run.runToUser.mapPoint(p.position), baseline.mapPoint(.init(raw.x, raw.y)))
             }
         }
         XCTAssertFalse(result.shaped.caretStops.isEmpty)
         let boundaries = Set(string.indices.map { $0.utf16Offset(in: string) } + [string.utf16.count])
         for stop in result.shaped.caretStops { XCTAssertTrue(boundaries.contains(stop.sourceUTF16), "caret \(stop.sourceUTF16)") }
         for cluster in result.shaped.clusters {
-            let run = try XCTUnwrap(result.shaped.runs.first { $0.id == cluster.runID })
+            let run = result.shaped.runs[cluster.runIndex]
             XCTAssertLessThanOrEqual(cluster.glyphRange.upperBound, run.glyphs.count)
         }
         let attributed = NSAttributedString(string: String(repeating: string, count: 8))
@@ -185,7 +192,8 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             runs.append(contentsOf: extracted.shaped.runs)
         }
         let recorder = try MVGRecorder(bounds: bounds, resources: provider.resources(for: runs))
-        for run in runs { try recorder.drawGlyphs(run, paint: .solid(.white)) }
+        let lease = try provider.snapshot(for: Set(runs.map(\.font)))
+        try recorder.draw(text: .init(drawingOnly: runs, fonts: lease), paint: .init(fill: .solid(.init(1, 1, 1))))
         let expected = Array(UnsafeRawBufferPointer(start: context.data, count: 1536 * 80))
         let renderer = try MVGRenderer()
         let list = try recorder.finish()
@@ -257,7 +265,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         for red: UInt8 in [255, 0, 255] {
             let resources = try testResources(red: red)
             let recorder = try MVGRecorder(bounds: bounds, resources: resources)
-            try recorder.drawGlyphs(glyphRun([3], [.zero]), paint: .solid(.white))
+            try recorder.draw(text: testText([3], [.zero], red: red), paint: .init(fill: .solid(.init(1, 1, 1))))
             let output = try await renderer.renderOutput(recorder.finish(), options: request())
             let data = pixels(output.texture)
             let center = (15 * canvas.width + 7) * 4

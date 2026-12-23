@@ -27,8 +27,8 @@ final class TileTests: XCTestCase {
         // resource domain resolves the same ID to a distinct image.
         for i in 0..<80 {
             let child = try MVGRecorder(bounds: bounds, resources: testResources())
-            try child.drawGlyphs(glyphRun([3], [.init(Double(i * 80), 0)]), paint: .solid(.black))
-            try root.draw(child.finish(), transform: .identity, opacity: 1)
+            try child.draw(text: testText([3], [.init(Double(i * 80), 0)]), paint: .init(fill: .solid(.init(0, 0, 0))))
+            try root.draw(list: child.finish(), transform: .identity, opacity: 1)
         }
         let list = try root.finish()
         for mode in [TextRasterization.automatic, .nativeBitmap] {
@@ -50,21 +50,20 @@ final class TileTests: XCTestCase {
         let child = try MVGRecorder(bounds: bounds, resources: testResources())
         try child.save()
         try child.clip(Rect2D(x: 6, y: 4, width: 88, height: 77).mvgPath, rule: .nonZero)
-        try child.beginLayer(.init(opacity: 0.7))
+        try child.beginLayer(.init(bounds: bounds, opacity: 0.7))
         let gradient = Gradient([.init(0, .black), .init(1, .white)])
         try child.fill(bounds.mvgPath, paint: .linear(gradient, from: .zero, to: .init(100, 80)), rule: .nonZero)
         let curve: [PathElement2D] = [.move(.init(0, 26)), .cubic(.init(30, 100), .init(60, -10), .init(100, 78))]
         try child.stroke(curve, paint: .solid(.white),
                          style: .init(width: 3, join: .miter, startCap: .square, endCap: .square,
                                       miterLimit: 4, dash: [], phase: 0))
-        try child.drawImage(photo, in: Rect2D(x: 25, y: 38, width: 50, height: 12))
-        try child.drawGlyphs(glyphRun([1, 1, 1], [.init(8, 0), .init(44, 6), .init(76, 2)]),
-                             paint: .solid(.white))
+        try child.draw(image: photo, in: Rect2D(x: 25, y: 38, width: 50, height: 12))
+        try child.draw(text: testText([1, 1, 1], [.init(8, 0), .init(44, 6), .init(76, 2)]), paint: .init(fill: .solid(.init(1, 1, 1))))
         try child.endLayer()
         try child.restore()
         let root = try MVGRecorder(bounds: bounds, resources: testResources())
         try root.fill(bounds.mvgPath, paint: .solid(.black), rule: .nonZero)
-        try root.draw(child.finish(), transform: .init(translationX: 1.5, y: 3), opacity: 0.8)
+        try root.draw(list: child.finish(), transform: .init(translationX: 1.5, y: 3), opacity: 0.8)
         let list = try root.finish()
         let matrix = Affine2D(translationX: 14.25, y: 0.5).rotated(by: 0.13).scaledBy(x: 1.17, y: 1.08)
         for aa in Antialiasing.allCases {
@@ -108,7 +107,7 @@ final class TileTests: XCTestCase {
         let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
         try recorder.save()
         try recorder.clip(bounds.mvgPath, rule: .nonZero)
-        try recorder.beginLayer(.init(opacity: 0.5))
+        try recorder.beginLayer(.init(bounds: bounds, opacity: 0.5))
         for i in 0..<2048 {
             try recorder.fill(Rect2D(x: Double(i * 16), y: 0, width: 8, height: 16).mvgPath,
                               paint: .solid(.white), rule: .nonZero)
@@ -196,11 +195,11 @@ extension TileTests {
         let childBounds = Rect2D(x: 0, y: 0, width: 64, height: 64)
         for i in 0..<80 {
             let child = try MVGRecorder(bounds: childBounds, resources: testResources())
-            try child.drawImage(photo, in: childBounds)
-            try recorder.draw(child.finish(), transform: .init(translationX: CGFloat(i * 80), y: 0), opacity: 1)
+            try child.draw(image: photo, in: childBounds)
+            try recorder.draw(list: child.finish(), transform: .init(translationX: CGFloat(i * 80), y: 0), opacity: 1)
         }
         let positions = (0..<80).map { Point2D(Double($0 * 80), 0) }
-        try recorder.drawGlyphs(glyphRun(Array(repeating: 1, count: 80), positions), paint: .solid(.black))
+        try recorder.draw(text: testText(Array(repeating: 1, count: 80), positions), paint: .init(fill: .solid(.init(0, 0, 0))))
         let list = try recorder.finish()
         let plan = try await renderer.compile(list)
         let index = try XCTUnwrap(plan.storage as? PagePlan).spatial

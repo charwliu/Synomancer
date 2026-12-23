@@ -1,3 +1,6 @@
+import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
 import CoreGraphics
 import Foundation
@@ -91,5 +94,75 @@ struct EffectPass: Sendable {
         values.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
         encoder.dispatchThreads(.init(width: textures[target].width, height: textures[target].height, depth: 1),
                                 threadsPerThreadgroup: .init(width: 8, height: 8, depth: 1))
+    }
+}
+
+/// Indices refer to the original stream until all pattern texels are resolved.
+struct ImageMaskGroup {
+    let mask: MVGMask
+    let frame: Rect2D
+    let transform: Affine2D
+    let bounds: Rect2D
+    var end = -1
+}
+
+extension Recording {
+    static func seal(_ commands: [Command], masks: [Int: ImageMaskGroup], resources: ResourceSnapshot,
+                     images: [ImageID: CGImage], depth: Int) throws -> Recording {
+        guard !masks.isEmpty else {
+            return Recording(commands: commands, resources: resources, images: images, depth: depth)
+        }
+        // Commands already include the layer CTM. Rasterize both inputs in page
+        // space, and keep the outer clip, blend and opacity around the result.
+        func lower(_ range: Range<Int>, level: Int) throws -> Recording {
+            guard level <= 64 else { throw MVGError.capacityExceeded }
+            var result = [Command]()
+            var index = range.lowerBound
+            var height = 1
+            while index < range.upperBound {
+                try Task.checkCancellation()
+                let command = commands[index]
+                result.append(command)
+                if let group = masks[index] {
+                    guard group.end > index, group.end < range.upperBound else { throw MVGError.invalidState }
+                    let body = try lower(index + 1..<group.end, level: level + 1)
+                    let mask = Recording(commands: [.image(group.mask.image, group.frame,
+                        GraphicsState(transform: group.transform))], resources: resources, images: images, depth: 1)
+                    func list(_ recording: Recording) -> DisplayList {
+                        DisplayList(id: UUID(), bounds: group.bounds, resources: resources,
+                                    commandCount: recording.commands.count, storage: recording)
+                    }
+                    let mode: MaskMode = switch group.mask {
+                    case .alpha: .alpha
+                    case .luminance: .luminosity
+                    }
+                    result.append(.effect(EffectLayer(content: list(body), filters: [], clip: nil,
+                        mask: list(mask), mode: mode, opacity: 1, placement: .identity)))
+                    height = max(height, body.depth + 1)
+                    index = group.end
+                } else {
+                    switch command {
+                    case .child(let child, _, _, _):
+                        height = max(height, try child.recordingDepth + 1)
+                    case .effect(let layer):
+                        for child in layer.lists { height = max(height, try child.recordingDepth + 1) }
+                    default: break
+                    }
+                    index += 1
+                }
+            }
+            guard height <= 64 else { throw MVGError.capacityExceeded }
+            return Recording(commands: result, resources: resources, images: images, depth: height)
+        }
+        return try lower(commands.indices, level: 1)
+    }
+}
+
+private extension DisplayList {
+    var recordingDepth: Int {
+        get throws {
+            guard let recording = storage as? Recording else { throw MVGError.invalidResource }
+            return recording.depth
+        }
     }
 }

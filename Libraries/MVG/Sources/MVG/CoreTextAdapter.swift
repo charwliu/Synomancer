@@ -1,3 +1,5 @@
+import struct GraphicsCore.GlyphRun
+import enum GraphicsCore.WritingOrientation
 import GraphicsCoreCG
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
@@ -16,14 +18,14 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
         try extract(line, transform: lineToUser, orientation: nil)
     }
 
-    func extract(_ line: CTLine, transform: Affine2D, orientation: TextOrientation?) throws -> TextLine {
+    func extract(_ line: CTLine, transform: Affine2D, orientation: WritingOrientation?) throws -> TextLine {
         _ = try transform.checked()
         let range = CTLineGetStringRange(line).indices
         var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
         let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
         let typographic = Rect2D(x: 0, y: -descent, width: width, height: ascent + descent)
         var runs = [GlyphRun]()
-        var clusters = [GlyphCluster]()
+        var clusters = [CoreTextGlyphCluster]()
         var stops = [CaretStop]()
         let flip = Affine2D(scaleX: 1, y: -1)
         var ink = Rect2D.null
@@ -46,14 +48,14 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
             CTRunGetStringIndices(run, all, &indices)
             let matrix = try GraphicsCG.transform(CTRunGetTextMatrix(run))
             let placement = try transform.compose(matrix).compose(flip).checked()
-            let positions = points.map { Point2D($0.x, -$0.y) }
             let vertical = (attrs[kCTVerticalFormsAttributeName] as? NSNumber)?.boolValue == true
-            let runID = UUID()
-            let output = GlyphRun(id: runID, font: id, fontSize: CTFontGetSize(font),
-                                  glyphs: glyphs.map(UInt32.init), positions: positions,
-                                  advances: advances.map { .init($0.width, -$0.height) },
-                                  orientation: orientation ?? (vertical ? .verticalRightToLeft : .horizontal),
-                                  glyphTransforms: nil, runToUser: placement, drawingMode: .fill)
+            let runIndex = runs.count
+            let output = try GlyphRun(font: id, fontSize: CTFontGetSize(font),
+                glyphs: glyphs.indices.map { i in
+                    .init(id: .init(UInt32(glyphs[i])), position: .init(points[i].x, -points[i].y),
+                          advance: .init(advances[i].width, -advances[i].height))
+                }, orientation: orientation ?? (vertical ? .verticalRightToLeft : .horizontal),
+                runToUser: placement)
             runs.append(output)
             var boxes = [CGRect](repeating: .zero, count: count)
             CTFontGetBoundingRectsForGlyphs(font, .default, &glyphs, &boxes, count)
@@ -72,7 +74,7 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
                 while end < count && indices[end] == indices[start] { end += 1 }
                 let index = indices[start]
                 let span = ends[index].map { index..<$0 } ?? (source.lowerBound..<source.lowerBound)
-                clusters.append(.init(sourceUTF16: span, runID: runID, glyphRange: start..<end))
+                clusters.append(.init(sourceUTF16: span, runIndex: runIndex, glyphRange: start..<end))
                 start = end
             }
         }
@@ -97,7 +99,7 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
         let box = CTFrameGetPath(frame).boundingBoxOfPath
         let attrs = CTFrameGetFrameAttributes(frame) as NSDictionary?
         let direction = (attrs?[kCTFrameProgressionAttributeName] as? NSNumber)?.uint32Value
-        let orientation: TextOrientation?
+        let orientation: WritingOrientation?
         switch direction {
         case CTFrameProgression.rightToLeft.rawValue: orientation = .verticalRightToLeft
         case CTFrameProgression.leftToRight.rawValue: orientation = .verticalLeftToRight

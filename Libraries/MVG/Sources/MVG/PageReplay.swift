@@ -1,3 +1,4 @@
+import protocol GraphicsCore.FontSnapshot
 import enum GraphicsCore.LineCap
 import struct GraphicsCore.GlyphID
 import struct GraphicsCore.StrokeStyle
@@ -133,9 +134,9 @@ final class PageReplay {
                 }
                 continue
             }
-            if options.textRasterization == .glyphAtlas ||
-                (options.textRasterization == .nativeBitmap && plan.supportsNativeGlyphs) {
-                if case .text(let run, let brush, let state) = command {
+            if options.textRasterization == .glyphAtlas || options.textRasterization == .nativeBitmap {
+                if case .text(let run, let brush, let state) = command,
+                   options.textRasterization == .glyphAtlas || run.supportsNativeGlyphs {
                     let group = plan.spatial.textGroups[index]
                     if group != previousGroup { flushAtlas() }
                     previousGroup = group
@@ -272,10 +273,9 @@ final class PageReplay {
     }
 
     // A glyph is local to the immutable plan, face instance and requested raster scale.
-    func bitmap(_ glyph: GlyphKey, size: Int, plan: PagePlan) throws -> GlyphBitmap {
+    func bitmap(_ glyph: GlyphKey, size: Int, plan: PagePlan, fonts: any FontSnapshot) throws -> GlyphBitmap {
         let key = BitmapKey(plan: ObjectIdentifier(plan), glyph: glyph, size: size)
         if let cached = bitmaps[key] { return cached }
-        guard let fonts = plan.recording.resources.fonts else { throw MVGError.invalidResource }
         let value = try GlyphBitmap(fonts.bitmap(GlyphID(glyph.glyph), in: glyph.font, pixelsPerEm: Double(size)))
         bitmaps[key] = value
         return value

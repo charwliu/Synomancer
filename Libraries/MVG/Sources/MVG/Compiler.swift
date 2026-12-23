@@ -1,5 +1,4 @@
 import struct GraphicsCore.FontID
-import struct GraphicsCore.ResourceSnapshot
 import struct GraphicsCore.Rect2D
 import CoreGraphics
 import Foundation
@@ -9,15 +8,16 @@ struct GlyphKey: Hashable {
     let glyph: UInt32
 }
 
-func resolveOutlines(_ commands: [Command], resources: ResourceSnapshot) throws -> [GlyphKey: RecordedPath] {
+func resolveOutlines(_ commands: [Command]) throws -> [GlyphKey: RecordedPath] {
     var outlines = [GlyphKey: RecordedPath]()
     var seen = Set<GlyphKey>()
     for case .text(let run, _, _) in commands {
-        for glyph in run.glyphs {
+        for positioned in run.glyphs {
+            let glyph = positioned.id.value
             try Task.checkCancellation()
             let key = GlyphKey(font: run.font, glyph: glyph)
             if seen.insert(key).inserted,
-               let outline = try resources.outline(font: key.font, glyph: glyph) {
+               let outline = try run.lease.outline(positioned.id, in: run.font) {
                 outlines[key] = try RecordedPath(outline)
             }
         }
@@ -76,7 +76,7 @@ struct Compiler {
         else { throw MVGError.invalidResource }
         defer { visiting.remove(list.id) }
         var children = [UUID: PagePlan]()
-        let outlines = try resolveOutlines(recording.commands, resources: recording.resources)
+        let outlines = try resolveOutlines(recording.commands)
         for command in recording.commands {
             let lists: [DisplayList]
             switch command {

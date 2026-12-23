@@ -48,7 +48,7 @@ private final class Builder {
                     catch MVGError.unsupportedFeature { return nil }
                 }
                 if group.filters.isEmpty, group.mask == nil, clip == nil || simple != nil {
-                    try r.beginLayer(.init(bounds: group.region, opacity: Float(group.opacity)))
+                    try r.beginLayer(.init(bounds: group.region, opacity: group.opacity))
                     if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
                     try r.endLayer()
@@ -70,17 +70,12 @@ private final class Builder {
                 guard grouped else { throw MVGError.invalidState }
                 return
             case .image(let id, let frame):
-                try r.drawImage(id, in: frame)
+                try r.draw(image: id, in: frame)
             case .path(let elements, let paint, let fixed):
                 try r.draw(path: elements, paint: paint,
                            userToPen: fixed ? parent.compose(r.transform) : .identity)
             case .glyphs(let layout, let paint):
-                if let fill = paint.fill {
-                    try glyphs(layout.text, brush: fill, mode: .fill, into: r)
-                }
-                if let line = paint.stroke, let style = paint.style {
-                    try glyphs(layout.text, brush: line, mode: .stroke(style), into: r)
-                }
+                try r.draw(text: layout.text, paint: paint)
             case .pattern(let elements, let fillRule, let id, let area, let t):
                 try r.save()
                 try r.clip(elements, rule: fillRule)
@@ -92,19 +87,6 @@ private final class Builder {
             }
         }
         if grouped { throw MVGError.invalidState }
-    }
-
-    private func glyphs(_ text: TextSnapshot, brush: GraphicsCore.Brush, mode: TextDrawingMode, into r: MVGRecorder) throws {
-        for run in text.runs {
-            guard run.orientation == .horizontal else { throw MVGError.unsupportedFeature }
-            let glyphs = run.glyphs
-            let placed = MVG.GlyphRun(id: UUID(), font: run.font, fontSize: run.fontSize,
-                glyphs: glyphs.map { $0.id.value }, positions: glyphs.map { $0.position },
-                advances: glyphs.map { $0.advance }, orientation: .horizontal,
-                glyphTransforms: glyphs.map { $0.transform ?? .identity },
-                runToUser: run.runToUser, drawingMode: mode)
-            try r.drawGlyphs(placed, brush: brush)
-        }
     }
 
     private func definition(_ id: SVGInstance) throws -> [SVGCommand] {
@@ -161,7 +143,7 @@ private final class Builder {
         if tiles[id] == nil {
             let start = remaining
             let child = try MVGRecorder(bounds: tile, resources: resources)
-            try child.beginLayer(.init(bounds: tile))
+            try child.beginLayer(.init(bounds: tile, opacity: 1))
             try record(stream, into: child, depth: depth + 1)
             try child.endLayer()
             let list = try child.finish()
@@ -184,7 +166,7 @@ private final class Builder {
             for x in xs {
                 try Task.checkCancellation()
                 let offset = Affine2D(translationX: CGFloat(x) * tile.width, y: CGFloat(y) * tile.height)
-                try r.draw(child.list, transform: offset, opacity: 1)
+                try r.draw(list: child.list, transform: offset, opacity: 1)
             }
         }
     }

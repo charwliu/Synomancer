@@ -1,6 +1,15 @@
 import GraphicsCore
 import MVG
 
+private func record(_ context: any MVGContext, text: TextSnapshot, layer: MVGLayer,
+                    list: DisplayList, image: ImageID, paint: GraphicsCore.Paint, matrix: Affine2D) throws {
+    try context.beginLayer(layer)
+    try context.draw(text: text, paint: paint)
+    try context.draw(image: image, in: list.bounds)
+    try context.draw(list: list, transform: matrix, opacity: 1)
+    try context.endLayer()
+}
+
 private func renderPage(_ list: DisplayList, options: RenderOptions) async throws -> RenderedTile {
     let renderer: any MVGRendering = try MVGRenderer()
     _ = try await renderer.compile(list)
@@ -18,8 +27,8 @@ enum ResourceChecks {
         let frozen = try ResourceSnapshot(scope: scope, images: [image, image], fonts: nil, maxImageBytes: 4)
         bytes[0] = 0
         let page = Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 10, height: 10))
-        let recorder: any MVGRecording = try MVGRecorder(bounds: page, resources: frozen)
-        try recorder.drawImage(id, in: page)
+        let recorder = try MVGRecorder(bounds: page, resources: frozen)
+        try recorder.draw(image: id, in: page)
         try recorder.draw(path: [.move(.init(x: 0, y: 0)), .line(.init(x: 5, y: 0)),
                                  .line(.init(x: 5, y: 5)), .close],
                           paint: .init(fill: .solid(.init(0, 0, 0))))
@@ -31,7 +40,7 @@ enum ResourceChecks {
         let foreign = try ImageID(scope: .zero, key: id.key, revision: 1)
         for (key, expected) in [(stale, MVGError.staleResource), (foreign, .invalidResource)] {
             let r = try MVGRecorder(bounds: page, resources: frozen)
-            try r.drawImage(key, in: page)
+            try r.draw(image: key, in: page)
             do {
                 _ = try r.finish()
                 fatalError("Unexpected image version accepted")

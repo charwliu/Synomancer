@@ -236,15 +236,15 @@ struct NativeGlyph {
     }
 }
 
-extension PagePlan {
-    var supportsNativeGlyphs: Bool { recording.resources.fonts is FrozenFonts }
+extension RecordedRun {
+    var supportsNativeGlyphs: Bool { lease is FrozenFonts }
 
     // Only the built-in bridge guarantees immutable font and bitmap
     // identities across recordings. An external scope can span revisions.
-    var atlasDomain: UUID { (recording.resources.fonts as? FrozenFonts)?.domain ?? id }
+    var atlasDomain: UUID? { (lease as? FrozenFonts)?.domain }
 
     func nativeGlyph(_ key: GlyphKey) throws -> NativeGlyph {
-        guard let fonts = recording.resources.fonts as? FrozenFonts,
+        guard let fonts = lease as? FrozenFonts,
               var glyph = CGGlyph(exactly: key.glyph) else { throw MVGError.invalidResource }
         let font = try fonts.instance(key.font).font
         let scale = 1 / CTFontGetSize(font)

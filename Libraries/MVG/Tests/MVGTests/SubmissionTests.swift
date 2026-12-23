@@ -172,10 +172,10 @@ private func layered(_ count: Int, unique: Bool, isolated: Bool = false) throws 
     let r = try MVGRecorder(bounds: bounds, resources: images)
     try r.save()
     try r.clip(Rect2D(x: 2.5, y: 3.25, width: 28, height: 24).mvgPath, rule: .nonZero)
-    if isolated { try r.beginLayer(.init(opacity: 0.5)) }
+    if isolated { try r.beginLayer(.init(bounds: bounds, opacity: 0.5)) }
     try r.setFillOpacity(0.08)
     for i in 0..<count {
-        try r.drawImage(ids[i % ids.count], in: Rect2D(x: Double(i % 24), y: Double(i % 15), width: 9, height: 16))
+        try r.draw(image: ids[i % ids.count], in: Rect2D(x: Double(i % 24), y: Double(i % 15), width: 9, height: 16))
     }
     if isolated { try r.endLayer() }
     try r.restore()
@@ -323,7 +323,7 @@ extension SubmissionTests {
         let bounds = Rect2D(x: 0, y: 0, width: 32, height: 32)
         // Glyph 1 supplies only an outline. A bitmap lookup cannot succeed.
         let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
-        try recorder.drawGlyphs(glyphRun([1], [.init(0.25, 0.5)]), paint: .solid(.white))
+        try recorder.draw(text: testText([1], [.init(0.25, 0.5)]), paint: .init(fill: .solid(.init(1, 1, 1))))
         let compiled = try await renderer.compile(recorder.finish())
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let queue = try XCTUnwrap(device.makeCommandQueue())

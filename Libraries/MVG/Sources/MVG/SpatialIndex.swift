@@ -3,11 +3,11 @@ import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import CoreGraphics
 
-extension GlyphRun {
+extension RecordedRun {
     func placement(at i: Int) throws -> Affine2D {
-        let point = positions[i]
+        let point = glyphs[i].position
         return try runToUser.compose(.init(translationX: point.x, y: point.y))
-            .compose(glyphTransforms?[i] ?? .identity)
+            .compose(glyphs[i].transform ?? .identity)
             .compose(.init(scaleX: fontSize, y: fontSize)).checked()
     }
 }
@@ -93,14 +93,10 @@ struct SpatialIndex: Sendable {
             case .text(let run, _, let state):
                 // Forced native bitmaps can have different bearings at every scale.
                 bitmapRuns.append((index, clip))
-                let stroke: StrokeStyle?
-                switch run.drawingMode {
-                case .fill: stroke = nil
-                case .stroke(let style), .fillAndStroke(_, let style): stroke = style
-                }
+                let stroke = run.stroke
                 for i in run.glyphs.indices {
                     try Task.checkCancellation()
-                    let key = GlyphKey(font: run.font, glyph: run.glyphs[i])
+                    let key = GlyphKey(font: run.font, glyph: run.glyphs[i].id.value)
                     guard let outline = outlines[key] else { add(clip, glyph: i); continue }
                     if outline.path.isEmpty { continue }
                     let ink = try outline.bounds.applying(run.placement(at: i))

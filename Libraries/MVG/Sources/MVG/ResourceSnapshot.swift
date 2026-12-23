@@ -34,10 +34,6 @@ extension ResourceSnapshot {
         }
     }
 
-    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? {
-        guard let fonts, font.scope == scope else { throw MVGError.invalidResource }
-        return try fonts.outline(GlyphID(glyph), in: font)
-    }
 }
 
 extension ImageResource {
@@ -47,6 +43,7 @@ extension ImageResource {
         switch format {
         case .premultipliedRGBA8: alpha = .premultipliedLast
         case .rgba8: alpha = .last
+        case .alpha8: return try coverageImage(bytes, width, height, rowBytes)
         default: throw MVGError.unsupportedFeature
         }
         return try makeImage(bytes, width, height, rowBytes, alpha)
@@ -76,16 +73,24 @@ struct GlyphBitmap {
         if isColor {
             image = try makeImage(glyph.bytes, glyph.width, glyph.height, glyph.width * 4, .premultipliedLast)
         } else {
-            guard glyph.bytes.count <= (16 << 20) else { throw MVGError.capacityExceeded }
-            var pixels = [UInt8]()
-            pixels.reserveCapacity(glyph.bytes.count * 4)
-            for alpha in glyph.bytes {
-                pixels.append(alpha)
-                pixels.append(alpha)
-                pixels.append(alpha)
-                pixels.append(alpha)
-            }
-            image = try makeImage(pixels, glyph.width, glyph.height, glyph.width * 4, .premultipliedLast)
+            image = try coverageImage(glyph.bytes, glyph.width, glyph.height, glyph.width)
         }
     }
+}
+
+private func coverageImage(_ bytes: [UInt8], _ width: Int, _ height: Int, _ stride: Int) throws -> CGImage {
+    guard width * height <= (16 << 20) else { throw MVGError.capacityExceeded }
+    var pixels = [UInt8]()
+    pixels.reserveCapacity(width * height * 4)
+    for y in 0..<height {
+        try Task.checkCancellation()
+        let start = y * stride
+        for alpha in bytes[start..<(start + width)] {
+            pixels.append(alpha)
+            pixels.append(alpha)
+            pixels.append(alpha)
+            pixels.append(alpha)
+        }
+    }
+    return try makeImage(pixels, width, height, width * 4, .premultipliedLast)
 }

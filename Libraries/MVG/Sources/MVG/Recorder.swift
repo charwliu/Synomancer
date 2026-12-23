@@ -1,3 +1,7 @@
+import protocol GraphicsCore.FontSnapshot
+import struct GraphicsCore.GlyphRun
+import struct GraphicsCore.TextSnapshot
+import struct GraphicsCore.PositionedGlyph
 import struct GraphicsCore.FontID
 import struct GraphicsCore.ResourceSnapshot
 import enum GraphicsCore.Brush
@@ -19,10 +23,30 @@ struct GraphicsState: Sendable {
     var clips = 0
 }
 
+/// The positioned glyph array is shared with the text snapshot. Only paint-space
+/// placement and stroke parameters vary between passes.
+struct RecordedRun: Sendable {
+    let lease: any FontSnapshot
+    let font: FontID
+    let fontSize: Double
+    let glyphs: [PositionedGlyph]
+    let runToUser: Affine2D
+    let stroke: StrokeStyle?
+
+    init(_ run: GlyphRun, lease: any FontSnapshot, placement: Affine2D, stroke: StrokeStyle?) {
+        self.lease = lease
+        font = run.font
+        fontSize = run.fontSize
+        glyphs = run.glyphs
+        runToUser = placement
+        self.stroke = stroke
+    }
+}
+
 enum Command: Sendable {
     case shape(RecordedPath, RasterBrush, FillRule, StrokeStyle?, GraphicsState)
     case image(ImageID, Rect2D, GraphicsState)
-    case text(GlyphRun, RasterBrush, GraphicsState)
+    case text(RecordedRun, RasterBrush, GraphicsState)
     case effect(EffectLayer)
     case child(DisplayList, Affine2D, Float, Blend)
     case clip(RecordedPath, Affine2D, FillRule, Float, Blend)
@@ -37,11 +61,12 @@ struct Recording: Sendable {
 }
 
 /// A task-local builder. No mutable recording state escapes finish().
-public final class MVGRecorder: MVGRecording {
+public final class MVGRecorder: MVGContext {
     private let bounds: Rect2D
     private let resources: ResourceSnapshot
     private var state = GraphicsState()
-    private var stack: [(saved: GraphicsState, layer: Bool)] = []
+    private var stack: [(saved: GraphicsState, layer: Int?)] = []
+    private var masks = [Int: ImageMaskGroup]()
     private var commands: [Command] = []
     // Tile coordinates are resolved to texels only after image resources freeze.
     private var normalizedPatterns = [Int]()
@@ -66,13 +91,14 @@ public final class MVGRecorder: MVGRecording {
 
     public func save() throws {
         try writable()
-        stack.append((state, false))
+        stack.append((state, nil))
     }
 
     private func pop(layer: Bool) throws {
         try writable()
-        guard let entry = stack.last, entry.layer == layer else { throw MVGError.invalidState }
+        guard let entry = stack.last, (entry.layer != nil) == layer else { throw MVGError.invalidState }
         for _ in entry.saved.clips..<state.clips { commands.append(.end) }
+        if let start = entry.layer { masks[start]?.end = commands.count - 1 }
         state = entry.saved
         stack.removeLast()
     }
@@ -85,19 +111,19 @@ public final class MVGRecorder: MVGRecording {
         state.transform = try transform.compose(matrix.checked()).checked()
     }
 
-    public func setFillOpacity(_ value: Float) throws {
+    func setFillOpacity(_ value: Float) throws {
         try writable()
         try validateOpacity(value)
         state.fill = value
     }
 
-    public func setStrokeOpacity(_ value: Float) throws {
+    func setStrokeOpacity(_ value: Float) throws {
         try writable()
         try validateOpacity(value)
         state.stroke = value
     }
 
-    public func setBlend(_ mode: Blend) throws {
+    func setBlend(_ mode: Blend) throws {
         try writable()
         guard mode != .clip else { throw MVGError.invalidState }
         state.blend = mode
@@ -109,17 +135,17 @@ public final class MVGRecorder: MVGRecording {
         state.clips += 1
     }
 
-    public func beginLayer(_ options: LayerOptions) throws {
+    public func beginLayer(_ layer: MVGLayer) throws {
         try writable()
-        try validateOpacity(options.opacity)
-        guard options.blend != .clip else { throw MVGError.invalidState }
-        guard options.bounds?.validMVGRect ?? true else { throw MVGError.invalidGeometry }
-        guard options.isolated, !options.knockout, options.mask == nil, options.space == .sRGB
-        else { throw MVGError.unsupportedFeature }
-        let shape = try RecordedPath((options.bounds ?? bounds).mvgPath)
-        stack.append((state, true))
-        commands.append(.clip(shape, options.bounds == nil ? .identity : transform, .nonZero,
-                              options.opacity * state.fill, options.blend))
+        let shape = try RecordedPath(layer.bounds.mvgPath)
+        let index = commands.count
+        if let mask = layer.mask {
+            let box = layer.bounds.applying(transform)
+            guard box.validMVGRect else { throw MVGError.invalidGeometry }
+            masks[index] = ImageMaskGroup(mask: mask, frame: layer.bounds, transform: transform, bounds: box)
+        }
+        stack.append((state, index))
+        commands.append(.clip(shape, transform, .nonZero, Float(layer.opacity) * state.fill, layer.blend.raster))
         state.clips += 1
         state.fill = 1
         state.stroke = 1
@@ -193,82 +219,68 @@ public final class MVGRecorder: MVGRecording {
         normalizedPatterns.append(commands.count - 1)
     }
 
-    public func drawImage(_ image: ImageID, in rect: Rect2D) throws {
+    public func draw(image: ImageID, in rect: Rect2D) throws {
         try writable()
         guard rect.validMVGRect else { throw MVGError.invalidGeometry }
         commands.append(.image(image, rect, state))
     }
 
-    public func drawGlyphs(_ run: GlyphRun, brush: GraphicsCore.Brush) throws {
+    public func draw(text: TextSnapshot, paint: Paint) throws {
         try writable()
-        if case .pattern = brush { throw MVGError.unsupportedFeature }
-        let ink = try Ink(brush)
-        if ink.placement.isIdentity {
-            try drawGlyphs(run, paint: ink.brush)
-            return
+        try Task.checkCancellation()
+        let fonts = Set(text.runs.map(\.font))
+        try resources.validateFonts(fonts)
+        // Shared layout permits degenerate transforms. Replay requires invertible placements.
+        for run in text.runs {
+            try Task.checkCancellation()
+            _ = try run.runToUser.checked()
+            for glyph in run.glyphs {
+                if let transform = glyph.transform { _ = try transform.checked() }
+            }
         }
-        if case .fillAndStroke = run.drawingMode { throw MVGError.unsupportedFeature }
-        let local = GlyphRun(id: run.id, font: run.font, fontSize: run.fontSize, glyphs: run.glyphs,
-                             positions: run.positions, advances: run.advances, orientation: run.orientation,
-                             glyphTransforms: run.glyphTransforms,
-                             runToUser: try ink.placement.inverted().compose(run.runToUser),
-                             drawingMode: run.drawingMode)
+        let start = commands.count
         let saved = state
         defer { state = saved }
-        try concat(ink.placement)
-        if case .stroke(let style) = local.drawingMode {
-            try validateGlyphs(local, paint: ink.brush)
-            // Expanded outlines leave no font reference for finish() to check.
-            try resources.validateFonts([local.font])
-            let start = commands.count
-            do {
+        do {
+            if let fill = paint.fill { try recordText(text, ink: Ink(fill), stroke: nil) }
+            state = saved
+            if let brush = paint.stroke, let stroke = paint.style {
+                try stroke.validate()
+                try recordText(text, ink: Ink(brush), stroke: stroke)
+            }
+        } catch {
+            commands.removeSubrange(start...)
+            throw error
+        }
+    }
+
+    private func recordText(_ text: TextSnapshot, ink: Ink, stroke: StrokeStyle?) throws {
+        try ink.brush.validate()
+        if case .image(_, _, .repeatPattern) = ink.brush { throw MVGError.unsupportedFeature }
+        let inverse = ink.placement.isIdentity ? .identity : try ink.placement.inverted()
+        if !ink.placement.isIdentity { try concat(ink.placement) }
+        for run in text.runs {
+            try Task.checkCancellation()
+            let placement = ink.placement.isIdentity ? run.runToUser : try inverse.compose(run.runToUser).checked()
+            let local = RecordedRun(run, lease: text.fonts, placement: placement, stroke: stroke)
+            if let stroke, !ink.placement.isIdentity {
                 for i in local.glyphs.indices {
                     try Task.checkCancellation()
-                    try strokeGlyphOutline(local, at: i, style: style, paint: ink.brush, paintToUser: ink.placement)
+                    try strokeGlyphOutline(local, at: i, style: stroke, paint: ink.brush, paintToUser: ink.placement)
                 }
-            } catch {
-                commands.removeSubrange(start...)
-                throw error
+            } else {
+                commands.append(.text(local, ink.brush, state))
             }
-        } else {
-            try drawGlyphs(local, paint: ink.brush)
         }
     }
 
-    func drawGlyphs(_ run: GlyphRun, paint: RasterBrush) throws {
+    public func draw(list child: DisplayList, transform matrix: Affine2D, opacity: Double) throws {
         try writable()
-        try validateGlyphs(run, paint: paint)
-        commands.append(.text(run, paint, state))
-    }
-
-    private func validateGlyphs(_ run: GlyphRun, paint: RasterBrush) throws {
-        try paint.validate()
-        guard run.fontSize.isFinite, run.fontSize > 0, run.glyphs.count == run.positions.count,
-              run.glyphs.count == run.advances.count, run.positions.allSatisfy(\.finitePoint),
-              run.advances.allSatisfy(\.finitePoint),
-              run.glyphTransforms.map({ $0.count == run.glyphs.count }) ?? true
-        else { throw MVGError.invalidGeometry }
-        _ = try run.runToUser.checked()
-        for matrix in run.glyphTransforms ?? [] { _ = try matrix.checked() }
-        switch run.drawingMode {
-        case .fill: break
-        case .stroke(let style): try style.validate()
-        case .fillAndStroke(let brush, let style):
-            let ink = try Ink(brush)
-            guard ink.placement.isIdentity else { throw MVGError.unsupportedFeature }
-            if case .pattern = brush { throw MVGError.unsupportedFeature }
-            try ink.brush.validate()
-            try style.validate()
-        }
-    }
-
-    public func draw(_ child: DisplayList, transform matrix: Affine2D, opacity: Float) throws {
-        try writable()
-        try validateOpacity(opacity)
+        guard (0...1).contains(opacity) else { throw MVGError.invalidState }
         guard let recording = child.storage as? Recording else { throw MVGError.invalidResource }
         guard recording.depth < 64 else { throw MVGError.capacityExceeded }
         let placement = try transform.compose(matrix.checked()).checked()
-        commands.append(.child(child, placement, opacity * state.fill, state.blend))
+        commands.append(.child(child, placement, Float(opacity) * state.fill, state.blend))
         depth = max(depth, recording.depth + 1)
     }
 
@@ -296,7 +308,7 @@ public final class MVGRecorder: MVGRecording {
         try Task.checkCancellation()
         freezing = true
         defer { freezing = false }
-        var images = Set<ImageID>()
+        var images = Set(masks.values.map { $0.mask.image })
         var fonts = Set<FontID>()
         func collect(_ brush: RasterBrush) {
             if case .image(let id, _, _) = brush { images.insert(id) }
@@ -309,7 +321,6 @@ public final class MVGRecorder: MVGRecording {
             case .text(let run, let paint, _):
                 fonts.insert(run.font)
                 collect(paint)
-                if case .fillAndStroke(let stroke, _) = run.drawingMode { collect(try Ink(stroke).brush) }
             default: break
             }
         }
@@ -327,8 +338,8 @@ public final class MVGRecorder: MVGRecording {
             output[index] = .shape(geometry, .image(id, imageToUser: placement, extend: mode), rule, style, saved)
         }
         for _ in 0..<state.clips { output.append(.end) }
-        let recording = Recording(commands: output, resources: snapshot, images: resolved,
-                                  depth: depth)
+        let recording = try Recording.seal(output, masks: masks, resources: snapshot,
+                                           images: resolved, depth: depth)
         try Task.checkCancellation()
         sealed = true
         return DisplayList(id: UUID(), bounds: bounds, resources: snapshot, commandCount: commands.count, storage: recording)
@@ -349,6 +360,7 @@ extension MVGRecorder {
         } catch {
             commands.removeSubrange(count...)
             while let index = normalizedPatterns.last, index >= count { normalizedPatterns.removeLast() }
+            if !masks.isEmpty { masks = masks.filter { $0.key < count } }
             stack.removeSubrange(level...)
             state = original
             depth = oldDepth
@@ -376,9 +388,9 @@ extension MVGRecorder {
 }
 
 extension MVGRecorder {
-    private func strokeGlyphOutline(_ run: GlyphRun, at i: Int, style: StrokeStyle,
+    private func strokeGlyphOutline(_ run: RecordedRun, at i: Int, style: StrokeStyle,
                                     paint: RasterBrush, paintToUser: Affine2D) throws {
-        guard let outline = try resources.outline(font: run.font, glyph: run.glyphs[i]) else {
+        guard let outline = try run.lease.outline(run.glyphs[i].id, in: run.font) else {
             throw MVGError.unsupportedFeature
         }
         let shape = try RecordedPath(outline).applying(paintToUser.compose(run.placement(at: i)))

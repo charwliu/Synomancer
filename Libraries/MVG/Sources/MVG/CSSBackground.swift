@@ -141,7 +141,7 @@ extension MVGRecorder {
             case .none: break
             case .image(let id):
                 if !repeatX && !repeatY {
-                    try drawImage(id, in: tile)
+                    try draw(image: id, in: tile)
                 } else {
                     try fillPattern(strip.mvgPath, image: id, tile: tile)
                 }

@@ -1,3 +1,6 @@
+import struct GraphicsCore.GlyphRun
+import struct GraphicsCore.TextSnapshot
+import enum GraphicsCore.WritingOrientation
 import protocol GraphicsCore.FontSnapshot
 import struct GraphicsCore.FontID
 import struct GraphicsCore.ResourceSnapshot
@@ -52,72 +55,46 @@ public struct CompiledScene: Sendable {
     internal let storage: any Sendable
 }
 
-public enum TextOrientation: Sendable {
-    case horizontal, verticalRightToLeft, verticalLeftToRight
-}
+package enum MaskMode: Sendable { case alpha, luminosity }
 
-public enum TextDrawingMode: Sendable {
-    case fill
-    case stroke(StrokeStyle)
-    case fillAndStroke(strokePaint: GraphicsCore.Brush, style: StrokeStyle)
-}
+public enum MVGBlend: Sendable {
+    case normal, multiply, screen, overlay, darken, lighten
 
-public struct GlyphRun: Sendable {
-    public let id: UUID
-    public let font: FontID
-    public let fontSize: Double
-    public let glyphs: [UInt32]
-    public let positions: [Point2D]
-    public let advances: [Point2D]
-    public let orientation: TextOrientation
-    public let glyphTransforms: [Affine2D]?
-    public let runToUser: Affine2D
-    public let drawingMode: TextDrawingMode
-
-    public init(
-        id: UUID, font: FontID, fontSize: Double, glyphs: [UInt32], positions: [Point2D],
-        advances: [Point2D], orientation: TextOrientation, glyphTransforms: [Affine2D]?,
-        runToUser: Affine2D, drawingMode: TextDrawingMode
-    ) {
-        self.id = id
-        self.font = font
-        self.fontSize = fontSize
-        self.glyphs = glyphs
-        self.positions = positions
-        self.advances = advances
-        self.orientation = orientation
-        self.glyphTransforms = glyphTransforms
-        self.runToUser = runToUser
-        self.drawingMode = drawingMode
+    var raster: Blend {
+        switch self {
+        case .normal: .normal
+        case .multiply: .multiply
+        case .screen: .screen
+        case .overlay: .overlay
+        case .darken: .darken
+        case .lighten: .lighten
+        }
     }
 }
 
-public enum MaskMode: Sendable { case alpha, luminosity }
-public enum BlendSpace: Sendable { case sRGB, linearSRGB }
+public enum MVGMask: Sendable {
+    case alpha(ImageID), luminance(ImageID)
 
-public struct LayerOptions: Sendable {
-    public let bounds: Rect2D?
-    public let opacity: Float
-    public let blend: Blend
-    public let isolated: Bool
-    public let knockout: Bool
-    public let mask: DisplayList?
-    public let maskMode: MaskMode
-    public let space: BlendSpace
+    var image: ImageID {
+        switch self { case .alpha(let id), .luminance(let id): id }
+    }
+}
 
-    public init(
-        bounds: Rect2D? = nil, opacity: Float = 1, blend: Blend = .normal, isolated: Bool = true,
-        knockout: Bool = false, mask: DisplayList? = nil, maskMode: MaskMode = .alpha,
-        space: BlendSpace = .sRGB
-    ) {
+public struct MVGLayer: Sendable {
+    let bounds: Rect2D
+    let opacity: Double
+    let blend: MVGBlend
+    let mask: MVGMask?
+
+    public init(bounds: Rect2D, opacity: Double, blend: MVGBlend = .normal,
+                mask: MVGMask? = nil, isolated: Bool = true) throws {
+        guard bounds.validMVGRect else { throw MVGError.invalidGeometry }
+        guard (0...1).contains(opacity) else { throw MVGError.invalidState }
+        guard isolated else { throw MVGError.unsupportedFeature }
         self.bounds = bounds
         self.opacity = opacity
         self.blend = blend
-        self.isolated = isolated
-        self.knockout = knockout
         self.mask = mask
-        self.maskMode = maskMode
-        self.space = space
     }
 }
 
@@ -126,21 +103,13 @@ public protocol MVGContext: AnyObject {
     func save() throws
     func restore() throws
     func concat(_ matrix: Affine2D) throws
-    func setFillOpacity(_ value: Float) throws
-    func setStrokeOpacity(_ value: Float) throws
-    func setBlend(_ mode: Blend) throws
     func clip(_ path: [PathElement2D], rule: FillRule) throws
-    func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws
-    func drawGlyphs(_ run: GlyphRun, brush: GraphicsCore.Brush) throws
-    func drawImage(_ image: ImageID, in rect: Rect2D) throws
-    func draw(_ child: DisplayList, transform: Affine2D, opacity: Float) throws
-    func beginLayer(_ options: LayerOptions) throws
+    func beginLayer(_ layer: MVGLayer) throws
     func endLayer() throws
-}
-
-public protocol MVGRecording: MVGContext {
-    init(bounds: Rect2D, resources: ResourceSnapshot) throws
-    func finish() throws -> DisplayList
+    func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws
+    func draw(text: TextSnapshot, paint: GraphicsCore.Paint) throws
+    func draw(image: ImageID, in frame: Rect2D) throws
+    func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws
 }
 
 public struct PixelRect: Hashable, Sendable {
@@ -352,16 +321,16 @@ public struct TextSpan: Sendable {
     }
 }
 
-public struct GlyphCluster: Sendable {
+public struct CoreTextGlyphCluster: Sendable {
     public let sourceUTF16: Range<Int>
-    public let runID: UUID
+    public let runIndex: Int
     public let glyphRange: Range<Int>
 
     public init(
-        sourceUTF16: Range<Int>, runID: UUID, glyphRange: Range<Int>
+        sourceUTF16: Range<Int>, runIndex: Int, glyphRange: Range<Int>
     ) {
         self.sourceUTF16 = sourceUTF16
-        self.runID = runID
+        self.runIndex = runIndex
         self.glyphRange = glyphRange
     }
 }
@@ -384,11 +353,11 @@ public struct CaretStop: Sendable {
 
 public struct ShapedText: Sendable {
     public let runs: [GlyphRun]
-    public let clusters: [GlyphCluster]
+    public let clusters: [CoreTextGlyphCluster]
     public let caretStops: [CaretStop]
 
     public init(
-        runs: [GlyphRun], clusters: [GlyphCluster], caretStops: [CaretStop]
+        runs: [GlyphRun], clusters: [CoreTextGlyphCluster], caretStops: [CaretStop]
     ) {
         self.runs = runs
         self.clusters = clusters
@@ -401,7 +370,7 @@ public enum TextAlignment: Sendable { case leading, trailing, center, justified 
 
 public struct LayoutConstraints: Sendable {
     public let bounds: Rect2D
-    public let orientation: TextOrientation
+    public let orientation: WritingOrientation
     public let alignment: TextAlignment
     public let lineBreak: LineBreakMode
     public let firstLineIndent: Double
@@ -410,7 +379,7 @@ public struct LayoutConstraints: Sendable {
     public let paragraphAfter: Double
 
     public init(
-        bounds: Rect2D, orientation: TextOrientation, alignment: TextAlignment,
+        bounds: Rect2D, orientation: WritingOrientation, alignment: TextAlignment,
         lineBreak: LineBreakMode, firstLineIndent: Double, lineSpacing: Double,
         paragraphBefore: Double, paragraphAfter: Double
     ) {
@@ -499,7 +468,7 @@ public struct TextFrame: Sendable {
 }
 
 public protocol TextShaper: Sendable {
-    func shape(_ text: any StyledText, orientation: TextOrientation) throws -> ShapedText
+    func shape(_ text: any StyledText, orientation: WritingOrientation) throws -> ShapedText
 }
 
 public protocol TextLayoutEngine: Sendable {

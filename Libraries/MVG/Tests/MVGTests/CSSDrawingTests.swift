@@ -165,7 +165,8 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         }
         try r.fill(Rect2D(x: 8, y: 16, width: 72, height: 28).mvgPath, paint: .solid(green), rule: .nonZero)
         for (x, y, runs) in rows {
-            for run in runs { try r.drawGlyphs(run, paint: .solid(.black)) }
+            let lease = try fonts.snapshot(for: Set(runs.map(\.font)))
+            try r.draw(text: .init(drawingOnly: runs, fonts: lease), paint: .init(fill: .solid(.init(0, 0, 0))))
             try r.drawCSSTextDecoration(.init(start: .init(x, y), end: .init(x + 64, y),
                                                offset: 5, thickness: 2, color: red))
         }

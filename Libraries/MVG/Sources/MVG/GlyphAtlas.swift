@@ -131,15 +131,15 @@ extension PageReplay {
         textures.append(.atlas(page))
     }
 
-    func atlasGlyphs(_ run: GlyphRun, brush: RasterBrush, state: GraphicsState, matrix: Affine2D,
+    func atlasGlyphs(_ run: RecordedRun, brush: RasterBrush, state: GraphicsState, matrix: Affine2D,
                      plan: PagePlan, indices: [Int]?) throws {
-        guard case .fill = run.drawingMode, case .solid(let ink) = brush, state.blend == .normal
+        guard run.stroke == nil, case .solid(let ink) = brush, state.blend == .normal
         else { throw MVGError.unsupportedFeature }
-        let domain = plan.atlasDomain
+        let domain = run.atlasDomain ?? plan.id
         for offset in 0..<(indices?.count ?? run.glyphs.count) {
             try Task.checkCancellation()
             let i = indices?[offset] ?? offset
-            let key = GlyphKey(font: run.font, glyph: run.glyphs[i])
+            let key = GlyphKey(font: run.font, glyph: run.glyphs[i].id.value)
             let transform = try matrix.compose(run.placement(at: i)).checked()
             let origin = CGPoint(x: floor(transform.tx), y: floor(transform.ty))
             let phase = Point2D(transform.tx - origin.x, transform.ty - origin.y)
@@ -150,7 +150,7 @@ extension PageReplay {
                                     raster: options.textRasterization, aa: options.textAntialiasing)
             let outline = plan.outlines[key]
             if outline?.path.isEmpty == true { continue }
-            let native = options.textRasterization == .nativeBitmap ? try plan.nativeGlyph(key) : nil
+            let native = options.textRasterization == .nativeBitmap ? try run.nativeGlyph(key) : nil
             let bitmap: GlyphBitmap?
             let inkBox: Rect2D
             if let native {
@@ -164,7 +164,7 @@ extension PageReplay {
                 guard let em = Int(exactly: ceil(scale)), (1...16384).contains(em) else {
                     throw MVGError.capacityExceeded
                 }
-                let value = try self.bitmap(key, size: em, plan: plan)
+                let value = try self.bitmap(key, size: em, plan: plan, fonts: run.lease)
                 guard value.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
                 bitmap = value
                 inkBox = value.boundsInEm.applying(local)
