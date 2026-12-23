@@ -61,7 +61,7 @@ def verify(folder, sdk, target):
     def module(name, code, sources=()):
         path = folder / f"{name}.swift"
         path.write_text(code, encoding="utf-8")
-        link = sdk == "macosx" and name in ("SwiftEBook", "EBookRenderer")
+        link = sdk == "macosx" and name in ("SwiftEBook", "EBookRenderer", "SwiftMVG")
         output = ["-emit-library", "-static"] if link else []
         compile_swift("-emit-module", "-module-name", name, *output, path, *sources)
 
@@ -106,6 +106,12 @@ def verify(folder, sdk, target):
     mvg += "\nextension Bundle { static var module: Bundle { .main } }\n"
     sources = sorted((LIBRARIES / "SwiftMVG/Sources/SwiftMVG").glob("*.swift"))
     module("SwiftMVG", mvg, sources)
+    resources = ROOT / "Tests" / "SwiftMVGResourceTests.swift"
+    compile_swift("-parse-as-library", "-typecheck", resources)
+    if sdk == "macosx":
+        compile_swift("-parse-as-library", resources, "-L", ".", "-lSwiftMVG", "-o", "resources")
+        subprocess.run([folder / "resources"], cwd=folder, check=True)
+
     # Refer to the initializer itself, so failures cannot be due to missing arguments.
     opaque = ["DisplayList", "CompiledScene", "PreparedScene", "RenderedTile", "EncodedRender"]
     probe = folder / "Construction.swift"

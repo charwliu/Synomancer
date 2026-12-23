@@ -35,6 +35,20 @@ func checkEncodedPage(_ snapshot: any EBookPageSnapshot, adapter: any EBookPageR
     return try renderer.encode(prepared, into: texture, commandBuffer: buffer)
 }
 
+// Both backends borrow the same display unit. The adapter owns the typed payload.
+#if CHECK_SYSTEM
+func checkSharedBackends(_ snapshot: any EBookFragmentSnapshot,
+                         resources: any CoreTextFontBridge & MVGResourceFreezing,
+                         references: MVGResourceUse, adapter: any EBookPageRecording,
+                         system: any EBookPageDrawing, context: CGContext) async throws -> any MVGPage {
+    try snapshot.validateFragments()
+    guard resources.scopeID == snapshot.resourceScope else { throw MVGError.invalidResource }
+    _ = try resources.checkedSnapshot(for: references)
+    try system.draw(snapshot, in: context)
+    return try await adapter.makePage(snapshot)
+}
+#endif
+
 func checkFontBridge<Recorder: MVGRecording>(_ bridge: any CoreTextFontBridge,
                                             font: CTFont, line: CTLine, bounds: CGRect,
                                             recorder: Recorder.Type) throws {
@@ -136,6 +150,77 @@ private struct Snapshot: EBookPageSnapshot {
     let request: EBookRenderRequest
     var interaction: any EBookInteractionMap { request.page.interaction }
     let pageToViewport: CGAffineTransform
+}
+
+private struct Fragment: EBookDrawingFragment {
+    let id: UUID
+    let resourceScope: UUID
+    let inkBounds: CGRect
+    let overlayIDs: [UUID]
+}
+
+private struct SharedSnapshot: EBookFragmentSnapshot {
+    let request: EBookRenderRequest
+    let resourceScope: UUID
+    let fragments: [any EBookDrawingFragment]
+    let pageToViewport: CGAffineTransform
+    var interaction: any EBookInteractionMap { request.page.interaction }
+}
+
+private func checkSharedFragments(_ original: EBookRenderRequest) async throws {
+    let scope = UUID()
+    let mark = UUID()
+    let rect = CGRect(x: 0, y: 0, width: 24, height: 8)
+    let body = Fragment(id: UUID(), resourceScope: scope, inkBounds: rect, overlayIDs: [])
+    func make(_ generation: UInt64, _ fragments: [Fragment]) throws -> SharedSnapshot {
+        let revision = EBookRevision(content: original.revision.content, layout: original.revision.layout,
+                                     appearance: original.revision.appearance, overlay: generation)
+        let overlay = EBookOverlay(id: mark, kind: .highlight, geometry: .region(rect),
+                                   rgba: generation == 1 ? 0xFF000080 : 0x00FF0080)
+        let request = try EBookRenderRequest(page: original.page, revision: revision,
+                                              options: original.options, overlays: [overlay])
+        let snapshot = SharedSnapshot(request: request, resourceScope: scope, fragments: fragments,
+                                      pageToViewport: try request.viewportTransform())
+        try snapshot.validateFragments()
+        return snapshot
+    }
+    func highlight() -> Fragment {
+        Fragment(id: UUID(), resourceScope: scope, inkBounds: rect, overlayIDs: [mark])
+    }
+    let first = try make(1, [highlight(), body])
+    let second = try make(2, [highlight(), body])
+    precondition(first.fragments[0].id != second.fragments[0].id)
+    precondition(first.fragments[1].id == second.fragments[1].id)
+    for invalid in [body, Fragment(id: UUID(), resourceScope: UUID(), inkBounds: rect, overlayIDs: []),
+                    Fragment(id: UUID(), resourceScope: scope, inkBounds: .infinite, overlayIDs: []),
+                    Fragment(id: UUID(), resourceScope: scope, inkBounds: rect, overlayIDs: [UUID()])] {
+        ContractChecks.reject(.invalidConfiguration) { _ = try make(2, [body, invalid]) }
+    }
+    ContractChecks.reject(.invalidConfiguration) {
+        let request = try EBookRenderRequest(page: second.request.page, revision: second.request.revision,
+                                              options: second.request.options,
+                                              overlays: second.request.overlays + second.request.overlays)
+        try SharedSnapshot(request: request, resourceScope: scope, fragments: second.fragments,
+                           pageToViewport: second.pageToViewport).validateFragments()
+    }
+    ContractChecks.reject(.invalidConfiguration) {
+        try SharedSnapshot(request: second.request, resourceScope: scope, fragments: second.fragments,
+                           pageToViewport: .init(scaleX: 0, y: 0)).validateFragments()
+    }
+    let coordinator = EBookRenderCoordinator<[UUID]>(system: { input in
+        guard let page = input as? SharedSnapshot else { fatalError("Wrong snapshot") }
+        precondition(page.request.revision == second.request.revision)
+        precondition(page.interaction.leaves.map(\.anchor) == first.interaction.leaves.map(\.anchor))
+        return page.fragments.map(\.id)
+    }, mvg: { input in
+        guard let page = input as? SharedSnapshot else { fatalError("Wrong snapshot") }
+        try page.validateFragments()
+        throw EBookFallbackReason.budget
+    })
+    let result = try await coordinator.render(second)
+    guard case .fallback(.budget) = result.path else { fatalError("Expected budget fallback") }
+    precondition(result.output == second.fragments.map(\.id))
+    print("Shared fragment identity, validation and whole-unit fallback checks passed")
 }
 
 private func checkRouting(_ request: EBookRenderRequest) async throws {
@@ -375,6 +460,7 @@ enum ContractChecks {
         reject(.invalidConfiguration) { _ = try transform() }
         #if CHECK_COORDINATOR
         try await checkRouting(request)
+        try await checkSharedFragments(request)
         #endif
         print("Display units, viewport geometry and renderer routing checks passed")
         print("Locator, range, budget and render request checks passed")

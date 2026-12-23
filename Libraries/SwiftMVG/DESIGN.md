@@ -1,12 +1,14 @@
 # SwiftMVG V1 绘制与渲染接口设计
 
-**状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一至三阶段按契约交付，尚未切换 PDF 或 EPUB 阅读路径。
+**状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一至三阶段尚待按契约实现，尚未切换 PDF 或 EPUB 阅读路径。
 
 **版本边界**　第 2 至 5 节及第 7 节的 Swift 声明、坐标与文字语义、资源所有权、错误与提交规则构成 V1。第 6 节是宿主适配示例。内部存储、Target 拆分、性能调优参数、第四至七阶段的格式功能和应用策略允许独立演进。破坏调用方或协议实现方兼容性的改动需要新的主版本和迁移说明。新增可选能力使用独立细化协议或带默认实现的扩展。
 
-**冻结验证**　原八段冻结声明保持不变，第 7 节增加可选 CoreTextFontBridge。使用 Swift 6 为 arm64 macOS 14 和 iOS 17 编译声明模块，外部客户端核对字体提取与记录器共享资源、宿主页面快照及 compile、prepare、encode 的调用。两端均拒绝外部直接构造 DisplayList、CompiledScene、PreparedScene、RenderedTile 和 EncodedRender。第 9 节的渲染与性能验收随实现分阶段执行。
+**冻结验证**　保留既有声明，新增资源冻结与预算准入契约。第 7 节的 CoreTextFontBridge 可与资源冻结协议组合。使用 Swift 6 为 arm64 macOS 14 和 iOS 17 编译声明模块，外部客户端核对字体提取与记录器共享资源、宿主页面快照及 compile、prepare、encode 的调用。两端均拒绝外部直接构造 DisplayList、CompiledScene、PreparedScene、RenderedTile 和 EncodedRender。第 9 节的渲染与性能验收随实现分阶段执行。
 
-**接口文本基线**　按文档顺序提取第 2 至 5 节及第 7 节的九个 Swift 代码块，去掉围栏，保留各块末尾换行，以单个 LF 连接。UTF-8、LF 文本的 SHA-256 为 `7a779607df4901ef92c82b22017ce521ed4e942b6fda8c0704545fa7b11d4deb`。文本变化时需复核兼容性，示例内部存储方式不属于公开接口。
+**本轮冻结复核**　运行 [跨模块校验](../../Tests/verify-swiftebook-v1.py) 编译设计声明与现有基础类型，另在 Mac 执行[资源与预算测试](../../Tests/SwiftMVGResourceTests.swift)。新增接口均独立于原协议的必选成员。合成提供者验证作用域、清单与生命周期，准入函数验证数值边界。实际记录器、调度队列及 GPU 租约仍按第 9 节验收。
+
+**接口文本基线**　按文档顺序提取第 2 至 5 节及第 7 节的九个 Swift 代码块，去掉围栏，保留各块末尾换行，以单个 LF 连接。UTF-8、LF 文本的 SHA-256 为 `2ef5c883d0210050f86a69b28558bbced976c82bcfe993de3e7e91ab50cf3c80`。文本变化时需复核兼容性，示例内部存储方式不属于公开接口。
 
 **目标**　SVG、PDF 和 EPUB 共用绘制列表、文字资源、Metal 栅格化和呈现能力。EPUB 继续由阅读器解释 XHTML/CSS、排版和分页。每份布局只记录一次静态内容，选区和朗读跟随只更新受影响的动态内容。固定版式可以直接缩放，可重排章节在可用行宽等排版条件改变时重新布局。
 
@@ -200,6 +202,38 @@ public protocol MVGResources: Sendable {
     func outline(font: FontID, glyph: UInt32) throws -> Path64?
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap?
 }
+
+public struct MVGResourceUse: Sendable, Equatable {
+    public let images: Set<ImageID>
+    public let fonts: Set<FontID>
+    public let masks: Set<MaskID>
+
+    public init(images: Set<ImageID> = [], fonts: Set<FontID> = [], masks: Set<MaskID> = []) {
+        self.images = images
+        self.fonts = fonts
+        self.masks = masks
+    }
+}
+
+public protocol MVGResourceSnapshot: MVGResources {
+    var scopeID: UUID { get }
+    var references: MVGResourceUse { get }
+}
+
+public protocol MVGResourceFreezing: MVGResources {
+    var scopeID: UUID { get }
+    func freeze(_ use: MVGResourceUse) throws -> any MVGResourceSnapshot
+}
+
+public extension MVGResourceFreezing {
+    func checkedSnapshot(for use: MVGResourceUse) throws -> any MVGResourceSnapshot {
+        let snapshot = try freeze(use)
+        guard snapshot.scopeID == scopeID, snapshot.references == use else {
+            throw MVGError.invalidResource
+        }
+        return snapshot
+    }
+}
 ```
 
 DisplayList 由 finish 产生，内部载荷必须保留不可变命令、资源快照和子列表。CompiledScene 保留列表及可重放的编译数据。两者均无公开构造器，不接受仅提供边界和计数的外部对象。不同引擎实例可共享同一 V1 列表及无设备的编译结果。拒绝不兼容的内部编码版本，禁止根据调用方元数据猜测命令。
@@ -209,6 +243,13 @@ DisplayList 由 finish 产生，内部载荷必须保留不可变命令、资源
 页索引从 0 开始，SVG 按单页处理。MVGDocument 表示页数已知的稳定分页结果。EPUB 按需分页期间直接交付已完成的页面快照，无需先求出全书 pageCount。适配器负责 PDF 页框、固有旋转、坐标翻转和 SVG 的 viewBox 映射。输出页面以左上为原点、向右向下为正。PDF 使用点，SVG 使用解析后的用户单位，EPUB 使用布局器给出的页面逻辑点。可变视口若触发 SVG 百分比布局重算，必须生成新列表。调用方仅需缩放时不重新排版。
 
 资源 ID 标识不可变内容版本。finish 时固定资源提供者及所引用的图片和字体版本，验证 ID 可解析。允许以不可变字库数据延迟生成轮廓和位图，不能回读已关闭的 EPUB 或 PDF。资源提供者负责并发安全，禁止共享仍会被修改的图片数据。FontID 区分字体文件修订、字体面、可变轴与合成样式。字体回退后按实际字体分 run。
+
+#### finish 的原子资源快照
+
+1. 记录器先校验状态栈与嵌套深度，收集本级所有命令直接引用的图片、字体和遮罩，包含图案、文字描边画刷及被裁掉的命令。按类型去重。子列表和遮罩列表保留自己的快照，禁止把不同作用域的同名 ID 展平到父表。按列表身份在当前递归路径检测环，重复放置合法。
+2. 对实现 MVGResourceFreezing 的提供者调用一次 checkedSnapshot。scopeID 在一次打开内稳定，字体桥与冻结器共用该值。references 精确列出直接引用。冻结器在同一版本下解析并固定全部依赖，返回前验证每项可用。checkedSnapshot 只检查作用域与清单，实际内容和延迟资源由提供者保证。只实现原 MVGResources 的提供者仍可使用，前提是它本身符合原有不可变持有约定。记录器强持有该提供者并验证直接引用，无法保证独立重放时须先生成自持副本或拒绝封存。
+3. 图片保留不可变像素或独立数据副本，遮罩固定已封存列表。字体固定实际字面、轴及轮廓或位图所需数据。延迟 bitmap 返回的 ImageID 由同一快照的 image 解析，属于字体的传递依赖，无需改写直接清单。缓存淘汰后仍须能从固定数据重建。禁止依赖原文件、活跃布局、可变注册表或关闭后的回调。
+4. 冻结与关闭在资源域内串行决定归属。冻结先取得完整租约则允许成功，关闭先发生且无法取得资源则抛 invalidResource。缺失字形遵循 missingGlyph 规则。任何失败都释放本次临时引用，不发布半成品，记录器保留原命令。成功后一次封存。列表、编译结果、准备结果和在途命令沿依赖链持有各自所需资源，最后一个消费者释放后才归还。CPU 数据与设备缓存分别记账，同一分配只计一次。
 
 **GlyphRun 的唯一定位规则**
 
@@ -424,6 +465,29 @@ public struct ResourceBudget: Sendable {
     }
 }
 
+public enum MVGAdmission: Sendable, Equatable {
+    case admit, wait, resourceBusy, capacityExceeded
+}
+
+public extension ResourceBudget {
+    func admission(requiredBytes: Int, pinnedBytes: Int, transientBytes: Int,
+                   inFlight: Int, submitted: Int, external: Bool) throws -> MVGAdmission {
+        guard residentBytes > 0, maxInFlight > 0, maxRetries >= 0,
+              requiredBytes >= 0, pinnedBytes >= 0, pinnedBytes <= residentBytes,
+              transientBytes >= 0, transientBytes <= residentBytes - pinnedBytes,
+              inFlight >= 0, inFlight <= maxInFlight, submitted >= 0, submitted <= inFlight,
+              transientBytes == 0 || submitted > 0
+        else { throw MVGError.invalidState }
+        guard requiredBytes <= residentBytes else { return .capacityExceeded }
+        let available = residentBytes - pinnedBytes
+        guard requiredBytes <= available else { return .resourceBusy }
+        if inFlight == maxInFlight || requiredBytes > available - transientBytes {
+            return external || submitted == 0 ? .resourceBusy : .wait
+        }
+        return .admit
+    }
+}
+
 public struct PreparedScene: Sendable {
     public let listID: UUID
     public let options: RenderOptions
@@ -487,7 +551,7 @@ commit 与 abandon 必须由同一宿主串行仲裁。abandon 对已放弃的�
 
 - 每次 encode 独占一份可写 Arena、间接调度参数及输出。管线和不可变图片共享。可变渐变表不能被下一帧覆盖，按版本持有或使用独立槽。每个在途请求都要计入预算。
 - 已提交工作由完成回调持有资源租约，票据提前释放或调用方取消都不能提前归还。回调读取错误与计数后只归还一次，解除资源引用，唤醒等待者。未提交缓冲区被丢弃时随之释放租约，避免回调强持有命令缓冲区形成循环。输出纹理由返回对象或宿主持有，不能在合成仍在读取时重用。
-- 资源不足时，托管请求异步排队并允许取消。外部 encode 立即返回 resourceBusy，避免阻塞宿主提交线程。预算按实际唯一分配统计，区分缓存、在途和峰值，淘汰只释放空闲资源。
+- 资源不足时，托管请求按下文准入规则决定是否异步排队，等待可取消。外部 encode 立即返回 resourceBusy，避免阻塞宿主提交线程。预算按实际唯一分配统计，区分缓存、在途和峰值，淘汰只释放空闲资源。
 - 取消在准备前、提交前和完成后检查。提交前取消直接终止，提交后等待 GPU 安全回收并丢弃结果。外部提交的宿主负责抑制过期结果。completion 可重复等待，成功或失败结果保持一致，取消一个等待者不影响其他等待者。
 
 ### 有序分批与预算
@@ -496,7 +560,20 @@ commit 与 abandon 必须由同一宿主串行仲裁。abandon 对已放弃的�
 2. **图片分页**　每批按实际引用重新分配至多 64 个纹理槽。跨批图片继续使用同一 ImageID。同一输出按批次顺序读写，首批初始化背景，后续批次用前一批预乘结果继续合成。需要读取背景时使用独立中间目标，禁止同一纹理同时作为输入和输出。仅发布全部批次成功的结果。
 3. **安全切点**　只在可恢复裁剪和状态的边界切开，重建祖先状态但不重复绘制前批对象。透明组、遮罩、滤镜和背景相关混合是原子单元，必要时先单独完成组的离屏渲染，再合成一次。单个不可分单元仍超限时返回 capacityExceeded。若中间量化超过误差门槛，使用更高精度中间结果或拒绝该批次。不能用改变顺序换取容量。
 4. **硬预算**　residentBytes 和 maxInFlight 必须为正，maxRetries 非负且仅计首次尝试之后的重试。每次 encode 占一个在途名额，内部子批不另计名额。按唯一底层分配统计引擎持有的 Arena、图集、输入副本、中间目标及输出，包含交给调用方仍存活的托管纹理。宿主借入的资源单列，不重复收费。设备限制、512 MiB 单 Arena 限制与总预算同时生效。
-5. **背压**　先清理闲置缓存和远端预取，再缩减并发或批次大小。可见页优先于相邻页和预取，同优先级先进先出，合并请求取最高优先级。priority 不进入图像缓存键。内存压力下降时在硬预算内逐步恢复。无法在空池中容纳的请求立即失败，临时争用才排队。外部提交不排队。托管重试以 maxRetries 为上限且必须改变容量或切分计划。外部重试次数由宿主控制。
+5. **背压**　先清理闲置缓存和远端预取，再缩减并发或批次大小。可见页优先于相邻页和预取，同优先级先进先出，合并请求取最高优先级。priority 不进入图像缓存键。内存压力下降时在硬预算内逐步恢复。无法在空池中容纳的请求立即失败，可独立消退的临时争用才排队。外部提交不排队。托管重试以 maxRetries 为上限且必须改变容量或切分计划。外部重试次数由宿主控制。
+
+#### 预算准入与释放进度
+
+执行淘汰和可行的分批后，在同一临界区计算准入并预留字节与名额。按实际分配身份划分三个互斥集合，使用检查溢出的整数求和。requiredBytes 是当前计划的完整峰值，含已复用的常驻分配及新增输出。其余分配中，pinnedBytes 包含宿主持有的托管结果、尚未提交的外部租约、不能保证回收的准备资源及已预留给其他调用方的输出。transientBytes 只计已提交且完成后可独立回收的临时占用。共享资源优先归入当前计划，其余重叠以固定占用为先。inFlight 包含已预留、已编码未提交和已提交名额。submitted 是其中已提交且能独立完成的名额数。外部提供的目标不计引擎分配。
+
+| 决策 | 动作 |
+| --- | --- |
+| admit | 原子预留，取消或编码失败回滚。实际分配可能超出估计时先追加预留，无法通过则释放本次预留后重新规划 |
+| capacityExceeded | 空池也无法容纳该计划。用尽允许的切分方案后立即报错 |
+| resourceBusy | 外部请求立即返回。托管请求若依赖宿主释放也立即返回，不消耗 GPU 重试次数 |
+| wait | 仅托管调用可等。只有已提交任务的独立完成能释放所缺资源与名额时才入队。名额全被未提交工作占用时改报 resourceBusy。不得持有部分预留等待，也不得阻塞提交或完成回调 |
+
+队列注册与条件检查在同一隔离域完成。提交、放弃、完成、取消、缓存淘汰及最后一个输出租约释放时重新计算，失去进展来源的等待者立即得到 resourceBusy。前序请求无法准入时允许无资源冲突的后续请求推进。取消只移除对应等待者。宿主保留旧画面时，优先释放非可见结果或切分新目标，无法腾出空间则走可恢复回退。禁止一边持有唯一可释放的旧纹理一边无限重试。输出被采样期间按最后一个 GPU 读者的租约计费。
 
 **失败分类**　非法几何、状态栈和无效资源分别返回 invalidGeometry、invalidState、invalidResource。缺字和未支持效果区分 missingGlyph 和 unsupportedFeature。跨设备、纹理参数不匹配、提交状态非法分别返回 deviceMismatch、invalidTarget、invalidSubmission。已失效的图集引用返回 staleResource，需重新 prepare。临时争用返回 resourceBusy，硬限额失败返回 capacityExceeded，GPU 执行异常返回 gpuFailure。任务取消使用 Swift CancellationError。
 
@@ -563,6 +640,8 @@ struct ReaderPageSnapshot: Sendable {
 | 固定版式 | 原始图层与嵌入 SVG → 按原路径裁剪和变形的高亮、选区 → 注音搜索命中 |
 
 **失效示例**　朗读从句 A 移到句 B 时，只增加 overlay，重建标记片段，重绘 A、B 的联合脏区。纯色主题切换增加 appearance，更新用到该颜色的资源，保留布局和单色字形遮罩。字号、字体回退度量、行距或可用列宽改变时增加 layout，重新分页并映射选区。固定版式仅改变显示比例时只更新请求。三项修订与章节和页面身份共同校验最终合成结果，禁止将 overlay 加入静态正文缓存键。
+
+SwiftEBook 的 [EBookFragmentSnapshot](../SwiftEBook/docs/Rendering.md) 是双后端共用输入。系统直接重放，MVG 适配器依序生成子列表并冻结对应的资源子集。快照的资源域对应 scopeID，页面身份和图层身份独立于设备。系统回退沿用同一快照与交互图。MVG 不读取电子书会话或视图。
 
 ### 共享呈现的范围
 
@@ -890,6 +969,11 @@ public protocol CoreTextFontBridge: FontProvider, MVGResources {
 | 二 | 密集与稀疏场景、超大画布 | 稀疏页的局部请求排除区外对象，遍历和编码计数下降。超出整页上限的画布仍能渲染合法小块 |
 | 二 | 两个窗口、三个并发请求、乱序完成、取消和内存压力 | 无串帧、无过早复用，过期结果不发布。排空队列和释放输出后在途资源计数归零 |
 | 二 | 强制溢出、设备不匹配、缓存不足、丢弃未提交命令 | 两种提交方式都不发布半成品。失败可重复观察，重试有界，无永久占用或死锁 |
+
+### 封存和背压专项
+
+- 用两个作用域复用同一外部 ID，交替封存、关闭、替换源数据，再对旧列表按两个倍率重放。图片、遮罩和延迟彩色字形均与封存时一致，关闭后源读取次数为零。注入中途失败，检查无列表发布、无租约残留，并复用记录器重试。
+- 用 100 单位预算，已交付结果占 70，新计划需 40，立即返回 resourceBusy。释放结果后可准入。改为 70 单位已提交临时占用，托管等待，外部立即失败。补测全部名额未提交、取消与完成竞争、共享分配去重、Int.max 边界及释放后队列恢复。设备验收须采集实际分配和等待离队原因。
 
 ### V1 定量门槛
 

@@ -6,7 +6,7 @@
 
 **交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。第二阶段已迁入 Kindle 章节重建、共享标记、原文映射、CSS、章节组装与缓存。第三阶段已迁入 EBookLayout。第四阶段已拆分系统绘制和渲染协调，接入 Mac 与 iPad 阅读器。Reader 通过过渡接口完成打开分发、视图呈现和交互，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
 
-**SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。无需为此修改 V1。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
+**SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。本轮通过独立细化协议补充双后端共享输入。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
 
 ## 1. 包与依赖方向
 
@@ -832,12 +832,53 @@ public protocol EBookPageSnapshot: Sendable {
     var pageToViewport: CGAffineTransform { get }
 }
 
+public protocol EBookDrawingFragment: Sendable {
+    var id: UUID { get }
+    var resourceScope: UUID { get }
+    var inkBounds: CGRect { get }
+    var overlayIDs: [UUID] { get }
+}
+
+public protocol EBookFragmentSnapshot: EBookPageSnapshot {
+    var resourceScope: UUID { get }
+    var fragments: [any EBookDrawingFragment] { get }
+}
+
+public extension EBookFragmentSnapshot {
+    func validateFragments() throws {
+        let page = request.page
+        guard page.layoutID == request.revision.layout,
+              page.contentRevision == request.revision.content else { throw EBookError.staleRevision }
+        guard pageToViewport == (try request.viewportTransform()) else {
+            throw EBookError.invalidConfiguration
+        }
+        let ids = Set(request.overlays.map(\.id))
+        guard ids.count == request.overlays.count else { throw EBookError.invalidConfiguration }
+        var placements = Set<UUID>()
+        for fragment in fragments {
+            let rect = fragment.inkBounds
+            guard fragment.resourceScope == resourceScope,
+                  placements.insert(fragment.id).inserted,
+                  !rect.isInfinite, rect.size.width >= 0, rect.size.height >= 0,
+                  [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy({ $0.isFinite }),
+                  fragment.overlayIDs.allSatisfy(ids.contains)
+            else { throw EBookError.invalidConfiguration }
+        }
+    }
+}
+
 public protocol EBookSnapshotPreparing: Sendable {
     func prepare(_ request: EBookRenderRequest) async throws -> any EBookPageSnapshot
 }
 ```
 
 **发布与持有**　单章分页和跨章会话均提供 prepare，仅接受自身签发的页面，页面的 sessionID 等于所属分页对象的 id。调用方传入当前页面的 contentRevision 和 layoutID，按窗口维护 appearance、overlay 单调代次。prepare 复核会话与页面归属、全部有限几何、资源身份和源范围，生成带动态命中的不可变快照。选择实际字号或布局改变时不得仅递增外观代次。静态片段键至少含文档 scope、内容、会话、布局、页面和有效外观，纹理另含裁切、比例与设备。overlay 不进入静态键。提交完成后核对所有代次及最新视口请求，迟到结果不得发布。页面、快照、绘制列表和 GPU 消费者分别持有资源至最后一次读取完成。close 后不能重新 prepare，但已签发快照必须能独立绘制，不能再访问已关闭文件。
+
+**双后端共享片段**　EBookFragmentSnapshot 细化 EBookPageSnapshot。prepare 在布局所属执行域生成一份覆盖整个显示单元的有序片段序列及同代交互图。resourceScope 是本次打开的不可变资源域，与 SwiftMVG 冻结器的 scopeID 一致。片段 id 标识一次放置及其内容版本，复用同一底层资源的不同放置使用不同 id。inkBounds 为页面坐标下包含描边和效果的保守范围。overlayIDs 依实际绘制次序列出该片段使用的标记，空数组代表静态内容。同一标记可以跨多个片段，视口外和无可见墨迹的标记无需产生片段。
+
+公开协议供两个后端核对身份、顺序和依赖。包内具体片段还强持有[绘制载荷与资源租约](docs/Rendering.md)，外部只实现元数据无法获得绘制能力。validateFragments 检查元数据，发行方另查会话、来源、可用载荷和交互几何。两个后端在写入前检查完整序列，未知载荷返回 unsupportedFeature，禁止跳过。现有 EBookPageSnapshot 遵循者无需增加成员，系统专用快照仍走原路径。两条路径都支持的快照只提取一次，后端不得重复分页、塑形或读取已关闭的文档。
+
+**背压与回退**　MVG 适配层按 [SwiftMVG 预算准入](../SwiftMVG/DESIGN.md) 区分独立可完成的等待和必须由宿主释放的资源。后者收到 resourceBusy 时先释放非可见占用或调整计划。没有进展来源时，托管绘制将预算冲突映射为 EBookFallbackReason.budget，整组用同一快照回退一次。外部提交仍由宿主先处理未提交的缓冲区。取消、过期和非法提交禁止转成预算回退。旧画面直到替代结果及其交互图能够一起发布才释放。
 
 **局部更新**　颜色为直通 sRGB 0xRRGGBBAA。脏矩形为页面坐标，nil 表示整页，空数组表示无更新。移动或删除标记时合并新旧区域并扩展描边与阴影边界。首次绘制、视口变化或缺少同代底图时强制整页。脏区只约束本次输出，不能截断可复用列表。同层按数组顺序绘制，文本跨度按页面可见片段裁剪，固定页区域沿用原文变换。交互图与画面原子替换。宿主用 pageToViewport 及其逆矩阵在本地视口与逻辑点之间转换，像素密度和窗口偏移分别只应用一次。
 
@@ -996,11 +1037,13 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
 
 **兼容策略**　V1 保证源码和 Locator V1 读写兼容，未承诺二进制 ABI。公开类型与成员、参数标签和默认行为、协议实现方义务、坐标和资源所有权均受保护。新增能力优先使用独立细化协议或带默认实现的扩展。会破坏既有调用、穷举分支或第三方遵循关系的变更需要新主版本与迁移说明。持久化结构升级必须保留旧版读取器和迁移样本。SwiftMVG V1 仍按其独立基线演进。
 
-**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，包含标明所属模块的首行注释，保留块尾换行，以一个 LF 连接。SHA-256 为 `449804e8d2a11e405cd500d8e86dd5ec3100cae31f12ac6d2552cef8420f0e7f`。文本变化需复核，不能以更新指纹代替兼容性审查。
+**声明基线**　按文档顺序提取所有 Swift 围栏内的 UTF-8 文本，包含标明所属模块的首行注释，保留块尾换行，以一个 LF 连接。SHA-256 为 `0da34e4390c0bb47510230d8fc5742b5337de23aaaf18bdf1fd2ba2f93eb3402`。文本变化需复核，不能以更新指纹代替兼容性审查。
 
 **复核方法**　在仓库根目录运行 `python3 Tests/verify-swiftebook-v1.py`。使用 Swift 6 分别编译基础模块、统一协调入口、系统绘制协议和对接冻结 SwiftMVG 声明的桥接模块。外部客户端验证两端调用，macOS 另执行定位、范围、预算和请求反例。检查使用提取的声明和测试替身，未安装应用。默认实现的具体类型及入口须在实现落地时以相同客户端验收。
 
-**基线复核**　上一版八个声明块原样保留。第 2.4 节新增独立的导览、对象、文本投影和可见原文协议。既有枚举、遵循者义务及 Locator V1 数据格式保持不变。
+**基线复核**　本轮新增 EBookDrawingFragment、EBookFragmentSnapshot 与元数据校验扩展。原快照协议、系统绘制、矢量适配与协调器入口保持兼容。既有枚举、遵循者义务及 Locator V1 数据格式保持不变。
+
+**本轮冻结复核**　共享片段细化协议与 SwiftMVG 的资源域、清单、预算规则一起校验。运行测试使用合成快照与合成资源，原快照遵循者继续单独编译。运行时接入和 GPU 压力验收见[验收规范](docs/Validation.md)。
 
 **冻结验证记录**　Swift 6 严格编译通过，警告视为错误。arm64 macOS 14 和 iOS 17 两个目标均通过基础模块、单独导入系统后端、单独导入 MVG 后端和同时导入两个后端的外部客户端类型检查，覆盖单章和跨章分页、快照准备及两条绘制接口。macOS 运行验证通过，覆盖固定 JSON 样本、5 组定位往返、4 组非法构造、6 组非法解码、跨章范围往返与 4 组非法范围、非法预算、双章节标记以及过期布局、无限裁切和零缩放。新增测试覆盖 RTL 双叶内的跨章续排片段、图片叶、三种拟合模式、聚焦、逆变换与像素平移、空目标、像素尺寸溢出和越界聚焦。使用测试操作验证系统直达、MVG 成功、预算回退、过期拒绝和回退前取消。两端均编译宿主示例和从快照到 Metal 编码票据的调用，未提交 GPU 工作。
 
