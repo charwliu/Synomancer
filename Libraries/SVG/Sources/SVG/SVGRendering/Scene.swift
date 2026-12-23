@@ -7,10 +7,11 @@ struct Region: Sendable {
     let measure: PathMeasure
     let rule: FillRule
     let hit: SVGHit
+    var text: (any TextGeometry)?
     var clips: [Clip] = []
 
     func contains(_ point: Point2D) -> Bool {
-        measure.contains(inverse.map(point), rule: rule) && clips.allSatisfy { clip in
+        (text != nil || measure.contains(inverse.map(point), rule: rule)) && clips.allSatisfy { clip in
             let local = clip.inverse.map(point)
             return clip.parts.contains { $0.contains(local) }
         }
@@ -39,6 +40,10 @@ public struct SVGScene: Sendable {
     public func hitTest(_ point: Point2D) -> SVGHit? {
         guard (0...viewport.size.width).contains(point.x), (0...viewport.size.height).contains(point.y) else { return nil }
         for region in regions.reversed() where region.contains(point) {
+            if let geometry = region.text {
+                guard let hit = try? geometry.hitTest(region.inverse.map(point), nearest: false), hit.inside else { continue }
+                return SVGHit(instance: region.hit.instance, link: region.hit.link, text: hit)
+            }
             return region.hit
         }
         return nil
@@ -46,18 +51,34 @@ public struct SVGScene: Sendable {
 
     public func selection(_ range: GraphicsCore.TextRange, in instance: SVGInstance)
         throws -> [TextSelectionGeometry] {
-        // A geometry-only scene contains no selectable glyphs.
-        []
+        var result: [TextSelectionGeometry] = []
+        for region in regions where region.hit.instance == instance {
+            guard let geometry = region.text else { continue }
+            let span = geometry.mapping.coverage
+            let query = try span.source.convert(range, to: span.unit)
+            let overlap = query.bounds.clamped(to: span.bounds)
+            guard !overlap.isEmpty else { continue }
+            let local = try span.source.range(overlap, in: span.unit)
+            let world = try Geometry64.inverse(region.inverse)
+            for item in try geometry.selection(local) {
+                let contours = item.contours.map { $0.map(world.map) }
+                result.append(try TextSelectionGeometry(range: item.range, contours: contours))
+            }
+        }
+        return result
     }
 }
 
 final class SceneBuilder {
     let document: SVGDocument
-    private let cascade: CSSCascade
+    let text: (any SVGTextProvider)?
+    var fonts = SceneFonts()
+    let cascade: CSSCascade
     let viewport: Rect2D
     let gradients: GradientResolver
     var surfaceBytes: Int
-    private var segments = 500_000
+    var segments = 500_000
+    var glyphPixels: Int
     var table: [SVGInstance: [SVGCommand]] = [:]
     var serial = 0
     var output: Output
@@ -81,7 +102,10 @@ final class SceneBuilder {
     private var measures: [Int: PathMeasure] = [:]
     private var ancestors: Set<Int> = []
 
-    init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?) {
+    init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
+         text: (any SVGTextProvider)?) {
+        self.text = text
+        glyphPixels = document.limits.decodedPixels
         self.document = document
         self.cascade = cascade
         self.viewport = Rect2D(origin: .zero, size: viewport)
@@ -110,7 +134,8 @@ final class SceneBuilder {
         try visit(0, root: 0, parent: gradients.inherited, user: viewport.size, transform: .identity, chain: [], link: nil)
         try drain(until: 0)
         try Task.checkCancellation()
-        let resources = try ResourceSnapshot(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
+        let resources = try ResourceSnapshot(scope: fonts.scope ?? .zero, images: [],
+                                             fonts: fonts.scope == nil ? nil : fonts, maxImageBytes: 0)
         return SVGScene(viewport: viewport, stream: output.commands, snapshot: resources,
                         regions: output.regions, labels: output.labels, table: table)
     }
@@ -212,6 +237,9 @@ final class SceneBuilder {
         switch node.name {
         case "svg", "symbol", "g", "a", "marker", "pattern", "mask", "clipPath":
             children = node.children[...]
+        case "text":
+            bounds = try drawText(id, root: root, style: style, user: user, world: world,
+                                  instance: instance, link: link)
         case "use":
             guard let href = node.href, href.hasPrefix("#") else { throw SVGError.forbiddenResource }
             guard let target = document.ids[String(href.dropFirst())] else { throw SVGError.missingResource(href) }

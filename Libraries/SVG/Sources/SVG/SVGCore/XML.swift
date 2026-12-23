@@ -12,6 +12,8 @@ struct Element: Sendable {
     var arcInteriors = Set<Int>()
     var geometry: [PathElement2D]?
     var children: [Int] = []
+    // The offsets partition direct text before, between and after child elements.
+    var childOffsets: [Int] = []
     var text = ""
 
     var href: String? { attributes["href"] ?? qualified["http://www.w3.org/1999/xlink"]?["href"] }
@@ -38,7 +40,7 @@ struct Tree: CSSElementTree {
         "display", "visibility", "pointer-events", "color", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin", "stroke-linecap", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "vector-effect", "transform", "font-size", "font-family",
-        "font-weight", "font-style", "text-anchor", "mask", "filter", "clip-path", "marker-start", "marker-mid",
+        "white-space", "writing-mode", "font-weight", "font-style", "text-anchor", "mask", "filter", "clip-path", "marker-start", "marker-mid",
         "marker", "clip-rule", "mask-type", "overflow", "stop-color", "stop-opacity", "offset", "color-interpolation",
         "marker-end", "paint-order", "x", "y", "width", "height", "rx", "ry", "r", "cx", "cy"
     ]
@@ -102,7 +104,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
                 return stop(parser, SVGError.forbiddenResource)
             }
             if parts.count == 2 {
-                guard let uri = bindings[String(parts[0])]?.last else { return stop(parser, SVGError.invalidDocument) }
+                guard let uri = parts[0] == "xml" ? "http://www.w3.org/XML/1998/namespace" : bindings[String(parts[0])]?.last else { return stop(parser, SVGError.invalidDocument) }
                 qualified[uri, default: [:]][String(local)] = value
             } else { plain[key] = value }
         }
@@ -118,7 +120,11 @@ final class XMLReader: NSObject, XMLParserDelegate {
             segments -= node.geometry?.count ?? 0
             guard segments >= 0 else { throw SVGError.limitExceeded }
         } catch { return stop(parser, error) }
-        if let parent = stack.last { nodes[parent].children.append(index) }
+        if let parent = stack.last {
+            let offset = nodes[parent].text.utf8.count
+            nodes[parent].childOffsets.append(offset)
+            nodes[parent].children.append(index)
+        }
         nodes.append(node)
         stack.append(index)
     }

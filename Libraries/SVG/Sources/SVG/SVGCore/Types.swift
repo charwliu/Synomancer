@@ -32,6 +32,7 @@ public protocol SVGTextProvider: Sendable {
     func layout(_ request: SVGTextRequest) throws -> SVGTextLayout
 }
 public struct SVGTextLayout: Sendable {
+    var next: Point2D?
     public let text: TextSnapshot
     public let geometry: any TextGeometry
     public init(text: TextSnapshot, geometry: any TextGeometry) throws {
@@ -57,6 +58,7 @@ public struct SVGTextPlacement: Sendable {
     public let x, y, dx, dy, radians: Double?
 }
 public struct SVGTextRequest: Sendable {
+    package let font: FontRequest
     public let input: GraphicsCore.TextRange
     public let style: CSSComputedStyle
     public let positions: [SVGTextPlacement]

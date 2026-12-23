@@ -16,13 +16,13 @@
 
 ## 当前 SwiftPM 产品与依赖
 
-下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath、CSS 和 GraphicsCore。GraphicsCore 已提供纯 Swift 核心、GraphicsCoreCG 和 GraphicsCoreCT，CSS 已提供样式表、层叠和复杂值求值，SVG 已提供静态文档、几何、渐变、图案、裁剪、蒙版、滤镜与标记场景命令。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
+下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath、CSS 和 GraphicsCore。GraphicsCore 已提供纯 Swift 核心、GraphicsCoreCG 和 GraphicsCoreCT，CSS 已提供样式表、层叠和复杂值求值，SVG 已提供静态文档、几何、渐变、图案、裁剪、蒙版、滤镜、标记和文字场景命令。SVGSystemRenderer 目前提供 Core Text 服务，系统绘制入口待实施。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
 | GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT | 无 |
 | CSS | CSS | GraphicsCore |
-| SVG | SVG | CSS、GraphicsCore |
+| SVG | SVG、SVGSystemRenderer | CSS、GraphicsCore |
 | SwiftMath | SwiftMath | 无 |
 | PDF | PDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |

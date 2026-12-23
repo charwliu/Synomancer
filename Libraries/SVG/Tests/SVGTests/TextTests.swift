@@ -1,0 +1,218 @@
+import Foundation
+import GraphicsCore
+import SVG
+import SVGSystemRenderer
+import XCTest
+
+@MainActor
+final class TextTests: XCTestCase {
+    private func scene(_ body: String, provider: any SVGTextProvider = SVGCoreTextProvider()) throws -> SVGScene {
+        let xml = "<svg width='400' height='240'>\(body)</svg>"
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        return try doc.scene(text: provider)
+    }
+
+    private func layouts(_ scene: SVGScene) -> [SVGTextLayout] {
+        scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
+    }
+
+    func testMixedTextFallbackAndSelection() throws {
+        let result = try scene("""
+        <g transform="translate(30 10)"><a href="#book">
+          <text x="10" y="45" font-family="Helvetica" font-size="24">  A<tspan fill="red">中文</tspan>B  </text>
+        </a></g>
+        """)
+        let parts = layouts(result)
+        XCTAssertEqual(parts.count, 3)
+        let map = try XCTUnwrap(parts.first?.geometry.mapping.coverage.source)
+        XCTAssertEqual(map.text, "A中文B")
+        XCTAssertEqual(parts.map { $0.geometry.mapping.coverage.bounds }, [0..<1, 1..<3, 3..<4])
+        let fonts = try XCTUnwrap(result.resources.fonts)
+        XCTAssertGreaterThanOrEqual(fonts.fonts.count, 2)
+        for part in parts {
+            XCTAssertTrue(part.geometry.mapping.coverage.source === map)
+            for run in part.text.runs {
+                XCTAssertEqual(run.fontSize, 24, accuracy: 0.01)
+                XCTAssertEqual(run.font.scope, result.resources.scope)
+                let glyph = try XCTUnwrap(run.glyphs.first)
+                XCTAssertFalse(try XCTUnwrap(fonts.outline(glyph.id, in: run.font)).isEmpty)
+            }
+        }
+        let hit = try XCTUnwrap(result.hitTest(.init(x: 44, y: 48)))
+        XCTAssertEqual(hit.link, "#book")
+        XCTAssertEqual(hit.text?.sources.first?.bounds, 0..<1)
+        let selected = try result.selection(map.range(0..<8, in: .utf8), in: hit.instance)
+        XCTAssertEqual(selected.count, 4)
+        XCTAssertEqual(try XCTUnwrap(selected.first?.contours.first?.first?.x), 40, accuracy: 0.1)
+        XCTAssertNil(result.hitTest(.init(x: 14, y: 38)))
+        XCTAssertThrowsError(try result.selection(TextIndexMap("other").range(0..<1, in: .utf8), in: hit.instance))
+    }
+
+    func testPathTangentAndOutside() throws {
+        let result = try scene("""
+        <defs><path id="line" transform="translate(50 0)" d="M10 10V110"/></defs>
+        <text font-size="20"><textPath href="#line" startOffset="25%">AB</textPath></text>
+        <text><textPath href="#line" startOffset="150%">X</textPath></text>
+        """)
+        let items = layouts(result)
+        XCTAssertEqual(items.count, 1)
+        let first = try XCTUnwrap(items.first?.text.runs.first)
+        XCTAssertEqual(first.runToUser.a, 0, accuracy: 1e-9)
+        XCTAssertEqual(first.runToUser.b, 1, accuracy: 1e-9)
+        XCTAssertEqual(first.runToUser.tx, 60, accuracy: 0.01)
+        XCTAssertEqual(first.runToUser.ty, 35, accuracy: 0.01)
+        let hit = try XCTUnwrap(result.hitTest(.init(x: 64, y: 39)))
+        let source = try XCTUnwrap(hit.text?.sources.first)
+        let selection = try result.selection(source, in: hit.instance)
+        let contour = try XCTUnwrap(selection.first?.contours.first)
+        XCTAssertEqual(contour[0].x, contour[1].x, accuracy: 1e-9)
+        XCTAssertNil(result.hitTest(.init(x: 64, y: 164)))
+    }
+
+    func testAnchorAndRotation() throws {
+        let result = try scene("<text x='120' y='50' dx='4' dy='3' rotate='90' text-anchor='middle'>A</text>")
+        let run = try XCTUnwrap(layouts(result).first?.text.runs.first)
+        let glyph = try XCTUnwrap(run.glyphs.first)
+        XCTAssertEqual(run.runToUser.tx + glyph.advance.x / 2, 124, accuracy: 0.01)
+        XCTAssertEqual(run.runToUser.ty, 53, accuracy: 0.01)
+        XCTAssertEqual(run.runToUser.b, 1, accuracy: 1e-9)
+    }
+
+    func testOutlineClipAndCounter() throws {
+        let result = try scene("""
+        <clipPath id="clip"><text x="10" y="90" font-family="Helvetica" font-size="90" fill="none">O</text></clipPath>
+        <rect width="200" height="120" clip-path="url(#clip)"/>
+        """)
+        let paths = result.definitions.values.flatMap { $0 }.compactMap { cmd -> [PathElement2D]? in
+            if case .path(let p, _, _) = cmd { return p }
+            return nil
+        }
+        let box = try PathMeasure(XCTUnwrap(paths.first), tolerance: 0.05).bounds
+        XCTAssertGreaterThan(box.size.height, 50)
+        let y = box.origin.y + box.size.height / 2
+        XCTAssertNil(result.hitTest(.init(x: box.origin.x + box.size.width / 2, y: y)))
+        XCTAssertNotNil(result.hitTest(.init(x: box.origin.x + 3, y: y)))
+    }
+
+    func testGraphemeWhitespaceAndCaret() throws {
+        let result = try scene("<text x='20' y='50' xml:space='preserve'>e\u{301}  X</text>")
+        let g = try XCTUnwrap(layouts(result).first?.geometry)
+        let map = g.mapping.coverage.source
+        XCTAssertEqual(map.text.unicodeScalars.count, 5)
+        let mark = try map.range(1..<2, in: .unicodeScalar)
+        XCTAssertEqual(try g.selection(mark).first?.range.bounds, 0..<2)
+        XCTAssertTrue(try g.carets(at: map.range(1..<1, in: .unicodeScalar)).isEmpty)
+        XCTAssertFalse(try g.carets(at: map.range(0..<0, in: .utf8)).isEmpty)
+        XCTAssertNil(try g.hitTest(.init(x: 390, y: 200), nearest: false))
+        XCTAssertEqual(try g.hitTest(.init(x: 390, y: 200), nearest: true)?.inside, false)
+    }
+
+    func testInvalidPathAndProvider() throws {
+        XCTAssertThrowsError(try scene("<text><textPath href='#bad'>abc</textPath></text>"))
+        XCTAssertThrowsError(try scene("<text><textPath href='out.svg#p'>abc</textPath></text>"))
+        struct WrongDomain: SVGTextProvider {
+            let layout: SVGTextLayout
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout { layout }
+        }
+        let other = try XCTUnwrap(layouts(scene("<text>X</text>")).first)
+        XCTAssertThrowsError(try scene("<text>X</text>", provider: WrongDomain(layout: other)))
+    }
+}
+
+extension TextTests {
+    func testAnchoredSpansAndCharacterLists() throws {
+        let result = try scene("""
+        <text font-size="150%" x="160" y="40" text-anchor="end">A<tspan>B</tspan>C</text>
+        <text x="30 90" y="95 120">DE</text>
+        """)
+        let runs = layouts(result).flatMap(\.text.runs)
+        guard runs.count == 5 else { return XCTFail() }
+        for run in runs.prefix(3) { XCTAssertEqual(run.fontSize, 24, accuracy: 0.01) }
+        XCTAssertEqual(runs[2].runToUser.tx + runs[2].glyphs[0].advance.x, 160, accuracy: 0.1)
+        XCTAssertEqual(runs[3].runToUser.tx, 30, accuracy: 0.1)
+        XCTAssertEqual(runs[4].runToUser.tx, 90, accuracy: 0.1)
+        XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
+    }
+
+    func testBidiAndCurvedPath() throws {
+        let result = try scene("""
+        <text x="40" y="50" font-size="20">AאבB</text>
+        <defs><path id="arc" d="M20 190Q150 10 290 190"/></defs>
+        <text font-size="24"><textPath href="#arc" startOffset="20%">CURVED</textPath></text>
+        """)
+        let items = layouts(result)
+        guard items.count == 2 else { return XCTFail() }
+        let mapping = items[0].geometry.mapping
+        XCTAssertEqual(mapping.clusters.map { $0.source.bounds.lowerBound }, [0, 2, 1, 3])
+        XCTAssertTrue(mapping.runs.allSatisfy { $0.runToUser.tx >= 40 })
+        let g = items[1].geometry
+        let selection = try g.selection(g.mapping.coverage)
+        guard let first = selection.first?.contours.first, let last = selection.last?.contours.first else {
+            return XCTFail()
+        }
+        XCTAssertNotEqual(first[1].y - first[0].y, last[1].y - last[0].y, accuracy: 0.1)
+        let center = Point2D(x: (first[0].x + first[2].x) / 2, y: (first[0].y + first[2].y) / 2)
+        XCTAssertEqual(result.hitTest(center)?.text?.sources.first?.bounds, 0..<1)
+    }
+
+    func testColorGlyphClipAndBudget() throws {
+        let xml = """
+        <clipPath id="c"><text x="10" y="50" font-size="32">😀</text></clipPath>
+        <rect width="90" height="90" clip-path="url(#c)"/>
+        """
+        let result = try scene(xml)
+        XCTAssertFalse(result.definitions.isEmpty)
+        XCTAssertNotNil(result.hitTest(.init(x: 26, y: 40)))
+        let doc = try SVGDocument(data: Data("<svg>\(xml)</svg>".utf8), source: "", limits: SVGLimits(decodedPixels: 0))
+        XCTAssertThrowsError(try doc.scene(text: SVGCoreTextProvider())) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+    }
+}
+
+extension TextTests {
+    func testScopeAndClusterValidation() throws {
+        struct NewRegistryEachTime: SVGTextProvider {
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+                try SVGCoreTextProvider().layout(request)
+            }
+        }
+        XCTAssertThrowsError(try scene("<text>A<tspan>B</tspan></text>", provider: NewRegistryEachTime())) {
+            guard case FontError.wrongScope = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertThrowsError(try scene("<text>e<tspan>\u{301}</tspan></text>")) {
+            guard case SVGError.unsupported = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testClipAndUseKeepDistinctTextHits() throws {
+        let result = try scene("""
+        <defs>
+          <text id="sample" x="10" y="35" font-size="24">Hello</text>
+          <clipPath id="left"><rect width="20" height="60"/></clipPath>
+        </defs>
+        <use href="#sample" clip-path="url(#left)"/>
+        <use href="#sample" x="100"/>
+        """)
+        let a = try XCTUnwrap(result.hitTest(.init(x: 13, y: 28)))
+        let b = try XCTUnwrap(result.hitTest(.init(x: 113, y: 28)))
+        XCTAssertNotNil(a.text)
+        XCTAssertNotNil(b.text)
+        XCTAssertNotEqual(a.instance.useChain, b.instance.useChain)
+        XCTAssertNil(result.hitTest(.init(x: 28, y: 28)))
+        XCTAssertNotNil(result.hitTest(.init(x: 128, y: 28)))
+    }
+}
+
+extension TextTests {
+    func testCollapsedSpaceKeepsOriginalPositionAndStyle() throws {
+        let result = try scene("""
+        <text x="10" y="45" font-size="20">A   <tspan x="100" font-size="32">B</tspan>  </text>
+        """)
+        let parts = layouts(result)
+        XCTAssertEqual(parts.map { $0.geometry.mapping.coverage.bounds }, [0..<2, 2..<3])
+        XCTAssertEqual(parts.first?.geometry.mapping.coverage.source.text, "A B")
+        let hit = try XCTUnwrap(result.hitTest(.init(x: 101, y: 40)))
+        XCTAssertEqual(hit.text?.sources.first?.bounds, 2..<3)
+    }
+}
