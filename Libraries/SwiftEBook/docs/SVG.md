@@ -2,6 +2,8 @@
 
 [SwiftEBook V1](../DESIGN.md) · 图形与文字解析、合成效果和命中几何
 
+共享实现的目标边界见 [SwiftSVG 设计草案](../../SwiftSVG/DESIGN.md)。本专题保留书内语义和现有回归基准。
+
 ## 文档、资源与文字定位
 
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的坐标、基线、路径和变换摆放这些字形。普通实色文字在定位后可交由系统绘字，渐变、图案、描边及裁剪使用定位后的字形轮廓，通过同一套 SVG 图形绘制规则处理。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)

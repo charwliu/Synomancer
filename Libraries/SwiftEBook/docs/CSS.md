@@ -2,6 +2,8 @@
 
 [SwiftEBook V1](../DESIGN.md) · 选择器、媒体条件、继承和固定页可见性
 
+共享实现的目标边界见 [SwiftCSS 设计草案](../../SwiftCSS/DESIGN.md)。本专题保留书内语义和现有回归基准。
+
 ## 选择器与级联
 
 XHTML 与 SVG 样式可通过属性是否存在、值相等、词项、语言前缀或子字符串选择元素。属性选择器可与类型、类名、子元素和后代条件组合，并参与样式优先级计算。每张样式表独立解析 `@namespace` 的属性前缀，例如 `[epub|type~=footnote]`。SVG 链接与固定版式图形的命中区域按应用样式后的几何计算。 [CSS 属性选择器](https://www.w3.org/TR/selectors-4/#attribute-selectors)

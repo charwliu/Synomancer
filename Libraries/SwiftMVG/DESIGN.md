@@ -1002,6 +1002,19 @@ SwiftEBook 继续解释样式并生成页面布局，SwiftMVG 接收已解析的
 - **限制**　渐变背景每个盒最多展开 4096 个图块，虚线边框每圈最多 4096 个周期，非实线和非双线装饰长度最多为粗细的 8192 倍。超限返回 capacityExceeded。space、round、复杂色彩空间、文字避墨分段、阴影和背景混合不在本轮接口内。宿主保留系统渲染路径。
 - [回归测试](Tests/SwiftMVGTests/CSSDrawingTests.swift) 使用合成表格、真实 Core Text 中英文字形和 SVG 样例检查叠放顺序、边框、渐变、重复图片、装饰和失败回滚。整页与局部重放逐通道最大差不超过一个 8 位色阶。
 
+### 第四阶段之后的共享包迁移（设计草案）
+
+依赖方向见[共享基础层](../SwiftGraphicsCore/DESIGN.md)。上述第四阶段描述现有实现。迁移时保持 SwiftMVG 产品、SVGDocument(data:viewport:) 和已冻结的绘制接口。包内分区的目标依赖如下。
+
+| 分区 | 依赖与约束 |
+| --- | --- |
+| 通用几何与画刷 | 使用 SwiftGraphicsCore 的 Geometry64、SRGBA。保留 Point64、Matrix64 和 RGBA 的公开身份及原有精度。在边界使用 SwiftGraphicsCoreCG，Metal 内核不解析颜色文本 |
+| SVG 适配 | 使用 [SwiftSVG](../SwiftSVG/DESIGN.md) 的场景和 SwiftGraphicsCore。SwiftMVG.SVGDocument 内部调用 SwiftSVG.SVGDocument，双 import 客户端显式限定模块名。适配器先留在现有 Target 内，避免入口与下游 Target 互相引用 |
+| CSS 盒绘制 | [SwiftCSS](../SwiftCSS/DESIGN.md) 的宿主传入物理边距、角半径、已定位装饰线与求值后的画刷。共用半径约束，保留边框分区、路径生成、图片 ID、渐变采样和事务性录制 |
+| Metal 后端 | 只消费编译后的场景、文字和资源快照。禁止读取样式表、XML 或调用宿主资源服务 |
+
+拟新增 MVGRecorder.recordSVG(_ scene: SwiftSVG.SVGScene) throws 供书内片段直接录制。先检查整组能力和资源，再在一次记录事务内转换路径、组状态、字形和图片。失败时回滚、报告具体原因，独立入口不自行选择电子书回退。已有入口的安全限制和单页行为保持不变。先验证旧客户端及真实 SVG 全页与瓦片，再逐项删除重复扫描器。冻结协议不增加必选方法。
+
 ## 8. 后续实施计划
 
 | 阶段 | 交付范围 | 进入下一阶段前的验证 |
