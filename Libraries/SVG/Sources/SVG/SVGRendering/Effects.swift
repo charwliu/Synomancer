@@ -136,11 +136,12 @@ extension SceneBuilder {
     func reserveGroup(_ style: CSSComputedStyle) throws -> Int? {
         let opacity = try output.clipping ? 1 : style.opacity("opacity")
         let keys = output.clipping ? ["clip-path"] : ["clip-path", "filter", "mask"]
-        guard opacity < 1 || keys.contains(where: { (style[$0]?.tokens ?? "none") != "none" }) else { return nil }
+        let hardLight = !output.clipping && style["mix-blend-mode"]?.tokens.lowercased() == "hard-light"
+        guard hardLight || opacity < 1 || keys.contains(where: { (style[$0]?.tokens ?? "none") != "none" }) else { return nil }
         let index = output.commands.count
         // The final object box is known only after all children have contributed.
         output.commands.append(.beginGroup(.init(opacity: opacity, clip: nil, mask: nil, maskMode: .alpha,
-                                                 filters: [], region: viewport)))
+                                                 hardLight: hardLight, filters: [], region: viewport)))
         return index
     }
 
@@ -161,6 +162,7 @@ extension SceneBuilder {
         let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: user)
         var clip, mask: SVGInstance?
         var mode = SVGMaskMode.alpha
+        var linear = false
         var filters: [SVGFilter] = []
         var region = try Geometry64.inverse(world).enclosing(output.target)
         if !output.clipping, let id = try reference(style["filter"]?.tokens, "filter") {
@@ -186,7 +188,9 @@ extension SceneBuilder {
             let area = try space.rect(node.attributes, "maskUnits")
             try reserve(area, in: world)
             let (size, map) = try space.units(node.attributes["maskContentUnits"])
-            switch try gradients.style(id)["mask-type"]?.tokens ?? "luminance" {
+            let maskStyle = try gradients.style(id)
+            linear = maskStyle["color-interpolation"]?.tokens.lowercased() == "linearrgb"
+            switch maskStyle["mask-type"]?.tokens ?? "luminance" {
             case "alpha": mode = .alpha
             case "luminance": mode = .luminance
             default: throw SVGError.unsupported("mask-type")
@@ -196,7 +200,9 @@ extension SceneBuilder {
             mask = k
         }
         output.commands[index] = .beginGroup(.init(opacity: placeholder.opacity, clip: clip, mask: mask,
-                                                   maskMode: mode, filters: filters, region: region))
+                                                   maskMode: mode, linearLuminance: linear,
+                                                   hardLight: placeholder.hardLight,
+                                                   filters: filters, region: region))
     }
 
     /**

@@ -83,6 +83,14 @@ public final class MVGRecorder: MVGContext {
         self.resources = resources
     }
 
+    private var gradientAlpha: Gradient.AlphaInterpolation = .premultiplied
+
+    package convenience init(bounds: Rect2D, resources: ResourceTable,
+                             gradientAlpha: Gradient.AlphaInterpolation) throws {
+        try self.init(bounds: bounds, resources: resources)
+        self.gradientAlpha = gradientAlpha
+    }
+
     private func writable() throws {
         if sealed || freezing { throw MVGError.invalidState }
     }
@@ -138,6 +146,10 @@ public final class MVGRecorder: MVGContext {
     }
 
     public func beginLayer(_ layer: MVGLayer) throws {
+        try beginLayer(layer, blend: layer.blend.raster)
+    }
+
+    package func beginLayer(_ layer: MVGLayer, blend: Blend) throws {
         try writable()
         let shape = try RecordedPath(layer.bounds.mvgPath)
         let index = commands.count
@@ -147,7 +159,7 @@ public final class MVGRecorder: MVGContext {
             masks[index] = ImageMaskGroup(mask: mask, frame: layer.bounds, transform: transform, bounds: box)
         }
         stack.append((state, index))
-        commands.append(.clip(shape, transform, .nonZero, Float(layer.opacity) * state.fill, layer.blend.raster))
+        commands.append(.clip(shape, transform, .nonZero, Float(layer.opacity) * state.fill, blend))
         state.clips += 1
         state.fill = 1
         state.stroke = 1
@@ -167,7 +179,7 @@ public final class MVGRecorder: MVGContext {
         defer { state = saved }
         do {
             if let source = paint.fill {
-                let ink = try Ink(source)
+                let ink = try Ink(source, alpha: gradientAlpha)
                 if ink.placement.isIdentity {
                     try fill(path, paint: ink.brush, rule: paint.rule)
                 } else {
@@ -177,7 +189,7 @@ public final class MVGRecorder: MVGContext {
                 state = saved
             }
             if let source = paint.stroke, let style = paint.style {
-                let ink = try Ink(source)
+                let ink = try Ink(source, alpha: gradientAlpha)
                 if userToPen.isIdentity && ink.placement.isIdentity && !ink.brush.isImage {
                     try stroke(path, paint: ink.brush, style: style)
                 } else {
@@ -239,11 +251,11 @@ public final class MVGRecorder: MVGContext {
         let saved = state
         defer { state = saved }
         do {
-            if let fill = paint.fill { try recordText(text, ink: Ink(fill), stroke: nil) }
+            if let fill = paint.fill { try recordText(text, ink: Ink(fill, alpha: gradientAlpha), stroke: nil) }
             state = saved
             if let brush = paint.stroke, let stroke = paint.style {
                 try stroke.validate()
-                try recordText(text, ink: Ink(brush), stroke: stroke)
+                try recordText(text, ink: Ink(brush, alpha: gradientAlpha), stroke: stroke)
             }
         } catch {
             commands.removeSubrange(start...)

@@ -420,7 +420,7 @@ final class SceneBuilder {
         if style["display"]?.tokens == "none" { return }
         let instance = SVGInstance(source: document.source, node: node.attributes["id"] ?? node.key, useChain: chain)
         let shapes = Shapes(user: user, style: style, node: node)
-        var local = try svgTransform(style["transform"]?.tokens)
+        var local = try node.name == "mask" ? Affine2D.identity : svgTransform(style["transform"]?.tokens)
         if let definition { local = try Geometry64.compose(definition, local) }
         var childSize = user
         var viewportClip: Rect2D?

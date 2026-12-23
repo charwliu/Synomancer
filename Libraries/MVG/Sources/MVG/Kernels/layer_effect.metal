@@ -62,6 +62,13 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             break;
         }
         case 5: a *= other.read(xy).a; break;
+        case 9: {
+            float4 mask = other.read(xy);
+            float3 rgb = mask.a > 0 ? saturate(mask.rgb / mask.a) : float3(0);
+            float3 linear = select(pow((rgb + 0.055f) / 1.055f, float3(2.4f)), rgb / 12.92f, rgb <= 0.04045f);
+            a *= dot(linear, float3(0.2126f, 0.7152f, 0.0722f)) * mask.a;
+            break;
+        }
         case 6: a *= saturate(dot(other.read(xy).rgb, float3(0.2126f, 0.7152f, 0.0722f))); break;
     }
     dst.write(a, xy);

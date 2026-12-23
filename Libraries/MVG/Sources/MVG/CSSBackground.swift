@@ -50,6 +50,7 @@ private extension Gradient {
         try RasterBrush.linear(self, from: .zero, to: .init(1, 0)).validate()
         var ramp = self
         ramp.interpolation = .sRGB
+        ramp.alphaInterpolation = .premultiplied
         return ramp
     }
 }
@@ -149,6 +150,7 @@ extension MVGRecorder {
                     let forward = horizontal ? sin(angle) > 0 : cos(angle) < 0
                     var repeated = Gradient(ramp.stops, extend: .repeatPattern)
                     repeated.interpolation = ramp.interpolation
+                    repeated.alphaInterpolation = ramp.alphaInterpolation
                     let brush = RasterBrush.linear(repeated,
                                              from: forward ? p : p + delta, to: forward ? p + delta : p)
                     try fill(strip.mvgPath, paint: brush, rule: .nonZero)

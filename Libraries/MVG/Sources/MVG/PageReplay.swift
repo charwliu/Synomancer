@@ -20,6 +20,7 @@ private extension Gradient {
         if opacity == 1 { return self }
         var result = Gradient(stops.map { .init(position: $0.offset, $0.color.faded(opacity)) }, extend: extend)
         result.interpolation = interpolation
+        result.alphaInterpolation = alphaInterpolation
         result.focalOffset = focalOffset
         result.innerRatio = innerRatio
         return result

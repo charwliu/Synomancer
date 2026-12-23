@@ -436,3 +436,53 @@ final class ComparisonTests: XCTestCase {
         } catch MVGError.capacityExceeded {}
     }
 }
+
+extension ComparisonTests {
+    func testTransparentGradientMaskCoverage() async throws {
+        // White at zero alpha must retain its color until interpolation. At
+        // the midpoint, luminance coverage is 0.5 * 0.5, alpha coverage 0.5.
+        for mode in ["luminance", "alpha", "linear"] {
+            let attributes = mode == "linear" ? "color-interpolation='linearRGB'" : "mask-type='\(mode)'"
+            for segmented in [false, true] {
+                let last = segmented ? "0.5" : "1"
+                let extra = segmented ? "<stop offset='1' stop-color='red'/>" : ""
+                let s = try scene("""
+                  <svg width="96" height="64">
+                    <linearGradient id="g">
+                      <stop offset="0" stop-color="white" stop-opacity="0"/>
+                      <stop offset="\(last)" stop-color="black"/>\(extra)
+                    </linearGradient>
+                    <mask id="m" \(attributes) transform="translate(90 0)">
+                      <rect width="96" height="64" fill="url(#g)"/>
+                    </mask>
+                    <rect width="96" height="64" fill="blue" mask="url(#m)"/>
+                  </svg>
+                  """)
+                let pixels = try await compare(s, label: "transparent-\(mode)-\(segmented)")
+                let x = segmented ? 24 : 48
+                let i = (32 * 96 + x) * 4
+                XCTAssertEqual(Int(pixels[i + 3]), mode == "alpha" ? 128 : (mode == "linear" ? 27 : 64), accuracy: 4)
+                XCTAssertEqual(pixels[i + 2], pixels[i + 3])
+            }
+        }
+    }
+
+    func testPatternFixedStrokeUsesViewport() async throws {
+        for (parent, pattern, nested) in [("scale(1)", "scale(2)", false),
+                                           ("scale(1 2)", "scale(1)", false),
+                                           ("scale(1 2)", "scale(1)", true)] {
+            let stroke = "<path d='M0 8 H16' stroke='red' stroke-width='2' vector-effect='non-scaling-stroke'/>"
+            let inner = nested ? "<rect width='16' height='16' fill='url(#inner)'/>" : stroke
+            let s = try scene("""
+              <svg width="64" height="64"><defs>
+                <pattern id="inner" width="16" height="16" patternUnits="userSpaceOnUse">\(stroke)</pattern>
+                <pattern id="p" width="16" height="16" patternUnits="userSpaceOnUse"
+                         patternTransform="\(pattern)">\(inner)</pattern>
+              </defs><g transform="\(parent)"><rect width="64" height="64" fill="url(#p)"/></g></svg>
+              """)
+            let pixels = try await compare(s, label: "fixed-\(parent)-\(pattern)-\(nested)")
+            let rows = (0..<64).filter { pixels[($0 * 64 + 4) * 4 + 3] > 127 }
+            XCTAssertEqual(rows, [15, 16, 47, 48])
+        }
+    }
+}

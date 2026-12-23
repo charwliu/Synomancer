@@ -55,7 +55,7 @@ public struct CompiledScene: Sendable {
     internal let storage: any Sendable
 }
 
-package enum MaskMode: Sendable { case alpha, luminosity }
+package enum MaskMode: Sendable { case alpha, luminosity, linearLuminosity }
 
 public enum MVGBlend: Sendable {
     case normal, multiply, screen, overlay, darken, lighten

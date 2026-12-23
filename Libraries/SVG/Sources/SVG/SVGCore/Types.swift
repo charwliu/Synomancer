@@ -253,6 +253,8 @@ public struct SVGGroup: Sendable {
     public let clip, mask: SVGInstance?
     /// @brief 遮罩生效时的通道计算模式。
     public let maskMode: SVGMaskMode
+    @_spi(MVG) public internal(set) var linearLuminance = false
+    @_spi(MVG) public internal(set) var hardLight = false
     /// @brief 依次应用于图层组输出的滤镜原语列表。
     public let filters: [SVGFilter]
     /// @brief 图层组及滤镜计算的裁剪/效果区域矩形。

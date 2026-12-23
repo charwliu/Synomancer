@@ -6,7 +6,7 @@
 import Accelerate
 import CoreGraphics
 import GraphicsCoreCG
-import SVG
+@_spi(MVG) import SVG
 
 extension Planner {
     /**
@@ -79,12 +79,14 @@ extension Planner {
             let mask = try surface(rect, device)
             let render = try definition(id, device: device, viewport: viewport, depth: depth)
             render(mask)
-            try apply(mask, to: layer, luminance: id == group.mask && group.maskMode == .luminance)
+            try apply(mask, to: layer, luminance: id == group.mask && group.maskMode == .luminance,
+                      linear: group.linearLuminance)
         }
         guard let image = layer.makeImage() else { throw SVGError.limitExceeded }
         return { ctx in
             ctx.clip(to: region)
             ctx.setAlpha(group.opacity)
+            if group.hardLight { ctx.setBlendMode(.hardLight) }
             blit(image, in: rect, to: ctx)
         }
     }
@@ -133,9 +135,19 @@ private func pixels(_ a: CGContext, _ b: CGContext,
  * @param luminance 为 `true` 时按亮度权重计算遮罩系数，否则直接使用遮罩像素的 Alpha 通道。
  * @throws 当读取像素缓冲区失败或任务被取消时抛出相应错误。
  */
-private func apply(_ mask: CGContext, to layer: CGContext, luminance: Bool) throws {
+private func apply(_ mask: CGContext, to layer: CGContext, luminance: Bool, linear: Bool) throws {
     try pixels(mask, layer) { m, p in
-        let alpha = luminance ? (2126 * Int(m[0]) + 7152 * Int(m[1]) + 722 * Int(m[2]) + 5000) / 10000 : Int(m[3])
+        let alpha: Int
+        if luminance && linear && m[3] > 0 {
+            func channel(_ c: Int) -> Double {
+                let v = min(1, Double(m[c]) / Double(m[3]))
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            let y = 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
+            alpha = Int((y * Double(m[3])).rounded())
+        } else {
+            alpha = luminance ? (2126 * Int(m[0]) + 7152 * Int(m[1]) + 722 * Int(m[2]) + 5000) / 10000 : Int(m[3])
+        }
         for c in 0..<4 { p[c] = UInt8((Int(p[c]) * alpha + 127) / 255) }
     }
 }

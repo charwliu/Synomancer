@@ -273,10 +273,10 @@ struct Encoding {
         else {
             throw VectorError.invalidPaint
         }
-        let space = gradient.interpolation ?? .sRGB
+        let space = gradient.interpolation
         let working: ColorSpace = wide ? .linearSRGB : .sRGB
         let conversion = try InputConversion(from: space, to: working)
-        let premultiplied = gradient.interpolation != nil
+        let premultiplied = gradient.alphaInterpolation == .premultiplied
         let id: UInt32
         if stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
             let required = ramps.count + 512 * (rampStride / 4)

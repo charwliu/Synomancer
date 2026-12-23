@@ -17,7 +17,7 @@ struct Ink {
     let brush: RasterBrush
     private(set) var placement = Affine2D.identity
 
-    init(_ source: GraphicsCore.Brush) throws {
+    init(_ source: GraphicsCore.Brush, alpha: Gradient.AlphaInterpolation = .premultiplied) throws {
         _ = try GraphicsCore.Paint(fill: source)
         switch source {
         case .solid(let c): brush = .solid(try rgba(c.components))
@@ -38,6 +38,7 @@ struct Ink {
             }
             var gradient = Gradient(values, extend: spread == .pad ? .pad : spread == .reflect ? .reflect : .repeatPattern)
             gradient.interpolation = space
+            gradient.alphaInterpolation = alpha
             placement = definition.toUser
             switch definition.geometry {
             case .linear(let start, let end):

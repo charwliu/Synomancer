@@ -23,6 +23,25 @@ SMOKE = [
     "shapes/rect/rounded-rect.svg",
     "structure/image/external-png.svg",
     "text/text/simple-case.svg",
+    # Transparent gradients, mask coverage and compositing.
+    "masking/mask/color-interpolation=linearRGB.svg",
+    "masking/mask/mask-on-child.svg",
+    "masking/mask/mask-type=luminance.svg",
+    "masking/mask/maskUnits=objectBoundingBox-with-percent.svg",
+    "masking/mask/maskUnits=userSpaceOnUse-with-percent.svg",
+    "masking/mask/maskUnits=userSpaceOnUse-with-rect.svg",
+    "masking/mask/maskUnits=userSpaceOnUse-with-width-only.svg",
+    "masking/mask/maskUnits=userSpaceOnUse-without-rect.svg",
+    "masking/mask/nested-objectBoundingBox.svg",
+    "masking/mask/simple-case.svg",
+    "masking/mask/transform-has-no-effect.svg",
+    "masking/mask/transform-on-shape.svg",
+    "masking/mask/with-opacity-1.svg",
+    "masking/mask/with-opacity-2.svg",
+    "paint-servers/linearGradient/hsla-color.svg",
+    "paint-servers/stop-opacity/simple-case.svg",
+    "paint-servers/stop/hsla-color.svg",
+    "painting/mix-blend-mode/hard-light.svg",
 ]
 
 

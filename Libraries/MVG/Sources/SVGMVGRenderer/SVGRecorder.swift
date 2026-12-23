@@ -1,13 +1,13 @@
 import Foundation
 import GraphicsCore
-import SVG
+@_spi(MVG) import SVG
 import MVG
 
 public enum SVGRecorder {
     public static func record(_ scene: SVGScene) throws -> DisplayList {
         try Task.checkCancellation()
         let builder = Builder(scene)
-        let recorder = try MVGRecorder(bounds: scene.bounds, resources: builder.resources)
+        let recorder = try builder.recorder(scene.bounds)
         try builder.record(scene.commands, into: recorder)
         return try recorder.finish()
     }
@@ -15,9 +15,16 @@ public enum SVGRecorder {
 
 private final class Builder {
     let scene: SVGScene
-    var resources: ResourceTable { scene.resources }
+    // SVG interpolates unassociated RGB and opacity before compositing.
+    func recorder(_ bounds: Rect2D) throws -> MVGRecorder {
+        try MVGRecorder(bounds: bounds, resources: scene.resources, gradientAlpha: .straight)
+    }
+    private struct TileKey: Hashable {
+        let id: SVGInstance
+        let linear: Affine2D
+    }
     var remaining = 100_000
-    var tiles: [SVGInstance: (list: DisplayList, cost: Int)] = [:]
+    private var tiles: [TileKey: (list: DisplayList, cost: Int)] = [:]
 
     init(_ scene: SVGScene) {
         self.scene = scene
@@ -48,23 +55,27 @@ private final class Builder {
                     catch MVGError.unsupportedFeature { return nil }
                 }
                 if group.filters.isEmpty, group.mask == nil, clip == nil || simple != nil {
-                    try r.beginLayer(.init(bounds: group.region, opacity: group.opacity))
+                    try r.beginLayer(.init(bounds: group.region, opacity: group.opacity),
+                                     blend: group.hardLight ? .hardLight : .normal)
                     if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
                     try r.endLayer()
                 } else {
                     let bounds = group.region
                     let world = try parent.compose(r.transform)
-                    let content = try MVGRecorder(bounds: bounds, resources: resources)
+                    let content = try recorder(bounds)
                     try record(commands, index: &index, into: content, depth: depth + 1, parent: world, grouped: true)
                     func layer(_ stream: [SVGCommand]) throws -> DisplayList {
-                        let child = try MVGRecorder(bounds: bounds, resources: resources)
+                        let child = try recorder(bounds)
                         try record(stream, into: child, depth: depth + 1, parent: world)
                         return try finishEffectInput(child)
                     }
+                    if group.hardLight { try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: .hardLight) }
                     try r.composite(finishEffectInput(content), filters: group.filters.map(filter),
                                     clip: clip.map(layer), mask: group.mask.map { try layer(definition($0)) },
-                                    mode: group.maskMode == .alpha ? .alpha : .luminosity, opacity: Float(group.opacity))
+                                    mode: group.maskMode == .alpha ? .alpha : (group.linearLuminance ? .linearLuminosity : .luminosity),
+                                    opacity: Float(group.opacity))
+                    if group.hardLight { try r.endLayer() }
                 }
             case .endGroup:
                 guard grouped else { throw MVGError.invalidState }
@@ -82,7 +93,7 @@ private final class Builder {
                 try r.concat(t)
                 let bounds = try PathMeasure(elements, tolerance: 0.1).bounds
                 let box = try bounds.applying(t.inverted())
-                try pattern(id, tile: area, box: box, into: r, depth: depth)
+                try pattern(id, tile: area, box: box, into: r, depth: depth, world: parent.compose(r.transform))
                 try r.restore()
             }
         }
@@ -138,20 +149,24 @@ private final class Builder {
         return list
     }
 
-    private func pattern(_ id: SVGInstance, tile: Rect2D, box: Rect2D, into r: MVGRecorder, depth: Int) throws {
+    private func pattern(_ id: SVGInstance, tile: Rect2D, box: Rect2D, into r: MVGRecorder,
+                         depth: Int, world: Affine2D) throws {
         guard let stream = scene.definitions[id] else { throw MVGError.invalidResource }
-        if tiles[id] == nil {
+        // Tile translations change placement, but not the pen used for fixed strokes.
+        let linear = Affine2D(a: world.a, b: world.b, c: world.c, d: world.d, tx: 0, ty: 0)
+        let key = TileKey(id: id, linear: linear)
+        if tiles[key] == nil {
             let start = remaining
-            let child = try MVGRecorder(bounds: tile, resources: resources)
+            let child = try recorder(tile)
             try child.beginLayer(.init(bounds: tile, opacity: 1))
-            try record(stream, into: child, depth: depth + 1)
+            try record(stream, into: child, depth: depth + 1, parent: linear)
             try child.endLayer()
             let list = try child.finish()
             // Charge the transitive replay cost per instance, including nested tiles.
-            tiles[id] = (list, max(1, list.commandCount) + start - remaining)
+            tiles[key] = (list, max(1, list.commandCount) + start - remaining)
             remaining = start
         }
-        guard let child = tiles[id] else { throw MVGError.invalidResource }
+        guard let child = tiles[key] else { throw MVGError.invalidResource }
         func range(_ low: CGFloat, _ high: CGFloat, _ origin: CGFloat, _ size: CGFloat) throws -> Range<Int> {
             let a = floor((low - origin) / size), b = ceil((high - origin) / size)
             guard abs(a) < 1e12, abs(b) < 1e12, a <= b else { throw MVGError.capacityExceeded }

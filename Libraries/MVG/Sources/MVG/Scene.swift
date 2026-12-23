@@ -133,7 +133,10 @@ public struct Gradient: Sendable, Hashable {
     public enum Extend: UInt32, Sendable { case pad, repeatPattern, reflect }
     let stops: [Stop]
     let extend: Extend
-    var interpolation: ColorSpace?
+    // The interpolation space and alpha convention are independent palette keys.
+    package enum AlphaInterpolation: Sendable, Hashable { case straight, premultiplied }
+    var interpolation: ColorSpace = .sRGB
+    var alphaInterpolation: AlphaInterpolation = .straight
     // Relative to the outer circle, so tile localization does not change the focal circle.
     package var focalOffset = SIMD2<Double>.zero
     package var innerRatio = 0.0

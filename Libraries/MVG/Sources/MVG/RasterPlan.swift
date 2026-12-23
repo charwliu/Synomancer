@@ -295,7 +295,7 @@ extension RasterPlan {
         }
         if let mask = layer.mask {
             let id = try raster(mask, &self)
-            try step(&self, [layer.mode == .alpha ? 5 : 6], other: id)
+            try step(&self, [layer.mode == .alpha ? 5 : (layer.mode == .linearLuminosity && !wide ? 9 : 6)], other: id)
         }
         return output
     }
