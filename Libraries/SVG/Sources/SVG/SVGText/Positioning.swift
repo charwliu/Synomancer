@@ -177,7 +177,10 @@ extension SVGTextRequest {
                 guard d >= 0, d <= path.length else { continue }
                 let sample = try path.sample(distance: d)
                 let t = sample.tangent
-                origin = sample.point + Point2D(-width / 2 * t.x - y * t.y, -width / 2 * t.y + y * t.x)
+                // Baseline shift affects the glyph and its hit geometry, not
+                // the cursor carried into the next styled fragment.
+                let normal = y - pathBaselineShift
+                origin = sample.point + Point2D(-width / 2 * t.x - normal * t.y, -width / 2 * t.y + normal * t.x)
                 angle += atan2(t.y, t.x)
             }
             let local = Affine2D(a: cos(angle), b: sin(angle), c: -sin(angle), d: cos(angle),

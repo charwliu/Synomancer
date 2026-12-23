@@ -83,6 +83,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 - [文本收集](Sources/SVG/SVGText/TextContent.swift) 按 XML 子节点在直接文本中的字节位置还原 text、tspan、a 和 textPath 的混合顺序。处理空白折叠、xml:space 与保留空格的 white-space。折叠空格保留原片段的样式和定位，避免占用下一段的首字坐标。每个 text 实例共用一个 TextIndexMap，布局请求以 Unicode 标量寻址。样式片段保留逻辑区间、节点及链接，显式 x/y 重新开始定位。切开字素或要求在同一字形簇内应用不等价位置时显式失败。
 - [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset，按簇中心采样切向，中心在路径外的簇不绘制、不命中。垂直书写、textLength、拉伸路径文字和外部路径暂不支持。
+- [路径文字](Sources/SVG/SVGText/TextScene.swift) 优先采用 textPath 的内联 path。空路径或语法错误可以回到文档内路径引用，限额错误直接上报。内联数据沿用普通路径的解析与场景段数预算。弧长在局部坐标计算，以世界变换最大奇异值收紧采样容差，避免小坐标放大后出现切向跳动。
+- 水平路径沿用 text 和 tspan 的 x、dx、dy、rotate，忽略绝对 y 和 textPath 自身的字符位置列表。嵌套 textPath 子树不消耗字符位置。数值或长度形式的 baseline-shift 沿路径法线移动字形和命中区域，不改变下一片段的光标。
 - [轮廓与租约](Sources/SVG/SVGText/Outlines.swift) 在场景中保留实际使用的字体资源，拒绝不同注册作用域混用。常规文字发出 glyphs 命令，轮廓按 em、字号、字形变换、位置和运行变换计算边界。裁剪使用轮廓，只有位图的彩色字形以非透明像素行段构造裁剪路径，采样上限 128 像素每 em。保留彩色字形的原始字体供正常重放。
 - [场景](Sources/SVG/SVGText/TextScene.swift) 验证服务返回的覆盖范围，按绘制逆序和祖先裁剪命中。普通文字按簇的排版区域命中，裁剪文字按墨迹命中。SVGScene.selection 接受同一来源域的不同索引单位，返回场景坐标中的字素扩展轮廓。选区几何保留完整簇，绘制方仍需应用裁剪。每个 text 限 64 层、4096 片段和 10 万标量，另受访问、轮廓段和解码像素预算约束。
 
@@ -249,7 +251,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 55 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 66 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -263,19 +265,19 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到任一差异或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。样本缺失、重复、构建失败或测试中断均不能算作完整调查。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
-#### MVG 第十六阶段调查与缺口
+#### MVG 第十七阶段调查与缺口
 
-固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 55 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
+固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 66 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
 
 | 平台 | 系统匹配 | Metal 匹配 | 同时匹配 | 仅系统匹配 | 仅 Metal 匹配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS | 949 | 947 | 945 | 4 | 2 |
-| iPad 模拟器 | 922 | 920 | 918 | 4 | 2 |
+| macOS | 951 | 953 | 951 | 0 | 2 |
+| iPad 模拟器 | 924 | 926 | 924 | 0 | 2 |
 
-1. 两端各有 58 例在解析阶段停止，552 例在场景构建阶段停止。仅 filters 就有 334 例在场景阶段停止。先区分禁止资源与非法输入，再按滤镜输入、原语区域、feFlood 等功能归类。绘制阶段另有 3 例两后端均报错，需要区分超大模糊半径的预算拒绝与零宽高对象边界。
+1. 两端各有 58 例在解析阶段停止，549 例在场景构建阶段停止。仅 filters 就有 334 例在场景阶段停止。先区分禁止资源与非法输入，再按滤镜输入、原语区域、feFlood 等功能归类。绘制阶段另有 3 例两后端均报错，需要区分超大模糊半径的预算拒绝与零宽高对象边界。
 2. mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例在 Mac 两后端均匹配，模拟器两后端仍有 maskContentUnits=objectBoundingBox.svg 超差。系统后端另有 27 例在 Mac 匹配、模拟器超差，其中 17 例属于 painting。先核对参考图解码、透明度和预乘，避免把平台共有差异归因于 Metal。
 3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。
-4. painting/stroke-linecap 的 9 项均纳入严格集。零长度圆头和方头修复后，剩余 4 个只有系统后端匹配的样本均涉及 textPath。
+4. painting/stroke-linecap 的 9 项均纳入严格集。新增 11 项路径文字严格对照后，两个平台均没有系统匹配且 Metal 超差的样本。text/textPath 目录共 44 项，两端各后端均匹配 32 项，8 项在场景阶段停止（含无效引用和未支持的排版方式），4 项像素超差。其中 3 项内联路径的参考图为白底，实际输出保留透明背景。单独将两图合成至白底，平均通道差为系统 0.620013、Metal 0.652377，原始 RGBA 判定不变。另一个 with-baseline-shift-and-rotate.svg 标为 UB，保留差异记录。
 5. 像素对照不验证交互。已在两端复现 fill 为 none、stroke-width 为 4、pointer-events 为 stroke 的水平线中心无法命中。应补描边轮廓、虚线空隙、端帽、非缩放描边和裁剪交集的命中断言。
 
 ## 实施进展

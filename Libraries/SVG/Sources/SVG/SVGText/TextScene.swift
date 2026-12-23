@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import CSS
+@_spi(Values) import CSS
 import GraphicsCore
 
 extension SceneBuilder {
@@ -15,18 +15,39 @@ extension SceneBuilder {
      * @return 由变换后路径弧长度量器与 `startOffset` 长度值组成的二元组。
      * @throws SVGError 当引用为外部资源、目标缺失、循环引用、属性不受支持、路径段数超限或路径长度为零时抛出。
      */
-    private func textPath(_ id: Int) throws -> (PathMeasure, Double) {
+    private func textPath(_ id: Int, world: Affine2D) throws -> (PathMeasure, Double) {
         let node = document.nodes[id]
-        guard let ref = node.href, ref.hasPrefix("#") else { throw SVGError.forbiddenResource }
-        guard let target = document.ids[String(ref.dropFirst())] else { throw SVGError.missingResource(ref) }
-        guard target != id else { throw SVGError.cyclicReference }
-        guard document.nodes[target].name == "path", let path = document.nodes[target].geometry,
-              (node.attributes["method"] ?? "align") == "align",
+        guard (node.attributes["method"] ?? "align") == "align",
               (node.attributes["side"] ?? "left") == "left" else { throw SVGError.unsupported("textPath") }
+        let path: [PathElement2D]
+        let transform: Affine2D
+        if let inline = node.geometry {
+            path = inline
+            transform = .identity
+        } else {
+            guard let ref = node.href else { throw SVGError.forbiddenResource }
+            let key: String
+            if ref.hasPrefix("#") {
+                key = String(ref.dropFirst())
+            } else if node.attributes["path"] != nil, document.ids[ref] != nil,
+                      !ref.contains(where: { "/:#?".contains($0) }) {
+                // Some SVG 2 files use a bare local ID as the fallback.
+                key = ref
+            } else { throw SVGError.forbiddenResource }
+            guard let target = document.ids[key] else { throw SVGError.missingResource(ref) }
+            guard target != id else { throw SVGError.cyclicReference }
+            guard document.nodes[target].name == "path", let geometry = document.nodes[target].geometry else {
+                throw SVGError.unsupported("textPath")
+            }
+            path = geometry
+            transform = try svgTransform(gradients.style(target)["transform"]?.tokens)
+        }
         guard path.count <= segments else { throw SVGError.limitExceeded }
         segments -= path.count
-        let transform = try svgTransform(gradients.style(target)["transform"]?.tokens)
-        let measure = try PathMeasure(path.map { $0.mapped(transform) }, tolerance: 0.05)
+        // Measure in local coordinates, with a viewport-space error bound.
+        let scale = 0.5 * (hypot(world.a + world.d, world.b - world.c)
+                         + hypot(world.a - world.d, world.b + world.c))
+        let measure = try PathMeasure(path.map { $0.mapped(transform) }, tolerance: 0.05 / max(1, scale))
         guard measure.length > 0 else { throw SVGError.invalidGeometry }
         let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: viewport.size)
         return (measure, offset)
@@ -106,7 +127,7 @@ extension SceneBuilder {
             try Task.checkCancellation()
             if part.pathID != pathID {
                 pathID = part.pathID
-                line = try pathID.map(textPath)
+                line = try pathID.map { try textPath($0, world: world) }
                 cursor = .zero
             }
             let input = try map.range(part.range, in: .unicodeScalar)
@@ -125,9 +146,18 @@ extension SceneBuilder {
             case "end": anchor = .end
             default: throw SVGError.unsupported("text-anchor")
             }
-            let request = SVGTextRequest(font: part.font, input: input, style: part.style, positions: placements,
+            var request = SVGTextRequest(font: part.font, input: input, style: part.style, positions: placements,
                                          baseline: cursor.y, anchor: prepared[index] == nil ? anchor : .start,
                                          path: line?.0, startOffset: line?.1 ?? 0)
+            if line != nil, let raw = part.style["baseline-shift"]?.tokens {
+                if let value = Double(raw), value.isFinite {
+                    request.pathBaselineShift = value
+                } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
+                    let em = part.font.size
+                    request.pathBaselineShift = try length.resolve(in: CSSLengthContext(
+                        basis: em, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user))
+                }
+            }
             let layout = try prepared.removeValue(forKey: index).map { try request.positioned($0) }
                 ?? text.layout(request)
             guard layout.geometry.mapping.coverage == input else { throw SVGError.invalidGeometry }

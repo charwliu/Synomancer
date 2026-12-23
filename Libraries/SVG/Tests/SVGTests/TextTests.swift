@@ -240,3 +240,37 @@ extension TextTests {
         XCTAssertEqual(hit.text?.sources.first?.bounds, 2..<3)
     }
 }
+
+extension TextTests {
+    func testInlinePathAndPositionLists() throws {
+        let result = try scene("""
+        <defs><path id="other" d="M0 200H300"/></defs>
+        <text x="20" y="90" dy="3" font-size="20"><textPath path="M10 60H310" href="#other"
+            x="45" y="30" startOffset="10%" baseline-shift="10">A<textPath href="#other">ignored</textPath>B</textPath></text>
+        """)
+        let parts = layouts(result)
+        let first = try XCTUnwrap(parts.first)
+        XCTAssertEqual(first.geometry.mapping.coverage.source.text, "AB")
+        let run = try XCTUnwrap(first.text.runs.first)
+        XCTAssertEqual(run.runToUser.tx, 60, accuracy: 0.01)
+        XCTAssertEqual(run.runToUser.ty, 53, accuracy: 0.01)
+        XCTAssertEqual(parts.last?.text.runs.last?.runToUser.ty, 53)
+        XCTAssertNotNil(result.hitTest(.init(x: 63, y: 47))?.text)
+        XCTAssertNil(result.hitTest(.init(x: 63, y: 194)))
+    }
+
+    func testInlinePathFallbackAndBudget() throws {
+        let result = try scene("""
+        <defs><path id="line" transform="translate(20 0)" d="M10 60H310"/></defs>
+        <text><textPath path="q" href="#line">A</textPath></text>
+        """)
+        let run = try XCTUnwrap(layouts(result).first?.text.runs.first)
+        XCTAssertEqual(run.runToUser.tx, 30, accuracy: 0.01)
+        XCTAssertThrowsError(try scene("<text><textPath path='q' href='other.svg#p'>X</textPath></text>"))
+        let data = Data("<svg><text><textPath path='M0 0L5 5L8 8' href='#a'>A</textPath></text></svg>".utf8)
+        let limits = try SVGLimits(inputBytes: 1024, pathElements: 2)
+        XCTAssertThrowsError(try SVGDocument(data: data, source: "a.svg", limits: limits)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
+        }
+    }
+}

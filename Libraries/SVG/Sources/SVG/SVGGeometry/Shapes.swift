@@ -160,6 +160,16 @@ extension Element {
      */
     mutating func fixedPath(limit: Int) throws -> [PathElement2D]? {
         switch name {
+        case "textPath":
+            guard let data = attributes["path"] else { return nil }
+            var parser = SVGPathParser(bytes: Array(data.utf8))
+            do {
+                let inline = try parser.parse(limit: limit)
+                return inline.isEmpty ? nil : inline
+            } catch SVGError.invalidGeometry where href != nil {
+                // Syntax errors may use a local reference. Never swallow a limit error.
+                return nil
+            }
         case "path":
             var parser = SVGPathParser(bytes: Array((attributes["d"] ?? "").utf8))
             let result = try parser.parse(limit: limit)

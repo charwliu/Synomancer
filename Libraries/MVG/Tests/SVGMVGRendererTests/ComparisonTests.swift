@@ -560,3 +560,19 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testTextPathStrokeWithoutGlyphs() async throws {
+        // Isolate the visible guide curve from shaping and glyph coverage.
+        let s = try scene("""
+          <svg width="500" height="500" viewBox="0 0 200 200">
+            <path d="M20 100C35 135 85 135 100 100C115 65 165 65 180 100" fill="none" stroke="gray"/>
+          </svg>
+          """)
+        let pixels = try await compare(s, label: "text-path-guide", tolerance: 0.5)
+        // The two cubic midpoints are at (60,126.25) and (140,73.75).
+        for (x, y) in [(150,315), (350,184)] {
+            XCTAssertGreaterThan(pixels[(y * 500 + x) * 4 + 3], 200)
+        }
+    }
+}

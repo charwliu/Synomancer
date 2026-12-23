@@ -57,6 +57,16 @@ private struct PositionList {
             return try tokens.map { try svgLength(String($0), basis: basis, viewport: user) }
         }
         self.start = start
+        // textPath positions its content via startOffset. Character lists
+        // belong to the enclosing text and descendant tspan elements.
+        if node.name == "textPath" {
+            x = []
+            y = []
+            dx = []
+            dy = []
+            rotation = []
+            return
+        }
         x = try lengths("x", user.width)
         y = try lengths("y", user.height)
         dx = try lengths("dx", user.width)
@@ -159,6 +169,9 @@ final class TextContent {
             if positions.count.isMultiple(of: 256) { try Task.checkCancellation() }
             var position = CharacterPosition()
             for list in lists { list.apply(positions.count, to: &position) }
+            // On a horizontal path, x is an arc distance. Only relative
+            // dy can displace a character normal to the path.
+            if pathID != nil { position.y = nil }
             positions.append(position)
             value.unicodeScalars.append(scalar)
         }
@@ -194,6 +207,9 @@ final class TextContent {
             let name = tree.nodes[child].name
             if ["title", "desc", "metadata"].contains(name) { continue }
             guard ["tspan", "textPath", "a"].contains(name) else { throw SVGError.unsupported(name) }
+            // A nested textPath cannot start a second path or consume
+            // character positions from the valid outer text.
+            if name == "textPath" && pathID != nil { continue }
             let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
             try collect(child, style: css, parent: font, path: pathID, link: target, preserve: keep)
         }

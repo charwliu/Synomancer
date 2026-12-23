@@ -102,7 +102,7 @@ struct Tree: CSSElementTree {
         "display", "visibility", "pointer-events", "color", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin", "stroke-linecap", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "vector-effect", "transform", "font-size", "font-family",
-        "white-space", "writing-mode", "font-weight", "font-style", "text-anchor",
+        "white-space", "writing-mode", "font-weight", "font-style", "text-anchor", "baseline-shift",
         "text-decoration", "text-decoration-line", "text-decoration-style", "text-decoration-color",
         "text-decoration-thickness", "text-underline-offset", "mask", "filter", "clip-path", "marker-start", "marker-mid",
         "marker", "clip-rule", "mask-type", "overflow", "stop-color", "stop-opacity", "offset", "color-interpolation",

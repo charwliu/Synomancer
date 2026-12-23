@@ -653,8 +653,10 @@ void flatten_euler(CubicPoints cubic,
 
                     integral = int1 - int0;
 
-                    const float k_peak = k0 - ((k1 * a) / b);
-                    const float integrand_peak = sqrt(abs(k_peak * ((k_peak * dist_scaled) + 1.0f)));
+                    // With u = -1 - 2*d*k, sqrt(abs(k*(1+d*k))) equals
+                    // sqrt(abs(u*u - 1)) / (2*sqrt(abs(d))). This branch
+                    // excludes small d. The normalization is independent of b.
+                    const float integrand_peak = 0.5f * rsqrt(abs(dist_scaled));
 
                     n_frac = (integral * integrand_peak) / a;
                 }
