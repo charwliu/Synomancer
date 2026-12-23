@@ -4,7 +4,7 @@ import Testing
 import SwiftText
 @testable import SwiftTextPDF
 @_spi(Reader) import SwiftTextEBook
-@_spi(Reader) import SwiftEBook
+@_spi(Reader) import EBook
 
 private func samplePDF() throws -> Data {
     let bytes = NSMutableData()

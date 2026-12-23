@@ -26,15 +26,15 @@
 		ADAD00000000000000000016 /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000015 /* Alamofire */; };
 		ADAD00000000000000000018 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000017 /* HuggingFace */; };
 		ADAD0000000000000000001A /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000019 /* BookCompression */; };
-		ADAD0000000000000000001C /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001B /* SwiftEBook */; };
+		ADAD0000000000000000001C /* EBook in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001B /* EBook */; };
 		ADAD0000000000000000001E /* EBookSystemRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001D /* EBookSystemRenderer */; };
 		ADAD00000000000000000020 /* EBookRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001F /* EBookRenderer */; };
 		ADAD00000000000000000022 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000021 /* SwiftMath */; };
 		ADAD00000000000000000024 /* SwiftMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000023 /* SwiftMarkdown */; };
-		ADAD00000000000000000026 /* SwiftPDF in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000025 /* SwiftPDF */; };
+		ADAD00000000000000000026 /* PDF in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000025 /* PDF */; };
 		ADAD00000000000000000027 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000028 /* CryptoExtras */; };
 		B4D780AD9300000000000003 /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000002 /* BookCompression */; };
-		B4D780AD9300000000000005 /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* SwiftEBook */; };
+		B4D780AD9300000000000005 /* EBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* EBook */; };
 		B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9400000000000004 /* EBookSystemRenderer */; };
 		B4D780AD9500000000000005 /* EBookRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9500000000000004 /* EBookRenderer */; };
 		BC0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */; };
@@ -47,7 +47,7 @@
 		CD0000000000000000000008 /* CodeCheckService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000007 /* CodeCheckService.xpc */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		D2FBEAC03100000000000005 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03100000000000004 /* SwiftMath */; };
 		D2FBEAC03200000000000005 /* SwiftMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03200000000000004 /* SwiftMarkdown */; };
-		D2FBEAC03300000000000005 /* SwiftPDF in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03300000000000004 /* SwiftPDF */; };
+		D2FBEAC03300000000000005 /* PDF in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03300000000000004 /* PDF */; };
 		F44100000000000000000001 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = F44100000000000000000002 /* CryptoExtras */; };
 /* End PBXBuildFile section */
 
@@ -221,7 +221,7 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		01198B862C92A5E600BA8CA3 /* Synomancer */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (018C6BBF2C9A6F6A0044DCE7 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ADAD0000000000000000000A /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Synomancer; sourceTree = "<group>"; };
-		027378E4A0A242758C7D2187 /* SwiftPDF */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftPDF; sourceTree = "<group>"; };
+		027378E4A0A242758C7D2187 /* PDF */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = PDF; sourceTree = "<group>"; };
 		078C18001FF17A64C51BAD59 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		09BDB420134224DE01EE78F3 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		1C8F3D352D72BECC101A5068 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
@@ -230,11 +230,11 @@
 		4B7AFB9DF93F4018B1C538F8 /* SwiftText */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftText; sourceTree = "<group>"; };
 		50C9765C1FE9CFAF06DD8E4D /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		55A01A5970B4C488329B65E8 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
-		5D013A8C453F4ED690622D9D /* SwiftCSS */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftCSS; sourceTree = "<group>"; };
+		5D013A8C453F4ED690622D9D /* CSS */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = CSS; sourceTree = "<group>"; };
 		61A9C65C36CA138DB058F42C /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		6D7137AC5263F4BA613AEF91 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		7B0778B5397CD32B24AA6C9E /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
-		7DBE187AB68D40A4A418A584 /* SwiftSVG */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftSVG; sourceTree = "<group>"; };
+		7DBE187AB68D40A4A418A584 /* SVG */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SVG; sourceTree = "<group>"; };
 		855AE73ADA22AD6FEA5D15AB /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		8DE05A66F64B4AEC8FF54B2D /* SwiftMath */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftMath; sourceTree = "<group>"; };
 		8E0B929B98B4A5098F95B6AD /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
@@ -243,7 +243,7 @@
 		A154B46B6C5A42808523FD42 /* GraphicsCore */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = GraphicsCore; sourceTree = "<group>"; };
 		B4D780AD9100000000000004 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		B4D780AD9100000000000005 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
-		B4D780AD9200000000000001 /* SwiftEBook */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftEBook; sourceTree = "<group>"; };
+		B4D780AD9200000000000001 /* EBook */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = EBook; sourceTree = "<group>"; };
 		B8EDA884AD14DB9FEB21330F /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		C0AA324BE3F74540951B93E0 /* SwiftMarkdown */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftMarkdown; sourceTree = "<group>"; };
 		CF7BE9E9DC8557C544D5D2CB /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
@@ -255,10 +255,10 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B4D780AD9300000000000005 /* SwiftEBook in Frameworks */,
+				B4D780AD9300000000000005 /* EBook in Frameworks */,
 				D2FBEAC03100000000000005 /* SwiftMath in Frameworks */,
 				D2FBEAC03200000000000005 /* SwiftMarkdown in Frameworks */,
-				D2FBEAC03300000000000005 /* SwiftPDF in Frameworks */,
+				D2FBEAC03300000000000005 /* PDF in Frameworks */,
 				B4D780AD9500000000000005 /* EBookRenderer in Frameworks */,
 				B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */,
 				B4D780AD9300000000000003 /* BookCompression in Frameworks */,
@@ -277,10 +277,10 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				ADAD0000000000000000001C /* SwiftEBook in Frameworks */,
+				ADAD0000000000000000001C /* EBook in Frameworks */,
 				ADAD00000000000000000022 /* SwiftMath in Frameworks */,
 				ADAD00000000000000000024 /* SwiftMarkdown in Frameworks */,
-				ADAD00000000000000000026 /* SwiftPDF in Frameworks */,
+				ADAD00000000000000000026 /* PDF in Frameworks */,
 				ADAD00000000000000000020 /* EBookRenderer in Frameworks */,
 				ADAD0000000000000000001E /* EBookSystemRenderer in Frameworks */,
 				ADAD0000000000000000001A /* BookCompression in Frameworks */,
@@ -359,14 +359,14 @@
 				4A085615275778D7D6921621 /* Qwen3ASR */,
 				C77B7A8274FB60ADAF27AE15 /* ResearchHTTP */,
 				41E958EA21DF139C0602EBA7 /* StableDiffusion */,
-				5D013A8C453F4ED690622D9D /* SwiftCSS */,
-				B4D780AD9200000000000001 /* SwiftEBook */,
+				5D013A8C453F4ED690622D9D /* CSS */,
+				B4D780AD9200000000000001 /* EBook */,
 				A154B46B6C5A42808523FD42 /* GraphicsCore */,
-				B4D780AD9100000000000001 /* SwiftMVG */,
+				B4D780AD9100000000000001 /* MVG */,
 				C0AA324BE3F74540951B93E0 /* SwiftMarkdown */,
 				8DE05A66F64B4AEC8FF54B2D /* SwiftMath */,
-				027378E4A0A242758C7D2187 /* SwiftPDF */,
-				7DBE187AB68D40A4A418A584 /* SwiftSVG */,
+				027378E4A0A242758C7D2187 /* PDF */,
+				7DBE187AB68D40A4A418A584 /* SVG */,
 				4B7AFB9DF93F4018B1C538F8 /* SwiftText */,
 				490CAFC45FCD79854087D41F /* Synogging */,
 			);
@@ -461,7 +461,7 @@
 			path = BeanCountTax;
 			sourceTree = "<group>";
 		};
-		B4D780AD9100000000000001 /* SwiftMVG */ = {
+		B4D780AD9100000000000001 /* MVG */ = {
 			isa = PBXGroup;
 			children = (
 				01ACBA6330DAA46E00120B45 /* DESIGN.md */,
@@ -470,7 +470,7 @@
 				B4D780AD9100000000000004 /* Sources */,
 				B4D780AD9100000000000005 /* Tests */,
 			);
-			path = SwiftMVG;
+			path = MVG;
 			sourceTree = "<group>";
 		};
 		BC0000000000000000000011 /* BookTeXService */ = {
@@ -568,10 +568,10 @@
 			);
 			name = Synomancer;
 			packageProductDependencies = (
-				B4D780AD9300000000000004 /* SwiftEBook */,
+				B4D780AD9300000000000004 /* EBook */,
 				D2FBEAC03100000000000004 /* SwiftMath */,
 				D2FBEAC03200000000000004 /* SwiftMarkdown */,
-				D2FBEAC03300000000000004 /* SwiftPDF */,
+				D2FBEAC03300000000000004 /* PDF */,
 				B4D780AD9500000000000004 /* EBookRenderer */,
 				B4D780AD9400000000000004 /* EBookSystemRenderer */,
 				B4D780AD9300000000000002 /* BookCompression */,
@@ -623,10 +623,10 @@
 			);
 			name = "Synomancer-iPad";
 			packageProductDependencies = (
-				ADAD0000000000000000001B /* SwiftEBook */,
+				ADAD0000000000000000001B /* EBook */,
 				ADAD00000000000000000021 /* SwiftMath */,
 				ADAD00000000000000000023 /* SwiftMarkdown */,
-				ADAD00000000000000000025 /* SwiftPDF */,
+				ADAD00000000000000000025 /* PDF */,
 				ADAD0000000000000000001F /* EBookRenderer */,
 				ADAD0000000000000000001D /* EBookSystemRenderer */,
 				ADAD00000000000000000019 /* BookCompression */,
@@ -727,17 +727,17 @@
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
 				A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */,
-				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */,
+				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */,
 				D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */,
 				D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */,
-				D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */,
+				D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/PDF" */,
 				D2FBEAC03400000000000001 /* XCLocalSwiftPackageReference "Libraries/GraphicsCore" */,
 				B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
 				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
 				A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */,
 				A1000000000000000000000C /* XCLocalSwiftPackageReference "Libraries/BeanCountTax" */,
-				A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/SwiftMVG" */,
+				A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */,
 				0137174D2C927D3100ABDBCB /* XCRemoteSwiftPackageReference "swift-async-algorithms" */,
 				01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */,
 				01DF0FED2C92CBBB00267DCC /* XCRemoteSwiftPackageReference "Alamofire" */,
@@ -1162,17 +1162,17 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/BeanCountTax;
 		};
-		A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/SwiftMVG" */ = {
+		A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Libraries/SwiftMVG;
+			relativePath = Libraries/MVG;
 		};
 		A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/Qwen3ASR;
 		};
-		B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */ = {
+		B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Libraries/SwiftEBook;
+			relativePath = Libraries/EBook;
 		};
 		B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -1186,9 +1186,9 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftMarkdown;
 		};
-		D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */ = {
+		D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/PDF" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = Libraries/SwiftPDF;
+			relativePath = Libraries/PDF;
 		};
 		D2FBEAC03400000000000001 /* XCLocalSwiftPackageReference "Libraries/GraphicsCore" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -1317,22 +1317,22 @@
 		};
 		ADAD00000000000000000019 /* BookCompression */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
 			productName = BookCompression;
 		};
-		ADAD0000000000000000001B /* SwiftEBook */ = {
+		ADAD0000000000000000001B /* EBook */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
-			productName = SwiftEBook;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
+			productName = EBook;
 		};
 		ADAD0000000000000000001D /* EBookSystemRenderer */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
 			productName = EBookSystemRenderer;
 		};
 		ADAD0000000000000000001F /* EBookRenderer */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
 			productName = EBookRenderer;
 		};
 		ADAD00000000000000000021 /* SwiftMath */ = {
@@ -1345,10 +1345,10 @@
 			package = D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */;
 			productName = SwiftMarkdown;
 		};
-		ADAD00000000000000000025 /* SwiftPDF */ = {
+		ADAD00000000000000000025 /* PDF */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */;
-			productName = SwiftPDF;
+			package = D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/PDF" */;
+			productName = PDF;
 		};
 		ADAD00000000000000000028 /* CryptoExtras */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -1357,22 +1357,22 @@
 		};
 		B4D780AD9300000000000002 /* BookCompression */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
 			productName = BookCompression;
 		};
-		B4D780AD9300000000000004 /* SwiftEBook */ = {
+		B4D780AD9300000000000004 /* EBook */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
-			productName = SwiftEBook;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
+			productName = EBook;
 		};
 		B4D780AD9400000000000004 /* EBookSystemRenderer */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
 			productName = EBookSystemRenderer;
 		};
 		B4D780AD9500000000000004 /* EBookRenderer */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
 			productName = EBookRenderer;
 		};
 		D2FBEAC03100000000000004 /* SwiftMath */ = {
@@ -1385,10 +1385,10 @@
 			package = D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */;
 			productName = SwiftMarkdown;
 		};
-		D2FBEAC03300000000000004 /* SwiftPDF */ = {
+		D2FBEAC03300000000000004 /* PDF */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */;
-			productName = SwiftPDF;
+			package = D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/PDF" */;
+			productName = PDF;
 		};
 		F44100000000000000000002 /* CryptoExtras */ = {
 			isa = XCSwiftPackageProductDependency;

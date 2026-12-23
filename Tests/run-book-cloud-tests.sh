@@ -15,9 +15,9 @@ elif [[ $# != 0 ]]; then
     echo "Usage: $0 [--simulator BOOTED_UDID]" >&2
     exit 2
 fi
-source Tests/build-swiftebook-modules.sh
-build_swiftebook_modules "$dir/SwiftEBook" -module-cache-path .build/KSModules ${platform[@]+"${platform[@]}"}
-"${compiler[@]}" "${swiftebook_flags[@]}" Applications/Synomancer/Services/{BookPublication,BookCloudArchive,BookICloud}.swift \
+source Tests/build-ebook-modules.sh
+build_ebook_modules "$dir/EBook" -module-cache-path .build/KSModules ${platform[@]+"${platform[@]}"}
+"${compiler[@]}" "${ebook_flags[@]}" Applications/Synomancer/Services/{BookPublication,BookCloudArchive,BookICloud}.swift \
     Applications/Synomancer/Reader/EPUBArchive.swift Tests/BookVersionFixture.swift Tests/BookCloudTests.swift -o "$dir/test"
 if [[ $# == 0 ]]; then
     "$dir/test"

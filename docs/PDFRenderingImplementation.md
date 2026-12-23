@@ -286,7 +286,7 @@ Mac 仍未达标，48 次超预算中 33 次没有重试。iPad 本轮通过，�
 ```bash
 mkdir -p .build
 xcrun swiftc -O -swift-version 6 -D PDF_RENDER_WINDOW -D PDF_FRAME_TRACE \
-    Libraries/SwiftPDF/Sources/SwiftPDF/PDF{Presentation,Rendering,PageLayout,PageBuffer}.swift \
+    Libraries/PDF/Sources/PDF/PDF{Presentation,Rendering,PageLayout,PageBuffer}.swift \
     Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift -o .build/FrameProfileWindow
 run=$(mktemp -d .build/frames.XXXXXX)
 .build/FrameProfileWindow --markup-audit --acceptance --paced "$original" "$annotated" >"$run/frames.log" 2>&1 &

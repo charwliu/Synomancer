@@ -1,4 +1,4 @@
-@_spi(Reader) import SwiftEBook
+@_spi(Reader) import EBook
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookSystemRenderer
 import EBookLayout

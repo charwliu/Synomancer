@@ -1,4 +1,4 @@
-@testable import SwiftPDF
+@testable import PDF
 @_spi(Reader) import EBookSystemRenderer
 @testable import EBookLayout
 import struct KindleCore.KindleCompression

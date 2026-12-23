@@ -19,31 +19,31 @@ MODULES = {
     "GraphicsCore": ("GraphicsCore", ""),
     "GraphicsCoreCG": ("GraphicsCore", "CoreGraphics GraphicsCore"),
     "GraphicsCoreCT": ("GraphicsCore", "CoreText GraphicsCore"),
-    "SwiftCSS": ("SwiftCSS", "GraphicsCore"),
-    "SwiftSVG": ("SwiftSVG", "Foundation SwiftCSS GraphicsCore"),
-    "SVGSystemRenderer": ("SwiftSVG", "CoreGraphics SwiftSVG"),
+    "CSS": ("CSS", "GraphicsCore"),
+    "SVG": ("SVG", "Foundation CSS GraphicsCore"),
+    "SVGSystemRenderer": ("SVG", "CoreGraphics SVG"),
     "SwiftMath": ("SwiftMath", "GraphicsCore GraphicsCoreCT"),
     "MathSystemRenderer": ("SwiftMath", "GraphicsCore SwiftMath"),
     "SwiftMarkdown": ("SwiftMarkdown", "GraphicsCore SwiftMath"),
     "MarkdownRenderer": ("SwiftMarkdown", "SwiftMarkdown GraphicsCore"),
     "MarkdownSystemRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MathSystemRenderer"),
-    "SwiftPDF": ("SwiftPDF", "GraphicsCore"),
-    "PDFRenderer": ("SwiftPDF", "SwiftPDF GraphicsCore"),
-    "PDFKitInteraction": ("SwiftPDF", "PDFKit SwiftPDF"),
-    "SwiftEBook": ("SwiftEBook", "GraphicsCore SwiftSVG SwiftMath"),
-    "EBookRenderer": ("SwiftEBook", "SwiftEBook"),
-    "EBookSystemRenderer": ("SwiftEBook", "CoreGraphics EBookRenderer SwiftEBook GraphicsCore MathSystemRenderer"),
+    "PDF": ("PDF", "GraphicsCore"),
+    "PDFRenderer": ("PDF", "PDF GraphicsCore"),
+    "PDFKitInteraction": ("PDF", "PDFKit PDF"),
+    "EBook": ("EBook", "GraphicsCore SVG SwiftMath"),
+    "EBookRenderer": ("EBook", "EBook"),
+    "EBookSystemRenderer": ("EBook", "CoreGraphics EBookRenderer EBook GraphicsCore MathSystemRenderer"),
     "SwiftText": ("SwiftText", "Foundation CryptoKit"),
     "SwiftTextProjection": ("SwiftText", "SwiftText GraphicsCore"),
-    "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection SwiftPDF GraphicsCore"),
-    "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection SwiftEBook"),
+    "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection PDF GraphicsCore"),
+    "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection EBook"),
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
-    "PDFMetalRenderer": ("SwiftPDF", "PDFRenderer Metal QuartzCore"),
-    "SwiftMVG": ("SwiftMVG", "Metal GraphicsCore"),
-    "SVGMVGRenderer": ("SwiftMVG", "SwiftMVG SwiftSVG GraphicsCore"),
-    "MathMVGRenderer": ("SwiftMath", "SwiftMath SwiftMVG"),
-    "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore SwiftMVG MathMVGRenderer"),
-    "EBookMVGRenderer": ("SwiftEBook", "EBookRenderer SwiftEBook GraphicsCore SwiftMVG SVGMVGRenderer MathMVGRenderer"),
+    "PDFMetalRenderer": ("PDF", "PDFRenderer Metal QuartzCore"),
+    "MVG": ("MVG", "Metal GraphicsCore"),
+    "SVGMVGRenderer": ("MVG", "MVG SVG GraphicsCore"),
+    "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
+    "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
+    "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGMVGRenderer MathMVGRenderer"),
 }
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
@@ -52,10 +52,10 @@ INTERNAL = {
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
     "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
-    "SwiftPDF": {"GraphicsCoreCG"},
-    "SwiftEBook": {"SwiftCSS", "GraphicsCoreCT"},
+    "PDF": {"GraphicsCoreCG"},
+    "EBook": {"CSS", "GraphicsCoreCT"},
     "EBookSystemRenderer": {"SVGSystemRenderer", "GraphicsCoreCG", "GraphicsCoreCT"},
-    "EBookMVGRenderer": {"SwiftSVG"},
+    "EBookMVGRenderer": {"SVG"},
 }
 TARGETS = [
     ("macosx", "arm64-apple-macosx14.0"),
@@ -66,16 +66,16 @@ PROBES = [
     ("GraphicsCore", "func f(_ m: TextIndexMap) throws { _ = try m.range(0..<1) }", "missing argument"),
     ("GraphicsCore", "func f(_ m: TextMapping, _ s: any FontSnapshot) throws { "
      "_ = try TextSnapshot(runs: [], fonts: s, mapping: m) }", "extra argument"),
-    ("SwiftMVG", "let list = DisplayList()", "inaccessible"),
-    ("SwiftMVG", "let tile = RenderedTile()", "inaccessible"),
-    ("SwiftEBook", "let page = BookPage()", "inaccessible"),
+    ("MVG", "let list = DisplayList()", "inaccessible"),
+    ("MVG", "let tile = RenderedTile()", "inaccessible"),
+    ("EBook", "let page = BookPage()", "inaccessible"),
     ("GraphicsCore", "let bad = TextRange()", "inaccessible"),
-    ("SwiftEBook", "let spread = PageSpread()", "inaccessible"),
+    ("EBook", "let spread = PageSpread()", "inaccessible"),
     ("SwiftMath", "let box = MathBox()", "inaccessible"),
     ("SwiftMath", "let expr = MathExpression()", "inaccessible"),
-    ("SwiftPDF", "let key = PDFPageKey()", "inaccessible"),
-    ("SwiftPDF", "let viewport = PDFViewport()", "inaccessible"),
-    ("SwiftPDF", "let snapshot = PDFSnapshot()", "inaccessible"),
+    ("PDF", "let key = PDFPageKey()", "inaccessible"),
+    ("PDF", "let viewport = PDFViewport()", "inaccessible"),
+    ("PDF", "let snapshot = PDFSnapshot()", "inaccessible"),
     ("SwiftMarkdown", "let doc = MarkdownDocument()", "inaccessible"),
     ("SwiftMarkdown", "let page = MarkdownPage()", "inaccessible"),
     ("SwiftMarkdown", "func edit(_ d: MarkdownDocument) throws { "
@@ -83,12 +83,12 @@ PROBES = [
     ("SwiftText", "let anchor = TextAnchor()", "missing argument"),
     ("SwiftText", "func bad(_ c: TextChunk) { _ = c.anchor.utf8 }", None),
     ("SwiftTextProjection", "let block = TextBlock()", "missing argument"),
-    ("SwiftPDF", "let line = PDFTextLine()", "inaccessible"),
+    ("PDF", "let line = PDFTextLine()", "inaccessible"),
     ("PDFRenderer", "func bad(_ f: PDFFrameRequest) { f.quality = .preview }", "cannot assign"),
     ("SwiftMarkdown", "func bad(_ d: MarkdownDocument) throws { _ = try d.applying([0]) }", "cannot convert"),
     ("SwiftMarkdown", "let result = MarkdownEditResult()", "inaccessible"),
     ("SwiftMath", "let node = MathNode()", "inaccessible"),
-    ("SwiftSVG", "let scene = SVGScene()", "inaccessible"),
+    ("SVG", "let scene = SVGScene()", "inaccessible"),
 ]
 
 
@@ -109,7 +109,7 @@ def check_products():
     table = document.split(heading, 1)[1].split("\n## ", 1)[0]
     rows = {}
     for line in table.splitlines():
-        if line.startswith(("| Swift", "| GraphicsCore |")):
+        if line.startswith("| ") and not line.startswith(("| 当前包 |", "| ---")):
             name, products, dependencies = (part.strip() for part in line.strip("|").split("|"))
             if name in rows:
                 raise ValueError(f"Duplicate package: {name}")
@@ -148,21 +148,21 @@ def check_graph():
         local = (imports & owners.keys()) | INTERNAL.get(name, set())
         if local - seen:
             raise ValueError(f"{name}: unknown or out-of-order dependencies {local - seen}")
-        if "Metal" in imports and name not in {"PDFMetalRenderer", "SwiftMVG"}:
+        if "Metal" in imports and name not in {"PDFMetalRenderer", "MVG"}:
             raise ValueError(f"{name}: system path imports Metal")
         graph[package].update(owners[dep] for dep in local if owners[dep] != package)
         seen.add(name)
     TopologicalSorter(graph).prepare()
     table = {}
     for row in (LIB / "GraphicsCore/DESIGN.md").read_text().splitlines():
-        if row.startswith("| GraphicsCore |") or row.startswith("| [Swift"):
+        if row.startswith("| GraphicsCore |") or row.startswith("| ["):
             _, label, deps, _, _ = row.split("|")
             owner = label.strip().strip("[").split("]")[0]
             if owner in table:
                 raise ValueError(f"Duplicate dependency row: {owner}")
             entries = deps.strip().split("、")
-            if "SwiftMVG" in entries or any(d.startswith("可选 ") and d != "可选 SwiftMVG" for d in entries):
-                raise ValueError(f"{owner}: only SwiftMVG is an optional local backend")
+            if "MVG" in entries or any(d.startswith("可选 ") and d != "可选 MVG" for d in entries):
+                raise ValueError(f"{owner}: only MVG is an optional local backend")
             table[owner] = {d.removeprefix("可选 ") for d in entries if d != "无"}
     if graph != table:
         raise ValueError(f"Check documented package dependencies against {graph}")
@@ -177,7 +177,7 @@ def extract():
     for package in sorted({entry[0] for entry in MODULES.values()}):
         root = LIB / package
         paths = [root / "DESIGN.md"]
-        if package in ("SwiftMVG", "SwiftEBook"):
+        if package in ("MVG", "EBook"):
             check_links(root / "README.md")
             paths.append(root / "SHARED-API.md")
         for path in paths:
@@ -191,7 +191,7 @@ def extract():
                 if header == name or name not in MODULES or MODULES[name][0] != package:
                     raise ValueError(f"{path}: invalid module {header}")
                 blocks[name].append(snippet)
-    topics = LIB / "SwiftEBook/docs"
+    topics = LIB / "EBook/docs"
     index = (topics.parent / "DESIGN.md").read_text()
     for topic in topics.glob("*.md"):
         check_links(topic)

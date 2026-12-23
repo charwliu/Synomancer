@@ -21,16 +21,16 @@
 | 包 | 依赖 | 入口 |
 | --- | --- | --- |
 | GraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |
-| [SwiftCSS](../SwiftCSS/DESIGN.md) | GraphicsCore | CSS 语法、值、层叠 |
-| [SwiftSVG](../SwiftSVG/DESIGN.md) | GraphicsCore、SwiftCSS | 静态场景、系统绘制 |
-| [SwiftMVG](../SwiftMVG/DESIGN.md) | GraphicsCore、SwiftSVG | 仅 SVGMVGRenderer 依赖 SwiftSVG，核心只依赖共享值 |
-| [SwiftMath](../SwiftMath/DESIGN.md) | GraphicsCore、可选 SwiftMVG | 数学语法、布局与绘制 |
-| [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | GraphicsCore、SwiftMath、可选 SwiftMVG | 源码编辑与预览 |
-| [SwiftPDF](../SwiftPDF/DESIGN.md) | GraphicsCore | 固定页、原生交互和独立 Metal 呈现 |
-| [SwiftEBook](../SwiftEBook/DESIGN.md) | GraphicsCore、SwiftCSS、SwiftSVG、SwiftMath、可选 SwiftMVG | 书内环境、排版与后端选择 |
-| [SwiftText](../SwiftText/DESIGN.md) | GraphicsCore、SwiftPDF、SwiftEBook、SwiftMarkdown | 纯文本核心独立，格式适配器单向消费投影 |
+| [CSS](../CSS/DESIGN.md) | GraphicsCore | CSS 语法、值、层叠 |
+| [SVG](../SVG/DESIGN.md) | GraphicsCore、CSS | 静态场景、系统绘制 |
+| [MVG](../MVG/DESIGN.md) | GraphicsCore、SVG | 仅 SVGMVGRenderer 依赖 SVG，核心只依赖共享值 |
+| [SwiftMath](../SwiftMath/DESIGN.md) | GraphicsCore、可选 MVG | 数学语法、布局与绘制 |
+| [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | GraphicsCore、SwiftMath、可选 MVG | 源码编辑与预览 |
+| [PDF](../PDF/DESIGN.md) | GraphicsCore | 固定页、原生交互和独立 Metal 呈现 |
+| [EBook](../EBook/DESIGN.md) | GraphicsCore、CSS、SVG、SwiftMath、可选 MVG | 书内环境、排版与后端选择 |
+| [SwiftText](../SwiftText/DESIGN.md) | GraphicsCore、PDF、EBook、SwiftMarkdown | 纯文本核心独立，格式适配器单向消费投影 |
 
-SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 SwiftMVG 分发，禁止 SwiftSVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。系统客户端可独立使用 PDF 文档、交互与其他格式的系统后端。PDF 呈现单独链接 PDFMetalRenderer，无需 SwiftMVG。
+SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 SVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。系统客户端可独立使用 PDF 文档、交互与其他格式的系统后端。PDF 呈现单独链接 PDFMetalRenderer，无需 MVG。
 
 ## 公开接口
 
@@ -461,7 +461,7 @@ public enum GraphicsCG {
 ```
 
 - 所有通用转换在此实现。拒绝非有限数、负尺寸、null 和 infinite 矩形。逐段复制不可变路径，保留闭合和子路径顺序。颜色按显式 sRGB 空间转换，无法转换或超出目标范围时报错。坐标翻转、单位和缩放由宿主提供，桥接保持数值。
-- SwiftCSS 和 SwiftSVG 核心不得导入 CoreGraphics 或 GraphicsCoreCG，也不能通过 Foundation 在公开声明中泄漏 CG 类型。独立构建纯 Swift 目标并检查导出接口。禁止通过重新导出 CoreGraphics 或将 CGPoint 换个名字隐藏依赖。
+- CSS 和 SVG 核心不得导入 CoreGraphics 或 GraphicsCoreCG，也不能通过 Foundation 在公开声明中泄漏 CG 类型。独立构建纯 Swift 目标并检查导出接口。禁止通过重新导出 CoreGraphics 或将 CGPoint 换个名字隐藏依赖。
 - 共享模型使用 Rect2D、Affine2D 和 Point2D。系统绘制、Core Text 字形提取、图像解码及平台适配层可直接调用平台 API，统一使用本模块转换。绘制策略和 CGContext 生命周期留在后端。平台类型仅在平台模块公开。
 - 双端验证点、矩形、仿射、曲线路径往返及透明色、灰度、色域外输入。无损几何逐值比较，颜色按目标通道精度比较。
 

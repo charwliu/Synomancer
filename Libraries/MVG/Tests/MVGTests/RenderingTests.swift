@@ -1,0 +1,172 @@
+import Metal
+import XCTest
+
+@testable import MVG
+
+final class RenderingTests: XCTestCase {
+    func pixel(_ image: MTLTexture, _ x: Int, _ y: Int) -> UInt32 {
+        var value: UInt32 = 0
+        image.getBytes(&value, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+        return value
+    }
+
+    func testRectangle() throws {
+        let renderer = try VectorRenderer()
+        var scene = Scene(background: .white)
+        scene.fill(.rect(10, 10, 30, 20), with: .solid(RGBA(1, 0, 0)))
+        let image = try renderer.render(scene, width: 73, height: 49)
+        XCTAssertEqual(pixel(image, 20, 20), 0xff00_00ff)
+        XCTAssertEqual(pixel(image, 60, 30), 0xffff_ffff)
+    }
+}
+
+extension RenderingTests {
+    func testGeometryAndReuse() throws {
+        let renderer = try VectorRenderer()
+        var scene = Scene()
+        var donut = VectorPath.rect(0, 0, 48, 48)
+        donut.append(.ellipse(center: Point(24, 24), radii: Point(10, 10)))
+        scene.fill(donut, with: .solid(.white), rule: .evenOdd, transform: .translation(8, 8))
+        var path = VectorPath()
+        path.move(to: Point(10, 70))
+        path.line(to: Point(40, 70))
+        path.quad(to: Point(60, 70), control: Point(50, 90))
+        scene.stroke(path, with: .solid(RGBA(1, 0, 0)), style: Stroke(width: 6, cap: .round))
+        let image = try renderer.render(scene, width: 75, height: 90)
+        XCTAssertEqual(pixel(image, 3, 4), 0)
+        XCTAssertEqual(pixel(image, 10, 10), 0xffff_ffff)
+        XCTAssertEqual(pixel(image, 32, 32), 0)
+        XCTAssertEqual(pixel(image, 9, 70), 0xff00_00ff)
+        XCTAssertEqual(pixel(image, 20, 70), 0xff00_00ff)
+        XCTAssertEqual(pixel(image, 50, 80), 0xff00_00ff)
+        let bytes = renderer.scratchBytes
+        let blank = try renderer.render(Scene(), width: 75, height: 90)
+        XCTAssertEqual(pixel(blank, 20, 70), 0)
+        XCTAssertEqual(pixel(image, 20, 70), 0xff00_00ff)
+        XCTAssertEqual(renderer.scratchBytes, bytes)
+        renderer.releaseResources()
+        XCTAssertEqual(renderer.scratchBytes, 0)
+    }
+
+    func testClip() throws {
+        var scene = Scene()
+        scene.beginClip(.rect(5, 5, 50, 50))
+        scene.beginClip(.rect(20, 20, 70, 70))
+        scene.fill(.rect(0, 0, 96, 96), with: .solid(.white))
+        scene.endClip()
+        scene.endClip()
+        scene.fill(.rect(75, 75, 10, 10), with: .solid(RGBA(0, 1, 0)))
+        let image = try VectorRenderer().render(scene, width: 96, height: 96)
+        XCTAssertEqual(pixel(image, 10, 10), 0)
+        XCTAssertEqual(pixel(image, 32, 32), 0xffff_ffff)
+        XCTAssertEqual(pixel(image, 60, 60), 0)
+        XCTAssertEqual(pixel(image, 80, 80), 0xff00_ff00)
+    }
+
+    func testGradientsAndImages() throws {
+        let renderer = try VectorRenderer()
+        let source = try renderer.render(Scene(background: RGBA(0, 0, 1)), width: 32, height: 32)
+        let g = Gradient([.init(0, .white), .init(1, .black)])
+        var scene = Scene()
+        scene.fill(.rect(0, 0, 64, 32), with: .linear(g, from: .zero, to: Point(64, 0)))
+        scene.fill(.rect(0, 32, 64, 64), with: .radial(g, center: Point(32, 64), radius: 30))
+        scene.fill(.rect(64, 0, 32, 32), with: .image(0))
+        scene.fill(
+            .rect(64, 32, 64, 64),
+            with: .sweep(g, center: Point(96, 64), startRadians: 0, endRadians: 2 * .pi))
+        let texture = try renderer.render(scene, width: 128, height: 96, images: [source])
+        XCTAssertGreaterThan(pixel(texture, 4, 4) & 255, 220)
+        XCTAssertLessThan(pixel(texture, 60, 4) & 255, 30)
+        XCTAssertGreaterThan(pixel(texture, 32, 64) & 255, 220)
+        XCTAssertLessThan(pixel(texture, 2, 64) & 255, 30)
+        XCTAssertEqual(pixel(texture, 70, 8), 0xffff_0000)
+        XCTAssertGreaterThan(pixel(texture, 112, 65) & 255, 220)
+        XCTAssertLessThan(pixel(texture, 112, 62) & 255, 30)
+    }
+
+    func testManyPathsAndBoundaries() throws {
+        var scene = Scene()
+        for y in 0..<20 {
+            for x in 0..<30 {
+                scene.fill(
+                    .rect(Float(x * 12), Float(y * 18), 10, 10),
+                    with: .solid((x + y) % 2 == 0 ? .white : .black))
+            }
+        }
+        let texture = try VectorRenderer().render(scene, width: 361, height: 361)
+        for y in 0..<20 {
+            for x in 0..<30 {
+                XCTAssertEqual(
+                    pixel(texture, x * 12 + 2, y * 18 + 2), (x + y) % 2 == 0 ? 0xffff_ffff : 0xff00_0000)
+                XCTAssertEqual(pixel(texture, x * 12 + 11, y * 18 + 2), 0)
+            }
+        }
+    }
+
+    func testRejectInvalidInput() throws {
+        let renderer = try VectorRenderer()
+        XCTAssertThrowsError(try renderer.render(Scene(), width: 0, height: 16))
+        XCTAssertThrowsError(try renderer.render(Scene(), width: 8192, height: 8192))
+        var scene = Scene()
+        scene.endClip()
+        XCTAssertThrowsError(try renderer.render(scene, width: 64, height: 64))
+        scene = Scene()
+        scene.fill(.rect(0, 0, 32, 32), with: .image(0))
+        XCTAssertThrowsError(try renderer.render(scene, width: 64, height: 64))
+    }
+}
+
+extension RenderingTests {
+    func testTileGrowth() throws {
+        var scene = Scene()
+        for _ in 0..<50 { scene.fill(.rect(0, 0, 256, 256), with: .solid(.white)) }
+        let initial = try Arena(Encoding(scene, images: []), width: 256, height: 256, background: .clear)
+        let renderer = try VectorRenderer()
+        let image = try renderer.render(scene, width: 256, height: 256)
+        XCTAssertGreaterThan(renderer.scratchBytes, initial.length)
+        XCTAssertEqual(pixel(image, 128, 128), 0xffff_ffff)
+        let blank = try renderer.render(Scene(), width: 17, height: 17)
+        XCTAssertEqual(pixel(blank, 16, 16), 0)
+    }
+
+    func testMultipleClipGroups() throws {
+        var scene = Scene()
+        for i in 0..<140 {
+            scene.beginClip(.rect(Float(i) * 2, 0, 1, 4))
+            scene.fill(.rect(0, 0, 280, 4), with: .solid(.white))
+            scene.endClip()
+        }
+        let image = try VectorRenderer().render(scene, width: 280, height: 4)
+        for x in 0..<280 { XCTAssertEqual(pixel(image, x, 2), x % 2 == 0 ? 0xffff_ffff : 0) }
+    }
+
+    func testLargePathScan() throws {
+        var scene = Scene()
+        for i in 0..<53000 {
+            scene.fill(.rect(Float(i % 256) * 2, Float(i / 256) * 2, 1, 1), with: .solid(.white))
+        }
+        XCTAssertGreaterThan(try Encoding(scene, images: []).tags.count, 256 * 1024)
+        let image = try VectorRenderer().render(scene, width: 512, height: 416)
+        for i in [0, 32767, 52429, 52999] {
+            XCTAssertEqual(pixel(image, i % 256 * 2, i / 256 * 2), 0xffff_ffff)
+            XCTAssertEqual(pixel(image, i % 256 * 2 + 1, i / 256 * 2), 0)
+        }
+    }
+}
+
+extension RenderingTests {
+    func testBlurAndGroupOpacity() throws {
+        var scene = Scene()
+        scene.blurredRect(
+            center: Point(30, 30), size: Point(32, 32), radius: 4, standardDeviation: 3, color: .white)
+        scene.beginClip(.rect(60, 0, 30, 60), opacity: 0.5)
+        scene.fill(.rect(60, 0, 60, 60), with: .solid(.white))
+        scene.endClip()
+        let image = try VectorRenderer().render(scene, width: 120, height: 60)
+        XCTAssertEqual(pixel(image, 30, 30), 0xffff_ffff)
+        XCTAssertEqual(pixel(image, 0, 30), 0)
+        XCTAssertTrue((50...200).contains(pixel(image, 46, 30) >> 24))
+        XCTAssertTrue((127...128).contains(pixel(image, 70, 30) >> 24))
+        XCTAssertEqual(pixel(image, 110, 30), 0)
+    }
+}

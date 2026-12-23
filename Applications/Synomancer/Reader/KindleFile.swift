@@ -1,5 +1,5 @@
 import Foundation
-@_spi(Reader) import SwiftEBook
+@_spi(Reader) import EBook
 
 // Keep the library's import diagnostics and metadata policy out of the parser.
 func readKindle<T>(_ operation: () throws -> T) throws -> T {

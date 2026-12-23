@@ -1,0 +1,682 @@
+/**
+ * @file fine.metal
+ * @brief 通用的 MSAA 路径填充模板函数。
+ *
+ * 此文件将 MSAA 路径填充算法模板化，以消除 `fine_msaa8.metal` 和
+ * `fine_msaa16.metal` 之间的代码重复。
+ */
+
+#include "fine.h"
+#include "render_bindings.h"
+
+// Sample permutations from mmvg/encoding/mask.h. Use exact intersections
+// instead of quantizing edge slopes and offsets into a mask lookup table.
+constant uchar pattern8[8] = {0, 5, 3, 7, 1, 4, 6, 2};
+constant uchar pattern16[16] = {1, 8, 4, 11, 15, 7, 3, 12, 0, 9, 5, 13, 2, 10, 6, 14};
+
+template <uint N>
+struct MsaaFiller {
+    static void fill(CmdFill fill, uint2 local, thread float* result, const device Segment* segments) {
+        // Each lane handles four adjacent pixels. Only coverage is multisampled.
+        const float4 columns = float(local.x * PIXELS_PER_THREAD) + float4(0, 1, 2, 3);
+        const float row = float(local.y);
+        int4 winding[N];
+        for (uint i = 0; i < N; ++i) {
+            winding[i] = int4(fill.backdrop);
+        }
+        for (uint j = 0; j < (fill.size_and_rule >> 1u); ++j) {
+            const Segment seg = segments[fill.seg_data + j];
+            const float2 a = seg.point0;
+            const float2 b = seg.point1;
+            const float2 delta = b - a;
+            const float lo = min(a.y, b.y);
+            const float hi = max(a.y, b.y);
+            const bool crosses = lo < row + 1 && hi > row && delta.y != 0;
+            if (!crosses && seg.y_edge >= row + 1) { continue; }
+            const float slope = crosses ? delta.x / delta.y : 0;
+            for (uint i = 0; i < N; ++i) {
+                const float y = row + (float(i) + 0.5f) / N;
+                // A segment entering through the tile's left edge changes
+                // the backdrop below the entry point, as in fill_path.
+                if (y >= seg.y_edge) {
+                    winding[i] += int(copysign(1.0f, delta.x));
+                }
+                // Half-open intervals count shared vertices exactly once.
+                if (y >= lo && y < hi) {
+                    const float x = a.x + (y - a.y) * slope;
+                    const uint index = N == 8 ? pattern8[i] : pattern16[i];
+                    const float4 samples = columns + (float(index) + 0.5f) / N;
+                    winding[i] += select(int4(0), int4(delta.y > 0 ? -1 : 1), samples >= x);
+                }
+            }
+        }
+        int4 covered = 0;
+        for (uint i = 0; i < N; ++i) {
+            const int4 w = (fill.size_and_rule & 1u) ? (winding[i] & 1) : winding[i];
+            covered += select(int4(0), int4(1), w != 0);
+        }
+        for (uint i = 0; i < PIXELS_PER_THREAD; ++i) {
+            result[i] = float(covered[i]) / N;
+        }
+    }
+};
+
+/**
+ * @brief 通用的精细光栅化器模板内核函数。
+ *
+ * @tparam Filler 一个实现了静态 `fill` 方法的结构体，用于处理路径填充。
+ *
+ * @details
+ * 此内核解释并执行 `coarse` 阶段为每个瓦片生成的渲染命令列表（PTCL）。
+ *
+ * @param global_id [输入] 线程的全局ID。
+ * @param local_id [输入] 线程在工作组内的局部ID。
+ * @param wg_id [输入] 工作组ID，对应瓦片坐标。
+ * @param config [输入] 全局配置。
+ * @param segments [输入] 包含所有裁剪后线段的全局缓冲区。
+ * @param ptcl [输入] 包含所有瓦片渲染命令的全局缓冲区。
+ * @param info [输入] 包含渐变、图像等详细信息的全局缓冲区。
+ * @param blend_spill [读写] 用于深度裁剪堆栈的溢出混合缓冲区。
+ * @param output [输出] 最终渲染结果的输出纹理。
+ * @param gradients [输入] 存储所有渐变颜色查找表的纹理。
+ * @param image_atlas [输入] 存储所有图像的纹理图集。
+ */
+template <typename Filler>
+void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
+                     uint3 local_id [[thread_position_in_threadgroup]],
+                     uint3 wg_id [[threadgroup_position_in_grid]],
+                     const device Config& config,
+                     const device Segment* segments,
+                     const device uint* ptcl,
+                     const device uint* info,
+                     device uint* blend_spill,
+                     texture2d<float, access::write> output,
+                     texture2d<float, access::sample> gradients,
+                     texture2d<float, access::sample> image_atlas,
+                     array<texture2d<float, access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images) {
+    // --- 初始化 ---
+    // 用于浅层裁剪的片上混合堆栈。
+    uint blend_stack[BLEND_STACK_SPLIT][PIXELS_PER_THREAD];
+    uint clip_depth = 0u;
+    // 每个像素的覆盖率（alpha蒙版）。
+    float area[PIXELS_PER_THREAD] = {};
+
+    // Guard Clause: 检查由 path_tiling_setup 设置的快速失败标记。
+    if (ptcl[0] == ~0u) {
+        return;
+    }
+
+    uint tile_ix = (wg_id.y * config.width_in_tiles) + wg_id.x;
+    // 当前线程处理的像素块的左上角坐标（全局）。
+    float2 xy = float2(static_cast<float>(global_id.x * PIXELS_PER_THREAD), static_cast<float>(global_id.y));
+
+    // 初始化像素颜色为背景色。
+    float4 rgba[PIXELS_PER_THREAD] = {};
+    float4 base_color = unpack_unorm4x8_to_float(config.base_color);
+    for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+        // External images use slots 3...66. Slot 2 carries the previous
+        // batch in full precision when the Swift renderer resumes a tile.
+        uint2 pixel = uint2(xy) + uint2(i, 0u);
+        rgba[i] = config.continuation && pixel.x < config.target_width && pixel.y < config.target_height
+            ? image_atlas.read(pixel, 0) : base_color;
+    }
+
+    uint cmd_ix = tile_ix * PTCL_INITIAL_ALLOC;
+    // 读取混合溢出缓冲区的偏移量。
+    uint blend_offset = ptcl[cmd_ix];
+    cmd_ix += 1u;
+
+    // --- 命令列表解释器循环 ---
+    while (true) {
+        uint tag = ptcl[cmd_ix];
+        if (tag == CMD_END) {
+            break;
+        }
+        switch (tag) {
+        case CMD_FILL:
+        {
+            // 计算路径覆盖区域 - 委托给模板化的 Filler。
+            CmdFill fill = read_fill(cmd_ix, ptcl);
+            Filler::fill(fill, local_id.xy, area, segments);
+            cmd_ix += 4u;
+            break;
+        }
+        case CMD_SOLID:
+        {
+            // 将整个区域标记为完全覆盖。
+            for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                area[i] = 1.0;
+            }
+            cmd_ix += 1u;
+            break;
+        }
+        case CMD_COLOR:
+        {
+            // 使用纯色进行混合。
+            CmdColor color = read_color(cmd_ix, ptcl);
+            float4 fg = unpack_unorm4x8_to_float(color.rgba_color);
+            for (auto i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                float4 fg_i = fg * area[i];
+                rgba[i] = (rgba[i] * (1.0f - fg_i.a)) + fg_i;
+            }
+            cmd_ix += 2u;
+            break;
+        }
+        case CMD_BEGIN_CLIP:
+        {
+            // 开始一个新的裁剪层。
+            if (clip_depth < BLEND_STACK_SPLIT) {
+                for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                    blend_stack[clip_depth][i] = pack_float_to_unorm4x8(rgba[i]);
+                    rgba[i] = {}; // 更简洁的清零方式
+                }
+            } else {
+                uint blend_in_scratch = clip_depth - BLEND_STACK_SPLIT;
+                // 如果片上堆栈已满，则溢出到全局内存。
+                uint local_tile_ix = (local_id.x * PIXELS_PER_THREAD) + (local_id.y * TILE_WIDTH);
+                uint local_blend_start =
+                    (blend_offset + ((blend_in_scratch * TILE_WIDTH) * TILE_HEIGHT)) + local_tile_ix;
+                for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                    blend_spill[local_blend_start + i] = pack_float_to_unorm4x8(rgba[i]);
+                    rgba[i] = {}; // 更简洁的清零方式
+                }
+            }
+            clip_depth += 1u;
+            cmd_ix += 1u;
+            break;
+        }
+        case CMD_END_CLIP:
+        {
+            // 结束当前的裁剪层，并与上一层进行混合。
+            CmdEndClip end_clip = read_end_clip(cmd_ix, ptcl);
+            clip_depth -= 1u;
+            for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                uint bg_rgba;
+                if (clip_depth < BLEND_STACK_SPLIT) {
+                    bg_rgba = blend_stack[clip_depth][i];
+                    // 从溢出缓冲区恢复背景色。
+                } else {
+                    uint blend_in_scratch = clip_depth - BLEND_STACK_SPLIT;
+                    uint local_tile_ix = (local_id.x * PIXELS_PER_THREAD) + (local_id.y * TILE_WIDTH);
+                    uint local_blend_start =
+                        (blend_offset + ((blend_in_scratch * TILE_WIDTH) * TILE_HEIGHT)) + local_tile_ix;
+                    bg_rgba = blend_spill[local_blend_start + i];
+                }
+
+                float4 bg = unpack_unorm4x8_to_float(bg_rgba);
+                float4 fg = rgba[i] * area[i] * end_clip.alpha;
+                // 处理特殊的亮度蒙版混合模式。
+                if (end_clip.blend == LUMINANCE_MASK_LAYER) {
+                    if (area[i] == 0.0) {
+                        rgba[i] = bg;
+                        continue;
+                    }
+                    float luminance = clamp(svg_lum(unpremultiply(fg)) * fg.a, 0.0f, 1.0f);
+                    rgba[i] = bg * luminance;
+                } else {
+                    rgba[i] = blend_mix_compose(bg, fg, end_clip.blend);
+                }
+            }
+            cmd_ix += 3u;
+            break;
+        }
+        case CMD_JUMP:
+        {
+            // 跳转到 PTCL 的另一部分（用于动态分配的命令列表）。
+            cmd_ix = ptcl[cmd_ix + 1u];
+            break;
+        }
+        case CMD_BLUR_RECT:
+        {
+            // 计算高斯模糊效果。
+            CmdBlurRect blur = read_blur_rect(cmd_ix, ptcl, info);
+            float std_dev = max(blur.std_dev, 0.00001f);
+            float inv_std_dev = 1.0f / std_dev;
+            float min_edge = min(blur.width, blur.height);
+            float radius_max = 0.5f * min_edge;
+
+            float r0 = min(hypot(blur.radius, std_dev * 1.15), radius_max);
+            float r1 = min(hypot(blur.radius, std_dev * 2.0), radius_max);
+            float exponent = (2.0f * r1) / r0;
+            float inv_exponent = 1.0f / exponent;
+            float delta = (1.25f * std_dev) *
+                (exp(-(pow((0.5f * inv_std_dev) * blur.width, 2.0f))) -
+                 exp(-(pow((0.5f * inv_std_dev) * blur.height, 2.0f))));
+            float width = blur.width + min(delta, 0.0f);
+            float height = blur.height - max(delta, 0.0f);
+
+            float scale = 0.5f * erf7((inv_std_dev * 0.5f) * (max(width, height) - (0.5f * blur.radius)));
+            float4 blur_rgba = unpack_unorm4x8_to_float(blur.rgba_color);
+            for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                float2 local_xy = ((blur.matrx.xy * my_xy.x) + (blur.matrx.zw * my_xy.y)) + blur.xlat;
+                float x = local_xy.x;
+                float y = local_xy.y;
+                float y0 = abs(y) - ((height * 0.5f) - r1);
+                float y1 = max(y0, 0.0f);
+                float x0 = abs(x) - ((width * 0.5f) - r1);
+                float x1 = max(x0, 0.0f);
+                float d_pos = pow(pow(x1, exponent) + pow(y1, exponent), inv_exponent);
+                float d_neg = min(max(x0, y0), 0.0f);
+                float d = (d_pos + d_neg) - r1;
+
+                float alpha = scale * (erf7(inv_std_dev * (min_edge + d)) - erf7(inv_std_dev * d));
+
+                float4 fg_rgba = blur_rgba * alpha;
+                float4 fg_i = fg_rgba * area[i];
+                rgba[i] = (rgba[i] * (1.0 - fg_i.a)) + fg_i;
+            }
+            cmd_ix += 3u;
+            break;
+        }
+        case CMD_LIN_GRAD:
+        {
+            // 处理线性渐变。
+            CmdLinGrad lin = read_lin_grad(cmd_ix, ptcl, info);
+            float d = ((lin.line_x * xy.x) + (lin.line_y * xy.y)) + lin.line_c;
+            for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                float my_d = d + (lin.line_x * static_cast<float>(i));
+                // Tile origins can put an exact period boundary on opposite
+                // sides of zero after Float conversion. Snap within 1/100 of
+                // a ramp sample before fract selects the opposite endpoint.
+                if (lin.extend_mode == EXTEND_REPEAT && abs(my_d - rint(my_d)) < 0.01f / float(GRADIENT_WIDTH)) {
+                    my_d = rint(my_d);
+                }
+                float t = extend_mode_normalized(my_d, lin.extend_mode);
+                int x_coord = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
+                float4 fg_rgba = gradients.read(uint2(int2(x_coord, static_cast<int>(lin.index))), 0);
+                float4 fg_i = fg_rgba * area[i];
+                rgba[i] = (rgba[i] * (1.0f - fg_i.a)) + fg_i;
+            }
+            cmd_ix += 3u;
+            break;
+        }
+        case CMD_RAD_GRAD:
+        {
+            // 处理径向渐变。
+            CmdRadGrad rad = read_rad_grad(cmd_ix, ptcl, info);
+            float focal_x = rad.focal_x;
+            float radius = rad.radius;
+            bool is_swapped = (rad.flags & RAD_GRAD_SWAPPED) != 0u;
+            // float less_scale = (is_swapped || ((1.0f - focal_x) < 0.0f)) ? -1.0f : 1.0f;
+            float t_sign = sign(1.0f - focal_x);
+            for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                float2 local_xy = ((rad.matrx.xy * my_xy.x) + (rad.matrx.zw * my_xy.y)) + rad.xlat;
+                float x = local_xy.x;
+                float y = local_xy.y;
+                float xx = x * x;
+                float yy = y * y;
+                float t = 0.0f;
+                bool is_valid = true;
+                switch (rad.kind) {
+                case RAD_GRAD_KIND_CIRCULAR:
+                { // kind = 1
+                    t = sqrt(xx + yy);
+                    break;
+                }
+                case RAD_GRAD_KIND_STRIP:
+                { // kind = 2
+                    float a = radius - yy;
+                    t = sqrt(a) + x;
+                    is_valid = a >= 0.0f;
+                    break;
+                }
+                case RAD_GRAD_KIND_FOCAL_ON_CIRCLE:
+                { // kind = 3
+                    t = (xx + yy) / x;
+                    is_valid = (t >= 0.0f) && (x != 0.0f);
+                    break;
+                }
+                default:
+                { // kind = 4 (cone) or other generic cases
+                    float r1_recip = 1.0f / radius;
+                    t = sqrt(xx + yy) - (x * r1_recip);
+                    break;
+                }
+                }
+                if (is_valid) {
+                    t = extend_mode_normalized(focal_x + (t_sign * t), rad.extend_mode);
+                    t = is_swapped ? (1.0f - t) : t;
+                    int x_coord = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
+                    float4 fg_rgba = gradients.read(uint2(int2(x_coord, static_cast<int>(rad.index))), 0);
+
+                    float4 fg_i = fg_rgba * area[i];
+                    rgba[i] = (rgba[i] * (1.0 - fg_i.w)) + fg_i;
+                }
+            }
+            cmd_ix += 3u;
+            break;
+        }
+        case CMD_SWEEP_GRAD:
+        {
+            // 处理扫描/角度渐变。
+            CmdSweepGrad sweep = read_sweep_grad(cmd_ix, ptcl, info);
+            float scale = 1.0 / (sweep.t1 - sweep.t0);
+            for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                float2 local_xy = ((sweep.matrx.xy * my_xy.x) + (sweep.matrx.zw * my_xy.y)) + sweep.xlat;
+                float x = local_xy.x;
+                float y = local_xy.y;
+                float xabs = abs(x);
+                float yabs = abs(y);
+                float slope = min(xabs, yabs) / max(xabs, yabs);
+                float s = slope * slope;
+                float phi = slope * (0.15912117 + (s * (-0.05185397 + (s * (0.02476102 + (s * -0.0070547382))))));
+                phi = (xabs < yabs) ? (0.25 - phi) : phi;
+                phi = (x < 0.0) ? (0.5 - phi) : phi;
+                phi = (y < 0.0) ? (1.0 - phi) : phi;
+                phi = isnan(phi) ? 0.0 : phi;
+
+                phi = (phi - sweep.t0) * scale;
+
+                float t = extend_mode_normalized(phi, sweep.extend_mode);
+                int ramp_x = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
+                float4 fg_rgba = gradients.read(uint2(int2(ramp_x, static_cast<int>(sweep.index))), 0);
+                float4 fg_i = fg_rgba * area[i];
+                rgba[i] = (rgba[i] * (1.0 - fg_i.a)) + fg_i;
+            }
+            cmd_ix += 3u;
+            break;
+        }
+        case CMD_IMAGE:
+        {
+            // 处理图像填充。
+            CmdImage image = read_image(cmd_ix, ptcl, info);
+            float2 atlas_max = (image.atlas_offset + image.extents) - float2(1.0);
+            switch (image.quality) {
+            case IMAGE_QUALITY_LOW:
+            {
+                for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                    if (area[i] != 0.0) {
+                        float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                        // 将像素坐标变换到图像的 UV 坐标。
+                        float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
+                        atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
+                        atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
+
+                        atlas_uv = atlas_uv + image.atlas_offset;
+
+                        float2 atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
+
+                        // 最近邻采样。
+                        float4 fg_rgba = image.source == IMAGE_SOURCE_EXTERNAL
+                            ? external_images[image.resource_index].read(static_cast<uint2>(atlas_uv_clamped), 0)
+                            : image_atlas.read(static_cast<uint2>(atlas_uv_clamped), 0);
+
+                        fg_rgba = maybe_premul_alpha(fg_rgba, image.alpha_type);
+
+                        float4 fg_i = pixel_format((fg_rgba * area[i]) * image.alpha, image.format);
+
+                        rgba[i] = (rgba[i] * (1.0 - fg_i.a)) + fg_i;
+                    }
+                }
+                break;
+            }
+            case IMAGE_QUALITY_MEDIUM:
+            case IMAGE_QUALITY_HIGH:
+            default:
+            {
+                for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+                    if (area[i] != 0.0) {
+                        // 双线性插值采样。
+                        float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                        float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
+
+                        atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
+
+                        atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
+
+                        atlas_uv = (atlas_uv + image.atlas_offset) - float2(0.5f);
+
+                        float2 atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
+                        float4 uv_quad = float4(floor(atlas_uv_clamped), ceil(atlas_uv_clamped));
+
+                        float2 uv_frac = fract(atlas_uv);
+
+
+                        float4 a = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL
+                                                          ? external_images[image.resource_index].read(
+                                                                static_cast<uint2>(uv_quad.xy), 0)
+                                                          : image_atlas.read(static_cast<uint2>(uv_quad.xy), 0),
+                                                      image.alpha_type);
+
+                        float4 b = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL
+                                                          ? external_images[image.resource_index].read(
+                                                                static_cast<uint2>(uv_quad.xw), 0)
+                                                          : image_atlas.read(static_cast<uint2>(uv_quad.xw), 0),
+                                                      image.alpha_type);
+
+                        float4 c = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL
+                                                          ? external_images[image.resource_index].read(
+                                                                static_cast<uint2>(uv_quad.zy), 0)
+                                                          : image_atlas.read(static_cast<uint2>(uv_quad.zy), 0),
+                                                      image.alpha_type);
+
+                        float4 d = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL
+                                                          ? external_images[image.resource_index].read(
+                                                                static_cast<uint2>(uv_quad.zw), 0)
+                                                          : image_atlas.read(static_cast<uint2>(uv_quad.zw), 0),
+                                                      image.alpha_type);
+                        float4 fg_rgba = mix(mix(a, b, uv_frac.y), mix(c, d, uv_frac.y), uv_frac.x);
+
+                        float4 fg_i = pixel_format((fg_rgba * area[i]) * image.alpha, image.format);
+                        rgba[i] = (rgba[i] * (1.0 - fg_i.a)) + fg_i;
+                    }
+                }
+            }
+            }
+            cmd_ix += 2u;
+            break;
+        }
+        default:
+        {
+            break;
+        }
+        }
+    }
+
+    // --- 最终颜色写入 ---
+    uint2 xy_uint = static_cast<uint2>(xy);
+    for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+        uint2 coords = xy_uint + uint2(i, 0u);
+        if ((coords.x < config.target_width) && (coords.y < config.target_height)) {
+            // MVG returns premultiplied pixels for compositing and texture reuse.
+            output.write(rgba[i], coords + uint2(config.output_x, config.output_y));
+        }
+    }
+}
+
+
+/**
+ * @brief 计算路径覆盖区域。
+ *
+ * @details
+ * 此函数为 `PIXELS_PER_THREAD` 个像素计算路径的覆盖率（area）。
+ * 它遍历填充命令中的所有线段，并使用分析性方法精确计算每条线段
+ * 对每个像素覆盖面积的贡献。最后，根据填充规则（非零环绕或奇偶）
+ * 计算最终的覆盖率。
+ *
+ * @param fill 填充命令。
+ * @param xy 当前线程处理的像素块的左上角坐标（瓦片内局部坐标）。
+ * @param result [输出] 存储每个像素覆盖率的数组指针。
+ * @param segments 全局线段缓冲区。
+ */
+void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segment* segments) {
+    float area[PIXELS_PER_THREAD] = {};
+    uint n_segs = fill.size_and_rule >> 1u;
+    bool even_odd = (fill.size_and_rule & 1u) != 0u;
+    float backdrop_f = static_cast<float>(fill.backdrop);
+
+    // 使用瓦片的 backdrop 初始化每个像素的面积累加器。
+    for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+        area[i] = backdrop_f;
+    }
+
+    for (uint i = 0u; i < n_segs; ++i) {
+        uint seg_off = fill.seg_data + i;
+        // 读取由 path_tiling 内核生成的、已裁剪到瓦片内的线段。
+        Segment segment = segments[seg_off];
+        float y = segment.point0.y - xy.y;
+        float2 delta = segment.point1 - segment.point0;
+        float y0 = clamp(y, 0.0, 1.0);
+        float y1 = clamp(y + delta.y, 0.0, 1.0);
+        float dy = y0 - y1;
+        if (dy != 0.0) {
+            // 分析性面积计算的核心逻辑。
+            float vec_y_recip = 1.0 / delta.y;
+            float t0 = (y0 - y) * vec_y_recip;
+            float t1 = (y1 - y) * vec_y_recip;
+            float startx = segment.point0.x - xy.x;
+            float x0_ = startx + (t0 * delta.x);
+            float x1_ = startx + (t1 * delta.x);
+            float xmin0_ = min(x0_, x1_);
+            float xmax0_ = max(x0_, x1_);
+            for (uint j = 0u; j < PIXELS_PER_THREAD; j += 1u) {
+                // 对每个像素计算线段下方的面积。
+                float i_f = static_cast<float>(j);
+                // Integrate clamp(1-x, 0, 1) on the segment. The old
+                // epsilon denominator lost precision on vertical CSS borders.
+                // Inside one pixel the trapezoid average is exact at zero width too.
+                float lo = xmin0_ - i_f;
+                float hi = xmax0_ - i_f;
+                float a;
+                if (hi <= 0.0f) {
+                    a = 1.0f;
+                } else if (lo >= 1.0f) {
+                    a = 0.0f;
+                } else if (lo >= 0.0f && hi <= 1.0f) {
+                    a = 1.0f - 0.5f * (lo + hi);
+                } else {
+                    float l = max(lo, 0.0f);
+                    float r = min(hi, 1.0f);
+                    a = ((l - lo) + (r - l) * (1.0f - 0.5f * (l + r))) / (hi - lo);
+                }
+                area[j] += (a * dy);
+            }
+        }
+        // 处理与瓦片左边缘相交的线段的特殊情况。
+        // 与 Rust f32::signum / CPU std::copysign 保持一致：+0.0 的符号也必须贡献 +1。
+        // Metal sign(0.0) 返回 0，会丢失垂直边的绕数，使 EvenOdd 复合路径出现错误覆盖。
+        float y_edge = copysign(1.0f, delta.x) * clamp((xy.y - segment.y_edge) + 1.0, 0.0, 1.0);
+        for (uint j = 0u; j < PIXELS_PER_THREAD; j += 1u) {
+            area[j] += y_edge;
+        }
+    }
+
+    // 根据填充规则计算最终的 alpha 覆盖率。
+    if (even_odd) {
+        for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+            float a = area[i];
+            area[i] = abs(a - (2.0f * rint(0.5f * a)));
+        }
+    } else {
+        for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+            area[i] = min(abs(area[i]), 1.0f);
+        }
+    }
+    for (uint i = 0u; i < PIXELS_PER_THREAD; i++) {
+        result[i] = area[i];
+    }
+}
+
+/**
+ * @struct AreaFiller
+ * @brief 路径填充器，使用分析性面积计算方法。
+ *
+ * 此结构体为通用的 `fine_rasterizer` 模板内核提供了 `fill` 方法的实现。
+ */
+struct AreaFiller {
+    /**
+     * @brief 静态填充方法，调用 `fill_path` 函数。
+     * @param fill 填充命令。
+     * @param local_xy 线程处理的像素块的左上角局部坐标。
+     * @param result [输出] 存储每个像素覆盖率的数组指针。
+     * @param segments 全局线段缓冲区。
+     */
+    static void fill(CmdFill fill, uint2 local_xy_uint, thread float* result, const device Segment* segments) {
+        float2 local_xy =
+            float2(static_cast<float>(local_xy_uint.x * PIXELS_PER_THREAD), static_cast<float>(local_xy_uint.y));
+        fill_path(fill, local_xy, result, segments);
+    }
+};
+
+/**
+ * @brief 精细光栅化内核函数。
+ *
+ * 此函数是 `fine_rasterizer` 模板的实例化，使用 `AreaFiller` 来实现路径填充。
+ */
+kernel void fine_area(uint3 global_id [[thread_position_in_grid]],
+                      uint3 local_id [[thread_position_in_threadgroup]],
+                      uint3 wg_id [[threadgroup_position_in_grid]],
+                      device MetalRenderBindings& bindings [[buffer(0)]],
+                      texture2d<float, metal::access::write> output [[texture(0)]],
+                      texture2d<float, metal::access::sample> gradients [[texture(1)]],
+                      texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
+                      array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
+                          [[texture(3)]]) {
+    const auto rb = resolve_bindings(bindings);
+    const device Config& config = *rb.config;
+    fine_rasterizer<AreaFiller>(global_id,
+                                local_id,
+                                wg_id,
+                                config,
+                                rb.segments,
+                                rb.ptcl,
+                                rb.info,
+                                rb.blend_spill,
+                                output,
+                                gradients,
+                                image_atlas,
+                                external_images);
+}
+
+kernel void fine_msaa8(uint3 global_id [[thread_position_in_grid]],
+                      uint3 local_id [[thread_position_in_threadgroup]],
+                      uint3 wg_id [[threadgroup_position_in_grid]],
+                      device MetalRenderBindings& bindings [[buffer(0)]],
+                      texture2d<float, metal::access::write> output [[texture(0)]],
+                      texture2d<float, metal::access::sample> gradients [[texture(1)]],
+                      texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
+                      array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
+                          [[texture(3)]]) {
+    const auto rb = resolve_bindings(bindings);
+    const device Config& config = *rb.config;
+    fine_rasterizer<MsaaFiller<8>>(global_id,
+                                local_id,
+                                wg_id,
+                                config,
+                                rb.segments,
+                                rb.ptcl,
+                                rb.info,
+                                rb.blend_spill,
+                                output,
+                                gradients,
+                                image_atlas,
+                                external_images);
+}
+
+kernel void fine_msaa16(uint3 global_id [[thread_position_in_grid]],
+                      uint3 local_id [[thread_position_in_threadgroup]],
+                      uint3 wg_id [[threadgroup_position_in_grid]],
+                      device MetalRenderBindings& bindings [[buffer(0)]],
+                      texture2d<float, metal::access::write> output [[texture(0)]],
+                      texture2d<float, metal::access::sample> gradients [[texture(1)]],
+                      texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
+                      array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
+                          [[texture(3)]]) {
+    const auto rb = resolve_bindings(bindings);
+    const device Config& config = *rb.config;
+    fine_rasterizer<MsaaFiller<16>>(global_id,
+                                local_id,
+                                wg_id,
+                                config,
+                                rb.segments,
+                                rb.ptcl,
+                                rb.info,
+                                rb.blend_spill,
+                                output,
+                                gradients,
+                                image_atlas,
+                                external_images);
+}

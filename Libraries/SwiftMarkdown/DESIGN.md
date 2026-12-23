@@ -119,7 +119,7 @@ public struct MarkdownSystem: MarkdownBackend {
 import SwiftMarkdown
 import MarkdownRenderer
 import GraphicsCore
-import SwiftMVG
+import MVG
 import MathMVGRenderer
 
 public struct MarkdownVector: MarkdownBackend {

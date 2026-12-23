@@ -1,5 +1,5 @@
 import PDFKit
-import SwiftPDF
+import PDF
 
 extension PDFPageLabels {
     static func ranges(in document: PDFDocument) throws -> [LabelRange] {

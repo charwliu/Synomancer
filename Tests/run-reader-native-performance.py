@@ -40,7 +40,7 @@ def instrument_ebooks(repo, worktree):
     )
     # The package cannot call the application's probe. Expose a flag only
     # in the temporary benchmark checkout, then inspect it after drawing.
-    layout = worktree / "Libraries/SwiftEBook/Sources/EBookLayout/EBookLayout.swift"
+    layout = worktree / "Libraries/EBook/Sources/EBookLayout/EBookLayout.swift"
     replace_once(
         layout,
         "public final class EBookLayout {",

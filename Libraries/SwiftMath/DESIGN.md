@@ -2,7 +2,7 @@
 
 **首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
 
-[SwiftEBook](../SwiftEBook/docs/MathML.md) 提交 Presentation MathML，[SwiftMarkdown](../SwiftMarkdown/DESIGN.md) 提交去掉定界符的 LaTeX。两者提供原文 TextRange、字体环境与可用宽度。PDF 公式工具由宿主将公式结果转为独立批注外观，SwiftPDF 不解析数学语言。宿主持有源码、附件、无障碍焦点和缩放状态。
+[EBook](../EBook/docs/MathML.md) 提交 Presentation MathML，[SwiftMarkdown](../SwiftMarkdown/DESIGN.md) 提交去掉定界符的 LaTeX。两者提供原文 TextRange、字体环境与可用宽度。PDF 公式工具由宿主将公式结果转为独立批注外观，PDF 不解析数学语言。宿主持有源码、附件、无障碍焦点和缩放状态。
 
 ## 解析与布局
 
@@ -89,7 +89,7 @@ public enum MathSystem {
 ```swift
 // Module: MathMVGRenderer
 import SwiftMath
-import SwiftMVG
+import MVG
 
 public enum MathRecorder {
     public static func record(_ box: MathBox) throws -> DisplayList { fatalError() }
@@ -100,7 +100,7 @@ public enum MathRecorder {
 
 ## Reader 迁移现状
 
-[SwiftMath](Package.swift) 承接共享的 EBookMathExpression、LaTeX 解析和笔记字体选择。SwiftEBook 的 EBookStyles 保留原类型入口与 MathML 解析，EBookLayout 继续负责电子书公式布局。宿主提供字体资源。当前实现沿用 Reader 调用接口，上述冻结接口为后续迁移目标。
+[SwiftMath](Package.swift) 承接共享的 EBookMathExpression、LaTeX 解析和笔记字体选择。EBook 的 EBookStyles 保留原类型入口与 MathML 解析，EBookLayout 继续负责电子书公式布局。宿主提供字体资源。当前实现沿用 Reader 调用接口，上述冻结接口为后续迁移目标。
 
 ## 迁移验收
 

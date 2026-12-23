@@ -1,6 +1,6 @@
 import GraphicsCore
-import SwiftEBook
-import SwiftPDF
+import EBook
+import PDF
 import SwiftMarkdown
 import SwiftText
 import SwiftTextProjection

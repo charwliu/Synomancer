@@ -2,10 +2,10 @@
 import GraphicsCore
 import GraphicsCoreCG
 import GraphicsCoreCT
-import SwiftCSS
-import SwiftSVG
+import CSS
+import SVG
 import SVGSystemRenderer
-import SwiftEBook
+import EBook
 import EBookRenderer
 import EBookSystemRenderer
 
@@ -68,7 +68,7 @@ import MathSystemRenderer
 import SwiftMarkdown
 import MarkdownRenderer
 import MarkdownSystemRenderer
-import SwiftPDF
+import PDF
 import PDFRenderer
 import PDFKitInteraction
 import PDFKit
@@ -137,7 +137,7 @@ func markdownVector(_ renderer: MVGRenderer, box: MathBox) throws -> any Markdow
     return MarkdownVector(renderer: renderer)
 }
 
-import SwiftMVG
+import MVG
 import SVGMVGRenderer
 import EBookMVGRenderer
 

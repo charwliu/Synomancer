@@ -47,15 +47,15 @@ if [[ "${1:-}" == "--knowledge" && "$#" -eq 3 ]]; then
     cp "${KS_BUILD:-../kernstride/cmake-build-release}/libks_chat.dylib" "$app/Frameworks/"
 fi
 
-source Tests/build-swiftebook-modules.sh
-module_dir="$build_dir/SwiftEBook"
+source Tests/build-ebook-modules.sh
+module_dir="$build_dir/EBook"
 module_flags=(-enable-testing -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache")
-build_swiftebook_modules "$module_dir" "${module_flags[@]}"
-for module in SwiftMarkdown SwiftPDF; do
+build_ebook_modules "$module_dir" "${module_flags[@]}"
+for module in SwiftMarkdown PDF; do
     build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
-    swiftebook_flags+=("$module_dir/lib$module.a")
+    ebook_flags+=("$module_dir/lib$module.a")
 done
-xcrun swiftc "${swiftebook_flags[@]}" -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
+xcrun swiftc "${ebook_flags[@]}" -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderLANTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
     Applications/Synomancer/Utilities/{AppInterfaceLanguage,UserVisiblePath}.swift \

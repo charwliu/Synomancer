@@ -1,6 +1,6 @@
 import Foundation
 import SwiftText
-@_spi(Reader) import SwiftEBook
+@_spi(Reader) import EBook
 
 extension DocumentText {
     /// The host owns the publication and supplies its existing lazy spine loader.

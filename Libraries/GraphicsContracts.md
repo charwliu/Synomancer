@@ -5,34 +5,34 @@
 | 包 | 模块与边界 |
 | --- | --- |
 | [GraphicsCore](GraphicsCore/DESIGN.md) | GraphicsCore 仅依赖标准库。GraphicsCoreCG 和 GraphicsCoreCT 分别提供平台转换和原生塑形 |
-| [SwiftCSS](SwiftCSS/DESIGN.md) | SwiftCSS 只消费共享值 |
-| [SwiftSVG](SwiftSVG/DESIGN.md) | SwiftSVG 使用 CSS 与共享值，SVGSystemRenderer 负责系统输出 |
-| [SwiftMVG](SwiftMVG/SHARED-API.md) | SwiftMVG 核心不导入格式模块，SVGMVGRenderer 单向引入 SwiftSVG |
+| [CSS](CSS/DESIGN.md) | CSS 只消费共享值 |
+| [SVG](SVG/DESIGN.md) | SVG 使用 CSS 与共享值，SVGSystemRenderer 负责系统输出 |
+| [MVG](MVG/SHARED-API.md) | MVG 核心不导入格式模块，SVGMVGRenderer 单向引入 SVG |
 | [SwiftMath](SwiftMath/DESIGN.md) | SwiftMath 负责公式树与基线，MathSystemRenderer 和 MathMVGRenderer 复用 MathBox |
 | [SwiftMarkdown](SwiftMarkdown/DESIGN.md) | SwiftMarkdown、MarkdownRenderer 与两种后端，和电子书独立消费公式 |
-| [SwiftPDF](SwiftPDF/DESIGN.md) | SwiftPDF、PDFRenderer、PDFKitInteraction 与 PDFMetalRenderer。直接使用 Metal，不经过 SwiftMVG |
-| [SwiftEBook](SwiftEBook/SHARED-API.md) | SwiftEBook、EBookRenderer、EBookSystemRenderer 不链接 SwiftMVG。EBookMVGRenderer 组合 SwiftMVG、SVGMVGRenderer 和 MathMVGRenderer |
+| [PDF](PDF/DESIGN.md) | PDF、PDFRenderer、PDFKitInteraction 与 PDFMetalRenderer。直接使用 Metal，不经过 MVG |
+| [EBook](EBook/SHARED-API.md) | EBook、EBookRenderer、EBookSystemRenderer 不链接 MVG。EBookMVGRenderer 组合 MVG、SVGMVGRenderer 和 MathMVGRenderer |
 | [SwiftText](SwiftText/DESIGN.md) | 核心和四个适配模块。按需输出纯文本、AttributedString、引用与朗读片段 |
 
 ## 当前 SwiftPM 产品与依赖
 
-下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 SwiftEBook 和它依赖的 SwiftMath。GraphicsCore 已提供第一阶段纯 Swift 值类型和算法，两个平台桥接模块、SwiftCSS、SwiftSVG 目前只有设计。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
+下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath。GraphicsCore 已提供第一阶段纯 Swift 值类型和算法，两个平台桥接模块、CSS、SVG 目前只有设计。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
 | GraphicsCore | GraphicsCore | 无 |
 | SwiftMath | SwiftMath | 无 |
-| SwiftPDF | SwiftPDF | 无 |
+| PDF | PDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
-| SwiftEBook | SwiftEBook、EBookRenderer、EBookSystemRenderer、BookCompression | SwiftMath |
-| SwiftMVG | SwiftMVG | 无 |
-| SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook | SwiftEBook |
+| EBook | EBook、EBookRenderer、EBookSystemRenderer、BookCompression | SwiftMath |
+| MVG | MVG | 无 |
+| SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook | EBook |
 
 ## 边界与冻结范围
 
 包级直接依赖以 [GraphicsCore 表格](GraphicsCore/DESIGN.md) 为准。验证器从公开导入与声明的内部依赖合并推导包图，检查表格一致性和包级环。内部依赖按公开产品汇总，包括 EBookLayout 和 EBookStyles 等下层实现所需的本地模块。冻结清单记录每模块归属、声明指纹和依赖。冻结指纹约束目标接口。当前产品表单独通过 SwiftPM 清单核对，不把尚未迁移的产品当作已实现的目标接口。
 
-SwiftPDF、SwiftEBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身份、编辑语义和输出请求。跨包共享 TextIndexMap、几何和字体快照。SwiftMath 只处理传入范围，逻辑源域由格式层映射，不能将 PDF 页文本范围当作 Markdown 源码。格式包不能从渲染器反向获取源文件。系统客户端在 PDF 部分仅使用文档、帧请求与原生交互，独立 Metal 客户端在没有 SwiftMVG 的目录中验证 PDF 呈现，最后组合所有向量产品。
+PDF、EBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身份、编辑语义和输出请求。跨包共享 TextIndexMap、几何和字体快照。SwiftMath 只处理传入范围，逻辑源域由格式层映射，不能将 PDF 页文本范围当作 Markdown 源码。格式包不能从渲染器反向获取源文件。系统客户端在 PDF 部分仅使用文档、帧请求与原生交互，独立 Metal 客户端在没有 MVG 的目录中验证 PDF 呈现，最后组合所有向量产品。
 
 ## 可重复验证
 
