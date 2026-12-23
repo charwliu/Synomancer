@@ -6,13 +6,20 @@
 
 ## 第一阶段实现
 
-[包清单](Package.swift) 目前只发布纯 Swift 的 GraphicsCore。已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。图片解码、资源快照、字体、文本和 GraphicsCoreCG、GraphicsCoreCT 仍是后续目标。不同颜色空间之间的转换和渐变采样由后端执行。
+[包清单](Package.swift) 的 GraphicsCore 仅依赖 Swift 标准库。已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。不同颜色空间之间的转换和渐变采样由后端执行。
 
 - [曲线测量](Sources/GraphicsCore/Geometry/PathMeasure.swift) 用导数根计算边界，长度、单位切向和填充命中按给定误差细分后的折线计算。最大深度 32，路径元素和细分节点合计上限 1,048,576。空路径边界为零矩形，不能采样。
 - [ICC 校验](Sources/GraphicsCore/Color/RGBProfile.swift) 支持 RGB 到 XYZ 的 v2/v4 矩阵与曲线子集，配置最大 4 MiB，标签最多 4096 个。要求白点、非奇异矩阵与三个色调曲线。只做结构和参数检查，实际输出前由后端验证目标转换。未支持的配置不得回退到 sRGB。
 - [画刷](Sources/GraphicsCore/Paint/Paint.swift) 的枚举值在构造 Paint 时统一检查。空虚线表示实线，相位归零。画刷不能持有设备、平台对象或纹理。
 
-在本包目录运行 `swift test`，再用 `xcodebuild -scheme GraphicsCore -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test` 运行相同测试。模拟器型号可替换。
+## 第二阶段实现
+
+- [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源快照](Sources/GraphicsCore/Resource/ResourceSnapshot.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
+- [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文字快照](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。字体注册、匹配、原生塑形和行提取由下一阶段 GraphicsCoreCT 实现。
+- [文本索引](Sources/GraphicsCore/TextMapping/TextIndexMap.swift) 每段一次建立标量和字素边界表，按二分查找转换偏移。[字形映射](Sources/GraphicsCore/TextMapping/TextMapping.swift) 支持视觉顺序、跨 run 的来源和空锚点。[投影](Sources/GraphicsCore/TextMapping/TextProjection.swift) 在两份文本之间转换选区和光标。实际行命中由布局器实现 [TextGeometry](Sources/GraphicsCore/TextGeometry/TextGeometry.swift)。
+- [GraphicsCoreCG](Sources/GraphicsCoreCG/GraphicsCG.swift) 单独发布。闭合后可从子路径起点继续画线。连续 move 或连续 close 不能无损往返，转换时报告 unsupported。颜色先转扩展 sRGB 再检查通道范围。
+
+在本包目录运行 `swift test`，再用 `xcodebuild -scheme GraphicsCore-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test` 运行相同测试。模拟器型号可替换。
 
 ## 包边界
 
@@ -268,7 +275,7 @@ public struct TextSnapshot: Sendable {
 
 ### 文本索引、字素簇与字形簇
 
-**命名**　客户端同时导入存在同名类型的平台模块时，使用 GraphicsCore.TextRange 全名。
+**命名**　客户端同时导入存在同名类型的平台模块时，使用 GraphicsCore.TextRange、GraphicsCore.GlyphID、GraphicsCore.ImageResource 全名。
 
 **坐标域**　TextIndexMap 绑定一份不可变、已解码的逻辑字符串。UTF-8 按字节、UTF-16 按码元、unicodeScalar 按 Unicode 标量计数，均以该字符串开头为零。宿主为每份新修订或不同起点创建新映射，同一段的行与样式片段共用它。相同内容、规范等价的字符串和子串都不能凭值相等互换映射。TextRange 强持有映射，结构相等要求同源、同单位和同边界。跨单位比较先显式转换。对象身份仅限进程内，持久化交给宿主。
 

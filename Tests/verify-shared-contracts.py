@@ -226,10 +226,31 @@ def verify(sdk, target, modules, root):
     def swift(*args):
         subprocess.run([*cmd, *args], cwd=work, check=True)
 
+    def graphics_symbols(name, sources, label):
+        directory = work / label
+        directory.mkdir(exist_ok=True)
+        swift("-emit-module", "-module-name", name, "-package-name", "GraphicsCore",
+              "-emit-symbol-graph", "-emit-symbol-graph-dir", directory, *sources)
+        graph = json.loads((directory / f"{name}.symbols.json").read_text())
+        return {symbol["identifier"]["precise"]: "".join(
+            part["spelling"] for part in symbol["declarationFragments"]
+        ) for symbol in graph["symbols"]}
+
     for name, source in modules.items():
         src = work / f"{name}.swift"
         src.write_text(source)
-        swift("-emit-module", "-module-name", name, "-package-name", MODULES[name][0], src)
+        if name in {"GraphicsCore", "GraphicsCoreCG"}:
+            # Leave the shipping module in the search path for all downstream clients.
+            expected = graphics_symbols(name, [src], "contract")
+            files = sorted((LIB / "GraphicsCore" / "Sources" / name).rglob("*.swift"))
+            actual = graphics_symbols(name, files, "implementation")
+            if expected != actual:
+                changes = [(expected.get(key), actual.get(key)) for key in sorted(expected.keys() | actual.keys())
+                           if expected.get(key) != actual.get(key)]
+                raise ValueError(f"{target}: {name} public API mismatch: {changes}")
+            print(f"{target}: {name} matched {len(actual)} public symbols", flush=True)
+        else:
+            swift("-emit-module", "-module-name", name, "-package-name", MODULES[name][0], src)
         if name == "SwiftTextMarkdown":
             swift("-typecheck", CLIENT.with_name("TextContractClient.swift"))
         if name == "EBookSystemRenderer":
