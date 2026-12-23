@@ -51,12 +51,18 @@ struct Arena {
         let colorBase = styles + e.styles.count
         let knotBase = colorBase + e.colors.count * 4
         let scene = (knotBase + e.knots.count) * 4
-        let lines = max(4096, e.points.count * 4) * growth
+        // Dense paths can exhaust the command stream while most line
+        // and segment slots sit idle. Start at two slots per point beyond
+        // 256k points. Doubling still reaches the original allocation.
+        let dense = e.points.count > (1 << 19)
+        let capacity = e.points.count * (dense ? 1 : 4)
+        let lines = max(4096, capacity) * growth
         let bins = max(4096, paths * min(16, columns * rows)) * growth
         let tiles = max(4096, w * h * 2, paths * 8) * growth
-        let segments = max(4096, e.points.count * 4, w * h) * growth
+        let segments = max(4096, capacity, w * h) * growth
         let blend = max(4096, clips * 256) * growth
-        let commands = w * h * 64 + max(4096, paths * 16, w * h * 8) * growth
+        let commandSlots = max(4096, paths * 16, w * h * 8)
+        let commands = w * h * 64 + max(commandSlots, dense ? e.points.count : 0) * growth
         let sizes = [
             27 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
             paths * 16,

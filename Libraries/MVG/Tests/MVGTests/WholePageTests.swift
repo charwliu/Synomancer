@@ -40,7 +40,10 @@ func testResources(red: UInt8 = 255) throws -> ResourceTable {
                          fonts: TestFonts(red: red), maxImageBytes: 16)
 }
 
+private final class LeaseProbe: Sendable {}
+
 private struct TestFonts: FontResources {
+    var probe: LeaseProbe? = nil
     let red: UInt8
     var fonts: Set<FontID> = [font]
 
@@ -54,6 +57,7 @@ private struct TestFonts: FontResources {
         switch glyph.value {
         case 1: return Rect2D(x: 0, y: -1, width: 0.5, height: 1).mvgPath
         case 2: return []
+        case 99: throw MVGError.missingGlyph
         default: return nil
         }
     }
@@ -561,7 +565,7 @@ extension WholePageTests {
 
     func testTextPaintFailureRollsBackEveryRun() throws {
         let recorder = try MVGRecorder(bounds: page, resources: testResources())
-        let runs = try testText([1], [.zero]).runs + testText([3], [.zero]).runs
+        let runs = try testText([1], [.zero]).runs + testText([99], [.zero]).runs
         let text = try TextBlob(drawingOnly: runs, fonts: TestFonts(red: 255))
         let gradient = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(1, 0)), stops: [
             .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
@@ -569,15 +573,17 @@ extension WholePageTests {
         ], interpolation: .sRGB, spread: .pad, toUser: .init(scaleX: 2, y: 2)))
         try recorder.concat(.init(translationX: 3, y: 1))
         let saved = recorder.transform
-        let paint = try GraphicsCore.Paint(fill: .solid(.init(0, 0, 0)), stroke: gradient, style: .init(width: 1))
+        let tile = try Brush.pattern(.init(tile: photo, step: .init(width: 8, height: 4), toUser: .identity))
+        let paint = try GraphicsCore.Paint(fill: tile, stroke: gradient, style: .init(width: 1))
         XCTAssertThrowsError(try recorder.draw(text: text, paint: paint)) {
-            XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
+            XCTAssertEqual($0 as? MVGError, .missingGlyph)
         }
         XCTAssertEqual(recorder.transform, saved)
-        try recorder.draw(image: photo, in: page)
+        try recorder.draw(path: page.mvgPath, paint: .init(fill: .solid(.init(0, 0, 0))))
         let list = try recorder.finish()
         XCTAssertEqual(list.commandCount, 1)
         XCTAssertNil(list.resources.fonts)
+        XCTAssertTrue(list.resources.images.isEmpty)
     }
 
     @MainActor
@@ -652,5 +658,121 @@ extension WholePageTests {
         try recorder.restore()
         try recorder.endLayer()
         XCTAssertThrowsError(try recorder.finish()) { XCTAssertEqual($0 as? MVGError, .staleResource) }
+    }
+}
+
+extension WholePageTests {
+    @MainActor
+    private func checkGlyphTile(_ list: DisplayList) async throws -> [UInt32] {
+        let renderer = try MVGRenderer()
+        let full = bytes(try await renderer.renderOutput(list, options: options()))
+        let region = PixelRect(x: 4, y: 12, width: 36, height: 7)
+        let tile = try await renderer.renderOutput(list, options: .init(canvas: pixels,
+            pageToPixels: .identity, region: region), indexed: true)
+        var data = [UInt32](repeating: 0, count: 36 * 7)
+        tile.texture.getBytes(&data, bytesPerRow: 144, from: MTLRegionMake2D(0, 0, 36, 7), mipmapLevel: 0)
+        for y in 0..<7 {
+            let start = (y + 12) * 64 + 4
+            XCTAssertEqual(Array(data[(y * 36)..<(y * 36 + 36)]), Array(full[start..<(start + 36)]))
+        }
+        return full
+    }
+
+    @MainActor
+    func testPatternGlyphPhaseAndBitmapCoverage() async throws {
+        let image = try ImageResource(id: photo, width: 2, height: 1, rowBytes: 8,
+            format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: [255,0,0,255, 0,0,255,255])
+        let table = try ResourceTable(scope: photo.scope, images: [image], fonts: TestFonts(red: 255), maxImageBytes: 8)
+        let recorder = try MVGRecorder(bounds: page, resources: table)
+        let tile = try Brush.pattern(.init(tile: photo, step: .init(width: 8, height: 4),
+                                           toUser: .init(translationX: 1, y: 0)))
+        let text = try testText([1,1,4,3], [.zero, .init(8,0), .init(16,0), .init(32,0)])
+        try recorder.draw(text: text, paint: .init(fill: tile))
+        let data = try await checkGlyphTile(recorder.finish())
+        let row = 15 * 64
+        XCTAssertEqual(data[row+3], data[row+11])
+        XCTAssertNotEqual(data[row+3], data[row+6])
+        XCTAssertEqual(data[row+19] >> 24, 128, accuracy: 1)
+        XCTAssertEqual(data[row+19] & 255, (data[row+3] & 255) / 2, accuracy: 1)
+        XCTAssertEqual(data[row+39], 0xff0000ff)
+    }
+
+    @MainActor
+    func testPatternStrokeAndTransformedBitmapStroke() async throws {
+        let text = try testText([1,4,3], [.zero, .init(16,0), .init(32,0)])
+        let tile = try Brush.pattern(.init(tile: photo, step: .init(width: 8, height: 4), toUser: .identity))
+        let gradient = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(1, 0)), stops: [
+            .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
+            .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))
+        ], interpolation: .sRGB, spread: .pad, toUser: .init(scaleX: 48, y: 2)))
+        for stroke in [tile, gradient] {
+            let recorder = try MVGRecorder(bounds: page, resources: testResources())
+            try recorder.draw(text: text, paint: .init(fill: gradient, stroke: stroke, style: .init(width: 4)))
+            let data = try await checkGlyphTile(recorder.finish())
+            let row = 15 * 64
+            XCTAssertEqual(data[row+15], 0)
+            XCTAssertEqual(data[row+16] >> 24, 255)
+            XCTAssertEqual(data[row+23] >> 24, 128, accuracy: 1)
+            XCTAssertEqual(data[row+23] & 255, 63, accuracy: 3)
+            XCTAssertEqual(data[row+39], 0xff0000ff)
+            XCTAssertEqual(data[row+45] >> 24, 255)
+            XCTAssertEqual(data[row+46], 0)
+            if case .pattern = stroke {
+                XCTAssertEqual(data[row+18], 0xff0000ff)
+                XCTAssertEqual(data[row+6], 0xff0000ff)
+            }
+        }
+    }
+
+    func testPatternLeaseLifetimeAndRunOrder() throws {
+        weak var observed: LeaseProbe?
+        var list: DisplayList?
+        do {
+            let probe = LeaseProbe()
+            observed = probe
+            let fonts = TestFonts(probe: probe, red: 255)
+            let runs = try testText([1], [.zero]).runs + testText([4], [.zero]).runs
+            let text = try TextBlob(drawingOnly: runs, fonts: fonts)
+            let tile = try Brush.pattern(.init(tile: photo, step: .init(width: 8, height: 4), toUser: .identity))
+            let recorder = try MVGRecorder(bounds: page, resources: testResources())
+            try recorder.draw(text: text, paint: .init(fill: tile, stroke: tile, style: .init(width: 2)))
+            list = try recorder.finish()
+        }
+        XCTAssertNotNil(observed)
+        do {
+            let storage = try XCTUnwrap(list?.storage as? Recording)
+            XCTAssertEqual(storage.commands.compactMap { command -> Bool? in
+                guard case .text(let run, _, _) = command else { return nil }
+                return run.stroke != nil
+            }, [false, false, true, true])
+        }
+        list = nil
+        XCTAssertNil(observed)
+    }
+
+    func testBitmapContourHolesAndIslands() throws {
+        let bitmap = try GlyphBitmap(.init(format: .alpha8, width: 4, height: 4,
+            bytes: [128,128,128,0, 128,0,128,0, 128,128,128,0, 0,0,0,128],
+            emBounds: .init(x: 0, y: 0, width: 4, height: 4)))
+        let path = try bitmap.contour().cgPath
+        XCTAssertTrue(path.contains(.init(x: 0.5, y: 0.5)))
+        XCTAssertFalse(path.contains(.init(x: 1.5, y: 1.5)))
+        XCTAssertTrue(path.contains(.init(x: 3.5, y: 3.5)))
+    }
+
+    @MainActor
+    func testAsymmetricPatternCapsAcrossTile() async throws {
+        let recorder = try MVGRecorder(bounds: page, resources: testResources())
+        let tile = try Brush.pattern(.init(tile: photo, step: .init(width: 8, height: 4), toUser: .identity))
+        let style = try StrokeStyle(width: 8, startCap: .round, endCap: .square, dash: [8,12])
+        let start = Point2D(10,16), end = Point2D(38,16)
+        try recorder.draw(path: [.move(start), .cubic(start, end, end)],
+                          paint: .init(fill: nil, stroke: tile, style: style))
+        let data = try await checkGlyphTile(recorder.finish())
+        for x in [10,30] {
+            XCTAssertEqual(data[12*64+x-4], 0)
+            XCTAssertEqual(data[15*64+x-3], 0xff0000ff)
+            XCTAssertEqual(data[12*64+x+10], 0xff0000ff)
+        }
     }
 }

@@ -48,6 +48,14 @@ final class SystemTests: XCTestCase {
         scene.commands.compactMap { if case .image(let id, _) = $0 { id } else { nil } }
     }
 
+    func testEmptySubpathsBeforePaint() throws {
+        let scene = try document("<path d='M0 0 M10 10 L30 10 L30 20 L10 20 Z Z' fill='red'/>").scene()
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        XCTAssertEqual(pixel(ctx, 15, 15), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(ctx, 5, 5), [0, 0, 0, 0])
+    }
+
     func testEmbeddedPNGMeetSliceHitAndMixedFontScope() throws {
         let encoded = try image().base64EncodedString()
         let url = "data:image/png;base64," + encoded

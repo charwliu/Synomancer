@@ -117,7 +117,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
     /// @brief 解析过程中强制执行的大小、深度与节点数配额。
     private let limits: SVGLimits
     /// @brief 整个文档允许累积的预解析路径段剩余预算（初始 500,000）。
-    private var segments = 500_000
+    private var segments: Int
     /// @brief 当前打开元素的祖先索引栈。
     private var stack: [Int] = []
     /// @brief 命名空间前缀到作用域 URI 栈的映射（默认预置 `xml` 前缀）。
@@ -134,7 +134,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
      *
      * @param limits 解析配额限制。
      */
-    init(_ limits: SVGLimits) { self.limits = limits }
+    init(_ limits: SVGLimits) { self.limits = limits; segments = limits.pathElements }
 
     /**
      * @brief 解析 UTF-8 SVG 数据并构建内部节点树与 `id` 索引。

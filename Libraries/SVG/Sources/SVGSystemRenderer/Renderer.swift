@@ -146,7 +146,7 @@ final class Planner {
                 let rect = try GraphicsCG.rect(frame)
                 draw = { blit(image, in: rect, to: $0) }
             case .path(let path, let paint, let fixed):
-                draw = try painted(GraphicsCG.path(path), paint, device: scale, fixed: fixed ? world : nil)
+                draw = try painted(systemPath(path), paint, device: scale, fixed: fixed ? world : nil)
             case .glyphs(let layout, let paint):
                 draw = try glyphs(layout.text, paint, device: scale)
             case .pattern(let elements, let rule, let id, let tile, let placement):
@@ -219,5 +219,23 @@ final class Planner {
         }
         try flush()
         return { ctx in for op in ops { op(ctx) } }
+    }
+}
+
+// SVG permits empty subpaths. CGPath coalesces consecutive moves and
+// closes, which the lossless GraphicsCG bridge deliberately rejects.
+private func systemPath(_ path: [PathElement2D]) throws -> CGPath {
+    do { return try GraphicsCG.path(path) }
+    catch ResourceError.unsupported {
+        var compact = [PathElement2D]()
+        for element in path {
+            switch (compact.last, element) {
+            case (.move?, .move): compact.removeLast()
+            case (.close?, .close): continue
+            default: break
+            }
+            compact.append(element)
+        }
+        return try GraphicsCG.path(compact)
     }
 }

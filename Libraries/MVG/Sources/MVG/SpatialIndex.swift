@@ -12,7 +12,7 @@ extension RecordedRun {
     }
 }
 
-private extension Rect2D {
+extension Rect2D {
     func expanded(for stroke: StrokeStyle?) -> Rect2D {
         guard let stroke else { return self }
         // Expand before the CTM, including square caps and miter tips under shear.
@@ -20,7 +20,7 @@ private extension Rect2D {
         return insetBy(dx: -reach, dy: -reach)
     }
 
-    func conservative(in fallback: Rect2D) -> Rect2D {
+    fileprivate func conservative(in fallback: Rect2D) -> Rect2D {
         if isNull { return .null }
         guard [minX, minY, maxX, maxY].allSatisfy(\.isFinite) else { return fallback }
         return intersection(fallback)

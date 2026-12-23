@@ -50,7 +50,7 @@ public struct SVGResource: Sendable {
  */
 public struct SVGLimits: Sendable {
     /// @brief 分别表示最大输入字节数 `inputBytes`、最大元素嵌套深度 `depth`、最大节点/操作访问次数 `visits`、最大解码像素总数 `decodedPixels` 与最大离屏表面字节数 `surfaceBytes`。
-    let inputBytes, depth, visits, decodedPixels, surfaceBytes: Int
+    let inputBytes, depth, visits, decodedPixels, surfaceBytes, pathElements: Int
 
     /**
      * @brief 初始化 SVG 资源配额配置并校验各阈值合法性。
@@ -64,6 +64,15 @@ public struct SVGLimits: Sendable {
      */
     public init(inputBytes: Int = 16777216, depth: Int = 96, visits: Int = 100000,
         decodedPixels: Int = 16777216, surfaceBytes: Int = 67108864) throws {
+        try self.init(inputBytes: inputBytes, depth: depth, visits: visits, decodedPixels: decodedPixels,
+                      surfaceBytes: surfaceBytes, pathElements: 500_000)
+    }
+
+    /// Explicit quota for large drawings. Parsing and expansion each enforce it independently.
+    public init(inputBytes: Int, depth: Int = 96, visits: Int = 100000,
+                decodedPixels: Int = 16777216, surfaceBytes: Int = 67108864, pathElements: Int) throws {
+        guard pathElements > 0, pathElements <= 4_000_000 else { throw SVGError.limitExceeded }
+        self.pathElements = pathElements
         guard inputBytes > 0, (1...256).contains(depth), visits > 0, decodedPixels >= 0, surfaceBytes >= 0
         else { throw SVGError.limitExceeded }
         self.inputBytes = inputBytes

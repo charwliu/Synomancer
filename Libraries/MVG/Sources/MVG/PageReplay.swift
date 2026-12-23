@@ -85,6 +85,15 @@ final class PageReplay {
     }
     private var slots: [TextureKey: (CGImage, Int)] = [:]
     private var bitmaps: [BitmapKey: GlyphBitmap] = [:]
+    // Bound retained outline memory even for a page of distinct color glyphs.
+    private var lastContour: (CGImage, RecordedPath)?
+
+    func contour(for bitmap: GlyphBitmap) throws -> RecordedPath {
+        if let (image, path) = lastContour, image === bitmap.image { return path }
+        let path = try bitmap.contour()
+        lastContour = (bitmap.image, path)
+        return path
+    }
 
     init(options: RenderOptions, indexed: Bool = false, atlas: GlyphAtlasCache) {
         atlasCache = atlas

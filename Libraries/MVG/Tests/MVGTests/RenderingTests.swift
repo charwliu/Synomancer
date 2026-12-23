@@ -143,6 +143,16 @@ extension RenderingTests {
 }
 
 extension RenderingTests {
+    func testDenseMapScratchBudget() throws {
+        var encoding = try Encoding(Scene(), images: [])
+        // Reproduce the point stream size without depending on the external map.
+        encoding.points = Array(repeating: 0, count: 2_262_896)
+        let arena = try Arena(encoding, width: 1096, height: 1060, background: .clear)
+        XCTAssertLessThanOrEqual(arena.length, 256 << 20)
+        XCTAssertGreaterThanOrEqual(Int(arena.config[21]), encoding.points.count)
+        XCTAssertThrowsError(try Arena(encoding, width: 1096, height: 1060, background: .clear, growth: 4))
+    }
+
     func testTileGrowth() throws {
         var scene = Scene()
         for _ in 0..<50 { scene.fill(.rect(0, 0, 256, 256), with: .solid(.white)) }

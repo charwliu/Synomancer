@@ -109,6 +109,27 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testExplicitPathElementLimits() throws {
+        let data = Data("""
+        <svg><defs><path id="p" d="M0 0 L4 4 L8 0 Z"/></defs>
+        <use href="#p"/><use href="#p" x="10"/></svg>
+        """.utf8)
+        func parse(_ n: Int) throws -> SVGDocument {
+            try SVGDocument(data: data, source: "use.svg",
+                            limits: SVGLimits(inputBytes: data.count, pathElements: n))
+        }
+        for n in [0, 3, 4_000_001] {
+            XCTAssertThrowsError(try parse(n)) {
+                guard case SVGError.limitExceeded = $0 else { return XCTFail() }
+            }
+        }
+        let doc = try parse(4)
+        XCTAssertThrowsError(try doc.scene()) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail() }
+        }
+        XCTAssertEqual(try paths(parse(8).scene()).count, 2)
+    }
+
     func testDeepUseChainAndSiblingReuse() throws {
         let chain = (0..<200).map { "<use id='n\($0)' href='#n\($0 + 1)'/>" }.joined()
         let xml = "<svg><defs>\(chain)<rect id='n200' width='1' height='1'/></defs>" +

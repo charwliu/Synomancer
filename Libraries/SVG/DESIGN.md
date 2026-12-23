@@ -42,7 +42,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - [样式表](Sources/SVG/SVGStyles/StyleSheets.swift) 仅从宿主提供的只读表展开 UTF-8 CSS 的 @import。相对路径按每层表的书内基址归一化，拒绝越界、绝对地址、百分号编码、查询和片段。每场景最多 256 次导入，每次计入累计导入字节预算（上限为 inputBytes），CSS 另行限制递归和规则数量。场景间不共享解析缓存。
 - [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。就近选取公共属性、同类坐标和首组直接色标。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。每次使用按当前对象框或用户视口绑定坐标，保留 gradientTransform、spreadMethod、sRGB 和 linearRGB。
 - [画刷](Sources/SVG/SVGStyles/Paint.swift) 将 CSS 渐变函数交给 CSS 求值。SVG 和 CSS 均产出 `GraphicsCore.Gradient`。透明度调整只更新色标，marker 重定位只更新 toUser，系统与向量后端读取相同定义。局部画刷缺失时可使用显式备用色或 none，环、越权引用与超限仍报错。填充和描边透明度分别乘入颜色或色标，整体透明度保留在外层组。paint-order 要求先描边时拆成有序命令，命中与无障碍仍按一个图形计算。symbol 仅由 use 实例化。引用 symbol 或 svg 时，use 显式指定的宽高分别覆盖对应尺寸，百分比按父视口解算，再按实例视口映射 viewBox。详见[第二阶段测试](Tests/SVGTests/GradientTests.swift)。
-- 解析和场景展开分别限制 50 万个路径元素。单个变换列表最多 4096 项。透明组按逻辑视口的 RGBA8 大小累计预检，后端仍须按实际比例和格式独立核算。缺少对应服务的图片和文字显式失败。仅有基础图形时 definitions 与文字选区为空。
+- 解析和场景展开分别独立计数，默认各限制 50 万个路径元素。大型图纸可同时显式指定输入字节和路径元素配额，路径元素上限为 400 万。单个变换列表最多 4096 项。透明组按逻辑视口的 RGBA8 大小累计预检，后端仍须按实际比例和格式独立核算。缺少对应服务的图片和文字显式失败。仅有基础图形时 definitions 与文字选区为空。
 
 ## 实例与坐标
 
@@ -133,6 +133,8 @@ public struct SVGResource: Sendable {
 public struct SVGLimits: Sendable {
     public init(inputBytes: Int = 16777216, depth: Int = 96, visits: Int = 100000,
         decodedPixels: Int = 16777216, surfaceBytes: Int = 67108864) throws { fatalError() }
+    public init(inputBytes: Int, depth: Int = 96, visits: Int = 100000,
+        decodedPixels: Int = 16777216, surfaceBytes: Int = 67108864, pathElements: Int) throws { fatalError() }
 }
 public struct SVGReference: Sendable {
     public let base, reference: String

@@ -32,12 +32,15 @@ struct RecordedRun: Sendable {
     let glyphs: [PositionedGlyph]
     let runToUser: Affine2D
     let stroke: StrokeStyle?
+    let penToPaint: Affine2D
 
-    init(_ run: GlyphRun, lease: any FontResources, placement: Affine2D, stroke: StrokeStyle?) {
+    init(_ run: GlyphRun, lease: any FontResources, placement: Affine2D, stroke: StrokeStyle?,
+         single: PositionedGlyph? = nil, penToPaint: Affine2D = .identity) {
+        self.penToPaint = penToPaint
         self.lease = lease
         font = run.font
         fontSize = run.fontSize
-        glyphs = run.glyphs
+        glyphs = single.map { [$0] } ?? run.glyphs
         runToUser = placement
         self.stroke = stroke
     }
@@ -69,8 +72,6 @@ public final class MVGRecorder: MVGContext {
     private var stack: [(saved: GraphicsState, layer: Int?)] = []
     private var masks = [Int: ImageMaskGroup]()
     private var commands: [Command] = []
-    // Tile coordinates are resolved to texels only after image resources freeze.
-    private var normalizedPatterns = [Int]()
     private var sealed = false
     private var freezing = false
     private var depth = 1
@@ -163,7 +164,6 @@ public final class MVGRecorder: MVGContext {
         try writable()
         let saved = state
         let start = commands.count
-        let patternStart = normalizedPatterns.count
         defer { state = saved }
         do {
             if let source = paint.fill {
@@ -174,7 +174,6 @@ public final class MVGRecorder: MVGContext {
                     try concat(ink.placement)
                     try fill(path.transformed(by: ink.placement.inverted()), paint: ink.brush, rule: paint.rule)
                 }
-                if case .pattern = source { normalizedPatterns.append(commands.count - 1) }
                 state = saved
             }
             if let source = paint.stroke, let style = paint.style {
@@ -185,11 +184,9 @@ public final class MVGRecorder: MVGContext {
                     try strokeOutline(path.transformed(by: userToPen), style: style,
                                       penToUser: userToPen.inverted(), paint: ink.brush, paintToUser: ink.placement)
                 }
-                if case .pattern = source { normalizedPatterns.append(commands.count - 1) }
             }
         } catch {
             commands.removeSubrange(start...)
-            normalizedPatterns.removeSubrange(patternStart...)
             throw error
         }
     }
@@ -217,7 +214,6 @@ public final class MVGRecorder: MVGContext {
     func fillPattern(_ path: [PathElement2D], image: ImageID, tile: Rect2D) throws {
         let unitToUser = Affine2D(translationX: tile.minX, y: tile.minY).scaledBy(x: tile.width, y: tile.height)
         try fill(path, paint: .image(image, imageToUser: unitToUser, extend: .repeatPattern), rule: .nonZero)
-        normalizedPatterns.append(commands.count - 1)
     }
 
     public func draw(image: ImageID, in rect: Rect2D) throws {
@@ -257,7 +253,6 @@ public final class MVGRecorder: MVGContext {
 
     private func recordText(_ text: TextBlob, ink: Ink, stroke: StrokeStyle?) throws {
         try ink.brush.validate()
-        if case .image(_, _, .repeatPattern) = ink.brush { throw MVGError.unsupportedFeature }
         let inverse = ink.placement.isIdentity ? .identity : try ink.placement.inverted()
         if !ink.placement.isIdentity { try concat(ink.placement) }
         for run in text.runs {
@@ -267,7 +262,17 @@ public final class MVGRecorder: MVGContext {
             if let stroke, !ink.placement.isIdentity {
                 for i in local.glyphs.indices {
                     try Task.checkCancellation()
-                    try strokeGlyphOutline(local, at: i, style: stroke, paint: ink.brush, paintToUser: ink.placement)
+                    let glyph = local.glyphs[i]
+                    if let outline = try local.lease.outline(glyph.id, in: local.font) {
+                        let shape = try RecordedPath(outline).applying(ink.placement.compose(local.placement(at: i)))
+                        try strokeOutline(shape.path, style: stroke, penToUser: inverse,
+                                          paint: ink.brush, paintToUser: .identity)
+                    } else {
+                        // Bitmap bearings and coverage depend on the requested scale.
+                        let deferred = RecordedRun(run, lease: text.fonts, placement: placement, stroke: stroke,
+                                                   single: glyph, penToPaint: inverse)
+                        commands.append(.text(deferred, ink.brush, state))
+                    }
                 }
             } else {
                 commands.append(.text(local, ink.brush, state))
@@ -311,17 +316,21 @@ public final class MVGRecorder: MVGContext {
         defer { freezing = false }
         var images = Set(masks.values.map { $0.mask.image })
         var fonts = Set<FontID>()
-        func collect(_ brush: RasterBrush) {
-            if case .image(let id, _, _) = brush { images.insert(id) }
+        var patterns = [Int]()
+        func collect(_ brush: RasterBrush, at index: Int) {
+            if case .image(let id, _, let mode) = brush {
+                images.insert(id)
+                if mode == .repeatPattern { patterns.append(index) }
+            }
         }
-        for command in commands {
+        for (index, command) in commands.enumerated() {
             try Task.checkCancellation()
             switch command {
             case .image(let id, _, _): images.insert(id)
-            case .shape(_, let paint, _, _, _): collect(paint)
+            case .shape(_, let paint, _, _, _): collect(paint, at: index)
             case .text(let run, let paint, _):
                 fonts.insert(run.font)
-                collect(paint)
+                collect(paint, at: index)
             default: break
             }
         }
@@ -331,12 +340,24 @@ public final class MVGRecorder: MVGContext {
             try Task.checkCancellation()
             resolved[id] = try image.mvgImage()
         }
-        var output = commands
-        for index in normalizedPatterns {
-            guard case .shape(let geometry, .image(let id, let unit, let mode), let rule, let style, let saved) = output[index],
+        // Resolve the same unit tile for shapes and runs, after orientation
+        // and resource validation. Rolled-back commands leave no side indices.
+        func texels(_ brush: RasterBrush) throws -> RasterBrush {
+            guard case .image(let id, let unit, let mode) = brush,
                   let image = resolved[id] else { throw MVGError.invalidResource }
             let placement = try unit.scaledBy(x: 1 / CGFloat(image.width), y: 1 / CGFloat(image.height)).checked()
-            output[index] = .shape(geometry, .image(id, imageToUser: placement, extend: mode), rule, style, saved)
+            return .image(id, imageToUser: placement, extend: mode)
+        }
+        var output = commands
+        for index in patterns {
+            try Task.checkCancellation()
+            switch commands[index] {
+            case .shape(let geometry, let paint, let rule, let style, let saved):
+                output[index] = .shape(geometry, try texels(paint), rule, style, saved)
+            case .text(let run, let paint, let saved):
+                output[index] = .text(run, try texels(paint), saved)
+            default: throw MVGError.invalidState
+            }
         }
         for _ in 0..<state.clips { output.append(.end) }
         let recording = try Recording.seal(output, masks: masks, resources: selectedResources,
@@ -360,7 +381,6 @@ extension MVGRecorder {
             try Task.checkCancellation()
         } catch {
             commands.removeSubrange(count...)
-            while let index = normalizedPatterns.last, index >= count { normalizedPatterns.removeLast() }
             if !masks.isEmpty { masks = masks.filter { $0.key < count } }
             stack.removeSubrange(level...)
             state = original
@@ -385,17 +405,5 @@ extension MVGRecorder {
         fill.fill = state.stroke
         fill.transform = try transform.compose(placement).checked()
         commands.append(.shape(shape, paint, .nonZero, nil, fill))
-    }
-}
-
-extension MVGRecorder {
-    private func strokeGlyphOutline(_ run: RecordedRun, at i: Int, style: StrokeStyle,
-                                    paint: RasterBrush, paintToUser: Affine2D) throws {
-        guard let outline = try run.lease.outline(run.glyphs[i].id, in: run.font) else {
-            throw MVGError.unsupportedFeature
-        }
-        let shape = try RecordedPath(outline).applying(paintToUser.compose(run.placement(at: i)))
-        try strokeOutline(shape.path, style: style, penToUser: paintToUser.inverted(),
-                          paint: paint, paintToUser: .identity)
     }
 }

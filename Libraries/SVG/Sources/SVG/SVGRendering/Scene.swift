@@ -159,7 +159,7 @@ final class SceneBuilder {
     /// @brief 剩余允许预扣的离屏表面总字节预算。
     var surfaceBytes: Int
     /// @brief 剩余允许生成的路径段总数预算。
-    var segments = 500_000
+    var segments: Int
     /// @brief 剩余允许解码的图像像素总数预算。
     var remainingPixels: Int
     /// @brief 已生成的辅助效果与图案定义命令表。
@@ -221,6 +221,7 @@ final class SceneBuilder {
      */
     init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
          text: (any SVGTextProvider)?, resources: [String: SVGResource]) {
+        segments = document.limits.pathElements
         supplied = resources
         encodedRemaining = document.limits.inputBytes
         self.text = text

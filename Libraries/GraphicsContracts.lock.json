@@ -202,7 +202,7 @@
       ],
       "internal": [],
       "package": "SVG",
-      "sha256": "fda3949491e881cabd3d0e55327de0a2d07ef524ff09c36656121d9f3be91051"
+      "sha256": "36e2a276fcf2d8346ba27dcda8ddd2c5f6569d47a2ef3fa369b5e03c726e9cfb"
     },
     "SVGMVGRenderer": {
       "imports": [

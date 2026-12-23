@@ -1,4 +1,5 @@
 import struct GraphicsCore.StrokeStyle
+import enum GraphicsCore.LineCap
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
@@ -187,12 +188,80 @@ extension RecordedPath {
     }
 
     func stroked(_ style: StrokeStyle) throws -> RecordedPath {
-        guard style.startCap == style.endCap else { throw MVGError.unsupportedFeature }
-        let outline = try dashed(style).cgPath.copy(strokingWithWidth: style.width,
-            lineCap: style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square,
+        let centerline = try dashed(style)
+        if centerline.path.isEmpty { return centerline }
+        let symmetric = style.startCap == style.endCap
+        let cap: CGLineCap = symmetric && style.startCap == .round ? .round :
+            symmetric && style.startCap == .square ? .square : .butt
+        let outline = centerline.cgPath.copy(strokingWithWidth: style.width, lineCap: cap,
             lineJoin: style.join == .miter ? .miter : style.join == .round ? .round : .bevel,
             miterLimit: style.miterLimit)
-        return try Self.convert(outline)
+        if symmetric { return try Self.convert(outline) }
+        // CGPath has only one cap setting. Add outward half-caps to the butt
+        // outline of each open dash, with the same winding as the stroked path.
+        let result = CGMutablePath()
+        result.addPath(outline)
+        try centerline.appendCaps(style, to: result)
+        return try Self.convert(result)
+    }
+
+    private func appendCaps(_ style: StrokeStyle, to result: CGMutablePath) throws {
+        let radius = style.width / 2
+        var start = Point2D.zero, previous = start
+        var first: Point2D?, last: Point2D?
+        var count = 0
+        func cap(_ kind: LineCap, at p: Point2D, awayFrom q: Point2D) throws {
+            guard kind != .butt else { return }
+            count += 1
+            guard count <= 200_000 else { throw MVGError.capacityExceeded }
+            let dx = p.x - q.x, dy = p.y - q.y
+            let length = hypot(dx, dy)
+            guard length.isFinite, length > 0 else { throw MVGError.invalidGeometry }
+            let m = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length, d: dx / length,
+                                      tx: p.x, ty: p.y)
+            if kind == .round {
+                result.move(to: CGPoint(x: 0, y: radius), transform: m)
+                result.addArc(center: .zero, radius: radius, startAngle: .pi / 2, endAngle: -.pi / 2,
+                              clockwise: true, transform: m)
+            } else {
+                result.move(to: CGPoint(x: 0, y: radius), transform: m)
+                result.addLine(to: CGPoint(x: radius, y: radius), transform: m)
+                result.addLine(to: CGPoint(x: radius, y: -radius), transform: m)
+                result.addLine(to: CGPoint(x: 0, y: -radius), transform: m)
+            }
+            result.closeSubpath()
+        }
+        func finish() throws {
+            guard let first, let last else { return }
+            try cap(style.startCap, at: start, awayFrom: first)
+            try cap(style.endCap, at: previous, awayFrom: last)
+        }
+        // Walking the control polygon also finds tangents with repeated controls.
+        func advance(_ p: Point2D) {
+            guard p != previous else { return }
+            if first == nil { first = p }
+            last = previous
+            previous = p
+        }
+        for (i, item) in path.enumerated() {
+            if i.isMultiple(of: 1024) { try Task.checkCancellation() }
+            switch item {
+            case .move(let p):
+                try finish()
+                start = p
+                previous = p
+                first = nil
+                last = nil
+            case .line(let p): advance(p)
+            case .quad(let p, let q): advance(p); advance(q)
+            case .cubic(let p, let q, let r): advance(p); advance(q); advance(r)
+            case .close:
+                first = nil
+                last = nil
+                previous = start
+            }
+        }
+        try finish()
     }
 
     private static func convert(_ cg: CGPath) throws -> RecordedPath {

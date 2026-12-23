@@ -26,17 +26,80 @@ final class ComparisonTests: XCTestCase {
         return Array(UnsafeRawBufferPointer(start: ctx.data, count: w * h * 4))
     }
 
-    private func compare(_ scene: SVGScene, label: String, tolerance: Double = 3) async throws -> [UInt8] {
+    private func nowMS() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
+
+    func testParis30k() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let file = env["MVG_PARIS"] else { throw XCTSkip("Set MVG_PARIS to paris-30k.svg") }
+        let data = try Data(contentsOf: URL(fileURLWithPath: file))
+        let start = nowMS()
+        let doc = try SVGDocument(data: data, source: "paris-30k.svg",
+                                  limits: SVGLimits(inputBytes: 24 << 20, visits: 250_000, pathElements: 2_000_000))
+        let parsed = nowMS()
+        print("Paris bytes=\(data.count) parseMS=\(parsed-start)")
+        let sceneStart = nowMS()
+        let scene = try doc.scene(viewport: .init(width: 1096, height: 1060))
+        print("Paris sceneMS=\(nowMS()-sceneStart)")
+        let rgba = try await compare(scene, label: "paris", benchmark: true)
+        if let path = env["MVG_PARIS_PNG"] {
+            let provider = try XCTUnwrap(CGDataProvider(data: Data(rgba) as CFData))
+            let image = try XCTUnwrap(CGImage(width: 1096, height: 1060, bitsPerComponent: 8,
+                bitsPerPixel: 32, bytesPerRow: 1096 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: .init(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL,
+                "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, image, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+        }
+    }
+
+    private func compare(_ scene: SVGScene, label: String, tolerance: Double = 3, benchmark: Bool = false) async throws -> [UInt8] {
         let w = Int(scene.bounds.size.width), h = Int(scene.bounds.size.height)
+        let start = nowMS()
         let list = try SVGRecorder.record(scene)
+        if benchmark {
+            XCTAssertEqual(list.commandCount, 50_690)
+            print("Paris commands=\(list.commandCount) recordMS=\(nowMS()-start)")
+        }
         let renderer = try MVGRenderer()
         let canvas = try PixelRegion(x: 0, y: 0, width: w, height: h)
+        let sys = nowMS()
         let expected = try system(scene, w, h)
+        let compileStart = nowMS()
+        if benchmark { print("Paris systemMS=\(compileStart-sys)") }
         var full: [UInt8] = []
         let compiled = try await renderer.compile(list)
+        if benchmark { print("Paris compileMS=\(nowMS()-compileStart)") }
         for region in [canvas, try PixelRegion(x: w/4, y: h/4, width: w/2, height: h/2)] {
             let request = try RenderRequest(pageToPixels: .identity, region: region)
-            let output = try await renderer.render(compiled, request: request)
+            let first = nowMS()
+            let output: RenderedTile
+            if benchmark {
+                let prepared = try await renderer.prepare(compiled, request: request)
+                let ready = nowMS()
+                output = try await renderer.submit(prepared).result()
+                let elapsed = nowMS() - first
+                let usage = await renderer.usage()
+                print("Paris prepareMS=\(ready-first) peakGPU=\(usage.peakGPUBytes) peakCPU=\(usage.peakCPUBytes)")
+                var submits = [Double]()
+                for _ in 0..<10 {
+                    let t = nowMS()
+                    _ = try await renderer.submit(prepared).result()
+                    submits.append(nowMS() - t)
+                }
+                print("Paris submitMS=\(submits.sorted())")
+                var samples = [Double]()
+                for _ in 0..<10 {
+                    let t = nowMS()
+                    _ = try await renderer.render(compiled, request: request)
+                    samples.append(nowMS() - t)
+                }
+                samples.sort()
+                print("Paris width=\(region.width) firstMS=\(elapsed) warmMS=\(samples)")
+            } else {
+                output = try await renderer.render(compiled, request: request)
+            }
             let texture = output.texture
             XCTAssertEqual(texture.pixelFormat, .bgra8Unorm)
             XCTAssertEqual(texture.width, region.width)
