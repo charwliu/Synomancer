@@ -1,3 +1,4 @@
+import struct GraphicsCore.Point2D
 import CoreGraphics
 import Foundation
 
@@ -7,7 +8,7 @@ private struct StampKey: Hashable {
     let domain: UUID
     let glyph: GlyphKey
     let linear: SIMD4<Double>
-    let phase: Point64
+    let phase: Point2D
     let raster: TextRasterization
     let aa: TextAntialiasing
 }
@@ -139,7 +140,7 @@ extension PageReplay {
             let key = GlyphKey(font: run.font, glyph: run.glyphs[i])
             let transform = try matrix.compose(run.placement(at: i)).checked()
             let origin = CGPoint(x: floor(transform.tx), y: floor(transform.ty))
-            let phase = Point64(transform.tx - origin.x, transform.ty - origin.y)
+            let phase = Point2D(transform.tx - origin.x, transform.ty - origin.y)
             let local = Matrix64(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                                  tx: phase.x, ty: phase.y)
             let identity = StampKey(domain: domain, glyph: key,

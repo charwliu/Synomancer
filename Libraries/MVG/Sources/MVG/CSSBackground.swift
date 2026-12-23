@@ -1,3 +1,4 @@
+import struct GraphicsCore.Point2D
 import Foundation
 import CoreGraphics
 
@@ -5,8 +6,8 @@ import CoreGraphics
 /// Centers are fractions of the tile. Explicit radii are in local user units.
 public enum CSSGradient: Sendable {
     case linear(Gradient, angle: Double, span: Double = 1)
-    case radial(Gradient, center: Point64 = .init(repeating: 0.5), radii: CGSize? = nil)
-    case conic(Gradient, center: Point64 = .init(repeating: 0.5), from: Double = 0, span: Double = 1)
+    case radial(Gradient, center: Point2D = .init(x: 0.5, y: 0.5), radii: CGSize? = nil)
+    case conic(Gradient, center: Point2D = .init(x: 0.5, y: 0.5), from: Double = 0, span: Double = 1)
 }
 
 public struct CSSBackground: Sendable {
@@ -20,14 +21,14 @@ public struct CSSBackground: Sendable {
     public var origin: CSSBox.Area
     public var clip: CSSBox.Area
     public var size: CGSize?
-    public var position: Point64
-    public var offset: Point64
+    public var position: Point2D
+    public var offset: Point2D
     public var repetition: Repetition
 
     /// size is the resolved tile size, defaulting to the positioning area.
     /// position is a fraction of free space, offset is an additional translation.
     public init(_ source: Source, origin: CSSBox.Area = .padding, clip: CSSBox.Area = .border,
-                size: CGSize? = nil, position: Point64 = .zero, offset: Point64 = .zero,
+                size: CGSize? = nil, position: Point2D = .init(x: 0, y: 0), offset: Point2D = .init(x: 0, y: 0),
                 repetition: Repetition = .both) {
         self.source = source
         self.origin = origin
@@ -70,13 +71,13 @@ private struct CSSGradientPaint {
         switch gradient {
         case .linear(let stops, let angle, let span):
             guard angle.isFinite, span.isFinite, span > 0 else { throw MVGError.invalidGeometry }
-            let direction = Point64(sin(angle), -cos(angle))
-            let center = Point64(w, h) / 2
+            let direction = Point2D(sin(angle), -cos(angle))
+            let center = Point2D(w, h) / 2
             let delta = direction * ((abs(direction.x) * w + abs(direction.y) * h) / 2)
             brush = .linear(try stops.cssRamp(), from: center - delta, to: center - delta + delta * (2 * span))
             transform = .identity
         case .radial(let stops, let center, let radii):
-            let p = center * Point64(w, h)
+            let p = center * Point2D(w, h)
             // Default CSS ellipse extends to the farthest corner.
             let rx = radii?.width ?? max(abs(p.x), abs(w - p.x)) * sqrt(2)
             let ry = radii?.height ?? max(abs(p.y), abs(h - p.y)) * sqrt(2)
@@ -84,7 +85,7 @@ private struct CSSGradientPaint {
             transform = try Matrix64(translationX: p.x, y: p.y).scaledBy(x: rx, y: ry).checked()
             brush = .radial(try stops.cssRamp(), center: .zero, radius: 1)
         case .conic(let stops, let center, let angle, let span):
-            let p = center * Point64(w, h)
+            let p = center * Point2D(w, h)
             guard p.finitePoint, angle.isFinite, span.isFinite, span > 0 else { throw MVGError.invalidGeometry }
             // Move the sweep seam itself, so a pad ramp wraps at the CSS start.
             transform = try Matrix64(translationX: p.x, y: p.y).rotated(by: angle - .pi / 2).checked()
@@ -117,8 +118,8 @@ extension MVGRecorder {
             let clip = geometry[layer.clip], area = geometry[layer.origin].rect
             let size = layer.size ?? area.size
             if clip.rect.isEmpty || size.width == 0 || size.height == 0 { continue }
-            let p = Point64(area.minX, area.minY) + layer.offset +
-                layer.position * Point64(area.width - size.width, area.height - size.height)
+            let p = Point2D(area.minX, area.minY) + layer.offset +
+                layer.position * Point2D(area.width - size.width, area.height - size.height)
             let repeatX = layer.repetition == .x || layer.repetition == .both
             let repeatY = layer.repetition == .y || layer.repetition == .both
             let tile = CGRect(x: p.x, y: p.y, width: size.width, height: size.height)
@@ -152,7 +153,7 @@ extension MVGRecorder {
                    case .linear(let ramp, _, _) = paint.brush, ramp.extend == .pad,
                    (repeatX && abs(cos(angle)) < 1e-12) || (repeatY && abs(sin(angle)) < 1e-12) {
                     let horizontal = abs(cos(angle)) < 1e-12
-                    let delta = horizontal ? Point64(size.width, 0) : Point64(0, size.height)
+                    let delta = horizontal ? Point2D(size.width, 0) : Point2D(0, size.height)
                     let forward = horizontal ? sin(angle) > 0 : cos(angle) < 0
                     let brush = Brush.linear(Gradient(ramp.stops, extend: .repeatPattern),
                                              from: forward ? p : p + delta, to: forward ? p + delta : p)
@@ -165,7 +166,7 @@ extension MVGRecorder {
                             try save()
                             let matrix = try Matrix64(translationX: x, y: y).compose(paint.transform).checked()
                             try concat(matrix)
-                            try fill(Geometry64(tile.mvgPath).applying(matrix.inverted()).path, paint: paint.brush, rule: .nonZero)
+                            try fill(RecordedPath(tile.mvgPath).applying(matrix.inverted()).path, paint: paint.brush, rule: .nonZero)
                             try restore()
                         }
                     }

@@ -65,7 +65,7 @@ extension PageReplay {
                                       mask: layer.mask.map(raster), mode: layer.mode, filters: layer.filters,
                                       width: Int(w), height: Int(h), scale: .init(sx, sy))
         let mapping = try placement.compose(toPixels.inverted()).checked()
-        scene.beginClip(try Geometry64(region.mvgPath).vectorPath(placement, canvas: canvas))
+        scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))
         scene.fill(.rect(0, 0, Float(w), Float(h)), with: .image(textures.count, opacity: layer.opacity),
                    transform: Transform(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d),
                                         Float(mapping.tx), Float(mapping.ty)))

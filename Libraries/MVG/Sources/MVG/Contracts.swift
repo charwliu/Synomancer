@@ -1,3 +1,6 @@
+import enum GraphicsCore.FillRule
+import enum GraphicsCore.PathElement2D
+import struct GraphicsCore.Point2D
 import Foundation
 import CoreGraphics
 import Metal
@@ -8,20 +11,13 @@ public enum MVGError: Error, Sendable {
     case resourceBusy, staleResource, capacityExceeded, abandoned, gpuFailure
 }
 
-public typealias Point64 = SIMD2<Double>
 public typealias Matrix64 = CGAffineTransform
-
-public enum PathElement: Sendable {
-    case move(Point64), line(Point64), quad(Point64, Point64)
-    case cubic(Point64, Point64, Point64), close
-}
-public typealias Path64 = [PathElement]
 
 public enum Brush: Sendable {
     case solid(RGBA)
-    case linear(Gradient, from: Point64, to: Point64)
-    case radial(Gradient, center: Point64, radius: Double)
-    case sweep(Gradient, center: Point64, startRadians: Double, endRadians: Double)
+    case linear(Gradient, from: Point2D, to: Point2D)
+    case radial(Gradient, center: Point2D, radius: Double)
+    case sweep(Gradient, center: Point2D, startRadians: Double, endRadians: Double)
     case image(ImageID, imageToUser: Matrix64, extend: Gradient.Extend)
 }
 
@@ -114,16 +110,16 @@ public struct GlyphRun: Sendable {
     public let font: FontID
     public let fontSize: Double
     public let glyphs: [UInt32]
-    public let positions: [Point64]
-    public let advances: [Point64]
+    public let positions: [Point2D]
+    public let advances: [Point2D]
     public let orientation: TextOrientation
     public let glyphTransforms: [Matrix64]?
     public let runToUser: Matrix64
     public let drawingMode: TextDrawingMode
 
     public init(
-        id: UUID, font: FontID, fontSize: Double, glyphs: [UInt32], positions: [Point64],
-        advances: [Point64], orientation: TextOrientation, glyphTransforms: [Matrix64]?,
+        id: UUID, font: FontID, fontSize: Double, glyphs: [UInt32], positions: [Point2D],
+        advances: [Point2D], orientation: TextOrientation, glyphTransforms: [Matrix64]?,
         runToUser: Matrix64, drawingMode: TextDrawingMode
     ) {
         self.id = id
@@ -156,7 +152,7 @@ public struct GlyphBitmap: Sendable {
 public protocol MVGResources: Sendable {
     func mask(_ id: MaskID) throws -> DisplayList
     func image(_ id: ImageID) throws -> CGImage
-    func outline(font: FontID, glyph: UInt32) throws -> Path64?
+    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]?
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap?
 }
 
@@ -229,9 +225,9 @@ public protocol MVGContext: AnyObject {
     func setFillOpacity(_ value: Float) throws
     func setStrokeOpacity(_ value: Float) throws
     func setBlend(_ mode: Blend) throws
-    func clip(_ path: Path64, rule: FillRule) throws
-    func fill(_ path: Path64, paint: Brush, rule: FillRule) throws
-    func stroke(_ path: Path64, paint: Brush, style: Stroke64) throws
+    func clip(_ path: [PathElement2D], rule: FillRule) throws
+    func fill(_ path: [PathElement2D], paint: Brush, rule: FillRule) throws
+    func stroke(_ path: [PathElement2D], paint: Brush, style: Stroke64) throws
     func drawImage(_ image: ImageID, in rect: CGRect) throws
     func drawGlyphs(_ run: GlyphRun, paint: Brush) throws
     func draw(_ child: DisplayList, transform: Matrix64, opacity: Float) throws
@@ -470,11 +466,11 @@ public enum CaretAffinity: Sendable { case upstream, downstream }
 
 public struct CaretStop: Sendable {
     public let sourceUTF16: Int
-    public let position: Point64
+    public let position: Point2D
     public let affinity: CaretAffinity
 
     public init(
-        sourceUTF16: Int, position: Point64, affinity: CaretAffinity
+        sourceUTF16: Int, position: Point2D, affinity: CaretAffinity
     ) {
         self.sourceUTF16 = sourceUTF16
         self.position = position
@@ -560,7 +556,7 @@ public struct PlacedInlineObject: Sendable {
 
 public struct TextLine: Sendable {
     public let sourceUTF16: Range<Int>
-    public let baseline: Point64
+    public let baseline: Point2D
     public let ascent: Double
     public let descent: Double
     public let leading: Double
@@ -570,7 +566,7 @@ public struct TextLine: Sendable {
     public let attachments: [PlacedInlineObject]
 
     public init(
-        sourceUTF16: Range<Int>, baseline: Point64, ascent: Double, descent: Double,
+        sourceUTF16: Range<Int>, baseline: Point2D, ascent: Double, descent: Double,
         leading: Double, typographicBounds: CGRect, inkBounds: CGRect, shaped: ShapedText,
         attachments: [PlacedInlineObject]
     ) {

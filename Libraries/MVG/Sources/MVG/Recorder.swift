@@ -1,3 +1,5 @@
+import enum GraphicsCore.FillRule
+import enum GraphicsCore.PathElement2D
 import CoreGraphics
 import Foundation
 
@@ -10,12 +12,12 @@ struct GraphicsState: Sendable {
 }
 
 enum Command: Sendable {
-    case shape(Geometry64, Brush, FillRule, Stroke64?, GraphicsState)
+    case shape(RecordedPath, Brush, FillRule, Stroke64?, GraphicsState)
     case image(ImageID, CGRect, GraphicsState)
     case text(GlyphRun, Brush, GraphicsState)
     case effect(EffectLayer)
     case child(DisplayList, Matrix64, Float, Blend)
-    case clip(Geometry64, Matrix64, FillRule, Float, Blend)
+    case clip(RecordedPath, Matrix64, FillRule, Float, Blend)
     case end
 }
 
@@ -23,7 +25,7 @@ struct Recording: Sendable {
     let commands: [Command]
     let resources: any MVGResources
     let images: [ImageID: CGImage]
-    let legacyOutlines: [GlyphKey: Geometry64]?
+    let legacyOutlines: [GlyphKey: RecordedPath]?
     let depth: Int
 }
 
@@ -94,9 +96,9 @@ public final class MVGRecorder: MVGRecording {
         state.blend = mode
     }
 
-    public func clip(_ path: Path64, rule: FillRule) throws {
+    public func clip(_ path: [PathElement2D], rule: FillRule) throws {
         try writable()
-        commands.append(.clip(try Geometry64(path), transform, rule, 1, .clip))
+        commands.append(.clip(try RecordedPath(path), transform, rule, 1, .clip))
         state.clips += 1
     }
 
@@ -107,7 +109,7 @@ public final class MVGRecorder: MVGRecording {
         guard options.bounds?.validMVGRect ?? true else { throw MVGError.invalidGeometry }
         guard options.isolated, !options.knockout, options.mask == nil, options.space == .sRGB
         else { throw MVGError.unsupportedFeature }
-        let shape = try Geometry64((options.bounds ?? bounds).mvgPath)
+        let shape = try RecordedPath((options.bounds ?? bounds).mvgPath)
         stack.append((state, true))
         commands.append(.clip(shape, options.bounds == nil ? .identity : transform, .nonZero,
                               options.opacity * state.fill, options.blend))
@@ -117,17 +119,17 @@ public final class MVGRecorder: MVGRecording {
         state.blend = .normal
     }
 
-    public func fill(_ path: Path64, paint: Brush, rule: FillRule) throws {
+    public func fill(_ path: [PathElement2D], paint: Brush, rule: FillRule) throws {
         try writable()
         try paint.validate()
-        commands.append(.shape(try Geometry64(path), paint, rule, nil, state))
+        commands.append(.shape(try RecordedPath(path), paint, rule, nil, state))
     }
 
-    public func stroke(_ path: Path64, paint: Brush, style: Stroke64) throws {
+    public func stroke(_ path: [PathElement2D], paint: Brush, style: Stroke64) throws {
         try writable()
         try style.validate()
         try paint.validate()
-        let geometry = try Geometry64(path)
+        let geometry = try RecordedPath(path)
         if style.dash.isEmpty {
             commands.append(.shape(geometry, paint, .nonZero, style, state))
         } else {
@@ -137,7 +139,7 @@ public final class MVGRecorder: MVGRecording {
         }
     }
 
-    func fillPattern(_ path: Path64, image: ImageID, tile: CGRect) throws {
+    func fillPattern(_ path: [PathElement2D], image: ImageID, tile: CGRect) throws {
         let unitToUser = Matrix64(translationX: tile.minX, y: tile.minY).scaledBy(x: tile.width, y: tile.height)
         try fill(path, paint: .image(image, imageToUser: unitToUser, extend: .repeatPattern), rule: .nonZero)
         normalizedPatterns.append(commands.count - 1)
@@ -220,7 +222,7 @@ public final class MVGRecorder: MVGRecording {
         }
         let use = MVGResourceUse(images: images, fonts: fonts)
         let snapshot: any MVGResources
-        var legacyOutlines: [GlyphKey: Geometry64]?
+        var legacyOutlines: [GlyphKey: RecordedPath]?
         if let provider = resources as? any MVGResourceFreezing {
             snapshot = try provider.checkedSnapshot(for: use)
         } else {
@@ -276,14 +278,14 @@ extension MVGRecorder {
 extension MVGRecorder {
     /// The pen and the paint may have different axes. Expand in pen space,
     /// then move the outline into paint space without rescaling the pen.
-    package func strokeOutline(_ path: Path64, style: Stroke64, penToUser: Matrix64,
+    package func strokeOutline(_ path: [PathElement2D], style: Stroke64, penToUser: Matrix64,
                                paint: Brush, paintToUser: Matrix64) throws {
         try writable()
         try style.validate()
         try paint.validate()
         let placement = try paintToUser.checked()
         let local = try placement.inverted().compose(penToUser).checked()
-        let shape = try Geometry64(path).stroked(style).applying(local)
+        let shape = try RecordedPath(path).stroked(style).applying(local)
         var fill = state
         fill.fill = state.stroke
         fill.transform = try transform.compose(placement).checked()
@@ -297,7 +299,7 @@ extension MVGRecorder {
         guard let outline = try resources.outline(font: run.font, glyph: run.glyphs[i]) else {
             throw MVGError.unsupportedFeature
         }
-        let shape = try Geometry64(outline).applying(paintToUser.compose(run.placement(at: i)))
+        let shape = try RecordedPath(outline).applying(paintToUser.compose(run.placement(at: i)))
         try strokeOutline(shape.path, style: style, penToUser: paintToUser.inverted(),
                           paint: paint, paintToUser: .identity)
     }

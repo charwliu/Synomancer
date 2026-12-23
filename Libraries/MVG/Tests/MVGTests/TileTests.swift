@@ -1,3 +1,5 @@
+import enum GraphicsCore.PathElement2D
+import struct GraphicsCore.Point2D
 import CoreGraphics
 import Metal
 import XCTest
@@ -49,7 +51,7 @@ final class TileTests: XCTestCase {
         try child.beginLayer(.init(opacity: 0.7))
         let gradient = Gradient([.init(0, .black), .init(1, .white)])
         try child.fill(bounds.mvgPath, paint: .linear(gradient, from: .zero, to: .init(100, 80)), rule: .nonZero)
-        let curve: Path64 = [.move(.init(0, 26)), .cubic(.init(30, 100), .init(60, -10), .init(100, 78))]
+        let curve: [PathElement2D] = [.move(.init(0, 26)), .cubic(.init(30, 100), .init(60, -10), .init(100, 78))]
         try child.stroke(curve, paint: .solid(.white),
                          style: .init(width: 3, join: .miter, startCap: .square, endCap: .square,
                                       miterLimit: 4, dash: [], phase: 0))
@@ -195,7 +197,7 @@ extension TileTests {
             try child.drawImage(photo, in: childBounds)
             try recorder.draw(child.finish(), transform: .init(translationX: CGFloat(i * 80), y: 0), opacity: 1)
         }
-        let positions = (0..<80).map { Point64(Double($0 * 80), 0) }
+        let positions = (0..<80).map { Point2D(Double($0 * 80), 0) }
         try recorder.drawGlyphs(glyphRun(Array(repeating: 1, count: 80), positions), paint: .solid(.black))
         let list = try recorder.finish()
         let plan = try await renderer.compile(list)

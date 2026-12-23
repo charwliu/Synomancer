@@ -10,12 +10,14 @@ let package = Package(
     ],
     dependencies: [.package(path: "../SVG"), .package(path: "../GraphicsCore")],
     targets: [
-        .target(name: "MVG", resources: [.copy("Kernels")]),
+        .target(name: "MVG", dependencies: [
+            "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore")
+        ], resources: [.copy("Kernels")]),
         .target(name: "SVGMVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore"]),
         .testTarget(name: "SVGMVGRendererTests", dependencies: [
             "SVGMVGRenderer", "MVG", "SVG", "GraphicsCore",
             .product(name: "SVGSystemRenderer", package: "SVG")
         ], resources: [.copy("Fixtures")]),
-        .testTarget(name: "MVGTests", dependencies: ["MVG"]),
+        .testTarget(name: "MVGTests", dependencies: ["MVG", "GraphicsCore"]),
     ]
 )

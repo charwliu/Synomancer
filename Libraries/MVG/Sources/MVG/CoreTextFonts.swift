@@ -1,31 +1,13 @@
+import enum GraphicsCore.PathElement2D
 import CoreText
 import Foundation
-
-extension CGPath {
-    var elements64: Path64 {
-        var result = Path64()
-        applyWithBlock { element in
-            let e = element.pointee
-            func p(_ i: Int) -> Point64 { .init(e.points[i].x, e.points[i].y) }
-            switch e.type {
-            case .moveToPoint: result.append(.move(p(0)))
-            case .addLineToPoint: result.append(.line(p(0)))
-            case .addQuadCurveToPoint: result.append(.quad(p(0), p(1)))
-            case .addCurveToPoint: result.append(.cubic(p(0), p(1), p(2)))
-            case .closeSubpath: result.append(.close)
-            @unknown default: break
-            }
-        }
-        return result
-    }
-}
 
 /// An immutable font instance and its synchronized, reconstructible caches.
 /// The snapshot holds only the faces actually used by the display list.
 private final class FontFace: @unchecked Sendable {
     let font: CTFont
     private let lock = NSLock()
-    private var paths = [CGGlyph: Path64]()
+    private var paths = [CGGlyph: [PathElement2D]]()
     private var bitmapOnly = Set<CGGlyph>()
     private var conversions = 0
     var pathCount: Int { lock.withLock { conversions } }
@@ -38,9 +20,9 @@ private final class FontFace: @unchecked Sendable {
         return glyph
     }
 
-    func outline(_ value: UInt32) throws -> Path64? {
+    func outline(_ value: UInt32) throws -> [PathElement2D]? {
         let glyph = try checked(value)
-        return lock.withLock {
+        return try lock.withLock {
             if let cached = paths[glyph] { return cached }
             if bitmapOnly.contains(glyph) { return nil }
             let scale = 1 / CTFontGetSize(font)
@@ -52,7 +34,7 @@ private final class FontFace: @unchecked Sendable {
                 let box = CTFontGetBoundingRectsForGlyphs(font, .default, &g, nil, 1)
                 if !box.isEmpty { bitmapOnly.insert(glyph); return nil }
             }
-            let result = path?.elements64 ?? []
+            let result = try path?.elements64 ?? []
             if paths.count >= 4096 { paths.removeAll(keepingCapacity: true) }
             paths[glyph] = result
             return result
@@ -132,7 +114,7 @@ private struct FrozenFonts: MVGResourceSnapshot {
         guard let face = faces[id] else { throw MVGError.invalidResource }
         return face
     }
-    func outline(font: FontID, glyph: UInt32) throws -> Path64? { try face(font).outline(glyph) }
+    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { try face(font).outline(glyph) }
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? {
         try store.bitmap(.init(font: font, glyph: glyph, size: pixelsPerEm), face: face(font))
     }
@@ -236,7 +218,7 @@ public final class CoreTextFontProvider: CoreTextFontBridge, MVGResourceFreezing
 
     func font(_ id: FontID) throws -> CTFont { try face(id).font }
     func conversions(_ id: FontID) throws -> Int { try face(id).pathCount }
-    public func outline(font: FontID, glyph: UInt32) throws -> Path64? { try face(font).outline(glyph) }
+    public func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { try face(font).outline(glyph) }
     public func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? {
         try store.bitmap(.init(font: font, glyph: glyph, size: pixelsPerEm), face: face(font))
     }

@@ -6,8 +6,8 @@ struct GlyphKey: Hashable {
     let glyph: UInt32
 }
 
-func resolveOutlines(_ commands: [Command], resources: any MVGResources) throws -> [GlyphKey: Geometry64] {
-    var outlines = [GlyphKey: Geometry64]()
+func resolveOutlines(_ commands: [Command], resources: any MVGResources) throws -> [GlyphKey: RecordedPath] {
+    var outlines = [GlyphKey: RecordedPath]()
     var seen = Set<GlyphKey>()
     for case .text(let run, _, _) in commands {
         for glyph in run.glyphs {
@@ -15,7 +15,7 @@ func resolveOutlines(_ commands: [Command], resources: any MVGResources) throws 
             let key = GlyphKey(font: run.font, glyph: glyph)
             if seen.insert(key).inserted,
                let outline = try resources.outline(font: key.font, glyph: glyph) {
-                outlines[key] = try Geometry64(outline)
+                outlines[key] = try RecordedPath(outline)
             }
         }
     }
@@ -30,10 +30,10 @@ final class PagePlan: Sendable {
     let bounds: CGRect
     let recording: Recording
     let children: [UUID: PagePlan]
-    let outlines: [GlyphKey: Geometry64]
+    let outlines: [GlyphKey: RecordedPath]
 
     init(list: DisplayList, recording: Recording, children: [UUID: PagePlan],
-         outlines: [GlyphKey: Geometry64]) throws {
+         outlines: [GlyphKey: RecordedPath]) throws {
         id = list.id
         spatial = try SpatialIndex(bounds: list.bounds, commands: recording.commands, outlines: outlines)
         self.bounds = list.bounds

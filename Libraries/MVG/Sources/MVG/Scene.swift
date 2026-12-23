@@ -1,3 +1,4 @@
+import enum GraphicsCore.FillRule
 import CoreGraphics
 import Foundation
 
@@ -162,7 +163,6 @@ public struct Stroke: Sendable, Equatable {
     }
 }
 
-public enum FillRule: Sendable { case nonZero, evenOdd }
 public enum Blend: UInt32, Sendable {
     case normal, multiply, screen, overlay, darken, lighten, colorDodge, colorBurn, hardLight, softLight
     case difference, exclusion, hue, saturation, color, luminosity

@@ -1,3 +1,5 @@
+import enum GraphicsCore.FillRule
+import struct GraphicsCore.Point2D
 import CoreGraphics
 import Metal
 
@@ -18,15 +20,19 @@ private extension Gradient {
     }
 }
 
-extension Geometry64 {
+private extension SIMD2 where Scalar == Float {
+    init(_ point: Point2D) { self.init(Float(point.x), Float(point.y)) }
+}
+
+extension RecordedPath {
     func vectorPath(_ matrix: Matrix64, canvas: CGRect, placement: Matrix64 = .identity,
                     stroke: Stroke64? = nil) throws -> VectorPath {
         let shape = try localized(to: canvas, transform: placement.compose(matrix).checked(), stroke: stroke)
         var result = VectorPath()
-        func point(_ p: Point64) throws -> Point {
+        func point(_ p: Point2D) throws -> Point {
             let exact = matrix.mapPoint(p)
             let value = Point(exact)
-            let error = Point64(value) - exact
+            let error = Point2D(Double(value.x), Double(value.y)) - exact
             guard abs(placement.a * error.x + placement.c * error.y) <= 1.0 / 256,
                   abs(placement.b * error.x + placement.d * error.y) <= 1.0 / 256
             else { throw MVGError.invalidGeometry }
@@ -91,7 +97,7 @@ final class PageReplay {
 
     private func replay(_ plan: PagePlan, transform: Matrix64, opacity: Float, blend: Blend) throws {
         guard opacity > 0, plan.bounds.applying(transform).intersects(canvas) else { return }
-        let boundary = try Geometry64(plan.bounds.mvgPath)
+        let boundary = try RecordedPath(plan.bounds.mvgPath)
         scene.beginClip(try boundary.vectorPath(transform, canvas: canvas), blend: blend, opacity: opacity)
         defer { scene.endClip() }
         var suppressed = 0
@@ -190,7 +196,7 @@ final class PageReplay {
         try draw()
     }
 
-    func paint(_ shape: Geometry64, brush: Brush, rule: FillRule, stroke: Stroke64?,
+    func paint(_ shape: RecordedPath, brush: Brush, rule: FillRule, stroke: Stroke64?,
                state: GraphicsState, matrix: Matrix64, plan: PagePlan) throws {
         let opacity = stroke == nil ? state.fill : state.stroke
         guard opacity > 0, !shape.path.isEmpty else { return }

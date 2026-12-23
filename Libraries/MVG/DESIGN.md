@@ -8,6 +8,20 @@
 
 当前 [MVG 包](Package.swift) 提供 MVG 和 SVGMVGRenderer 产品。MVG 核心保留 [CSS 背景绘制](Sources/MVG/CSSBackground.swift)，不解析 SVG。独立 SVGMVGRenderer Target 同时导入 SVG、MVG 和共享核心。依赖由适配器指向场景和录制模块，SVG 不导入 MVG。自定义图形客户端只链接核心即可。PDF 的 Metal 呈现独立于这两个包。SVGSystemRenderer 仍由 SVG 提供。高精度变换先在 CPU 组合并消除瓦片原点，再下转局部 Float。填充、图像、文字、透明组严格保持记录顺序，禁止为合批跨越其他命令。
 
+## MVG 核心迁移进度
+
+现有实现已具备双精度录制、空间索引与局部重放、异步 Metal 编码与资源预算、字形轮廓和图集、CSS 绘制以及 SVG 场景录制。以下按[共享接口](SHARED-API.md)列出迁移顺序，和 SVG 格式适配的阶段分别计数。每步同步修改调用方和样本，移除已替换的类型。
+
+| 阶段 | 状态 | 范围与验收 |
+| --- | --- | --- |
+| 1 · 点、路径和填充规则 | 已接入 | 核心、SVG、字形轮廓与 CSS 绘制直接使用 Point2D、PathElement2D 和 FillRule。验证大坐标、单位变换与完整及局部像素 |
+| 2 · 变换和边界 | 待迁移 | 将 Matrix64 和页面 CGRect 收敛到 Affine2D 和 Rect2D。验证组合顺序、逆变换、奇异输入、瓦片边界与高倍率定位 |
+| 3 · 画刷和资源 | 待迁移 | 用共享 Paint、StrokeStyle、ResourceSnapshot 统一录制和资源作用域。核对图案、虚线、渐变、图像版本和关书后重放 |
+| 4 · 文字和录制接口 | 待迁移 | 直接消费 TextSnapshot 和字体租约，接通 MVGContext、MVGLayer 和嵌套列表。验证字形簇、回退字体、组透明度和失败原子性 |
+| 5 · 提交和验收 | 待迁移 | 对齐 RenderRequest、MVGBudget、MVGTicket、usage 和 trim，测试取消、并发、资源回收和系统绘制对照，再按下文进行设备验收 |
+
+[录制器](Sources/MVG/Recorder.swift) 保留共享双精度路径，内部 RecordedPath 额外记录控制点包围盒。SVG 无变换时直接复用数组，非单位变换与字形共用[路径变换](Sources/MVG/Geometry.swift)。Core Text 轮廓、虚线及描边展开后的 CGPath 经 GraphicsCoreCG 统一读回。底层 VectorPath 在局部像素空间使用 Float。[回归测试](Tests/MVGTests/WholePageTests.swift) 检查十亿量级坐标的小数控制点、奇偶裁剪和单位变换的数组复用。
+
 ## SVG 第七阶段 · 统一入口
 
 单页入口 [SVGMVGDocument](Sources/SVGMVGRenderer/SVGMVGDocument.swift) 接受已排版的 SVGScene，在构造时只调用一次 SVGRecorder.record，符合 MVGDocument 和 MVGPage。重复请求第 0 页返回同一列表标识，越界请求失败。取消时不交付列表。宿主按[示例](README.md#静态-svg)复用文档与场景。核心已移除旧 SVGDocument、XML、样式、画刷、图片和录制实现，无兼容别名。

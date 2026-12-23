@@ -1,3 +1,4 @@
+import struct GraphicsCore.Point2D
 import CoreText
 import Foundation
 import Metal
@@ -86,7 +87,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         let line = text(string)
         let result = try adapter.extract(line, lineToUser: baseline)
         XCTAssertEqual(result.sourceUTF16, 0..<string.utf16.count)
-        XCTAssertEqual(result.baseline, Point64(8, 48))
+        XCTAssertEqual(result.baseline, Point2D(8, 48))
         let native = CTLineGetGlyphRuns(line) as! [CTRun]
         XCTAssertEqual(result.shaped.runs.count, native.count)
         XCTAssertGreaterThan(Set(result.shaped.runs.map(\.font)).count, 1)

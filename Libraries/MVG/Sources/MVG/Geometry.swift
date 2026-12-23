@@ -1,3 +1,6 @@
+import enum GraphicsCore.PathElement2D
+import struct GraphicsCore.Point2D
+import GraphicsCoreCG
 import CoreGraphics
 import Foundation
 
@@ -15,8 +18,23 @@ extension Matrix64 {
         return self
     }
 
-    func mapPoint(_ p: Point64) -> Point64 {
-        Point64(a * p.x + c * p.y + tx, b * p.x + d * p.y + ty)
+    func mapPoint(_ p: Point2D) -> Point2D {
+        Point2D(a * p.x + c * p.y + tx, b * p.x + d * p.y + ty)
+    }
+}
+
+extension Array where Element == PathElement2D {
+    package func transformed(by matrix: Matrix64) -> Self {
+        guard !matrix.isIdentity else { return self }
+        return map { element in
+            switch element {
+            case .move(let p): return .move(matrix.mapPoint(p))
+            case .line(let p): return .line(matrix.mapPoint(p))
+            case .quad(let a, let b): return .quad(matrix.mapPoint(a), matrix.mapPoint(b))
+            case .cubic(let a, let b, let c): return .cubic(matrix.mapPoint(a), matrix.mapPoint(b), matrix.mapPoint(c))
+            case .close: return .close
+            }
+        }
     }
 }
 
@@ -26,13 +44,29 @@ extension CGRect {
         [minX, minY, maxX, maxY].allSatisfy(\.isFinite)
     }
 
-    var mvgPath: Path64 {
+    var mvgPath: [PathElement2D] {
         [.move(.init(minX, minY)), .line(.init(maxX, minY)),
          .line(.init(maxX, maxY)), .line(.init(minX, maxY)), .close]
     }
 }
 
-extension Point64 {
+extension CGPath {
+    var elements64: [PathElement2D] {
+        get throws {
+            do { return try GraphicsCG.path(self) }
+            catch { throw MVGError.invalidGeometry }
+        }
+    }
+}
+
+extension Point2D {
+    init(_ x: Double, _ y: Double) { self.init(x: x, y: y) }
+    static var zero: Self { .init(0, 0) }
+    static func + (l: Self, r: Self) -> Self { .init(l.x + r.x, l.y + r.y) }
+    static func - (l: Self, r: Self) -> Self { .init(l.x - r.x, l.y - r.y) }
+    static func * (l: Self, r: Double) -> Self { .init(l.x * r, l.y * r) }
+    static func * (l: Self, r: Self) -> Self { .init(l.x * r.x, l.y * r.y) }
+    static func / (l: Self, r: Double) -> Self { .init(l.x / r, l.y / r) }
     var finitePoint: Bool { x.isFinite && y.isFinite }
 }
 
@@ -80,14 +114,14 @@ extension Brush {
 }
 
 /// The control hull bounds every Bézier segment, including extrema between endpoints.
-struct Geometry64: Sendable {
-    let path: Path64
+struct RecordedPath: Sendable {
+    let path: [PathElement2D]
     let bounds: CGRect
 
-    init(_ path: Path64) throws {
-        var low = Point64(repeating: .infinity)
-        var high = -low
-        func include(_ p: Point64) throws {
+    init(_ path: [PathElement2D]) throws {
+        var low = Point2D(.infinity, .infinity)
+        var high = Point2D(-.infinity, -.infinity)
+        func include(_ p: Point2D) throws {
             guard p.finitePoint else { throw MVGError.invalidGeometry }
             low = .init(min(low.x, p.x), min(low.y, p.y))
             high = .init(max(high.x, p.x), max(high.y, p.y))
@@ -112,10 +146,15 @@ struct Geometry64: Sendable {
     }
 }
 
-extension Geometry64 {
+extension RecordedPath {
+    func applying(_ matrix: Matrix64) throws -> RecordedPath {
+        guard !matrix.isIdentity else { return self }
+        return try RecordedPath(path.transformed(by: matrix))
+    }
+
     var cgPath: CGPath {
         let result = CGMutablePath()
-        func point(_ p: Point64) -> CGPoint { CGPoint(x: p.x, y: p.y) }
+        func point(_ p: Point2D) -> CGPoint { CGPoint(x: p.x, y: p.y) }
         for element in path {
             switch element {
             case .move(let p): result.move(to: point(p))
@@ -131,14 +170,14 @@ extension Geometry64 {
 
 // Expand the complete double-precision path before tile localization. Starting
 // a dash sequence at the tile edge changes its phase when scrolling.
-extension Geometry64 {
-    func dashed(_ style: Stroke64) throws -> Geometry64 {
+extension RecordedPath {
+    func dashed(_ style: Stroke64) throws -> RecordedPath {
         guard !style.dash.isEmpty else { return self }
         let period = style.dash.reduce(0, +)
         guard period.isFinite, period > 0, style.dash.count <= 4096 else { throw MVGError.capacityExceeded }
-        var length = 0.0, start = Point64.zero, last = Point64.zero
+        var length = 0.0, start = Point2D.zero, last = Point2D.zero
         var subpaths = 0
-        func advance(_ p: Point64) {
+        func advance(_ p: Point2D) {
             length += hypot(p.x - last.x, p.y - last.y)
             last = p
         }
@@ -159,7 +198,7 @@ extension Geometry64 {
         return try Self.convert(dashed)
     }
 
-    func stroked(_ style: Stroke64) throws -> Geometry64 {
+    func stroked(_ style: Stroke64) throws -> RecordedPath {
         guard style.startCap == style.endCap else { throw MVGError.unsupportedFeature }
         let outline = try dashed(style).cgPath.copy(strokingWithWidth: style.width,
             lineCap: style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square,
@@ -168,21 +207,9 @@ extension Geometry64 {
         return try Self.convert(outline)
     }
 
-    private static func convert(_ cg: CGPath) throws -> Geometry64 {
-        var result: Path64 = []
-        cg.applyWithBlock { pointer in
-            let e = pointer.pointee
-            func p(_ i: Int) -> Point64 { Point64(e.points[i].x, e.points[i].y) }
-            switch e.type {
-            case .moveToPoint: result.append(.move(p(0)))
-            case .addLineToPoint: result.append(.line(p(0)))
-            case .addQuadCurveToPoint: result.append(.quad(p(0), p(1)))
-            case .addCurveToPoint: result.append(.cubic(p(0), p(1), p(2)))
-            case .closeSubpath: result.append(.close)
-            @unknown default: break
-            }
-        }
+    private static func convert(_ cg: CGPath) throws -> RecordedPath {
+        let result = try cg.elements64
         guard result.count <= 1_000_000 else { throw MVGError.capacityExceeded }
-        return try Geometry64(result)
+        return try RecordedPath(result)
     }
 }

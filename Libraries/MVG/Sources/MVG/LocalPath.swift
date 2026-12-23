@@ -1,10 +1,12 @@
+import enum GraphicsCore.PathElement2D
+import struct GraphicsCore.Point2D
 import CoreGraphics
 
-extension Geometry64 {
+extension RecordedPath {
     /// Restrict distant controls before conversion to Float. A contour entirely in
     /// one exterior half-plane can follow a chord in that same half-plane without
     /// changing winding anywhere in the sample. Never drop a contour's closing edge.
-    func localized(to canvas: CGRect, transform: Matrix64, stroke: Stroke64?) throws -> Geometry64 {
+    func localized(to canvas: CGRect, transform: Matrix64, stroke: Stroke64?) throws -> RecordedPath {
         let box = bounds.applying(transform)
         let limit = CGRect(x: -32768, y: -32768, width: 65536, height: 65536)
         guard !limit.contains(box), !path.isEmpty else { return self }
@@ -13,11 +15,11 @@ extension Geometry64 {
         let safe = canvas.insetBy(dx: -reach - 16, dy: -reach - 16)
         guard limit.contains(safe) else { throw MVGError.invalidGeometry }
         let inverse = transform.inverted()
-        var output = Path64()
-        func bounded(_ p: Point64) -> Point64 {
+        var output = [PathElement2D]()
+        func bounded(_ p: Point2D) -> Point2D {
             inverse.mapPoint(.init(max(-32768, min(32768, p.x)), max(-32768, min(32768, p.y))))
         }
-        func segment(_ controls: [Point64], depth: Int = 0) throws {
+        func segment(_ controls: [Point2D], depth: Int = 0) throws {
             guard depth < 64, controls.allSatisfy(\.finitePoint) else { throw MVGError.invalidGeometry }
             let last = controls[controls.count - 1]
             if controls.allSatisfy({ $0.x < safe.minX }) || controls.allSatisfy({ $0.x > safe.maxX }) ||
@@ -43,7 +45,7 @@ extension Geometry64 {
                 try segment(right.reversed(), depth: depth + 1)
             }
         }
-        var start = Point64.zero, previous = Point64.zero
+        var start = Point2D.zero, previous = Point2D.zero
         var open = false
         func closeContour() throws {
             if previous != start { try segment([previous, start]) }
@@ -77,6 +79,6 @@ extension Geometry64 {
             open = true
         }
         if open && stroke == nil { try closeContour() }
-        return try Geometry64(output)
+        return try RecordedPath(output)
     }
 }

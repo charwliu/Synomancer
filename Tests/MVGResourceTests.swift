@@ -1,3 +1,4 @@
+import enum GraphicsCore.PathElement2D
 // External client of the implemented V1 subset. No Metal device or kernels required.
 import CoreGraphics
 import Foundation
@@ -19,7 +20,7 @@ private struct Frozen: MVGResourceSnapshot {
         return pixel
     }
     func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.invalidResource }
-    func outline(font: FontID, glyph: UInt32) throws -> Path64? { nil }
+    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { nil }
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? { nil }
 }
 
@@ -35,7 +36,7 @@ private final class Source: MVGResourceFreezing, Sendable {
     func freeze(_ use: MVGResourceUse) throws -> any MVGResourceSnapshot { frozen }
     func image(_ id: ImageID) throws -> CGImage { try frozen.image(id) }
     func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.invalidResource }
-    func outline(font: FontID, glyph: UInt32) throws -> Path64? { nil }
+    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { nil }
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? { nil }
 }
 

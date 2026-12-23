@@ -1,3 +1,4 @@
+import struct GraphicsCore.Point2D
 import CoreText
 import Foundation
 
@@ -42,7 +43,7 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
             CTRunGetStringIndices(run, all, &indices)
             let matrix = CTRunGetTextMatrix(run)
             let placement = try transform.compose(matrix).compose(flip).checked()
-            let positions = points.map { Point64($0.x, -$0.y) }
+            let positions = points.map { Point2D($0.x, -$0.y) }
             let vertical = (attrs[kCTVerticalFormsAttributeName] as? NSNumber)?.boolValue == true
             let runID = UUID()
             let output = GlyphRun(id: runID, font: id, fontSize: CTFontGetSize(font),

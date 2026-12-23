@@ -1,3 +1,4 @@
+import struct GraphicsCore.Point2D
 import MVG
 @_spi(MVG) import SVG
 
@@ -5,13 +6,13 @@ extension VectorPath {
     /// Parse an SVG path's d attribute. Arcs are split into cubic segments of at most 90°.
     public init(svgPath: String) throws {
         let elements = try SVGDocument.pathData(svgPath)
-        func narrow(_ p: Point64) throws -> Point {
-            let value = Point(p)
+        func narrow(_ p: Point2D) throws -> Point {
+            let value = Point(Float(p.x), Float(p.y))
             guard value.x.isFinite, value.y.isFinite else { throw VectorError.invalidGeometry }
             return value
         }
         self.init()
-        for element in path(elements) {
+        for element in elements {
             switch element {
             case .move(let p): try move(to: narrow(p))
             case .line(let p): try line(to: narrow(p))

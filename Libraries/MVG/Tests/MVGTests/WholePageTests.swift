@@ -1,3 +1,6 @@
+import enum GraphicsCore.FillRule
+import enum GraphicsCore.PathElement2D
+import struct GraphicsCore.Point2D
 import CoreGraphics
 import Metal
 import XCTest
@@ -29,7 +32,7 @@ struct Resources: MVGResourceSnapshot {
         return context.makeImage()!
     }
     func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.invalidResource }
-    func outline(font: FontID, glyph: UInt32) throws -> Path64? {
+    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? {
         switch glyph {
         case 1: return CGRect(x: 0, y: -1, width: 0.5, height: 1).mvgPath
         case 2: return []
@@ -50,7 +53,7 @@ private final class Source: MVGResourceFreezing {
     }
     func image(_ id: ImageID) throws -> CGImage { fatalError("live image access") }
     func mask(_ id: MaskID) throws -> DisplayList { fatalError("live mask access") }
-    func outline(font: FontID, glyph: UInt32) throws -> Path64? { fatalError("live font access") }
+    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { fatalError("live font access") }
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? { fatalError("live bitmap access") }
 }
 
@@ -58,9 +61,9 @@ private func options(_ matrix: Matrix64 = .identity, aa: Antialiasing = .area) -
     RenderOptions(canvas: pixels, pageToPixels: matrix, region: pixels, antialiasing: aa)
 }
 
-func glyphRun(_ glyphs: [UInt32], _ positions: [Point64]) -> GlyphRun {
+func glyphRun(_ glyphs: [UInt32], _ positions: [Point2D]) -> GlyphRun {
     GlyphRun(id: UUID(), font: font, fontSize: 10, glyphs: glyphs, positions: positions,
-             advances: Array(repeating: Point64(100, 0), count: glyphs.count), orientation: .verticalRightToLeft,
+             advances: Array(repeating: Point2D(100, 0), count: glyphs.count), orientation: .verticalRightToLeft,
              glyphTransforms: nil, runToUser: .init(translationX: 2, y: 20), drawingMode: .fill)
 }
 
@@ -74,6 +77,40 @@ private func bytes(_ output: PageOutput) -> [UInt32] {
 }
 
 final class WholePageTests: XCTestCase {
+    func testSharedPathPreservesPrecisionAndFillRule() throws {
+        let origin = 1_000_000_000.0
+        let p = Point2D(x: origin + 0.125, y: origin + 0.25)
+        let q = Point2D(x: origin + 0.5, y: origin + 0.75)
+        let r = Point2D(x: origin + 0.875, y: origin + 0.125)
+        let path: [PathElement2D] = [.move(p), .quad(q, r), .cubic(r, q, p), .close]
+        let rule: FillRule = .evenOdd
+        let recorder = try MVGRecorder(bounds: page, resources: Resources())
+        try recorder.concat(.init(translationX: -origin, y: -origin))
+        try recorder.clip(path, rule: rule)
+        try recorder.fill(path, paint: .solid(.black), rule: rule)
+        let list = try recorder.finish()
+        let recording = try XCTUnwrap(list.storage as? Recording)
+        guard case .clip(let clip, _, let clipRule, _, _) = recording.commands.first,
+              case .shape(let shape, _, let fillRule, _, _) = recording.commands.dropFirst().first
+        else { return XCTFail("Expected a clip followed by a fill") }
+        XCTAssertEqual(clipRule, rule)
+        XCTAssertEqual(fillRule, rule)
+        XCTAssertEqual(clip.path, path)
+        XCTAssertEqual(shape.path, path)
+        XCTAssertEqual(shape.bounds.width, 0.75)
+        XCTAssertEqual(shape.bounds.height, 0.625)
+
+        let unchanged = path.transformed(by: .identity)
+        path.withUnsafeBufferPointer { original in
+            unchanged.withUnsafeBufferPointer { XCTAssertEqual($0.baseAddress, original.baseAddress) }
+        }
+        let local = path.transformed(by: .init(translationX: -origin, y: -origin))
+        XCTAssertEqual(local, [.move(.init(x: 0.125, y: 0.25)),
+                               .quad(.init(x: 0.5, y: 0.75), .init(x: 0.875, y: 0.125)),
+                               .cubic(.init(x: 0.875, y: 0.125), .init(x: 0.5, y: 0.75),
+                                      .init(x: 0.125, y: 0.25)), .close])
+    }
+
     func testAtomicValidationAndSealing() throws {
         let recorder = try MVGRecorder(bounds: page, resources: Resources())
         XCTAssertThrowsError(try recorder.restore())
@@ -211,7 +248,7 @@ extension WholePageTests {
     func testStaticReuseAcrossOverlayReplacement() async throws {
         let body = try MVGRecorder(bounds: page, resources: Resources())
         for i in 0..<72 {
-            let point = Point64(Double(i % 9) * 6, Double(i / 9) * 6 - 10)
+            let point = Point2D(Double(i % 9) * 6, Double(i / 9) * 6 - 10)
             try body.drawGlyphs(glyphRun([1], [point]), paint: .solid(.black))
         }
         let text = try body.finish()

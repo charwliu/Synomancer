@@ -1,3 +1,5 @@
+import enum GraphicsCore.PathElement2D
+import struct GraphicsCore.Point2D
 import Foundation
 import CoreGraphics
 
@@ -5,12 +7,12 @@ import CoreGraphics
 /// center. Positive offsets point down for a left-to-right horizontal line.
 public struct CSSTextDecoration: Sendable {
     public enum Style: String, Sendable { case solid, double, dotted, dashed, wavy }
-    public var start, end: Point64
+    public var start, end: Point2D
     public var offset, thickness: Double
     public var style: Style
     public var color: RGBA
 
-    public init(start: Point64, end: Point64, offset: Double, thickness: Double,
+    public init(start: Point2D, end: Point2D, offset: Double, thickness: Double,
                 style: Style = .solid, color: RGBA) {
         self.start = start
         self.end = end
@@ -31,12 +33,12 @@ extension MVGRecorder {
             guard line.color.validMVGColor else { throw MVGError.invalidResource }
             if length == 0 || line.color.value.w == 0 { return }
             let unit = delta / length
-            let base = line.start + Point64(-unit.y, unit.x) * line.offset
+            let base = line.start + Point2D(-unit.y, unit.x) * line.offset
             try concat(.init(a: unit.x, b: unit.y, c: -unit.y, d: unit.x, tx: base.x, ty: base.y))
-            func stripe(_ y: Double) -> Path64 {
+            func stripe(_ y: Double) -> [PathElement2D] {
                 CGRect(x: 0, y: y - t / 2, width: length, height: t).mvgPath
             }
-            let path: Path64
+            let path: [PathElement2D]
             switch line.style {
             case .solid: path = stripe(0)
             case .double: path = stripe(-t) + stripe(t)
@@ -55,7 +57,7 @@ extension MVGRecorder {
                                        control2: CGPoint(x: x + 2 * step / 3, y: y))
                     }
                     try clip(CGRect(x: 0, y: -2 * t, width: length, height: 4 * t).mvgPath, rule: .nonZero)
-                    path = curve.copy(strokingWithWidth: t, lineCap: .butt, lineJoin: .round, miterLimit: 2).elements64
+                    path = try curve.copy(strokingWithWidth: t, lineCap: .butt, lineJoin: .round, miterLimit: 2).elements64
                 } else {
                     let dot = line.style == .dotted
                     let step = dot ? 2 * t : 5 * t
@@ -69,7 +71,7 @@ extension MVGRecorder {
                             curve.addRect(CGRect(x: x, y: -t / 2, width: min(3 * t, length - x), height: t))
                         }
                     }
-                    path = curve.elements64
+                    path = try curve.elements64
                 }
             }
             try fill(path, paint: .solid(line.color), rule: .nonZero)

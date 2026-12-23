@@ -10,25 +10,6 @@ func rect(_ r: Rect2D) -> CGRect {
     CGRect(x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height)
 }
 
-func point(_ p: Point2D) -> Point64 { .init(p.x, p.y) }
-
-func path(_ elements: [PathElement2D], _ t: Matrix64 = .identity) -> Path64 {
-    func p(_ v: Point2D) -> Point64 {
-        Point64(t.a * v.x + t.c * v.y + t.tx, t.b * v.x + t.d * v.y + t.ty)
-    }
-    return elements.map {
-        switch $0 {
-        case .move(let v): return .move(p(v))
-        case .line(let v): return .line(p(v))
-        case .quad(let v, let w): return .quad(p(v), p(w))
-        case .cubic(let u, let v, let w): return .cubic(p(u), p(v), p(w))
-        case .close: return .close
-        }
-    }
-}
-
-func rule(_ value: GraphicsCore.FillRule) -> MVG.FillRule { value == .evenOdd ? .evenOdd : .nonZero }
-
 func stroke(_ s: StrokeStyle) -> Stroke64 {
     func cap(_ c: LineCap) -> Stroke.Cap { c == .round ? .round : c == .square ? .square : .butt }
     return Stroke64(width: s.width, join: s.join == .miter ? .miter : s.join == .bevel ? .bevel : .round,
@@ -63,9 +44,9 @@ struct Ink {
             placement = matrix(t)
             switch shape {
             case .linear(let start, let end):
-                brush = .linear(gradient, from: point(start), to: point(end))
+                brush = .linear(gradient, from: start, to: end)
             case .radial(let center, let radius, let focus, let inner):
-                let offset = point(focus) - point(center)
+                let offset = SIMD2(focus.x - center.x, focus.y - center.y)
                 gradient.innerRatio = inner / radius
                 gradient.focalOffset = offset / radius
                 if center == focus, inner == radius {
@@ -73,11 +54,11 @@ struct Ink {
                     brush = .solid(try color(last.color))
                     return
                 }
-                brush = .radial(gradient, center: point(center), radius: radius)
+                brush = .radial(gradient, center: center, radius: radius)
             case .sweep(let center, let start, let end):
                 let local = Matrix64(translationX: center.x, y: center.y).rotated(by: start)
                 placement = local.concatenating(placement)
-                brush = .sweep(gradient, center: .zero, startRadians: 0, endRadians: end - start)
+                brush = .sweep(gradient, center: .init(x: 0, y: 0), startRadians: 0, endRadians: end - start)
             }
         default: throw MVGError.unsupportedFeature
         }

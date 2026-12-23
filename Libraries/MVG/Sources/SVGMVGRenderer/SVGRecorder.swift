@@ -44,13 +44,13 @@ private final class Builder {
             case .pop: try r.restore()
             case .beginGroup(let group):
                 let clip = try group.clip.map(definition)
-                let simple = try clip.flatMap { stream -> (Path64, GraphicsCore.Paint)? in
+                let simple = try clip.flatMap { stream -> ([PathElement2D], GraphicsCore.Paint)? in
                     do { return try singleShape(stream[...]) }
                     catch MVGError.unsupportedFeature { return nil }
                 }
                 if group.filters.isEmpty, group.mask == nil, clip == nil || simple != nil {
                     try r.beginLayer(.init(bounds: rect(group.region), opacity: Float(group.opacity)))
-                    if let (shape, paint) = simple { try r.clip(shape, rule: rule(paint.rule)) }
+                    if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
                     try r.endLayer()
                 } else {
@@ -77,16 +77,16 @@ private final class Builder {
                     let ink = try Ink(fill)
                     try r.save()
                     try r.concat(ink.placement)
-                    try r.fill(path(elements, ink.placement.inverted()), paint: ink.brush, rule: rule(paint.rule))
+                    try r.fill(elements.transformed(by: ink.placement.inverted()), paint: ink.brush, rule: paint.rule)
                     try r.restore()
                 }
                 if let line = paint.stroke, let style = paint.style {
                     let ink = try Ink(line)
                     if fixed || !ink.placement.isIdentity {
                         let userToPen = fixed ? r.transform.concatenating(parent) : .identity
-                        try r.strokeOutline(path(elements, userToPen), style: stroke(style),
+                        try r.strokeOutline(elements.transformed(by: userToPen), style: stroke(style),
                                             penToUser: userToPen.inverted(), paint: ink.brush, paintToUser: ink.placement)
-                    } else { try r.stroke(path(elements), paint: ink.brush, style: stroke(style)) }
+                    } else { try r.stroke(elements, paint: ink.brush, style: stroke(style)) }
                 }
             case .glyphs(let layout, let paint):
                 if let fill = paint.fill {
@@ -97,7 +97,7 @@ private final class Builder {
                 }
             case .pattern(let elements, let fillRule, let id, let area, let t):
                 try r.save()
-                try r.clip(path(elements), rule: rule(fillRule))
+                try r.clip(elements, rule: fillRule)
                 try r.concat(matrix(t))
                 let bounds = try PathMeasure(elements, tolerance: 0.1).bounds
                 let box = rect(bounds).applying(matrix(t).inverted())
@@ -115,8 +115,8 @@ private final class Builder {
             guard run.orientation == .horizontal else { throw MVGError.unsupportedFeature }
             let glyphs = run.glyphs
             let placed = MVG.GlyphRun(id: UUID(), font: try resources.fontID(run), fontSize: run.fontSize,
-                glyphs: glyphs.map { $0.id.value }, positions: glyphs.map { point($0.position) },
-                advances: glyphs.map { point($0.advance) }, orientation: .horizontal,
+                glyphs: glyphs.map { $0.id.value }, positions: glyphs.map { $0.position },
+                advances: glyphs.map { $0.advance }, orientation: .horizontal,
                 glyphTransforms: glyphs.map { $0.transform.map(matrix) ?? .identity },
                 runToUser: matrix(run.runToUser).concatenating(ink.placement.inverted()), drawingMode: mode)
             if case .stroke(let style) = mode, !ink.placement.isIdentity {
@@ -149,9 +149,9 @@ private final class Builder {
         }
     }
 
-    private func singleShape(_ commands: ArraySlice<SVGCommand>) throws -> (Path64, GraphicsCore.Paint) {
+    private func singleShape(_ commands: ArraySlice<SVGCommand>) throws -> ([PathElement2D], GraphicsCore.Paint) {
         var stack = [Matrix64.identity]
-        var result: (Path64, GraphicsCore.Paint)?
+        var result: ([PathElement2D], GraphicsCore.Paint)?
         for command in commands {
             try Task.checkCancellation()
             guard let current = stack.last else { throw MVGError.invalidState }
@@ -161,7 +161,7 @@ private final class Builder {
             case .path(let elements, let paint, _):
                 // Sibling paths form a union, never a sequence of intersecting clips.
                 guard result == nil, paint.stroke == nil else { throw MVGError.unsupportedFeature }
-                result = (path(elements, current), paint)
+                result = (elements.transformed(by: current), paint)
             default: throw MVGError.unsupportedFeature
             }
         }

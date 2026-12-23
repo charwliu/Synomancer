@@ -1,3 +1,4 @@
+import enum GraphicsCore.PathElement2D
 import CoreGraphics
 import Metal
 import XCTest
@@ -167,7 +168,7 @@ private struct Images: MVGResources {
         return try Resources(color: CGFloat(index % 2)).image(photo)
     }
     func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.invalidResource }
-    func outline(font: FontID, glyph: UInt32) throws -> Path64? { nil }
+    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { nil }
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? { nil }
 }
 

@@ -1,20 +1,6 @@
 import CoreGraphics
 import Metal
 
-extension Geometry64 {
-    func applying(_ matrix: Matrix64) throws -> Geometry64 {
-        try Geometry64(path.map { element in
-            switch element {
-            case .move(let p): return .move(matrix.mapPoint(p))
-            case .line(let p): return .line(matrix.mapPoint(p))
-            case .quad(let a, let b): return .quad(matrix.mapPoint(a), matrix.mapPoint(b))
-            case .cubic(let a, let b, let c): return .cubic(matrix.mapPoint(a), matrix.mapPoint(b), matrix.mapPoint(c))
-            case .close: return .close
-            }
-        })
-    }
-}
-
 extension PageReplay {
     func compositeText(_ layer: PageReplay) throws {
         guard !layer.scene.draws.isEmpty else { return }

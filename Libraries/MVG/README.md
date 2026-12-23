@@ -8,6 +8,8 @@ MVG 代表 Metal Vector Graphics。
 
 ## 记录与重放
 
+录制、裁剪、字形轮廓和描边使用 GraphicsCore 的 `[PathElement2D]`、`Point2D` 和 `FillRule`。显式声明这些类型的宿主需要添加 GraphicsCore 产品依赖并导入相应类型。点使用 `.init(x:y:)`。底层 VectorPath 仍使用局部 Float 坐标。
+
 ```swift
 import MVG
 import CoreGraphics
@@ -15,8 +17,8 @@ import CoreGraphics
 func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -> RenderedTile {
     let recorder = try MVGRecorder(bounds: CGRect(x: 0, y: 0, width: 200, height: 100),
                                    resources: resources)
-    try recorder.fill([.move(.init(12, 12)), .line(.init(180, 12)),
-                       .line(.init(96, 88)), .close], paint: .solid(.black), rule: .nonZero)
+    try recorder.fill([.move(.init(x: 12, y: 12)), .line(.init(x: 180, y: 12)),
+                       .line(.init(x: 96, y: 88)), .close], paint: .solid(.black), rule: .nonZero)
     let list = try recorder.finish()
     let canvas = PixelRect(x: 0, y: 0, width: 400, height: 200)
     let options = RenderOptions(canvas: canvas, pageToPixels: .init(scaleX: 2, y: 2),
@@ -186,7 +188,7 @@ func drawCSSCell(_ recorder: MVGRecorder) throws {
                         .init(.gradient(.linear(colors, angle: .pi / 2)), clip: .padding)
                      ])
     try recorder.drawCSSBox(box)
-    try recorder.drawCSSTextDecoration(.init(start: .init(20, 44), end: .init(140, 44),
+    try recorder.drawCSSTextDecoration(.init(start: .init(x: 20, y: 44), end: .init(x: 140, y: 44),
                                              offset: 4, thickness: 1, style: .wavy,
                                              color: RGBA(0.7, 0.1, 0.2)))
 }

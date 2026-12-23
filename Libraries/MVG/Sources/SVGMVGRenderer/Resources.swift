@@ -25,7 +25,7 @@ struct Resources: MVGResources {
     private var imageIDs: [GraphicsCore.ImageID: MVG.ImageID] = [:]
     private var images: [MVG.ImageID: CGImage] = [:]
     private var fontIDs: [FontKey: MVG.FontID] = [:]
-    private var outlines: [GlyphKey: Path64] = [:]
+    private var outlines: [GlyphKey: [PathElement2D]] = [:]
     private var bitmaps: [GlyphKey: GlyphBitmap] = [:]
 
     init(_ scene: SVGScene) throws {
@@ -54,7 +54,7 @@ struct Resources: MVGResources {
                             continue
                         }
                         if let vector = try fonts.outline(glyph.id, in: run.font) {
-                            outlines[key] = path(vector)
+                            outlines[key] = vector
                         } else {
                             guard paint.stroke == nil else { throw MVGError.unsupportedFeature }
                             let image = try fonts.bitmap(glyph.id, in: run.font, pixelsPerEm: font.pixelsPerEm)
@@ -97,7 +97,7 @@ struct Resources: MVGResources {
     }
 
     func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.unsupportedFeature }
-    func outline(font: MVG.FontID, glyph: UInt32) throws -> Path64? {
+    func outline(font: MVG.FontID, glyph: UInt32) throws -> [PathElement2D]? {
         outlines[GlyphKey(font: font, glyph: glyph)]
     }
     func bitmap(font: MVG.FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? {

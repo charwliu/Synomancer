@@ -50,7 +50,7 @@ struct SpatialIndex: Sendable {
     private var bitmapRuns = [(Int, CGRect)]()
     private(set) var textGroups = [Int]()
 
-    init(bounds: CGRect, commands: [Command], outlines: [GlyphKey: Geometry64]) throws {
+    init(bounds: CGRect, commands: [Command], outlines: [GlyphKey: RecordedPath]) throws {
         var enclosing = -1
         var clip = bounds
         var saved = [CGRect]()
