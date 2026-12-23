@@ -1,0 +1,239 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import GraphicsCore
+import SVG
+import SVGSystemRenderer
+import XCTest
+
+@MainActor
+final class SystemTests: XCTestCase {
+    private let provider = SVGCoreTextProvider()
+
+    private func document(_ body: String, pixels: Int = 4096, surface: Int = 1 << 20) throws -> SVGDocument {
+        let xml = "<svg width='64' height='32'>\(body)</svg>"
+        return try SVGDocument(data: Data(xml.utf8), source: "art/scene.svg",
+                               limits: SVGLimits(decodedPixels: pixels, surfaceBytes: surface))
+    }
+
+    private func canvas(_ w: Int = 64, _ h: Int = 32) throws -> CGContext {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
+        return ctx
+    }
+
+    private func pixel(_ ctx: CGContext, _ x: Int, _ y: Int) -> [UInt8] {
+        ctx.flush()
+        return Array(UnsafeBufferPointer(start: ctx.data!.assumingMemoryBound(to: UInt8.self)
+            + y * ctx.bytesPerRow + 4 * x, count: 4))
+    }
+
+    private func image(_ uti: String = "public.png", orientation: Int = 1) throws -> Data {
+        let c = try canvas(16, 8)
+        c.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        c.fill(CGRect(x: 0, y: 0, width: 16, height: 4))
+        c.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        c.fill(CGRect(x: 0, y: 4, width: 16, height: 4))
+        let data = NSMutableData()
+        let d = try XCTUnwrap(CGImageDestinationCreateWithData(data, uti as CFString, 1, nil))
+        CGImageDestinationAddImage(d, try XCTUnwrap(c.makeImage()), [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(d))
+        return data as Data
+    }
+
+    private func ids(_ scene: SVGScene) -> [ImageID] {
+        scene.commands.compactMap { if case .image(let id, _) = $0 { id } else { nil } }
+    }
+
+    func testEmbeddedPNGMeetSliceHitAndMixedFontScope() throws {
+        let encoded = try image().base64EncodedString()
+        let url = "data:image/png;base64," + encoded
+        let wrapped = "DATA:IMAGE/PNG;BASE64," + encoded.prefix(12) + " " + encoded.dropFirst(12)
+        let doc = try document("""
+            <image href="\(url)" width="24" height="24"/>
+            <image href="\(wrapped)" x="32" width="16" height="16" preserveAspectRatio="xMidYMid slice"/>
+            <text x="48" y="28">A</text>
+            """, pixels: 128)
+        XCTAssertTrue(doc.references.isEmpty)
+        let scene = try doc.scene(text: provider)
+        let images = ids(scene)
+        XCTAssertEqual(images.count, 2)
+        XCTAssertEqual(Set(images).count, 1)
+        XCTAssertNil(scene.hitTest(.init(x: 3, y: 2)))
+        XCTAssertNotNil(scene.hitTest(.init(x: 3, y: 10)))
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        XCTAssertEqual(pixel(ctx, 8, 2)[3], 0)
+        XCTAssertEqual(pixel(ctx, 8, 8), [255,0,0,255])
+        XCTAssertEqual(pixel(ctx, 8, 15), [0,0,255,255])
+        XCTAssertEqual(pixel(ctx, 30, 4)[3], 0)
+        XCTAssertEqual(pixel(ctx, 34, 4), [255,0,0,255])
+        XCTAssertEqual(pixel(ctx, 34, 13), [0,0,255,255])
+    }
+
+    func testBookResourceRevisionAndJPEGOrientation() throws {
+        let doc = try document("<image href='../a.jpg'/><image href='.././a.jpg' x='10'/>", pixels: 128)
+        let bytes = try image("public.jpeg", orientation: 6)
+        func load(_ revision: String) throws -> SVGScene {
+            try doc.scene(resources: ["a.jpg": SVGResource(bytes: bytes, revision: revision)], text: provider)
+        }
+        let scene = try load("a")
+        let id = try XCTUnwrap(ids(scene).first)
+        XCTAssertEqual(ids(scene), [id,id])
+        XCTAssertNotEqual(try ids(load("b")).first, id)
+        let resource = try scene.resources.image(id)
+        XCTAssertEqual([resource.width, resource.height], [8,16])
+        let c = try canvas()
+        try SVGSystemRenderer.draw(scene, in: c)
+        XCTAssertGreaterThan(pixel(c, 1, 8)[2], 180)
+        XCTAssertGreaterThan(pixel(c, 6, 8)[0], 180)
+    }
+
+    func testFailuresAndAggregateBudget() throws {
+        let bytes = try image()
+        let data = bytes.base64EncodedString()
+        let table = ["art/a.png": SVGResource(bytes: bytes, revision: "1")]
+        let doc = try document("<image href='a.png'/>")
+        XCTAssertThrowsError(try doc.scene(text: provider))
+        XCTAssertThrowsError(try doc.scene(resources: table))
+        for ref in ["../../a.png", "data:image/jpeg;base64,\(data)", "data:image/png;base64,???",
+                    "data:image/svg+xml;base64,\(data)", "https://host/a.png"] {
+            XCTAssertThrowsError(try document("<image href='\(ref)'/>").scene(resources: table, text: provider))
+        }
+        XCTAssertThrowsError(try document("<image href='a.png' width='-1'/>").scene(resources: table, text: provider))
+        let two = try document("<image href='a.png'/><image href='data:image/png;base64,\(data)'/>", pixels: 255)
+        XCTAssertThrowsError(try two.scene(resources: table, text: provider)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testPreflightAndState() throws {
+        let body = "<rect width='5' height='5'/><g opacity='.5'><rect width='10' height='10'/></g>"
+        let scene = try document(body, surface: 8192).scene()
+        let c = try canvas()
+        c.move(to: .init(x: 3, y: 4))
+        c.addLine(to: .init(x: 5, y: 6))
+        let before = c.boundingBoxOfPath
+        c.saveGState()
+        c.scaleBy(x: 2, y: 2)
+        XCTAssertThrowsError(try SVGSystemRenderer.draw(scene, in: c))
+        XCTAssertEqual(pixel(c, 1, 1)[3], 0)
+        c.restoreGState()
+        let t = c.ctm
+        try SVGSystemRenderer.draw(scene, in: c)
+        XCTAssertEqual(c.ctm, t)
+        XCTAssertEqual(c.boundingBoxOfPath, before)
+        XCTAssertEqual(pixel(c, 1, 1)[3], 255)
+        XCTAssertEqual(Double(pixel(c, 8, 8)[3]), 128, accuracy: 1)
+    }
+
+    func testGradientPatternClipMaskAndFilter() throws {
+        let scene = try document("""
+            <defs>
+            <linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+            <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="4" height="8" fill="red"/></pattern>
+            <clipPath id="c"><rect width="12" height="32"/></clipPath>
+            <mask id="m"><rect width="64" height="8" fill="white"/></mask>
+            <filter id="f" x="-50%" width="200%"><feOffset dx="4" result="a"/><feColorMatrix/><feBlend in2="a"/></filter>
+            </defs>
+            <rect width="16" height="16" fill="url(#g)" clip-path="url(#c)" mask="url(#m)"/>
+            <rect x="16" width="16" height="16" fill="url(#p)"/>
+            <rect x="36" width="12" height="16" fill="blue" filter="url(#f)"/>
+            """).scene()
+        let c = try canvas()
+        try SVGSystemRenderer.draw(scene, in: c)
+        XCTAssertGreaterThan(pixel(c, 1, 3)[0], 200)
+        XCTAssertGreaterThan(pixel(c, 10, 3)[2], 140)
+        XCTAssertEqual(pixel(c, 14, 3)[3], 0)
+        XCTAssertEqual(pixel(c, 1, 12)[3], 0)
+        XCTAssertEqual(pixel(c, 18, 4)[0], 255)
+        XCTAssertEqual(pixel(c, 22, 4)[3], 0)
+        XCTAssertEqual(pixel(c, 26, 4)[0], 255)
+        XCTAssertEqual(pixel(c, 37, 4)[3], 0)
+        XCTAssertEqual(pixel(c, 50, 4)[2], 255)
+    }
+
+    func testBlurAndTransformedGlyphs() throws {
+        let scene = try document("""
+            <filter id="b" x="-50%" width="200%"><feGaussianBlur stdDeviation="2 0"/></filter>
+            <rect x="8" y="8" width="12" height="12" filter="url(#b)"/>
+            <g transform="translate(30 0)"><text x="2" y="22" fill="red" font-size="20">Hi</text></g>
+            """).scene(text: provider)
+        let c = try canvas()
+        try SVGSystemRenderer.draw(scene, in: c)
+        XCTAssertGreaterThan(pixel(c, 6, 10)[3], 5)
+        XCTAssertEqual(pixel(c, 12, 7)[3], 0)
+        var ink = 0
+        for x in 30..<64 {
+            for y in 0..<32 where pixel(c, x, y)[0] > 100 {
+                XCTAssertTrue((5...22).contains(y))
+                ink += 1
+            }
+        }
+        XCTAssertGreaterThan(ink, 30)
+    }
+
+    func testNestedFixedStrokeAndReflectedGradient() throws {
+        let scene = try document("""
+            <defs>
+              <linearGradient id="g" x2="25%" spreadMethod="reflect">
+                <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+              </linearGradient>
+            </defs>
+            <rect width="64" height="8" fill="url(#g)"/>
+            <g transform="scale(3)" opacity="0.5">
+              <path d="M1 7 H20" stroke="red" stroke-width="2" vector-effect="non-scaling-stroke"/>
+            </g>
+            """).scene()
+        let c = try canvas()
+        try SVGSystemRenderer.draw(scene, in: c)
+        // Mirrored samples may round to adjacent 8-bit channel values.
+        for (a, b) in zip(pixel(c, 2, 3), pixel(c, 29, 3)) {
+            XCTAssertEqual(Double(a), Double(b), accuracy: 1)
+        }
+        XCTAssertGreaterThan(pixel(c, 17, 3)[2], 200)
+        XCTAssertEqual(pixel(c, 12, 19)[3], 0)
+        XCTAssertEqual(Double(pixel(c, 12, 20)[3]), 128, accuracy: 1)
+        XCTAssertEqual(pixel(c, 12, 22)[3], 0)
+    }
+
+    func testReusedImageLinkAccessibilityAndReplay() throws {
+        let doc = try document("""
+            <defs><image id="art" href="a.png" width="25%" height="50%"
+                         preserveAspectRatio="none" aria-label="Swatch"/></defs>
+            <a href="#art"><use href="#art" x="4"/><use href="#art" x="32"/></a>
+            """, pixels: 128)
+        let table = ["art/a.png": SVGResource(bytes: try image(), revision: "1")]
+        let scene = try doc.scene(resources: table, text: provider)
+        XCTAssertEqual(scene.resources.imageBytes, 512)
+        XCTAssertEqual(scene.accessibility.map(\.label), ["Swatch", "Swatch"])
+        XCTAssertEqual(scene.hitTest(.init(x: 34, y: 12))?.link, "#art")
+        for scale in [1,2] {
+            let c = try canvas(64 * scale, 32 * scale)
+            c.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            try SVGSystemRenderer.draw(scene, in: c)
+            XCTAssertEqual(pixel(c, 6 * scale, 3 * scale), [255,0,0,255])
+            XCTAssertEqual(pixel(c, 34 * scale, 12 * scale), [0,0,255,255])
+        }
+    }
+
+    func testTigerSystemPixels() throws {
+        let url = ProcessInfo.processInfo.environment["MVG_TIGER"].map { URL(fileURLWithPath: $0) }
+            ?? Bundle.module.url(forResource: "tiger", withExtension: "svg", subdirectory: "Fixtures")
+        guard let url else { throw XCTSkip("Supply tiger.svg via MVG_TIGER or Fixtures") }
+        let doc = try SVGDocument(data: Data(contentsOf: url), source: "tiger.svg", limits: SVGLimits())
+        let scene = try doc.scene()
+        let c = try canvas(495, 510)
+        try SVGSystemRenderer.draw(scene, in: c)
+        // Interior reference pixels from librsvg at the intrinsic viewport.
+        XCTAssertEqual(pixel(c, 80, 50), [0,0,0,0])
+        XCTAssertEqual(pixel(c, 240, 50), [0,0,0,255])
+        XCTAssertEqual(pixel(c, 400, 130), [204,114,38,255])
+        XCTAssertEqual(pixel(c, 160, 210), [76,0,0,255])
+        XCTAssertEqual(pixel(c, 320, 210), [255,255,255,255])
+        XCTAssertEqual(pixel(c, 160, 290), [204,204,204,255])
+    }
+}

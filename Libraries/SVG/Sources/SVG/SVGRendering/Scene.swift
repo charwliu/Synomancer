@@ -32,6 +32,7 @@ public struct SVGScene: Sendable {
 
     public var bounds: Rect2D { viewport }
     public var commands: [SVGCommand] { stream }
+    package let surfaceLimit: Int
     let table: [SVGInstance: [SVGCommand]]
     public var definitions: [SVGInstance: [SVGCommand]] { table }
     public var resources: ResourceSnapshot { snapshot }
@@ -73,12 +74,16 @@ final class SceneBuilder {
     let document: SVGDocument
     let text: (any SVGTextProvider)?
     var fonts = SceneFonts()
+    let supplied: [String: SVGResource]
+    var images: [String: ImageResource] = [:]
+    var nodeImages: [Int: ImageResource] = [:]
+    var encodedRemaining: Int
     let cascade: CSSCascade
     let viewport: Rect2D
     let gradients: GradientResolver
     var surfaceBytes: Int
     var segments = 500_000
-    var glyphPixels: Int
+    var remainingPixels: Int
     var table: [SVGInstance: [SVGCommand]] = [:]
     var serial = 0
     var output: Output
@@ -103,9 +108,11 @@ final class SceneBuilder {
     private var ancestors: Set<Int> = []
 
     init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
-         text: (any SVGTextProvider)?) {
+         text: (any SVGTextProvider)?, resources: [String: SVGResource]) {
+        supplied = resources
+        encodedRemaining = document.limits.inputBytes
         self.text = text
-        glyphPixels = document.limits.decodedPixels
+        remainingPixels = document.limits.decodedPixels
         self.document = document
         self.cascade = cascade
         self.viewport = Rect2D(origin: .zero, size: viewport)
@@ -134,10 +141,12 @@ final class SceneBuilder {
         try visit(0, root: 0, parent: gradients.inherited, user: viewport.size, transform: .identity, chain: [], link: nil)
         try drain(until: 0)
         try Task.checkCancellation()
-        let resources = try ResourceSnapshot(scope: fonts.scope ?? .zero, images: [],
-                                             fonts: fonts.scope == nil ? nil : fonts, maxImageBytes: 0)
+        let scope = fonts.scope ?? images.values.first?.id.scope ?? .zero
+        let resources = try ResourceSnapshot(scope: scope, images: Array(images.values),
+                                             fonts: fonts.scope == nil ? nil : fonts,
+                                             maxImageBytes: min(document.limits.decodedPixels, Int.max / 4) * 4)
         return SVGScene(viewport: viewport, stream: output.commands, snapshot: resources,
-                        regions: output.regions, labels: output.labels, table: table)
+                        regions: output.regions, labels: output.labels, surfaceLimit: document.limits.surfaceBytes, table: table)
     }
 
     private func drain(until depth: Int) throws {
@@ -237,6 +246,10 @@ final class SceneBuilder {
         switch node.name {
         case "svg", "symbol", "g", "a", "marker", "pattern", "mask", "clipPath":
             children = node.children[...]
+        case "image":
+            if (style["visibility"]?.tokens ?? "visible") == "visible" {
+                bounds = try image(id, shapes, world: world, instance: instance, link: link)
+            }
         case "text":
             bounds = try drawText(id, root: root, style: style, user: user, world: world,
                                   instance: instance, link: link)

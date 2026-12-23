@@ -3,7 +3,7 @@ import CSS
 
 extension SVGDocument {
     // Resolve only package-relative keys. No URL loading or filesystem normalization.
-    private func styleKey(base: String, reference: String) throws -> String {
+    func resourceKey(base: String, reference: String) throws -> String {
         for part in [base, reference] {
             guard part.utf8.count <= 4096 else { throw SVGError.limitExceeded }
             guard !part.isEmpty, !part.hasPrefix("/"), !part.contains("\\"),
@@ -34,7 +34,7 @@ extension SVGDocument {
             return try sheet.expandingImports { base, reference in
                 guard imports > 0 else { throw SVGError.limitExceeded }
                 imports -= 1
-                let key = try styleKey(base: base, reference: reference)
+                let key = try resourceKey(base: base, reference: reference)
                 guard let resource = resources[key] else { throw SVGError.missingResource(key) }
                 guard resource.bytes.count <= remaining else { throw SVGError.limitExceeded }
                 remaining -= resource.bytes.count

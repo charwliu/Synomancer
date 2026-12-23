@@ -54,10 +54,10 @@ extension SceneBuilder {
                 } else {
                     // Color glyphs remain glyph commands. Never use their bounding
                     // rectangle as clip ink.
-                    guard glyphPixels > 0 else { throw SVGError.limitExceeded }
+                    guard remainingPixels > 0 else { throw SVGError.limitExceeded }
                     let image = try snapshot.fonts.bitmap(glyph.id, in: run.font, pixelsPerEm: min(128, run.fontSize))
-                    guard image.width <= glyphPixels / image.height else { throw SVGError.limitExceeded }
-                    glyphPixels -= image.width * image.height
+                    guard image.width <= remainingPixels / image.height else { throw SVGError.limitExceeded }
+                    remainingPixels -= image.width * image.height
                     outline = try output.clipping ? image.ink(limit: segments) : image.emBounds.outline
                 }
                 guard outline.count <= segments else { throw SVGError.limitExceeded }

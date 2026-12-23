@@ -51,7 +51,11 @@ public struct SVGDocument: Sendable {
         }
         for node in reader.nodes {
             try Task.checkCancellation()
-            if node.name != "a", let href = node.href { try collect(href) }
+            if node.name != "a", let href = node.href {
+                if node.name == "image", href.prefix(5).lowercased() == "data:" {
+                    guard embeddedType(href) != nil else { throw SVGError.forbiddenResource }
+                } else { try collect(href) }
+            }
             if let inline = node.attributes["style"] { try collectCSS(inline) }
             if node.name == "style" {
                 guard styles.count < 256 else { throw SVGError.limitExceeded }
@@ -96,7 +100,7 @@ public struct SVGDocument: Sendable {
         do {
             let resolved = try resolvedSheets(sheets + active, resources: resources)
             let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
-            let builder = SceneBuilder(document: self, cascade: cascade, viewport: size, inherited: inherited, text: text)
+            let builder = SceneBuilder(document: self, cascade: cascade, viewport: size, inherited: inherited, text: text, resources: resources)
             return try builder.build()
         } catch CSSError.limitExceeded { throw SVGError.limitExceeded }
         catch ResourceError.limitExceeded { throw SVGError.limitExceeded }

@@ -4,7 +4,7 @@ import SVG
 
 /// Reuse a provider for one document so fallback faces share the same registry.
 public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
-    private let registry: any CoreTextFontRegistry
+    let registry: any CoreTextFontRegistry
 
     public init(registry: any CoreTextFontRegistry = CoreTextFonts.makeRegistry()) {
         self.registry = registry
