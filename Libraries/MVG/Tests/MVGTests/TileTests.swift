@@ -22,11 +22,11 @@ final class TileTests: XCTestCase {
     func testOffscreenBitmapGlyphsDoNotConsumeTextureSlots() async throws {
         let renderer = try MVGRenderer()
         let bounds = Rect2D(x: 0, y: 0, width: 6400, height: 64)
-        let root = try MVGRecorder(bounds: bounds, resources: Resources())
+        let root = try MVGRecorder(bounds: bounds, resources: testResources())
         // Every placement overlaps the tile, but only one bitmap does. Each
         // resource domain resolves the same ID to a distinct image.
         for i in 0..<80 {
-            let child = try MVGRecorder(bounds: bounds, resources: Resources())
+            let child = try MVGRecorder(bounds: bounds, resources: testResources())
             try child.drawGlyphs(glyphRun([3], [.init(Double(i * 80), 0)]), paint: .solid(.black))
             try root.draw(child.finish(), transform: .identity, opacity: 1)
         }
@@ -47,7 +47,7 @@ final class TileTests: XCTestCase {
         let renderer = try MVGRenderer()
         let canvas = PixelRect(x: 0, y: 0, width: 125, height: 109)
         let bounds = Rect2D(x: -20, y: -20, width: 160, height: 150)
-        let child = try MVGRecorder(bounds: bounds, resources: Resources())
+        let child = try MVGRecorder(bounds: bounds, resources: testResources())
         try child.save()
         try child.clip(Rect2D(x: 6, y: 4, width: 88, height: 77).mvgPath, rule: .nonZero)
         try child.beginLayer(.init(opacity: 0.7))
@@ -62,7 +62,7 @@ final class TileTests: XCTestCase {
                              paint: .solid(.white))
         try child.endLayer()
         try child.restore()
-        let root = try MVGRecorder(bounds: bounds, resources: Resources())
+        let root = try MVGRecorder(bounds: bounds, resources: testResources())
         try root.fill(bounds.mvgPath, paint: .solid(.black), rule: .nonZero)
         try root.draw(child.finish(), transform: .init(translationX: 1.5, y: 3), opacity: 0.8)
         let list = try root.finish()
@@ -105,7 +105,7 @@ final class TileTests: XCTestCase {
     func testSparseIndexAndReuse() async throws {
         let renderer = try MVGRenderer()
         let bounds = Rect2D(x: 0, y: 0, width: 32768, height: 256)
-        let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
         try recorder.save()
         try recorder.clip(bounds.mvgPath, rule: .nonZero)
         try recorder.beginLayer(.init(opacity: 0.5))
@@ -139,7 +139,7 @@ final class TileTests: XCTestCase {
         let renderer = try MVGRenderer()
         let canvas = PixelRect(x: 0, y: 0, width: 1000, height: 800)
         let region = PixelRect(x: 512, y: 512, width: 488, height: 288)
-        let list = try MVGRecorder(bounds: .init(x: 0, y: 0, width: 1000, height: 800), resources: Resources()).finish()
+        let list = try MVGRecorder(bounds: .init(x: 0, y: 0, width: 1000, height: 800), resources: testResources()).finish()
         let output = try await renderer.render(list, options: .init(canvas: canvas, pageToPixels: .identity,
                                                                     region: region, bleed: 2))
         XCTAssertEqual(output.region, region)
@@ -164,7 +164,7 @@ extension TileTests {
             for offset in [0, origin, -origin] {
                 let x = Double(offset)
                 let bounds = Rect2D(x: Double(offset - origin), y: 0, width: Double(origin * 2), height: 64)
-                let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
+                let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
                 try recorder.fill(bounds.mvgPath, paint: .solid(.white), rule: .nonZero)
                 let edge = x + 8 + fraction
                 try recorder.fill([.move(.init(edge, 8)), .line(.init(edge, 26)),
@@ -192,10 +192,10 @@ extension TileTests {
     func testNestedSelectionSkipsUnrelatedImageSlotsAndGlyphs() async throws {
         let renderer = try MVGRenderer()
         let bounds = Rect2D(x: 0, y: 0, width: 8192, height: 64)
-        let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
         let childBounds = Rect2D(x: 0, y: 0, width: 64, height: 64)
         for i in 0..<80 {
-            let child = try MVGRecorder(bounds: childBounds, resources: Resources())
+            let child = try MVGRecorder(bounds: childBounds, resources: testResources())
             try child.drawImage(photo, in: childBounds)
             try recorder.draw(child.finish(), transform: .init(translationX: CGFloat(i * 80), y: 0), opacity: 1)
         }

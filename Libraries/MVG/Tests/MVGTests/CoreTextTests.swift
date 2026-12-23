@@ -1,3 +1,4 @@
+import struct GraphicsCore.ResourceSnapshot
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
@@ -25,7 +26,7 @@ private func text(_ string: String, size: CGFloat = 24) -> CTLine {
 private func recordLine(_ line: CTLine, provider: CoreTextFontProvider, color: RGBA = .white,
                     transform: Affine2D = baseline) throws -> DisplayList {
     let result = try provider.makeLayoutAdapter().extract(line, lineToUser: transform)
-    let recorder = try MVGRecorder(bounds: bounds, resources: provider)
+    let recorder = try MVGRecorder(bounds: bounds, resources: provider.resources(for: result.shaped.runs))
     for run in result.shaped.runs { try recorder.drawGlyphs(run, paint: .solid(color)) }
     return try recorder.finish()
 }
@@ -75,11 +76,41 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try a.register(data: data, faceIndex: 0), privateID)
         XCTAssertNotEqual(try b.register(data: data, faceIndex: 0), privateID)
         XCTAssertThrowsError(try a.register(data: data, faceIndex: Int.max))
-        let snapshot = try a.freeze(.init(fonts: [first]))
+        let snapshot = try a.snapshot(for: [first])
         var c: UniChar = 65, g = CGGlyph()
         XCTAssertTrue(CTFontGetGlyphsForCharacters(ct, &c, &g, 1))
-        for _ in 0..<100 { XCTAssertFalse(try XCTUnwrap(snapshot.outline(font: first, glyph: UInt32(g))).isEmpty) }
+        for _ in 0..<100 { XCTAssertFalse(try XCTUnwrap(snapshot.outline(.init(UInt32(g)), in: first)).isEmpty) }
         XCTAssertEqual(try a.conversions(first), 1)
+    }
+
+    func testFontScopeAndAtlasRebuildAfterClose() async throws {
+        let line = text("ABC😀")
+        let list: DisplayList
+        weak var closed: CoreTextFontProvider?
+        do {
+            let owner = CoreTextFontProvider()
+            closed = owner
+            let runs = try owner.makeLayoutAdapter().extract(line, lineToUser: baseline).shaped.runs
+            let ids = Set(runs.map(\.font))
+            let lease = try owner.snapshot(for: ids)
+            let other = CoreTextFontProvider()
+            XCTAssertThrowsError(try other.snapshot(for: ids))
+            XCTAssertThrowsError(try ResourceSnapshot(scope: other.scope, images: [], fonts: lease, maxImageBytes: 0))
+            let foreign = try MVGRecorder(bounds: bounds, resources: other.resources(for: []))
+            for run in runs { try foreign.drawGlyphs(run, brush: .solid(.init(1, 1, 1))) }
+            XCTAssertThrowsError(try foreign.finish()) { XCTAssertEqual($0 as? MVGError, .invalidResource) }
+            list = try recordLine(line, provider: owner)
+            XCTAssertEqual(list.resources.scope, owner.scope)
+            XCTAssertEqual(list.resources.fonts?.fonts, ids)
+        }
+        XCTAssertNil(closed)
+        let renderer = try MVGRenderer()
+        let first = try await renderer.renderOutput(list, options: request())
+        let expected = pixels(first.texture)
+        XCTAssertTrue(expected.contains { $0 != 0 })
+        await renderer.evictAtlas()
+        let rebuilt = try await renderer.renderOutput(list, options: request())
+        XCTAssertEqual(pixels(rebuilt.texture), expected)
     }
 
     func testActualRunsClustersAndFrame() throws {
@@ -130,11 +161,11 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height)
         let result = try provider.makeLayoutAdapter().extract(frame, frameToUser: transform)
         XCTAssertEqual(result.consumedUTF16.count, string.length)
-        let recorder = try MVGRecorder(bounds: bounds, resources: provider)
+        var runs = [GlyphRun]()
         for line in result.lines {
             for run in line.shaped.runs {
                 XCTAssertEqual(run.orientation, .verticalRightToLeft)
-                try recorder.drawGlyphs(run, paint: .solid(.white))
+                runs.append(run)
             }
         }
         let context = try XCTUnwrap(CGContext(data: nil, width: 384, height: 80, bitsPerComponent: 8,
@@ -151,10 +182,10 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             CTLineDraw(line, context)
             let extracted = try provider.makeLayoutAdapter().extract(line,
                 lineToUser: transform.translatedBy(x: CGFloat(x), y: CGFloat(y)))
-            for run in extracted.shaped.runs {
-                try recorder.drawGlyphs(run, paint: .solid(.white))
-            }
+            runs.append(contentsOf: extracted.shaped.runs)
         }
+        let recorder = try MVGRecorder(bounds: bounds, resources: provider.resources(for: runs))
+        for run in runs { try recorder.drawGlyphs(run, paint: .solid(.white)) }
         let expected = Array(UnsafeRawBufferPointer(start: context.data, count: 1536 * 80))
         let renderer = try MVGRenderer()
         let list = try recorder.finish()
@@ -223,16 +254,15 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
 
     func testAtlasSeparatesSnapshotRevisionsInOneScope() async throws {
         let renderer = try MVGRenderer()
-        let scope = UUID()
-        for red: CGFloat in [1, 0, 1] {
-            let resources = Resources(scopeID: scope, color: red)
+        for red: UInt8 in [255, 0, 255] {
+            let resources = try testResources(red: red)
             let recorder = try MVGRecorder(bounds: bounds, resources: resources)
             try recorder.drawGlyphs(glyphRun([3], [.zero]), paint: .solid(.white))
             let output = try await renderer.renderOutput(recorder.finish(), options: request())
             let data = pixels(output.texture)
             let center = (15 * canvas.width + 7) * 4
             XCTAssertEqual(data[center + 3], 255)
-            XCTAssertEqual(data[center], UInt8(red * 255))
+            XCTAssertEqual(data[center], red)
         }
     }
 
@@ -280,5 +310,11 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             XCTAssertFalse(stride(from: (i + 1) % 3, to: data.count, by: 4).contains { data[$0] > 0 })
         }
         XCTAssertEqual(renderer.backend.pool.usage.resident, 0)
+    }
+}
+
+extension CoreTextFontProvider {
+    func resources(for runs: [GlyphRun]) throws -> ResourceSnapshot {
+        try ResourceSnapshot(scope: scope, images: [], fonts: snapshot(for: Set(runs.map(\.font))), maxImageBytes: 0)
     }
 }

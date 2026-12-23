@@ -1,5 +1,5 @@
 import GraphicsCoreCG
-import struct GraphicsCore.ImageID
+import GraphicsCore
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import CoreText
@@ -44,13 +44,13 @@ private final class FontFace: @unchecked Sendable {
         }
     }
 
-    func raster(_ value: UInt32, size: Int) throws -> (CGImage, Rect2D, Bool)? {
+    func raster(_ value: UInt32, size: Double) throws -> GlyphImage {
         guard (1...16384).contains(size) else { throw MVGError.capacityExceeded }
         var glyph = try checked(value)
         let em = CGFloat(size)
         let instance = CTFontCreateCopyWithAttributes(font, em, nil, nil)
         let box = CTFontGetBoundingRectsForGlyphs(instance, .default, &glyph, nil, 1)
-        if box.isEmpty { return nil }
+        if box.isEmpty { throw MVGError.missingGlyph }
         let bounds = box.integral.insetBy(dx: -2, dy: -2)
         guard let w = Int(exactly: bounds.width), let h = Int(exactly: bounds.height),
               (1...16384).contains(w), (1...16384).contains(h), w * h <= 1 << 24,
@@ -63,77 +63,60 @@ private final class FontFace: @unchecked Sendable {
         context.setFillColor(gray: 1, alpha: 1)
         var origin = CGPoint(x: -bounds.minX, y: -bounds.minY)
         CTFontDrawGlyphs(instance, &glyph, &origin, 1, context)
-        guard let image = context.makeImage() else { throw MVGError.capacityExceeded }
+        guard let data = context.data else { throw MVGError.capacityExceeded }
         let rect = Rect2D(x: bounds.minX / em, y: -bounds.maxY / em, width: bounds.width / em, height: bounds.height / em)
-        return (image, rect, CTFontGetSymbolicTraits(instance).contains(.traitColorGlyphs))
-    }
-}
-
-private struct BitmapRequest: Hashable {
-    let font: FontID
-    let glyph: UInt32
-    let size: Int
-}
-
-private final class BitmapStore: @unchecked Sendable {
-    private let lock = NSLock()
-    private var byKey = [BitmapRequest: GlyphBitmap]()
-    private var byID = [ImageID: BitmapRequest]()
-    private let images = NSCache<NSString, CGImage>()
-
-    init() { images.totalCostLimit = 8 << 20 }
-
-    func bitmap(_ key: BitmapRequest, face: FontFace) throws -> GlyphBitmap? {
-        try lock.withLock {
-            if let bitmap = byKey[key] { return bitmap }
-            guard let (image, rect, color) = try face.raster(key.glyph, size: key.size) else { return nil }
-            let id = try ImageID(scope: .zero, key: UUID().uuidString, revision: 0)
-            let bitmap = GlyphBitmap(image: id, boundsInEm: rect, isColor: color)
-            byKey[key] = bitmap
-            byID[id] = key
-            images.setObject(image, forKey: id.key as NSString, cost: image.bytesPerRow * image.height)
-            return bitmap
+        let color = CTFontGetSymbolicTraits(instance).contains(.traitColorGlyphs)
+        let bytes = withExtendedLifetime(context) {
+            let pixels = UnsafeRawBufferPointer(start: data, count: w * h * 4)
+            return color ? Array(pixels) : stride(from: 3, to: pixels.count, by: 4).map { pixels[$0] }
         }
-    }
-
-    func image(_ id: ImageID, lookup: (FontID) throws -> FontFace) throws -> CGImage {
-        try lock.withLock {
-            guard let key = byID[id] else { throw MVGError.invalidResource }
-            if let image = images.object(forKey: id.key as NSString) { return image }
-            guard let (image, _, _) = try lookup(key.font).raster(key.glyph, size: key.size)
-            else { throw MVGError.missingGlyph }
-            images.setObject(image, forKey: id.key as NSString, cost: image.bytesPerRow * image.height)
-            return image
-        }
+        return try GlyphImage(format: color ? .premultipliedSRGBA8 : .alpha8,
+                              width: w, height: h, bytes: bytes, emBounds: rect)
     }
 }
 
-private struct FrozenFonts: MVGResourceSnapshot {
-    let scopeID: UUID
-    let references: MVGResourceUse
+private struct FrozenFonts: FontSnapshot {
+    let domain: UUID
     let faces: [FontID: FontFace]
-    let store = BitmapStore()
-    func face(_ id: FontID) throws -> FontFace {
+    var fonts: Set<FontID> { Set(faces.keys) }
+
+    func instance(_ id: FontID) throws -> FontFace {
         guard let face = faces[id] else { throw MVGError.invalidResource }
         return face
     }
-    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { try face(font).outline(glyph) }
-    func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? {
-        try store.bitmap(.init(font: font, glyph: glyph, size: pixelsPerEm), face: face(font))
+
+    func face(_ id: FontID) throws -> GraphicsCore.FontFace {
+        let ct = try instance(id).font
+        let size = CTFontGetSize(ct)
+        let metrics = try GraphicsCore.FontMetrics(unitsPerEm: Int(CTFontGetUnitsPerEm(ct)),
+            ascent: abs(CTFontGetAscent(ct)) / size, descent: abs(CTFontGetDescent(ct)) / size,
+            leading: CTFontGetLeading(ct) / size, capHeight: CTFontGetCapHeight(ct) / size,
+            xHeight: CTFontGetXHeight(ct) / size)
+        return .init(id: id, metrics: metrics)
     }
-    func image(_ id: ImageID) throws -> CGImage { try store.image(id, lookup: face) }
-    func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.invalidResource }
+
+    func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]? {
+        try instance(font).outline(glyph.value)
+    }
+
+    func bitmap(_ glyph: GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
+        try instance(font).raster(glyph.value, size: pixelsPerEm)
+    }
 }
 
-public final class CoreTextFontProvider: CoreTextFontBridge, MVGResourceFreezing, @unchecked Sendable {
-    public let scopeID = UUID()
+private func uniqueID() -> SIMD2<UInt64> {
+    withUnsafeBytes(of: UUID().uuid) { $0.loadUnaligned(as: SIMD2<UInt64>.self) }
+}
+
+public final class CoreTextFontProvider: CoreTextFontBridge, @unchecked Sendable {
+    public let scope: SIMD2<UInt64>
+    private let domain = UUID()
     private let lock = NSLock()
-    private let store = BitmapStore()
     private var faces = [FontID: FontFace]()
     private var registered = [Data: [Int: FontID]]()
     private var local = [FontID]()
 
-    public init() {}
+    public init(scope: SIMD2<UInt64>? = nil) { self.scope = scope ?? uniqueID() }
 
     private func face(_ id: FontID) throws -> FontFace {
         try lock.withLock {
@@ -146,7 +129,7 @@ public final class CoreTextFontProvider: CoreTextFontBridge, MVGResourceFreezing
         guard CTFontGetSize(actualFont).isFinite, CTFontGetSize(actualFont) > 0 else { throw MVGError.invalidResource }
         return lock.withLock {
             if let id = faces.first(where: { CFEqual($0.value.font, actualFont) })?.key { return id }
-            let id = FontID(value: UUID())
+            let id = FontID(scope: scope, instance: uniqueID())
             faces[id] = FontFace(actualFont)
             return id
         }
@@ -160,7 +143,7 @@ public final class CoreTextFontProvider: CoreTextFontBridge, MVGResourceFreezing
         let font = CTFontCreateWithFontDescriptor(descriptors[faceIndex], 12, nil)
         return lock.withLock {
             if let id = registered[data]?[faceIndex] { return id }
-            let id = FontID(value: UUID())
+            let id = FontID(scope: scope, instance: uniqueID())
             registered[data, default: [:]][faceIndex] = id
             local.append(id)
             faces[id] = FontFace(font)
@@ -222,17 +205,14 @@ public final class CoreTextFontProvider: CoreTextFontBridge, MVGResourceFreezing
     func font(_ id: FontID) throws -> CTFont { try face(id).font }
     func conversions(_ id: FontID) throws -> Int { try face(id).pathCount }
     public func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { try face(font).outline(glyph) }
-    public func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? {
-        try store.bitmap(.init(font: font, glyph: glyph, size: pixelsPerEm), face: face(font))
-    }
-    public func image(_ id: ImageID) throws -> CGImage { try store.image(id, lookup: face) }
-    public func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.invalidResource }
-
-    public func freeze(_ use: MVGResourceUse) throws -> any MVGResourceSnapshot {
-        guard use.images.isEmpty, use.masks.isEmpty else { throw MVGError.invalidResource }
-        var snapshot = [FontID: FontFace]()
-        for id in use.fonts { snapshot[id] = try face(id) }
-        return FrozenFonts(scopeID: scopeID, references: use, faces: snapshot)
+    /// Capture the actual fallback faces after layout, without retaining the registry.
+    public func snapshot(for ids: Set<FontID>) throws -> any FontSnapshot {
+        var selected = [FontID: FontFace]()
+        for id in ids {
+            try Task.checkCancellation()
+            selected[id] = try face(id)
+        }
+        return FrozenFonts(domain: domain, faces: selected)
     }
 
     public func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter { CoreTextAdapter(provider: self) }
@@ -257,16 +237,16 @@ struct NativeGlyph {
 }
 
 extension PagePlan {
-    var supportsNativeGlyphs: Bool { recording.resources is FrozenFonts }
+    var supportsNativeGlyphs: Bool { recording.resources.fonts is FrozenFonts }
 
     // Only the built-in bridge guarantees immutable font and bitmap
     // identities across recordings. An external scope can span revisions.
-    var atlasDomain: UUID { (recording.resources as? FrozenFonts)?.scopeID ?? id }
+    var atlasDomain: UUID { (recording.resources.fonts as? FrozenFonts)?.domain ?? id }
 
     func nativeGlyph(_ key: GlyphKey) throws -> NativeGlyph {
-        guard let fonts = recording.resources as? FrozenFonts,
+        guard let fonts = recording.resources.fonts as? FrozenFonts,
               var glyph = CGGlyph(exactly: key.glyph) else { throw MVGError.invalidResource }
-        let font = try fonts.face(key.font).font
+        let font = try fonts.instance(key.font).font
         let scale = 1 / CTFontGetSize(font)
         let bounds = CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, nil, 1)
         return NativeGlyph(font: font, glyph: glyph,

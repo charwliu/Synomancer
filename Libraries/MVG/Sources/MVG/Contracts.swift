@@ -1,3 +1,6 @@
+import protocol GraphicsCore.FontSnapshot
+import struct GraphicsCore.FontID
+import struct GraphicsCore.ResourceSnapshot
 import struct GraphicsCore.Paint
 import enum GraphicsCore.Brush
 import struct GraphicsCore.ImageID
@@ -38,6 +41,7 @@ public protocol MVGPage: Sendable {
 public struct DisplayList: Sendable {
     public let id: UUID
     public let bounds: Rect2D
+    public let resources: ResourceSnapshot
     public let commandCount: Int
     internal let storage: any Sendable
 }
@@ -46,25 +50,6 @@ public struct CompiledScene: Sendable {
     public let listID: UUID
     public let bounds: Rect2D
     internal let storage: any Sendable
-}
-
-public struct FontID: Hashable, Sendable {
-    public let value: UUID
-
-    public init(
-        value: UUID
-    ) {
-        self.value = value
-    }
-}
-public struct MaskID: Hashable, Sendable {
-    public let value: UUID
-
-    public init(
-        value: UUID
-    ) {
-        self.value = value
-    }
 }
 
 public enum TextOrientation: Sendable {
@@ -107,59 +92,6 @@ public struct GlyphRun: Sendable {
     }
 }
 
-public struct GlyphBitmap: Sendable {
-    public let image: ImageID
-    public let boundsInEm: Rect2D
-    public let isColor: Bool
-
-    public init(
-        image: ImageID, boundsInEm: Rect2D, isColor: Bool
-    ) {
-        self.image = image
-        self.boundsInEm = boundsInEm
-        self.isColor = isColor
-    }
-}
-
-public protocol MVGResources: Sendable {
-    func mask(_ id: MaskID) throws -> DisplayList
-    func image(_ id: ImageID) throws -> CGImage
-    func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]?
-    func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap?
-}
-
-public struct MVGResourceUse: Sendable, Equatable {
-    public let images: Set<ImageID>
-    public let fonts: Set<FontID>
-    public let masks: Set<MaskID>
-
-    public init(images: Set<ImageID> = [], fonts: Set<FontID> = [], masks: Set<MaskID> = []) {
-        self.images = images
-        self.fonts = fonts
-        self.masks = masks
-    }
-}
-
-public protocol MVGResourceSnapshot: MVGResources {
-    var scopeID: UUID { get }
-    var references: MVGResourceUse { get }
-}
-
-public protocol MVGResourceFreezing: MVGResources {
-    var scopeID: UUID { get }
-    func freeze(_ use: MVGResourceUse) throws -> any MVGResourceSnapshot
-}
-
-public extension MVGResourceFreezing {
-    func checkedSnapshot(for use: MVGResourceUse) throws -> any MVGResourceSnapshot {
-        let snapshot = try freeze(use)
-        guard snapshot.scopeID == scopeID, snapshot.references == use else {
-            throw MVGError.invalidResource
-        }
-        return snapshot
-    }
-}
-
 public enum MaskMode: Sendable { case alpha, luminosity }
 public enum BlendSpace: Sendable { case sRGB, linearSRGB }
 
@@ -169,13 +101,13 @@ public struct LayerOptions: Sendable {
     public let blend: Blend
     public let isolated: Bool
     public let knockout: Bool
-    public let mask: MaskID?
+    public let mask: DisplayList?
     public let maskMode: MaskMode
     public let space: BlendSpace
 
     public init(
         bounds: Rect2D? = nil, opacity: Float = 1, blend: Blend = .normal, isolated: Bool = true,
-        knockout: Bool = false, mask: MaskID? = nil, maskMode: MaskMode = .alpha,
+        knockout: Bool = false, mask: DisplayList? = nil, maskMode: MaskMode = .alpha,
         space: BlendSpace = .sRGB
     ) {
         self.bounds = bounds
@@ -207,7 +139,7 @@ public protocol MVGContext: AnyObject {
 }
 
 public protocol MVGRecording: MVGContext {
-    init(bounds: Rect2D, resources: any MVGResources) throws
+    init(bounds: Rect2D, resources: ResourceSnapshot) throws
     func finish() throws -> DisplayList
 }
 
@@ -384,7 +316,8 @@ public struct FontMetrics: Sendable {
 }
 
 public protocol FontProvider: Sendable {
-    var scopeID: UUID { get }
+    var scope: SIMD2<UInt64> { get }
+    func snapshot(for ids: Set<FontID>) throws -> any FontSnapshot
     func register(data: Data, faceIndex: Int) throws -> FontID
     func resolve(_ descriptor: FontDescriptor) throws -> FontID
     func metrics(for font: FontID) throws -> FontMetrics
@@ -580,7 +513,7 @@ public protocol CoreTextLayoutAdapter {
     func extract(_ frame: CTFrame, frameToUser: Affine2D) throws -> TextFrame
 }
 
-public protocol CoreTextFontBridge: FontProvider, MVGResources {
+public protocol CoreTextFontBridge: FontProvider {
     func fontID(for actualFont: CTFont) throws -> FontID
     func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter
 }

@@ -1,3 +1,5 @@
+import struct GraphicsCore.FontID
+import struct GraphicsCore.ResourceSnapshot
 import enum GraphicsCore.Brush
 import struct GraphicsCore.Paint
 import struct GraphicsCore.ImageID
@@ -29,16 +31,15 @@ enum Command: Sendable {
 
 struct Recording: Sendable {
     let commands: [Command]
-    let resources: any MVGResources
+    let resources: ResourceSnapshot
     let images: [ImageID: CGImage]
-    let legacyOutlines: [GlyphKey: RecordedPath]?
     let depth: Int
 }
 
 /// A task-local builder. No mutable recording state escapes finish().
 public final class MVGRecorder: MVGRecording {
     private let bounds: Rect2D
-    private let resources: any MVGResources
+    private let resources: ResourceSnapshot
     private var state = GraphicsState()
     private var stack: [(saved: GraphicsState, layer: Bool)] = []
     private var commands: [Command] = []
@@ -49,7 +50,7 @@ public final class MVGRecorder: MVGRecording {
     private var depth = 1
     public var transform: Affine2D { state.transform }
 
-    public init(bounds: Rect2D, resources: any MVGResources) throws {
+    public init(bounds: Rect2D, resources: ResourceSnapshot) throws {
         guard bounds.validMVGRect else { throw MVGError.invalidGeometry }
         self.bounds = bounds
         self.resources = resources
@@ -217,6 +218,8 @@ public final class MVGRecorder: MVGRecording {
         try concat(ink.placement)
         if case .stroke(let style) = local.drawingMode {
             try validateGlyphs(local, paint: ink.brush)
+            // Expanded outlines leave no font reference for finish() to check.
+            try resources.validateFonts([local.font])
             let start = commands.count
             do {
                 for i in local.glyphs.indices {
@@ -310,22 +313,11 @@ public final class MVGRecorder: MVGRecording {
             default: break
             }
         }
-        let use = MVGResourceUse(images: images, fonts: fonts)
-        let snapshot: any MVGResources
-        var legacyOutlines: [GlyphKey: RecordedPath]?
-        if let provider = resources as? any MVGResourceFreezing {
-            snapshot = try provider.checkedSnapshot(for: use)
-        } else {
-            // The original protocol requires an immutable, self-contained provider.
-            snapshot = resources
-            // Without a manifest, resolve each glyph now to validate its font ID.
-            // A nil outline may still be a valid bitmap-only glyph.
-            legacyOutlines = try resolveOutlines(commands, resources: resources)
-        }
+        let snapshot = try resources.selecting(images: images, fonts: fonts)
         var resolved = [ImageID: CGImage]()
-        for id in images {
+        for (id, image) in snapshot.images {
             try Task.checkCancellation()
-            resolved[id] = try snapshot.image(id)
+            resolved[id] = try image.mvgImage()
         }
         var output = commands
         for index in normalizedPatterns {
@@ -336,10 +328,10 @@ public final class MVGRecorder: MVGRecording {
         }
         for _ in 0..<state.clips { output.append(.end) }
         let recording = Recording(commands: output, resources: snapshot, images: resolved,
-                                  legacyOutlines: legacyOutlines, depth: depth)
+                                  depth: depth)
         try Task.checkCancellation()
         sealed = true
-        return DisplayList(id: UUID(), bounds: bounds, commandCount: commands.count, storage: recording)
+        return DisplayList(id: UUID(), bounds: bounds, resources: snapshot, commandCount: commands.count, storage: recording)
     }
 }
 

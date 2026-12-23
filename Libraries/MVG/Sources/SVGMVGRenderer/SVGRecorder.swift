@@ -6,7 +6,7 @@ import MVG
 public enum SVGRecorder {
     public static func record(_ scene: SVGScene) throws -> DisplayList {
         try Task.checkCancellation()
-        let builder = try Builder(scene)
+        let builder = Builder(scene)
         let recorder = try MVGRecorder(bounds: scene.bounds, resources: builder.resources)
         try builder.record(scene.commands, into: recorder)
         return try recorder.finish()
@@ -15,13 +15,12 @@ public enum SVGRecorder {
 
 private final class Builder {
     let scene: SVGScene
-    let resources: Resources
+    var resources: ResourceSnapshot { scene.resources }
     var remaining = 100_000
     var tiles: [SVGInstance: (list: DisplayList, cost: Int)] = [:]
 
-    init(_ scene: SVGScene) throws {
+    init(_ scene: SVGScene) {
         self.scene = scene
-        resources = try Resources(scene)
     }
 
     func record(_ commands: [SVGCommand], into r: MVGRecorder, depth: Int = 0,
@@ -99,7 +98,7 @@ private final class Builder {
         for run in text.runs {
             guard run.orientation == .horizontal else { throw MVGError.unsupportedFeature }
             let glyphs = run.glyphs
-            let placed = MVG.GlyphRun(id: UUID(), font: try resources.fontID(run), fontSize: run.fontSize,
+            let placed = MVG.GlyphRun(id: UUID(), font: run.font, fontSize: run.fontSize,
                 glyphs: glyphs.map { $0.id.value }, positions: glyphs.map { $0.position },
                 advances: glyphs.map { $0.advance }, orientation: .horizontal,
                 glyphTransforms: glyphs.map { $0.transform ?? .identity },

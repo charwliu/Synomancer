@@ -1,5 +1,5 @@
 import enum GraphicsCore.LineCap
-import struct GraphicsCore.ImageID
+import struct GraphicsCore.GlyphID
 import struct GraphicsCore.StrokeStyle
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
@@ -79,10 +79,11 @@ final class PageReplay {
     }
     private struct BitmapKey: Hashable {
         let plan: ObjectIdentifier
-        let image: ImageID
+        let glyph: GlyphKey
+        let size: Int
     }
     private var slots: [TextureKey: (CGImage, Int)] = [:]
-    private var bitmaps: [BitmapKey: CGImage] = [:]
+    private var bitmaps: [BitmapKey: GlyphBitmap] = [:]
 
     init(options: RenderOptions, indexed: Bool = false, atlas: GlyphAtlasCache) {
         atlasCache = atlas
@@ -270,13 +271,14 @@ final class PageReplay {
         }
     }
 
-    func bitmapImage(_ id: ImageID, plan: PagePlan) throws -> CGImage {
-        if let image = plan.recording.images[id] { return image }
-        let key = BitmapKey(plan: ObjectIdentifier(plan), image: id)
-        if let image = bitmaps[key] { return image }
-        let image = try plan.recording.resources.image(id)
-        bitmaps[key] = image
-        return image
+    // A glyph is local to the immutable plan, face instance and requested raster scale.
+    func bitmap(_ glyph: GlyphKey, size: Int, plan: PagePlan) throws -> GlyphBitmap {
+        let key = BitmapKey(plan: ObjectIdentifier(plan), glyph: glyph, size: size)
+        if let cached = bitmaps[key] { return cached }
+        guard let fonts = plan.recording.resources.fonts else { throw MVGError.invalidResource }
+        let value = try GlyphBitmap(fonts.bitmap(GlyphID(glyph.glyph), in: glyph.font, pixelsPerEm: Double(size)))
+        bitmaps[key] = value
+        return value
     }
 
     private func slot(_ image: CGImage, tint: RGBA? = nil) throws -> Int {

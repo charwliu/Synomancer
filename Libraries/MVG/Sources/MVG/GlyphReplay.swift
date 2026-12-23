@@ -54,14 +54,12 @@ extension PageReplay {
                 guard let em = Int(exactly: ceil(scale)), (1...16384).contains(em) else {
                     throw MVGError.capacityExceeded
                 }
-                let resources = plan.recording.resources
-                guard let bitmap = try resources.bitmap(font: run.font, glyph: glyph, pixelsPerEm: em)
-                else { throw MVGError.missingGlyph }
+                let bitmap = try self.bitmap(GlyphKey(font: run.font, glyph: glyph), size: em, plan: plan)
                 guard bitmap.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
                 // Bitmap bearings become known only at the requested scale.
-                // Cull before fetching pixels or reserving a texture slot.
+                // Cull before reserving a texture slot.
                 guard bitmap.boundsInEm.applying(pixels).intersects(canvas) else { continue }
-                let image = try bitmapImage(bitmap.image, plan: plan)
+                let image = bitmap.image
                 var tint: RGBA?
                 if !bitmap.isColor {
                     guard case .solid(let color) = brush else { throw MVGError.unsupportedFeature }

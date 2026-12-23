@@ -135,7 +135,6 @@ extension PageReplay {
                      plan: PagePlan, indices: [Int]?) throws {
         guard case .fill = run.drawingMode, case .solid(let ink) = brush, state.blend == .normal
         else { throw MVGError.unsupportedFeature }
-        let resources = plan.recording.resources
         let domain = plan.atlasDomain
         for offset in 0..<(indices?.count ?? run.glyphs.count) {
             try Task.checkCancellation()
@@ -165,8 +164,7 @@ extension PageReplay {
                 guard let em = Int(exactly: ceil(scale)), (1...16384).contains(em) else {
                     throw MVGError.capacityExceeded
                 }
-                guard let value = try resources.bitmap(font: run.font, glyph: key.glyph, pixelsPerEm: em)
-                else { throw MVGError.missingGlyph }
+                let value = try self.bitmap(key, size: em, plan: plan)
                 guard value.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
                 bitmap = value
                 inkBox = value.boundsInEm.applying(local)
@@ -192,7 +190,7 @@ extension PageReplay {
                     context.addPath(outline.cgPath)
                     context.fillPath()
                 } else if let bitmap {
-                    let image = try bitmapImage(bitmap.image, plan: plan)
+                    let image = bitmap.image
                     let rect = bitmap.boundsInEm
                     context.translateBy(x: 0, y: rect.minY + rect.maxY)
                     context.scaleBy(x: 1, y: -1)

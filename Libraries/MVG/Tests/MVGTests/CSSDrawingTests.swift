@@ -44,7 +44,7 @@ private func render(_ list: DisplayList, tile: PixelRect? = nil, save: Bool = fa
 
 final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     func testBackgroundOrderClipsAndRepeat() async throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         let box = CSSBox(bounds: rect, corners: .init(40), borders: .init(.init(width: 8, color: .clear)),
                          padding: .init(12), color: green, backgrounds: [
             .init(.image(photo), origin: .content, clip: .content, size: Size2D(width: 12, height: 12),
@@ -65,7 +65,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     }
 
     func testCSSAnglesEllipseAndPremultipliedStops() async throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         let fade = Gradient([.init(0, red), .init(1, .clear)])
         let gradients: [CSSGradient] = [.linear(fade, angle: .pi / 2),
                                         .radial(ramp, radii: .init(width: 40, height: 20)),
@@ -88,7 +88,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     }
 
     func testBordersAndBoxRadii() async throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         let sides = CSSEdges<CSSBorder>(top: .init(width: 9, style: .double, color: red),
                                          right: .init(width: 6, color: blue),
                                          bottom: .init(width: 5, color: green),
@@ -106,7 +106,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     }
 
     func testTableAndDecorationsMatchTile() async throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         let styles: [CSSBorder.Style] = [.solid, .double, .dashed, .dotted, .inset, .outset, .ridge, .groove]
         for (index, style) in styles.enumerated() {
             let cell = Rect2D(x: Double(2 + index % 4 * 48), y: Double(2 + index / 4 * 42), width: 44, height: 38)
@@ -145,8 +145,16 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
 
     func testFixedPageTableWithCoreTextAndSelection() async throws {
         let fonts = CoreTextFontProvider()
-        let r = try MVGRecorder(bounds: rect, resources: fonts)
         let font = CTFontCreateWithName("Helvetica" as CFString, 15, nil)
+        let rows = try ["Table", "表格", "Cell 1", "Cell 2"].enumerated().map { i, string in
+            let x = Double(i % 2 * 96 + 12), y = Double(i / 2 * 72 + 36)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: string,
+                attributes: [.init(kCTFontAttributeName as String): font]))
+            let result = try fonts.makeLayoutAdapter().extract(line,
+                lineToUser: Affine2D(a: 1, b: 0, c: 0, d: -1, tx: x, ty: y))
+            return (x, y, result.shaped.runs)
+        }
+        let r = try MVGRecorder(bounds: rect, resources: fonts.resources(for: rows.flatMap { $0.2 }))
         let border = CSSBorder(width: 2, color: blue)
         let hidden = CSSBorder(width: 0, style: .hidden, color: .clear)
         for i in 0..<4 {
@@ -156,13 +164,8 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
             try r.drawCSSBox(.init(bounds: cell, borders: sides, color: .white))
         }
         try r.fill(Rect2D(x: 8, y: 16, width: 72, height: 28).mvgPath, paint: .solid(green), rule: .nonZero)
-        for (i, string) in ["Table", "表格", "Cell 1", "Cell 2"].enumerated() {
-            let x = Double(i % 2 * 96 + 12), y = Double(i / 2 * 72 + 36)
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: string,
-                attributes: [.init(kCTFontAttributeName as String): font]))
-            let result = try fonts.makeLayoutAdapter().extract(line,
-                lineToUser: Affine2D(a: 1, b: 0, c: 0, d: -1, tx: x, ty: y))
-            for run in result.shaped.runs { try r.drawGlyphs(run, paint: .solid(.black)) }
+        for (x, y, runs) in rows {
+            for run in runs { try r.drawGlyphs(run, paint: .solid(.black)) }
             try r.drawCSSTextDecoration(.init(start: .init(x, y), end: .init(x + 64, y),
                                                offset: 5, thickness: 2, color: red))
         }
@@ -177,7 +180,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     }
 
     func testFractionalVerticalEdges() async throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         try r.fill(Rect2D(x: 50, y: 2, width: 5.0 / 3, height: 40).mvgPath,
                    paint: .solid(.white), rule: .nonZero)
         let list = try r.finish()
@@ -188,7 +191,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     }
 
     func testTinyRepeatedImageAndGradientPeriod() async throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         let pattern = CSSBackground(.image(photo), size: Size2D(width: 1.5, height: 1.5),
                                     offset: .init(0.5, -0.5))
         try r.drawCSSBox(.init(bounds: rect, backgrounds: [pattern]))
@@ -212,7 +215,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
 
     func testRepeatedLinearGradientHasNoFractionalSeams() async throws {
         for angle in [0.0, Double.pi / 2, Double.pi, -Double.pi / 2] {
-            let r = try MVGRecorder(bounds: rect, resources: Resources())
+            let r = try MVGRecorder(bounds: rect, resources: testResources())
             let layer = CSSBackground(.gradient(.linear(ramp, angle: angle)),
                                       size: .init(width: 12, height: 9), offset: .init(0.5, 0.5))
             try r.drawCSSBackground(.init(bounds: rect, backgrounds: [layer]))
@@ -224,7 +227,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     }
 
     func testRepeatedGradientPeriodBoundariesMatchTile() async throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         let layer = CSSBackground(.gradient(.linear(ramp, angle: .pi / 2)), size: .init(width: 34, height: 40))
         try r.drawCSSBox(.init(bounds: rect, backgrounds: [layer]))
         let list = try r.finish()
@@ -237,7 +240,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
     }
 
     func testCompoundFailureIsAtomic() throws {
-        let r = try MVGRecorder(bounds: rect, resources: Resources())
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
         try r.concat(.init(translationX: 1, y: 2))
         let before = r.transform
         let box = CSSBox(bounds: rect, color: red, backgrounds: [

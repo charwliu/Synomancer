@@ -14,7 +14,9 @@ MVG 代表 Metal Vector Graphics。
 import MVG
 import struct GraphicsCore.Rect2D
 
-func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -> RenderedTile {
+import struct GraphicsCore.ResourceSnapshot
+
+func drawPage(resources: ResourceSnapshot, renderer: MVGRenderer) async throws -> RenderedTile {
     let recorder = try MVGRecorder(bounds: Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 200, height: 100)),
                                    resources: resources)
     try recorder.draw(path: [.move(.init(x: 12, y: 12)), .line(.init(x: 180, y: 12)),
@@ -27,7 +29,7 @@ func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -
 }
 ```
 
-创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。已支持外部命令缓冲区，可直接导出 Core Text 的实际字形，详见[设计说明](DESIGN.md)。
+创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。宿主按一次打开分配作用域，使用 `ResourceSnapshot` 固定图片修订与字体。先排版全部文字，再为实际用到的字体取得租约。封存后可从 `list.resources` 查看直接引用的资源，子列表独立持有各自的快照。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。已支持外部命令缓冲区，可直接导出 Core Text 的实际字形，详见[设计说明](DESIGN.md)。
 
 ## 局部重放
 
@@ -131,6 +133,7 @@ xcodebuild -scheme MVG -configuration Release -destination 'generic/platform=iOS
 
 ```swift
 import CoreText
+import struct GraphicsCore.ResourceSnapshot
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
 import MVG
@@ -139,7 +142,9 @@ func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: Rect2D,
                 baseline: CGPoint) throws -> DisplayList {
     let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: baseline.x, ty: baseline.y)
     let text = try fonts.makeLayoutAdapter().extract(line, lineToUser: transform)
-    let recorder = try MVGRecorder(bounds: bounds, resources: fonts)
+    let lease = try fonts.snapshot(for: Set(text.shaped.runs.map(\.font)))
+    let snapshot = try ResourceSnapshot(scope: fonts.scope, images: [], fonts: lease, maxImageBytes: 0)
+    let recorder = try MVGRecorder(bounds: bounds, resources: snapshot)
     for run in text.shaped.runs {
         try recorder.drawGlyphs(run, brush: .solid(.init(0, 0, 0)))
     }
