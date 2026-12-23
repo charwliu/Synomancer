@@ -144,6 +144,14 @@ struct RasterPlan: Sendable {
                                target: Int, rect: PixelRect, depth: Int) throws {
         guard depth < 255 else { throw MVGError.capacityExceeded }
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
+        // No texture indices to remap or batches to split. Encoding already
+        // checks balanced clips and nesting, so consume the scene directly.
+        if ids.isEmpty, scene.draws.count <= 65536 {
+            let encoding = try Encoding(scene, images: [], wide: wide)
+            batches.append(.init(encoding: encoding, background: scene.background, aa: aa,
+                                 inputs: [], previous: nil, target: target, rect: rect))
+            return
+        }
         var sources = ids
         var stream = Scene(background: scene.background)
         var mapping = [Int: Int]()

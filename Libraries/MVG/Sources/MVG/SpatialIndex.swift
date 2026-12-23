@@ -114,9 +114,8 @@ struct SpatialIndex: Sendable {
         let bounds = leaves[range].reduce(Rect2D.null) { $0.union($1.bounds) }
         var children: (Int, Int)?
         if range.count > 8 {
-            let axis: KeyPath<Rect2D, Double> = bounds.width >= bounds.height ? \.midX : \.midY
-            leaves[range].sort { $0.bounds[keyPath: axis] < $1.bounds[keyPath: axis] }
             let mid = range.lowerBound + range.count / 2
+            try split(range, at: mid, horizontal: bounds.width >= bounds.height)
             let left = try build(range.lowerBound..<mid)
             let right = try build(mid..<range.upperBound)
             children = (left, right)
@@ -125,12 +124,52 @@ struct SpatialIndex: Sendable {
         return nodes.count - 1
     }
 
+    // Only the median partition matters to the hierarchy. Three-way
+    // partitioning handles repeated centers without sorting both halves.
+    private mutating func split(_ range: Range<Int>, at mid: Int, horizontal: Bool) throws {
+        func center(_ leaf: Leaf) -> Double { horizontal ? leaf.bounds.midX : leaf.bounds.midY }
+        var lo = range.lowerBound, hi = range.upperBound
+        for _ in 0..<16 {
+            try Task.checkCancellation()
+            let pivot = center(leaves[lo + (hi - lo) / 2])
+            var left = lo, i = lo, right = hi
+            while i < right {
+                let key = center(leaves[i])
+                if key < pivot {
+                    leaves.swapAt(left, i)
+                    left += 1
+                    i += 1
+                } else if key > pivot {
+                    right -= 1
+                    leaves.swapAt(i, right)
+                } else { i += 1 }
+            }
+            if mid < left { hi = left }
+            else if mid > right { lo = right }
+            else { return }
+        }
+        // Bound the cost of adversarial ordering.
+        leaves[lo..<hi].sort { center($0) < center($1) }
+    }
+
     var storageBytes: Int {
         let tree = nodes.storageBytes + leaves.storageBytes + parents.storageBytes
         return tree + textGroups.storageBytes + bitmapRuns.storageBytes + ends.capacity * 2 * MemoryLayout<Int>.stride
     }
 
     func query(_ rect: Rect2D, nativeBitmap: Bool) throws -> ReplaySelection {
+        // A whole-page map query visits almost every leaf. Emit command
+        // order directly instead of hashing and sorting tens of thousands of IDs.
+        if parents.count >= 1024, bitmapRuns.isEmpty, ends.isEmpty,
+           let root = nodes.last, rect.contains(root.bounds) {
+            var visible = [Bool](repeating: false, count: parents.count)
+            for (i, leaf) in leaves.enumerated() {
+                if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+                if leaf.bounds.intersects(rect) { visible[leaf.command] = true }
+            }
+            return ReplaySelection(commands: visible.indices.filter { visible[$0] },
+                                   glyphs: [:], testedLeaves: leaves.count)
+        }
         var chosen = Set<Int>()
         var glyphs = [Int: [Int]]()
         var tested = 0

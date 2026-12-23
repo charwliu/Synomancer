@@ -214,3 +214,25 @@ extension TileTests {
         XCTAssertEqual(pixels[(14 * 64 + 4) * 4 + 3], 255)
     }
 }
+
+extension TileTests {
+    func testDenseMedianSelectionMatchesLinearOrder() async throws {
+        let renderer = try MVGRenderer()
+        let bounds = Rect2D(x: 0, y: 0, width: 512, height: 512)
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        var boxes = [Rect2D]()
+        for i in 0..<4096 {
+            // Repeated centers, ordered runs and interleaved off-page paths.
+            let x = i % 3 == 0 ? 120 : i % 600
+            let box = Rect2D(x: Double(x), y: Double((i / 17) % 100), width: 6, height: 5)
+            boxes.append(box)
+            try recorder.fill(box.mvgPath, paint: .solid(.white), rule: .nonZero)
+        }
+        let scene = try await renderer.compile(recorder.finish())
+        for query in [bounds, Rect2D(x: 122, y: 35, width: 2, height: 20),
+                      Rect2D(x: 362, y: 67, width: 74, height: 25)] {
+            let expected = boxes.indices.filter { boxes[$0].intersects(query) }
+            XCTAssertEqual(try scene.intersecting(query), expected)
+        }
+    }
+}

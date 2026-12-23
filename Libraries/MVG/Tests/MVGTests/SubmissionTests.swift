@@ -680,3 +680,36 @@ extension SubmissionTests {
         }
     }
 }
+
+extension SubmissionTests {
+    func testLargeVectorPreparationReuseAndTrim() async throws {
+        let renderer = try MVGRenderer()
+        let scene = try await renderer.compile(makeList(count: 1024))
+        let region = try PixelRegion(x: 0, y: 0, width: 32, height: 32)
+        let request = try RenderRequest(pageToPixels: .identity, region: region)
+        let first = try await renderer.prepare(scene, request: request)
+        let charge = await renderer.usage().cpuBytes
+        let same = try await renderer.prepare(scene, request: request)
+        XCTAssertTrue(first.work === same.work)
+        let after = await renderer.usage().cpuBytes
+        XCTAssertEqual(charge, after)
+        for other in try [
+            RenderRequest(pageToPixels: .init(scaleX: 2, y: 1), region: region),
+            RenderRequest(pageToPixels: .identity, region: .init(x: 1, y: 0, width: 32, height: 32)),
+            RenderRequest(pageToPixels: .identity, region: region, sampling: .msaa4),
+            RenderRequest(pageToPixels: .identity, region: region, text: .outlines),
+            RenderRequest(pageToPixels: .identity, region: region, output: .displayP3)
+        ] {
+            let before = try await renderer.prepare(scene, request: request)
+            let changed = try await renderer.prepare(scene, request: other)
+            XCTAssertFalse(before.work === changed.work)
+        }
+        let second = try await renderer.compile(makeList(count: 1024))
+        let latest = try await renderer.prepare(scene, request: request)
+        let different = try await renderer.prepare(second, request: request)
+        XCTAssertFalse(latest.work === different.work)
+        await renderer.trim()
+        let rebuilt = try await renderer.prepare(second, request: request)
+        XCTAssertFalse(rebuilt.work === different.work)
+    }
+}

@@ -152,6 +152,7 @@ final class SceneBuilder {
     var encodedRemaining: Int
     /// @brief 当前文档的 CSS 级联求值器。
     let cascade: CSSCascade
+    private let hasSheets: Bool
     /// @brief 根场景视口矩形。
     let viewport: Rect2D
     /// @brief 渐变与定义节点样式解析及运算预算计费器。
@@ -220,7 +221,8 @@ final class SceneBuilder {
      * @param resources 外部预先供给的附属二进制资源映射。
      */
     init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
-         text: (any SVGTextProvider)?, resources: [String: SVGResource]) {
+         text: (any SVGTextProvider)?, resources: [String: SVGResource], hasSheets: Bool) {
+        self.hasSheets = hasSheets
         segments = document.limits.pathElements
         supplied = resources
         encodedRemaining = document.limits.inputBytes
@@ -238,6 +240,9 @@ final class SceneBuilder {
      * @brief 显式迭代遍历栈帧，每个活跃祖先仅保留单个游标，与兄弟节点数量无关。
      */
     private struct Frame {
+        // Cache belongs to one parent instance, not its source node. A second
+        // <use> may supply different inherited colors or a different viewport.
+        var paths: SiblingPaths? = nil
         /// @brief 当前节点索引（`id`）及其所属子树根节点索引（`root`）。
         let id, root: Int
         /// @brief 当前节点的计算样式。
@@ -265,6 +270,16 @@ final class SceneBuilder {
     }
 
     /// @brief 替代递归调用的显式遍历帧栈。
+    final class PathStyle {
+        let style: CSSComputedStyle
+        var simplePaint: Paint?
+        init(_ style: CSSComputedStyle) { self.style = style }
+    }
+
+    private final class SiblingPaths {
+        var entries = [[String: String]: PathStyle]()
+    }
+
     private var stack: [Frame] = []
 
     /**
@@ -381,7 +396,27 @@ final class SceneBuilder {
             "pattern", "marker", "clipPath", "mask", "filter"].contains(node.name) { return }
         if node.name == "symbol" && root != id { return }
         let tree = Tree(nodes: document.nodes, root: root)
-        let style = try definition == nil ? cascade.style(for: id, in: tree, inheriting: parent) : gradients.style(id)
+        let style: CSSComputedStyle
+        var shared: PathStyle?
+        if definition != nil {
+            style = try gradients.style(id)
+        } else if !hasSheets, node.name == "path", node.attributes["style"] == nil,
+                  let cache = stack.last?.paths {
+            let key = tree.presentation(id)
+            if let match = cache.entries[key] {
+                style = match.style
+                shared = match
+            } else {
+                style = try cascade.style(for: id, in: tree, inheriting: parent)
+                if cache.entries.count < 128 {
+                    let entry = PathStyle(style)
+                    cache.entries[key] = entry
+                    shared = entry
+                }
+            }
+        } else {
+            style = try cascade.style(for: id, in: tree, inheriting: parent)
+        }
         if style["display"]?.tokens == "none" { return }
         let instance = SVGInstance(source: document.source, node: node.attributes["id"] ?? node.key, useChain: chain)
         let shapes = Shapes(user: user, style: style, node: node)
@@ -459,7 +494,7 @@ final class SceneBuilder {
                     }
                     bounds = measure.bounds
                     let filled = try draw(path, style: style, user: user, measure: measure,
-                                          world: world, node: node)
+                                          world: world, node: node, shared: shared)
                     if let rule = filled, output.clipping || style["pointer-events"]?.tokens != "none" {
                         output.regions.append(.init(inverse: inverse, measure: measure, rule: rule,
                                                     hit: .init(instance: instance, link: link, text: nil)))
@@ -472,7 +507,8 @@ final class SceneBuilder {
                 }
             }
         }
-        stack.append(Frame(id: id, root: scope, style: style, user: childSize, world: world,
+        stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,
+                           id: id, root: scope, style: style, user: childSize, world: world,
                            chain: instances, link: node.name == "a" ? node.href : link,
                            local: local, groupIndex: group, viewportClip: viewportClip, regionStart: start, bounds: bounds, children: children))
     }

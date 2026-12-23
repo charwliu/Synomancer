@@ -149,8 +149,8 @@ final class XMLReader: NSObject, XMLParserDelegate {
     func read(_ data: Data) throws {
         try Task.checkCancellation()
         guard data.count <= limits.inputBytes else { throw SVGError.limitExceeded }
-        guard let xml = String(data: data, encoding: .utf8), !data.contains(0),
-              !xml.contains("<!DOCTYPE"), !xml.contains("<!ENTITY") else { throw SVGError.invalidDocument }
+        guard String(data: data, encoding: .utf8) != nil, !data.contains(0),
+              data.range(of: Data("<!DOCTYPE".utf8)) == nil, data.range(of: Data("<!ENTITY".utf8)) == nil else { throw SVGError.invalidDocument }
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.shouldReportNamespacePrefixes = true
@@ -215,14 +215,22 @@ final class XMLReader: NSObject, XMLParserDelegate {
         }
         guard !["script", "foreignobject", "animate", "animatemotion", "animatecolor", "animatetransform",
                 "set", "discard"].contains(name.lowercased()) else { return stop(parser, SVGError.forbiddenResource) }
-        var plain: [String: String] = [:], qualified: [String: [String: String]] = [:]
+        var plain = attributes
+        var qualified: [String: [String: String]] = [:]
         for (key, value) in attributes {
+            // Most SVG attributes are unqualified. Keep the original dictionary
+            // until a qualified key actually needs to be moved.
+            if !key.utf8.contains(58) {
+                guard !key.lowercased().hasPrefix("on") else { return stop(parser, SVGError.forbiddenResource) }
+                continue
+            }
             let parts = key.split(separator: ":", maxSplits: 1)
             guard let local = parts.last, !local.lowercased().hasPrefix("on") else {
                 return stop(parser, SVGError.forbiddenResource)
             }
             if parts.count == 2 {
                 guard let uri = parts[0] == "xml" ? "http://www.w3.org/XML/1998/namespace" : bindings[String(parts[0])]?.last else { return stop(parser, SVGError.invalidDocument) }
+                plain.removeValue(forKey: key)
                 qualified[uri, default: [:]][String(local)] = value
             } else { plain[key] = value }
         }

@@ -89,8 +89,17 @@ final class ComparisonTests: XCTestCase {
                     submits.append(nowMS() - t)
                 }
                 print("Paris submitMS=\(submits.sorted())")
+                var cached = [Double]()
+                for _ in 0..<10 {
+                    let t = nowMS()
+                    _ = try await renderer.render(compiled, request: request)
+                    cached.append(nowMS() - t)
+                }
+                print("Paris cachedMS=\(cached.sorted())")
                 var samples = [Double]()
                 for _ in 0..<10 {
+                    // Measure recomputation separately, even on identical requests.
+                    await renderer.evictVectorPreparation()
                     let t = nowMS()
                     _ = try await renderer.render(compiled, request: request)
                     samples.append(nowMS() - t)

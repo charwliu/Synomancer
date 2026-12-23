@@ -55,6 +55,34 @@ public actor MVGRenderer {
         let wide: Bool
     }
     private var hints = [Key: GrowthHint]()
+    // One immutable CPU stream per renderer. Never retain the output texture,
+    // font atlas, caller's target or per-submission scratch with this entry.
+    private var recentVector: (id: UUID, scene: PreparedScene)?
+
+    func evictVectorPreparation() { recentVector = nil }
+
+    func prepareVector(_ scene: CompiledScene, request: RenderRequest) throws -> PreparedScene {
+        try Task.checkCancellation()
+        if let entry = recentVector, entry.id == scene.listID {
+            let previous = entry.scene.request
+            if previous.region == request.region, previous.pageToPixels == request.pageToPixels,
+               previous.sampling == request.sampling, previous.output == request.output,
+               previous.text == request.text {
+                return entry.scene
+            }
+        }
+        // Release the old charge before admission. In-flight work and any
+        // prepared scene held by the caller still own their lease.
+        recentVector = nil
+        let work = try build(scene, options: request.options(), indexed: true, wide: request.output != .sRGB)
+        let result = PreparedScene(request: request, work: work, owner: backend.pool)
+        if work.plan.surfaces.isEmpty, work.plan.batches.count == 1,
+           work.plan.batches[0].encoding.draws.count >= 1024,
+           work.plan.storageBytes <= backend.pool.budget.cpuBytes / 4 {
+            recentVector = (scene.listID, result)
+        }
+        return result
+    }
     nonisolated let backend: MetalSubmission
     var compilationCount: Int { compiler.compilationCount }
 
@@ -81,6 +109,7 @@ public actor MVGRenderer {
     public func usage() -> MVGUsage { backend.pool.snapshot }
 
     public func trim() {
+        evictVectorPreparation()
         backend.trim()
         compiler.trim()
         atlas.clear()

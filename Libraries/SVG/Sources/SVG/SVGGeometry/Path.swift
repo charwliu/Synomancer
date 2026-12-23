@@ -170,12 +170,34 @@ struct SVGPathParser {
     mutating func number() throws -> Double {
         separator()
         let start = cursor
-        if next == 43 || next == 45 { cursor += 1 }
-        while digit { cursor += 1 }
+        let negative = next == 45
+        if next == 43 || negative { cursor += 1 }
+        // Up to 15 digits and the decimal divisor are exact integers in
+        // binary64. A single division rounds once, like the general parser.
+        var magnitude: UInt64 = 0
+        let first = cursor
+        while digit {
+            magnitude = magnitude &* 10 &+ UInt64(next - 48)
+            cursor += 1
+        }
+        var digits = cursor - first
+        var divisor: UInt64 = 1
         if next == 46 {
             cursor += 1
-            while digit { cursor += 1 }
+            let fraction = cursor
+            while digit {
+                magnitude = magnitude &* 10 &+ UInt64(next - 48)
+                divisor &*= 10
+                cursor += 1
+            }
+            digits += cursor - fraction
         }
+        if digits > 0 && digits <= 15 && next != 101 && next != 69 {
+            let n = Double(magnitude) / Double(divisor)
+            return negative ? -n : n
+        }
+        // Long mantissas and exponents use the original bytes, never the
+        // possibly wrapped accumulator above.
         if next == 101 || next == 69 {
             cursor += 1
             if next == 43 || next == 45 { cursor += 1 }
@@ -223,7 +245,7 @@ struct SVGPathParser {
     mutating func parse(limit: Int) throws -> [PathElement2D] {
         var path = [PathElement2D]()
         var operations = 0
-        var op: Character = " "
+        var op: UInt8 = 0
         var relative = false
         var current = Point2D.zero
         var start = Point2D.zero
@@ -240,42 +262,42 @@ struct SVGPathParser {
             if (65...90).contains(next) || (97...122).contains(next) {
                 allowComma = false
                 relative = next >= 97
-                op = Character(UnicodeScalar(next & 0xdf))
+                op = next & 0xdf
                 cursor += 1
             }
-            if path.isEmpty && op != "M" { throw SVGError.invalidGeometry }
+            if path.isEmpty && op != UInt8(ascii: "M") { throw SVGError.invalidGeometry }
             let base = relative ? current : .zero
             let oldCubic = cubic
             let oldQuad = quad
             cubic = nil
             quad = nil
             switch op {
-            case "M":
+            case UInt8(ascii: "M"):
                 current = try point(base)
                 path.append(.move(current))
                 start = current
-                op = "L"
-            case "H":
+                op = UInt8(ascii: "L")
+            case UInt8(ascii: "H"):
                 current = try Point2D(base.x + number(), current.y).checked()
                 path.append(.line(current))
-            case "V":
+            case UInt8(ascii: "V"):
                 current = try Point2D(current.x, base.y + number()).checked()
                 path.append(.line(current))
-            case "L":
+            case UInt8(ascii: "L"):
                 current = try point(base)
                 path.append(.line(current))
-            case "C", "S":
-                let a = try op == "C" ? point(base) : (current + (current - (oldCubic ?? current))).checked()
+            case UInt8(ascii: "C"), UInt8(ascii: "S"):
+                let a = try op == UInt8(ascii: "C") ? point(base) : (current + (current - (oldCubic ?? current))).checked()
                 let b = try point(base)
                 current = try point(base)
                 path.append(.cubic(a, b, current))
                 cubic = b
-            case "Q", "T":
-                let a = try op == "Q" ? point(base) : (current + (current - (oldQuad ?? current))).checked()
+            case UInt8(ascii: "Q"), UInt8(ascii: "T"):
+                let a = try op == UInt8(ascii: "Q") ? point(base) : (current + (current - (oldQuad ?? current))).checked()
                 current = try point(base)
                 path.append(.quad(a, current))
                 quad = a
-            case "A":
+            case UInt8(ascii: "A"):
                 let radii = try point(.zero)
                 let rotation = try number()
                 let large = try flag()
@@ -286,10 +308,10 @@ struct SVGPathParser {
                     from: current, to: p, radii: radii, rotation: rotation, large: large, sweep: sweep)
                 if path.count > first + 1 { arcInteriors.formUnion(first..<(path.count - 1)) }
                 current = p
-            case "Z":
+            case UInt8(ascii: "Z"):
                 path.append(.close)
                 current = start
-                op = " "
+                op = 0
             default: throw SVGError.invalidGeometry
             }
         }

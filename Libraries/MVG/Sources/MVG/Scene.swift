@@ -41,6 +41,7 @@ public struct VectorPath: Sendable {
     }
     package private(set) var commands: [Command] = []
     public init() {}
+    mutating func reserveCapacity(_ count: Int) { commands.reserveCapacity(count) }
     public mutating func move(to p: Point) { commands.append(.move(p)) }
     public mutating func line(to p: Point) { commands.append(.line(p)) }
     public mutating func quad(to p: Point, control c: Point) { commands.append(.quad(c, p)) }

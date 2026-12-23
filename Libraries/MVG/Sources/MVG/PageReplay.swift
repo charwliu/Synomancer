@@ -35,6 +35,7 @@ extension RecordedPath {
                     stroke: StrokeStyle? = nil) throws -> VectorPath {
         let shape = try localized(to: canvas, transform: placement.compose(matrix).checked(), stroke: stroke)
         var result = VectorPath()
+        result.reserveCapacity(shape.path.count)
         func point(_ p: Point2D) throws -> Point {
             let exact = matrix.mapPoint(p)
             let value = Point(exact)

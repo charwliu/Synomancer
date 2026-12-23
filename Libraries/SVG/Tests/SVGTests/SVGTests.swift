@@ -247,3 +247,54 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(result.dropFirst().first?.paint.style?.width, 0.164951)
     }
 }
+
+extension SVGTests {
+    func testDecimalScannerRoundTripAndFallback() throws {
+        for token in ["+.5", "2.", "-.125", "999999999999999", ".123456789012345",
+                      "1.2345678901234567890123456789", "00000000000000000000000123",
+                      "-3.1e-120", "+1E+14", "4.9406564584124654e-324"] {
+            let scene = try document("<svg><path d='M0 0 H\(token)'/></svg>").scene()
+            guard case .line(let point) = paths(scene).first?.elements.last else { return XCTFail(token) }
+            XCTAssertEqual(point.x.bitPattern, try XCTUnwrap(Double(token)).bitPattern, token)
+        }
+        for token in [".", "+.", "-", "1e", "1e+", "1e400"] {
+            XCTAssertThrowsError(try document("<svg><path d='M\(token) 1'/></svg>"), token)
+        }
+    }
+
+    func testSiblingStyleScopeAndSelectors() throws {
+        let shapes = (0..<10).map { "<path id='p\($0)' d='M\($0) 0h1v1z'/>" }.joined()
+        let doc = try document("""
+            <svg><defs><g id='group'>\(shapes)<path style='fill:lime' d='M0 0h2v1z'/></g></defs>
+            <use href='#group' fill='#ff0000'/><use href='#group' x='20' fill='#0000ff'/></svg>
+            """)
+        for styled in [false, true] {
+            let sheets = try styled ? [CSSSheet("#p4 { fill: #ffffff }", source: "a.css")] : []
+            let values = paths(try doc.scene(sheets: sheets)).compactMap { p -> SIMD4<Double>? in
+                if case .color(let v) = p.paint.fill { return v.channels }
+                return nil
+            }
+            XCTAssertEqual(values.count, 22)
+            for (index, value) in values.enumerated() {
+                let expected: SIMD4<Double>
+                if index % 11 == 10 { expected = .init(0, 1, 0, 1) }
+                else if styled && index % 11 == 4 { expected = .init(repeating: 1) }
+                else { expected = index < 11 ? .init(1, 0, 0, 1) : .init(0, 0, 1, 1) }
+                XCTAssertEqual(value, expected)
+            }
+        }
+    }
+
+    func testSiblingGradientUsesEachPathBounds() throws {
+        let shapes = (1...10).map { "<path fill='url(#g)' d='M0 0h\($0)v3z'/>" }.joined()
+        let scene = try document("""
+            <svg><defs><linearGradient id='g'><stop stop-color='red'/>
+            <stop offset='1' stop-color='blue'/></linearGradient></defs><g>\(shapes)</g></svg>
+            """).scene()
+        let scales = paths(scene).compactMap { item -> Double? in
+            if case .gradient(let g) = item.paint.fill { return g.toUser.a }
+            return nil
+        }
+        XCTAssertEqual(scales, (1...10).map(Double.init))
+    }
+}

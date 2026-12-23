@@ -142,7 +142,8 @@ public struct SVGDocument: Sendable {
         do {
             let resolved = try resolvedSheets(sheets + active, resources: resources)
             let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
-            let builder = SceneBuilder(document: self, cascade: cascade, viewport: size, inherited: inherited, text: text, resources: resources)
+            let builder = SceneBuilder(document: self, cascade: cascade, viewport: size, inherited: inherited,
+                                       text: text, resources: resources, hasSheets: !resolved.isEmpty)
             return try builder.build()
         } catch CSSError.limitExceeded { throw SVGError.limitExceeded }
         catch ResourceError.limitExceeded { throw SVGError.limitExceeded }

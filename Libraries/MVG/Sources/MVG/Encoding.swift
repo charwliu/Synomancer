@@ -84,7 +84,8 @@ struct Encoding {
         self.wide = wide
         if wide { _ = try colorWord(scene.background) }
         var depth = 0
-        for draw in scene.draws {
+        for (index, draw) in scene.draws.enumerated() {
+            if index.isMultiple(of: 1024) { try Task.checkCancellation() }
             if case .end = draw.operation {
                 guard depth > 0 else { throw VectorError.invalidClip }
                 tags.append(0x10)
@@ -180,31 +181,48 @@ struct Encoding {
             tangent = nil
             last = origin
         }
+        func append(_ p: Point) {
+            points.append(p.x.bitPattern)
+            points.append(p.y.bitPattern)
+        }
+        func begin(_ direction: Point, _ tag: UInt8) throws {
+            guard let first else { throw VectorError.invalidGeometry }
+            if tangent == nil {
+                append(first)
+                tangent = direction
+            }
+            tags.append(tag)
+        }
         for command in path.commands {
-            let segment: [Point]
             switch command {
             case .move(let p):
                 finish(closed: false)
                 guard p.valid else { throw VectorError.invalidGeometry }
                 first = p
                 last = p
-                continue
-            case .close:
-                finish(closed: true)
-                continue
-            case .line(let p): segment = [p]
-            case .quad(let c, let p): segment = [c, p]
-            case .cubic(let c, let d, let p): segment = [c, d, p]
+            case .close: finish(closed: true)
+            case .line(let p):
+                guard first != nil, p.valid else { throw VectorError.invalidGeometry }
+                if p == last { continue }
+                try begin(p, 9)
+                append(p)
+                last = p
+            case .quad(let c, let p):
+                guard first != nil, c.valid, p.valid else { throw VectorError.invalidGeometry }
+                if c == last && p == last { continue }
+                try begin(c != last ? c : p, 10)
+                append(c)
+                append(p)
+                last = p
+            case .cubic(let c, let d, let p):
+                guard first != nil, c.valid, d.valid, p.valid else { throw VectorError.invalidGeometry }
+                if c == last && d == last && p == last { continue }
+                try begin(c != last ? c : (d != last ? d : p), 11)
+                append(c)
+                append(d)
+                append(p)
+                last = p
             }
-            guard let first, segment.allSatisfy(\.valid) else { throw VectorError.invalidGeometry }
-            guard let direction = segment.first(where: { $0 != last }) else { continue }
-            if tangent == nil {
-                points += first.words
-                tangent = direction
-            }
-            tags.append(8 | UInt8(segment.count))
-            for p in segment { points += p.words }
-            last = segment[segment.count - 1]
         }
         finish(closed: false)
     }
