@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Only a submitted command can independently free transient bytes. An output
 /// returned to a caller stays pinned even after its command has completed.
@@ -14,15 +15,62 @@ final class ResourcePool: @unchecked Sendable {
         let priority: RenderPriority
         let continuation: CheckedContinuation<Void, Error>
     }
-    let budget: ResourceBudget
+    let budget: MVGBudget
     private let lock = NSLock()
     private var used = Usage()
+    private var cpu = 0, peakCPU = 0
+
+    var snapshot: MVGUsage {
+        lock.withLock {
+            MVGUsage(cpuBytes: cpu, gpuBytes: used.resident, peakCPUBytes: peakCPU,
+                     peakGPUBytes: used.peak, inFlight: used.inFlight)
+        }
+    }
+
+    // Multiple placements and prepared tiles can share one converted bitmap.
+    private var imageUsers = [ObjectIdentifier: Int]()
+
+    func retainCPU(_ bytes: Int, images: [ObjectIdentifier: CGImage] = [:], staging: Int = 0) throws -> CPULease {
+        guard bytes >= 0, staging >= 0, bytes <= budget.cpuBytes - staging else {
+            throw MVGError.capacityExceeded
+        }
+        var total = bytes + staging
+        for image in images.values {
+            guard image.height > 0, image.bytesPerRow <= (budget.cpuBytes - total) / image.height
+            else { throw MVGError.capacityExceeded }
+            total += image.bytesPerRow * image.height
+        }
+        return try lock.withLock {
+            var added = bytes
+            for (key, image) in images where imageUsers[key] == nil {
+                added += image.bytesPerRow * image.height
+            }
+            guard added <= budget.cpuBytes - cpu else { throw MVGError.busy }
+            for key in images.keys { imageUsers[key, default: 0] += 1 }
+            cpu += added
+            peakCPU = max(peakCPU, cpu)
+            return CPULease(pool: self, bytes: bytes, images: images)
+        }
+    }
+
+    fileprivate func releaseCPU(_ bytes: Int, images: [ObjectIdentifier: CGImage]) {
+        lock.withLock {
+            cpu -= bytes
+            for (key, image) in images {
+                if imageUsers[key] == 1 {
+                    imageUsers.removeValue(forKey: key)
+                    cpu -= image.bytesPerRow * image.height
+                } else { imageUsers[key]? -= 1 }
+            }
+        }
+    }
+
     private var waiting = [Waiter]()
     var usage: Usage { lock.withLock { used } }
     var waiterCount: Int { lock.withLock { waiting.count } }
 
-    init(_ budget: ResourceBudget) throws {
-        guard budget.maxInFlight > 0, budget.residentBytes > 0, budget.maxRetries >= 0 else {
+    init(_ budget: MVGBudget) throws {
+        guard budget.inFlight > 0, budget.gpuBytes > 0, budget.maxRetries >= 0 else {
             throw MVGError.invalidState
         }
         self.budget = budget
@@ -38,7 +86,7 @@ final class ResourcePool: @unchecked Sendable {
             used.peak = max(used.peak, used.resident)
             return true
         case .wait: return false
-        case .resourceBusy: throw MVGError.resourceBusy
+        case .resourceBusy: throw MVGError.busy
         case .capacityExceeded: throw MVGError.capacityExceeded
         }
     }
@@ -51,61 +99,81 @@ final class ResourcePool: @unchecked Sendable {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                lock.withLock {
-                    do {
+                do {
+                    let admitted = try lock.withLock {
                         try Task.checkCancellation()
-                        if try reserve(bytes, external: false) { continuation.resume(); return }
+                        if try reserve(bytes, external: false) { return true }
                         let position = waiting.firstIndex { $0.priority.rawValue < priority.rawValue } ?? waiting.count
                         waiting.insert(.init(id: id, bytes: bytes, priority: priority, continuation: continuation),
                                        at: position)
-                    } catch { continuation.resume(throwing: error) }
-                }
+                        return false
+                    }
+                    if admitted { continuation.resume() }
+                } catch { continuation.resume(throwing: error) }
             }
         } onCancel: {
-            self.lock.withLock {
-                if let index = self.waiting.firstIndex(where: { $0.id == id }) {
-                    self.waiting.remove(at: index).continuation.resume(throwing: CancellationError())
-                }
+            let waiter = self.lock.withLock {
+                self.waiting.firstIndex(where: { $0.id == id }).map { self.waiting.remove(at: $0) }
             }
+            waiter?.continuation.resume(throwing: CancellationError())
         }
     }
 
-    private func drain() {
-        waiting.removeAll { waiter in
-            do {
-                guard try reserve(waiter.bytes, external: false) else { return false }
-                waiter.continuation.resume()
-            } catch { waiter.continuation.resume(throwing: error) }
-            return true
+    private func update(_ change: () -> Void) {
+        var ready = [(Waiter, Result<Void, Error>)]()
+        lock.withLock {
+            change()
+            waiting.removeAll { waiter in
+                do {
+                    guard try reserve(waiter.bytes, external: false) else { return false }
+                    ready.append((waiter, .success(())))
+                } catch { ready.append((waiter, .failure(error))) }
+                return true
+            }
         }
+        for (waiter, result) in ready { waiter.continuation.resume(with: result) }
     }
 
     // Every ticket on one command buffer changes state together. Reevaluate
     // waiters only after the entire buffer has transitioned.
     func submitted(_ temporary: Int, count: Int = 1) {
-        lock.withLock {
+        update {
             used.pinned -= temporary
             used.transient += temporary
             used.submitted += count
-            drain()
         }
     }
 
     func finish(_ bytes: Int, submitted: Bool, count: Int = 1) {
-        lock.withLock {
+        update {
             if submitted {
                 used.submitted -= count
                 used.transient -= bytes
             } else { used.pinned -= bytes }
             used.inFlight -= count
-            drain()
         }
     }
 
     func releasePinned(_ bytes: Int) {
-        lock.withLock {
+        update {
             used.pinned -= bytes
-            drain()
         }
     }
+}
+
+/// The last reference releases the charge, including after an LRU eviction.
+final class CPULease: Sendable {
+    private let pool: ResourcePool
+    private let bytes: Int
+    private let images: [ObjectIdentifier: CGImage]
+    fileprivate init(pool: ResourcePool, bytes: Int, images: [ObjectIdentifier: CGImage]) {
+        self.images = images
+        self.pool = pool
+        self.bytes = bytes
+    }
+    deinit { pool.releaseCPU(bytes, images: images) }
+}
+
+extension Array {
+    var storageBytes: Int { capacity * MemoryLayout<Element>.stride }
 }

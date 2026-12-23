@@ -28,17 +28,25 @@ func resolveOutlines(_ commands: [Command]) throws -> [GlyphKey: RecordedPath] {
 /// Compiled sublists retain their own resource domains. Repeated placements
 /// share the same plan without flattening a potentially exponential tree.
 final class PagePlan: Sendable {
+    private let lease: CPULease
     let id: UUID
+    let commandCount: Int
     let spatial: SpatialIndex
     let bounds: Rect2D
     let recording: Recording
     let children: [UUID: PagePlan]
     let outlines: [GlyphKey: RecordedPath]
 
-    init(list: DisplayList, recording: Recording, children: [UUID: PagePlan],
+    init(pool: ResourcePool, list: DisplayList, recording: Recording, children: [UUID: PagePlan],
          outlines: [GlyphKey: RecordedPath]) throws {
         id = list.id
+        commandCount = list.commandCount
         spatial = try SpatialIndex(bounds: list.bounds, commands: recording.commands, outlines: outlines)
+        var bytes = MemoryLayout<SpatialIndex>.stride + spatial.storageBytes
+        bytes += children.capacity * MemoryLayout<(UUID, PagePlan)>.stride
+        bytes += outlines.capacity * MemoryLayout<(GlyphKey, RecordedPath)>.stride
+        for path in outlines.values { bytes += path.path.storageBytes }
+        lease = try pool.retainCPU(bytes)
         self.bounds = list.bounds
         self.recording = recording
         self.children = children
@@ -47,6 +55,13 @@ final class PagePlan: Sendable {
 }
 
 struct Compiler {
+    let pool: ResourcePool
+    init(pool: ResourcePool) { self.pool = pool }
+    mutating func trim() {
+        cache.removeAll()
+        recent.removeAll()
+    }
+
     private var cache: [UUID: PagePlan] = [:]
     private var recent: [UUID] = []
     private(set) var compilationCount = 0
@@ -75,6 +90,9 @@ struct Compiler {
         guard let recording = list.storage as? Recording, visiting.insert(list.id).inserted
         else { throw MVGError.invalidResource }
         defer { visiting.remove(list.id) }
+        // Reject impossible index budgets before walking glyphs or expanding outlines.
+        guard recording.commands.count <= pool.budget.cpuBytes / (2 * MemoryLayout<Int>.stride),
+              pool.budget.cpuBytes >= MemoryLayout<SpatialIndex>.stride else { throw MVGError.capacityExceeded }
         var children = [UUID: PagePlan]()
         let outlines = try resolveOutlines(recording.commands)
         for command in recording.commands {
@@ -89,7 +107,7 @@ struct Compiler {
             }
         }
         try Task.checkCancellation()
-        let plan = try PagePlan(list: list, recording: recording, children: children, outlines: outlines)
+        let plan = try PagePlan(pool: pool, list: list, recording: recording, children: children, outlines: outlines)
         local[list.id] = plan
         compilationCount += 1
         if recent.count >= 16 { cache.removeValue(forKey: recent.removeFirst()) }

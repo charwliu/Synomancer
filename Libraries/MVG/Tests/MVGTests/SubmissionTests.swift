@@ -105,7 +105,7 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
 
     func testOverflowAndRetry() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let renderer = try MVGRenderer(device: device, budget: .init(residentBytes: 128 << 20, maxInFlight: 1, maxRetries: 5))
+        let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 128 << 20, inFlight: 1, maxRetries: 5))
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let list = try makeList(256, count: 50)
         let compiled = try await renderer.compile(list)
@@ -129,7 +129,7 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(pixels(output)[256 * 128 + 128], 0xffffffff)
         let managed = try await MVGRenderer(device: device).renderOutput(list, options: options(256))
         XCTAssertTrue(pixels(output) == pixels(managed.texture))
-        let noRetry = try MVGRenderer(device: device, budget: .init(residentBytes: 128 << 20, maxInFlight: 1, maxRetries: 0))
+        let noRetry = try MVGRenderer(device: device, budget: .init(gpuBytes: 128 << 20, inFlight: 1, maxRetries: 0))
         await expect(.capacityExceeded) { _ = try await noRetry.render(list, options: options(256)) }
         XCTAssertEqual(noRetry.backend.pool.usage.resident, 0)
     }
@@ -141,24 +141,24 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
         let scene = try await probe.prepare(probe.compile(list), options: options())
         let plan = try XCTUnwrap(scene.storage as? PreparedWork).plan
         let size = try AllocationPlan(plan, device: device, growth: 1, external: false)
-        let renderer = try MVGRenderer(device: device, budget: .init(residentBytes: size.bytes, maxInFlight: 1, maxRetries: 0))
+        let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: size.bytes, inFlight: 1, maxRetries: 0))
         let pool = renderer.backend.pool
-        var held: RenderedTile? = try await renderer.render(list, options: options())
+        var held: RasterTile? = try await renderer.render(list, options: options())
         let measured = try target(device).allocatedSize
         XCTAssertEqual(pool.usage.pinned, measured > 0 ? measured : size.outputBytes)
         XCTAssertGreaterThan(pool.usage.pinned, 0)
-        await expect(.resourceBusy) { _ = try await renderer.render(list, options: options()) }
+        await expect(.busy) { _ = try await renderer.render(list, options: options()) }
         XCTAssertNotNil(held)
         held = nil
         XCTAssertEqual(pool.usage.resident, 0)
         let command = try XCTUnwrap(device.makeCommandQueue()?.makeCommandBuffer())
         let ticket = try renderer.encode(scene, into: target(device), commandBuffer: command)
-        await expect(.resourceBusy) { _ = try await renderer.render(list, options: options()) }
+        await expect(.busy) { _ = try await renderer.render(list, options: options()) }
         XCTAssertThrowsError(try renderer.encode(scene, into: target(device), commandBuffer: command))
         try ticket.abandon()
         XCTAssertEqual(pool.usage.resident, 0)
         XCTAssertLessThanOrEqual(pool.usage.peak, size.bytes)
-        let small = try MVGRenderer(device: device, budget: .init(residentBytes: 1, maxInFlight: 1, maxRetries: 0))
+        let small = try MVGRenderer(device: device, budget: .init(gpuBytes: 1, inFlight: 1, maxRetries: 0))
         await expect(.capacityExceeded) { _ = try await small.render(list, options: options()) }
         XCTAssertEqual(small.backend.pool.usage.peak, 0)
     }
@@ -213,7 +213,7 @@ extension SubmissionTests {
     }
 
     func testSharedBufferReleasesAllSlotsBeforeWakingWaiters() async throws {
-        let pool = try ResourcePool(.init(residentBytes: 100, maxInFlight: 2, maxRetries: 0))
+        let pool = try ResourcePool(.init(gpuBytes: 100, inFlight: 2, maxRetries: 0))
         try pool.external(35)
         try pool.external(35)
         pool.submitted(70, count: 2)
@@ -231,7 +231,7 @@ extension SubmissionTests {
     }
 
     func testPriorityQueueAndCancellation() async throws {
-        let pool = try ResourcePool(.init(residentBytes: 100, maxInFlight: 1, maxRetries: 0))
+        let pool = try ResourcePool(.init(gpuBytes: 100, inFlight: 1, maxRetries: 0))
         try pool.external(70)
         pool.submitted(70)
         let low = Task { try await pool.acquire(40, priority: .prefetch) }
@@ -246,14 +246,14 @@ extension SubmissionTests {
         pool.finish(70, submitted: true)
         try await high.value
         XCTAssertEqual(pool.usage.pinned, 50)
-        await expect(.resourceBusy) { try await low.value }
+        await expect(.busy) { try await low.value }
         pool.finish(50, submitted: false)
         XCTAssertEqual(pool.usage.resident, 0)
     }
 
     func testThreeSlotsAndThousandEncodes() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let budget = ResourceBudget(residentBytes: 32 << 20, maxInFlight: 3, maxRetries: 1)
+        let budget = MVGBudget(gpuBytes: 32 << 20, inFlight: 3, maxRetries: 1)
         let renderer = try MVGRenderer(device: device, budget: budget)
         let queues = try (0..<2).map { _ in try XCTUnwrap(device.makeCommandQueue()) }
         let outputs = try (0..<3).map { _ in try target(device) }
@@ -280,7 +280,7 @@ extension SubmissionTests {
             XCTAssertEqual(pool.usage.inFlight, 0)
             XCTAssertEqual(pool.usage.resident, 0)
         }
-        XCTAssertLessThanOrEqual(pool.usage.peak, budget.residentBytes)
+        XCTAssertLessThanOrEqual(pool.usage.peak, budget.gpuBytes)
         print("MVG 1000 encodes, peak reserved bytes", pool.usage.peak)
     }
 }
@@ -288,7 +288,7 @@ extension SubmissionTests {
 extension SubmissionTests {
     func testSubmittedLeaseSurvivesWaiterCancellation() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let renderer = try MVGRenderer(device: device, budget: .init(residentBytes: 8 << 20, maxInFlight: 1, maxRetries: 0))
+        let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 8 << 20, inFlight: 1, maxRetries: 0))
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let list = try makeList()
         let prepared = try await renderer.prepare(renderer.compile(list), options: options())
@@ -348,5 +348,274 @@ extension SubmissionTests {
                 XCTAssertTrue(pixels(result) == pixels(reference.texture), "Coverage changed at \(scale)x, \(aa)")
             }
         }
+    }
+}
+
+extension SubmissionTests {
+    func testRequestValidationAndOwnership() async throws {
+        XCTAssertThrowsError(try MVGBudget(cpuBytes: 0, gpuBytes: 1, inFlight: 1))
+        XCTAssertThrowsError(try MVGBudget(cpuBytes: 1, gpuBytes: 0, inFlight: 1))
+        XCTAssertThrowsError(try MVGBudget(cpuBytes: 1, gpuBytes: 1, inFlight: 0))
+        XCTAssertThrowsError(try PixelRegion(x: .max, y: 0, width: 1, height: 1))
+        XCTAssertThrowsError(try PixelRegion(x: 0, y: 0, width: 1, height: 0))
+        let area = try PixelRegion(x: -16, y: 0, width: 32, height: 32)
+        XCTAssertThrowsError(try RenderRequest(pageToPixels: .init(scaleX: 0, y: 1), region: area))
+        let request = try RenderRequest(pageToPixels: .identity, region: area)
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device)
+        let scene = try await renderer.compile(makeList())
+        XCTAssertEqual(try scene.intersecting(scene.bounds), [0])
+        XCTAssertEqual(try scene.intersecting(.init(x: 40, y: 40, width: 2, height: 2)), [])
+        let prepared = try await renderer.prepare(scene, request: request)
+        let other = try MVGRenderer(device: device)
+        await expect(.deviceMismatch) { _ = try await other.submit(prepared) }
+        await expect(.invalidTarget) { _ = try await renderer.submit(prepared, target: target(device)) }
+        let tile = try await renderer.render(scene, request: request)
+        XCTAssertEqual(tile.region, area)
+        XCTAssertEqual(tile.texture.pixelFormat, .bgra8Unorm)
+        let data = pixels(tile.texture)
+        XCTAssertEqual(data[8 * 32 + 4], 0)
+        XCTAssertEqual(data[8 * 32 + 24], 0xffffffff)
+    }
+
+    func testSharedTicketAndOutputLifetime() async throws {
+        let renderer = try MVGRenderer()
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 0, y: 0, width: 32, height: 32))
+        var retained: (any MTLTexture)?
+        do {
+            let scene = try await renderer.compile(makeList())
+            let before = await renderer.usage()
+            _ = try await renderer.compile(makeList())
+            let prepared = try await renderer.prepare(scene, request: request)
+            let ticket = try await renderer.submit(prepared)
+            async let first = ticket.result()
+            async let second = ticket.result()
+            let (a, b) = try await (first, second)
+            XCTAssertTrue(a.texture === b.texture)
+            ticket.cancel()
+            let again = try await ticket.result()
+            XCTAssertTrue(again.texture === a.texture)
+            retained = again.texture
+            await renderer.trim()
+            let live = await renderer.usage()
+            XCTAssertGreaterThan(live.cpuBytes, 0)
+            XCTAssertGreaterThan(before.cpuBytes, 0)
+            XCTAssertGreaterThan(live.gpuBytes, 0)
+            XCTAssertEqual(live.inFlight, 0)
+            XCTAssertGreaterThan(live.peakGPUBytes, live.gpuBytes)
+            _ = try await renderer.submit(prepared).result()
+        }
+        await renderer.trim()
+        let pinned = await renderer.usage()
+        XCTAssertGreaterThan(pinned.gpuBytes, 0)
+        XCTAssertEqual(pixels(try XCTUnwrap(retained))[0], 0xffffffff)
+        retained = nil
+        for _ in 0..<100 {
+            let u = await renderer.usage()
+            if u.gpuBytes == 0 && u.cpuBytes == 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let end = await renderer.usage()
+        XCTAssertEqual(end.cpuBytes, 0)
+        XCTAssertEqual(end.gpuBytes, 0)
+        XCTAssertEqual(end.peakCPUBytes, pinned.peakCPUBytes)
+        XCTAssertEqual(end.peakGPUBytes, pinned.peakGPUBytes)
+    }
+
+    func testWaiterCancellationIsIndependent() async throws {
+        let ticket = RenderTicket()
+        let waiter = Task { try await ticket.result() }
+        let other = Task { try await ticket.result() }
+        await Task.yield()
+        waiter.cancel()
+        do { _ = try await waiter.value; XCTFail("cancelled waiter succeeded") }
+        catch is CancellationError {}
+        ticket.finish(.failure(MVGError.gpuFailure))
+        ticket.cancel()
+        await expect(.gpuFailure) { _ = try await other.value }
+        await expect(.gpuFailure) { _ = try await ticket.result() }
+        let cancelled = RenderTicket()
+        cancelled.cancel()
+        cancelled.cancel()
+        cancelled.finish(.failure(MVGError.gpuFailure))
+        do { _ = try await cancelled.result(); XCTFail("cancelled ticket succeeded") }
+        catch is CancellationError {}
+    }
+
+    func testCPUAndGPULimits() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let cpu = try MVGRenderer(device: device, budget: .init(cpuBytes: 1, gpuBytes: 16 << 20, inFlight: 1))
+        await expect(.capacityExceeded) { _ = try await cpu.compile(makeList()) }
+        let usage = await cpu.usage()
+        XCTAssertEqual(usage.cpuBytes, 0)
+        let renderer = try MVGRenderer(device: device, budget: .init(cpuBytes: 1 << 20, gpuBytes: 1, inFlight: 1))
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 0, y: 0, width: 32, height: 32))
+        let scene = try await renderer.compile(makeList())
+        let prepared = try await renderer.prepare(scene, request: request)
+        await expect(.capacityExceeded) { _ = try await renderer.submit(prepared) }
+        let failed = await renderer.usage()
+        XCTAssertEqual(failed.inFlight, 0)
+        XCTAssertEqual(failed.gpuBytes, 0)
+        XCTAssertGreaterThan(failed.cpuBytes, 0)
+    }
+
+    func testOwnedRetryAndHostTarget() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device)
+        let scene = try await renderer.compile(makeList(256, count: 50))
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 0, y: 0, width: 256, height: 256))
+        let prepared = try await renderer.prepare(scene, request: request)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 256,
+                                                                  height: 256, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .renderTarget
+        let output = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let result = try await renderer.submit(prepared, target: output).result()
+        XCTAssertTrue(result.texture === output)
+        XCTAssertEqual(pixels(output)[128 * 256 + 128], 0xffffffff)
+        XCTAssertGreaterThan(prepared.work.hint.value, 1)
+        let usage = await renderer.usage()
+        XCTAssertEqual(usage.gpuBytes, 0)
+        XCTAssertEqual(usage.inFlight, 0)
+    }
+
+    func testFourSamplesAndOutputSpaces() async throws {
+        let renderer = try MVGRenderer()
+        let bounds = Rect2D(x: 0, y: 0, width: 32, height: 32)
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        try recorder.fill(Rect2D(x: 0.25, y: 0, width: 30, height: 32).mvgPath,
+                          paint: .solid(.init(1, 0, 0, 0.5)), rule: .nonZero)
+        let compiled = try await renderer.compile(recorder.finish())
+        let area = try PixelRegion(x: 0, y: 0, width: 32, height: 32)
+        let tile = try await renderer.render(compiled, request: .init(pageToPixels: .identity, region: area, sampling: .msaa4))
+        let data = pixels(tile.texture)
+        XCTAssertEqual(Int(data[128] >> 24), 96, accuracy: 1)
+        XCTAssertEqual(Int((data[129] >> 16) & 255), 128, accuracy: 1)
+        XCTAssertEqual(data[129] & 255, 0)
+        for p3 in [false, true] {
+            let request = try RenderRequest(pageToPixels: .identity, region: area, output: p3 ? .displayP3 : .linearSRGB)
+            let result = try await renderer.render(compiled, request: request)
+            XCTAssertEqual(result.texture.pixelFormat, .rgba16Float)
+            var values = [Float16](repeating: 0, count: 4)
+            values.withUnsafeMutableBytes {
+                result.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(4, 4, 1, 1), mipmapLevel: 0)
+            }
+            XCTAssertEqual(Float(values[0]), p3 ? 0.459 : 0.5, accuracy: 0.005)
+            XCTAssertEqual(Float(values[1]), p3 ? 0.100 : 0, accuracy: 0.005)
+            XCTAssertEqual(Float(values[3]), 0.5, accuracy: 0.005)
+        }
+    }
+}
+
+extension SubmissionTests {
+    func testPublicSubmissionStressAndTrim() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 3)
+        let renderer = try MVGRenderer(device: device, budget: budget)
+        do {
+            let list = try makeList()
+            let scene = try await renderer.compile(list)
+            let cold = await renderer.usage()
+            _ = try await renderer.compile(list)
+            let warm = await renderer.usage()
+            XCTAssertEqual(cold.cpuBytes, warm.cpuBytes)
+            let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 0, y: 0, width: 32, height: 32))
+            let prepared = try await renderer.prepare(scene, request: request)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for lane in 0..<3 {
+                    group.addTask {
+                        for index in stride(from: lane, to: 1000, by: 3) {
+                            let ticket = try await renderer.submit(prepared)
+                            if index == 0 { await renderer.trim() }
+                            if index % 17 == 0 { ticket.cancel() }
+                            do {
+                                let result = try await ticket.result()
+                                XCTAssertEqual(pixels(result.texture)[0], 0xffffffff)
+                            } catch is CancellationError { XCTAssertEqual(index % 17, 0) }
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+        await renderer.trim()
+        for _ in 0..<200 {
+            let usage = await renderer.usage()
+            if usage.inFlight == 0 && usage.cpuBytes == 0 && usage.gpuBytes == 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let end = await renderer.usage()
+        XCTAssertEqual(end.cpuBytes, 0)
+        XCTAssertEqual(end.gpuBytes, 0)
+        XCTAssertEqual(end.inFlight, 0)
+        XCTAssertLessThanOrEqual(end.peakCPUBytes, budget.cpuBytes)
+        XCTAssertLessThanOrEqual(end.peakGPUBytes, budget.gpuBytes)
+        print("MVG 1000 ticket submissions", end)
+    }
+
+    func testIntersectingUsesOriginalCommandIndices() async throws {
+        let bounds = Rect2D(x: 0, y: 0, width: 64, height: 64)
+        let left = Rect2D(x: 0, y: 0, width: 16, height: 16)
+        let right = Rect2D(x: 32, y: 0, width: 16, height: 16)
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        try recorder.clip(bounds.mvgPath, rule: .nonZero)
+        try recorder.beginLayer(.init(bounds: left, opacity: 1, mask: .alpha(photo)))
+        for _ in 0..<3 { try recorder.fill(left.mvgPath, paint: .solid(.white), rule: .nonZero) }
+        try recorder.endLayer()
+        try recorder.fill(right.mvgPath, paint: .solid(.white), rule: .nonZero)
+        let scene = try await MVGRenderer().compile(recorder.finish())
+        XCTAssertEqual(try scene.intersecting(right), [0, 6])
+        XCTAssertEqual(try scene.intersecting(left), [0, 1, 2, 3, 4, 5])
+    }
+}
+
+extension SubmissionTests {
+    func testSharedBitmapChargesAndStagingAdmission() throws {
+        let resources = try testResources()
+        let image = try resources.image(photo).mvgImage()
+        let images = [ObjectIdentifier(image): image]
+        let bytes = image.bytesPerRow * image.height
+        let pool = try ResourcePool(.init(cpuBytes: bytes + 32, gpuBytes: 1, inFlight: 1))
+        XCTAssertThrowsError(try pool.retainCPU(16, images: images, staging: 17)) {
+            XCTAssertEqual($0 as? MVGError, .capacityExceeded)
+        }
+        do {
+            let first = try pool.retainCPU(16, images: images)
+            let second = try pool.retainCPU(16, images: images)
+            try withExtendedLifetime((first, second)) {
+                XCTAssertEqual(pool.snapshot.cpuBytes, bytes + 32)
+                XCTAssertThrowsError(try pool.retainCPU(1)) { XCTAssertEqual($0 as? MVGError, .busy) }
+            }
+        }
+        XCTAssertEqual(pool.snapshot.cpuBytes, 0)
+        XCTAssertEqual(pool.snapshot.peakCPUBytes, bytes + 32)
+    }
+}
+
+extension SubmissionTests {
+    func testAdmissionDistinguishesBusyAndPermanentLimits() throws {
+        let budget = try MVGBudget(cpuBytes: 100, gpuBytes: 100, inFlight: 2)
+        func expect(_ result: MVGAdmission, _ required: Int, pinned: Int = 0, transient: Int = 0,
+                    active: Int = 0, submitted: Int = 0, external: Bool = false) throws {
+            let actual = try budget.admission(requiredBytes: required, pinnedBytes: pinned,
+                                              transientBytes: transient, inFlight: active,
+                                              submitted: submitted, external: external)
+            XCTAssertEqual(actual, result)
+        }
+        try expect(.capacityExceeded, Int.max)
+        try expect(.resourceBusy, 40, pinned: 70)
+        try expect(.resourceBusy, 40, pinned: 70, transient: 30, active: 1, submitted: 1)
+        try expect(.wait, 30, pinned: 70, transient: 30, active: 1, submitted: 1)
+        try expect(.admit, 30, pinned: 70)
+        try expect(.admit, 40)
+        try expect(.wait, 40, transient: 70, active: 1, submitted: 1)
+        try expect(.resourceBusy, 40, transient: 70, active: 1, submitted: 1, external: true)
+        try expect(.resourceBusy, 1, active: 2)
+        try expect(.wait, 1, active: 2, submitted: 1)
+        try expect(.resourceBusy, 1, active: 2, submitted: 1, external: true)
+        do {
+            try expect(.admit, 1, pinned: 1, transient: Int.max, active: 1, submitted: 1)
+            XCTFail("Invalid accounting accepted")
+        } catch MVGError.invalidState {}
     }
 }

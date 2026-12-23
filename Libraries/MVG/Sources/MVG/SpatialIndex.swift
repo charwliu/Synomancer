@@ -125,6 +125,11 @@ struct SpatialIndex: Sendable {
         return nodes.count - 1
     }
 
+    var storageBytes: Int {
+        let tree = nodes.storageBytes + leaves.storageBytes + parents.storageBytes
+        return tree + textGroups.storageBytes + bitmapRuns.storageBytes + ends.capacity * 2 * MemoryLayout<Int>.stride
+    }
+
     func query(_ rect: Rect2D, nativeBitmap: Bool) throws -> ReplaySelection {
         var chosen = Set<Int>()
         var glyphs = [Int: [Int]]()

@@ -14,6 +14,20 @@ struct Pipelines {
     private var glyphLibrary: MTLLibrary?
     private var glyphPipeline: MTLRenderPipelineState?
 
+    private var outputs = [MTLPixelFormat: MTLRenderPipelineState]()
+
+    mutating func outputState(_ format: MTLPixelFormat) throws -> MTLRenderPipelineState {
+        if let cached = outputs[format] { return cached }
+        guard let library = glyphLibrary else { throw VectorError.missingKernel("tile_fragment") }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: "tile_vertex")
+        d.fragmentFunction = library.makeFunction(name: "tile_fragment")
+        d.colorAttachments[0].pixelFormat = format
+        let state = try library.device.makeRenderPipelineState(descriptor: d)
+        outputs[format] = state
+        return state
+    }
+
     mutating func atlasState() throws -> MTLRenderPipelineState {
         if let state = glyphPipeline { return state }
         guard let library = glyphLibrary else { throw VectorError.missingKernel("glyph_atlas") }

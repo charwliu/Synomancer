@@ -1,18 +1,32 @@
+import CoreGraphics
 import Dispatch
+import ObjectiveC
 import Metal
 
 // Metal's shared texture becomes immutable once the completed render is published.
-// It is only exposed through a synchronous encoder binding.
+// Host code must not write to a published texture.
 final class PageOutput: @unchecked Sendable {
     let texture: any MTLTexture
-    private let pool: ResourcePool
-    private let bytes: Int
+    private final class Charge {
+        let pool: ResourcePool
+        let bytes: Int
+        init(_ pool: ResourcePool, _ bytes: Int) { self.pool = pool; self.bytes = bytes }
+        deinit { pool.releasePinned(bytes) }
+    }
+    nonisolated(unsafe) private static var key: UInt8 = 0
+    private let charge: Charge
     init(_ texture: any MTLTexture, pool: ResourcePool, bytes: Int) {
         self.texture = texture
-        self.pool = pool
-        self.bytes = bytes
+        charge = Charge(pool, bytes)
     }
-    deinit { pool.releasePinned(bytes) }
+
+    // A client may keep the texture or bind it on another command buffer
+    // after releasing the tile. Charge it until Metal releases the last reference.
+    func publish() {
+        if charge.bytes > 0 {
+            objc_setAssociatedObject(texture, &Self.key, charge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+    }
 
     func bind(_ encoder: any MTLRenderCommandEncoder, index: Int) throws {
         guard encoder.device.registryID == texture.device.registryID else { throw MVGError.deviceMismatch }
@@ -23,11 +37,11 @@ final class PageOutput: @unchecked Sendable {
 
 /// CPU preparation is serialized. GPU completion suspends the task, leaving
 /// the actor available for other windows and tiles.
-public actor MVGRenderer: MVGMetalRendering {
+public actor MVGRenderer {
     private nonisolated let queue = DispatchSerialQueue(label: "MVG.prepare")
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-    private var compiler = Compiler()
-    private let atlas = GlyphAtlasCache()
+    private var compiler: Compiler
+    private let atlas: GlyphAtlasCache
     var atlasStats: (hits: Int, misses: Int) { (atlas.hits, atlas.misses) }
     func evictAtlas() { atlas.clear() }
     // Remember overflow feedback when a host prepares the same tile again.
@@ -45,51 +59,81 @@ public actor MVGRenderer: MVGMetalRendering {
 
     public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
         guard let device else { throw MVGError.deviceMismatch }
-        try self.init(device: device, budget: .init(residentBytes: 512 << 20, maxInFlight: 3, maxRetries: 6))
+        try self.init(device: device, budget: .init(gpuBytes: 512 << 20, inFlight: 3, maxRetries: 6))
     }
 
-    public init(device: any MTLDevice, budget: ResourceBudget) throws {
-        backend = try MetalSubmission(device: device, budget: budget)
+    public init(device: any MTLDevice, budget: MVGBudget) throws {
+        let metal = try MetalSubmission(device: device, budget: budget)
+        backend = metal
+        compiler = Compiler(pool: metal.pool)
+        atlas = GlyphAtlasCache(pool: metal.pool)
     }
 
     public func compile(_ list: DisplayList) async throws -> CompiledScene {
-        try compiler.compile(list)
+        do { return try compiler.compile(list) }
+        catch MVGError.busy {
+            trim()
+            return try compiler.compile(list)
+        }
     }
 
-    private func build(_ scene: CompiledScene, options: RenderOptions, indexed: Bool?) throws -> PreparedWork {
+    public func usage() -> MVGUsage { backend.pool.snapshot }
+
+    public func trim() {
+        backend.trim()
+        compiler.trim()
+        atlas.clear()
+        hints.removeAll()
+    }
+
+    func build(_ scene: CompiledScene, options: RenderOptions, indexed: Bool?) throws -> PreparedWork {
         try Task.checkCancellation()
         try options.validatePage()
         guard let page = scene.storage as? PagePlan else { throw MVGError.invalidResource }
+        guard backend.pool.budget.cpuBytes >= MemoryLayout<RasterPlan>.stride + 1024 else {
+            throw MVGError.capacityExceeded
+        }
         let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas)
+        let bytes = plan.storageBytes
+        var images = [ObjectIdentifier: CGImage]()
+        for surface in plan.surfaces {
+            if let image = surface.upload?.image { images[ObjectIdentifier(image)] = image }
+        }
+        let lease: CPULease
+        do { lease = try backend.pool.retainCPU(bytes, images: images, staging: plan.uploadBytes) }
+        catch MVGError.busy {
+            trim()
+            lease = try backend.pool.retainCPU(bytes, images: images, staging: plan.uploadBytes)
+        }
         try backend.warm(plan)
         try Task.checkCancellation()
         let m = options.pageToPixels
         let key = Key(id: scene.listID, sample: options.sample, matrix: [m.a, m.b, m.c, m.d, m.tx, m.ty],
                       coverage: options.antialiasing, text: options.textRasterization)
-        if let hint = hints[key] { return PreparedWork(plan, hint: hint) }
+        if let hint = hints[key] { return PreparedWork(plan, hint: hint, lease: lease) }
         if hints.count >= 128, let old = hints.keys.first { hints.removeValue(forKey: old) }
         let hint = GrowthHint()
         hints[key] = hint
-        return PreparedWork(plan, hint: hint)
+        return PreparedWork(plan, hint: hint, lease: lease)
     }
 
-    public func prepare(_ scene: CompiledScene, options: RenderOptions) async throws -> PreparedScene {
+    func prepare(_ scene: CompiledScene, options: RenderOptions) async throws -> RasterPreparation {
         do {
             let work = try build(scene, options: options, indexed: nil)
-            return PreparedScene(listID: scene.listID, options: options, sample: options.sample,
+            return RasterPreparation(listID: scene.listID, options: options, sample: options.sample,
                                  deviceID: backend.device.registryID, storage: work)
         } catch { throw MVGError.convert(error) }
     }
 
-    public nonisolated func encode(_ scene: PreparedScene, into texture: any MTLTexture,
+    nonisolated func encode(_ scene: RasterPreparation, into texture: any MTLTexture,
                                    commandBuffer: any MTLCommandBuffer) throws -> EncodedRender {
         do { return try backend.external(scene, target: texture, command: commandBuffer) }
         catch { throw MVGError.convert(error) }
     }
 
-    public func render(_ list: DisplayList, options: RenderOptions) async throws -> RenderedTile {
+    func render(_ list: DisplayList, options: RenderOptions) async throws -> RasterTile {
         let output = try await renderOutput(list, options: options)
-        return RenderedTile(region: options.region, sample: options.sample) { encoder, index in
+        return RasterTile(region: options.region, sample: options.sample) { encoder, index in
             try output.bind(encoder, index: index)
         }
     }

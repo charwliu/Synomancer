@@ -11,6 +11,7 @@
 
 // Sample permutations from mmvg/encoding/mask.h. Use exact intersections
 // instead of quantizing edge slopes and offsets into a mask lookup table.
+constant uchar pattern4[4] = {1, 3, 0, 2};
 constant uchar pattern8[8] = {0, 5, 3, 7, 1, 4, 6, 2};
 constant uchar pattern16[16] = {1, 8, 4, 11, 15, 7, 3, 12, 0, 9, 5, 13, 2, 10, 6, 14};
 
@@ -44,7 +45,7 @@ struct MsaaFiller {
                 // Half-open intervals count shared vertices exactly once.
                 if (y >= lo && y < hi) {
                     const float x = a.x + (y - a.y) * slope;
-                    const uint index = N == 8 ? pattern8[i] : pattern16[i];
+                    const uint index = N == 4 ? pattern4[i] : N == 8 ? pattern8[i] : pattern16[i];
                     const float4 samples = columns + (float(index) + 0.5f) / N;
                     winding[i] += select(int4(0), int4(delta.y > 0 ? -1 : 1), samples >= x);
                 }
@@ -623,6 +624,31 @@ kernel void fine_area(uint3 global_id [[thread_position_in_grid]],
     const auto rb = resolve_bindings(bindings);
     const device Config& config = *rb.config;
     fine_rasterizer<AreaFiller>(global_id,
+                                local_id,
+                                wg_id,
+                                config,
+                                rb.segments,
+                                rb.ptcl,
+                                rb.info,
+                                rb.blend_spill,
+                                output,
+                                gradients,
+                                image_atlas,
+                                external_images);
+}
+
+kernel void fine_msaa4(uint3 global_id [[thread_position_in_grid]],
+                      uint3 local_id [[thread_position_in_threadgroup]],
+                      uint3 wg_id [[threadgroup_position_in_grid]],
+                      device MetalRenderBindings& bindings [[buffer(0)]],
+                      texture2d<float, metal::access::write> output [[texture(0)]],
+                      texture2d<float, metal::access::sample> gradients [[texture(1)]],
+                      texture2d<float, metal::access::sample> image_atlas [[texture(2)]],
+                      array<texture2d<float, metal::access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images
+                          [[texture(3)]]) {
+    const auto rb = resolve_bindings(bindings);
+    const device Config& config = *rb.config;
+    fine_rasterizer<MsaaFiller<4>>(global_id,
                                 local_id,
                                 wg_id,
                                 config,

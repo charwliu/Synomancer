@@ -277,3 +277,27 @@ extension RasterPlan {
         return output
     }
 }
+
+extension RasterPlan {
+    var storageBytes: Int {
+        var bytes = MemoryLayout<Self>.stride + batches.storageBytes + surfaces.storageBytes + atlases.storageBytes
+        for batch in batches {
+            let e = batch.encoding
+            bytes += e.tags.storageBytes + e.points.storageBytes + e.draws.storageBytes + e.data.storageBytes
+            bytes += e.transforms.storageBytes + e.styles.storageBytes + e.ramps.storageBytes + batch.inputs.storageBytes
+        }
+        for atlas in atlases { bytes += atlas.page.pixels.storageBytes + atlas.page.instances.storageBytes }
+        for passes in effects.values {
+            bytes += passes.storageBytes
+            for pass in passes { bytes += pass.values.storageBytes }
+        }
+        return bytes
+    }
+
+    // Uploads run serially. One converted bitmap is live at a time.
+    var uploadBytes: Int {
+        surfaces.reduce(0) { peak, surface in
+            surface.upload == nil ? peak : max(peak, surface.width * surface.height * 4)
+        }
+    }
+}

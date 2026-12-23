@@ -98,6 +98,7 @@ struct Encoding {
         if draws.isEmpty {
             self = try Encoding.backgroundOnly()
         }
+        rampIDs.removeAll() // Only needed while building the palette.
         info = draws.reduce(0) { $0 + Int(($1 >> 6) & 15) }
         guard tags.count <= 1 << 24, draws.count <= 65536 else { throw VectorError.capacityExceeded }
         tags += repeatElement(0, count: (1024 - tags.count % 1024) % 1024)

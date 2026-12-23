@@ -1,0 +1,160 @@
+import Foundation
+import Metal
+
+/// A waiter owns only its continuation. Cancellation of the whole submission
+/// is a separate terminal transition and never frees Metal resources directly.
+final class RenderTicket: MVGTicket, @unchecked Sendable {
+    private typealias Waiter = CheckedContinuation<RenderedTile, Error>
+    private let lock = NSLock()
+    private var terminal: Result<RenderedTile, Error>?
+    private var waiters = [UUID: Waiter]()
+    private var worker: Task<Void, Never>?
+
+    func track(_ task: Task<Void, Never>) {
+        let finished = lock.withLock {
+            if terminal != nil { return true }
+            worker = task
+            return false
+        }
+        if finished { task.cancel() }
+    }
+
+    func finish(_ result: Result<RenderedTile, Error>) {
+        let pending = lock.withLock { () -> ([UUID: Waiter], Task<Void, Never>?) in
+            guard terminal == nil else { return ([:], nil) }
+            terminal = result
+            defer { waiters = [:]; worker = nil }
+            return (waiters, worker)
+        }
+        if case .failure(let error) = result, error is CancellationError { pending.1?.cancel() }
+        for waiter in pending.0.values { waiter.resume(with: result) }
+    }
+
+    func cancel() { finish(.failure(CancellationError())) }
+    deinit { worker?.cancel() }
+
+    func result() async throws -> RenderedTile {
+        let id = UUID()
+        let value = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (waiter: Waiter) in
+                let ready = lock.withLock { () -> Result<RenderedTile, Error>? in
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if let terminal { return terminal }
+                    waiters[id] = waiter
+                    return nil
+                }
+                if let ready { waiter.resume(with: ready) }
+            }
+        } onCancel: {
+            let waiter = self.lock.withLock { self.waiters.removeValue(forKey: id) }
+            waiter?.resume(throwing: CancellationError())
+        }
+        try Task.checkCancellation()
+        return value
+    }
+}
+
+// Metal's protocol lacks Sendable. The host grants exclusive write access
+// through GPU completion. Only the renderer executor encodes into this target.
+private struct Destination: @unchecked Sendable {
+    let texture: (any MTLTexture)?
+}
+
+// Accessed only on the renderer executor. Release failed outputs before
+// requesting another reservation, even if a task still captures this attempt.
+private final class Attempt {
+    let record: Submission
+    var output: PageOutput?
+    let growth: Int
+    init(record: Submission, output: PageOutput, growth: Int) {
+        self.record = record
+        self.output = output
+        self.growth = growth
+    }
+}
+
+extension MVGRenderer {
+    public func prepare(_ scene: CompiledScene, request: RenderRequest) async throws -> PreparedScene {
+        do {
+            let work = try build(scene, options: request.options(), indexed: true)
+            return PreparedScene(request: request, work: work, owner: backend.pool)
+        } catch { throw MVGError.convert(error) }
+    }
+
+    #if compiler(>=6.2)
+    public nonisolated(nonsending) func submit(_ prepared: PreparedScene, target: (any MTLTexture)? = nil)
+        async throws -> any MVGTicket {
+        try await start(prepared, destination: Destination(texture: target))
+    }
+    #else
+    public func submit(_ prepared: PreparedScene, target: (any MTLTexture)? = nil,
+                       isolation: isolated (any Actor)? = #isolation)
+        async throws -> any MVGTicket {
+        try await start(prepared, destination: Destination(texture: target))
+    }
+    #endif
+
+    private func start(_ prepared: PreparedScene, destination: Destination) async throws -> RenderTicket {
+        try Task.checkCancellation()
+        guard prepared.owner === backend.pool else { throw MVGError.deviceMismatch }
+        let request = prepared.request
+        if let t = destination.texture {
+            guard t.device.registryID == backend.device.registryID else { throw MVGError.deviceMismatch }
+            guard t.textureType == .type2D, t.sampleCount == 1, t.pixelFormat == request.format,
+                  t.width == request.region.width, t.height == request.region.height,
+                  t.usage.contains(.renderTarget), t.storageMode != .memoryless
+            else { throw MVGError.invalidTarget }
+        }
+
+        // Admission and initial encoding errors belong to submit, not result.
+        let initial = try await enqueue(prepared, destination)
+        let ticket = RenderTicket()
+        let task = Task { [weak ticket] in
+            var attempt = initial
+            var retries = 0
+            do {
+                while true {
+                    do {
+                        try await attempt.record.wait(cancellable: false)
+                        try Task.checkCancellation()
+                        guard let output = attempt.output else { throw MVGError.invalidState }
+                        output.publish()
+                        ticket?.finish(.success(RenderedTile(region: request.region, output: output)))
+                        return
+                    } catch MVGError.capacityExceeded where retries < backend.pool.budget.maxRetries &&
+                        prepared.work.hint.value > attempt.growth {
+                        retries += 1
+                        attempt.output = nil
+                    }
+                    try Task.checkCancellation()
+                    attempt = try await enqueue(prepared, destination)
+                }
+            } catch { ticket?.finish(.failure(MVGError.convert(error))) }
+        }
+        ticket.track(task)
+        return ticket
+    }
+
+    private func enqueue(_ prepared: PreparedScene, _ destination: Destination) async throws -> Attempt {
+        try Task.checkCancellation()
+        let work = prepared.work
+        let growth = work.hint.value
+        do {
+            let allocation = try AllocationPlan(work.plan, device: backend.device, growth: growth,
+                external: destination.texture != nil, request: prepared.request)
+            if work.plan.uploadBytes > backend.pool.budget.cpuBytes - usage().cpuBytes { trim() }
+            try await backend.pool.acquire(allocation.bytes, priority: .visible)
+            let (record, output) = try backend.submit(work, allocation: allocation, growth: growth,
+                                                      target: destination.texture)
+            return Attempt(record: record, output: output, growth: growth)
+        } catch { throw MVGError.convert(error) }
+    }
+
+    public func render(_ scene: CompiledScene, request: RenderRequest) async throws -> RenderedTile {
+        let prepared = try await prepare(scene, request: request)
+        let ticket = try await submit(prepared)
+        return try await withTaskCancellationHandler {
+            try await ticket.result()
+        } onCancel: { ticket.cancel() }
+    }
+}

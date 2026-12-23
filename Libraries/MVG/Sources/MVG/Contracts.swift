@@ -20,7 +20,7 @@ import Metal
 public enum MVGError: Error, Sendable {
     case invalidGeometry, invalidState, invalidResource, missingGlyph
     case unsupportedFeature, deviceMismatch, invalidTarget, invalidSubmission
-    case resourceBusy, staleResource, capacityExceeded, abandoned, gpuFailure
+    case busy, staleResource, capacityExceeded, abandoned, gpuFailure
 }
 
 package enum RasterBrush: Sendable {
@@ -112,10 +112,10 @@ public protocol MVGContext: AnyObject {
     func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws
 }
 
-public struct PixelRect: Hashable, Sendable {
-    public let x, y, width, height: Int
+struct PixelRect: Hashable, Sendable {
+    let x, y, width, height: Int
 
-    public init(
+    init(
         x: Int, y: Int, width: Int, height: Int
     ) {
         self.x = x
@@ -125,26 +125,26 @@ public struct PixelRect: Hashable, Sendable {
     }
 }
 
-public enum TextRasterization: Hashable, Sendable {
+enum TextRasterization: Hashable, Sendable {
     case automatic, outline, glyphAtlas, nativeBitmap
 }
 
-public enum TextAntialiasing: Hashable, Sendable {
+enum TextAntialiasing: Hashable, Sendable {
     case automatic, grayscale, none
 }
 
-public struct RenderOptions: Sendable {
-    public let canvas: PixelRect
-    public let pageToPixels: Affine2D
-    public let region: PixelRect
-    public let bleed: Int
-    public let background: RGBA
-    public let antialiasing: Antialiasing
-    public let textRasterization: TextRasterization
-    public let textAntialiasing: TextAntialiasing
-    public let priority: RenderPriority
+struct RenderOptions: Sendable {
+    let canvas: PixelRect
+    let pageToPixels: Affine2D
+    let region: PixelRect
+    let bleed: Int
+    let background: RGBA
+    let antialiasing: Antialiasing
+    let textRasterization: TextRasterization
+    let textAntialiasing: TextAntialiasing
+    let priority: RenderPriority
 
-    public init(
+    init(
         canvas: PixelRect, pageToPixels: Affine2D, region: PixelRect, bleed: Int = 0,
         background: RGBA = .clear, antialiasing: Antialiasing = .area,
         textRasterization: TextRasterization = .automatic,
@@ -162,91 +162,62 @@ public struct RenderOptions: Sendable {
     }
 }
 
-public struct RenderedTile: Sendable {
-    public let region: PixelRect
-    public let sample: PixelRect
+struct RasterTile: Sendable {
+    let region: PixelRect
+    let sample: PixelRect
     internal let bind: @Sendable (any MTLRenderCommandEncoder, Int) throws -> Void
 
-    public func bindFragmentTexture(to encoder: any MTLRenderCommandEncoder, index: Int) throws {
+    func bindFragmentTexture(to encoder: any MTLRenderCommandEncoder, index: Int) throws {
         try bind(encoder, index)
     }
 }
 
-public protocol MVGRendering: Sendable {
-    func compile(_ list: DisplayList) async throws -> CompiledScene
-    func render(_ list: DisplayList, options: RenderOptions) async throws -> RenderedTile
-}
-
-public enum RenderPriority: Int, Sendable {
+enum RenderPriority: Int, Sendable {
     case prefetch, adjacent, visible
 }
 
-public struct ResourceBudget: Sendable {
-    public let residentBytes: Int
-    public let maxInFlight: Int
-    public let maxRetries: Int
-
-    public init(
-        residentBytes: Int, maxInFlight: Int, maxRetries: Int
-    ) {
-        self.residentBytes = residentBytes
-        self.maxInFlight = maxInFlight
-        self.maxRetries = maxRetries
-    }
-}
-
-public enum MVGAdmission: Sendable, Equatable {
+enum MVGAdmission: Sendable, Equatable {
     case admit, wait, resourceBusy, capacityExceeded
 }
 
-public extension ResourceBudget {
+extension MVGBudget {
     func admission(requiredBytes: Int, pinnedBytes: Int, transientBytes: Int,
                    inFlight: Int, submitted: Int, external: Bool) throws -> MVGAdmission {
-        guard residentBytes > 0, maxInFlight > 0, maxRetries >= 0,
-              requiredBytes >= 0, pinnedBytes >= 0, pinnedBytes <= residentBytes,
-              transientBytes >= 0, transientBytes <= residentBytes - pinnedBytes,
-              inFlight >= 0, inFlight <= maxInFlight, submitted >= 0, submitted <= inFlight,
+        guard gpuBytes > 0, self.inFlight > 0, maxRetries >= 0,
+              requiredBytes >= 0, pinnedBytes >= 0, pinnedBytes <= gpuBytes,
+              transientBytes >= 0, transientBytes <= gpuBytes - pinnedBytes,
+              inFlight >= 0, inFlight <= self.inFlight, submitted >= 0, submitted <= inFlight,
               transientBytes == 0 || submitted > 0
         else { throw MVGError.invalidState }
-        guard requiredBytes <= residentBytes else { return .capacityExceeded }
-        let available = residentBytes - pinnedBytes
+        guard requiredBytes <= gpuBytes else { return .capacityExceeded }
+        let available = gpuBytes - pinnedBytes
         guard requiredBytes <= available else { return .resourceBusy }
-        if inFlight == maxInFlight || requiredBytes > available - transientBytes {
+        if inFlight == self.inFlight || requiredBytes > available - transientBytes {
             return external || submitted == 0 ? .resourceBusy : .wait
         }
         return .admit
     }
 }
 
-public struct PreparedScene: Sendable {
-    public let listID: UUID
-    public let options: RenderOptions
-    public let sample: PixelRect
-    public let deviceID: UInt64
+struct RasterPreparation: Sendable {
+    let listID: UUID
+    let options: RenderOptions
+    let sample: PixelRect
+    let deviceID: UInt64
     internal let storage: any Sendable
 }
 
-public enum SubmissionState: Sendable {
+enum SubmissionState: Sendable {
     case encoded, submitted, completed, failed, abandoned
 }
 
-public struct EncodedRender: Sendable {
+struct EncodedRender: Sendable {
     internal let readState: @Sendable () -> SubmissionState
     internal let discard: @Sendable () throws -> Void
     internal let wait: @Sendable () async throws -> Void
-    public var state: SubmissionState { readState() }
-    public func abandon() throws { try discard() }
-    public func completion() async throws { try await wait() }
-}
-
-public protocol MVGMetalRendering: MVGRendering {
-    init(device: any MTLDevice, budget: ResourceBudget) throws
-    func prepare(_ scene: CompiledScene, options: RenderOptions) async throws -> PreparedScene
-    func encode(
-        _ scene: PreparedScene,
-        into texture: any MTLTexture,
-        commandBuffer: any MTLCommandBuffer
-    ) throws -> EncodedRender
+    var state: SubmissionState { readState() }
+    func abandon() throws { try discard() }
+    func completion() async throws { try await wait() }
 }
 
 public struct FontDescriptor: Sendable {

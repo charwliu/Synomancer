@@ -1,5 +1,13 @@
 import GraphicsCore
 import MVG
+import Metal
+
+@MainActor
+private func renderInto(_ prepared: PreparedScene, renderer: MVGRenderer, target: any MTLTexture) async throws {
+    let ticket = try await renderer.submit(prepared, target: target)
+    let tile = try await ticket.result()
+    precondition(tile.texture === target)
+}
 
 private func record(_ context: any MVGContext, text: TextSnapshot, layer: MVGLayer,
                     list: DisplayList, image: ImageID, paint: GraphicsCore.Paint, matrix: Affine2D) throws {
@@ -10,10 +18,16 @@ private func record(_ context: any MVGContext, text: TextSnapshot, layer: MVGLay
     try context.endLayer()
 }
 
-private func renderPage(_ list: DisplayList, options: RenderOptions) async throws -> RenderedTile {
-    let renderer: any MVGRendering = try MVGRenderer()
-    _ = try await renderer.compile(list)
-    return try await renderer.render(list, options: options)
+private func renderPage(_ list: DisplayList, renderer: MVGRenderer, request: RenderRequest) async throws -> RenderedTile {
+    let scene = try await renderer.compile(list)
+    _ = try scene.intersecting(list.bounds)
+    let prepared = try await renderer.prepare(scene, request: request)
+    let ticket: any MVGTicket = try await renderer.submit(prepared)
+    let tile = try await ticket.result()
+    _ = tile.texture
+    await renderer.trim()
+    _ = await renderer.usage()
+    return tile
 }
 
 @main
@@ -49,29 +63,15 @@ enum ResourceChecks {
             }
         }
 
-        let budget = ResourceBudget(residentBytes: 100, maxInFlight: 2, maxRetries: 1)
-        func expect(_ result: MVGAdmission, _ required: Int, pinned: Int = 0, transient: Int = 0,
-                    active: Int = 0, submitted: Int = 0, external: Bool = false) throws {
-            let actual = try budget.admission(requiredBytes: required, pinnedBytes: pinned,
-                                              transientBytes: transient, inFlight: active,
-                                              submitted: submitted, external: external)
-            precondition(actual == result)
-        }
-        try expect(.capacityExceeded, Int.max)
-        try expect(.resourceBusy, 40, pinned: 70)
-        try expect(.resourceBusy, 40, pinned: 70, transient: 30, active: 1, submitted: 1)
-        try expect(.wait, 30, pinned: 70, transient: 30, active: 1, submitted: 1)
-        try expect(.admit, 30, pinned: 70)
-        try expect(.admit, 40)
-        try expect(.wait, 40, transient: 70, active: 1, submitted: 1)
-        try expect(.resourceBusy, 40, transient: 70, active: 1, submitted: 1, external: true)
-        try expect(.resourceBusy, 1, active: 2)
-        try expect(.wait, 1, active: 2, submitted: 1)
-        try expect(.resourceBusy, 1, active: 2, submitted: 1, external: true)
+        let budget = try MVGBudget(cpuBytes: 128, gpuBytes: 256, inFlight: 3)
+        precondition(budget.cpuBytes == 128 && budget.gpuBytes == 256 && budget.inFlight == 3)
         do {
-            try expect(.admit, 1, pinned: 1, transient: Int.max, active: 1, submitted: 1)
-            fatalError("Invalid accounting accepted")
+            _ = try MVGBudget(cpuBytes: 0, gpuBytes: 256, inFlight: 3)
+            fatalError("Invalid budget accepted")
         } catch MVGError.invalidState {}
-        print("Resource snapshot and budget admission checks passed")
+        let request = try RenderRequest(pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),
+            region: .init(x: -10, y: 0, width: 32, height: 32), sampling: .msaa4, text: .atlas)
+        precondition(request.region.x == -10 && request.output == .sRGB)
+        print("Resource snapshot and render contract checks passed")
     }
 }

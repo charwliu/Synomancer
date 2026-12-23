@@ -30,14 +30,15 @@ final class ComparisonTests: XCTestCase {
         let w = Int(scene.bounds.size.width), h = Int(scene.bounds.size.height)
         let list = try SVGRecorder.record(scene)
         let renderer = try MVGRenderer()
-        let canvas = PixelRect(x: 0, y: 0, width: w, height: h)
+        let canvas = try PixelRegion(x: 0, y: 0, width: w, height: h)
         let expected = try system(scene, w, h)
         var full: [UInt8] = []
-        for region in [canvas, PixelRect(x: w/4, y: h/4, width: w/2, height: h/2)] {
-            let options = RenderOptions(canvas: canvas, pageToPixels: .identity, region: region)
-            let output = try await renderer.renderOutput(list, options: options)
+        let compiled = try await renderer.compile(list)
+        for region in [canvas, try PixelRegion(x: w/4, y: h/4, width: w/2, height: h/2)] {
+            let request = try RenderRequest(pageToPixels: .identity, region: region)
+            let output = try await renderer.render(compiled, request: request)
             let texture = output.texture
-            XCTAssertEqual(texture.pixelFormat, .rgba8Unorm)
+            XCTAssertEqual(texture.pixelFormat, .bgra8Unorm)
             XCTAssertEqual(texture.width, region.width)
             XCTAssertEqual(texture.height, region.height)
             var bytes = [UInt8](repeating: 0, count: region.width * region.height * 4)
@@ -50,6 +51,7 @@ final class ComparisonTests: XCTestCase {
                 for x in 0..<region.width {
                     let i = 4 * (y * region.width + x)
                     let j = 4 * ((region.y + y) * w + region.x + x)
+                    bytes.swapAt(i, i + 2) // Compare BGRA and Core Graphics RGBA in the same order.
                     var peak = 0
                     for k in 0..<4 {
                         let d = abs(Int(bytes[i+k]) - Int(expected[j+k]))
@@ -166,11 +168,11 @@ final class ComparisonTests: XCTestCase {
         let small = "<text x='2' y='18' font-size='12'>😀</text>"
         let large = "<text x='34' y='57' font-size='56'>😀</text>"
         let renderer = try MVGRenderer()
-        let canvas = PixelRect(x: 0, y: 0, width: 128, height: 80)
-        let options = RenderOptions(canvas: canvas, pageToPixels: .identity, region: canvas)
+        let canvas = try PixelRegion(x: 0, y: 0, width: 128, height: 80)
+        let request = try RenderRequest(pageToPixels: .identity, region: canvas)
         func render(_ body: String) async throws -> [UInt8] {
             let s = try scene("<svg width='128' height='80'>\(body)</svg>")
-            let output = try await renderer.renderOutput(SVGRecorder.record(s), options: options)
+            let output = try await renderer.render(renderer.compile(SVGRecorder.record(s)), request: request)
             var bytes = [UInt8](repeating: 0, count: 128 * 80 * 4)
             bytes.withUnsafeMutableBytes {
                 output.texture.getBytes($0.baseAddress!, bytesPerRow: 128 * 4,

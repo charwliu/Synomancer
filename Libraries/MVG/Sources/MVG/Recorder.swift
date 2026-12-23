@@ -58,6 +58,7 @@ struct Recording: Sendable {
     let resources: ResourceSnapshot
     let images: [ImageID: CGImage]
     let depth: Int
+    var sourceRanges: [Range<Int>]?
 }
 
 /// A task-local builder. No mutable recording state escapes finish().

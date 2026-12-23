@@ -19,8 +19,11 @@ struct AllocationPlan {
     let palettes: [Surface]
     let bytes: Int
     let outputBytes: Int
+    let request: RenderRequest?
+    let destination: MTLTextureDescriptor?
+    let working: Surface
 
-    init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool) throws {
+    init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool, request: RenderRequest? = nil) throws {
         // Heap suballocations can be smaller than standalone shared allocations.
         func aligned(_ n: Int) throws -> Int {
             let mask = Int(getpagesize()) - 1
@@ -31,12 +34,28 @@ struct AllocationPlan {
             let n = device.heapTextureSizeAndAlign(descriptor: surface.descriptor).size
             return try aligned(n)
         }
-        let output = external ? 0 : try size(plan.output)
+        self.request = request
+        var surface = plan.output
+        let output: Int
+        if let request {
+            surface.floating = request.output != .sRGB
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: request.format, width: surface.width,
+                                                             height: surface.height, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .shared
+            destination = d
+            output = external ? 0 : try aligned(device.heapTextureSizeAndAlign(descriptor: d).size)
+        } else {
+            destination = nil
+            output = external ? 0 : try size(surface)
+        }
+        working = surface
         var total = output
         func add(_ n: Int) throws {
             guard n > 0, n <= Int.max - total else { throw MVGError.capacityExceeded }
             total += n
         }
+        if request != nil { try add(size(surface)) }
         for surface in plan.surfaces { try add(size(surface)) }
         for atlas in plan.atlases {
             let bytes = device.heapBufferSizeAndAlign(length: atlas.page.bufferLength, options: .storageModeShared).size
@@ -70,6 +89,7 @@ final class MetalWork: @unchecked Sendable {
     let textures: [any MTLTexture]
     let palettes: [any MTLTexture]
     let output: any MTLTexture
+    let working: any MTLTexture
     let outputCharge: Int
     let unused: Int
     let temporary: Int
@@ -95,7 +115,18 @@ final class MetalWork: @unchecked Sendable {
             try surface.upload?.upload(to: texture)
             return texture
         }
-        output = try target ?? make(plan.output)
+        if let destination = allocation.destination {
+            working = try make(allocation.working)
+            if let target { output = target }
+            else {
+                guard let texture = device.makeTexture(descriptor: destination) else { throw MVGError.capacityExceeded }
+                try charge(texture.allocatedSize)
+                output = texture
+            }
+        } else {
+            output = try target ?? make(plan.output)
+            working = output
+        }
         if target == nil && output.allocatedSize > allocation.outputBytes { throw MVGError.capacityExceeded }
         textures = try plan.surfaces.map(make)
         var glyphs = [any MTLBuffer]()
@@ -179,9 +210,23 @@ final class MetalWork: @unchecked Sendable {
                 try effect.encode(command, textures, &pipelines)
             }
             try allocation.arenas[i].encode(command, pipelines: &pipelines, scratch: scratch[i],
-                                            output: batch.target == -1 ? output : textures[batch.target],
+                                            output: batch.target == -1 ? working : textures[batch.target],
                                             palette: palettes[i], previous: batch.previous.map { textures[$0] },
                                             images: batch.inputs.map { textures[$0] }, antialiasing: batch.aa)
+        }
+        if let request = allocation.request {
+            let pipeline = try pipelines.outputState(request.format)
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = output
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw MVGError.gpuFailure }
+            var space: UInt32 = request.output == .sRGB ? 0 : (request.output == .linearSRGB ? 1 : 2)
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setFragmentTexture(working, index: 0)
+            encoder.setFragmentBytes(&space, length: 4, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
         }
     }
 }

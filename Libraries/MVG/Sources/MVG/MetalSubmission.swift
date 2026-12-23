@@ -4,7 +4,9 @@ import Metal
 final class PreparedWork: Sendable {
     let plan: RasterPlan
     let hint: GrowthHint
-    init(_ plan: RasterPlan, hint: GrowthHint) {
+    private let lease: CPULease
+    init(_ plan: RasterPlan, hint: GrowthHint, lease: CPULease) {
+        self.lease = lease
         self.plan = plan
         self.hint = hint
     }
@@ -19,7 +21,7 @@ final class MetalSubmission: @unchecked Sendable {
     private let lock = NSLock()
     private var pipelines: Pipelines?
 
-    init(device: any MTLDevice, budget: ResourceBudget) throws {
+    init(device: any MTLDevice, budget: MVGBudget) throws {
         self.device = device
         pool = try ResourcePool(budget)
         guard let queue = device.makeCommandQueue() else { throw MVGError.gpuFailure }
@@ -34,11 +36,14 @@ final class MetalSubmission: @unchecked Sendable {
         }
     }
 
+    func trim() { lock.withLock { pipelines = nil } }
+
     private func encode(_ work: MetalWork, plan: RasterPlan, allocation: AllocationPlan,
                         command: any MTLCommandBuffer) throws -> Submission {
         try lock.withLock {
             if pipelines == nil { pipelines = try Pipelines(device: device) }
             if !plan.atlases.isEmpty { _ = try pipelines?.atlasState() }
+            if let request = allocation.request { _ = try pipelines?.outputState(request.format) }
             for arena in allocation.arenas {
                 for pass in arena.passes { _ = try pipelines?.state(for: pass.name) }
             }
@@ -56,7 +61,7 @@ final class MetalSubmission: @unchecked Sendable {
         }
     }
 
-    func external(_ scene: PreparedScene, target: any MTLTexture,
+    func external(_ scene: RasterPreparation, target: any MTLTexture,
                   command: any MTLCommandBuffer) throws -> EncodedRender {
         try Task.checkCancellation()
         guard scene.deviceID == device.registryID, target.device.registryID == device.registryID,
@@ -72,6 +77,8 @@ final class MetalSubmission: @unchecked Sendable {
         let allocation = try AllocationPlan(prepared.plan, device: device, growth: growth, external: true)
         try pool.external(allocation.bytes)
         do {
+            let staging = try pool.retainCPU(prepared.plan.uploadBytes)
+            defer { withExtendedLifetime(staging) {} }
             let work = try MetalWork(device: device, plan: prepared.plan, allocation: allocation,
                                      target: target, hint: prepared.hint, growth: growth)
             return try encode(work, plan: prepared.plan, allocation: allocation, command: command).ticket
@@ -82,11 +89,13 @@ final class MetalSubmission: @unchecked Sendable {
     }
 
     func submit(_ prepared: PreparedWork, allocation: AllocationPlan,
-                growth: Int) throws -> (Submission, PageOutput) {
+                growth: Int, target: (any MTLTexture)? = nil) throws -> (Submission, PageOutput) {
         do {
             try Task.checkCancellation()
+            let staging = try pool.retainCPU(prepared.plan.uploadBytes)
+            defer { withExtendedLifetime(staging) {} }
             let work = try MetalWork(device: device, plan: prepared.plan, allocation: allocation,
-                                     target: nil, hint: prepared.hint, growth: growth)
+                                     target: target, hint: prepared.hint, growth: growth)
             guard let command = queue.makeCommandBuffer() else { throw MVGError.gpuFailure }
             let record = try encode(work, plan: prepared.plan, allocation: allocation, command: command)
             let output = PageOutput(work.output, pool: pool, bytes: work.outputCharge)

@@ -24,56 +24,50 @@ func drawPage(resources: ResourceSnapshot, renderer: MVGRenderer) async throws -
     try recorder.draw(path: [.move(.init(x: 12, y: 12)), .line(.init(x: 180, y: 12)),
                        .line(.init(x: 96, y: 88)), .close], paint: .init(fill: .solid(.init(0, 0, 0))))
     let list = try recorder.finish()
-    let canvas = PixelRect(x: 0, y: 0, width: 400, height: 200)
-    let options = RenderOptions(canvas: canvas, pageToPixels: .init(a: 2, b: 0, c: 0, d: 2, tx: 0, ty: 0),
-                                region: canvas, background: .white)
-    return try await renderer.render(list, options: options)
+    let scene = try await renderer.compile(list)
+    let request = try RenderRequest(pageToPixels: .init(a: 2, b: 0, c: 0, d: 2, tx: 0, ty: 0),
+                                    region: .init(x: 0, y: 0, width: 400, height: 200))
+    return try await renderer.render(scene, request: request)
 }
 ```
 
-创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。宿主按一次打开分配作用域，使用 `ResourceSnapshot` 固定图片修订与字体。先排版全部文字，再为实际用到的字体取得租约。封存后可从 `list.resources` 查看直接引用的资源，子列表独立持有各自的快照。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。已支持外部命令缓冲区，可直接导出 Core Text 的实际字形，详见[设计说明](DESIGN.md)。
+`MVGRecorder` 由单个任务使用。封存的列表和编译结果可跨视口共享。`scene.intersecting(_:)` 接收页面坐标，返回原列表中的候选命令号。改变倍率或平移时复用编译结果。
 
 ## 局部重放
 
-同一份列表与整页共用画布和变换，只改变请求区域及外扩量。下面的右下区域在画布边缘截断外扩，返回 490 × 290 的纹理。从纹理坐标 (2, 2) 取出 488 × 288 像素合成到 (512, 512)，避免重复叠加边缘。
+整页与局部重放使用相同的页面变换。`PixelRegion` 使用全局像素坐标，可有负原点。纹理左上角对应区域原点，大小严格等于请求范围。
 
 ```swift
-import MVG
-import struct GraphicsCore.Rect2D
-
-func drawTile(_ list: DisplayList, renderer: MVGRenderer) async throws -> RenderedTile {
-    let options = RenderOptions(canvas: .init(x: 0, y: 0, width: 1000, height: 800),
-                                pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),
-                                region: .init(x: 512, y: 512, width: 488, height: 288),
-                                bleed: 2)
-    return try await renderer.render(list, options: options)
+func drawTile(_ scene: CompiledScene, renderer: MVGRenderer) async throws -> RenderedTile {
+    let request = try RenderRequest(pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),
+                                    region: .init(x: 512, y: 512, width: 488, height: 288),
+                                    sampling: .msaa4, text: .automatic, output: .sRGB)
+    return try await renderer.render(scene, request: request)
 }
 ```
-
-用 `region` 的原点减去 `sample` 的原点即可得到有效区域在纹理中的起点。采样区和筛选后的绘制命令仍受单批容量限制。
 
 ## 异步 Metal 提交
 
-托管 `render` 提交后异步等待 GPU 完成，默认预算为 512 MiB、3 个在途名额和最多 6 次扩容重试。可通过 `MVGRenderer(device:budget:)` 指定更小的预算。调用方持有的托管结果仍占用预算，应在最后一次采样完成后及时释放。
-
-外部提交先用 `compile` 和 `prepare` 得到可复用计划，再在宿主独占的命令缓冲区中编码。以下示例使用独立的离屏纹理。传入同一设备上尺寸等于 `prepared.sample` 的二维单采样 RGBA8Unorm 纹理，启用 shaderWrite 和后续采样所需的 shaderRead。
+`render` 顺序执行准备、提交和等待。需要复用准备结果或共享票据时，显式调用以下接口。默认预算为 CPU 256 MiB、GPU 512 MiB，最多 3 个在途工作项。准备结果绑定创建它的渲染器。
 
 ```swift
 import Metal
-import MVG
 
-func submitTile(_ prepared: PreparedScene, renderer: any MVGMetalRendering,
-                target: any MTLTexture, queue: any MTLCommandQueue) throws -> EncodedRender {
-    guard let buffer = queue.makeCommandBuffer() else { throw MVGError.invalidSubmission }
-    let ticket = try renderer.encode(prepared, into: target, commandBuffer: buffer)
-    buffer.commit()
-    return ticket
+func submitTile(_ prepared: PreparedScene, renderer: MVGRenderer,
+                target: (any MTLTexture)? = nil) async throws -> RenderedTile {
+    let ticket = try await renderer.submit(prepared, target: target)
+    return try await ticket.result()
+}
+
+func makeRenderer(device: any MTLDevice) throws -> MVGRenderer {
+    let budget = try MVGBudget(cpuBytes: 128 << 20, gpuBytes: 256 << 20, inFlight: 3)
+    return try MVGRenderer(device: device, budget: budget)
 }
 ```
 
-宿主在提交后调用 `try await ticket.completion()`，确认成功且页面代次仍有效才发布结果。取消等待不代表 GPU 已完成。提交前若要放弃，调用任一票据的 `abandon()` 并丢弃整个命令缓冲区。同一缓冲区上的多个输出共用终态，每次编码独占一个名额。外部路径遇到争用立即返回 `resourceBusy`，溢出时需换新命令缓冲区重试。
-
-`automatic` 优先使用已定位的字形轮廓，只有资源没有轮廓时才请求字形位图。`outline` 可强制矢量路径。MSAA 下的文字面积覆盖层按目标倍率绘制，再按原像素合成。
+- `result()` 支持多个等待者和重复读取。取消单个等待任务不影响其余等待者。`ticket.cancel()` 取消整张票据的结果发布。取消后 GPU 可能仍在使用纹理。
+- 外部目标应为同设备、与请求同尺寸的二维单采样 `renderTarget` 纹理。sRGB 使用 `bgra8Unorm`，线性 sRGB 与 Display P3 使用 `rgba16Float`。结果预乘透明度。宿主保证目标独占，取消后应等待相关 GPU 工作排空再复用。使用托管输出时，可直接读取 `tile.texture`。
+- `await renderer.usage()` 返回逻辑计费、历史峰值和在途数。`await renderer.trim()` 清理可重建缓存。仍被调用方或 GPU 持有的对象继续计费。`busy` 表示暂时受占用限制，`capacityExceeded` 表示应缩小请求或增加预算。
 
 ## 同步绘制示例
 
@@ -154,7 +148,7 @@ func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: Rect2D,
 }
 ```
 
-对 CTFrame 使用 `extract(_:frameToUser:)`，返回的 run 已包含行原点。设置 `RenderOptions` 的 `textRasterization` 为 `.glyphAtlas` 可将轮廓覆盖率按像素相位缓存并由 Metal 批量绘制。使用上述字体资源时，`.nativeBitmap` 直接按目标位置调用 Core Text 绘制字形再送入图集。图集支持普通混合的纯色填充，单字含留边最多 1024 × 1024 像素。大倍率、描边或渐变文字使用轮廓路径。
+对 CTFrame 使用 `extract(_:frameToUser:)`，返回的 run 已包含行原点。将 `RenderRequest.text` 设为 `.atlas` 可按像素相位缓存覆盖率并在 Metal 批量绘制。`.outlines` 强制使用轮廓，`.automatic` 在缺少轮廓时可用字形位图。图集支持普通混合的纯色填充，单字含留边最多 1024 × 1024 像素。大倍率、描边或渐变文字使用轮廓路径。
 
 ## 静态 SVG
 
@@ -169,11 +163,13 @@ import SVGMVGRenderer
 
 func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
     let document = try SVGDocument(data: data, source: "art.svg", limits: SVGLimits())
-    let scene = try document.scene(viewport: .init(width: 800, height: 600), text: SVGCoreTextProvider())
-    let page = try SVGMVGDocument(scene: scene)
+    let svg = try document.scene(viewport: .init(width: 800, height: 600), text: SVGCoreTextProvider())
+    let page = try SVGMVGDocument(scene: svg)
     let list = try await page.displayList()
-    let canvas = PixelRect(x: 0, y: 0, width: 800, height: 600)
-    return try await renderer.render(list, options: .init(canvas: canvas, pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0), region: canvas))
+    let scene = try await renderer.compile(list)
+    let request = try RenderRequest(pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),
+                                    region: .init(x: 0, y: 0, width: 800, height: 600))
+    return try await renderer.render(scene, request: request)
 }
 ```
 

@@ -117,12 +117,14 @@ extension Recording {
         func lower(_ range: Range<Int>, level: Int) throws -> Recording {
             guard level <= 64 else { throw MVGError.capacityExceeded }
             var result = [Command]()
+            var ranges = [Range<Int>]()
             var index = range.lowerBound
             var height = 1
             while index < range.upperBound {
                 try Task.checkCancellation()
                 let command = commands[index]
                 result.append(command)
+                ranges.append(index..<(index + 1))
                 if let group = masks[index] {
                     guard group.end > index, group.end < range.upperBound else { throw MVGError.invalidState }
                     let body = try lower(index + 1..<group.end, level: level + 1)
@@ -136,6 +138,7 @@ extension Recording {
                     case .alpha: .alpha
                     case .luminance: .luminosity
                     }
+                    ranges.append((index + 1)..<group.end)
                     result.append(.effect(EffectLayer(content: list(body), filters: [], clip: nil,
                         mask: list(mask), mode: mode, opacity: 1, placement: .identity)))
                     height = max(height, body.depth + 1)
@@ -152,7 +155,7 @@ extension Recording {
                 }
             }
             guard height <= 64 else { throw MVGError.capacityExceeded }
-            return Recording(commands: result, resources: resources, images: images, depth: height)
+            return Recording(commands: result, resources: resources, images: images, depth: height, sourceRanges: ranges)
         }
         return try lower(commands.indices, level: 1)
     }

@@ -25,6 +25,9 @@ private struct Stamp {
 /// Only accessed on the renderer's preparation executor. Prepared pages own
 /// immutable copies, so eviction never invalidates already submitted UVs.
 final class GlyphAtlasCache {
+    private let pool: ResourcePool
+    private var leases = [CPULease]()
+    init(pool: ResourcePool) { self.pool = pool }
     private var stamps = [StampKey: Stamp]()
     private var bytes = 0
     private(set) var hits = 0
@@ -33,6 +36,7 @@ final class GlyphAtlasCache {
 
     func clear() {
         stamps.removeAll()
+        leases.removeAll()
         bytes = 0
         generation += 1
     }
@@ -42,6 +46,10 @@ final class GlyphAtlasCache {
         let stamp = try make()
         misses += 1
         if bytes + stamp.pixels.count > 8 << 20 || stamps.count >= 4096 { clear() }
+        // A cache entry is optional. Do not evict a pinned plan to retain a stamp.
+        guard let lease = try? pool.retainCPU(stamp.pixels.storageBytes + MemoryLayout<StampKey>.stride)
+        else { return stamp }
+        leases.append(lease)
         stamps[key] = stamp
         bytes += stamp.pixels.count
         return stamp
