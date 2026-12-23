@@ -1,13 +1,32 @@
+/**
+ * @file Extractor.swift
+ * @brief 实现基于 CoreText 的文本字体匹配、行塑形以及字形运行、字形簇与光标位置提取。
+ */
+
 import CoreText
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 
+/// @brief `GraphicsCore.TextRange` 的文件私有类型别名。
 private typealias Span = GraphicsCore.TextRange
+/// @brief 沿 Y 轴翻转坐标的二维仿射变换，用于将 CoreText 向上 Y 轴转换为向下 Y 轴坐标系。
 private let flip = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
+/// @brief 交换 X/Y 轴的二维仿射变换，用于竖排文本行到用户坐标系的映射。
 private let vertical = Affine2D(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
 
+/**
+ * @brief 为 `Registry` 扩展基于 CoreText 实际排版结果的文本字体匹配能力。
+ */
 extension Registry {
+    /**
+     * @brief 对给定文本范围执行 CoreText 排版，按逻辑顺序返回各子范围实际命中的字体匹配结果。
+     *
+     * @param input 待匹配字体的文本范围。空范围直接返回空数组，非空范围的两端须对齐扩展字素簇边界。
+     * @param request 字体匹配请求。
+     * @return 按源文本逻辑顺序排列且合并了相邻相同字体的 `FontMatch` 数组。
+     * @throws 当非空输入范围切分了扩展字素簇时抛出 `TextIndexError.splitGrapheme`；当存在缺失字形或无法完整覆盖输入范围时抛出 `FontError.missingGlyph`；当任务被取消或其他字体/索引转换失败时抛出相应错误。
+     */
     func match(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> [FontMatch] {
         try Task.checkCancellation()
         guard !input.bounds.isEmpty else { return [] }
@@ -55,9 +74,21 @@ extension Registry {
     }
 }
 
+/**
+ * @brief 基于 CoreText 的 `CoreTextGlyphExtractor` 内部实现，负责构造 `CTLine` 并提取字形快照。
+ */
 struct Extractor: CoreTextGlyphExtractor {
+    /// @brief 关联的 CoreText 字体注册表，用于解析请求字体、标识实际回退字体并冻结字体快照。
     let registry: Registry
 
+    /**
+     * @brief 根据输入文本范围与字体请求构造用于排版的 `CTLine` 及其在源文本中的 UTF-16 起始偏移。
+     *
+     * @param input 待排版的文本范围。
+     * @param request 字体、语言、文字系统与书写方向请求配置。
+     * @return 由创建的 `CTLine` 以及子串在源文本中的 UTF-16 起始位置组成的元组。
+     * @throws 当索引转换或字体解析失败时抛出相应错误。
+     */
     fileprivate func makeLine(_ input: Span, request: FontRequest) throws -> (CTLine, Int) {
         let source = input.source
         let bounds = try source.convert(input, to: .utf16).bounds
@@ -74,6 +105,14 @@ struct Extractor: CoreTextGlyphExtractor {
         return (line, bounds.lowerBound)
     }
 
+    /**
+     * @brief 按指定字体请求对输入文本范围执行塑形并提取 `TextSnapshot`。
+     *
+     * @param input 待塑形的文本范围。
+     * @param request 字体与书写方向请求配置。
+     * @return 包含字形运行、字形簇、光标映射及冻结字体的 `TextSnapshot`。
+     * @throws 当行构造、字体解析、字形提取或索引转换失败时抛出相应错误。
+     */
     func shape(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextSnapshot {
         let (line, base) = try makeLine(input, request: request)
         let transform = request.orientation == .horizontal ? flip : vertical
@@ -81,11 +120,33 @@ struct Extractor: CoreTextGlyphExtractor {
                         base: base, orientation: request.orientation)
     }
 
+    /**
+     * @brief 从外部提供的 `CTLine` 提取字形运行、字形簇与光标位置信息。
+     *
+     * @param line 已排版的 CoreText 文本行。
+     * @param lineToUser 从行坐标系到用户坐标系的仿射变换。
+     * @param source 对应文本行的源文本索引映射表。
+     * @param unit 目标输出使用的文本索引单位。
+     * @return 提取得到的 `TextSnapshot`。
+     * @throws 当索引越界、缺失字形、变换非法或任务被取消时抛出相应错误。
+     */
     func extract(_ line: CTLine, lineToUser: Affine2D, source: TextIndexMap,
                  unit: TextIndexUnit) throws -> TextSnapshot {
         try read(line, transform: lineToUser, source: source, unit: unit, base: 0, orientation: nil)
     }
 
+    /**
+     * @brief 遍历 `CTLine` 中的所有 `CTRun` 与光标偏移，统一构建 `TextSnapshot`。
+     *
+     * @param line 待解析的 `CTLine`。
+     * @param transform 从 CoreText 行坐标系到用户坐标系的仿射变换。
+     * @param source 源文本索引映射表。
+     * @param unit 输出范围与光标所使用的索引单位。
+     * @param base `line` 字符串起点在 `source` 中的 UTF-16 偏移量。
+     * @param orientation 显式指定的书写方向；为 `nil` 时根据每个 run 的竖排属性自动推断。
+     * @return 完整的 `TextSnapshot`。
+     * @throws 当任务被取消、索引越界或不可用、字形缺失、变换非法或快照构建失败时抛出相应错误。
+     */
     private func read(_ line: CTLine, transform: Affine2D, source: TextIndexMap,
                       unit: TextIndexUnit, base: Int, orientation: WritingOrientation?) throws -> TextSnapshot {
         try Task.checkCancellation()
@@ -186,18 +247,40 @@ struct Extractor: CoreTextGlyphExtractor {
     }
 }
 
+/**
+ * @brief 将 `CFRange` 校验并转换为 Swift 的半开整数区间 `Range<Int>`。
+ *
+ * @param range 待转换的 CoreFoundation 范围。
+ * @return 对应的半开区间 `Range<Int>`。
+ * @throws 当起点或长度为负数，或者相加发生整数溢出时抛出 `TextIndexError.unavailable`。
+ */
 private func checked(_ range: CFRange) throws -> Range<Int> {
     guard range.location >= 0, range.length >= 0, range.length <= Int.max - range.location
     else { throw TextIndexError.unavailable }
     return range.location..<(range.location + range.length)
 }
 
+/**
+ * @brief 经过合法性校验的单个 `CTRun` 封装，包含 UTF-16 范围、字体、字形 ID 列表及竖排标志。
+ */
 private struct NativeRun {
+    /// @brief 该 run 在所属 `CTLine` 字符串中的 UTF-16 半开区间。
     let range: Range<Int>
+    /// @brief 该 run 实际使用的 CoreText 字体对象。
     let font: CTFont
+    /// @brief 该 run 包含的原生 `CGGlyph` 编号数组。
     let ids: [CGGlyph]
+    /// @brief 该 run 是否启用了 CoreText 竖排字形（`kCTVerticalFormsAttributeName`）。
     let upright: Bool
 
+    /**
+     * @brief 解析并校验单个 `CTRun`。
+     *
+     * @param run 待检查的 CoreText 字形运行。
+     * @param line 所属 `CTLine` 的合法 UTF-16 字符串区间。
+     * @throws 当字符串范围越界或缺失有效 `CTFont` 属性时抛出 `TextIndexError.unavailable`；当命中 LastResort 回退字体或包含 `.notdef`/越界字形编号时抛出 `FontError.missingGlyph`。
+     * @note 若该 run 不包含字形或挂载了 `CTRunDelegate`，则返回 `nil` 以跳过该运行。
+     */
     init?(_ run: CTRun, within line: Range<Int>) throws {
         let attributes = CTRunGetAttributes(run) as NSDictionary
         let count = CTRunGetGlyphCount(run)

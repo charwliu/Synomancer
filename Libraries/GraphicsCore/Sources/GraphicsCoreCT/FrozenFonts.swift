@@ -1,40 +1,97 @@
+/**
+ * @file FrozenFonts.swift
+ * @brief 实现冻结字体快照以及单个 CoreText 字体的度量、矢量轮廓与光栅位图提取。
+ */
+
 import CoreText
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 
+/**
+ * @brief 基于 CoreText 的不可变字体快照实现，用于在渲染阶段安全查询字体度量与字形资源。
+ */
 struct FrozenFonts: FontSnapshot {
+    /// @brief 所属字体注册表的作用域令牌，用于校验 `FontID` 归属。
     let scope: SIMD2<UInt64>
+    /// @brief 快照持有的字体 ID 到原生字体封装的映射表。
     let faces: [FontID: NativeFace]
+    /// @brief 当前快照中包含的所有字体标识集合。
     var fonts: Set<FontID> { Set(faces.keys) }
 
+    /**
+     * @brief 在当前快照中查找指定 `FontID` 对应的 `NativeFace`。
+     *
+     * @param id 待查找的字体标识。
+     * @return 匹配的 `NativeFace` 实例。
+     * @throws 当 `id` 不属于当前作用域时抛出 `FontError.wrongScope`；当快照中不存在该字体时抛出 `FontError.invalidResource`。
+     */
     private func lookup(_ id: FontID) throws -> NativeFace {
         guard id.scope == scope else { throw FontError.wrongScope }
         guard let face = faces[id] else { throw FontError.invalidResource }
         return face
     }
 
+    /**
+     * @brief 获取指定字体 ID 的 `FontFace` 描述及其归一化度量信息。
+     *
+     * @param id 目标字体标识。
+     * @return 包含字体标识与度量的 `FontFace`。
+     * @throws 当作用域不匹配或字体不存在时抛出 `FontError`。
+     */
     func face(_ id: FontID) throws -> FontFace {
         try FontFace(id: id, metrics: lookup(id).metrics)
     }
 
+    /**
+     * @brief 提取指定字形在 1 em 归一化坐标系下的矢量轮廓路径。
+     *
+     * @param glyph 目标字形编号。
+     * @param font 所属字体标识。
+     * @return 矢量路径元素数组；若字形仅支持位图/彩色渲染则返回 `nil`。
+     * @throws 当字体查找失败、字形编号无效、路径转换失败或任务被取消时抛出相应错误。
+     */
     func outline(_ glyph: GraphicsCore.GlyphID, in font: FontID) throws -> [PathElement2D]? {
         try lookup(font).outline(glyph)
     }
 
+    /**
+     * @brief 按指定像素每 em（pixelsPerEm）分辨率将字形光栅化为位图图像。
+     *
+     * @param glyph 目标字形编号。
+     * @param font 所属字体标识。
+     * @param pixelsPerEm 目标渲染尺寸（每 em 对应的像素数）。
+     * @return 光栅化后的 `GlyphImage`。
+     * @throws 当字体查找失败、尺寸非法或超限、字形无可视墨迹、绘制失败或任务被取消时抛出相应错误。
+     */
     func bitmap(_ glyph: GraphicsCore.GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
         try lookup(font).bitmap(glyph, size: pixelsPerEm)
     }
 }
 
-// Each lease retains the actual immutable font, including any document-only data.
+/**
+ * @brief 单个不可变 `CTFont` 的线程安全封装，提供归一化字体度量、带缓存的字形轮廓提取及位图光栅化。
+ *
+ * @note 每个快照或租约均直接强持有实际的不可变 `CTFont` 实例，从而保留文档内嵌字体等非全局注册数据。
+ */
 final class NativeFace: @unchecked Sendable {
+    /// @brief 底层不可变的 CoreText 字体实例。
     let font: CTFont
+    /// @brief 按字号归一化到 em 空间的字体度量信息。
     let metrics: FontMetrics
+    /// @brief 保护字形轮廓缓存字典与计数器的互斥锁。
     private let lock = NSLock()
+    /// @brief 已提取的字形归一化轮廓路径缓存，键为原生 `CGGlyph`。
     private var paths = [CGGlyph: [PathElement2D]]()
+    /// @brief 当前轮廓缓存中累计存储的 `PathElement2D` 元素总数，用于限制缓存内存占用。
     private var elementCount = 0
 
+    /**
+     * @brief 基于给定的 `CTFont` 初始化原生字体封装并计算归一化字体度量。
+     *
+     * @param font 有效的 CoreText 字体实例。
+     * @throws 当字体字号非有限或不大于 0 时抛出 `FontError.invalidResource`；当字体矩阵非法或度量值构建失败时抛出相应错误。
+     */
     init(_ font: CTFont) throws {
         let size = CTFontGetSize(font)
         guard size.isFinite, size > 0 else { throw FontError.invalidResource }
@@ -48,6 +105,13 @@ final class NativeFace: @unchecked Sendable {
                                   xHeight: CTFontGetXHeight(font) / size)
     }
 
+    /**
+     * @brief 校验 `GraphicsCore.GlyphID` 并转换为当前字体范围内的有效 `CGGlyph`。
+     *
+     * @param id 待校验的字形标识。
+     * @return 有效的非零 `CGGlyph` 编号。
+     * @throws 当任务被取消时抛出取消错误；当编号无法表示、为 0（`.notdef`）或超出字体字形总数时抛出 `FontError.missingGlyph`。
+     */
     private func checked(_ id: GraphicsCore.GlyphID) throws -> CGGlyph {
         try Task.checkCancellation()
         guard let glyph = CGGlyph(exactly: id.value), glyph != 0, glyph < CTFontGetGlyphCount(font)
@@ -55,6 +119,13 @@ final class NativeFace: @unchecked Sendable {
         return glyph
     }
 
+    /**
+     * @brief 提取并缓存指定字形在 1 em 向下 Y 轴坐标系下的矢量轮廓路径。
+     *
+     * @param id 目标字形标识。
+     * @return 转换后的 `PathElement2D` 数组；对于彩色字形或仅有位图墨迹的字形返回 `nil`；对于空白字形返回空数组。
+     * @throws 当字形无效、路径转换失败或任务被取消时抛出相应错误。
+     */
     func outline(_ id: GraphicsCore.GlyphID) throws -> [PathElement2D]? {
         var glyph = try checked(id)
         if let cached = lock.withLock({ paths[glyph] }) { return cached }
@@ -76,6 +147,14 @@ final class NativeFace: @unchecked Sendable {
         return elements
     }
 
+    /**
+     * @brief 按指定像素字号将字形光栅化为 8 位灰度掩码或预乘 sRGBA 位图。
+     *
+     * @param id 目标字形标识。
+     * @param size 光栅化字号（单位：像素/em）。
+     * @return 包含像素缓冲区与 em 空间包围盒的 `GlyphImage`。
+     * @throws 当字形缺失时抛出 `FontError.missingGlyph`；当字号非正或非有限时抛出 `FontError.invalidResource`；当字号、图像宽高或缓冲区字节数超限时抛出 `FontError.limitExceeded`；当字形无墨迹或无法创建图形上下文时抛出 `FontError.unsupported`；当任务被取消时抛出取消错误。
+     */
     func bitmap(_ id: GraphicsCore.GlyphID, size: Double) throws -> GlyphImage {
         var glyph = try checked(id)
         guard size > 0, size.isFinite else { throw FontError.invalidResource }
