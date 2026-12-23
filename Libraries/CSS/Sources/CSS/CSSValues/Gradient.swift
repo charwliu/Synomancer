@@ -140,7 +140,7 @@ extension CSSGradient {
         guard let first = head.first else { throw CSSError.unsupported(function) }
         let hasHeader = CSSColor(first) == nil
         if !hasHeader { head = [] }
-        var space = GraphicsSpace.sRGB
+        var space = ColorSpace.sRGB
         if let index = head.firstIndex(of: "in") {
             guard index + 1 < head.count else { throw CSSError.unsupported(function) }
             switch head[index + 1] {

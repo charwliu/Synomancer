@@ -26,6 +26,8 @@
 
 ## 颜色与量纲
 
+CSS 解析器把颜色值和渐变插值空间统一映射到 `GraphicsCore.ColorSpace`，保留 CSS 语法层对线性 Display P3 等输入的区分。
+
 [CSS 包](Package.swift) 仅依赖 [GraphicsCore](../GraphicsCore/Package.swift) 的纯值产品。提供 CSSError、CSSColor、CSSLengthContext、CSSLength 和 CSSComputedStyle 的颜色、长度及原始值访问器。
 
 - [颜色](Sources/CSS/CSSValues/CSSColorParser.swift) 支持命名色、透明色、短长十六进制、RGB、HSL、HWB、Oklab、Oklch，以及 color 的 sRGB、Display P3 和对应线性变体。currentColor 保留到继承或使用阶段。普通颜色用 ColorValue 保存，Oklab 和 Oklch 转为线性 sRGB，线性 P3 使用带符号的传递函数转为 Display P3，超出常规范围的通道不提前裁切。

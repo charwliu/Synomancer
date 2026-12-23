@@ -89,7 +89,7 @@ final class ValuesTests: XCTestCase {
 
     func testWideGamutAndPerceptual() throws {
         let p3 = try color("color(display-p3 1.2 -0.2 .75 / 25%)")
-        XCTAssertEqual(p3.space, .displayP3)
+        XCTAssertEqual(p3.space, ColorSpace.displayP3)
         XCTAssertEqual(p3.channels, SIMD4(1.2, -0.2, 0.75, 0.25))
         let linear = try color("color(display-p3-linear 0.5 0 1)")
         XCTAssertEqual(linear.space, .displayP3)

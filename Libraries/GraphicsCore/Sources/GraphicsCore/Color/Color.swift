@@ -23,7 +23,7 @@ public struct SRGBA: Hashable, Sendable {
     }
 }
 
-public enum GraphicsSpace: Hashable, Sendable {
+public enum ColorSpace: Hashable, Sendable {
     case sRGB, linearSRGB, displayP3, icc(profile: [UInt8])
 
     func validate() throws {
@@ -32,10 +32,10 @@ public enum GraphicsSpace: Hashable, Sendable {
 }
 
 public struct ColorValue: Hashable, Sendable {
-    public let space: GraphicsSpace
+    public let space: ColorSpace
     public let channels: SIMD4<Double>
 
-    public init(_ channels: SIMD4<Double>, in space: GraphicsSpace) throws {
+    public init(_ channels: SIMD4<Double>, in space: ColorSpace) throws {
         try requireFinite(channels.x, channels.y, channels.z, channels.w)
         guard (0...1).contains(channels.w) else { throw GraphicsValueError.outOfRange }
         try space.validate()

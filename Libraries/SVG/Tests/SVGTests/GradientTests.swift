@@ -37,7 +37,7 @@ final class GradientTests: XCTestCase {
         """)
         let list = paints(result)
         XCTAssertEqual(list.count, 2)
-        guard case let .gradient(.linear(start, end), stops, .linearSRGB, .reflect, map) = list.first?.fill,
+        guard case let .gradient(.linear(start, end), stops, ColorSpace.linearSRGB, .reflect, map) = list.first?.fill,
               case .gradient(_, _, _, _, let second) = list.last?.fill else { return XCTFail("linear") }
         XCTAssertEqual(start, Point2D(x: 0, y: 0))
         XCTAssertEqual(end, Point2D(x: 0.75, y: 0.5))

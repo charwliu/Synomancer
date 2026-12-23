@@ -37,6 +37,8 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 ## 几何和颜色的数值约束
 
+共享枚举 `GraphicsCore.ColorSpace` 描述颜色值、图像和渐变插值使用的色彩空间。内建空间为 sRGB、线性 sRGB 和 Display P3，ICC 以配置文件字节表示。平台桥接层负责转换为 `CGColorSpace`。
+
 [包清单](Package.swift) 的 GraphicsCore 仅依赖 Swift 标准库。已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。不同颜色空间之间的转换和渐变采样由后端执行。
 
 - [曲线测量](Sources/GraphicsCore/Geometry/PathMeasure.swift) 用导数根计算边界，长度、单位切向和填充命中按给定误差细分后的折线计算。最大深度 32，路径元素和细分节点合计上限 1,048,576。空路径边界为零矩形，不能采样。
@@ -145,7 +147,7 @@ public enum GradientGeometry: Sendable {
 public enum Brush: Sendable {
     case solid(SRGBA)
     case color(ColorValue), image(ImageID, toUser: Affine2D), pattern(Pattern)
-    case gradient(GradientGeometry, stops: [ColorStop], interpolation: GraphicsSpace, spread: SpreadMode, toUser: Affine2D)
+    case gradient(GradientGeometry, stops: [ColorStop], interpolation: ColorSpace, spread: SpreadMode, toUser: Affine2D)
 }
 public struct Paint: Sendable {
     public let fill: Brush?
@@ -324,13 +326,13 @@ public struct TextSnapshot: Sendable {
 
 ```swift
 // Module: GraphicsCore
-public enum GraphicsSpace: Hashable, Sendable {
+public enum ColorSpace: Hashable, Sendable {
     case sRGB, linearSRGB, displayP3, icc(profile: [UInt8])
 }
 public struct ColorValue: Hashable, Sendable {
-    public let space: GraphicsSpace
+    public let space: ColorSpace
     public let channels: SIMD4<Double>
-    public init(_ channels: SIMD4<Double>, in space: GraphicsSpace) throws { fatalError() }
+    public init(_ channels: SIMD4<Double>, in space: ColorSpace) throws { fatalError() }
 }
 public enum PixelFormat: Sendable { case alpha8, rgba8, premultipliedRGBA8, premultipliedRGBA16Float }
 public enum ImageOrientation: Sendable { case up, down, left, right, upMirrored, downMirrored, leftMirrored, rightMirrored }
@@ -344,11 +346,11 @@ public struct ImageResource: Sendable {
     public let id: ImageID
     public let width, height, rowBytes: Int
     public let format: PixelFormat
-    public let space: GraphicsSpace
+    public let space: ColorSpace
     public let orientation: ImageOrientation
     public let bytes: [UInt8]
     public init(id: ImageID, width: Int, height: Int, rowBytes: Int, format: PixelFormat,
-        space: GraphicsSpace, orientation: ImageOrientation, bytes: [UInt8]) throws { fatalError() }
+        space: ColorSpace, orientation: ImageOrientation, bytes: [UInt8]) throws { fatalError() }
 }
 public struct Pattern: Sendable {
     public let tile: ImageID

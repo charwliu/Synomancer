@@ -143,6 +143,8 @@ import EBookMVGRenderer
 
 func vectorSample(_ device: any MTLDevice, scene: SVGScene, spread: PageSpread,
                   request: RenderRequest, budget: MVGBudget) async throws {
+    let output: GraphicsCore.ColorSpace = request.output
+    _ = try RenderRequest(pageToPixels: request.pageToPixels, region: request.region, output: output)
     let list = try SVGRecorder.record(scene)
     let renderer = try MVGRenderer(device: device, budget: budget)
     let compiled = try await renderer.compile(list)

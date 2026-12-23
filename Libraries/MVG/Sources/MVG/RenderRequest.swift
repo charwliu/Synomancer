@@ -43,10 +43,10 @@ public struct RenderRequest: Sendable {
     public let region: PixelRegion
     public let sampling: MVGSampling
     public let text: MVGTextMode
-    public let output: GraphicsSpace
+    public let output: ColorSpace
 
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
-                text: MVGTextMode = .automatic, output: GraphicsSpace = .sRGB) throws {
+                text: MVGTextMode = .automatic, output: ColorSpace = .sRGB) throws {
         self.pageToPixels = try pageToPixels.checked()
         self.region = region
         self.sampling = sampling

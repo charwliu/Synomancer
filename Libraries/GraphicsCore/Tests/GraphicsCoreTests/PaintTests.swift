@@ -7,6 +7,16 @@ final class PaintTests: XCTestCase {
     let singular = Affine2D(a: 1, b: 1, c: 1, d: 1, tx: 0, ty: 0)
     let zero = Point2D(x: 0, y: 0)
 
+    func testSharedColorSpace() throws {
+        for space in [ColorSpace.sRGB, .linearSRGB, .displayP3] {
+            let color = try ColorValue(.init(1, 0, 0, 1), in: space)
+            let image = try ImageResource(id: ImageID(scope: .zero, key: "red", revision: 1),
+                width: 1, height: 1, rowBytes: 4, format: .rgba8, space: color.space,
+                orientation: .up, bytes: [255, 0, 0, 255])
+            XCTAssertEqual(image.space, space)
+        }
+    }
+
     func testPremultipliedInterpolation() throws {
         let red = try SRGBA(1, 0, 0, 0), blue = try SRGBA(0, 0, 1)
         XCTAssertEqual(try red.interpolated(to: blue, fraction: 0.5).components, SIMD4(0, 0, 1, 0.5))

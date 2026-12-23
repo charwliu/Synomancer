@@ -20,7 +20,7 @@ private struct GradientDefinition {
     /// @brief 按单调非递减偏移量整理的渐变色标列表。
     let stops: [ColorStop]
     /// @brief 渐变颜色插值所使用的色彩空间。
-    let interpolation: GraphicsSpace
+    let interpolation: ColorSpace
 
     /**
      * @brief 将渐变定义绑定到目标图元的包围盒与用户坐标系，生成可渲染的底层画刷。
@@ -193,7 +193,7 @@ final class GradientResolver {
             guard let target = document.ids[String(href.dropFirst())] else { throw SVGError.missingResource(href) }
             current = target
         }
-        let space: GraphicsSpace
+        let space: ColorSpace
         switch try style(id)["color-interpolation"]?.tokens.lowercased() ?? "srgb" {
         case "linearrgb": space = .linearSRGB
         case "auto", "srgb": space = .sRGB

@@ -4,11 +4,11 @@ public struct ImageResource: Sendable {
     public let id: ImageID
     public let width, height, rowBytes: Int
     public let format: PixelFormat
-    public let space: GraphicsSpace
+    public let space: ColorSpace
     public let orientation: ImageOrientation
     public let bytes: [UInt8]
     public init(id: ImageID, width: Int, height: Int, rowBytes: Int, format: PixelFormat,
-        space: GraphicsSpace, orientation: ImageOrientation, bytes: [UInt8]) throws {
+        space: ColorSpace, orientation: ImageOrientation, bytes: [UInt8]) throws {
         let stride: Int
         switch format {
         case .alpha8: stride = 1

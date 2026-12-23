@@ -1,3 +1,4 @@
+import enum GraphicsCore.ColorSpace
 import struct GraphicsCore.ResourceSnapshot
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.Affine2D
@@ -493,7 +494,7 @@ extension SubmissionTests {
         XCTAssertEqual(Int((data[129] >> 16) & 255), 128, accuracy: 1)
         XCTAssertEqual(data[129] & 255, 0)
         for p3 in [false, true] {
-            let request = try RenderRequest(pageToPixels: .identity, region: area, output: p3 ? .displayP3 : .linearSRGB)
+            let request = try RenderRequest(pageToPixels: .identity, region: area, output: p3 ? ColorSpace.displayP3 : .linearSRGB)
             let result = try await renderer.render(compiled, request: request)
             XCTAssertEqual(result.texture.pixelFormat, .rgba16Float)
             var values = [Float16](repeating: 0, count: 4)

@@ -84,6 +84,8 @@ SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段�
 
 ## 图片和系统绘制
 
+渐变样式通过 `GraphicsCore.ColorSpace` 指定插值空间。系统绘制时才将其转换为 `CGColorSpace`，场景与 Metal 录制共用同一份插值设置。
+
 宿主先预取文档 references 对应的书内资源。图片与字体共用一个注册作用域，只有图片的文档也要传入系统服务。context 采用左上原点、Y 轴向下，倍率由宿主设置。
 
 ```swift-example

@@ -266,6 +266,8 @@ styles      0 0                   2 字
 
 ### 采样与输出
 
+`RenderRequest.output` 使用 `GraphicsCore.ColorSpace` 指定输出色彩空间，与画刷自身的插值空间独立。
+
 冻结接口区分解析覆盖与四样本覆盖。多样本用于几何覆盖，输出解析成单采样纹理。覆盖率与画刷着色分开，不能把四个覆盖样本解释成四次图片解码。设备不支持指定策略时显式拒绝。[覆盖率内核](Sources/MVG/Kernels/fine.metal) 使用四个子像素位置计算绕数。八样本和十六样本仍供底层矢量绘制使用。
 
 | 请求 | 目标契约 |
@@ -468,9 +470,9 @@ public struct RenderRequest: Sendable {
     public let region: PixelRegion
     public let sampling: MVGSampling
     public let text: MVGTextMode
-    public let output: GraphicsSpace
+    public let output: ColorSpace
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
-        text: MVGTextMode = .automatic, output: GraphicsSpace = .sRGB) throws { fatalError() }
+        text: MVGTextMode = .automatic, output: ColorSpace = .sRGB) throws { fatalError() }
 }
 public struct CompiledScene: Sendable {
     public var bounds: Rect2D { fatalError() }

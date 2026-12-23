@@ -433,7 +433,7 @@ import Foundation
 
         /// @brief 转换为可供渲染管线使用的 `CSSColor` 值（必要时将线性 P3 转换为标准 Display P3 传递曲线）。
         var color: CSSColor? {
-            let target: GraphicsSpace
+            let target: ColorSpace
             var components = rgba
             switch space {
             case .sRGB, .extendedSRGB: target = .sRGB

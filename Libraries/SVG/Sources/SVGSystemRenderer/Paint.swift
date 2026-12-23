@@ -16,7 +16,7 @@ import SVG
  * @return 对应的 `CGColorSpace` 实例。
  * @throws SVGError.unsupported 当平台无法创建目标色彩空间或 ICC 配置数据无效时抛出。
  */
-private func space(_ value: GraphicsSpace) throws -> CGColorSpace {
+private func space(_ value: ColorSpace) throws -> CGColorSpace {
     let result: CGColorSpace?
     switch value {
     case .sRGB: result = CGColorSpace(name: CGColorSpace.sRGB)
@@ -118,7 +118,7 @@ extension Planner {
      * @return 在当前裁剪区域内绘制该渐变的 `Drawing` 闭包。
      * @throws 当扩散周期、色标数或表面预算超限、径向扩散无界、几何参数非法或任务取消时抛出相应错误。
      */
-    private func gradientDrawing(_ geometry: GradientGeometry, _ stops: [ColorStop], _ interpolation: GraphicsSpace,
+    private func gradientDrawing(_ geometry: GradientGeometry, _ stops: [ColorStop], _ interpolation: ColorSpace,
                                  _ spread: SpreadMode, _ bounds: CGRect, device: CGAffineTransform) throws -> Drawing {
         let corners = [bounds.minX, bounds.maxX].flatMap { x in
             [bounds.minY, bounds.maxY].map { y in CGPoint(x: x, y: y) }

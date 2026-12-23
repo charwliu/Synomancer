@@ -86,7 +86,7 @@ public enum GradientGeometry: Sendable {
 public enum Brush: Sendable {
     case solid(SRGBA)
     case color(ColorValue), image(ImageID, toUser: Affine2D), pattern(Pattern)
-    case gradient(GradientGeometry, stops: [ColorStop], interpolation: GraphicsSpace, spread: SpreadMode, toUser: Affine2D)
+    case gradient(GradientGeometry, stops: [ColorStop], interpolation: ColorSpace, spread: SpreadMode, toUser: Affine2D)
 }
 
 public struct Paint: Sendable {

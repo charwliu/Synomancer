@@ -62,6 +62,8 @@ TARGETS = [
     ("iphoneos", "arm64-apple-ios17.0"),
 ]
 PROBES = [
+    ("GraphicsCore", "let space: ColorSpace = .displayP3", None),
+    ("GraphicsCore", "let space: GraphicsSpace = .sRGB", "cannot find type"),
     ("GraphicsCore", "func f(_ r: TextRange) { _ = r.bounds }", None),
     ("GraphicsCore", "func f(_ m: TextIndexMap) throws { _ = try m.range(0..<1) }", "missing argument"),
     ("GraphicsCore", "func f(_ m: TextMapping, _ s: any FontSnapshot) throws { "

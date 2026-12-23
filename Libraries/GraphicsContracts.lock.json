@@ -64,7 +64,7 @@
       "imports": [],
       "internal": [],
       "package": "GraphicsCore",
-      "sha256": "12aad896b372ac465a2662cb3b2a2684ca921798dab9bb3574306c79c5284539"
+      "sha256": "6aa90deb8d8091ea4d384357f81c28c8d5bcbd4e312cca30c978274fbd9bd905"
     },
     "GraphicsCoreCG": {
       "imports": [
@@ -93,7 +93,7 @@
       ],
       "internal": [],
       "package": "MVG",
-      "sha256": "8241dcb63bc29f2868322c453f3bcaaf24a5c8795fa7b66a6c47d15291f29b7b"
+      "sha256": "b62dc92252133c7c68ee81e6d7fc6a6d6f3f95ac2eb1e678698af2ed99c75363"
     },
     "MarkdownMVGRenderer": {
       "imports": [
