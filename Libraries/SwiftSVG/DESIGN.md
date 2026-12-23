@@ -7,7 +7,7 @@
 | Target / 产品 | 直接依赖 | 负责 |
 | --- | --- | --- |
 | SwiftSVG | SwiftGraphicsCore、[SwiftCSS](../SwiftCSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
-| SVGSystemRenderer | SwiftSVG、SwiftGraphicsCore、SwiftGraphicsCoreCG、CoreGraphics、CoreText、ImageIO | 同步系统绘制和平台资源解析 |
+| SVGSystemRenderer | SwiftSVG、SwiftGraphicsCore、SwiftGraphicsCoreCG、SwiftGraphicsCoreCT、CoreGraphics、CoreText、ImageIO | 同步系统绘制和平台资源解析 |
 
 SwiftSVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、viewBox）、SVGStyles（样式、画刷）、SVGRendering（场景与交互几何）划分目录。核心不接触 CGContext、CGPath、Metal、书包或页面调度。系统后端可单独链接。[SwiftMVG](../SwiftMVG/DESIGN.md) 内的适配器读取场景，不向本包注册全局设备。两端共享同一份场景，后端不得再次解析 XML、匹配选择器或调整字形位置。
 
@@ -35,19 +35,12 @@ public struct SVGDocument: Sendable {
         throws -> SVGScene { fatalError() }
 }
 public protocol SVGTextProvider: Sendable {
-    func layout(_ request: SVGTextRequest) throws -> [SVGPositionedGlyph]
+    func layout(_ request: SVGTextRequest) throws -> TextSnapshot
 }
 public struct SVGTextRequest: Sendable {
     public let content: String
     public let style: CSSStyle
     public let positions: [Point2D]
-}
-public struct SVGPositionedGlyph: Sendable {
-    public let fontKey: String
-    public let glyph: UInt32
-    public let transform: Affine2D
-    public let utf16: Range<Int>
-    public init(fontKey: String, glyph: UInt32, transform: Affine2D, utf16: Range<Int>) { fatalError() }
 }
 public struct SVGScene: Sendable {
     public var bounds: Rect2D { fatalError() }
@@ -57,8 +50,8 @@ public struct SVGScene: Sendable {
 }
 public enum SVGCommand: Sendable {
     case push(Affine2D), pop
-    case fill([PathElement2D], color: SRGBA, evenOdd: Bool)
-    case glyphs([SVGPositionedGlyph], color: SRGBA)
+    case path([PathElement2D], paint: Paint)
+    case glyphs(TextSnapshot, paint: Paint)
     case image(key: String, frame: Rect2D)
 }
 ```
@@ -67,9 +60,9 @@ public enum SVGCommand: Sendable {
 
 | 扩展 | 需冻结的语义 |
 | --- | --- |
-| 画刷与描边 | 实色、线性及径向渐变、图案引用、单位、变换、展开方式、焦点、色标、宽度、端点、连接、斜接、虚线与偏移 |
+| 画刷与描边 | 共享 Paint 覆盖的值须完成录制与系统绘制对照。另补图案引用、对象包围盒映射与非缩放描边 |
 | 分组与特效 | 成对入栈出栈、组透明度、裁剪规则、蒙版类型、滤镜区域与输入、marker 方向、所需离屏边界 |
-| 文字与交互 | 多段 tspan、相对定位、基线、路径文字、文字装饰、字体快照、源节点及实例 ID、字符簇与链接区域查询 |
+| 文字与交互 | 多段 tspan、相对定位、基线、路径文字、文字装饰、源节点及实例 ID、字符簇与链接区域查询 |
 | 内联与资源 | 规范化树输入、外围 XHTML 选择器上下文与继承样式、每条引用的基址、嵌套资源修订、固有尺寸查询 |
 
 ### 系统后端
@@ -90,9 +83,13 @@ public enum SVGSystemRenderer {
 1. XML 解析保留节点顺序和命名空间。拒绝 DTD、实体声明、脚本和事件属性，关闭外部实体解析。ID 引用按文档隔离，use 按实例创建选择器作用域，用当前引用链判环。不同实例可重复使用同一定义。
 2. source 是不透明基址。references 列出待宿主处理的引用。默认仅允许片段与受限内嵌资源。书内适配器规范化并校验基址和路径后提供只读资源表，键为相对于 source 规范化后的完整引用，嵌套资源按各自基址解析，禁止越出书包。资源先异步预取，场景构造不做 I/O。链接作为命中结果返回，不自动打开。
 3. 先确定视口，按宽高、viewBox 比例及既有 300×150 缺省规则处理独立文档，再解算 preserveAspectRatio、嵌套视口和媒体条件。百分比使用属性对应的视口或对象包围盒。CSS 渐变函数由 SwiftCSS 解释，SVG 渐变节点、href 继承和坐标映射归 SwiftSVG。
-4. 文字由注入的服务定位。需要文字而无服务时明确失败。字体键须能在场景的 resources 中查到不可变字体资源及修订，由宿主在调用 scene 前提供，已定位字形和命中使用相同变换。未提供完整字体快照时不得跨任务发布可绘制结果。隐藏节点保留选择器位置，命中按裁剪后的可交互几何和逆绘制顺序计算。出版物位置映射由 SwiftEBook 保存。
+4. 文字由注入的服务定位。需要文字而无服务时明确失败。SVGTextProvider 返回共享 TextSnapshot，以实际 FontID 绑定 FontSnapshot。系统回退字体也在定位后封存，禁止从图片资源表或名称重建字体。服务按请求应用 x/y，SwiftSVG 再处理锚点、基线和路径变换。服务将提取的来源区间转换为相对 request.content 的 UTF-16 区间，命中与两个后端共用最终变换。隐藏节点保留选择器位置，命中按裁剪后的可交互几何和逆绘制顺序计算。出版物位置映射由 SwiftEBook 保存。
 5. 默认独立入口沿用 16 MiB UTF-8、XML 和引用各 96 层、节点与绘制访问各 10 万、图片合计 16 Mi 像素的上限。书内路径同时受章节预算约束。图案展开、离屏像素及滤镜中间结果计入预算，分配前检查乘加溢出。长循环检查取消，失败不发布部分场景。
 6. 文档缓存绑定来源与内容修订。场景键另含视口、样式与继承环境、资源和字体修订、文字服务版本。仅改变显示倍率复用场景，设备纹理按倍率另存。上层持有缓存和资源租约，场景不持有服务或上下文。
+
+### 文字与样式适配
+
+SVGTextRequest.positions 表示请求中的绝对基线位置，按原文字符顺序给出，服务负责将它们映射到簇并应用一次。SwiftSVG 负责生成请求和后续锚点、路径调整，不能再次累加已应用的位置。系统产品可使用 SwiftGraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。新草案直接移除 SVGPositionedGlyph 和字符串 fontKey，不引入兼容别名。
 
 ## 4. 迁移验收
 

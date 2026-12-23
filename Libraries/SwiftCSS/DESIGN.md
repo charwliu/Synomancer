@@ -32,6 +32,15 @@ public protocol CSSElementTree: Sendable {
     func children(_ id: ID) -> [ID]
     func presentation(_ id: ID) -> [String: String]
 }
+public enum CSSFontSource: Sendable {
+    case local(String)
+    case url(reference: String, base: String, format: String?)
+}
+public struct CSSFontFaceRule: Sendable {
+    public let family: String
+    public let sources: [CSSFontSource]
+    public let descriptors: [String: String]
+}
 public struct CSSSheet: Sendable {
     public init(_ text: String, source: String, origin: CSSOrigin = .author) throws { fatalError() }
     public func expandingImports(_ resolve: (String, String) throws -> CSSSheet?) throws -> CSSSheet { fatalError() }
@@ -44,12 +53,14 @@ public struct CSSLength: Sendable {
         throws -> Double { fatalError() }
 }
 public struct CSSStyle: Sendable {
+    public func fontDescriptor(inheriting parent: FontDescriptor) throws -> FontDescriptor { fatalError() }
     public func color(_ property: String) -> CSSColor? { fatalError() }
     public func length(_ property: String) -> CSSLength? { fatalError() }
     public subscript(_ property: String) -> (tokens: String, source: String)? { fatalError() }
 }
 public struct CSSCascade: Sendable {
     public init(sheets: [CSSSheet], profile: CSSProfile, viewport: Size2D) throws { fatalError() }
+    public var activeFontFaces: [CSSFontFaceRule] { fatalError() }
     public func style<T: CSSElementTree>(for id: T.ID, in tree: T,
         inheriting parent: CSSStyle? = nil) throws -> CSSStyle { fatalError() }
 }
@@ -62,6 +73,12 @@ public struct CSSCascade: Sendable {
 3. 先展开简写并保留重要性。普通规则来源优先级从低到高为 UA、用户、作者，重要规则高于普通规则且来源逆序。同来源同重要性内先比较内联声明、选择器权重，再按源序。SVG 表现属性置于作者规则之前，权重为零。内联 style 从元素属性读取。随后处理 inherit、initial、unset、默认继承和 currentColor。color 本身的 currentColor 使用继承色。
 4. 计算值仍可含相对量。CSSLength 的 basis 由属性指定，50% 在 400 宽的包含块内为 200，在 120 宽的 SVG 用户视口内为 60。缺少基准时推迟调用。绝对单位以 96 CSS px/in 换算，设备倍率不进入样式。颜色共用 SRGBA，复杂渐变保留色标、重复方式和插值空间，最终端点与色标位置到盒尺寸确定后计算。
 5. 类型访问器返回 nil 表示没有该类型的值，调用方须检查原始 token，区分缺省和暂不支持的合法值。首版复杂值通过带来源的 token 交给已有适配器，后续迁移渐变、背景层、边框和文字装饰时增加类型化访问器。表格边框冲突、行盒、字体回退和绘制顺序由宿主决定。
+
+### 字体与画刷的交接
+
+- activeFontFaces 按有效媒体条件及源序返回 @font-face 声明，保留 src 候选顺序、基址、格式和字重范围等描述符。宿主决定 local 访问策略，完成书内 URL 校验、解混淆、解码、字符范围筛选和作用域注册。SwiftCSS 不读取字节或持有字体实例。
+- fontDescriptor 将已层叠的家族列表、相对字重、宽度、倾角和轴设置转换为共享匹配请求。根元素传入宿主默认描述。斜体与倾斜体区别、OpenType 特性和语言等未被草案字段覆盖的信息保留在原样式，无法等价转换时继续原路径。字号与行高独立计算，ex 和 ch 由宿主查实际字体度量。字体替换只使依赖它的使用值、排版与绘制失效。
+- CSS 背景和边框在宿主确定物理盒、色标和单位后转换为共享 Brush、StrokeStyle 与 Paint。多层背景、边框冲突和文字装饰的绘制顺序留在上层。纯颜色变化应复用文字定位。模块不导入 SwiftGraphicsCoreCT、CoreText 或 Metal。
 
 ## 3. 失败、缓存与验收
 

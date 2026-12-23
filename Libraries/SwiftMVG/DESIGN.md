@@ -1015,6 +1015,21 @@ SwiftEBook 继续解释样式并生成页面布局，SwiftMVG 接收已解析的
 
 拟新增 MVGRecorder.recordSVG(_ scene: SwiftSVG.SVGScene) throws 供书内片段直接录制。先检查整组能力和资源，再在一次记录事务内转换路径、组状态、字形和图片。失败时回滚、报告具体原因，独立入口不自行选择电子书回退。已有入口的安全限制和单页行为保持不变。先验证旧客户端及真实 SVG 全页与瓦片，再逐项删除重复扫描器。冻结协议不增加必选方法。
 
+### V1 字体、文字与画刷兼容迁移
+
+第 7 节保留原有对外分工。迁移后，MVGFont、MVGText 和 MVGCoreText 的通用实现委托给 [SwiftGraphicsCore 与 SwiftGraphicsCoreCT](../SwiftGraphicsCore/DESIGN.md)。SwiftMVG 的平台适配文件直接依赖 SwiftGraphicsCoreCT、SwiftGraphicsCoreCG。MVGMetal 只接收录制结果。原有模块名、公开类型、枚举分支、构造器与协议要求均不变。适配器显式限定模块名，不重新导出共享模块。旧客户端仍只需 import SwiftMVG。
+
+| V1 入口 | 转换与所有权 |
+| --- | --- |
+| FontProvider、CoreTextFontBridge、CoreTextFontProvider | 保留 [现有桥](Sources/SwiftMVG/CoreTextFonts.swift) 的入口。每个桥绑定一个共享注册表，scopeID 与 scope 按 UUID 字节序一一对应。fontID(for:)、行提取和资源冻结使用同一注册表。旧第三方实现无需实现新协议，不能取得实际实例时继续使用原桥 |
+| SwiftMVG.FontID | 在作用域内维护 V1 UUID 与共享 FontID 的双向表。先检查作用域，再查完整实例。相同实例复用 UUID，跨域或缺失映射报 invalidResource。finish 连同被引用的映射冻结 FontSnapshot，在途重放不查活动会话 |
+| FontDescriptor、FontMetrics | 家族转单元素列表，保留具体面、轴及 em 度量。旧 resolve 缺少字号，保持旧匹配行为，禁止臆造字号参与光学匹配。已排版文字按实际 CTFont 注册 |
+| SwiftMVG.GlyphRun | 新适配器接收共享 TextSnapshot、对应 Paint 与每个 run 各自的稳定 UUID。按视觉顺序展开 UInt32、位置、向量和逐字矩阵，混合缺省矩阵补单位阵。保留字号、书写方向及 runToUser。来源簇与插入点由宿主另存。反向转换须保留原 UUID 和绘制状态，不能从字形号推测原文 |
+| Brush、Stroke64、TextDrawingMode | 将共享填充与描边分别映射到记录器画刷及 fill、stroke、fillAndStroke。保留轮廓规则、两端线帽、连接、虚线与相位。图像画刷继续绑定原 ImageID。双圆焦点、非等价矩阵、插值或虚线无法表达时报告 unsupportedFeature，不能简化后提交 |
+| MVGResources | 共享轮廓以 1 em 交付，位图转入原快照的图片资源，核对像素格式、边界和比例。GPU 图集、设备、相位、批次及提交预算仍归 SwiftMVG |
+
+先验证旧实现和第三方 V1 客户端，再让新旧路径读取同一行与字体实例进行对照。检查字形序列、变换、像素、关闭后重放和跨书拒绝。缺字映射 missingGlyph，预算超限映射 capacityExceeded，取消原样传播。组内失败整组撤销。只有通过等价验证的调用点才改用共享实现，撤回时保留原桥及资源生命周期。第 7 节声明和摘要不变。
+
 ## 8. 后续实施计划
 
 | 阶段 | 交付范围 | 进入下一阶段前的验证 |
