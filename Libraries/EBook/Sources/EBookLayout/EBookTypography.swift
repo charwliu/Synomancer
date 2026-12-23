@@ -1554,7 +1554,7 @@ public struct EBookTypography {
             style.fontFeatures = features
         }
         if let decoration = declarations["text-decoration-line"] ?? declarations["text-decoration"] {
-            style.underline = decoration.lowercased().split(whereSeparator: \.isWhitespace).contains("underline")
+            style.underline = EBookCSS.words(in: decoration.lowercased()[...]).contains("underline")
         }
         if let height = declarations["line-height"] {
             if height == "normal" { style.lineHeight = nil }

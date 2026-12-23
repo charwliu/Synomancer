@@ -3,7 +3,7 @@
  * @brief 实现 CSS 线性、径向与圆锥渐变（含重复模式与现代色彩空间插值）的解析及原生绘制。
  */
 
-@_spi(Values) import CSS
+@_spi(Values) @_spi(Parsing) import CSS
 import EBookStyles
 import CoreGraphics
 import Foundation
@@ -456,13 +456,7 @@ struct EBookCSSGradient {
      * @return 对应的弧度值；语法不合法或超出安全范围时返回 `nil`。
      */
     private static func angle(_ token: String) -> CGFloat? {
-        if Double(token) == 0 { return 0 }
-        for (unit, factor) in [("grad", 0.9), ("deg", 1.0), ("rad", 180 / Double.pi), ("turn", 360.0)]
-            where token.lowercased().hasSuffix(unit) {
-            guard let value = Double(token.dropLast(unit.count)), value.isFinite, abs(value) <= 1e8 else { return nil }
-            return value * factor * .pi / 180
-        }
-        return nil
+        CSSSyntax.gradientAngle(token).map { CGFloat($0) }
     }
 
     /**
@@ -655,21 +649,7 @@ struct EBookCSSGradient {
      */
     private func ramp(distance: CGFloat, em: CGFloat, currentColor: CGColor) -> Ramp {
         var offsets = stops.map { $0.position?.position(distance: distance, em: em) }
-        offsets[0] = offsets[0] ?? 0
-        offsets[offsets.count - 1] = offsets[offsets.count - 1] ?? 1
-        var last = 0
-        for index in offsets.indices.dropFirst() {
-            guard let offset = offsets[index] else { continue }
-            let start = offsets[last]!
-            let end = max(start, offset)
-            offsets[index] = end
-            if index > last + 1 {
-                for implicit in (last + 1)..<index {
-                    offsets[implicit] = start + (end - start) * Double(implicit - last) / Double(index - last)
-                }
-            }
-            last = index
-        }
+        CSSSyntax.distributeStops(&offsets)
         let space = interpolation.inputSpace
         let points = stops.enumerated().map { index, stop -> Ramp.Point in
             let color = interpolation.components(stop.color, currentColor: currentColor, space: space)

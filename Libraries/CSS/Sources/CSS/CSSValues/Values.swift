@@ -39,6 +39,9 @@ public struct CSSLength: Sendable {
 public struct CSSComputedStyle: Sendable {
     let values: [String: (tokens: String, source: String)]
 
+    var inheritedKeys: Set<String> = []
+    var ancestorDecorations: [[String: String]] = []
+
     @_spi(Values) public init(values: [String: (tokens: String, source: String)]) {
         self.values = values
     }

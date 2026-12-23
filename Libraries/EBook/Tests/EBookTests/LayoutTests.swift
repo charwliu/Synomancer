@@ -43,6 +43,25 @@ private struct LayoutBook: ChapterFlowPublication {
 }
 
 final class LayoutTests: XCTestCase {
+    func testSharedStyleShorthands() throws {
+        let font = TestStyles.expand("font", value: "italic bold 20px/1.4 'A B', serif", pending: false)
+        XCTAssertEqual(font["font-size"], "20px")
+        XCTAssertEqual(font["font-weight"], "bold")
+        XCTAssertEqual(font["line-height"], "1.4")
+        XCTAssertEqual(EBookCSS.families(try XCTUnwrap(font["font-family"])), ["A B", "serif"])
+        let decoration = TestStyles.expand("text-decoration", value: "red underline wavy", pending: false)
+        XCTAssertEqual(decoration["text-decoration-line"], "underline")
+        XCTAssertEqual(decoration["text-decoration-style"], "wavy")
+        XCTAssertEqual(TestStyles.expand("font", value: "var(--body)", pending: true)["font-size"], "var(--body)")
+        let background = TestStyles.expand("background", value: "linear-gradient(red, blue) center / cover no-repeat", pending: false)
+        let logical = TestStyles.expand("background", value: "url(a.png) inline-start top", pending: false)
+        XCTAssertEqual(logical["background-position"], "inline-start top")
+        XCTAssertEqual(background["background-size"], "cover")
+        XCTAssertEqual(background["background-blend-mode"], "normal")
+        XCTAssertEqual(TestStyles.expand("border", value: "1px solid red", pending: false)["border-right-style"], "solid")
+    }
+
+
     func testSourceCoverageAndHitTesting() throws {
         let book = try LayoutBook(["<p>" + String(repeating: "Chapter 漢字 😀 example. ", count: 220) + "</p>"])
         let chapter = try book.chapter(at: 0)

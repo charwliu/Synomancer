@@ -3,6 +3,7 @@
  * @brief 实现多图层 CSS 背景属性与 `background` 简写的解析、校验及平铺绘制。
  */
 
+@_spi(Parsing) import CSS
 import EBookStyles
 import CoreGraphics
 import Foundation
@@ -117,11 +118,7 @@ struct EBookCSSBackground {
     let colorClip: EBookMaskImage.Box
 
     /// @brief 各背景长写属性的 CSS 初始默认值映射表。
-    private static let initial: [String: String] = [
-        "background-image": "none", "background-position": "0% 0%", "background-size": "auto",
-        "background-repeat": "repeat", "background-origin": "padding-box", "background-clip": "border-box", "background-attachment": "scroll",
-        "background-color": "transparent", "background-blend-mode": "normal"
-    ]
+    private static let initial = CSSSyntax.backgroundInitial.merging(["background-blend-mode": "normal"]) { a, _ in a }
     /// @brief CSS 全局关键字列表。
     private static let global = ["initial", "inherit", "unset", "revert", "revert-layer"]
 
@@ -230,95 +227,13 @@ struct EBookCSSBackground {
      * @return 展开后的长写属性字典；声明非法或超限时返回空字典。
      */
     static func declarations(_ value: String) -> [String: String] {
-        let normalized = value.lowercased()
-        if global.contains(normalized) || normalized.contains("var(") { return initial.mapValues { _ in value } }
-        guard value.utf8.count <= 16_384 else { return [:] }
-        let parts = components(value)
-        guard (1...32).contains(parts.count) else { return [:] }
-        var entries: [String: [String]] = [:]
-        var color = initial["background-color"]!
-        for (index, part) in parts.enumerated() {
-            guard let layer = shorthandLayer(part) else { return [:] }
-            if let declaredColor = layer["background-color"] {
-                guard index == parts.count - 1 else { return [:] }
-                color = declaredColor
-            }
-            for (key, fallback) in initial where key != "background-color" && key != "background-blend-mode" {
-                entries[key, default: []].append(layer[key] ?? fallback)
-            }
+        var result = CSSSyntax.backgroundDeclarations(value, acceptsPosition: {
+            Placement.Position.parse($0, forBasicShape: true) != nil
+        }) { Image($0) != nil }
+        if !result.isEmpty {
+            result["background-blend-mode"] = global.contains(value.lowercased()) || value.lowercased().contains("var(")
+                ? value : "normal"
         }
-        var result = entries.mapValues { $0.joined(separator: ", ") }
-        result["background-color"] = color
-        result["background-blend-mode"] = initial["background-blend-mode"]
-        return result
-    }
-
-    /**
-     * @brief 解析 `background` 简写中单个图层的分量声明。
-     *
-     * 支持可选的 `position / size` 斜杠语法、图像、重复、附着、参考盒与背景色。
-     *
-     * @param value 单层简写子串。
-     * @return 解析出的该层长写键值映射；语法冲突或非法时返回 `nil`。
-     */
-    private static func shorthandLayer(_ value: Substring) -> [String: String]? {
-        let sides = EBookCSS.components(value, separatedBy: "/")
-        guard (1...2).contains(sides.count) else { return nil }
-        let leading = EBookCSS.words(in: sides[0])
-        guard !leading.isEmpty else { return nil }
-        var trailing = sides.count == 2 ? EBookCSS.words(in: sides[1]) : []
-        var result: [String: String] = [:]
-        if sides.count == 2 {
-            guard let first = trailing.first,
-                  Placement.Size.parse(first.lowercased(), allowsViewportUnits: true) != nil else { return nil }
-            var size = first.lowercased()
-            trailing.removeFirst()
-            if let second = trailing.first {
-                let pair = size + " " + second.lowercased()
-                if Placement.Size.parse(pair, allowsViewportUnits: true) != nil {
-                    size = pair
-                    trailing.removeFirst()
-                }
-            }
-            result["background-size"] = size
-        }
-
-        var position: [String] = [], repeats: [String] = [], boxes: [String] = []
-        for (index, token) in (leading + trailing).enumerated() {
-            let lower = token.lowercased()
-            if Image(token) != nil {
-                guard result["background-image"] == nil else { return nil }
-                result["background-image"] = String(token)
-            } else if box(lower) != nil {
-                boxes.append(lower)
-            } else if Placement.Repeat.pair(lower) != nil {
-                repeats.append(lower)
-            } else if ["scroll", "fixed", "local"].contains(lower) {
-                guard result["background-attachment"] == nil else { return nil }
-                result["background-attachment"] = lower
-            } else if lower == "currentcolor" || EBookCSSColor.resolve(lower) != nil {
-                guard result["background-color"] == nil else { return nil }
-                result["background-color"] = String(token)
-            } else {
-                guard index < leading.count else { return nil }
-                position.append(lower)
-            }
-        }
-        guard boxes.count <= 2 else { return nil }
-        if let first = boxes.first {
-            result["background-origin"] = first
-            result["background-clip"] = boxes.last
-        }
-        if !repeats.isEmpty {
-            let value = repeats.joined(separator: " ")
-            guard Placement.Repeat.pair(value) != nil else { return nil }
-            result["background-repeat"] = value
-        }
-        if !position.isEmpty {
-            let value = position.joined(separator: " ")
-            guard Placement.Position.parse(value, forBasicShape: true) != nil else { return nil }
-            result["background-position"] = value
-        } else if sides.count == 2 { return nil }
         return result
     }
 }

@@ -3,6 +3,7 @@
  * @brief 实现 CSS 盒模型四边内缩量、圆角半径几何以及多样式边框解析与路径绘制。
  */
 
+@_spi(Parsing) import CSS
 import EBookStyles
 import CoreGraphics
 import Foundation
@@ -101,8 +102,7 @@ struct EBookBoxCorners {
      * @return 展开后的四元素数组。
      */
     static func expand<T>(_ values: [T]) -> [T] {
-        let second = values.count > 1 ? values[1] : values[0]
-        return [values[0], second, values.count > 2 ? values[2] : values[0], values.count > 3 ? values[3] : second]
+        CSSSyntax.four(values)
     }
 
     /**
@@ -112,23 +112,8 @@ struct EBookBoxCorners {
      * @return 展开后的四角长写属性映射；语法非法时返回空字典。
      */
     static func declarations(_ value: String) -> [String: String] {
-        let normalized = value.lowercased()
-        if normalized.contains("var(") || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(normalized) {
-            return Dictionary(uniqueKeysWithValues: names.map { ($0, value) })
-        }
-        let axes = EBookCSS.components(value[...], separatedBy: "/")
-        guard (1...2).contains(axes.count) else { return [:] }
-        func list(_ axis: Substring) -> [Substring]? {
-            let values = EBookCSS.words(in: axis)
-            guard (1...4).contains(values.count), values.allSatisfy({
-                EBookCSSMeasurement(String($0), nonnegative: true, allowsViewportUnits: true) != nil
-            }) else { return nil }
-            return expand(values)
-        }
-        guard let horizontal = list(axes[0]), let vertical = list(axes.last!) else { return [:] }
-        return Dictionary(uniqueKeysWithValues: names.indices.map { (names[$0], "\(horizontal[$0]) \(vertical[$0])") })
+        CSSSyntax.radiusDeclarations(value)
     }
-
     /**
      * @brief 计算矩形按指定边厚内缩后的圆角轮廓路径。
      *
@@ -304,17 +289,7 @@ struct EBookBoxBorder: Equatable {
     }
 
     /// @brief 所有边框简写属性名到其对应长写属性列表的映射表。
-    private static let shorthandKeys: [String: [String]] = {
-        var values: [String: [String]] = [:]
-        for component in Component.allCases {
-            values["border-\(component.rawValue)"] = Side.allCases.map { key($0, component) }
-        }
-        for side in Side.allCases {
-            values["border-\(side.rawValue)"] = Component.allCases.map { key(side, $0) }
-        }
-        values["border"] = Side.allCases.flatMap { side in Component.allCases.map { key(side, $0) } }
-        return values
-    }()
+    private static let shorthandKeys = CSSSyntax.borderKeys
 
     /// @brief 所有边框相关的 CSS 属性名集合（含全部简写与长写属性）。
     static let properties = Set(shorthandKeys.keys).union(shorthandKeys.values.joined())
@@ -346,36 +321,7 @@ struct EBookBoxBorder: Equatable {
      * @return 展开后的长写键值映射；非边框简写返回 `nil`，语法不合法时返回空字典。
      */
     static func expand(_ property: String, value: String) -> [String: String]? {
-        guard let keys = shorthandKeys[property] else { return nil }
-        if value.lowercased().contains("var(") || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased()) {
-            return Dictionary(uniqueKeysWithValues: keys.map { ($0, value) })
-        }
-        let tokens = EBookCSS.words(in: value[...]).map { $0.lowercased() }
-        func valid(_ token: String, as component: Component) -> Bool {
-            switch component {
-            case .width: return !token.hasSuffix("%") && width(token, em: 16) != nil
-            case .style: return Style(rawValue: token) != nil
-            case .color: return token == "currentcolor" || EBookCSSColor.resolve(token) != nil
-            }
-        }
-        if let component = Component(rawValue: String(property.dropFirst("border-".count))) {
-            guard (1...4).contains(tokens.count), tokens.allSatisfy({ valid($0, as: component) }) else { return [:] }
-            let values = [tokens[0], tokens.count > 1 ? tokens[1] : tokens[0],
-                          tokens.count > 2 ? tokens[2] : tokens[0], tokens.count > 3 ? tokens[3] : tokens[tokens.count > 1 ? 1 : 0]]
-            return Dictionary(uniqueKeysWithValues: zip(keys, values))
-        }
-        var values: [Component: String] = [:]
-        for token in tokens {
-            guard let component = Component.allCases.first(where: { valid(token, as: $0) }),
-                  values[component] == nil else { return [:] }
-            values[component] = token
-        }
-        let sides = keys.count == 3 ? [String(property.dropFirst("border-".count))] : Side.allCases.map(\.rawValue)
-        return Dictionary(uniqueKeysWithValues: sides.flatMap { side in
-            [("border-\(side)-width", values[.width] ?? "medium"),
-             ("border-\(side)-style", values[.style] ?? "none"),
-             ("border-\(side)-color", values[.color] ?? "currentcolor")]
-        })
+        CSSSyntax.borderDeclarations(property, value: value)
     }
 
     /**

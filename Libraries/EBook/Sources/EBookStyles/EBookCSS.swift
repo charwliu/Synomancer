@@ -940,18 +940,11 @@ public struct EBookCSS {
      * @return 按优先级顺序排列的字体族名称数组。
      */
     public static func families(_ source: String) -> [String] {
-        components(source[...], separatedBy: ",").map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
-        }.filter { !$0.isEmpty }
+        CSSSyntax.families(source)
     }
 
     /// @brief 支持解析为 OpenType 特性表的字体特性 CSS 属性集合。
     private static let fontFeatureProperties: Set<String> = ["font-feature-settings", "font-variant-ligatures"]
-    /// @brief `font-variant-ligatures` 关键字到对应 OpenType 连字标签的映射表。
-    private static let ligatureTags = [
-        "common-ligatures": ["liga", "clig"], "discretionary-ligatures": ["dlig"],
-        "historical-ligatures": ["hlig"], "contextual": ["calt"]
-    ]
 
     /**
      * @brief 将 `font-feature-settings` 或 `font-variant-ligatures` 声明解析为 OpenType 四字符标签开关字典。
@@ -961,38 +954,7 @@ public struct EBookCSS {
      * @return 4 字节 ASCII 标签到整型值（`0`/`1`/索引）的映射表；语法非法时返回 `nil`。
      */
     public static func fontFeatures(_ source: String, property: String) -> [String: Int]? {
-        let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        let keyword = value.lowercased()
-        if keyword == "normal" || keyword == "initial" { return [:] }
-        if property == "font-variant-ligatures" {
-            if keyword == "none" {
-                return Dictionary(uniqueKeysWithValues: ligatureTags.values.joined().map { ($0, 0) })
-            }
-            var features: [String: Int] = [:]
-            for word in words(in: value[...]) {
-                let token = word.lowercased()
-                let disabled = token.hasPrefix("no-")
-                let name = disabled ? String(token.dropFirst(3)) : token
-                guard let tags = ligatureTags[name], tags.allSatisfy({ features[$0] == nil }) else { return nil }
-                for tag in tags { features[tag] = disabled ? 0 : 1 }
-            }
-            return features.isEmpty ? nil : features
-        }
-        var features: [String: Int] = [:]
-        for component in components(value[...], separatedBy: ",") {
-            let item = component.drop(while: \.isWhitespace)
-            guard let (tag, remainder) = CSSSyntax.quotedCSSString(item), tag.utf8.count == 4,
-                  tag.utf8.allSatisfy({ (0x20...0x7e).contains($0) }) else { return nil }
-            let setting = remainder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            switch setting {
-            case "", "on": features[tag] = 1
-            case "off": features[tag] = 0
-            default:
-                guard let index = Int(setting), index >= 0 else { return nil }
-                features[tag] = index
-            }
-        }
-        return features
+        CSSSyntax.fontFeatures(source, property: property)
     }
 
     /**

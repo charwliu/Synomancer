@@ -239,15 +239,6 @@ def verify(sdk, target, modules, root):
             symbols = [s for s in symbols if not (
                 s["pathComponents"] == ["CSSError", "localizedDescription"]
                 and "::SYNTHESIZED::" in s["identifier"]["precise"])]
-        if name == "CSS" and label == "contract":
-            # Stage two ships the cascade and value accessors, before complex properties.
-            types = {"CSSError", "CSSColor", "CSSLength", "CSSLengthContext",
-                     "CSSProfile", "CSSOrigin", "CSSElementTree", "CSSFontSource",
-                     "CSSFontFaceRule", "CSSSheet", "CSSCascade"}
-            accessors = {"color(_:)", "length(_:)", "subscript(_:)"}
-            symbols = [s for s in symbols if s["pathComponents"][0] in types or
-                       (s["pathComponents"][0] == "CSSComputedStyle" and
-                        (len(s["pathComponents"]) == 1 or s["pathComponents"][1] in accessors))]
         return {symbol["identifier"]["precise"]: "".join(
             part["spelling"] for part in symbol["declarationFragments"]
         ) for symbol in symbols}
@@ -264,9 +255,6 @@ def verify(sdk, target, modules, root):
                 changes = [(expected.get(key), actual.get(key)) for key in sorted(expected.keys() | actual.keys())
                            if expected.get(key) != actual.get(key)]
                 raise ValueError(f"{target}: {name} public API mismatch: {changes}")
-            if name == "CSS":
-                # Downstream designs still need the remaining complex value declarations.
-                swift("-emit-module", "-module-name", name, "-package-name", "CSS", src)
             print(f"{target}: {name} matched {len(actual)} public symbols", flush=True)
         else:
             swift("-emit-module", "-module-name", name, "-package-name", MODULES[name][0], src)

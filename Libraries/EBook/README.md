@@ -1,6 +1,6 @@
 # EBook
 
-Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻的 [SwiftMath](../SwiftMath/Package.swift)、[CSS](../CSS/Package.swift) 和 [GraphicsCore](../GraphicsCore/Package.swift) 包。EBookStyles 和 EBookLayout 共用公式模型、CSS 数值和颜色解析器。章节样式复用 CSS 的声明、选择器、媒体和层叠排序，无第三方包依赖。[共享核心设计](DESIGN.md) 规定目标接口与独立验收要求。
+Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻的 [SwiftMath](../SwiftMath/Package.swift)、[CSS](../CSS/Package.swift) 和 [GraphicsCore](../GraphicsCore/Package.swift) 包。EBookStyles 和 EBookLayout 共用公式模型、CSS 数值和颜色解析器。章节样式复用 CSS 的声明、选择器、媒体、层叠排序、背景与边框简写、渐变色标分配、字体和文字装饰解析，无第三方包依赖。[共享核心设计](DESIGN.md) 规定目标接口与独立验收要求。
 
 当前提供四个 SwiftPM 产品。
 

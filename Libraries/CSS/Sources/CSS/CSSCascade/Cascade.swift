@@ -60,9 +60,18 @@ public struct CSSCascade: Sendable {
                 }
                 let priority = Priority(origin: origin, important: declaration.important, inline: inline,
                                         specificity: specificity, order: order)
-                for key in Properties.targets(declaration.name) {
-                    if let winner = winners[key], priority < winner.priority { continue }
-                    winners[key] = Candidate(priority: priority, declaration: declaration, source: source)
+                func offer(_ key: String, _ value: CSSSyntax.Declaration) {
+                    if let winner = winners[key], priority < winner.priority { return }
+                    winners[key] = Candidate(priority: priority, declaration: value, source: source)
+                }
+                if CSSSyntax.shorthandKeys[declaration.name] != nil,
+                   !CSSSyntax.mayUseVariables(declaration.value), !CSSSyntax.wide(declaration.value) {
+                    // Invalid literal shorthands must not erase an earlier valid declaration.
+                    for (key, value) in CSSSyntax.longhands(declaration.name, declaration.value) {
+                        offer(key, .init(name: key, value: value, important: declaration.important, offset: declaration.offset))
+                    }
+                } else {
+                    for key in Properties.targets(declaration.name) { offer(key, declaration) }
                 }
             }
         }
@@ -191,7 +200,7 @@ private final class TreeView<T: CSSElementTree> {
 private enum Properties {
     static let inherited: Set<String> = [
         "color", "font-family", "font-style", "font-size", "font-weight", "font-stretch", "font-variant",
-        "font-feature-settings", "font-variation-settings", "line-height", "letter-spacing", "word-spacing",
+        "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "text-underline-offset", "line-height", "letter-spacing", "word-spacing",
         "text-align", "text-indent", "text-transform", "white-space", "direction", "writing-mode", "visibility",
         "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events",
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
@@ -212,11 +221,10 @@ private enum Properties {
     static let edges = ["top", "right", "bottom", "left"]
 
     static func targets(_ name: String) -> [String] {
+        if let keys = CSSSyntax.shorthandKeys[name] { return keys }
         switch name {
         case "margin", "padding": return edges.map { "\(name)-\($0)" }
         case "inset": return edges
-        case "border-width", "border-color", "border-style":
-            return edges.map { "border-\($0)-\(name.dropFirst(7))" }
         case "overflow": return ["overflow-x", "overflow-y"]
         case "gap": return ["row-gap", "column-gap"]
         case "marker": return ["marker-start", "marker-mid", "marker-end"]
@@ -235,11 +243,7 @@ private enum Properties {
 
     static func defaultValue(_ name: String) -> String? {
         if name.hasPrefix("margin-") || name.hasPrefix("padding-") { return "0px" }
-        if name.hasPrefix("border-") {
-            if name.hasSuffix("-width") { return "medium" }
-            if name.hasSuffix("-color") { return "currentColor" }
-            if name.hasSuffix("-style") { return "none" }
-        }
+        if let value = CSSSyntax.defaults[name] { return value }
         return initial[name]
     }
 
@@ -258,16 +262,33 @@ private enum Properties {
                 output[key] = (value, item.source)
             }
         }
+        var inheritedKeys = Set(output.keys.filter { inherited.contains($0) })
+        var expanded: [String: [String: [String: String]]] = [:]
         for (key, item) in candidates where !key.hasPrefix("--") {
             try Task.checkCancellation()
             let raw = item.declaration
-            let tokens = CSSSyntax.expandVariables(raw.value) { variables[$0] }
-                .flatMap { component($0, from: raw.name, key: key) } ?? "unset"
+            let tokens: String
+            if let targets = CSSSyntax.shorthandKeys[raw.name] {
+                // A pending shorthand competes per longhand, but substitutes var() only once.
+                if expanded[raw.name]?[raw.value] == nil {
+                    let value = CSSSyntax.expandVariables(raw.value) { variables[$0] } ?? "unset"
+                    let parts = CSSSyntax.wide(value)
+                        ? Dictionary(uniqueKeysWithValues: targets.map { ($0, value) })
+                        : CSSSyntax.longhands(raw.name, value)
+                    expanded[raw.name, default: [:]][raw.value] = parts
+                }
+                tokens = expanded[raw.name]?[raw.value]?[key] ?? "unset"
+            } else {
+                tokens = CSSSyntax.expandVariables(raw.value) { variables[$0] }
+                    .flatMap { component($0, from: raw.name, key: key) } ?? "unset"
+            }
             bytes += tokens.utf8.count
             guard bytes <= 2_097_152 else { throw CSSError.limitExceeded }
             let keyword = tokens.lowercased()
             let inherit = keyword == "inherit" || (keyword == "unset" && inherited.contains(key))
                 || (key == "color" && keyword == "currentcolor")
+            if inherit && parent != nil { inheritedKeys.insert(key) }
+            else { inheritedKeys.remove(key) }
             if inherit, let inherited = previous[key] {
                 output[key] = inherited
             } else if inherit || keyword == "initial" || keyword == "unset" {
@@ -277,6 +298,19 @@ private enum Properties {
             }
         }
         if output["color"] == nil { output["color"] = ("black", "") }
-        return CSSComputedStyle(values: output)
+        var result = CSSComputedStyle(values: output)
+        result.inheritedKeys = inheritedKeys
+        if let parent, !["inline-block", "inline-table", "inline-flex", "inline-grid"].contains(output["display"]?.tokens.lowercased()) {
+            result.ancestorDecorations = parent.ancestorDecorations
+            if var layer = parent.decorationTokens {
+                // currentColor belongs to the element that started the decoration.
+                if CSSColorParser.isCurrent(layer["text-decoration-color"]) {
+                    layer["text-decoration-color"] = parent["color"]?.tokens ?? "black"
+                }
+                guard result.ancestorDecorations.count < 256 else { throw CSSError.limitExceeded }
+                result.ancestorDecorations.append(layer)
+            }
+        }
+        return result
     }
 }

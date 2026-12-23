@@ -3,6 +3,7 @@
  * @brief 将排版层支持的 CSS 属性校验、简写展开与视口尺寸解析接入章节样式系统。
  */
 
+@_spi(Parsing) import CSS
 import EBookStyles
 import Foundation
 
@@ -30,6 +31,7 @@ public protocol LayoutStyleSupport: ChapterStyleSupport {}
 
 /// @brief 排版层额外纳入保留与处理的 CSS 属性名集合（含 Flex、Grid、边框与圆角属性）。
 private let layoutProperties = EBookFlexLayout.properties.union(EBookGridLayout.properties)
+    .union(["font", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"])
     .union(EBookBoxBorder.properties).union(EBookBoxCorners.properties)
 
 public extension LayoutStyleSupport {
@@ -147,10 +149,10 @@ public extension LayoutStyleSupport {
      * @brief 判断给定属性名是否为排版层需展开的 CSS 简写属性。
      *
      * @param property CSS 属性名。
-     * @return 属于边框、Flex 或 Grid 简写属性时返回 `true`。
+     * @return 属于字体、文字装饰、边框、Flex 或 Grid 简写属性时返回 `true`。
      */
     static func isShorthand(_ property: String) -> Bool {
-        EBookBoxBorder.isShorthand(property) || EBookFlexLayout.shorthands.contains(property)
+        property == "font" || property == "text-decoration" || EBookBoxBorder.isShorthand(property) || EBookFlexLayout.shorthands.contains(property)
             || EBookGridLayout.shorthands.contains(property)
     }
 
@@ -173,6 +175,8 @@ public extension LayoutStyleSupport {
             return EBookGridLayout.abbreviation(property, value: value, pending: pending)
         }
         switch property {
+        case "font", "text-decoration":
+            return CSSSyntax.typographyDeclarations(property, value: value, pending: pending)
         case "inset", "margin":
             let sides = EBookBoxBorder.Side.allCases.map { property == "margin" ? "margin-\($0.rawValue)" : $0.rawValue }
             if pending { return Dictionary(uniqueKeysWithValues: sides.map { ($0, value) }) }
