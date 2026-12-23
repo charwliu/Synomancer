@@ -1,12 +1,38 @@
+/**
+ * @file SVGRendering/Images.swift
+ * @brief 定义 SVG 图像解码协议并实现 `<image>` 元素的资源加载、比例映射与场景发射。
+ */
+
 import Foundation
 import GraphicsCore
 import CSS
 
+/**
+ * @brief 由宿主或平台渲染器实现的 SVG 光栅图像解码协议。
+ */
 package protocol SVGImageDecoder {
+    /// @brief 当前解码器生成的 `ImageID` 所属资源作用域标识。
     var imageScope: SIMD2<UInt64> { get }
+
+    /**
+     * @brief 解码原始图像字节数据为 `ImageResource`。
+     *
+     * @param bytes 原始编码图像字节数据。
+     * @param type 可选的显式 UTI 类型提示（如 `public.png` 或 `public.jpeg`）。
+     * @param id 为该图像分配的唯一资源标识符。
+     * @param maxPixels 允许解码的最大像素总数上限。
+     * @return 解码后的图像资源对象。
+     * @throws 当格式不支持、解码失败或像素数超限时抛出错误。
+     */
     func decode(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource
 }
 
+/**
+ * @brief 检测 `data:` URI 前缀是否声明了受支持的内联 Base64 图像格式。
+ *
+ * @param href `<image>` 元素的 `href` 字符串。
+ * @return 支持的 UTI 类型字符串（`public.png` 或 `public.jpeg`）；非内联或不受支持时返回 `nil`。
+ */
 func embeddedType(_ href: String) -> String? {
     switch href.prefix(32).prefix(while: { $0 != "," }).lowercased() {
     case "data:image/png;base64": return "public.png"
@@ -16,6 +42,13 @@ func embeddedType(_ href: String) -> String? {
 }
 
 extension SceneBuilder {
+    /**
+     * @brief 按 `href` 解析、缓存并解码 SVG 引用的内联或外部供给图像资源。
+     *
+     * @param href 图像引用地址（支持内联 Base64 `data:` URI 或已供给的本地相对资源键）。
+     * @return 解码并记入像素与字节预算后的 `ImageResource`。
+     * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
+     */
     private func resource(_ href: String) throws -> ImageResource {
         let type = embeddedType(href)
         let key: String
@@ -57,6 +90,17 @@ extension SceneBuilder {
         return result
     }
 
+    /**
+     * @brief 解析并绘制 `<image>` 元素，生成图像命令、必要时的裁剪组、命中区域与无障碍标签。
+     *
+     * @param id `<image>` 元素在文档中的节点索引。
+     * @param shapes 当前元素的几何与长度解析器。
+     * @param world 当前元素到输出空间的累计仿射变换。
+     * @param instance 当前元素对应的场景实例标识。
+     * @param link 若元素位于 `<a>` 内则为其链接地址，否则为 `nil`。
+     * @return 图像的目标布局矩形；若宽或高为 0 而跳过绘制则返回 `nil`。
+     * @throws 当处于裁剪路径上下文、缺少 `href`、尺寸非法或图像解码/预算检查失败时抛出错误。
+     */
     func image(_ id: Int, _ shapes: Shapes, world: Affine2D, instance: SVGInstance, link: String?) throws -> Rect2D? {
         guard !output.clipping else { throw SVGError.unsupported("image clip") }
         let node = shapes.node

@@ -1,6 +1,21 @@
+/**
+ * @file Transform.swift
+ * @brief SVG 数值列表解析、仿射变换列表求值、`viewBox` 与 `preserveAspectRatio` 映射矩阵计算。
+ */
+
 import Foundation
 import GraphicsCore
 
+/**
+ * @brief 按 SVG 数值列表语法（空白或可选逗号分隔）解析浮点数数组。
+ *
+ * @param raw 原始数值列表字符串。
+ * @param limit 允许解析的最大数值个数，默认 `6`。
+ * @return 解析得到的双精度浮点数数组。
+ * @throws SVGError.invalidGeometry 当包含非法数值或非法分隔符时抛出。
+ * @throws SVGError.limitExceeded 当数值个数达到或超过 `limit` 时抛出。
+ * @throws CancellationError 当当前并发任务被取消时抛出。
+ */
 func svgNumbers(_ raw: String, limit: Int = 6) throws -> [Double] {
     var parser = SVGPathParser(bytes: Array(raw.utf8))
     var values = [Double]()
@@ -14,6 +29,15 @@ func svgNumbers(_ raw: String, limit: Int = 6) throws -> [Double] {
     return values
 }
 
+/**
+ * @brief 解析 SVG `transform` 属性字符串并按从左到右顺序复合为单个二维仿射变换矩阵。
+ *
+ * @param raw `transform` 属性原始字符串；为 `nil` 或 `"none"` 时返回单位矩阵。
+ * @return 复合后的 `Affine2D` 变换矩阵（支持 `matrix`、`translate`、`scale`、`rotate`、`skewX`、`skewY`）。
+ * @throws SVGError.invalidGeometry 当函数名、参数个数、括号或分隔逗号语法非法时抛出。
+ * @throws SVGError.limitExceeded 当单次变换列表中的函数数量超过 4096 时抛出。
+ * @throws CancellationError 当当前并发任务被取消时抛出。
+ */
 func svgTransform(_ raw: String?) throws -> Affine2D {
     guard let raw, raw != "none" else { return .identity }
     var result = Affine2D.identity
@@ -55,13 +79,45 @@ func svgTransform(_ raw: String?) throws -> Affine2D {
     return result
 }
 
+/**
+ * @brief 为 `Affine2D` 提供单位矩阵、平移/缩放构造以及二维点映射便捷扩展。
+ */
 extension Affine2D {
+    /// @brief 二维恒等仿射变换矩阵。
     static let identity = Affine2D(translationX: 0, y: 0)
+
+    /**
+     * @brief 构造纯平移仿射变换矩阵。
+     *
+     * @param x X 轴平移量。
+     * @param y Y 轴平移量。
+     */
     init(translationX x: Double, y: Double) { self.init(a: 1, b: 0, c: 0, d: 1, tx: x, ty: y) }
+
+    /**
+     * @brief 构造纯缩放仿射变换矩阵。
+     *
+     * @param x X 轴缩放比例。
+     * @param y Y 轴缩放比例。
+     */
     init(scaleX x: Double, y: Double) { self.init(a: x, b: 0, c: 0, d: y, tx: 0, ty: 0) }
+
+    /**
+     * @brief 将当前仿射变换应用于指定二维点。
+     *
+     * @param p 输入二维点坐标。
+     * @return 经矩阵变换后的目标二维点坐标。
+     */
     func map(_ p: Point2D) -> Point2D { Point2D(a * p.x + c * p.y + tx, b * p.x + d * p.y + ty) }
 }
 
+/**
+ * @brief 解析 SVG `viewBox` 属性（`min-x min-y width height`）为矩形区域。
+ *
+ * @param raw `viewBox` 原始属性字符串；为 `nil` 时返回 `nil`。
+ * @return 解析并校验宽高严格大于 0 的 `Rect2D`；输入为 `nil` 时返回 `nil`。
+ * @throws SVGError.invalidGeometry 当参数数量不等于 4、数值非法或宽/高非正时抛出。
+ */
 func svgViewBox(_ raw: String?) throws -> Rect2D? {
     try raw.map { raw -> Rect2D in
         let v = try svgNumbers(raw)
@@ -72,6 +128,15 @@ func svgViewBox(_ raw: String?) throws -> Rect2D? {
     }
 }
 
+/**
+ * @brief 根据 `viewBox`、目标视口尺寸与 `preserveAspectRatio` 属性计算视口映射仿射矩阵。
+ *
+ * @param box 源 `viewBox` 坐标矩形。
+ * @param size 目标视口尺寸。
+ * @param raw `preserveAspectRatio` 原始属性字符串（如 `"xMidYMid meet"`、`"none"`）；为 `nil` 时默认 `"xMidYMid meet"`。
+ * @return 将 `box` 映射至目标视口的 `Affine2D` 仿射变换矩阵。
+ * @throws SVGError.invalidGeometry 当对齐关键字或 `meet`/`slice` 模式语法非法时抛出。
+ */
 func svgMapping(_ box: Rect2D, _ size: Size2D, _ raw: String?) throws -> Affine2D {
     let parts = (raw ?? "xMidYMid meet").split(whereSeparator: { $0.isWhitespace })
     guard let align = parts.first, parts.count <= 2,

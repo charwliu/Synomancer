@@ -1,10 +1,25 @@
+/**
+ * @file Renderer.swift
+ * @brief 定义基于 CoreGraphics 的 SVG 场景渲染入口与渲染指令预编译规划器。
+ */
+
 import CoreGraphics
 import GraphicsCore
 import GraphicsCoreCG
 import SVG
 
+/**
+ * @brief 基于 CoreGraphics 的系统级 SVG 场景渲染器命名空间。
+ */
 public enum SVGSystemRenderer {
-    /// The host supplies a top-left, y-down context. Resolve all fallible work before touching it.
+    /**
+     * @brief 将已构建的 `SVGScene` 渲染到宿主提供的 CoreGraphics 上下文中。
+     *
+     * @param scene 待渲染的 SVG 场景对象。
+     * @param context 宿主提供的左上角原点、y 轴向下的目标 `CGContext`。
+     * @throws 当几何无效、资源解码或预算超限、指令流不合法或任务取消时抛出相应错误。
+     * @note 所有可能失败的规划、解码与离屏合成都会在修改 `context` 状态之前完成，并在返回前恢复图形状态与原路径。
+     */
     public static func draw(_ scene: SVGScene, in context: CGContext) throws {
         let bounds = try GraphicsCG.rect(scene.bounds)
         let plan = try Planner(scene).prepare(scene.commands, device: context.ctm)
@@ -22,30 +37,75 @@ public enum SVGSystemRenderer {
     }
 }
 
+/// @brief 无错误抛出的延迟绘制闭包，用于在准备阶段完成后向目标 `CGContext` 回放绘图操作。
 typealias Drawing = (CGContext) -> Void
 
+/**
+ * @brief 负责将 `SVGScene` 中的指令流预先解析、光栅化并编译为无失败绘制闭包的渲染规划器。
+ */
 final class Planner {
+    /// @brief 当前正在规划渲染的目标 SVG 场景。
     let scene: SVGScene
+    /// @brief 剩余可用的离屏位图表面字节预算。
     var remaining: Int
+    /// @brief 剩余允许展开的渐变色标总数预算，用于防止扩散渐变耗尽内存。
     var remainingStops = 500_000
+    /// @brief 按 `ImageID` 缓存已光栅化的 `CGImage` 实例，避免同一图像重复构造。
     private var images: [ImageID: CGImage] = [:]
 
+    /**
+     * @brief 使用指定 SVG 场景初始化渲染规划器，并初始化离屏表面字节预算。
+     *
+     * @param scene 待规划的 SVG 场景。
+     */
     init(_ scene: SVGScene) {
         self.scene = scene
         remaining = scene.surfaceLimit
     }
 
+    /**
+     * @brief 解析并规划场景定义表中的可复用实例（如裁剪路径、遮罩或图案内容）。
+     *
+     * @param id 场景 `definitions` 中的实例标识。
+     * @param device 当前从局部空间到设备空间的仿射变换。
+     * @param viewport 当前从局部空间到视口空间的仿射变换。
+     * @param depth 当前递归渲染深度（内部调用时递增 1）。
+     * @return 对应定义内容的 `Drawing` 绘制闭包。
+     * @throws 当实例定义不存在、递归深度超限或内部指令规划失败时抛出相应错误。
+     */
     func definition(_ id: SVGInstance, device: CGAffineTransform, viewport: CGAffineTransform, depth: Int) throws -> Drawing {
         guard let commands = scene.definitions[id] else { throw SVGError.invalidDocument }
         return try prepare(commands, device: device, viewport: viewport, depth: depth + 1)
     }
 
+    /**
+     * @brief 从头开始规划一段完整的 SVG 渲染指令序列。
+     *
+     * @param commands 待规划的 SVG 指令数组。
+     * @param device 初始用户空间到设备空间的仿射变换。
+     * @param viewport 初始局部空间到视口空间的仿射变换，默认为单位矩阵。
+     * @param depth 初始递归深度，默认为 `0`。
+     * @return 封装全部渲染操作的 `Drawing` 闭包。
+     * @throws 当指令流结构不平衡、深度超限、资源或绘制规划失败时抛出相应错误。
+     */
     func prepare(_ commands: [SVGCommand], device: CGAffineTransform,
                  viewport: CGAffineTransform = .identity, depth: Int = 0) throws -> Drawing {
         var index = 0
         return try stream(commands, index: &index, device: device, viewport: viewport, depth: depth, grouped: false)
     }
 
+    /**
+     * @brief 按顺序消费指令流直至序列结束或遇到配对的 `.endGroup` 指令，并构建嵌套绘制闭包。
+     *
+     * @param commands SVG 指令数组。
+     * @param index 当前指令读取游标，返回时推进至已消费指令之后的位置。
+     * @param device 进入当前作用域时的局部到设备空间仿射变换。
+     * @param viewport 进入当前作用域时的局部到视口空间仿射变换。
+     * @param depth 当前递归嵌套深度。
+     * @param grouped 为 `true` 时表示处于 `beginGroup` 内部，须以 `.endGroup` 闭合；否则须完整消费至指令末尾。
+     * @return 依次应用局部变换并执行各子绘制操作的 `Drawing` 闭包。
+     * @throws 当递归深度超过 128、变换栈或分组不匹配、资源无效或任务被取消时抛出相应错误。
+     */
     private func stream(_ commands: [SVGCommand], index: inout Int, device: CGAffineTransform,
                         viewport: CGAffineTransform, depth: Int, grouped: Bool) throws -> Drawing {
         guard depth <= 128 else { throw SVGError.limitExceeded }
@@ -116,6 +176,15 @@ final class Planner {
         return { ctx in for op in operations { op(ctx) } }
     }
 
+    /**
+     * @brief 将已排版字形快照规划为矢量轮廓批次绘制与彩色位图字形绘制的组合闭包。
+     *
+     * @param text 包含字形运行、位置变换与字体提取接口的文本快照。
+     * @param paint 应用于矢量字形轮廓的填充与描边样式。
+     * @param device 当前从用户空间到设备空间的仿射变换。
+     * @return 按序绘制矢量字形与位图字形的 `Drawing` 闭包。
+     * @throws 当提取字形轮廓或位图失败、遇到不支持的非预乘位图字形格式或任务被取消时抛出相应错误。
+     */
     private func glyphs(_ text: TextSnapshot, _ paint: Paint, device: CGAffineTransform) throws -> Drawing {
         var ops: [Drawing] = []
         var path = CGMutablePath()

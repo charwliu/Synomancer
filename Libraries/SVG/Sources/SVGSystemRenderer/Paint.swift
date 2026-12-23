@@ -1,9 +1,21 @@
+/**
+ * @file SVGSystemRenderer/Paint.swift
+ * @brief 提供 CoreGraphics 色彩空间转换、路径填充与描边绘制以及线性/径向/扫描渐变渲染规划。
+ */
+
 import Foundation
 import CoreGraphics
 import GraphicsCore
 import GraphicsCoreCG
 import SVG
 
+/**
+ * @brief 将抽象色彩空间描述转换为对应的 CoreGraphics `CGColorSpace`。
+ *
+ * @param value 抽象色彩空间描述（sRGB、linearSRGB、Display P3 或自定义 ICC 配置数据）。
+ * @return 对应的 `CGColorSpace` 实例。
+ * @throws SVGError.unsupported 当平台无法创建目标色彩空间或 ICC 配置数据无效时抛出。
+ */
 private func space(_ value: GraphicsSpace) throws -> CGColorSpace {
     let result: CGColorSpace?
     switch value {
@@ -16,6 +28,13 @@ private func space(_ value: GraphicsSpace) throws -> CGColorSpace {
     return result
 }
 
+/**
+ * @brief 将 `ColorValue` 转换为其所属色彩空间下的 `CGColor`。
+ *
+ * @param value 包含色彩空间与四通道分量的颜色值。
+ * @return 构造完成的 `CGColor` 实例。
+ * @throws 当色彩空间不受支持时抛出 `SVGError.unsupported`，当颜色分量构造失败时抛出 `SVGError.invalidDocument`。
+ */
 private func color(_ value: ColorValue) throws -> CGColor {
     let c = value.channels
     guard let result = CGColor(colorSpace: try space(value.space), components: [c.x,c.y,c.z,c.w])
@@ -24,6 +43,16 @@ private func color(_ value: ColorValue) throws -> CGColor {
 }
 
 extension Planner {
+    /**
+     * @brief 根据填充与描边样式为 `CGPath` 生成预先解析的绘制闭包。
+     *
+     * @param path 待绘制的 CoreGraphics 路径。
+     * @param paint 包含填充画刷、描边画刷、填充规则与描边样式的绘制配置。
+     * @param device 当前从用户空间到设备空间的仿射变换，用于渐变光栅化采样尺度估算。
+     * @param fixed 非缩放描边对应的局部到视口仿射变换；为 `nil` 时按当前坐标系正常描边。
+     * @return 依次执行填充与描边操作的 `Drawing` 闭包。
+     * @throws 当画刷类型不受支持、颜色或变换无效、渐变色标或离屏预算超限或任务取消时抛出相应错误。
+     */
     func painted(_ path: CGPath, _ paint: Paint, device: CGAffineTransform, fixed: CGAffineTransform? = nil) throws -> Drawing {
         var ops: [Drawing] = []
         for (optional, stroke) in [(paint.fill, false), (paint.stroke, true)] {
@@ -77,6 +106,18 @@ extension Planner {
         return { ctx in for op in ops { op(ctx) } }
     }
 
+    /**
+     * @brief 构造线性、径向或扫描渐变的 CoreGraphics 绘制闭包，并按扩散模式展开重复或镜像周期。
+     *
+     * @param geometry 渐变几何描述（线性、径向或扫描）。
+     * @param stops 渐变色标数组。
+     * @param interpolation 渐变颜色插值所使用的色彩空间。
+     * @param spread 渐变范围外的扩散模式（填充、重复或镜像）。
+     * @param bounds 渐变空间内待覆盖的绘制边界矩形。
+     * @param device 从渐变空间到设备空间的仿射变换，用于计算扫描渐变离屏采样分辨率。
+     * @return 在当前裁剪区域内绘制该渐变的 `Drawing` 闭包。
+     * @throws 当扩散周期、色标数或表面预算超限、径向扩散无界、几何参数非法或任务取消时抛出相应错误。
+     */
     private func gradientDrawing(_ geometry: GradientGeometry, _ stops: [ColorStop], _ interpolation: GraphicsSpace,
                                  _ spread: SpreadMode, _ bounds: CGRect, device: CGAffineTransform) throws -> Drawing {
         let corners = [bounds.minX, bounds.maxX].flatMap { x in

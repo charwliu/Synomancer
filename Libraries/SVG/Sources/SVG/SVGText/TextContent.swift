@@ -1,24 +1,55 @@
+/**
+ * @file TextContent.swift
+ * @brief 收集 SVG `<text>` 子树中的文本字符、空白折叠、分段样式、字体请求及逐字符定位列表。
+ */
+
 import Foundation
 import GraphicsCore
 @_spi(Values) import CSS
 
+/**
+ * @brief 表示同一文本元素内共享样式、字体、路径与超链接上下文的连续字符片段。
+ */
 struct TextPart {
+    /// @brief 该片段在收集后完整文本标量序列中的半开区间。
     var range: Range<Int>
+    /// @brief 产生该文本片段的 DOM 元素节点索引。
     let node: Int
+    /// @brief 该片段对应的 CSS 计算样式。
     let style: CSSComputedStyle
+    /// @brief 该片段求值后的字体请求。
     let font: FontRequest
+    /// @brief 若位于 `<textPath>` 内部则为该 `<textPath>` 节点索引，否则为 `nil`。
     let pathID: Int?
+    /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
     let link: String?
 }
 
+/**
+ * @brief 记录单个文本标量累加后的绝对定位、相对偏移与旋转角度。
+ */
 struct CharacterPosition {
+    /// @brief 可选的绝对横坐标 `x`、绝对纵坐标 `y`、相对偏移 `dx`/`dy` 及字符旋转弧度 `radians`。
     var x, y, dx, dy, radians: Double?
 }
 
+/**
+ * @brief 封装单个文本容器节点（`<text>`/`<tspan>`/`<textPath>`/`<a>`）上的字符定位属性数组。
+ */
 private struct PositionList {
+    /// @brief 节点声明的 `x`、`y`、`dx`、`dy` 长度数组及 `rotate` 角度（度）数组。
     let x, y, dx, dy, rotation: [Double]
+    /// @brief 该容器在全局收集标量序列中的起始偏移量。
     let start: Int
 
+    /**
+     * @brief 从指定 SVG 文本元素解析 `x`、`y`、`dx`、`dy` 与 `rotate` 定位属性列表。
+     *
+     * @param node 目标 SVG 元素节点。
+     * @param user 当前视口的用户坐标尺寸。
+     * @param start 该节点在全局文本序列中的起始标量偏移。
+     * @throws SVGError 当属性列表长度超限或数值/长度语法非法时抛出。
+     */
     init(_ node: Element, user: Size2D, start: Int) throws {
         func lengths(_ key: String, _ basis: Double) throws -> [Double] {
             let tokens = (node.attributes[key] ?? "").split { $0.isWhitespace || $0 == "," }
@@ -33,6 +64,12 @@ private struct PositionList {
         rotation = try svgNumbers(node.attributes["rotate"] ?? "", limit: 100_000)
     }
 
+    /**
+     * @brief 将当前定位列表中对应偏移处的属性覆写应用到目标字符位置结构。
+     *
+     * @param offset 字符在全局文本标量序列中的绝对偏移索引。
+     * @param pos 待更新的字符定位信息（按外层到内层顺序依次覆盖）。
+     */
     func apply(_ offset: Int, to pos: inout CharacterPosition) {
         let i = offset - start
         if i < x.count { pos.x = x[i] }
@@ -43,22 +80,51 @@ private struct PositionList {
     }
 }
 
+/**
+ * @brief 递归遍历 `<text>` 子树，执行空白折叠、文本分块与逐字符定位收集的构建辅助器。
+ */
 final class TextContent {
+    /// @brief 所属的场景构建器实例。
     let builder: SceneBuilder
+    /// @brief 当前文本收集对应的 DOM 子树视图。
     let tree: Tree
+    /// @brief 当前视口的用户坐标尺寸。
     let user: Size2D
+    /// @brief 经空白折叠后拼接而成的完整文本字符串。
     var value = ""
+    /// @brief 按样式、路径与绝对定位边界切分后的文本片段列表。
     var parts: [TextPart] = []
+    /// @brief 与 `value` 中每个 Unicode 标量一一对应的字符定位数组。
     var positions: [CharacterPosition] = []
+    /// @brief 当前遍历祖先栈上的字符定位列表。
     private var lists: [PositionList] = []
+    /// @brief 标记上一个输出的字符是否为可折叠空白，用于跨子元素合并连续空白并裁剪尾随空格。
     private var collapsibleSpace = false
 
+    /**
+     * @brief 初始化面向指定子树根节点的文本内容收集器。
+     *
+     * @param builder 当前场景构建器。
+     * @param root DOM 样式查找所用的子树根节点索引。
+     * @param user 当前视口的用户坐标尺寸。
+     */
     init(_ builder: SceneBuilder, root: Int, user: Size2D) {
         self.builder = builder
         self.tree = Tree(nodes: builder.document.nodes, root: root)
         self.user = user
     }
 
+    /**
+     * @brief 递归收集指定文本元素及其 `<tspan>`/`<textPath>`/`<a>` 子节点的文本内容与定位属性。
+     *
+     * @param id 当前处理的文本节点索引。
+     * @param style 当前节点的 CSS 计算样式。
+     * @param parent 父节点解析得到的字体请求，用于继承与相对字号计算。
+     * @param path 当前生效的 `<textPath>` 节点索引（如有）。
+     * @param link 当前生效的超链接目标地址（如有）。
+     * @param preserve 继承自祖先的 `xml:space="preserve"` 保留空白标志。
+     * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到 `textLength` 等不支持的元素/属性时抛出。
+     */
     func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, path: Int?,
                  link: String?, preserve: Bool) throws {
         try builder.gradients.charge()

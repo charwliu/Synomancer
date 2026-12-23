@@ -1,12 +1,25 @@
+/**
+ * @file Markers.swift
+ * @brief 实现 SVG 路径顶点切向角计算、`<marker>` 放置与 `context-fill`/`context-stroke` 画笔传递。
+ */
+
 import Foundation
 import GraphicsCore
 
+/**
+ * @brief 路径子段上的单个顶点及其入射/出射切向角信息。
+ */
 private struct Vertex {
+    /// @brief 顶点在路径用户空间中的二维坐标。
     let point: Point2D
+    /// @brief 进入该顶点的切向角（弧度）；无有效入向段时为 `nil`。
     var incoming: Double?
+    /// @brief 离开该顶点的切向角（弧度）；无有效出向段时为 `nil`。
     var outgoing: Double?
+    /// @brief 是否为圆弧细分产生的合成中间顶点（不放置标记）。
     var synthetic = false
 
+    /// @brief 根据入向与出向切向角角平分线计算得到的自动朝向角（弧度）。
     var angle: Double {
         guard let a = incoming else { return outgoing ?? 0 }
         guard let b = outgoing else { return a }
@@ -15,6 +28,19 @@ private struct Vertex {
 }
 
 extension SceneBuilder {
+    /**
+     * @brief 遍历路径各子路径顶点并在起点、中点与终点放置对应的 SVG 标记。
+     *
+     * @param path 待放置标记的路径元素序列。
+     * @param ignored 需跳过标记绘制的合成顶点索引集合（如圆弧拆分的内部段）。
+     * @param ids 依次对应 `marker-start`、`marker-mid`、`marker-end` 的节点索引三元组。
+     * @param width 宿主路径的描边宽度（用于 `markerUnits="strokeWidth"` 缩放）。
+     * @param context 宿主路径的解析画笔，用于供标记内部 `context-fill`/`context-stroke` 引用。
+     * @param patterns 宿主路径使用的填充/描边图案节点映射。
+     * @param user 当前用户坐标系的参考尺寸。
+     * @param world 当前路径到输出空间的累计仿射变换。
+     * @throws 当任务取消、标记属性非法或展开标记子树失败时抛出错误。
+     */
     func drawMarkers(_ path: [PathElement2D], ignored: Set<Int>, ids: [Int?], width: Double,
                      context: Paint?, patterns: [String: Int], user: Size2D, world: Affine2D) throws {
         var vertices: [Vertex] = []
@@ -67,6 +93,19 @@ extension SceneBuilder {
         try flush()
     }
 
+    /**
+     * @brief 在单个顶点位置解析 `<marker>` 几何参数、展开其内容并发射放置变换命令。
+     *
+     * @param id `<marker>` 元素在文档中的节点索引。
+     * @param v 目标顶点及其切向角信息。
+     * @param start 是否为子路径起点（用于 `auto-start-reverse` 方向翻转）。
+     * @param width 宿主路径的描边宽度。
+     * @param context 宿主路径的解析画笔。
+     * @param patterns 宿主路径的图案映射。
+     * @param user 当前用户坐标系的参考尺寸。
+     * @param world 当前路径到输出空间的累计仿射变换。
+     * @throws 当 `markerUnits`、`orient`、尺寸、视口映射非法或预算超限时抛出错误。
+     */
     private func marker(_ id: Int, at v: Vertex, start: Bool, width: Double,
                         context: Paint?, patterns: [String: Int], user: Size2D, world: Affine2D) throws {
         try gradients.charge()
@@ -114,13 +153,28 @@ extension SceneBuilder {
     }
 }
 
-// The scene for a marker uses local coordinates. Keep a context gradient anchored
-// in the original shape's user space, including transforms inside the marker.
+/**
+ * @brief 标记展开期间保存的宿主绘制上下文，用于解析 `context-fill` 与 `context-stroke`。
+ *
+ * 标记场景使用局部坐标，因此对继承自宿主图形的渐变画笔需要逆向复合标记放置变换与内部变换，
+ * 以确保渐变仍锚定在原始图形的用户空间中。
+ */
 struct MarkerContext {
+    /// @brief 宿主图形已解析的画笔（包含填充与描边）。
     let paint: Paint?
+    /// @brief 宿主图形上使用的图案属性映射（键为 `"fill"` 或 `"stroke"`）。
     let patterns: [String: Int]
+    /// @brief 从标记局部坐标到宿主图形用户空间的放置变换矩阵。
     let placement: Affine2D
 
+    /**
+     * @brief 解析标记内部图元引用的宿主上下文填充或描边画笔。
+     *
+     * @param fill 为 `true` 时取 `context-fill`，否则取 `context-stroke`。
+     * @param world 标记内部图元相对于标记局部坐标系的累计仿射变换。
+     * @return 变换至当前图元坐标空间的画笔；若宿主对应通道为空则返回 `nil`。
+     * @throws 当宿主对应通道为图案（暂不支持）或变换求逆失败时抛出错误。
+     */
     func brush(fill: Bool, world: Affine2D) throws -> Brush? {
         guard patterns[fill ? "fill" : "stroke"] == nil else { throw SVGError.unsupported("context pattern") }
         let source = fill ? paint?.fill : paint?.stroke

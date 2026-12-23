@@ -1,19 +1,49 @@
+/**
+ * @file SVGCoreTextProvider.swift
+ * @brief 提供基于 CoreText 的 SVG 文本排版、字形塑形及通用字体族回退实现。
+ */
+
 import GraphicsCore
 import GraphicsCoreCT
 import SVG
 
-/// Reuse a provider for one document so fallback faces share the same registry.
+/**
+ * @brief 基于 CoreText 的 SVG 文本排版与字形塑形提供者。
+ *
+ * @note 建议在同一份 SVG 文档中复用同一个实例，以便回退字体共享相同的 CoreText 字体注册表与缓存作用域。
+ */
 public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
+    /// @brief 管理字体查找、回退及字形提取的 CoreText 字体注册表。
     let registry: any CoreTextFontRegistry
 
+    /**
+     * @brief 使用指定的 CoreText 字体注册表创建 SVG 文本提供者。
+     *
+     * @param registry CoreText 字体注册表，默认创建一个新的注册表实例。
+     */
     public init(registry: any CoreTextFontRegistry = CoreTextFonts.makeRegistry()) {
         self.registry = registry
     }
 
+    /**
+     * @brief 对 SVG 文本请求执行字形塑形并计算定位后的文本布局。
+     *
+     * @param request 包含文本内容、字体配置与排版定位规则的请求对象。
+     * @return 完成塑形与坐标定位的 `SVGTextLayout`。
+     * @throws 当字体构造、字形塑形或定位计算失败时抛出相应错误。
+     */
     public func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
         try request.positioned(shape(request.input, font: request.font))
     }
 
+    /**
+     * @brief 将通用字体族名称映射为系统字体并调用 CoreText 执行文本塑形。
+     *
+     * @param input 待塑形的文本范围。
+     * @param spec 原始字体请求配置（字体族、字重、字宽、变体、语言与 OpenType 特性等）。
+     * @return 包含字形序列与运行变换信息的 `TextSnapshot`。
+     * @throws 当字体描述符、字体请求构造或 CoreText 塑形失败时抛出相应错误。
+     */
     package func shape(_ input: GraphicsCore.TextRange, font spec: FontRequest) throws -> TextSnapshot {
         let base = spec.descriptor
         let generic = ["serif": "Times New Roman", "sans-serif": "Helvetica",

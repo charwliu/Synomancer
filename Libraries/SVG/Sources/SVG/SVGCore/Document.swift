@@ -1,18 +1,47 @@
+/**
+ * @file Document.swift
+ * @brief SVG 文档模型定义、外部资源引用与样式收集、固有尺寸计算以及场景构建入口。
+ */
+
 import Foundation
 import GraphicsCore
 @_spi(Parsing) import CSS
 
+/**
+ * @brief 表示已解析并验证过的 SVG 文档，封装 DOM 节点树、内嵌样式表、外部引用与固有尺寸。
+ */
 public struct SVGDocument: Sendable {
+    /// @brief 按文档先序存储的 XML 元素节点数组，索引 0 为根 `<svg>` 元素。
     let nodes: [Element]
+    /// @brief 元素 `id` 属性到 `nodes` 数组索引的映射表。
     let ids: [String: Int]
+    /// @brief 当前 SVG 文档的来源路径或标识，用作相对资源引用的解析基准。
     let source: String
+    /// @brief 文档解析与渲染阶段遵循的安全与资源配额限制。
     let limits: SVGLimits
+    /// @brief 文档内嵌 `<style>` 元素对应的媒体查询与已解析 CSS 样式表列表。
     let styles: [(media: String?, sheet: CSSSheet)]
+    /// @brief 文档中收集到的全部外部相对资源引用（去重后的内部存储）。
     private let links: [SVGReference]
+    /// @brief 从根元素 `width`、`height` 与 `viewBox` 推导出的固有尺寸缓存。
     private let intrinsic: Size2D?
+    /// @brief 文档中引用的外部相对资源列表，供宿主提前预取。
     public var references: [SVGReference] { links }
+    /// @brief 文档的固有尺寸；当根元素未提供绝对宽高且无 `viewBox` 时为 `nil`。
     public var intrinsicSize: Size2D? { intrinsic }
 
+    /**
+     * @brief 从 UTF-8 编码的 SVG XML 字节数据解析并初始化 SVG 文档。
+     *
+     * @param data SVG 文档原始字节数据。
+     * @param source 文档来源路径或标识，用作外部引用的基准路径。
+     * @param limits 解析与资源收集阶段的安全限制配置。
+     * @throws SVGError.invalidDocument 当 XML 语法无效、包含禁止的 DOCTYPE/ENTITY 或根节点非 `<svg>` 时抛出。
+     * @throws SVGError.forbiddenResource 当包含禁止的元素/属性、非法外部协议路径或不支持的 `data:` 图像类型时抛出。
+     * @throws SVGError.invalidGeometry 当根元素几何尺寸或 `viewBox` 无效时抛出。
+     * @throws SVGError.limitExceeded 当输入大小、嵌套深度、节点/样式/引用数量超出限制时抛出。
+     * @throws CancellationError 当当前并发任务被取消时抛出。
+     */
     public init(data: Data, source: String, limits: SVGLimits) throws {
         let reader = XMLReader(limits)
         try reader.read(data)
@@ -89,6 +118,19 @@ public struct SVGDocument: Sendable {
         }
     }
 
+    /**
+     * @brief 在指定视口、外部样式表、继承样式及资源映射下构建可渲染的 SVG 场景。
+     *
+     * @param viewport 目标视口尺寸；为 `nil` 时依次回退至文档固有尺寸与默认 `300×150`。
+     * @param sheets 额外参与层叠的外部 CSS 样式表列表（优先级位于文档内嵌样式表之前）。
+     * @param inherited 可选的宿主继承计算样式。
+     * @param resources 已预取的外部资源表（按相对引用路径索引）。
+     * @param text 可选的文本排版提供器，用于布局 `<text>`/`<tspan>` 等文本内容。
+     * @return 构建完成的 `SVGScene` 渲染场景对象。
+     * @throws SVGError.invalidGeometry 当视口尺寸或场景构建中的几何数值非法时抛出。
+     * @throws SVGError.limitExceeded 当样式表总数、CSS 层叠或资源展开超出配额限制时抛出。
+     * @throws CancellationError 当当前并发任务被取消时抛出。
+     */
     public func scene(viewport: Size2D? = nil, sheets: [CSSSheet] = [],
         inherited: CSSComputedStyle? = nil, resources: [String: SVGResource] = [:],
         text: (any SVGTextProvider)? = nil) throws -> SVGScene {

@@ -1,8 +1,20 @@
+/**
+ * @file SVGRendering/Effects.swift
+ * @brief 实现 SVG 渲染效果坐标系换算、离屏表面预算记账与分组裁剪/遮罩/滤镜组装。
+ */
+
 import Foundation
 import GraphicsCore
 @_spi(Parsing) import CSS
 
 extension Rect2D {
+    /**
+     * @brief 计算当前矩形与另一矩形的最小外接并集矩形。
+     *
+     * @param other 待合并的另一个矩形。
+     * @return 覆盖两个矩形的最小外接矩形。
+     * @throws 当结果宽高非有限值时抛出 `SVGError.invalidGeometry`。
+     */
     func union(_ other: Rect2D) throws -> Rect2D {
         let x = min(origin.x, other.origin.x), y = min(origin.y, other.origin.y)
         let w = max(origin.x + size.width, other.origin.x + other.size.width) - x
@@ -11,20 +23,34 @@ extension Rect2D {
         return Rect2D(origin: .init(x, y), size: .init(width: w, height: h))
     }
 
+    /// @brief 将单位边界框 `[0, 1] x [0, 1]` 映射到当前矩形的仿射变换矩阵。
     var boxMap: Affine2D {
         Affine2D(a: size.width, b: 0, c: 0, d: size.height, tx: origin.x, ty: origin.y)
     }
 
+    /// @brief 当前矩形对应的闭合路径轮廓命令序列。
     var outline: [PathElement2D] {
         let end = origin + Point2D(size.width, size.height)
         return [.move(origin), .line(.init(end.x, origin.y)), .line(end), .line(.init(origin.x, end.y)), .close]
     }
 }
 
+/**
+ * @brief 封装 SVG 滤镜、裁剪、遮罩与图案的单位坐标系解析上下文。
+ */
 struct EffectSpace {
+    /// @brief 目标图元在用户空间中的几何包围盒（用于 `objectBoundingBox` 映射）。
     let bounds: Rect2D
+    /// @brief 当前用户坐标系的参考视口尺寸（用于 `userSpaceOnUse` 与百分比换算）。
     let user: Size2D
 
+    /**
+     * @brief 根据单位属性名解析参考尺寸与到用户空间的仿射映射。
+     *
+     * @param name 单位属性值（`userSpaceOnUse` 或 `objectBoundingBox`），为 `nil` 时默认 `userSpaceOnUse`。
+     * @return 对应单位空间下的参考尺寸与坐标变换矩阵。
+     * @throws 当单位值不受支持时抛出 `SVGError.unsupported`。
+     */
     func units(_ name: String?) throws -> (size: Size2D, map: Affine2D) {
         switch name ?? "userSpaceOnUse" {
         case "userSpaceOnUse": return (user, .identity)
@@ -33,6 +59,15 @@ struct EffectSpace {
         }
     }
 
+    /**
+     * @brief 按指定单位属性解析效果区域或图案平铺单元格矩形。
+     *
+     * @param a 元素属性字典。
+     * @param key 单位属性名称（如 `filterUnits`、`maskUnits`、`patternUnits`）。
+     * @param tile 为 `true` 时按平铺单元格默认偏移 `0` 且在 `userSpaceOnUse` 下求值；否则默认按 `-10%` 偏移与 `120%` 尺寸求值。
+     * @return 映射到用户空间后的外接区域矩形。
+     * @throws 当单位不受支持、长度解析失败或宽高非正时抛出错误。
+     */
     func rect(_ a: [String: String], _ key: String, tile: Bool = false) throws -> Rect2D {
         let (size, map) = try units(tile ? "userSpaceOnUse" : (a[key] ?? "objectBoundingBox"))
         func value(_ k: String, _ base: Double, _ fraction: Double) throws -> Double {
@@ -47,11 +82,25 @@ struct EffectSpace {
 }
 
 extension SceneBuilder {
+    /**
+     * @brief 为当前构建期生成的辅助效果定义分配唯一实例键。
+     *
+     * @param name 效果节点名称或标识符。
+     * @return 带有递增效果序号链的唯一 `SVGInstance`。
+     */
     func key(_ name: String) -> SVGInstance {
         serial += 1
         return SVGInstance(source: document.source, node: name, useChain: ["effect:\(serial)"])
     }
 
+    /**
+     * @brief 解析 CSS/SVG 属性中的本地片段引用（`url(#id)`）并校验目标元素类型。
+     *
+     * @param value 属性原始词元值；为 `nil` 或 `"none"` 时表示无引用。
+     * @param kind 期望的目标 SVG 元素标签名（如 `"filter"`、`"clipPath"`、`"mask"`、`"marker"`）。
+     * @return 匹配到的目标节点索引；无引用时返回 `nil`。
+     * @throws 当引用语法非法、指向外部资源、目标缺失或目标标签名不匹配时抛出错误。
+     */
     func reference(_ value: String?, _ kind: String) throws -> Int? {
         guard let value, value != "none" else { return nil }
         guard let ref = CSSSyntax.address(value[...], quoted: false), ref.rest.allSatisfy(\.isWhitespace)
@@ -62,6 +111,14 @@ extension SceneBuilder {
         return id
     }
 
+    /**
+     * @brief 从全局离屏表面字节预算中预扣指定区域与副本数所需的内存开销。
+     *
+     * @param area 局部坐标系下的离屏表面区域。
+     * @param placement 从该局部坐标系到当前输出空间的变换矩阵。
+     * @param copies 需要的离屏表面副本份数（默认 `1`）。
+     * @throws 当变换无效、字节数溢出或超出剩余表面预算时抛出错误。
+     */
     func reserve(_ area: Rect2D, in placement: Affine2D = .identity, copies: Int = 1) throws {
         let rect = try Geometry64.compose(output.toScene, placement).enclosing(area)
         let bytes = ceil(rect.size.width) * ceil(rect.size.height) * 4 * Double(copies)
@@ -69,6 +126,13 @@ extension SceneBuilder {
         surfaceBytes -= cost
     }
 
+    /**
+     * @brief 检查样式是否需要开启离屏合成组，若需要则在命令流中占位并返回命令索引。
+     *
+     * @param style 当前元素的计算样式。
+     * @return 占位的 `.beginGroup` 命令索引；若无需开启合成组则返回 `nil`。
+     * @throws 当 `opacity` 解析失败时抛出错误。
+     */
     func reserveGroup(_ style: CSSComputedStyle) throws -> Int? {
         let opacity = try output.clipping ? 1 : style.opacity("opacity")
         let keys = output.clipping ? ["clip-path"] : ["clip-path", "filter", "mask"]
@@ -80,6 +144,17 @@ extension SceneBuilder {
         return index
     }
 
+    /**
+     * @brief 在子节点全部遍历完成并确定最终包围盒后，回填合成组的滤镜、裁剪路径与遮罩定义。
+     *
+     * @param index `reserveGroup(_:)` 预留的 `.beginGroup` 命令索引。
+     * @param style 当前元素的计算样式。
+     * @param bounds 当前元素及其子树汇总得到的局部包围盒。
+     * @param user 当前用户坐标系的参考尺寸。
+     * @param world 当前元素到输出空间的累计仿射变换。
+     * @param start 本元素起始时已记录的命中区域索引，用于追加裁剪约束。
+     * @throws 当命令占位不匹配、资源引用非法、滤镜/遮罩不受支持或预算超限时抛出错误。
+     */
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
                      user: Size2D, world: Affine2D, start: Int) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
@@ -124,10 +199,25 @@ extension SceneBuilder {
                                                    maskMode: mode, filters: filters, region: region))
     }
 
+    /**
+     * @brief 使用指定矩形视口裁剪组包裹一段渲染命令流。
+     *
+     * @param stream 待裁剪的渲染命令列表。
+     * @param rect 裁剪目标矩形。
+     * @return 首尾加上 `.beginGroup` 与 `.endGroup` 的新命令列表。
+     * @throws 当构建裁剪路径画笔失败时抛出错误。
+     */
     func cropped(_ stream: [SVGCommand], to rect: Rect2D) throws -> [SVGCommand] {
         [try viewportGroup(rect)] + stream + [.endGroup]
     }
 
+    /**
+     * @brief 创建基于矩形轮廓裁剪定义的 `.beginGroup` 命令并注册对应裁剪定义。
+     *
+     * @param rect 视口裁剪矩形。
+     * @return 绑定该矩形裁剪定义的 `.beginGroup` 命令。
+     * @throws 当创建填充颜色或画笔失败时抛出错误。
+     */
     func viewportGroup(_ rect: Rect2D) throws -> SVGCommand {
         let clip = key("viewport")
         table[clip] = [.path(rect.outline, paint: try Paint(fill: .color(white())), nonScalingStroke: false)]
@@ -135,5 +225,11 @@ extension SceneBuilder {
         return .beginGroup(group)
     }
 
+    /**
+     * @brief 构造不透明纯白色（sRGB `1, 1, 1, 1`）颜色值，用于裁剪路径填充。
+     *
+     * @return sRGB 色彩空间下的不透明白色值。
+     * @throws 当构造颜色值失败时抛出错误。
+     */
     func white() throws -> ColorValue { try ColorValue(.init(1, 1, 1, 1), in: .sRGB) }
 }

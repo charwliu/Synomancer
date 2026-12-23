@@ -1,15 +1,35 @@
+/**
+ * @file Scene.swift
+ * @brief 定义已解析的不可变 `SVGScene` 模型、命中测试/文本选区查询及场景图构建器 `SceneBuilder`。
+ */
+
 import Foundation
 import CSS
 import GraphicsCore
 
+/**
+ * @brief 场景中可参与指针命中测试与文本选区查询的单个交互区域。
+ */
 struct Region: Sendable {
+    /// @brief 从场景坐标映射到图元局部坐标的逆仿射变换矩阵。
     let inverse: Affine2D
+    /// @brief 图元局部坐标系下的路径几何度量器。
     let measure: PathMeasure
+    /// @brief 路径包含性判定使用的填充规则。
     let rule: FillRule
+    /// @brief 命中该区域时返回的基础命中元数据。
     let hit: SVGHit
+    /// @brief 文本图元附加的字形命中与选区几何接口；非文本图元为 `nil`。
     var text: (any TextGeometry)?
+    /// @brief 施加在该区域上的所有祖先裁剪路径与视口裁剪约束。
     var clips: [Clip] = []
 
+    /**
+     * @brief 判断场景坐标系中的指定点是否落入本区域且通过所有裁剪约束。
+     *
+     * @param point 场景坐标系下的测试点。
+     * @return 点位于区域几何范围内且满足所有裁剪条件时返回 `true`。
+     */
     func contains(_ point: Point2D) -> Bool {
         (text != nil || measure.contains(inverse.map(point), rule: rule)) && clips.allSatisfy { clip in
             switch clip {
@@ -24,26 +44,54 @@ struct Region: Sendable {
     }
 }
 
+/**
+ * @brief 命中测试阶段用于过滤交互区域的裁剪约束类型。
+ */
 enum Clip: Sendable {
+    /// @brief 由 `<clipPath>` 展开生成的多区域路径裁剪约束。
     case paths(inverse: Affine2D, parts: [Region])
+    /// @brief 由嵌套视口或溢出裁剪生成的矩形区域约束。
     case viewport(Affine2D, Rect2D)
 }
 
+/**
+ * @brief 完成样式级联、几何展开与资源解码后的不可变 SVG 渲染场景。
+ *
+ * 包含渲染命令流、离屏定义表、资源快照、命中测试区域与无障碍语义节点，支持线程安全传递与查询。
+ */
 public struct SVGScene: Sendable {
+    /// @brief 场景根视口逻辑边界矩形。
     let viewport: Rect2D
+    /// @brief 顶层渲染命令流。
     let stream: [SVGCommand]
+    /// @brief 场景引用的图像与字体资源快照。
     let snapshot: ResourceSnapshot
+    /// @brief 按绘制顺序记录的交互命中区域列表。
     let regions: [Region]
+    /// @brief 场景提取的无障碍语义节点列表。
     let labels: [SVGAccessibleNode]
 
+    /// @brief 场景的逻辑视口边界矩形。
     public var bounds: Rect2D { viewport }
+    /// @brief 场景的顶层绘制命令序列。
     public var commands: [SVGCommand] { stream }
+    /// @brief 渲染本场景允许使用的离屏表面总字节上限。
     package let surfaceLimit: Int
+    /// @brief 按实例键索引的裁剪路径、遮罩与图案等定义命令表。
     let table: [SVGInstance: [SVGCommand]]
+    /// @brief 供渲染器查询的辅助效果与图案定义命令映射表。
     public var definitions: [SVGInstance: [SVGCommand]] { table }
+    /// @brief 场景关联的图像与字体资源快照。
     public var resources: ResourceSnapshot { snapshot }
+    /// @brief 场景导出的无障碍节点列表。
     public var accessibility: [SVGAccessibleNode] { labels }
 
+    /**
+     * @brief 在场景视口坐标中执行从上到下的指针命中测试。
+     *
+     * @param point 场景坐标系中的查询点。
+     * @return 最顶层命中图元的 `SVGHit` 信息；超出视口或未命中任何图元时返回 `nil`。
+     */
     public func hitTest(_ point: Point2D) -> SVGHit? {
         guard (0...viewport.size.width).contains(point.x), (0...viewport.size.height).contains(point.y) else { return nil }
         for region in regions.reversed() where region.contains(point) {
@@ -56,6 +104,14 @@ public struct SVGScene: Sendable {
         return nil
     }
 
+    /**
+     * @brief 计算指定文本实例在给定文本范围内的场景坐标系选区轮廓几何。
+     *
+     * @param range 查询的文本范围。
+     * @param instance 目标文本元素对应的 `SVGInstance`。
+     * @return 变换至场景坐标系的文本选区几何数组。
+     * @throws 当文本范围单位转换、变换求逆或选区构造失败时抛出错误。
+     */
     public func selection(_ range: GraphicsCore.TextRange, in instance: SVGInstance)
         throws -> [TextSelectionGeometry] {
         var result: [TextSelectionGeometry] = []
@@ -76,43 +132,93 @@ public struct SVGScene: Sendable {
     }
 }
 
+/**
+ * @brief 将已解析的 `SVGDocument` 与 CSS 级联结果遍历展开为 `SVGScene` 的有状态构建器。
+ */
 final class SceneBuilder {
+    /// @brief 待构建的源 SVG 文档。
     let document: SVGDocument
+    /// @brief 可选的文本排版与图像解码提供器。
     let text: (any SVGTextProvider)?
+    /// @brief 场景构建期间收集的字体资源集合。
     var fonts = SceneFonts()
+    /// @brief 外部预先供给的二进制资源映射（按规范化资源键索引）。
     let supplied: [String: SVGResource]
+    /// @brief 按资源键缓存的已解码图像资源映射。
     var images: [String: ImageResource] = [:]
+    /// @brief 按 `<image>` 节点索引缓存的已解析图像资源映射。
     var nodeImages: [Int: ImageResource] = [:]
+    /// @brief 剩余允许消费的原始编码图像输入字节预算。
     var encodedRemaining: Int
+    /// @brief 当前文档的 CSS 级联求值器。
     let cascade: CSSCascade
+    /// @brief 根场景视口矩形。
     let viewport: Rect2D
+    /// @brief 渐变与定义节点样式解析及运算预算计费器。
     let gradients: GradientResolver
+    /// @brief 剩余允许预扣的离屏表面总字节预算。
     var surfaceBytes: Int
+    /// @brief 剩余允许生成的路径段总数预算。
     var segments = 500_000
+    /// @brief 剩余允许解码的图像像素总数预算。
     var remainingPixels: Int
+    /// @brief 已生成的辅助效果与图案定义命令表。
     var table: [SVGInstance: [SVGCommand]] = [:]
+    /// @brief 用于生成唯一内部实例键的单调递增序号。
     var serial = 0
+    /// @brief 当前正在写入的命令与区域输出缓冲区。
     var output: Output
+
+    /**
+     * @brief 单个渲染流作用域（主场景或裁剪/遮罩/图案/标记定义展开）的隔离输出缓冲区。
+     *
+     * 定义内部的命令保持在其局部坐标系中；离屏表面预算按映射到主场景的完整变换计算，
+     * 而未附带滤镜的合成组仅覆盖当前输出目标矩形。
+     */
     final class Output {
-        // Definition commands stay local. Surface charges use the full placement
-        // into the scene, while unfiltered groups cover only this output target.
+        /// @brief 当前输出作用域对应的局部目标覆盖矩形。
         let target: Rect2D
+        /// @brief 从当前输出作用域到主场景坐标系的累计仿射变换。
         let toScene: Affine2D
 
+        /**
+         * @brief 使用目标矩形与到主场景的变换初始化输出缓冲区。
+         *
+         * @param target 当前输出作用域的目标覆盖矩形。
+         * @param toScene 从当前输出作用域映射到主场景的仿射变换。
+         */
         init(target: Rect2D, toScene: Affine2D) {
             self.target = target
             self.toScene = toScene
         }
 
+        /// @brief 当前作用域累积的渲染命令序列。
         var commands: [SVGCommand] = []
+        /// @brief 当前作用域累积的交互命中区域列表。
         var regions: [Region] = []
+        /// @brief 当前作用域累积的无障碍节点列表。
         var labels: [SVGAccessibleNode] = []
+        /// @brief 指示当前是否处于 `<clipPath>` 几何收集模式。
         var clipping = false
+        /// @brief 标记展开时生效的宿主绘制上下文；非标记展开时为 `nil`。
         var context: MarkerContext?
     }
+
+    /// @brief 按节点索引缓存的静态路径几何度量表（供 `<use>` 复用）。
     private var measures: [Int: PathMeasure] = [:]
+    /// @brief 当前遍历调用栈上的活跃祖先节点集合，用于检测循环引用与深度限制。
     private var ancestors: Set<Int> = []
 
+    /**
+     * @brief 使用文档、样式级联、视口与可选提供器初始化场景构建器。
+     *
+     * @param document 已解析的 SVG 文档。
+     * @param cascade 预先构建的 CSS 级联器。
+     * @param viewport 根视口逻辑尺寸。
+     * @param inherited 可选的外部继承计算样式（如内联于 XHTML 宿主环境）。
+     * @param text 可选的文本排版与图像解码提供器。
+     * @param resources 外部预先供给的附属二进制资源映射。
+     */
     init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
          text: (any SVGTextProvider)?, resources: [String: SVGResource]) {
         supplied = resources
@@ -127,23 +233,45 @@ final class SceneBuilder {
         surfaceBytes = document.limits.surfaceBytes
     }
 
-    // Retain one cursor per active ancestor, independent of sibling count.
+    /**
+     * @brief 显式迭代遍历栈帧，每个活跃祖先仅保留单个游标，与兄弟节点数量无关。
+     */
     private struct Frame {
+        /// @brief 当前节点索引（`id`）及其所属子树根节点索引（`root`）。
         let id, root: Int
+        /// @brief 当前节点的计算样式。
         let style: CSSComputedStyle
+        /// @brief 子节点使用的用户坐标系参考尺寸。
         let user: Size2D
+        /// @brief 当前节点到输出空间的累计世界变换矩阵。
         let world: Affine2D
+        /// @brief 当前实例的 `<use>` 展开链。
         let chain: [String]
+        /// @brief 传递给子节点的活动超链接目标地址。
         let link: String?
+        /// @brief 当前节点相对于父节点的局部仿射变换。
         let local: Affine2D
+        /// @brief 预留的合成组 `.beginGroup` 命令索引；无需合成组时为 `nil`。
         let groupIndex: Int?
+        /// @brief 嵌套视口溢出裁剪矩形；无需视口裁剪时为 `nil`。
         let viewportClip: Rect2D?
+        /// @brief 进入本节点时已记录的命中区域起始索引。
         let regionStart: Int
+        /// @brief 本节点及其子节点累加汇总的局部包围盒。
         var bounds: Rect2D?
+        /// @brief 尚未遍历的剩余子节点索引切片。
         var children: ArraySlice<Int>
     }
+
+    /// @brief 替代递归调用的显式遍历帧栈。
     private var stack: [Frame] = []
 
+    /**
+     * @brief 从根节点遍历整个文档并生成完整的 `SVGScene`。
+     *
+     * @return 构建完成的不可变 `SVGScene`。
+     * @throws 当任务取消、样式/几何非法、资源缺失或任何安全预算超限时抛出错误。
+     */
     func build() throws -> SVGScene {
         try visit(0, root: 0, parent: gradients.inherited, user: viewport.size, transform: .identity, chain: [], link: nil)
         try drain(until: 0)
@@ -156,6 +284,12 @@ final class SceneBuilder {
                         regions: output.regions, labels: output.labels, surfaceLimit: document.limits.surfaceBytes, table: table)
     }
 
+    /**
+     * @brief 持续推进显式遍历栈直至栈深度回退到 `depth`，完成子节点访问与合成组收尾。
+     *
+     * @param depth 目标停止栈深度（主遍历为 `0`，定义展开为展开前的栈深度）。
+     * @throws 当任务取消、节点访问、合成组回填或包围盒合并失败时抛出错误。
+     */
     private func drain(until depth: Int) throws {
         while stack.count > depth {
             try Task.checkCancellation()
@@ -188,7 +322,20 @@ final class SceneBuilder {
         }
     }
 
-    // Isolate definition output but retain the active reference chain and all budgets.
+    /**
+     * @brief 在隔离的 `Output` 缓冲区中展开定义节点（如裁剪路径、遮罩、图案或标记），同时共享活跃引用链与全部预算。
+     *
+     * @param id 定义根节点索引。
+     * @param key 为此次展开分配的场景实例键。
+     * @param user 定义内部使用的用户坐标系参考尺寸。
+     * @param mapping 施加在定义根节点上的额外坐标映射矩阵。
+     * @param placement 定义局部空间到外层输出空间的放置变换。
+     * @param target 可选的局部裁剪目标矩形；为 `nil` 时由外层目标逆变换推导。
+     * @param clip 是否以 `<clipPath>` 裁剪模式展开。
+     * @param context 可选的标记宿主绘制上下文。
+     * @return 展开完成后收集到的隔离输出缓冲区。
+     * @throws 当定义嵌套深度超过 16 层、存在循环引用或子节点展开失败时抛出错误。
+     */
     func expand(_ id: Int, key: SVGInstance, user: Size2D, mapping: Affine2D,
                 placement: Affine2D, target: Rect2D? = nil,
                 clip: Bool = false, context: MarkerContext? = nil) throws -> Output {
@@ -206,8 +353,23 @@ final class SceneBuilder {
         try drain(until: depth)
         return output
     }
+
+    /// @brief 当前嵌套定义展开（`expand`）的递归深度计数。
     private var expansionDepth = 0
 
+    /**
+     * @brief 访问单个 SVG 节点，计算样式、局部变换与视口裁剪，并发射图元命令或压入子节点帧。
+     *
+     * @param id 待访问节点的索引。
+     * @param root 当前选择器匹配与 `<use>` 实例覆盖所使用的子树根节点索引。
+     * @param parent 父节点的计算样式；定义根节点展开时为 `nil`。
+     * @param user 父级传入的用户坐标系参考尺寸。
+     * @param transform 父级累计到输出空间的仿射变换。
+     * @param chain 当前 `<use>` 展开链。
+     * @param link 父级传递的超链接地址。
+     * @param definition 非 `nil` 时表示正在展开定义节点，并作为前置映射复合到局部变换中。
+     * @throws 当超过深度/预算限制、检测到循环引用、资源缺失或几何/样式解析失败时抛出错误。
+     */
     private func visit(_ id: Int, root: Int, parent: CSSComputedStyle?, user: Size2D, transform: Affine2D,
                        chain: [String], link: String?, definition: Affine2D? = nil) throws {
         guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
@@ -316,6 +478,13 @@ final class SceneBuilder {
 }
 
 extension Affine2D {
+    /**
+     * @brief 计算矩形经当前仿射变换映射后的轴对齐最小外接包围盒。
+     *
+     * @param rect 变换前的输入矩形。
+     * @return 变换后四个顶点的最小轴对齐外接矩形。
+     * @throws 当外接矩形宽高非有限值时抛出 `SVGError.invalidGeometry`。
+     */
     func enclosing(_ rect: Rect2D) throws -> Rect2D {
         let p = rect.origin, q = p + Point2D(rect.size.width, rect.size.height)
         let corners = [p, Point2D(p.x, q.y), q, Point2D(q.x, p.y)].map(map)

@@ -1,8 +1,20 @@
+/**
+ * @file TextScene.swift
+ * @brief 实现 SVG `<text>` 与 `<textPath>` 的文本布局调度、装饰绘制、裁剪轮廓、命中区域及无障碍标签生成。
+ */
+
 import Foundation
 import CSS
 import GraphicsCore
 
 extension SceneBuilder {
+    /**
+     * @brief 解析 `<textPath>` 元素引用的目标 `<path>` 几何度量及其起始弧长偏移。
+     *
+     * @param id `<textPath>` 元素在 `document.nodes` 中的索引。
+     * @return 由变换后路径弧长度量器与 `startOffset` 长度值组成的二元组。
+     * @throws SVGError 当引用为外部资源、目标缺失、循环引用、属性不受支持、路径段数超限或路径长度为零时抛出。
+     */
     private func textPath(_ id: Int) throws -> (PathMeasure, Double) {
         let node = document.nodes[id]
         guard let ref = node.href, ref.hasPrefix("#") else { throw SVGError.forbiddenResource }
@@ -20,6 +32,19 @@ extension SceneBuilder {
         return (measure, offset)
     }
 
+    /**
+     * @brief 收集、塑形并绘制指定 `<text>` 节点子树，向场景输出字形、装饰线、命中区域及无障碍文本标签。
+     *
+     * @param id `<text>` 元素在 `document.nodes` 中的索引。
+     * @param root 当前渲染实例对应的 DOM 子树根节点索引。
+     * @param style `<text>` 元素的 CSS 计算样式。
+     * @param user 当前视口的用户坐标尺寸。
+     * @param world 当前 `<text>` 元素到世界空间的仿射变换。
+     * @param instance 当前场景实例标识，用于命中记录与无障碍标签归属。
+     * @param link 从外层 `<a>` 元素继承的超链接地址（如有）。
+     * @return 所有可见文本片段合并后的用户空间包围盒；若无可见文本则返回 `nil`。
+     * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
+     */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, user: Size2D, world: Affine2D,
                   instance: SVGInstance, link: String?) throws -> Rect2D? {
         let content = TextContent(self, root: root, user: user)

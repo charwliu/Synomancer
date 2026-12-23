@@ -1,8 +1,25 @@
+/**
+ * @file Patterns.swift
+ * @brief 实现 SVG 路径绘制顺序调度（填充、描边、标记）与 `<pattern>` 平铺绘制。
+ */
+
 import Foundation
 import GraphicsCore
 @_spi(Parsing) import CSS
 
 extension SceneBuilder {
+    /**
+     * @brief 按样式的 `paint-order`、图案引用与标记属性向命令流发射路径绘制命令。
+     *
+     * @param path 图形的二维路径命令序列。
+     * @param style 图形元素的计算样式。
+     * @param user 当前用户坐标系的参考尺寸。
+     * @param measure 路径的预计算几何度量（含包围盒）。
+     * @param world 当前图形到输出空间的累计仿射变换。
+     * @param node 对应的 SVG DOM 节点。
+     * @return 若存在有效填充则返回其填充规则（供命中测试使用）；否则返回 `nil`。
+     * @throws 当画笔、图案、标记解析或表面预算检查失败时抛出错误。
+     */
     func draw(_ path: [PathElement2D], style: CSSComputedStyle, user: Size2D,
               measure: PathMeasure, world: Affine2D, node: Element) throws -> FillRule? {
         if output.clipping {
@@ -50,6 +67,18 @@ extension SceneBuilder {
         return paint?.fill == nil ? nil : paint?.rule
     }
 
+    /**
+     * @brief 解析 `<pattern>` 继承链、展开图案单元格内容并发射图案填充或描边遮罩命令。
+     *
+     * @param id `<pattern>` 元素在文档中的起始节点索引。
+     * @param path 被图案填充或描边的目标路径。
+     * @param paint 仅包含填充或仅包含描边通道的单通道画笔。
+     * @param fixed 是否启用 `non-scaling-stroke`。
+     * @param opacity 对应通道的局部不透明度（`fill-opacity` 或 `stroke-opacity`）。
+     * @param space 目标图形的效果坐标空间。
+     * @param world 目标图形到输出空间的累计仿射变换。
+     * @throws 当存在循环引用、深度或预算超限、非法资源/变换或单元格几何无效时抛出错误。
+     */
     private func pattern(_ id: Int, path: [PathElement2D], paint: Paint, fixed: Bool, opacity: Double,
                          space: EffectSpace, world: Affine2D) throws {
         var current = id, seen = Set<Int>(), content: Int?

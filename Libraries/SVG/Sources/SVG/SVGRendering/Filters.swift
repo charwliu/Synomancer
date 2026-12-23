@@ -1,7 +1,23 @@
+/**
+ * @file Filters.swift
+ * @brief 实现 SVG `<filter>` 元素子原语链的解析与校验。
+ */
+
 import Foundation
 import GraphicsCore
 
 extension SceneBuilder {
+    /**
+     * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
+     *
+     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`（`matrix` 类型）与
+     * `feBlend`（`normal`/`multiply`/`screen` 模式），并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
+     *
+     * @param id `<filter>` 元素在文档中的节点索引。
+     * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
+     * @return 按执行顺序排列的滤镜步骤列表。
+     * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
+     */
     func primitives(_ id: Int, _ space: EffectSpace) throws -> [SVGFilter] {
         let filter = document.nodes[id]
         guard filter.href == nil else { throw SVGError.unsupported("filter href") }

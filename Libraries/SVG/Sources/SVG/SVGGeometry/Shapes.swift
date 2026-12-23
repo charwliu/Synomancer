@@ -1,15 +1,41 @@
+/**
+ * @file Shapes.swift
+ * @brief SVG 长度求值、基础图形（矩形、圆、椭圆、线段）路径生成以及视口无关静态路径预解析。
+ */
+
 import Foundation
 import GraphicsCore
 @_spi(Values) import CSS
 
+/**
+ * @brief 为 `Size2D` 提供 SVG 归一化对角线基准与正有限尺寸校验扩展。
+ */
 extension Size2D {
+    /// @brief 按 SVG 规范计算的归一化对角线长度（`hypot(width, height) / sqrt(2)`），用于半径等非轴向百分比基准。
     var diagonal: Double { hypot(width, height) / sqrt(2) }
+
+    /**
+     * @brief 校验当前尺寸的宽高均为严格大于 0 的有限浮点数。
+     *
+     * @return 校验通过时返回自身。
+     * @throws SVGError.invalidGeometry 当宽度或高度为非正数、NaN 或无穷大时抛出。
+     */
     func checked() throws -> Self {
         guard width.isFinite, height.isFinite, width > 0, height > 0 else { throw SVGError.invalidGeometry }
         return self
     }
 }
 
+/**
+ * @brief 解析 SVG 长度或 CSS 数值表达式并按给定百分比基准与视口求值。
+ *
+ * @param token 原始长度属性值或样式标记；为 `nil` 或 `"auto"` 时返回 `fallback`。
+ * @param basis 百分比长度所参照的基准数值。
+ * @param viewport 用于解析视口单位（`vw`/`vh` 等）的当前视口尺寸。
+ * @param fallback 当输入缺失或为 `"auto"` 时返回的默认数值，默认 `0`。
+ * @return 解析后的双精度用户坐标长度。
+ * @throws SVGError.invalidGeometry 当长度语法非法或求值失败时抛出。
+ */
 func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Double = 0) throws -> Double {
     guard let token, token != "auto" else { return fallback }
     let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -20,18 +46,48 @@ func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Doub
     return try expression.resolve(in: CSSLengthContext(basis: basis, em: 16, rem: 16, ex: 0, ch: 0, viewport: viewport))
 }
 
+/**
+ * @brief 将 SVG 基础图形元素（`rect`、`circle`、`ellipse`、`line` 及预解析路径）转换为标准矢量路径。
+ */
 struct Shapes {
+    /// @brief 当前用户坐标系的参考视口尺寸。
     let user: Size2D
+    /// @brief 元素对应的 CSS 计算样式（用于读取几何表现属性）。
     let style: CSSComputedStyle
+    /// @brief 待转换的 SVG 元素节点。
     let node: Element
 
+    /**
+     * @brief 按水平轴基准（`user.width`）解析指定几何属性的长度值。
+     *
+     * @param key 属性或样式名称（如 `"x"`、`"width"`、`"cx"`）。
+     * @param fallback 属性缺失或为 `"auto"` 时的回退值，默认 `0`。
+     * @return 求值后的用户坐标数值。
+     * @throws SVGError.invalidGeometry 当属性值无法解析为合法长度时抛出。
+     */
     func x(_ key: String, fallback: Double = 0) throws -> Double {
         try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.width, viewport: user, fallback: fallback)
     }
+
+    /**
+     * @brief 按垂直轴基准（`user.height`）解析指定几何属性的长度值。
+     *
+     * @param key 属性或样式名称（如 `"y"`、`"height"`、`"cy"`）。
+     * @param fallback 属性缺失或为 `"auto"` 时的回退值，默认 `0`。
+     * @return 求值后的用户坐标数值。
+     * @throws SVGError.invalidGeometry 当属性值无法解析为合法长度时抛出。
+     */
     func y(_ key: String, fallback: Double = 0) throws -> Double {
         try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.height, viewport: user, fallback: fallback)
     }
 
+    /**
+     * @brief 生成当前元素对应的矢量路径元素数组。
+     *
+     * @return 若元素已存在预解析几何则直接返回，否则根据元素类型（`rect`/`circle`/`ellipse`/`line`）构造路径。
+     * @throws SVGError.invalidGeometry 当几何尺寸、半径或坐标非法时抛出。
+     * @throws SVGError.unsupported 当元素标签不是受支持的图形类型时抛出。
+     */
     func path() throws -> [PathElement2D] {
         if let path = node.geometry { return path }
         switch node.name {
@@ -52,6 +108,18 @@ struct Shapes {
         }
     }
 
+    /**
+     * @brief 构造圆角矩形（或退化为直角矩形、椭圆）的闭合贝塞尔路径。
+     *
+     * @param x 左上角横坐标。
+     * @param y 左上角纵坐标。
+     * @param w 矩形宽度（须非负，为 0 时返回空路径）。
+     * @param h 矩形高度（须非负，为 0 时返回空路径）。
+     * @param rx 水平圆角半径（须非负，将被钳制不超过 `w / 2`）。
+     * @param ry 垂直圆角半径（须非负，将被钳制不超过 `h / 2`）。
+     * @return 闭合的 `PathElement2D` 数组；宽或高为 0 时返回空数组。
+     * @throws SVGError.invalidGeometry 当宽高或半径为负，或边界坐标非有限值时抛出。
+     */
     private func rounded(_ x: Double, _ y: Double, _ w: Double, _ h: Double,
                          _ rx: Double, _ ry: Double) throws -> [PathElement2D] {
         let right = x + w, bottom = y + h
@@ -77,9 +145,19 @@ struct Shapes {
     }
 }
 
-// These coordinates are independent of the viewport. Parse them once per XML node,
-// including definitions referenced by multiple use instances.
+/**
+ * @brief 为 `Element` 提供视口无关静态路径元素的预解析扩展。
+ * @note 这些坐标独立于视口尺寸，因此在 XML 解析阶段仅对每个节点解析一次（包含被多个 `<use>` 实例复用的定义节点）。
+ */
 extension Element {
+    /**
+     * @brief 解析 `path`、`polygon` 与 `polyline` 元素的静态路径几何，并在解析 `path` 时同步记录 `arcInteriors`。
+     *
+     * @param limit 允许生成的最大路径段数预算。
+     * @return 解析得到的 `PathElement2D` 数组；非静态路径元素返回 `nil`。
+     * @throws SVGError.invalidGeometry 当 `d` 语法非法或 `points` 坐标个数非偶数时抛出。
+     * @throws SVGError.limitExceeded 当路径段数或数值数量超出预算上限时抛出。
+     */
     mutating func fixedPath(limit: Int) throws -> [PathElement2D]? {
         switch name {
         case "path":

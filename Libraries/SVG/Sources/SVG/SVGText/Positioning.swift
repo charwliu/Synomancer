@@ -1,17 +1,46 @@
+/**
+ * @file Positioning.swift
+ * @brief 定义 SVG 文本塑形协议、逐簇绝对/相对/沿路径定位算法及交互选区命中几何。
+ */
+
 import Foundation
 import GraphicsCore
 
+/**
+ * @brief 提供原始文本塑形能力的内部协议，供 SVG 文本定位管线与平台字体引擎解耦。
+ */
 package protocol SVGTextShaper {
+    /**
+     * @brief 按给定字体请求对文本范围进行字形塑形。
+     *
+     * @param input 待塑形的源文本索引范围。
+     * @param font 目标字体描述与排版特性请求。
+     * @return 包含字形串、簇映射与插入符信息的 `TextSnapshot`。
+     * @throws Error 当底层文本塑形引擎失败时抛出。
+     */
     func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextSnapshot
 }
 
+/// @brief 文本范围类型的文件内简写别名。
 private typealias Span = GraphicsCore.TextRange
 
+/**
+ * @brief 表示单个字素簇在用户空间中的包围四边形及关联插入符集合。
+ */
 private struct Cell: Sendable {
+    /// @brief 该单元格对应的源文本字素范围。
     let source: Span
+    /// @brief 变换到用户空间后的四顶点包围轮廓（左上、右上、右下、左下）。
     let contour: [Point2D]
+    /// @brief 该单元格内部及边界处的插入符列表。
     let carets: [TextCaret]
 
+    /**
+     * @brief 判断用户空间中的给定点是否落在当前平行四边形单元轮廓内部。
+     *
+     * @param point 待检测的二维点坐标。
+     * @return 若点位于单元轮廓内（含边界）则返回 `true`，否则返回 `false`。
+     */
     func contains(_ point: Point2D) -> Bool {
         let a = contour[0], u = contour[1] - a, v = contour[3] - a, p = point - a
         let det = u.x * v.y - u.y * v.x
@@ -21,10 +50,23 @@ private struct Cell: Sendable {
     }
 }
 
+/**
+ * @brief 基于逐簇定位单元格实现的 SVG 文本交互几何（命中测试、插入符查询与选区轮廓）。
+ */
 private struct PositionedGeometry: TextGeometry {
+    /// @brief 最终定位后的文本到字形映射表。
     let mapping: TextMapping
+    /// @brief 按视觉顺序排列的字素簇交互单元数组。
     let cells: [Cell]
 
+    /**
+     * @brief 对给定用户空间坐标执行文本命中测试。
+     *
+     * @param point 待测试的二维点坐标。
+     * @param nearest 为 `true` 时，若点未落在任何单元内部则返回距离最近的插入符命中结果。
+     * @return 命中的 `TextHit` 信息；未命中且不启用最近邻查找时返回 `nil`。
+     * @throws Error 当 `TextHit` 构造校验失败时抛出。
+     */
     func hitTest(_ point: Point2D, nearest: Bool) throws -> TextHit? {
         var best: (Double, TextHit)?
         for cell in cells.reversed() {
@@ -44,12 +86,26 @@ private struct PositionedGeometry: TextGeometry {
         return best?.1
     }
 
+    /**
+     * @brief 查询指定零长度文本位置处对应的全部插入符。
+     *
+     * @param point 目标文本位置（转换后必须为空范围边界）。
+     * @return 位于该边界处的 `TextCaret` 数组。
+     * @throws TextIndexError 当 `point` 非零长度或索引转换失败时抛出。
+     */
     func carets(at point: Span) throws -> [TextCaret] {
         let edge = try mapping.coverage.source.convert(point, to: mapping.coverage.unit)
         guard edge.bounds.isEmpty else { throw TextIndexError.invalidMapping }
         return mapping.carets.filter { $0.point == edge }
     }
 
+    /**
+     * @brief 计算与给定文本范围重叠的所有完整字素簇选区几何轮廓。
+     *
+     * @param range 查询的源文本选区范围。
+     * @return 按字素边界扩展后对应的 `TextSelectionGeometry` 列表。
+     * @throws Error 当索引转换、字素扩展或选区几何构造失败时抛出。
+     */
     func selection(_ range: Span) throws -> [TextSelectionGeometry] {
         let source = mapping.coverage.source
         let query = try source.convert(range, to: mapping.coverage.unit)
@@ -64,8 +120,14 @@ private struct PositionedGeometry: TextGeometry {
 }
 
 extension SVGTextRequest {
-    // The extractor supplies visual glyph order and logical ranges. Preserve the
-    // source domain and apply the final placement once to glyphs and carets.
+    /**
+     * @brief 将原始塑形得到的 `TextSnapshot` 按 SVG `x`/`y`/`dx`/`dy`/`rotate`、文本锚点及可选路径定位为 `SVGTextLayout`。
+     *
+     * @param shaped 由文本塑形器生成的原始字形快照，其覆盖范围必须与请求 `input` 一致。
+     * @return 包含最终定位字形快照、交互几何与下一笔游标位置的 `SVGTextLayout`。
+     * @throws SVGError 当文本方向不受支持、字素簇内部出现非法逐字符定位、路径采样失败或几何无效时抛出。
+     * @note 塑形结果提供视觉字形顺序与逻辑文本范围；本方法保持源索引域不变，并将最终变换一次性应用于字形与插入符。
+     */
     package func positioned(_ shaped: TextSnapshot) throws -> SVGTextLayout {
         guard let original = shaped.mapping, original.coverage == input,
               font.orientation == .horizontal else { throw SVGError.unsupported("text orientation") }

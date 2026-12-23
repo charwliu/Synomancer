@@ -1,14 +1,35 @@
+/**
+ * @file Gradient.swift
+ * @brief 定义 SVG 线性与径向渐变定义缓存、样式继承求解及画刷绑定逻辑。
+ */
+
 import Foundation
 import CSS
 import GraphicsCore
 
-// Only definition data is shared. Percentages and the object box belong to each path.
+/**
+ * @brief 保存已解析的 SVG 渐变定义数据，用于在绑定到具体图元包围盒时生成画刷。
+ *
+ * @note 仅共享定义层数据；百分比坐标与对象包围盒（`objectBoundingBox`）在每次绑定到具体路径时独立求值。
+ */
 private struct GradientDefinition {
+    /// @brief 是否为线性渐变（`true` 表示 `linearGradient`，`false` 表示 `radialGradient`）。
     let linear: Bool
+    /// @brief 合并继承链后的渐变几何与扩展属性表（如坐标、`gradientUnits`、`gradientTransform`、`spreadMethod`）。
     let attributes: [String: String]
+    /// @brief 按单调非递减偏移量整理的渐变色标列表。
     let stops: [ColorStop]
+    /// @brief 渐变颜色插值所使用的色彩空间。
     let interpolation: GraphicsSpace
 
+    /**
+     * @brief 将渐变定义绑定到目标图元的包围盒与用户坐标系，生成可渲染的底层画刷。
+     *
+     * @param bounds 目标图元在用户空间中的轴对齐包围盒。
+     * @param user 当前视口的用户坐标尺寸，用于百分比与视口单位换算。
+     * @return 绑定后的渐变或纯色画刷；没有色标，或使用 `objectBoundingBox` 且包围盒宽高任一非正时返回 `nil`。
+     * @throws SVGError 当渐变单位、扩展模式、变换或几何参数非法或不受支持时抛出。
+     */
     func bind(_ bounds: Rect2D, user: Size2D) throws -> Brush? {
         guard let last = stops.last else { return nil }
         let basis: Size2D
@@ -57,14 +78,30 @@ private struct GradientDefinition {
     }
 }
 
+/**
+ * @brief 负责解析并缓存 SVG 渐变绘制服务及其 DOM 祖先样式链的求解器。
+ */
 final class GradientResolver {
+    /// @brief 所属 SVG 文档。
     private let document: SVGDocument
+    /// @brief 用于计算渐变及其 `<stop>` 节点样式的 CSS 级联求解器。
     private let cascade: CSSCascade
+    /// @brief 文档根部继承自外部宿主环境的 CSS 计算样式。
     let inherited: CSSComputedStyle?
+    /// @brief 按节点索引缓存的计算样式表。
     private var styles: [Int: CSSComputedStyle] = [:]
+    /// @brief 按渐变节点索引缓存的已解析渐变定义。
     private var definitions: [Int: GradientDefinition] = [:]
+    /// @brief 剩余允许执行的节点与色标访问配额。
     private var remaining: Int
 
+    /**
+     * @brief 创建面向指定 SVG 文档的渐变求解器。
+     *
+     * @param document 目标 SVG 文档。
+     * @param cascade 已加载文档样式表的 CSS 级联求解器。
+     * @param inherited 可选的外部继承样式。
+     */
     init(document: SVGDocument, cascade: CSSCascade, inherited: CSSComputedStyle?) {
         self.document = document
         self.cascade = cascade
@@ -72,13 +109,27 @@ final class GradientResolver {
         remaining = document.limits.visits
     }
 
+    /**
+     * @brief 扣减文档访问配额并检查任务取消状态。
+     *
+     * @param count 本次操作消耗的配额数量，默认为 `1`。
+     * @throws CancellationError 当当前并发任务已取消时抛出。
+     * @throws SVGError 当剩余配额不足时抛出 `SVGError.limitExceeded`。
+     */
     func charge(_ count: Int = 1) throws {
         try Task.checkCancellation()
         guard count <= remaining else { throw SVGError.limitExceeded }
         remaining -= count
     }
 
-    // Paint servers inherit from their own DOM ancestors, never from the referencing use.
+    /**
+     * @brief 计算并缓存指定 DOM 节点的 CSS 计算样式。
+     *
+     * @param id 目标元素在 `document.nodes` 中的索引。
+     * @return 该节点的计算样式。
+     * @throws SVGError 当访问超限或文档节点链无效时抛出。
+     * @note 绘制服务始终沿自身 DOM 祖先链继承样式，而绝不从引用它的 `<use>` 元素继承。
+     */
     func style(_ id: Int) throws -> CSSComputedStyle {
         var chain: [Int] = []
         var cursor: Int? = id
@@ -97,6 +148,13 @@ final class GradientResolver {
         return result
     }
 
+    /**
+     * @brief 沿 `href` 引用链解析并缓存指定渐变节点的完整定义。
+     *
+     * @param id 起始渐变元素在 `document.nodes` 中的索引。
+     * @return 合并属性、色标与插值色彩空间后的渐变定义。
+     * @throws SVGError 当出现循环引用、缺失资源、外部禁用资源、超限或不支持的节点与属性时抛出。
+     */
     private func definition(_ id: Int) throws -> GradientDefinition {
         if let cached = definitions[id] { return cached }
         var seen = Set<Int>()
@@ -147,6 +205,15 @@ final class GradientResolver {
         return result
     }
 
+    /**
+     * @brief 解析文档内片段渐变引用并将其绑定到目标包围盒与用户坐标尺寸。
+     *
+     * @param reference 以 `#` 开头的渐变元素片段引用字符串。
+     * @param bounds 目标图元在用户空间中的包围盒。
+     * @param user 当前视口的用户坐标尺寸。
+     * @return 解析并绑定后的画刷，若渐变为空或图元包围盒退化则返回 `nil`。
+     * @throws SVGError 当引用为外部资源、目标缺失或渐变解析失败时抛出。
+     */
     func resolve(_ reference: String, bounds: Rect2D, user: Size2D) throws -> Brush? {
         guard reference.hasPrefix("#") else { throw SVGError.forbiddenResource }
         guard let id = document.ids[String(reference.dropFirst())] else { throw SVGError.missingResource(reference) }

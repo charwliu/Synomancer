@@ -1,10 +1,27 @@
+/**
+ * @file Outlines.swift
+ * @brief 管理场景字体快照聚合、路径仿射映射以及文本字形轮廓与位图墨迹提取。
+ */
+
 import GraphicsCore
 
+/**
+ * @brief 汇总单个 SVG 场景内所有文本快照所引用字体资源的复合 `FontSnapshot` 容器。
+ */
 struct SceneFonts: FontSnapshot {
+    /// @brief 字体标识符到其原始 `FontSnapshot` 持有者的映射表。
     private var owners: [FontID: any FontSnapshot] = [:]
+    /// @brief 当前场景字体集合所属的字体作用域标识；尚未登记字体时为 `nil`。
     var scope: SIMD2<UInt64>? { owners.keys.first?.scope }
+    /// @brief 当前场景已登记的所有字体标识符集合。
     var fonts: Set<FontID> { Set(owners.keys) }
 
+    /**
+     * @brief 将文本快照中的全部字形串所用字体登记并保留到当前场景字体集合中。
+     *
+     * @param snapshot 待登记的文本字形快照。
+     * @throws FontError 当快照中的字体作用域与现有场景作用域不一致时抛出 `FontError.wrongScope`。
+     */
     mutating func retain(_ snapshot: TextSnapshot) throws {
         for run in snapshot.runs {
             guard scope == nil || run.font.scope == scope else { throw FontError.wrongScope }
@@ -12,21 +29,60 @@ struct SceneFonts: FontSnapshot {
         }
     }
 
+    /**
+     * @brief 查找指定字体标识符对应的底层 `FontSnapshot` 持有者。
+     *
+     * @param font 目标字体标识符。
+     * @return 管理该字体的字体快照实例。
+     * @throws FontError 当字体未在场景中登记时抛出 `FontError.invalidResource`。
+     */
     private func owner(_ font: FontID) throws -> any FontSnapshot {
         guard let owner = owners[font] else { throw FontError.invalidResource }
         return owner
     }
 
+    /**
+     * @brief 获取指定字体标识符对应的字面度量与描述信息。
+     *
+     * @param id 目标字体标识符。
+     * @return 对应的 `FontFace` 实例。
+     * @throws FontError 当字体未登记或底层查询失败时抛出。
+     */
     func face(_ id: FontID) throws -> FontFace { try owner(id).face(id) }
+
+    /**
+     * @brief 获取指定字体中某个字形的矢量轮廓路径。
+     *
+     * @param glyph 目标字形标识符。
+     * @param font 字形所属字体标识符。
+     * @return 字形的归一化 em 空间矢量路径；若为彩色或位图字形则返回 `nil`。
+     * @throws FontError 当字体未登记或轮廓查询失败时抛出。
+     */
     func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]? {
         try owner(font).outline(glyph, in: font)
     }
+
+    /**
+     * @brief 按给定像素每 em 比例栅格化指定字体中的单个字形位图。
+     *
+     * @param glyph 目标字形标识符。
+     * @param font 字形所属字体标识符。
+     * @param pixelsPerEm 目标渲染分辨率（每 em 对应的像素数）。
+     * @return 栅格化后的字形图像数据。
+     * @throws FontError 当字体未登记或位图渲染失败时抛出。
+     */
     func bitmap(_ glyph: GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
         try owner(font).bitmap(glyph, in: font, pixelsPerEm: pixelsPerEm)
     }
 }
 
 extension PathElement2D {
+    /**
+     * @brief 使用给定二维仿射变换映射当前路径元素的全部控制点与端点。
+     *
+     * @param t 应用于路径坐标的二维仿射变换矩阵。
+     * @return 变换后的路径元素。
+     */
     func mapped(_ t: Affine2D) -> Self {
         switch self {
         case .move(let p): return .move(t.map(p))
@@ -39,6 +95,13 @@ extension PathElement2D {
 }
 
 extension SceneBuilder {
+    /**
+     * @brief 提取文本快照中所有字形在用户空间中的组合轮廓路径（用于命中测试、包围盒或裁剪路径）。
+     *
+     * @param snapshot 已定位的文本字形快照。
+     * @return 变换到用户空间后的完整路径元素数组。
+     * @throws SVGError 当访问配额、像素预算或路径段数超出限制时抛出。
+     */
     func outlines(_ snapshot: TextSnapshot) throws -> [PathElement2D] {
         var path: [PathElement2D] = []
         for run in snapshot.runs {
@@ -69,9 +132,15 @@ extension SceneBuilder {
     }
 }
 
-// Convert contiguous non-transparent pixels of a color glyph into em-space
-// spans. This path is only used by clipPath; normal replay keeps the color face.
 private extension GlyphImage {
+    /**
+     * @brief 将彩色或位图字形中连续的非透明像素逐行转换为 em 空间矩形轮廓路径。
+     *
+     * @param limit 允许生成的最大路径元素总数上限。
+     * @return 覆盖所有非透明像素墨迹区域的矩形路径元素列表。
+     * @throws SVGError 当生成的路径元素数量超过 `limit` 时抛出 `SVGError.limitExceeded`。
+     * @note 仅在构建 `clipPath` 裁剪路径时使用；常规文本回放保留原始彩色字形渲染。
+     */
     func ink(limit: Int) throws -> [PathElement2D] {
         let stride = format == .alpha8 ? 1 : 4
         let dx = emBounds.size.width / Double(width)
