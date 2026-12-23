@@ -434,6 +434,7 @@ SVGRecorder.record 从已求值的 SVGScene 生成独立 DisplayList。先验证
 
 - [整页](Tests/MVGTests/WholePageTests.swift)、[瓦片](Tests/MVGTests/TileTests.swift)、[多样本](Tests/MVGTests/MSAATests.swift)、[文字](Tests/MVGTests/CoreTextTests.swift)、[CSS](Tests/MVGTests/CSSDrawingTests.swift)和[提交](Tests/MVGTests/SubmissionTests.swift)分别验证录制、重放和资源生命周期。
 - [SVG 对照](Tests/SVGMVGRendererTests/ComparisonTests.swift)、[场景](Tests/SVGMVGRendererTests/SVGTests.swift)和[路径](Tests/SVGMVGRendererTests/SVGPathTests.swift)验证系统与 Metal 输出。外部 tiger.svg 由宿主提供，缺少时显式记录跳过。
+- [resvg 上游参考图](../SVG/DESIGN.md#resvg-参考图对照)分开核对系统和 Metal 输出。用 `python3 Tests/run-resvg.py --survey --prefix masking/` 调查蒙版与裁剪，去掉 `--survey` 后对选定范围严格断言。
 - 在包目录运行下列命令。模拟器样本应随测试资源提供或通过可访问的测试路径传入。九包脚本在仓库根目录运行，检查接口指纹、依赖和客户端边界，不能代替 Metal 像素测试。
 
 ```sh
@@ -948,6 +949,8 @@ extension VectorPath {
 
 | 优先级 | 现状与证据 | 后续验收 |
 | --- | --- | --- |
+| P1 · SVG 蒙版 | 上游 `masking/mask/simple-case.svg` 使用透明白到黑的渐变亮度蒙版，系统平均通道差 0.089，Metal 为 10.219。两平台均有 12 个 mask 用例只有 Metal 超差 | 分开检查渐变透明度插值、预乘、亮度空间及合成顺序，核对中间像素、整页和局部重放 |
+| P1 · 图案内描边 | [图案子列表](Sources/SVGMVGRenderer/SVGRecorder.swift) 录制子流时未传入包含图案放置和祖先变换的用户到视口矩阵。在 16×16 单元中绘制宽 2 的水平非缩放线，图案放大两倍后系统仍为 2 像素，Metal 为 4 像素 | 保留描边所需的线性变换，确认缓存复用条件，加入父级缩放、非均匀变换及嵌套图案的线宽断言 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
 | P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 仅有 normal、multiply、screen，与组混合的六种模式不同 | 补充背景依赖的组与滤镜对照图，覆盖透明背景、嵌套蒙版、跨批次和局部重放。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |

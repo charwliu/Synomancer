@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Run pinned resvg reference pairs without adding fixtures to the app or package."""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / ".build"
+SUITE = BUILD / "resvg-test-suite"
+URL = "https://github.com/linebender/resvg-test-suite.git"
+REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
+SMOKE = [
+    "filters/feOffset/simple-case.svg",
+    "masking/clipPath/simple-case.svg",
+    "paint-servers/linearGradient/spreadMethod=reflect.svg",
+    "paint-servers/pattern/simple-case.svg",
+    "painting/fill-rule/evenodd.svg",
+    "painting/stroke-linecap/open-path-with-round.svg",
+    "shapes/rect/rounded-rect.svg",
+    "structure/image/external-png.svg",
+    "text/text/simple-case.svg",
+]
+
+
+def fixtures(fetch):
+    if not SUITE.exists() and fetch:
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+            path = Path(tmp) / "suite"
+            subprocess.run(["git", "init", "-q", path], check=True)
+            subprocess.run(["git", "fetch", "--depth=1", URL, REV], cwd=path, check=True)
+            subprocess.run(["git", "checkout", "--detach", REV], cwd=path, check=True)
+            path.rename(SUITE)
+    if not (SUITE / ".git").exists():
+        raise SystemExit("Missing resvg-test-suite. Run again with --fetch.")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=SUITE, text=True).strip()
+
+    if git("rev-parse", "HEAD") != REV or git("status", "--porcelain", "--ignored", "--", "tests", "fonts", "resources"):
+        raise SystemExit(f"Expected clean fixtures at {REV}. Existing checkout was left untouched.")
+    base = SUITE / "tests"
+    names = sorted(str(p.relative_to(base)) for p in base.rglob("*.svg"))
+    if len(names) != 1679 or any(not (base / name).with_suffix(".png").is_file() for name in names):
+        raise SystemExit("Incomplete SVG/PNG pairs")
+    return names
+
+
+def summarize(rows):
+    by_case = {}
+    for row in rows:
+        by_case.setdefault(row["name"], {})[row["backend"]] = row["status"]
+    groups = {}
+    for name, results in by_case.items():
+        pair = results.get("system", "missing") + "/" + results.get("metal", "missing")
+        groups.setdefault(name.split("/")[0], Counter())[pair] += 1
+    return groups
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fetch", action="store_true", help="download missing fixtures at the pinned revision")
+    parser.add_argument("--ipad", metavar="UDID", help="run on this iPad simulator instead of macOS")
+    parser.add_argument("--survey", action="store_true", help="report all differences without enforcing pixel matches")
+    parser.add_argument("--prefix", help="select by case path prefix relative to tests/ (default: smoke, or all in survey)")
+    args = parser.parse_args()
+    names = fixtures(args.fetch)
+    selected = names if args.survey else SMOKE
+    if args.prefix is not None:
+        selected = [name for name in names if name.startswith(args.prefix)]
+    if not selected or not set(selected).issubset(names):
+        raise SystemExit("Empty or invalid case selection")
+
+    platform = "ipad" if args.ipad else "mac"
+    folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))
+    manifest = folder / "manifest.json"
+    manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey)))
+    if args.ipad:
+        cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",
+               "-destination", f"platform=iOS Simulator,id={args.ipad}",
+               "-derivedDataPath", str(BUILD / "DerivedData/MVGResvg"), "-jobs", "6", "test",
+               "-only-testing:SVGMVGRendererTests/ResvgSuiteTests"]
+    else:
+        cmd = ["swift", "test", "--scratch-path", str(BUILD / "MVGResvg"), "-c", "release",
+               "--filter", "ResvgSuiteTests"]
+    log = folder / "run.log"
+    print(f"{platform} | {len(selected)} cases | {log}", flush=True)
+    env = os.environ.copy()
+    env["TEST_RUNNER_MVG_RESVG_MANIFEST" if args.ipad else "MVG_RESVG_MANIFEST"] = str(manifest)
+    with log.open("w") as output:
+        run = subprocess.run(cmd, cwd=ROOT / "Libraries/MVG", env=env, stdout=output, stderr=subprocess.STDOUT)
+    rows, fonts = [], []
+    for line in log.read_text(errors="replace").splitlines():
+        if "RESVG_RESULT " in line:
+            rows.append(json.loads(line.split("RESVG_RESULT ", 1)[1]))
+        elif "RESVG_FONT_UNAVAILABLE " in line:
+            fonts.append(line.split("RESVG_FONT_UNAVAILABLE ", 1)[1])
+    backends = ["system", "metal"]
+    actual = Counter((row["name"], row["backend"]) for row in rows)
+    expected = Counter((name, backend) for name in selected for backend in backends)
+    counts = {api: Counter(row["status"] for row in rows if row["backend"] == api) for api in backends}
+    report = dict(revision=REV, platform=platform, simulator=args.ipad, survey=args.survey, counts=counts,
+                  byCategorySystemMetal=summarize(rows), unavailableFonts=fonts,
+                  complete=actual == expected, exitCode=run.returncode, results=rows)
+    (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(counts), "unavailable fonts:", fonts)
+    if actual != expected or run.returncode:
+        raise SystemExit(f"Failed or incomplete run. See {log}")
+    if args.survey:
+        print("Survey only. Differences and unsupported inputs are recorded, not passes.")
+    elif any(row["status"] != "match" for row in rows):
+        raise SystemExit("Reference mismatch")
+
+
+if __name__ == "__main__":
+    main()
