@@ -538,7 +538,11 @@ struct ReaderReflowBookView: View {
                 .disabled(!session.ready)
             selectionToolsMenu()
         }
-        if editsDesktopBookmarks {
+        if hasIPadEPUBToolbar {
+            #if os(iOS)
+            ReaderEPUBSpeechPopover(session: session)
+            #endif
+        } else if editsDesktopBookmarks {
             ReaderReflowSpeechMenu(session: session, round: !usesFlatTitlebarTools)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)

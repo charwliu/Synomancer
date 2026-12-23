@@ -22,7 +22,7 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
     func close() async {
         guard !closed else { return }
         closed = true
-        await OnDeviceQwenSpeech.shared.release(id)
+        await OnDeviceQwenSpeech.shared.stop(id)
     }
 }
 
@@ -30,45 +30,86 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
 private actor OnDeviceQwenSpeech {
     static let shared = OnDeviceQwenSpeech()
 
-    private var resident: (owner: UUID, model: SpeechModel)?
-    private var active: UUID?
-    private var releaseAfterSynthesis = false
+    private var resident: (configuration: SpeechCacheAccess.Configuration, bf16: Bool, model: SpeechModel)?
+    private var active: (owner: UUID, output: SpeechModel.Output)?
+    private var idleTask: Task<Void, Never>?
+    private var expiry: ContinuousClock.Instant?
+    private var discardAfterSynthesis = false
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical])
+
+    private init() {
+        pressure.setEventHandler {
+            Task { await OnDeviceQwenSpeech.shared.memoryWarning() }
+        }
+        pressure.activate()
+    }
+
+    private func memoryWarning() {
+        if active != nil {
+            discardAfterSynthesis = true
+        } else {
+            idleTask?.cancel()
+            idleTask = nil
+            expiry = nil
+            resident = nil
+        }
+    }
+
+    private func startIdleTimer() {
+        guard resident != nil else { return }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(600))
+        expiry = deadline
+        idleTask = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard expiry == deadline, active == nil else { return }
+            resident = nil
+            expiry = nil
+            idleTask = nil
+        }
+    }
 
     func speak(owner: UUID, configuration: SpeechCacheAccess.Configuration,
                text: String, language: String, speaker: String,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         while active != nil { try await Task.sleep(for: .milliseconds(20)) }
         try Task.checkCancellation()
-        active = owner
+        idleTask?.cancel()
+        idleTask = nil
+        // A suspended app may resume before the expiry task gets to run.
+        if let expiry, expiry <= .now { resident = nil }
+        expiry = nil
+        let output = SpeechModel.Output()
+        active = (owner, output)
         defer {
             active = nil
-            if releaseAfterSynthesis {
-                releaseAfterSynthesis = false
-                release(owner)
+            if discardAfterSynthesis {
+                resident = nil
+                discardAfterSynthesis = false
+            } else {
+                startIdleTimer()
             }
         }
 
+        let bf16 = UserDefaults.standard.integer(forKey: "kernStrideSpeechPrecision") == 16
         let model: SpeechModel
-        if let resident, resident.owner == owner {
+        if let resident, resident.configuration == configuration, resident.bf16 == bf16 {
             model = resident.model
         } else {
-            if let resident { release(resident.owner) }
-            model = try SpeechModel(configuration)
+            resident = nil
+            model = try SpeechModel(configuration, bf16: bf16)
             try Task.checkCancellation()
-            resident = (owner, model)
+            resident = (configuration, bf16, model)
         }
 
         let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
-        try await model.speak(text: text, language: language, speaker: voice, consume: consume)
+        try await model.speak(text: text, language: language, speaker: voice, output: output, consume: consume)
     }
 
-    func release(_ owner: UUID) {
-        if active == owner {
-            releaseAfterSynthesis = true
-            resident?.model.cancel()
-        } else if resident?.owner == owner {
-            resident = nil
-        }
+    func stop(_ owner: UUID) {
+        guard let active, active.owner == owner else { return }
+        active.output.cancel()
+        resident?.model.cancel()
     }
 }
 
@@ -92,12 +133,11 @@ private final class SpeechModel: @unchecked Sendable {
     private let scopedRoot: URL?
     private static let worker = DispatchQueue(label: "com.synomancer.speech.kernstride", qos: .userInitiated)
 
-    init(_ configuration: SpeechCacheAccess.Configuration) throws {
+    init(_ configuration: SpeechCacheAccess.Configuration, bf16: Bool) throws {
         let root = try configuration.resolve()
         let scoped = root.startAccessingSecurityScopedResource()
         do {
-            let precision = UserDefaults.standard.integer(forKey: "kernStrideSpeechPrecision") == 16
-                ? KS_TTS_BF16 : KS_TTS_INT8
+            let precision = bf16 ? KS_TTS_BF16 : KS_TTS_INT8
             guard let folder = LocalTTSService.snapshot(root, prequantized: precision == KS_TTS_INT8) else {
                 throw OnDeviceSpeechError.missingModel
             }
@@ -121,23 +161,49 @@ private final class SpeechModel: @unchecked Sendable {
 
     func cancel() { ks_tts_cancel(handle) }
 
-    private final class Output: Sendable {
+    final class Output: @unchecked Sendable {
         let channel = AsyncThrowingStream<AudioChunk, Error>.makeStream()
-        // Bound the producer even when playback pauses. Only the GCD worker waits.
-        let slots = DispatchSemaphore(value: 2)
+        // Only the GCD producer waits. Cancellation discards queued chunks, so
+        // shutdown must not depend on the consumer acknowledging each one.
+        private let condition = NSCondition()
+        private var pending = 0
+        private var cancelled = false
+
+        func reserve() -> Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            while pending >= 2 && !cancelled { condition.wait() }
+            guard !cancelled else { return false }
+            pending += 1
+            return true
+        }
+
+        func consumed() {
+            condition.lock()
+            pending -= 1
+            condition.signal()
+            condition.unlock()
+        }
+
+        func cancel() {
+            condition.lock()
+            cancelled = true
+            condition.broadcast()
+            condition.unlock()
+            channel.continuation.finish(throwing: CancellationError())
+        }
     }
 
-    func speak(text: String, language: String, speaker: String,
+    func speak(text: String, language: String, speaker: String, output: Output,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         try Task.checkCancellation()
-        let output = Output()
         Self.worker.async { [self] in
             var error = [CChar](repeating: 0, count: 1024)
             let result = withExtendedLifetime(output) {
                 ks_tts_speak(handle, text, language, speaker, { context, data, count in
                     guard let context, let data, count > 0 else { return 1 }
                     let output = Unmanaged<Output>.fromOpaque(context).takeUnretainedValue()
-                    output.slots.wait()
+                    guard output.reserve() else { return 1 }
                     let sink = output.channel.continuation
                     let samples = Array(UnsafeBufferPointer(start: data, count: count))
                     guard samples.allSatisfy(\.isFinite) else {
@@ -162,22 +228,20 @@ private final class SpeechModel: @unchecked Sendable {
                 for try await chunk in output.channel.stream {
                     try Task.checkCancellation()
                     try await consume(chunk)
-                    output.slots.signal()
+                    output.consumed()
                     received = true
                 }
                 try Task.checkCancellation()
                 guard received else { throw LocalTTSService.TTSError.invalidAudio }
             } catch {
                 cancel()
-                output.channel.continuation.finish()
-                output.slots.signal()
+                output.cancel()
                 await withCheckedContinuation { done in Self.worker.async { done.resume() } }
                 throw error
             }
         } onCancel: {
             self.cancel()
-            output.channel.continuation.finish(throwing: CancellationError())
-            output.slots.signal()
+            output.cancel()
         }
     }
 }

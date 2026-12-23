@@ -40,6 +40,16 @@ private func testSpeech(bits: Int) async throws {
             try await interrupted.value
             throw KernStrideError("Cancellation ignored")
         } catch is CancellationError {}
+        // Hold the first chunk while the producer fills its second slot and waits.
+        // A stopped player can reject the chunk before task cancellation arrives.
+        do {
+            try await session.speak(text: String(repeating: text, count: 4),
+                                    language: "chinese", speaker: "auto") { _ in
+                try await Task.sleep(for: .seconds(2))
+                throw CancellationError()
+            }
+            throw KernStrideError("Stopped consumer ignored")
+        } catch is CancellationError {}
         let replay = try await record()
         guard first == replay else { throw KernStrideError("Audio changed after cancellation") }
         try first.write(to: URL.documentsDirectory.appending(path: "app-\(bits).f32"))

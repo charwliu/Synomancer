@@ -25,30 +25,36 @@ extension ReaderReflowSession {
 
 struct ReaderSpeechMenuItems: View {
     let actions: ReaderSpeechActions?
+    var onCommand: (() -> Void)? = nil
     @ObservedObject private var speech = SpeechSynthesizer.shared
 
+    private func perform(_ command: () -> Void) {
+        command()
+        onCommand?()
+    }
+
     var body: some View {
-        Button("Read from Here", systemImage: "play") { actions?.readHere?() }
+        Button("Read from Here", systemImage: "play") { perform { actions?.readHere?() } }
             .disabled(actions?.readHere == nil)
-        Button("Read Selection", systemImage: "text.cursor") { actions?.readSelection?() }
+        Button("Read Selection", systemImage: "text.cursor") { perform { actions?.readSelection?() } }
             .disabled(actions?.readSelection == nil)
         if let id = actions?.sessionID, speech.isReading(for: id) {
             Divider()
             if speech.readingError(for: id) != nil {
-                Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: id) }
+                Button("Try Again", systemImage: "arrow.clockwise") { perform { speech.retryReading(for: id) } }
             }
             if speech.isReaderPaused {
-                Button("Resume", systemImage: "play") { speech.continueReading(for: id) }
+                Button("Resume", systemImage: "play") { perform { speech.continueReading(for: id) } }
             } else {
-                Button("Pause", systemImage: "pause") { speech.pauseReading(for: id) }
+                Button("Pause", systemImage: "pause") { perform { speech.pauseReading(for: id) } }
             }
-            Button("Stop Reading", systemImage: "stop") { speech.stopReading(for: id) }
+            Button("Stop Reading", systemImage: "stop") { perform { speech.stopReading(for: id) } }
         }
         Divider()
         Menu("Playback Speed (\(speech.readingSpeed.title))", systemImage: "speedometer") {
             ForEach(ReaderPlaybackSpeed.allCases, id: \.self) { speed in
                 Button {
-                    speech.setReadingSpeed(speed)
+                    perform { speech.setReadingSpeed(speed) }
                 } label: {
                     if speed == speech.readingSpeed {
                         Label { Text(verbatim: speed.title) } icon: { Image(systemName: "checkmark") }
@@ -61,6 +67,57 @@ struct ReaderSpeechMenuItems: View {
         .disabled(actions == nil)
     }
 }
+
+#if os(iOS)
+private struct ReaderSpeechRowStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.titleAndIcon)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 12)
+            .contentShape(Rectangle())
+            .foregroundStyle(enabled ? Color.primary : Color.secondary)
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
+struct ReaderEPUBSpeechPopover: View {
+    let session: EBookSession
+    @ObservedObject private var speech = SpeechSynthesizer.shared
+    @Environment(\.readerControls) private var controls
+    @State private var presented = false
+    @State private var idleHold = UUID()
+
+    var body: some View {
+        let playing = speech.isReading(for: session.speechID)
+        Button {
+            presented.toggle()
+        } label: {
+            ReaderRoundButtonLabel(symbol: playing ? "speaker.wave.2.fill" : "speaker.wave.2",
+                                   showsBackground: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Read Aloud")
+        .accessibilityIdentifier("ReaderEPUBReadAloud")
+        .accessibilityAddTraits(playing ? .isSelected : [])
+        .disabled(!session.ready)
+        .popover(isPresented: $presented, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                ReaderSpeechMenuItems(actions: session.readingActions, onCommand: { presented = false })
+            }
+            .buttonStyle(ReaderSpeechRowStyle())
+            .font(.body)
+            .padding(10)
+            .frame(width: 290)
+            .presentationCompactAdaptation(.popover)
+        }
+        .onChange(of: presented) { _, visible in controls?.setIdleHold(visible, for: idleHold) }
+        .onDisappear { controls?.setIdleHold(false, for: idleHold) }
+    }
+}
+#endif
 
 struct ReaderReflowSpeechMenu<Session: ReaderReflowSession>: View {
     let session: Session
