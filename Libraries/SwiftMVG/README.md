@@ -25,7 +25,7 @@ func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -
 }
 ```
 
-创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。外部命令缓冲区及字体提取属于后续工作，详见[设计说明](DESIGN.md)。
+创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。已支持外部命令缓冲区，实际字体提取属于第三阶段，详见[设计说明](DESIGN.md)。
 
 ## 局部重放
 
@@ -45,6 +45,29 @@ func drawTile(_ list: DisplayList, renderer: MVGRenderer) async throws -> Render
 ```
 
 用 `region` 的原点减去 `sample` 的原点即可得到有效区域在纹理中的起点。采样区和筛选后的绘制命令仍受单批容量限制。
+
+## 异步 Metal 提交
+
+托管 `render` 提交后异步等待 GPU 完成，默认预算为 512 MiB、3 个在途名额和最多 6 次扩容重试。可通过 `MVGRenderer(device:budget:)` 指定更小的预算。调用方持有的托管结果仍占用预算，应在最后一次采样完成后及时释放。
+
+外部提交先用 `compile` 和 `prepare` 得到可复用计划，再在宿主独占的命令缓冲区中编码。以下示例使用独立的离屏纹理。传入同一设备上尺寸等于 `prepared.sample` 的二维单采样 RGBA8Unorm 纹理，启用 shaderWrite 和后续采样所需的 shaderRead。
+
+```swift
+import Metal
+import SwiftMVG
+
+func submitTile(_ prepared: PreparedScene, renderer: any MVGMetalRendering,
+                target: any MTLTexture, queue: any MTLCommandQueue) throws -> EncodedRender {
+    guard let buffer = queue.makeCommandBuffer() else { throw MVGError.invalidSubmission }
+    let ticket = try renderer.encode(prepared, into: target, commandBuffer: buffer)
+    buffer.commit()
+    return ticket
+}
+```
+
+宿主在提交后调用 `try await ticket.completion()`，确认成功且页面代次仍有效才发布结果。取消等待不代表 GPU 已完成。提交前若要放弃，调用任一票据的 `abandon()` 并丢弃整个命令缓冲区。同一缓冲区上的多个输出共用终态，每次编码独占一个名额。外部路径遇到争用立即返回 `resourceBusy`，溢出时需换新命令缓冲区重试。
+
+`automatic` 优先使用已定位的字形轮廓，只有资源没有轮廓时才请求字形位图。`outline` 可强制矢量路径。MSAA 下的文字面积覆盖层按目标倍率绘制，再按原像素合成。包内尚无系统字体提取器和常驻字形图集。
 
 ## 同步绘制示例
 
@@ -82,7 +105,7 @@ Metal 计算内核及其着色器头文件来自 AlgorithmicTrading 的 Shaders�
 
 包内副本去除了主机端声明，统一了裁剪标签与载荷长度，修正了裁剪分支落入渐变逻辑、透明像素输出及瓦片分配失败后的写入。未提供 CPU 后端或完整 SVG 文档解析。
 
-每个场景最多 65,536 条绘制指令，含裁剪起止，最多 64 张输入图片。画布按 256 × 256 像素分区，向上取整后分区总数最多 256。单个临时缓冲区受设备上限和 512 MiB 限制。超限时抛出错误。该限制不包含输出纹理与渐变纹理。
+每个后端批次最多 65,536 条绘制指令，含裁剪起止，最多 64 张输入图片。画布按 256 × 256 像素分区，向上取整后分区总数最多 256。单个临时缓冲区受设备上限和 512 MiB 限制。超限时抛出错误。该限制不包含输出纹理与渐变纹理。
 
 ## 验证
 

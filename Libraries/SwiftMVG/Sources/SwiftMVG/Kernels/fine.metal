@@ -114,7 +114,11 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
     float4 rgba[PIXELS_PER_THREAD] = {};
     float4 base_color = unpack_unorm4x8_to_float(config.base_color);
     for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-        rgba[i] = base_color;
+        // External images use slots 3...66. Slot 2 carries the previous
+        // batch in full precision when the Swift renderer resumes a tile.
+        uint2 pixel = uint2(xy) + uint2(i, 0u);
+        rgba[i] = config.continuation && pixel.x < config.target_width && pixel.y < config.target_height
+            ? image_atlas.read(pixel, 0) : base_color;
     }
 
     uint cmd_ix = tile_ix * PTCL_INITIAL_ALLOC;
@@ -472,7 +476,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         uint2 coords = xy_uint + uint2(i, 0u);
         if ((coords.x < config.target_width) && (coords.y < config.target_height)) {
             // SwiftMVG returns premultiplied pixels for compositing and texture reuse.
-            output.write(rgba[i], uint2(coords));
+            output.write(rgba[i], coords + uint2(config.output_x, config.output_y));
         }
     }
 }

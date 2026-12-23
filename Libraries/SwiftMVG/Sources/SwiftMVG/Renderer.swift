@@ -88,34 +88,8 @@ public final class VectorRenderer {
             }
             guard let scratch, let command = queue.makeCommandBuffer() else { throw VectorError.allocation }
             plan.upload(encoding, to: scratch.contents())
-            for pass in plan.passes {
-                let state = try pipelines.state(for: pass.name)
-                guard let encoder = command.makeComputeCommandEncoder() else { throw VectorError.allocation }
-                encoder.label = pass.name
-                encoder.setComputePipelineState(state)
-                encoder.setBuffer(scratch, offset: 0, index: 0)
-                let fine = pass.name == antialiasing.kernel
-                if fine {
-                    encoder.setTexture(output, index: 0)
-                    encoder.setTexture(palette, index: 1)
-                    encoder.setTexture(palette, index: 2)
-                    for index in 0..<64 {
-                        encoder.setTexture(index < images.count ? images[index] : palette, index: index + 3)
-                    }
-                }
-                let threads =
-                    fine ? MTLSize(width: 4, height: 16, depth: 1) : MTLSize(width: 256, height: 1, depth: 1)
-                if pass.indirect {
-                    encoder.dispatchThreadgroups(
-                        indirectBuffer: scratch, indirectBufferOffset: plan.offset(.indirect),
-                        threadsPerThreadgroup: threads)
-                } else {
-                    encoder.dispatchThreadgroups(
-                        MTLSize(width: pass.x, height: pass.y, depth: 1),
-                        threadsPerThreadgroup: threads)
-                }
-                encoder.endEncoding()
-            }
+            try plan.encode(command, pipelines: &pipelines, scratch: scratch, output: output,
+                            palette: palette, previous: nil, images: images, antialiasing: antialiasing)
             command.commit()
             command.waitUntilCompleted()
             guard command.status == .completed else {
@@ -128,6 +102,41 @@ public final class VectorRenderer {
             // Never return a partially rendered texture on overflow.
             guard growth < 64 else { throw VectorError.capacityExceeded }
             growth *= 2
+        }
+    }
+}
+
+extension Arena {
+    func encode(_ command: any MTLCommandBuffer, pipelines: inout Pipelines, scratch: any MTLBuffer,
+                output: any MTLTexture, palette: any MTLTexture, previous: (any MTLTexture)?,
+                images: [any MTLTexture], antialiasing: Antialiasing) throws {
+        for pass in passes {
+            let state = try pipelines.state(for: pass.name)
+            guard let encoder = command.makeComputeCommandEncoder() else { throw VectorError.allocation }
+            encoder.label = pass.name
+            encoder.setComputePipelineState(state)
+            encoder.setBuffer(scratch, offset: 0, index: 0)
+            let fine = pass.name == antialiasing.kernel
+            if fine {
+                encoder.setTexture(output, index: 0)
+                encoder.setTexture(palette, index: 1)
+                encoder.setTexture(previous ?? palette, index: 2)
+                for index in 0..<64 {
+                    encoder.setTexture(index < images.count ? images[index] : palette, index: index + 3)
+                }
+            }
+            let threads =
+                fine ? MTLSize(width: 4, height: 16, depth: 1) : MTLSize(width: 256, height: 1, depth: 1)
+            if pass.indirect {
+                encoder.dispatchThreadgroups(
+                    indirectBuffer: scratch, indirectBufferOffset: offset(.indirect),
+                    threadsPerThreadgroup: threads)
+            } else {
+                encoder.dispatchThreadgroups(
+                    MTLSize(width: pass.x, height: pass.y, depth: 1),
+                    threadsPerThreadgroup: threads)
+            }
+            encoder.endEncoding()
         }
     }
 }

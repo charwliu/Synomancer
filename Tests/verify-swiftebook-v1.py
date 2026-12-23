@@ -103,17 +103,16 @@ def verify(folder, sdk, target):
     # Check the real package surface first. No kernels run here.
     host = folder / "Host.swift"
     blocks = declarations("SwiftMVG", host)
-    implemented, boundary, pending = blocks[4].partition("public struct PreparedScene:")
-    contract = "\n".join([*blocks[:4], implemented]).replace("import SwiftMVG\n", "")
+    contract = "\n".join(blocks[:5]).replace("import SwiftMVG\n", "")
     actual = LIBRARIES / "SwiftMVG/Sources/SwiftMVG/Contracts.swift"
-    if not boundary or actual.read_text(encoding="utf-8").strip() != contract.strip():
-        raise ValueError("SwiftMVG phase one declarations differ from V1")
+    if actual.read_text(encoding="utf-8").strip() != contract.strip():
+        raise ValueError("SwiftMVG phase two declarations differ from V1")
     bundle = "import Foundation\nextension Bundle { static var module: Bundle { .main } }\n"
     sources = sorted((LIBRARIES / "SwiftMVG/Sources/SwiftMVG").glob("*.swift"))
     module("SwiftMVG", bundle, sources)
     readme = (LIBRARIES / "SwiftMVG/README.md").read_text(encoding="utf-8")
     examples = re.findall(r"^```swift\n(.*?)^```$", readme, re.M | re.S)
-    for name in ("drawPage", "drawTile"):
+    for name in ("drawPage", "drawTile", "submitTile"):
         example = folder / f"{name}.swift"
         example.write_text(next(code for code in examples if f"func {name}(" in code), encoding="utf-8")
         compile_swift("-parse-as-library", "-typecheck", example)
@@ -124,7 +123,7 @@ def verify(folder, sdk, target):
         subprocess.run([folder / "resources"], cwd=folder, check=True)
 
     # Only the later phases still need declarations supplied by the design.
-    pending_api = "import Metal\n" + "\n".join([boundary + pending, *blocks[5:]])
+    pending_api = "import Metal\n" + "\n".join(blocks[5:])
     module("SwiftMVG", bundle + pending_api, sources)
     # Refer to the initializer itself, so failures cannot be due to missing arguments.
     opaque = ["DisplayList", "CompiledScene", "PreparedScene", "RenderedTile", "EncodedRender"]

@@ -1,0 +1,103 @@
+import Foundation
+import Metal
+
+final class PreparedWork: Sendable {
+    let plan: RasterPlan
+    let hint: GrowthHint
+    init(_ plan: RasterPlan, hint: GrowthHint) {
+        self.plan = plan
+        self.hint = hint
+    }
+}
+
+/// Only pipeline lookup and synchronous CPU encoding need serialization.
+/// Each submission owns a fresh set of writable allocations.
+final class MetalSubmission: @unchecked Sendable {
+    let device: any MTLDevice
+    let pool: ResourcePool
+    private let queue: any MTLCommandQueue
+    private let lock = NSLock()
+    private var pipelines: Pipelines?
+
+    init(device: any MTLDevice, budget: ResourceBudget) throws {
+        self.device = device
+        pool = try ResourcePool(budget)
+        guard let queue = device.makeCommandQueue() else { throw MVGError.gpuFailure }
+        self.queue = queue
+    }
+
+    func warm(_ plan: RasterPlan) throws {
+        try lock.withLock {
+            if pipelines == nil { pipelines = try Pipelines(device: device) }
+            for batch in plan.batches { _ = try pipelines?.state(for: batch.aa.kernel) }
+        }
+    }
+
+    private func encode(_ work: MetalWork, plan: RasterPlan, allocation: AllocationPlan,
+                        command: any MTLCommandBuffer) throws -> Submission {
+        try lock.withLock {
+            if pipelines == nil { pipelines = try Pipelines(device: device) }
+            for arena in allocation.arenas {
+                for pass in arena.passes { _ = try pipelines?.state(for: pass.name) }
+            }
+            try Task.checkCancellation()
+            let record = Submission.existing(command) ?? Submission.attach(command, pool: pool)
+            do {
+                try work.encode(plan, allocation: allocation, command: command, pipelines: &pipelines!)
+                if work.unused > 0 { pool.releasePinned(work.unused) }
+                record.append(work)
+                return record
+            } catch {
+                record.invalidate()
+                throw error
+            }
+        }
+    }
+
+    func external(_ scene: PreparedScene, target: any MTLTexture,
+                  command: any MTLCommandBuffer) throws -> EncodedRender {
+        try Task.checkCancellation()
+        guard scene.deviceID == device.registryID, target.device.registryID == device.registryID,
+              command.device.registryID == device.registryID else { throw MVGError.deviceMismatch }
+        guard command.status == .notEnqueued, command.retainedReferences else { throw MVGError.invalidSubmission }
+        guard target.textureType == .type2D, target.sampleCount == 1, target.pixelFormat == .rgba8Unorm,
+              target.width == scene.sample.width, target.height == scene.sample.height,
+              target.usage.contains(.shaderWrite), !target.isFramebufferOnly,
+              target.storageMode != .memoryless else { throw MVGError.invalidTarget }
+        try Submission.existing(command)?.check(target, pool: pool)
+        guard let prepared = scene.storage as? PreparedWork else { throw MVGError.invalidState }
+        let growth = prepared.hint.value
+        let allocation = try AllocationPlan(prepared.plan, device: device, growth: growth, external: true)
+        try pool.external(allocation.bytes)
+        do {
+            let work = try MetalWork(device: device, plan: prepared.plan, allocation: allocation,
+                                     target: target, hint: prepared.hint, growth: growth)
+            return try encode(work, plan: prepared.plan, allocation: allocation, command: command).ticket
+        } catch {
+            pool.finish(allocation.bytes, submitted: false)
+            throw error
+        }
+    }
+
+    func submit(_ prepared: PreparedWork, allocation: AllocationPlan,
+                growth: Int) throws -> (Submission, PageOutput) {
+        do {
+            try Task.checkCancellation()
+            let work = try MetalWork(device: device, plan: prepared.plan, allocation: allocation,
+                                     target: nil, hint: prepared.hint, growth: growth)
+            guard let command = queue.makeCommandBuffer() else { throw MVGError.gpuFailure }
+            let record = try encode(work, plan: prepared.plan, allocation: allocation, command: command)
+            let output = PageOutput(work.output, pool: pool, bytes: work.outputCharge)
+            if Task.isCancelled {
+                record.invalidate()
+                return (record, output)
+            }
+            command.commit()
+            record.submitted()
+            return (record, output)
+        } catch {
+            pool.finish(allocation.bytes, submitted: false)
+            throw error
+        }
+    }
+}

@@ -5,7 +5,14 @@ import Metal
 // It is only exposed through a synchronous encoder binding.
 final class PageOutput: @unchecked Sendable {
     let texture: any MTLTexture
-    init(_ texture: any MTLTexture) { self.texture = texture }
+    private let pool: ResourcePool
+    private let bytes: Int
+    init(_ texture: any MTLTexture, pool: ResourcePool, bytes: Int) {
+        self.texture = texture
+        self.pool = pool
+        self.bytes = bytes
+    }
+    deinit { pool.releasePinned(bytes) }
 
     func bind(_ encoder: any MTLRenderCommandEncoder, index: Int) throws {
         guard encoder.device.registryID == texture.device.registryID else { throw MVGError.deviceMismatch }
@@ -14,53 +21,99 @@ final class PageOutput: @unchecked Sendable {
     }
 }
 
-/// Serialize compiler cache access and the legacy renderer on a dedicated queue.
-/// The synchronous GPU wait never occupies the main actor or a cooperative worker.
-public actor MVGRenderer: MVGRendering {
-    private nonisolated let queue = DispatchSerialQueue(label: "SwiftMVG.wholePage")
+/// CPU preparation is serialized. GPU completion suspends the task, leaving
+/// the actor available for other windows and tiles.
+public actor MVGRenderer: MVGMetalRendering {
+    private nonisolated let queue = DispatchSerialQueue(label: "SwiftMVG.prepare")
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private var compiler = Compiler()
-    private let device: any MTLDevice
-    private var backend: VectorRenderer?
+    // Remember overflow feedback when a host prepares the same tile again.
+    // No textures or scenes are retained by the hints.
+    private struct Key: Hashable {
+        let id: UUID
+        let sample: PixelRect
+        let matrix: [CGFloat]
+        let coverage: Antialiasing
+        let text: TextRasterization
+    }
+    private var hints = [Key: GrowthHint]()
+    nonisolated let backend: MetalSubmission
     var compilationCount: Int { compiler.compilationCount }
 
     public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
         guard let device else { throw MVGError.deviceMismatch }
-        self.device = device
+        try self.init(device: device, budget: .init(residentBytes: 512 << 20, maxInFlight: 3, maxRetries: 6))
+    }
+
+    public init(device: any MTLDevice, budget: ResourceBudget) throws {
+        backend = try MetalSubmission(device: device, budget: budget)
     }
 
     public func compile(_ list: DisplayList) async throws -> CompiledScene {
         try compiler.compile(list)
     }
 
+    private func build(_ scene: CompiledScene, options: RenderOptions, indexed: Bool?) throws -> PreparedWork {
+        try Task.checkCancellation()
+        try options.validatePage()
+        guard let page = scene.storage as? PagePlan else { throw MVGError.invalidResource }
+        let plan = try RasterPlan(page, options: options, indexed: indexed)
+        try backend.warm(plan)
+        try Task.checkCancellation()
+        let m = options.pageToPixels
+        let key = Key(id: scene.listID, sample: options.sample, matrix: [m.a, m.b, m.c, m.d, m.tx, m.ty],
+                      coverage: options.antialiasing, text: options.textRasterization)
+        if let hint = hints[key] { return PreparedWork(plan, hint: hint) }
+        if hints.count >= 128, let old = hints.keys.first { hints.removeValue(forKey: old) }
+        let hint = GrowthHint()
+        hints[key] = hint
+        return PreparedWork(plan, hint: hint)
+    }
+
+    public func prepare(_ scene: CompiledScene, options: RenderOptions) async throws -> PreparedScene {
+        do {
+            let work = try build(scene, options: options, indexed: nil)
+            return PreparedScene(listID: scene.listID, options: options, sample: options.sample,
+                                 deviceID: backend.device.registryID, storage: work)
+        } catch { throw MVGError.convert(error) }
+    }
+
+    public nonisolated func encode(_ scene: PreparedScene, into texture: any MTLTexture,
+                                   commandBuffer: any MTLCommandBuffer) throws -> EncodedRender {
+        do { return try backend.external(scene, target: texture, command: commandBuffer) }
+        catch { throw MVGError.convert(error) }
+    }
+
     public func render(_ list: DisplayList, options: RenderOptions) async throws -> RenderedTile {
-        let output = try renderOutput(list, options: options)
+        let output = try await renderOutput(list, options: options)
         return RenderedTile(region: options.region, sample: options.sample) { encoder, index in
             try output.bind(encoder, index: index)
         }
     }
 
-    func renderOutput(_ list: DisplayList, options: RenderOptions, indexed: Bool? = nil) throws -> PageOutput {
-        try Task.checkCancellation()
-        try options.validatePage()
-        let compiled = try compiler.compile(list)
-        guard let plan = compiled.storage as? PagePlan else { throw MVGError.invalidResource }
+    func renderOutput(_ list: DisplayList, options: RenderOptions, indexed: Bool? = nil) async throws -> PageOutput {
         do {
-            let engine = try backend ?? VectorRenderer(device: device)
-            backend = engine
-            let replay = PageReplay(engine: engine, options: options, indexed: indexed ?? (options.region != options.canvas))
-            let result = try replay.render(plan)
-            try Task.checkCancellation()
-            return PageOutput(result)
-        } catch let error as VectorError {
-            switch error {
-            case .allocation, .capacityExceeded, .invalidSize: throw MVGError.capacityExceeded
-            case .invalidPaint: throw MVGError.invalidResource
-            case .invalidGeometry: throw MVGError.invalidGeometry
-            case .invalidClip: throw MVGError.capacityExceeded
-            case .missingKernel, .unavailable: throw MVGError.unsupportedFeature
-            case .gpu: throw MVGError.gpuFailure
+            try options.validatePage()
+            let work = try build(compiler.compile(list), options: options, indexed: indexed)
+            var retries = 0
+            while true {
+                try Task.checkCancellation()
+                let growth = work.hint.value
+                let allocation = try AllocationPlan(work.plan, device: backend.device, growth: growth, external: false)
+                try await backend.pool.acquire(allocation.bytes, priority: options.priority)
+                let (record, output) = try backend.submit(work, allocation: allocation, growth: growth)
+                do {
+                    try await record.wait(cancellable: false)
+                    try Task.checkCancellation()
+                    return output
+                } catch MVGError.capacityExceeded where retries < backend.pool.budget.maxRetries &&
+                    work.hint.value > growth {
+                    retries += 1
+                }
             }
+        } catch {
+            try Task.checkCancellation()
+            throw MVGError.convert(error)
         }
     }
 }
@@ -89,8 +142,7 @@ extension RenderOptions {
         guard CGFloat(exactly: area.x) != nil, CGFloat(exactly: area.y) != nil else {
             throw MVGError.invalidGeometry
         }
-        guard area.width <= 16384, area.height <= 16384,
-              ((area.width + 255) / 256) * ((area.height + 255) / 256) <= 256
+        guard area.width <= 16384, area.height <= 16384
         else { throw MVGError.capacityExceeded }
     }
 }

@@ -51,12 +51,11 @@ private extension Matrix64 {
 
 /// One instance per output. All transforms and visibility decisions precede Float conversion.
 final class PageReplay {
-    let engine: VectorRenderer
     let options: RenderOptions
     let canvas: CGRect
     let indexed: Bool
     var scene: Scene
-    var textures: [any MTLTexture] = []
+    var textures: [RasterSource] = []
     private struct TextureKey: Hashable {
         let image: ObjectIdentifier
         let tint: RGBA?
@@ -67,24 +66,20 @@ final class PageReplay {
     }
     private var slots: [TextureKey: (CGImage, Int)] = [:]
     private var bitmaps: [BitmapKey: CGImage] = [:]
-    private var remaining = 65536
 
-    init(engine: VectorRenderer, options: RenderOptions, indexed: Bool = false) {
+    init(options: RenderOptions, indexed: Bool = false) {
         self.indexed = indexed
-        self.engine = engine
         self.options = options
         canvas = CGRect(x: 0, y: 0, width: options.sample.width, height: options.sample.height)
         scene = Scene(background: options.background)
     }
 
-    func render(_ plan: PagePlan) throws -> any MTLTexture {
+    func record(_ plan: PagePlan) throws {
         let sample = options.sample
         let shift = Matrix64(translationX: -CGFloat(sample.x), y: -CGFloat(sample.y))
         let local = try shift.compose(options.pageToPixels).checked()
         try replay(plan, transform: local, opacity: 1, blend: .clip)
         try Task.checkCancellation()
-        return try engine.render(scene, width: options.sample.width, height: options.sample.height,
-                                 images: textures, antialiasing: options.antialiasing)
     }
 
     private func replay(_ plan: PagePlan, transform: Matrix64, opacity: Float, blend: Blend) throws {
@@ -111,8 +106,6 @@ final class PageReplay {
             let command = commands[index]
             let indices = selection?.glyphs[index]
             try Task.checkCancellation()
-            guard remaining > 0 else { throw MVGError.capacityExceeded }
-            remaining -= 1
             if suppressed > 0 {
                 switch command {
                 case .clip: suppressed += 1
@@ -131,7 +124,7 @@ final class PageReplay {
                 }
                 previousGroup = group
                 if !run.glyphs.isEmpty {
-                    let layer = textLayer ?? PageReplay(engine: engine, options: options)
+                    let layer = textLayer ?? PageReplay(options: options)
                     layer.scene.background = .clear
                     try layer.glyphs(run, brush: brush, state: state,
                                      matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)
@@ -245,31 +238,11 @@ final class PageReplay {
         let key = TextureKey(image: ObjectIdentifier(image), tint: tint)
         if let entry = slots[key] { return entry.1 }
         let w = image.width, h = image.height
-        guard textures.count < 64, w <= 16384, h <= 16384, w * h <= 1 << 26 else {
+        guard w <= 16384, h <= 16384, w * h <= 1 << 26 else {
             throw MVGError.capacityExceeded
         }
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                      bytesPerRow: w * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = context.data else { throw MVGError.capacityExceeded }
-        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-        if let tint {
-            context.clip(to: bounds, mask: image)
-            context.setFillColor(red: CGFloat(tint.value.x), green: CGFloat(tint.value.y),
-                                 blue: CGFloat(tint.value.z), alpha: CGFloat(tint.value.w))
-            context.fill(bounds)
-        } else {
-            context.draw(image, in: bounds)
-        }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
-                                                                 width: w, height: h, mipmapped: false)
-        descriptor.usage = .shaderRead
-        descriptor.storageMode = .shared
-        guard let texture = engine.device.makeTexture(descriptor: descriptor) else { throw MVGError.capacityExceeded }
-        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: data, bytesPerRow: w * 4)
         let index = textures.count
-        textures.append(texture)
+        textures.append(.bitmap(image, tint))
         slots[key] = (image, index)
         return index
     }

@@ -27,6 +27,9 @@ struct Config {
     uint segments_size;
     uint blend_size;
     uint ptcl_size;
+    uint continuation;
+    uint output_x;
+    uint output_y;
 };
 
 // Geometry of tiles and bins

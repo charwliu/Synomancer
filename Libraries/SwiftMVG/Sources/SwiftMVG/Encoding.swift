@@ -32,7 +32,7 @@ struct Encoding {
     private var rampIDs: [Gradient: UInt32] = [:]
     private var previous: Transform?
 
-    init(_ scene: Scene, images: [SIMD2<UInt32>]) throws {
+    init(_ scene: Scene, images: [SIMD2<UInt32>], pixelAligned: Set<Int> = []) throws {
         var depth = 0
         for draw in scene.draws {
             if case .end = draw.operation {
@@ -89,7 +89,7 @@ struct Encoding {
                     try color.packed(), size.x.bitPattern, size.y.bitPattern,
                     min(radius, min(size.x, size.y) / 2).bitPattern, sigma.bitPattern,
                 ]
-            case .paint(let paint): try brush(paint, images: images)
+            case .paint(let paint): try brush(paint, images: images, pixelAligned: pixelAligned)
             case .end: break
             }
         }
@@ -181,7 +181,7 @@ struct Encoding {
         return id
     }
 
-    private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>]) throws {
+    private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>], pixelAligned: Set<Int> = []) throws {
         switch paint {
         case .solid(let color):
             draws.append(68)
@@ -203,7 +203,8 @@ struct Encoding {
                 throw VectorError.invalidPaint
             }
             let size = images[index]
-            let sampling = 0x8000_5000 | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
+            let quality: UInt32 = pixelAligned.contains(index) ? 0x8000_4000 : 0x8000_5000
+            let sampling = quality | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
             draws.append(652)
             data += [0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
         }

@@ -18,12 +18,8 @@ extension Geometry64 {
 extension PageReplay {
     func compositeText(_ layer: PageReplay) throws {
         guard !layer.scene.draws.isEmpty else { return }
-        guard textures.count < 64 else { throw MVGError.capacityExceeded }
-        try Task.checkCancellation()
-        let image = try engine.render(layer.scene, width: options.sample.width, height: options.sample.height,
-                                      images: layer.textures, antialiasing: .area)
         scene.fill(.rect(0, 0, Float(canvas.width), Float(canvas.height)), with: .image(textures.count))
-        textures.append(image)
+        textures.append(.text(layer.scene, layer.textures))
     }
 
     func glyphs(_ run: GlyphRun, brush: Brush, state: GraphicsState, matrix: Matrix64,

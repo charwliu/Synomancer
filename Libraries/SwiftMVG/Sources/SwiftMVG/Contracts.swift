@@ -349,3 +349,34 @@ public extension ResourceBudget {
         return .admit
     }
 }
+
+public struct PreparedScene: Sendable {
+    public let listID: UUID
+    public let options: RenderOptions
+    public let sample: PixelRect
+    public let deviceID: UInt64
+    internal let storage: any Sendable
+}
+
+public enum SubmissionState: Sendable {
+    case encoded, submitted, completed, failed, abandoned
+}
+
+public struct EncodedRender: Sendable {
+    internal let readState: @Sendable () -> SubmissionState
+    internal let discard: @Sendable () throws -> Void
+    internal let wait: @Sendable () async throws -> Void
+    public var state: SubmissionState { readState() }
+    public func abandon() throws { try discard() }
+    public func completion() async throws { try await wait() }
+}
+
+public protocol MVGMetalRendering: MVGRendering {
+    init(device: any MTLDevice, budget: ResourceBudget) throws
+    func prepare(_ scene: CompiledScene, options: RenderOptions) async throws -> PreparedScene
+    func encode(
+        _ scene: PreparedScene,
+        into texture: any MTLTexture,
+        commandBuffer: any MTLCommandBuffer
+    ) throws -> EncodedRender
+}

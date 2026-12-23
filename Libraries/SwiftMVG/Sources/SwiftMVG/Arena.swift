@@ -29,7 +29,7 @@ struct Arena {
 
     init(
         _ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1,
-        antialiasing: Antialiasing = .area
+        antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0
     ) throws {
         let w = (width + 15) / 16
         let h = (height + 15) / 16
@@ -56,7 +56,7 @@ struct Arena {
         let blend = max(4096, clips * 256) * growth
         let commands = w * h * 64 + max(4096, paths * 16, w * h * 8) * growth
         let sizes = [
-            22 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
+            25 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
             paths * 16,
             e.info * 4, clips * 8, clips * 32, (clips / 256) * 8, clips * 16, paths * 16, 32, 12,
             groups * 256 * 8, groups * 256 * 32, lines * 24, (e.info + bins) * 4, tiles * 8, segments * 8,
@@ -76,7 +76,7 @@ struct Arena {
         let color = try background.packed()
         config = [
             w, h, width, height, Int(color), paths, paths, clips, e.info, 0, pathData, drawTags, drawData,
-            transforms, styles, lines, bins, tiles, segments, segments, blend, commands,
+            transforms, styles, lines, bins, tiles, segments, segments, blend, commands, continuation ? 1 : 0, x, y,
         ].map(UInt32.init)
         var steps = [Pass("pathtag_reduce", tags)]
         if large {
