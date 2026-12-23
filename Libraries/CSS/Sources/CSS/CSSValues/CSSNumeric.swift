@@ -514,7 +514,7 @@ import GraphicsCore
         return amount?.resolve(relative: 1, em: 0)
     }
 
-    func resolve(in context: CSSLengthContext) throws -> Double {
+    public func resolve(in context: CSSLengthContext) throws -> Double {
         try Task.checkCancellation()
         guard !needsBasis || context.basis != nil else { throw CSSError.invalidEnvironment }
         let result = value.resolve(relative: context.basis ?? 0, em: context.em, rem: context.rem,

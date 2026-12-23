@@ -1,0 +1,213 @@
+import CSS
+import Foundation
+import GraphicsCore
+import SVG
+import XCTest
+
+@MainActor
+final class SVGTests: XCTestCase {
+    private func document(_ xml: String, depth: Int = 96, visits: Int = 100_000) throws -> SVGDocument {
+        try SVGDocument(data: Data(xml.utf8), source: "images/a.svg", limits: SVGLimits(depth: depth, visits: visits))
+    }
+
+    private func paths(_ scene: SVGScene) -> [(elements: [PathElement2D], paint: Paint)] {
+        scene.commands.compactMap {
+            guard case let .path(elements, paint, _) = $0 else { return nil }
+            return (elements, paint)
+        }
+    }
+
+    func testStandaloneCSSAndViewport() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "Shapes", withExtension: "svg", subdirectory: "Fixtures"))
+        let doc = try SVGDocument(data: Data(contentsOf: url), source: "Shapes.svg", limits: SVGLimits())
+        XCTAssertEqual(doc.intrinsicSize, Size2D(width: 200, height: 100))
+        let scene = try doc.scene()
+        let shape = try XCTUnwrap(paths(scene).first)
+        guard case .color(let fill) = shape.paint.fill, case .color(let stroke) = shape.paint.stroke else { return XCTFail() }
+        XCTAssertEqual(fill.channels, .init(0.2, 0.4, 0.6, 1))
+        XCTAssertEqual(stroke.channels, .init(1, 0, 0, 1))
+        XCTAssertEqual(shape.paint.style?.width, 2)
+        XCTAssertEqual(scene.accessibility.first?.label, "Box")
+        XCTAssertEqual(scene.accessibility.first?.bounds, Rect2D(origin: .init(x: 10, y: 2), size: .init(width: 100, height: 40)))
+        XCTAssertEqual(scene.hitTest(.init(x: 12, y: 5))?.link, "chapter.xhtml#start")
+        let tall = try doc.scene(viewport: .init(width: 200, height: 200))
+        XCTAssertNil(tall.hitTest(.init(x: 12, y: 5)))
+        XCTAssertEqual(tall.hitTest(.init(x: 12, y: 55))?.instance.node, "first")
+    }
+
+    func testUseAndNamespaces() throws {
+        let doc = try document(##"""
+        <svg xmlns:l="http://www.w3.org/1999/xlink">
+          <defs><path id="p" d="M0 0h10v10h-10z"/></defs>
+          <use l:href="#p" x="5" fill="red"/><use href="#p" x="10" fill="blue"/>
+        </svg>
+        """##)
+        let scene = try doc.scene()
+        XCTAssertEqual(scene.bounds.size, Size2D(width: 300, height: 150))
+        let first = try XCTUnwrap(scene.hitTest(.init(x: 6, y: 5)))
+        let last = try XCTUnwrap(scene.hitTest(.init(x: 11, y: 5)))
+        XCTAssertNotEqual(first.instance.useChain, last.instance.useChain)
+        XCTAssertEqual(first.instance.node, last.instance.node)
+        let paints = paths(scene).compactMap { path -> SIMD4<Double>? in
+            if case .color(let value) = path.paint.fill { return value.channels }
+            return nil
+        }
+        XCTAssertEqual(paints, [.init(1, 0, 0, 1), .init(0, 0, 1, 1)])
+    }
+
+    func testDoublePrecisionAndArcs() throws {
+        let scene = try document("""
+        <svg><path d="M1e-8 0 q1 2 2 0t2 0 C5 1 6 2 7 3 s1 1 2 0 A2 2 0 0 1 13 3z"/></svg>
+        """).scene()
+        let elements = try XCTUnwrap(paths(scene).first?.elements)
+        XCTAssertEqual(elements.first, .move(.init(x: 1e-8, y: 0)))
+        XCTAssertEqual(elements[2], .quad(.init(x: 3.00000001, y: -2), .init(x: 4.00000001, y: 0)))
+        XCTAssertEqual(elements[4], .cubic(.init(x: 8, y: 4), .init(x: 8, y: 4), .init(x: 9, y: 3)))
+        XCTAssertEqual(elements.count, 8)
+        guard case let .cubic(_, _, end) = elements[6] else { return XCTFail() }
+        XCTAssertEqual(end, Point2D(x: 13, y: 3))
+        XCTAssertEqual(elements.last, .close)
+    }
+
+    func testShapesAndMedia() throws {
+        let doc = try document("""
+        <svg><circle cx="20" cy="20" r="10"/><ellipse rx="5" ry="6"/>
+        <polygon points="0,0 2,0 1,2"/><polyline points="0,0 2,0 1,2"/>
+        <line stroke="red" x2="12"/><rect width="1in" height="20" rx="5"/></svg>
+        """)
+        let sheets = try [CSSSheet("@media (max-width: 100px) { circle {display:none} }", source: "a.css")]
+        let all = try paths(doc.scene(sheets: sheets))
+        XCTAssertEqual(all.map { $0.elements.count }, [6, 6, 4, 3, 2, 10])
+        XCTAssertEqual(try paths(doc.scene(viewport: .init(width: 90, height: 90), sheets: sheets)).count, 5)
+    }
+
+    func testEmbeddedMediaReevaluatesWithViewport() throws {
+        let doc = try document("""
+        <svg><style media="print">rect { display: none }</style>
+        <style media="(max-width: 100px)">rect { fill: red }</style>
+        <rect width="10" height="10"/></svg>
+        """)
+        for width in [80.0, 200.0, 80.0] {
+            let scene = try doc.scene(viewport: .init(width: width, height: 50))
+            guard case .color(let color) = paths(scene).first?.paint.fill else { return XCTFail() }
+            XCTAssertEqual(color.channels.x, width <= 100 ? 1 : 0)
+        }
+    }
+
+    func testDeepUseChainAndSiblingReuse() throws {
+        let chain = (0..<200).map { "<use id='n\($0)' href='#n\($0 + 1)'/>" }.joined()
+        let xml = "<svg><defs>\(chain)<rect id='n200' width='1' height='1'/></defs>" +
+            "<use href='#n0'/><use href='#n0' x='2'/></svg>"
+        XCTAssertThrowsError(try document(xml).scene()) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail() }
+        }
+        let scene = try document(xml, depth: 256).scene()
+        XCTAssertEqual(paths(scene).count, 2)
+        XCTAssertEqual(scene.hitTest(.init(x: 2.5, y: 0.5))?.instance.useChain.count, 201)
+    }
+
+    func testForbiddenInput() throws {
+        for input in ["<!DOCTYPE svg><svg/>", "<svg onload='foo'/>", "<svg><script/></svg>",
+                      "<svg><animate/></svg>", "<svg><image href='file:///a'/></svg>",
+                      "<svg><use href='https://a'/></svg>", "<svg><g id='a'/><g id='a'/></svg>",
+                      "<svg xmlns='urn:other'/>", "<svg><g></svg>"] {
+            XCTAssertThrowsError(try document(input), input)
+        }
+        let doc = try document("<svg><image href='images/a.png'/><image href='images/a.png'/></svg>")
+        XCTAssertEqual(doc.references.map(\.reference), ["images/a.png"])
+        XCTAssertEqual(doc.references.first?.base, "images/a.svg")
+        XCTAssertThrowsError(try doc.scene())
+    }
+
+    func testCyclesBudgetsAndInvalidGeometry() throws {
+        XCTAssertThrowsError(try document("<svg><g/></svg>", depth: 1))
+        XCTAssertThrowsError(try document("<svg><g/></svg>", visits: 1))
+        XCTAssertThrowsError(try SVGDocument(data: Data("<svg/>".utf8), source: "", limits: SVGLimits(inputBytes: 5)))
+        XCTAssertThrowsError(try document("<svg viewBox='0 0 0 1'/>"))
+        XCTAssertThrowsError(try document("<svg><g id='a'><use href='#a'/></g></svg>").scene()) {
+            guard case SVGError.cyclicReference = $0 else { return XCTFail() }
+        }
+        XCTAssertThrowsError(try document("<svg><defs><g id='a'/></defs><use href='#a'/><use href='#a'/></svg>", visits: 5).scene())
+        for d in ["L0 0", "M0 0 A1 1 0 2 1 4 5", "M0,0L1e999,1", "M,1,2", "M1 2Z3"] {
+            XCTAssertThrowsError(try document("<svg><path d='\(d)'/></svg>").scene(), d)
+        }
+        XCTAssertThrowsError(try document("<svg><text>Hello</text></svg>").scene())
+    }
+
+    func testNestedViewportsAndTransforms() throws {
+        let doc = try document("""
+        <svg viewBox="0 0 200 100" preserveAspectRatio="none">
+          <svg x="10" y="5" width="100" height="40" viewBox="0 0 10 10" preserveAspectRatio="xMaxYMid meet">
+            <rect id="r" width="100%" height="100%" transform="rotate(90 5 5)" aria-label="nested"/>
+          </svg>
+        </svg>
+        """)
+        let scene = try doc.scene(viewport: .init(width: 400, height: 100))
+        let bounds = try XCTUnwrap(scene.accessibility.first?.bounds)
+        XCTAssertEqual(bounds.origin.x, 140, accuracy: 1e-8)
+        XCTAssertEqual(bounds.origin.y, 5, accuracy: 1e-8)
+        XCTAssertEqual(bounds.size.width, 80, accuracy: 1e-8)
+        XCTAssertEqual(bounds.size.height, 40, accuracy: 1e-8)
+        XCTAssertEqual(scene.hitTest(.init(x: 150, y: 20))?.instance.node, "r")
+        XCTAssertThrowsError(try document("<svg transform='translate(5),,'/>").scene())
+    }
+
+    func testSourceOrderAndReferences() throws {
+        let doc = try document("""
+        <svg><style>/*url(a)*/ rect { fill:url(b.svg#p) }</style>
+          <g style="filter:url('fx.svg#mask')"/><image href="img.png"/><image href="img.png"/>
+        </svg>
+        """)
+        XCTAssertEqual(doc.references.map(\.reference), ["b.svg#p", "fx.svg#mask", "img.png"])
+        XCTAssertThrowsError(try document("<svg style='fill:url(https://invalid.example/a)'/>"))
+        XCTAssertThrowsError(try document("<svg><defs><path d='M0'/></defs></svg>"))
+    }
+
+    func testBalancedGroupsAndSurfaceLimit() throws {
+        let xml = "<svg width='20' height='10'><g opacity='.5'><rect width='5' height='5'/></g></svg>"
+        let scene = try document(xml).scene()
+        var stack: [String] = []
+        for command in scene.commands {
+            switch command {
+            case .push: stack.append("transform")
+            case .pop: XCTAssertEqual(stack.popLast(), "transform")
+            case .beginGroup(let group):
+                XCTAssertEqual(group.opacity, 0.5)
+                stack.append("group")
+            case .endGroup: XCTAssertEqual(stack.popLast(), "group")
+            default: break
+            }
+        }
+        XCTAssertTrue(stack.isEmpty)
+        let limited = try SVGDocument(data: Data(xml.utf8), source: "", limits: SVGLimits(surfaceBytes: 799))
+        XCTAssertThrowsError(try limited.scene()) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail() }
+        }
+    }
+
+    func testCancelledScene() async throws {
+        let doc = try document("<svg><circle r='10'/></svg>")
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try doc.scene()
+        }
+        do { _ = try await task.value; XCTFail("Cancelled scene published") }
+        catch is CancellationError {}
+    }
+
+    func testExternalTiger() throws {
+        let url = ProcessInfo.processInfo.environment["MVG_TIGER"].map { URL(fileURLWithPath: $0) }
+            ?? Bundle.module.url(forResource: "tiger", withExtension: "svg", subdirectory: "Fixtures")
+        guard let url else { throw XCTSkip("Supply tiger.svg via MVG_TIGER or the local Fixtures directory") }
+        let doc = try SVGDocument(data: Data(contentsOf: url), source: "tiger.svg", limits: SVGLimits())
+        let scene = try doc.scene()
+        let result = paths(scene)
+        XCTAssertEqual(scene.bounds.size, .init(width: 495, height: 510))
+        XCTAssertEqual(result.count, 301)
+        let first = try XCTUnwrap(result.first)
+        XCTAssertEqual(first.elements.first, .move(.init(x: 66.1946, y: 278.852)))
+        guard case .color(let fill) = first.paint.fill else { return XCTFail() }
+        XCTAssertEqual(fill.channels, .init(repeating: 1))
+        XCTAssertEqual(result.dropFirst().first?.paint.style?.width, 0.164951)
+    }
+}
