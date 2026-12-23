@@ -52,11 +52,8 @@ struct CmdRadGrad {
     char _pad2[8];
     float4 matrx;
     float2 xlat;
-    float focal_x;
-    float radius;
-    uint kind;
-    uint flags;
-    char _pad8[8];
+    float2 delta;
+    float initial_radius;
 };
 
 struct CmdSweepGrad {

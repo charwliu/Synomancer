@@ -209,14 +209,6 @@ final class WholePageTests: XCTestCase {
             XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
         }
         XCTAssertEqual(recorder.transform, .identity)
-        let shrinking = try Brush.gradient(.init(geometry: .radial(center: .zero, radius: 1, focus: .zero, focalRadius: 2),
-            stops: [.init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
-                    .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))],
-            interpolation: .sRGB, spread: .pad, toUser: .identity))
-        XCTAssertThrowsError(try recorder.draw(path: page.mvgPath,
-            paint: GraphicsCore.Paint(fill: pattern, stroke: shrinking, style: style))) {
-            XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
-        }
         let red = try Brush.solid(.init(1, 0, 0))
         try recorder.draw(path: page.mvgPath, paint: GraphicsCore.Paint(fill: red, rule: .evenOdd, stroke: red, style: style))
         let list = try recorder.finish()

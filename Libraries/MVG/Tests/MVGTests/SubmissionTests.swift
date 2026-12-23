@@ -1,3 +1,5 @@
+import struct GraphicsCore.ColorStop
+import enum GraphicsCore.Brush
 import enum GraphicsCore.ColorSpace
 import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.ImageID
@@ -618,5 +620,63 @@ extension SubmissionTests {
             try expect(.admit, 1, pinned: 1, transient: Int.max, active: 1, submitted: 1)
             XCTFail("Invalid accounting accepted")
         } catch MVGError.invalidState {}
+    }
+}
+
+extension SubmissionTests {
+    func testGradientCosts() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device)
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3)?.copyICCData()) as Data
+        let area = Rect2D(x: 0, y: 0, width: 256, height: 256)
+        let output = try target(device, size: 256)
+        for (label, count, space) in [("uniform", 2, ColorSpace.sRGB), ("dense", 1025, .sRGB),
+                                      ("ICC", 65, .icc(profile: Array(profile)))] {
+            var stops = [ColorStop]()
+            for i in 0..<count {
+                let value = Double(i % 2)
+                stops.append(try .init(offset: Double(i) / Double(count - 1),
+                                       color: .init(.init(value, 0, 1 - value, 1), in: space)))
+            }
+            let brush = Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(256, 0)),
+                                             stops: stops, interpolation: space, spread: .pad, toUser: .identity))
+            let recorder = try MVGRecorder(bounds: area, resources: testResources())
+            try recorder.draw(path: area.mvgPath, paint: .init(fill: brush))
+            let scene = try await renderer.compile(recorder.finish())
+            var cpu = [Double](), gpu = [Double]()
+            var bytes = 0
+            for iteration in 0...5 {
+                let start = ProcessInfo.processInfo.systemUptime
+                let prepared = try await renderer.prepare(scene, options: options(256))
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                let plan = try XCTUnwrap(prepared.storage as? PreparedWork).plan
+                let encoding = try XCTUnwrap(plan.batches.first?.encoding)
+                bytes = (encoding.ramps.count + encoding.knots.count) * 4
+                let command = try XCTUnwrap(queue.makeCommandBuffer())
+                let ticket = try renderer.encode(prepared, into: output, commandBuffer: command)
+                command.commit()
+                try await ticket.completion()
+                if iteration > 0 {
+                    cpu.append(elapsed * 1000)
+                    if command.gpuEndTime > command.gpuStartTime, command.gpuStartTime > 0 {
+                        gpu.append((command.gpuEndTime - command.gpuStartTime) * 1000)
+                    }
+                }
+            }
+            if label == "dense" { XCTAssertEqual(bytes, (1 + 2 * count) * 4) }
+            let part = try await renderer.prepare(scene, options: RenderOptions(canvas: options(256).canvas,
+                pageToPixels: .identity, region: .init(x: 37, y: 43, width: 128, height: 128)))
+            let tile = try target(device, size: 128)
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            let ticket = try renderer.encode(part, into: tile, commandBuffer: command)
+            command.commit()
+            try await ticket.completion()
+            let full = pixels(output), cropped = pixels(tile)
+            let differences = cropped.indices.filter { full[($0 / 128 + 43) * 256 + $0 % 128 + 37] != cropped[$0] }
+            XCTAssertEqual(differences.count, 0, label)
+            let gpuTime = gpu.isEmpty ? "unavailable" : String(gpu.sorted()[gpu.count / 2])
+            print("MVG gradient \(label) bytes=\(bytes) prepare_ms=\(cpu.sorted()[2]) gpu_ms=\(gpuTime)")
+        }
     }
 }

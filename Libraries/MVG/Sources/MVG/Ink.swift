@@ -24,10 +24,17 @@ struct Ink {
         case .color(let c): brush = .solid(try color(c))
         case .gradient(let definition):
             let space = definition.interpolation, spread = definition.spread
+            var previous: (ColorSpace, InputConversion)?
             let values = try definition.stops.map { stop in
-                let conversion = try InputConversion(from: stop.color.space, to: space)
+                let conversion: InputConversion
+                if let cached = previous, cached.0 == stop.color.space {
+                    conversion = cached.1
+                } else {
+                    conversion = try InputConversion(from: stop.color.space, to: space)
+                    previous = (stop.color.space, conversion)
+                }
                 let v = try conversion.apply(SIMD4<Float>(stop.color.channels))
-                return Gradient.Stop(Float(stop.offset), RGBA(v.x, v.y, v.z, v.w))
+                return Gradient.Stop(position: stop.offset, RGBA(v.x, v.y, v.z, v.w))
             }
             var gradient = Gradient(values, extend: spread == .pad ? .pad : spread == .reflect ? .reflect : .repeatPattern)
             gradient.interpolation = space
@@ -36,8 +43,6 @@ struct Ink {
             case .linear(let start, let end):
                 brush = .linear(gradient, from: start, to: end)
             case .radial(let center, let radius, let focus, let inner):
-                // Reject shrinking circles before committing any part of the draw.
-                guard inner <= radius else { throw MVGError.unsupportedFeature }
                 let offset = SIMD2(focus.x - center.x, focus.y - center.y)
                 gradient.innerRatio = inner / radius
                 gradient.focalOffset = offset / radius

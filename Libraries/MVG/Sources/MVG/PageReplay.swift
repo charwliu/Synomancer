@@ -18,7 +18,7 @@ private extension RGBA {
 private extension Gradient {
     func faded(_ opacity: Float) -> Gradient {
         if opacity == 1 { return self }
-        var result = Gradient(stops.map { .init($0.offset, $0.color.faded(opacity)) }, extend: extend)
+        var result = Gradient(stops.map { .init(position: $0.offset, $0.color.faded(opacity)) }, extend: extend)
         result.interpolation = interpolation
         result.focalOffset = focalOffset
         result.innerRatio = innerRatio

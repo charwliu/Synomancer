@@ -141,12 +141,8 @@ inline CmdRadGrad read_rad_grad(uint cmd_ix, const device uint* ptcl, const devi
 
     float2 xlat = float2(as_type<float>(info[info_offset + 4u]), as_type<float>(info[info_offset + 5u]));
 
-    float focal_x = as_type<float>(info[info_offset + 6u]);
-    float radius = as_type<float>(info[info_offset + 7u]);
-    uint flags_kind = info[info_offset + 8u];
-    uint flags = flags_kind >> 3u;
-    uint kind = flags_kind & 7u;
-    return {index, extend_mode, {}, matrx, xlat, focal_x, radius, kind, flags}; // (修正) 初始化 transform 成员
+    float2 delta = as_type<float2>(uint2(info[info_offset + 6u], info[info_offset + 7u]));
+    return {index, extend_mode, {}, matrx, xlat, delta, as_type<float>(info[info_offset + 8u])};
 }
 
 /// @brief 从 PTCL 和 info 缓冲区中读取并解析一个扫描/角度渐变命令。

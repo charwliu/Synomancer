@@ -70,21 +70,31 @@ inline float4 knot_color(const device uint* p, bool wide) {
 // Upper bound makes coincident stops right-continuous without blending
 // across the jump. Before the first stop use its first (left) color.
 inline float4 knot_sample(const device uint* table, float t, bool wide) {
-    uint count = table[0], stride = wide ? 5u : 2u;
+    bool split = (table[0] & 0x80000000u) != 0u;
+    uint count = table[0] & 0x7fffffffu;
+    uint stride = (wide ? 5u : 2u) + uint(split);
     const device uint* entries = table + 1;
     uint lo = 0, hi = count;
     while (lo < hi) {
         uint mid = (lo + hi) >> 1;
-        if (as_type<float>(entries[mid * stride]) <= t) lo = mid + 1;
+        const device uint* p = entries + mid * stride;
+        float x = as_type<float>(p[0]);
+        if (x < t || (x == t && (!split || as_type<float>(p[1]) <= 0.0f))) lo = mid + 1;
         else hi = mid;
     }
-    if (lo == 0) return knot_color(entries, wide);
+    if (lo == 0) return knot_color(entries + uint(split), wide);
     const device uint* a = entries + (lo - 1) * stride;
-    float4 left = knot_color(a, wide);
+    float4 left = knot_color(a + uint(split), wide);
     if (lo == count) return left;
-    float start = as_type<float>(a[0]), end = as_type<float>(a[stride]);
-    float u = saturate((t - start) / (end - start));
-    return mix(left, knot_color(a + stride, wide), u);
+    // Keep tiny residuals out of fast-math expressions involving the common high word.
+    if (split && as_type<float>(a[0]) == as_type<float>(a[stride])) {
+        float leftDistance = -as_type<float>(a[1]);
+        float rightDistance = as_type<float>(a[stride + 1]);
+        return mix(left, knot_color(a + stride + 1, wide), leftDistance / (leftDistance + rightDistance));
+    }
+    float l = (t - as_type<float>(a[0])) - (split ? as_type<float>(a[1]) : 0.0f);
+    float r = (as_type<float>(a[stride]) - t) + (split ? as_type<float>(a[stride + 1]) : 0.0f);
+    return mix(left, knot_color(a + stride + uint(split), wide), saturate(l / (l + r)));
 }
 
 // Interpolate floating-point ramps explicitly: not every Apple GPU can
@@ -316,16 +326,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 处理线性渐变。
             CmdLinGrad lin = read_lin_grad(cmd_ix, ptcl, info);
-            float d = ((lin.line_x * (xy.x + 0.5f)) + (lin.line_y * (xy.y + 0.5f))) + lin.line_c;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                float my_d = d + (lin.line_x * static_cast<float>(i));
-                // Tile origins can put an exact period boundary on opposite
-                // sides of zero after Float conversion. Limit snapping to Float
-                // roundoff so it cannot swallow a narrow terminal band.
-                if (lin.extend_mode == EXTEND_REPEAT &&
-                    abs(my_d - rint(my_d)) <= 2.0f * FLT_EPSILON * clamp(abs(my_d), 1.0f, 8.0f)) {
-                    my_d = rint(my_d);
-                }
+                float my_d = fma(lin.line_x, xy.x + float(i) + 0.5f, fma(lin.line_y, xy.y + 0.5f, lin.line_c));
                 float t = extend_mode_normalized(my_d, lin.extend_mode);
                 float4 fg_rgba = ramp_sample(gradients, scene + config.knot_base, lin.index, t, wide);
                 float4 fg_i = fg_rgba * area[i];
@@ -338,58 +340,41 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 处理径向渐变。
             CmdRadGrad rad = read_rad_grad(cmd_ix, ptcl, info);
-            float focal_x = rad.focal_x;
-            float radius = rad.radius;
-            bool is_swapped = (rad.flags & RAD_GRAD_SWAPPED) != 0u;
-            // float less_scale = (is_swapped || ((1.0f - focal_x) < 0.0f)) ? -1.0f : 1.0f;
-            float t_sign = sign(1.0f - focal_x);
+            float r = rad.initial_radius;
+            float dr = 1.0f - r;
+            float a = dot(rad.delta, rad.delta) - dr * dr;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y) + 0.5f;
-                float2 local_xy = ((rad.matrx.xy * my_xy.x) + (rad.matrx.zw * my_xy.y)) + rad.xlat;
-                float x = local_xy.x;
-                float y = local_xy.y;
-                float xx = x * x;
-                float yy = y * y;
-                float t = 0.0f;
-                bool is_valid = true;
-                switch (rad.kind) {
-                case RAD_GRAD_KIND_CIRCULAR:
-                { // kind = 1
-                    t = sqrt(xx + yy);
-                    break;
+                float2 p = fma(rad.matrx.xy, xy.x + float(i) + 0.5f, fma(rad.matrx.zw, xy.y + 0.5f, rad.xlat));
+                // |p - t * delta|^2 = (r + t * dr)^2. Take the last
+                // nonnegative-radius solution in the original paint direction.
+                float t;
+                if (all(rad.delta == 0.0f)) {
+                    t = (length(p) - r) / dr;
+                } else {
+                    float b = dot(p, rad.delta) + r * dr;
+                    float c = dot(p, p) - r * r;
+                    if (a == 0.0f) {
+                        if (b == 0.0f) {
+                            if (c != 0.0f) continue;
+                            // All circles touch here. Use the end of the shrinking family.
+                            t = dr < 0.0f ? 1.0f : 0.0f;
+                        } else {
+                            t = c / (2.0f * b);
+                        }
+                    } else {
+                        float disc = b * b - a * c;
+                        if (disc < 0.0f) continue;
+                        float q = b + copysign(sqrt(disc), b);
+                        float u = q / a, v = q == 0.0f ? u : c / q;
+                        t = max(u, v);
+                        if (r + t * dr < 0.0f) t = min(u, v);
+                    }
+                    if (r + t * dr < 0.0f) continue;
                 }
-                case RAD_GRAD_KIND_STRIP:
-                { // kind = 2
-                    float a = radius - yy;
-                    t = sqrt(a) + x;
-                    is_valid = a >= 0.0f;
-                    break;
-                }
-                case RAD_GRAD_KIND_FOCAL_ON_CIRCLE:
-                { // kind = 3
-                    t = (xx + yy) / x;
-                    is_valid = (t >= 0.0f) && (x != 0.0f);
-                    break;
-                }
-                default:
-                { // kind = 4 (cone) or other generic cases
-                    float r1_recip = 1.0f / radius;
-                    // Outside the outer circle the two-circle family covers
-                    // only a cone. The larger root paints last.
-                    float disc = radius < 1.0f ? xx - yy : xx + yy;
-                    t = sqrt(max(0.0f, disc)) - x * r1_recip;
-                    is_valid = disc >= 0.0f && t >= 0.0f;
-                    break;
-                }
-                }
-                if (is_valid) {
-                    t = extend_mode_normalized(max(0.0f, focal_x + (t_sign * t)), rad.extend_mode);
-                    t = is_swapped ? (1.0f - t) : t;
-                    float4 fg_rgba = ramp_sample(gradients, scene + config.knot_base, rad.index, t, wide);
-
-                    float4 fg_i = fg_rgba * area[i];
-                    rgba[i] = (rgba[i] * (1.0 - fg_i.w)) + fg_i;
-                }
+                // The initial disk keeps its start color before spread is applied.
+                t = extend_mode_normalized(max(0.0f, t), rad.extend_mode);
+                float4 fg = ramp_sample(gradients, scene + config.knot_base, rad.index, t, wide) * area[i];
+                rgba[i] = rgba[i] * (1.0f - fg.a) + fg;
             }
             cmd_ix += 3u;
             break;

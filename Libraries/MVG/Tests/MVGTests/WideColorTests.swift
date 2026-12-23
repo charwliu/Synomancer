@@ -273,3 +273,67 @@ final class WideColorTests: XCTestCase {
         XCTAssertEqual(usage.inFlight, 0)
     }
 }
+
+extension WideColorTests {
+    func testAdjacentDoubleStopsAndTerminalRepeatBand() async throws {
+        let renderer = try MVGRenderer()
+        let black = try ColorValue(.init(0, 0, 0, 1), in: .linearSRGB)
+        let white = try ColorValue(.init(repeating: 1), in: .linearSRGB)
+        let half = Double(0.5)
+        let left = half.nextDown, right = half.nextUp
+        let terminal = Double(Float(1).nextDown)
+        let samples: [(Double, Double, Double, Double, SpreadMode, [Double])] = [
+            (0.5, 16.5, left, right, .pad, [0, (half - left) / (right - left), 1]),
+            (0.5, 16.5, right, right, .pad, [0, 0, 1]),
+            (0.5, 16.5, left, left, .pad, [0, 1, 1]),
+            (8.5 - 8388608, 8.5, terminal - 1.0 / 8388608, terminal, .repeatPattern, [0.5, 0, 0]),
+            (8.5 - 8388608, 8.5, terminal - 1.0 / 8388608, terminal, .reflect, [0.5, 1, 0.5])
+        ]
+        for (start, end, a, b, spread, expected) in samples {
+            let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+            let brush = try Brush.gradient(.init(geometry: .linear(start: .init(start, 0), end: .init(end, 0)),
+                stops: [.init(offset: a, color: black), .init(offset: b, color: white)],
+                interpolation: .linearSRGB, spread: spread, toUser: .identity))
+            try recorder.draw(path: bounds.mvgPath, paint: .init(fill: brush))
+            let scene = try await renderer.compile(recorder.finish())
+            for x in [0, 4] {
+                let region = try PixelRegion(x: x, y: 0, width: 32 - x, height: 32)
+                let tile = try await renderer.render(scene, request: .init(pageToPixels: .identity,
+                    region: region, output: .linearSRGB))
+                for (i, value) in expected.enumerated() {
+                    XCTAssertEqual(sample(tile, 7 + i - x, 10).x, Float(value), accuracy: 0.001,
+                                   "offsets \(a), \(b), spread \(spread), x \(i), tile \(x)")
+                }
+            }
+        }
+    }
+
+    func testShrinkingCirclesAgainstDoubleReference() async throws {
+        let renderer = try MVGRenderer()
+        for shift in [0.0, 4.0, 12.0, 18.0] {
+            let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+            let brush = try Brush.gradient(.init(geometry: .radial(center: .init(0.5 + shift, 8.5), radius: 4,
+                focus: .init(0.5, 8.5), focalRadius: 16), stops: [
+                    .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .linearSRGB)),
+                    .init(offset: 1, color: .init(.init(repeating: 1), in: .linearSRGB))
+                ], interpolation: .linearSRGB, spread: .pad, toUser: .identity))
+            try recorder.draw(path: bounds.mvgPath, paint: .init(fill: brush))
+            let scene = try await renderer.compile(recorder.finish())
+            for origin in [0, 3] {
+                let region = try PixelRegion(x: origin, y: 0, width: 32 - origin, height: 32)
+                let tile = try await renderer.render(scene, request: .init(pageToPixels: .identity,
+                    region: region, output: .linearSRGB))
+                // Along the center line the two sides are x = shift*t ± (16 - 12*t).
+                for x in origin..<32 {
+                    var roots = [(Double(x) + 16) / (shift + 12)]
+                    if shift != 12 { roots.append((Double(x) - 16) / (shift - 12)) }
+                    let t = roots.filter { 16 - 12 * $0 >= 0 }.max()
+                    let pixel = sample(tile, x - origin, 8)
+                    XCTAssertEqual(pixel.w, t == nil ? 0 : 1, accuracy: 0.001, "shift \(shift), x \(x)")
+                    XCTAssertEqual(pixel.x, Float(min(1, max(0, t ?? 0))), accuracy: 0.001,
+                                   "shift \(shift), x \(x)")
+                }
+            }
+        }
+    }
+}

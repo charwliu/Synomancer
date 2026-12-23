@@ -6,6 +6,7 @@ import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import CoreText
 import Foundation
+import ImageIO
 import Metal
 import XCTest
 @testable import MVG
@@ -324,5 +325,122 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
 extension CoreTextFontProvider {
     func resources(for runs: [GlyphRun]) throws -> ResourceTable {
         try ResourceTable(scope: scope, images: [], fonts: snapshot(for: Set(runs.map(\.font))), maxImageBytes: 0)
+    }
+}
+
+extension CoreTextTests {
+    func testMixedChineseBookPage() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let page = Rect2D(x: 0, y: 0, width: 768, height: 1024)
+        let content = NSMutableAttributedString(string: "")
+        func append(_ string: String, _ name: String, _ size: CGFloat) {
+            content.append(NSAttributedString(string: string, attributes: [
+                .init(kCTFontAttributeName as String): CTFontCreateWithName(name as CFString, size, nil)
+            ]))
+        }
+        append("第三章　河流与城市的边界\n", "PingFangSC-Semibold", 32)
+        append("River and City   /   1924–2024\n\n", "TimesNewRomanPS-ItalicMT", 18)
+        let paragraphs = [
+            "天还没有完全亮，渡口边的早点铺已经支起了炉子。河上铺着薄薄一层雾，远处的船只只剩下暗色的轮廓。顺着石阶走到水面，可以看见前一天留下的水线，比今天清晨的河面高了两指。",
+            "从旧地图上看，穿过城南的那条小街恰好是旧时的堤岸。街巷向河边伸展，房屋的正面却大多朝着内街。沿岸的仓库有两扇门，一扇通向水路，另一扇通向赶集的人群。",
+            "档案馆保存着一册轮船时刻表。每一栏都印着抵达、停靠和出发的时间，边上还有铅笔写下的潮汐记录。同一段航程，顺水与逆水相差将近半天。这些细节解释了为什么城里的集市总在午后开张。",
+            "铁路通车以后，车站附近渐渐形成了新的商业中心。货物不再需要经过码头转运，沿江几座大仓库陆续腾空。后来其中一座被改成学校，孩子们从高大的拱窗里望出去，就能看见对岸的山。",
+            "桥梁把两岸接在了一起，也改变了人们感知距离的方式。以前从家到市场要等两班船，现在只要步行十分钟。老渡船依旧停在旧码头旁边，每年汛期才会有人把它拖到上游检修。",
+            "河流仍然按照季节改变自己的宽度。春天水位缓慢上涨，夏天河滩完全没入水下，到了秋末又渐渐露出细沙和卵石。新修的步道顺着这些起伏分成三层，各有不同的用途。",
+            "傍晚时分，桥下开始有人垂钓。跑步的人沿着高处的树荫折返，游客则停在石栏边拍照。河面倒映着刚刚亮起的街灯，偶尔有一艘货船驶过，把光影拉成长长的碎片。",
+            "城市的变化很难用一条明确的分界线来概括。如果我们把不同年代的地图叠放在一起，就会发现许多已经消失的河湾仍然留在今天的道路、街区和地名之中。"
+        ]
+        for (i, paragraph) in paragraphs.enumerated() {
+            append("　　" + paragraph + "\n", i == 2 ? "PingFangSC-Medium" : "PingFangSC-Regular", 20)
+        }
+        let request = try RenderRequest(pageToPixels: .init(scaleX: 2, y: 2),
+                                        region: .init(x: 0, y: 0, width: 1536, height: 2048))
+        func now() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
+        let start = now()
+        let renderer = try MVGRenderer(device: device)
+        let provider = CoreTextFontProvider()
+        func makePage() throws -> (DisplayList, Double, Int, Int, Int, Int) {
+            let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(content),
+                .init(location: 0, length: 0), CGPath(rect: CGRect(x: 0, y: 0, width: 672, height: 928),
+                                                     transform: nil), nil)
+            let layout = try provider.makeLayoutAdapter().extract(frame, frameToUser:
+                .init(a: 1, b: 0, c: 0, d: -1, tx: 48, ty: 976))
+            let runs = layout.lines.flatMap { $0.shaped.runs }
+            let ids = Set(runs.map(\.font))
+            let laidOut = now()
+            let recorder = try MVGRecorder(bounds: page, resources: provider.resources(for: runs))
+            try recorder.draw(path: page.mvgPath, paint: .init(fill: .solid(.init(1, 1, 1))))
+            let blob = try TextBlob(drawingOnly: runs, fonts: provider.snapshot(for: ids))
+            try recorder.draw(text: blob, paint: .init(fill: .solid(.init(0, 0, 0))))
+            let list = try recorder.finish()
+            return (list, laidOut, layout.consumedUTF16.count, layout.lines.count, ids.count,
+                    runs.reduce(0) { $0 + $1.glyphs.count })
+        }
+        let (list, laidOut, consumed, lines, fonts, glyphs) = try makePage()
+        let recorded = now()
+        let scene = try await renderer.compile(list)
+        let compiled = now()
+        let first = try await renderer.prepare(scene, request: request)
+        let ready = now()
+        let tile = try await renderer.submit(first).result()
+        let end = now()
+        XCTAssertEqual(consumed, content.length)
+        XCTAssertGreaterThanOrEqual(fonts, 3)
+        let bytes = pixels(tile.texture)
+        for region in [100..<180, 1200..<1400] {
+            XCTAssertTrue(region.contains { y in
+                (96..<1440).contains { x in bytes[(1536 * y + x) * 4] < 100 }
+            })
+        }
+        print("MVG book chars=\(content.string.count) glyphs=\(glyphs) lines=\(lines) fonts=\(fonts)")
+        print("MVG book first_ms=\(end-start) setup_layout=\(laidOut-start) record=\(recorded-laidOut) compile=\(compiled-recorded) prepare=\(ready-compiled) submit_wait=\(end-ready)")
+        var full = [Double](), redraw = [Double](), replay = [Double](), gpu = [Double]()
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let target = try XCTUnwrap(device.makeTexture(descriptor: Surface(width: 1536, height: 2048).descriptor))
+        let external = try await renderer.prepare(scene, options: request.options())
+        for _ in 0..<20 {
+            let begin = now()
+            let fresh = try await renderer.compile(makePage().0)
+            _ = try await renderer.render(fresh, request: request)
+            let t = now()
+            full.append(t - begin)
+            _ = try await renderer.render(scene, request: request)
+            let next = now()
+            _ = try await renderer.submit(first).result()
+            let done = now()
+            redraw.append(next - t)
+            replay.append(done - next)
+            // External RGBA8 commands expose GPU timestamps without the public BGRA resolve.
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            let ticket = try renderer.encode(external, into: target, commandBuffer: command)
+            command.commit()
+            try await ticket.completion()
+            if command.gpuEndTime > command.gpuStartTime, command.gpuStartTime > 0 {
+                gpu.append((command.gpuEndTime - command.gpuStartTime) * 1000)
+            }
+        }
+        for (label, values) in [("layout_to_gpu", full), ("redraw", redraw), ("prepared", replay), ("gpu_rgba", gpu)] {
+            let sorted = values.sorted()
+            if sorted.isEmpty {
+                print("MVG book \(label) unavailable")
+                continue
+            }
+            print("MVG book \(label) n=\(sorted.count) p50_ms=\(sorted[(sorted.count - 1) / 2]) p95_ms=\(sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1])")
+        }
+        // Optional readback artifact. Keep PNG encoding outside all timing intervals.
+        if let filename = ProcessInfo.processInfo.environment["MVG_BOOK_PNG"] {
+            XCTAssertEqual(tile.texture.pixelFormat, .bgra8Unorm)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+            let provider = try XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData))
+            let info = CGBitmapInfo.byteOrder32Little.union(.init(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
+            let image = try XCTUnwrap(CGImage(width: tile.texture.width, height: tile.texture.height,
+                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: tile.texture.width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info, provider: provider,
+                decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, image, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            print("MVG book PNG=\(url.path)")
+        }
     }
 }

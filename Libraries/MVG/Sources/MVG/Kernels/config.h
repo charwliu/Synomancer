@@ -48,16 +48,6 @@ constant float TILE_SCALE = 0.0625f;
 
 constant uint BLEND_STACK_SPLIT = 4u;
 
-// Radial gradient kinds
-constant uint RAD_GRAD_KIND_CIRCULAR = 1u;
-constant uint RAD_GRAD_KIND_STRIP = 2u;
-constant uint RAD_GRAD_KIND_FOCAL_ON_CIRCLE = 3u;
-constant uint RAD_GRAD_KIND_CONE = 4u;
-
-// Radial gradient flags
-constant uint RAD_GRAD_SWAPPED = 1u;
-
-
 constant float ONE_MINUS_ULP = 0.99999994;
 constant float ROBUST_EPSILON = 0.0000002;
 

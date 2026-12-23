@@ -76,7 +76,7 @@ extension RasterBrush {
 
     func validate() throws {
         func check(_ gradient: Gradient) throws {
-            var last: Float = 0
+            var last: Double = 0
             guard !gradient.stops.isEmpty else { throw MVGError.invalidResource }
             for stop in gradient.stops {
                 guard (last...1).contains(stop.offset), stop.color.validMVGColor

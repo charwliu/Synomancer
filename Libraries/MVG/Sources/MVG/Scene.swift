@@ -119,9 +119,12 @@ public struct RGBA: Sendable, Hashable {
 
 public struct Gradient: Sendable, Hashable {
     public struct Stop: Sendable, Hashable {
-        let offset: Float
+        let offset: Double
         let color: RGBA
         public init(_ offset: Float, _ color: RGBA) {
+            self.init(position: Double(offset), color)
+        }
+        init(position offset: Double, _ color: RGBA) {
             self.offset = offset
             self.color = color
         }

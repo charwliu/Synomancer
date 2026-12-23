@@ -1,3 +1,4 @@
+import enum GraphicsCore.ColorSpace
 import Foundation
 
 extension RGBA {
@@ -31,7 +32,7 @@ struct Encoding {
     private(set) var wide: Bool
     var colors: [SIMD4<Float>] = []
     var ramps: [UInt32] = []
-    // Per ramp: sample count, then (Float position, premultiplied working color).
+    // Count with residual flag, then (position, optional residual, premultiplied color).
     var knots: [UInt32] = []
     var rampStride: Int { wide ? 16 : 4 }
     var rampRows: Int { ramps.count / (512 * (rampStride / 4)) }
@@ -216,7 +217,9 @@ struct Encoding {
         else {
             throw VectorError.invalidPaint
         }
-        let conversion = try InputConversion(from: gradient.interpolation ?? .sRGB, to: wide ? .linearSRGB : .sRGB)
+        let space = gradient.interpolation ?? .sRGB
+        let working: ColorSpace = wide ? .linearSRGB : .sRGB
+        let conversion = try InputConversion(from: space, to: working)
         let premultiplied = gradient.interpolation != nil
         let id: UInt32
         if stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
@@ -230,31 +233,52 @@ struct Encoding {
             // Bit 31 distinguishes a scene word offset from a palette row.
             let base = knots.count
             id = 0x8000_0000 | UInt32(base) << 2 | gradient.extend.rawValue
+            // Preserve the side of a Float sample on which a Double stop falls.
+            let split = stops.contains { Double(Float($0.offset)) != $0.offset }
+            let colorWords = rampStride / 4
+            let stride = (split ? 2 : 1) + colorWords
+            let limit = 1 << 24
+            guard stops.count <= (limit - base - 1) / stride else { throw VectorError.capacityExceeded }
             knots.append(0)
+            // In working space the GPU already interpolates premultiplied endpoints.
+            // Clipping extended colors before interpolation would change packed output.
+            let direct = space == working && (wide || stops.allSatisfy {
+                $0.color.value.min() >= 0 && $0.color.value.max() <= 1
+            })
+            var converted = [SIMD4<Float>: Int]()
+            let reuseICC: Bool
+            if case .icc = space { reuseICC = true } else { reuseICC = false }
             for i in stops.indices {
                 if i.isMultiple(of: 128) { try Task.checkCancellation() }
                 let a = stops[i], b = stops[min(i + 1, stops.count - 1)]
                 let span = b.offset - a.offset
-                // Never share samples across an edge. Keep a local sampling
-                // floor for nonlinear conversions even on very short spans.
-                let steps = span > 0 && a.color != b.color ? max(32, Int(ceil(span * 511))) : 1
-                guard knots.count + steps * (1 + rampStride / 4) <= 1 << 24 else {
-                    throw VectorError.capacityExceeded
-                }
+                let affine = direct && (premultiplied || a.color.value.w == b.color.value.w)
+                let steps = !affine && span > 0 && a.color != b.color ? max(32, Int(ceil(span * 511))) : 1
+                guard knots.count + steps * stride <= limit else { throw VectorError.capacityExceeded }
                 for k in 0..<steps {
-                    let t = Float(k) / Float(steps)
+                    let t = Double(k) / Double(steps)
                     let x = a.offset + span * t
+                    let high = Float(x)
+                    let low = split ? Float(x - Double(high)) : 0
                     if k > 0 {
-                        // Interior offsets may round to the same Float in a tiny interval.
-                        let previous = Float(bitPattern: knots[knots.count - (1 + rampStride / 4)])
-                        if x <= previous || x >= b.offset { continue }
+                        let last = knots.count - stride
+                        let previous = Double(Float(bitPattern: knots[last])) +
+                            (split ? Double(Float(bitPattern: knots[last + 1])) : 0)
+                        let position = Double(high) + Double(low)
+                        if position <= previous || position >= b.offset { continue }
                     }
-                    knots.append(x.bitPattern)
-                    let sample = Self.interpolate(a.color.value, b.color.value, t, premultiplied: premultiplied)
-                    try Self.appendSample(sample, conversion: conversion, wide: wide, to: &knots)
+                    knots.append(high.bitPattern)
+                    if split { knots.append(low.bitPattern) }
+                    let sample = Self.interpolate(a.color.value, b.color.value, Float(t), premultiplied: premultiplied)
+                    if reuseICC, let start = converted[sample] {
+                        for j in 0..<colorWords { knots.append(knots[start + j]) }
+                    } else {
+                        if reuseICC && converted.count < 512 { converted[sample] = knots.count }
+                        try Self.appendSample(sample, conversion: conversion, wide: wide, to: &knots)
+                    }
                 }
             }
-            knots[base] = UInt32((knots.count - base - 1) / (1 + rampStride / 4))
+            knots[base] = UInt32((knots.count - base - 1) / stride) | (split ? 0x8000_0000 : 0)
         }
         rampIDs[gradient] = id
         return id
@@ -275,7 +299,7 @@ struct Encoding {
             draws.append(668)
             let focus = c + Point(g.focalOffset) * r
             let inner = Float(g.innerRatio) * r
-            guard focus.valid, inner >= 0, inner <= r, focus != c || inner < r else {
+            guard focus.valid, inner.isFinite, inner >= 0, focus != c || inner != r else {
                 throw VectorError.invalidPaint
             }
             data += [try ramp(g)] + focus.words + c.words + [inner.bitPattern, r.bitPattern]

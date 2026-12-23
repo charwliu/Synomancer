@@ -13,29 +13,6 @@ using namespace metal;
  * 3. 生成裁剪操作的输入数据，为后续的裁剪解析阶段做准备。
  */
 
-// --- 辅助函数 ---
-
-/**
- * @brief 将一个线段 (p0 -> p1) 转换为一个 2D 仿射变换矩阵。
- * @param p0 线段的起点。
- * @param p1 线段的终点。
- * @return 变换矩阵。
- */
-inline Transform from_poly2(float2 p0, float2 p1) {
-    return Transform{float4(p1.y - p0.y, p0.x - p1.x, p1.x - p0.x, p1.y - p0.y), float2(p0.x, p0.y)};
-}
-
-/**
- * @brief 计算一个变换矩阵，该矩阵能将任意线段 (p0 -> p1) 映射到单位线段 ((0,0) -> (1,0))。
- * @details 这在处理径向渐变时非常有用，可以将复杂的几何问题标准化到单位空间中解决。
- * @param p0 线段的起点。
- * @param p1 线段的终点。
- * @return 变换矩阵。
- */
-inline Transform two_point_to_unit_line(float2 p0, float2 p1) {
-    return transform_mul(from_poly2(float2(0.0), float2(1.0, 0.0)), transform_inverse(from_poly2(p0, p1)));
-}
-
 /// @brief 工作组的大小，即一个线程组中的线程数量。
 constant uint WG_SIZE = 256u;
 
@@ -179,73 +156,22 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
             }
             case DRAWTAG_FILL_RAD_GRADIENT:
             {
-                constexpr auto GRADIENT_EPSILON = 1.0f / (1u << 12u);
                 info[di] = draw_flags;
-                auto p0 = as_type<float2>(uint2(scene[dd + 1u], scene[dd + 2u]));
-                auto p1 = as_type<float2>(uint2(scene[dd + 3u], scene[dd + 4u]));
-                auto r0 = as_type<float>(scene[dd + 5u]);
-                auto r1 = as_type<float>(scene[dd + 6u]);
-                Transform user_to_gradient = transform_inverse(transform);
-                auto xform = Transform{};
-                auto focal_x = 0.0f;
-                auto radius = 0.0f;
-                auto kind = 0u;
-                auto flags = 0u;
-                if (all(p0 == p1)) {
-                    // Concentric circles have an exact distance parameter.
-                    // Perturbing the focus shifts narrow rings and hard stops.
-                    kind = RAD_GRAD_KIND_CIRCULAR;
-                    float scale = 1.0f / (r1 - r0);
-                    xform = Transform{user_to_gradient.matrx * scale,
-                                      (user_to_gradient.translate - p0) * scale};
-                    focal_x = -r0 * scale;
-                } else if (abs(r0 - r1) <= GRADIENT_EPSILON) {
-                    kind = RAD_GRAD_KIND_STRIP;
-                    float scaled = r0 / distance(p0, p1);
-                    xform = transform_mul(two_point_to_unit_line(p0, p1), user_to_gradient);
-                    radius = scaled * scaled;
-                } else {
-                    kind = RAD_GRAD_KIND_CONE;
-                    if (r1 == 0.0f) {
-                        flags |= RAD_GRAD_SWAPPED;
-                        auto tmp_p = p0;
-                        p0 = p1;
-                        p1 = tmp_p;
-                        auto tmp_r = r0;
-                        r0 = r1;
-                        r1 = tmp_r;
-                    }
-
-                    focal_x = r0 / (r0 - r1);
-                    float2 cf = (1.0f - focal_x) * p0 + focal_x * p1;
-                    radius = r1 / (distance(cf, p1));
-
-                    auto user_to_unit_line = transform_mul(two_point_to_unit_line(cf, p1), user_to_gradient);
-                    auto user_to_scaled = user_to_unit_line;
-                    if (abs(radius - 1.0f) <= GRADIENT_EPSILON) {
-                        kind = RAD_GRAD_KIND_FOCAL_ON_CIRCLE;
-                        float scale = 0.5f * abs(1.0f - focal_x);
-                        user_to_scaled =
-                            transform_mul(Transform{float4(scale, 0.0f, 0.0f, scale), float2(0.0f)}, user_to_unit_line);
-                    } else {
-                        float a = (radius * radius) - 1.0f;
-                        float scale_ratio = abs(1.0f - focal_x) / a;
-                        float scale_x = radius * scale_ratio;
-                        float scale_y = sqrt(abs(a)) * scale_ratio;
-                        user_to_scaled = transform_mul(Transform{float4(scale_x, 0.0f, 0.0f, scale_y), float2(0.0f)},
-                                                       user_to_unit_line);
-                    }
-                    xform = user_to_scaled;
-                }
-                info[di + 1u] = as_type<uint>(xform.matrx.x);
-                info[di + 2u] = as_type<uint>(xform.matrx.y);
-                info[di + 3u] = as_type<uint>(xform.matrx.z);
-                info[di + 4u] = as_type<uint>(xform.matrx.w);
-                info[di + 5u] = as_type<uint>(xform.translate.x);
-                info[di + 6u] = as_type<uint>(xform.translate.y);
-                info[di + 7u] = as_type<uint>(focal_x);
-                info[di + 8u] = as_type<uint>(radius);
-                info[di + 9u] = as_type<uint>((flags << 3u) | kind);
+                float2 p0 = as_type<float2>(uint2(scene[dd + 1u], scene[dd + 2u]));
+                float2 p1 = as_type<float2>(uint2(scene[dd + 3u], scene[dd + 4u]));
+                float r0 = as_type<float>(scene[dd + 5u]);
+                float r1 = as_type<float>(scene[dd + 6u]);
+                Transform inv = transform_inverse(transform);
+                // Work relative to the first center in units of the final radius.
+                float4 m = inv.matrx / r1;
+                float2 shift = (inv.translate - p0) / r1;
+                float2 delta = (p1 - p0) / r1;
+                for (uint k = 0; k < 4; ++k) info[di + 1u + k] = as_type<uint>(m[k]);
+                info[di + 5u] = as_type<uint>(shift.x);
+                info[di + 6u] = as_type<uint>(shift.y);
+                info[di + 7u] = as_type<uint>(delta.x);
+                info[di + 8u] = as_type<uint>(delta.y);
+                info[di + 9u] = as_type<uint>(r0 / r1);
                 break;
             }
             case DRAWTAG_FILL_SWEEP_GRADIENT:
