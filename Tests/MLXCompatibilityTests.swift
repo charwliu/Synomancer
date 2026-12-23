@@ -30,18 +30,21 @@ struct MLXCompatibilityTests {
             precondition(abs(attended - expected).max().item(Float.self) < 1e-3)
         }
 
-        let layer = SwitchLinear(
-            inputDims: 64, outputDims: 4, numExperts: 2,
-            weight: arange(512).asType(.float32).reshaped(2, 4, 64) / 512)
+        let weights = arange(512).asType(.float32).reshaped(2, 4, 64) / 512
         let x = ones([1, 64])
         let indices = MLXArray([0, 1])
-        let reference = layer(x, indices)
-        let quantized = layer.toQuantized(groupSize: 64, bits: 4, mode: .affine) as! QuantizedSwitchLinear
-        precondition(quantized.mode == .affine && quantized.biases != nil)
-        precondition(abs(reference - quantized(x, indices)).max().item(Float.self) < 1)
-        let symmetric = layer.toQuantized(groupSize: 32, bits: 4, mode: .mxfp4) as! QuantizedSwitchLinear
-        precondition(symmetric.biases == nil)
-        precondition(abs(reference - symmetric(x, indices)).max().item(Float.self) < 8)
+        let reference = MLX.gatherMM(x, weights.swappedAxes(-1, -2), rhsIndices: indices)
+        func checkExperts(_ mode: QuantizationMode, groupSize: Int, tolerance: Float) {
+            let (packed, scales, biases) = MLX.quantized(
+                weights, groupSize: groupSize, bits: 4, mode: mode)
+            precondition((biases != nil) == (mode == .affine))
+            let result = MLX.gatherQuantizedMM(
+                x, packed, scales: scales, biases: biases, rhsIndices: indices,
+                transpose: true, groupSize: groupSize, bits: 4, mode: mode)
+            precondition(abs(reference - result).max().item(Float.self) < tolerance)
+        }
+        checkExperts(.affine, groupSize: 64, tolerance: 1)
+        checkExperts(.mxfp4, groupSize: 32, tolerance: 8)
         Stream.defaultStream(.gpu).synchronize()
         print("MLX GPU regressions passed: integer/float/complex sorting, normalization, masked attention and affine/MXFP4 experts")
     }

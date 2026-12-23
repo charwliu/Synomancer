@@ -10,9 +10,8 @@ Synomancer 的 Xcode 构建使用 `ml-explore/mlx-swift-lm` 的 Qwen4 支持分�
 - 使用产品：`MLXLLM`、`MLXVLM`、`MLXLMCommon`
 - 底层 `mlx-swift`：`0.33.1`
 
-旧 `Libraries/MLXLLM`、`Libraries/MLXVLM`、`Libraries/MLXLMCommon` 是历史源码，
-已从 App 的 package references 中移除，不参与 App 编译。升级及模型架构修复应以
-上游 SPM 依赖为准，不要再修改这些旧文件来改变 App 的行为。
+旧版 MLXEmbedders、MLXLLM、MLXVLM 和 MLXLMCommon 的本地源码副本已移除。
+iPad 语音功能继续通过 Qwen3ASR 包使用 mlx-swift。
 
 ## 本地适配
 

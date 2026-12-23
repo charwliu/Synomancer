@@ -21,7 +21,6 @@ subprocess.run([
     '-I', str(mlx / 'Cmlx/mlx-c'),
     '-I', str(args.source_packages / 'checkouts/swift-numerics/Sources/_NumericsShims/include'),
     '-Xcc', '-fmodule-map-file=' + str(maps / 'cLogSupport.modulemap'),
-    str(root / 'Libraries/MLXLLM/Sources/MLXLLM/SwitchLayers.swift'),
     str(root / 'Tests/MLXCompatibilityTests.swift'),
     *[str(products / (name + '.o')) for name in objects],
     '-lc++', '-framework', 'Accelerate', '-framework', 'Metal', '-framework', 'Foundation',
