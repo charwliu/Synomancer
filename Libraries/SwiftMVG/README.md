@@ -6,7 +6,28 @@ MVG 代表 Metal Vector Graphics。
 
 [V1 绘制与渲染接口设计](DESIGN.md) 已冻结绘制列表、异步 Metal 瓦片渲染和 MVGText 的源代码契约，并列出 SVG、PDF 和 EPUB 的接入计划。下文示例使用当前已实现的接口。
 
-## 绘制示例
+## 记录和整页重放
+
+```swift
+import SwiftMVG
+import CoreGraphics
+
+func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -> RenderedTile {
+    let recorder = try MVGRecorder(bounds: CGRect(x: 0, y: 0, width: 200, height: 100),
+                                   resources: resources)
+    try recorder.fill([.move(.init(12, 12)), .line(.init(180, 12)),
+                       .line(.init(96, 88)), .close], paint: .solid(.black), rule: .nonZero)
+    let list = try recorder.finish()
+    let canvas = PixelRect(x: 0, y: 0, width: 400, height: 200)
+    let options = RenderOptions(canvas: canvas, pageToPixels: .init(scaleX: 2, y: 2),
+                                region: canvas, background: .white)
+    return try await renderer.render(list, options: options)
+}
+```
+
+创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页入口自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。局部请求、外部命令缓冲区及字体提取属于后续阶段，详见[设计说明](DESIGN.md)。
+
+## 同步绘制示例
 
 ```swift
 import SwiftMVG
@@ -23,7 +44,7 @@ let image = try VectorRenderer.snapshot(texture)
 
 坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:font:)` 获取单行 Core Text 轮廓，以基线为原点，不包含位图字形。SVG 接口只读写路径 d 属性，测试中的 XML 读取器仅用于样例。
 
-首次创建渲染器会编译包内的 Metal 源码。每个串行绘制上下文复用一个渲染器，避免反复创建。当前绘制同步等待 GPU 完成，建议在后台执行。输出纹理独立持有，`releaseResources()` 可清理临时缓冲区和渐变纹理。
+首次创建渲染器会编译包内的 Metal 源码。每个串行绘制上下文复用一个渲染器，避免反复创建。VectorRenderer 同步等待 GPU 完成，建议在后台执行。输出纹理独立持有，`releaseResources()` 可清理临时缓冲区和渐变纹理。
 
 ## 抗锯齿
 

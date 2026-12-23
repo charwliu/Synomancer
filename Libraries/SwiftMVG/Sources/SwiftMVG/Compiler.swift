@@ -1,0 +1,81 @@
+import CoreGraphics
+import Foundation
+
+struct GlyphKey: Hashable {
+    let font: FontID
+    let glyph: UInt32
+}
+
+func resolveOutlines(_ commands: [Command], resources: any MVGResources) throws -> [GlyphKey: Geometry64] {
+    var outlines = [GlyphKey: Geometry64]()
+    var seen = Set<GlyphKey>()
+    for case .text(let run, _, _) in commands {
+        for glyph in run.glyphs {
+            try Task.checkCancellation()
+            let key = GlyphKey(font: run.font, glyph: glyph)
+            if seen.insert(key).inserted,
+               let outline = try resources.outline(font: key.font, glyph: glyph) {
+                outlines[key] = try Geometry64(outline)
+            }
+        }
+    }
+    return outlines
+}
+
+/// Compiled sublists retain their own resource domains. Repeated placements
+/// share the same plan without flattening a potentially exponential tree.
+final class PagePlan: Sendable {
+    let bounds: CGRect
+    let recording: Recording
+    let children: [UUID: PagePlan]
+    let outlines: [GlyphKey: Geometry64]
+
+    init(list: DisplayList, recording: Recording, children: [UUID: PagePlan],
+         outlines: [GlyphKey: Geometry64]) {
+        self.bounds = list.bounds
+        self.recording = recording
+        self.children = children
+        self.outlines = outlines
+    }
+}
+
+struct Compiler {
+    private var cache: [UUID: PagePlan] = [:]
+    private var recent: [UUID] = []
+    private(set) var compilationCount = 0
+
+    mutating func compile(_ list: DisplayList) throws -> CompiledScene {
+        var local = [UUID: PagePlan]()
+        var visiting = Set<UUID>()
+        let plan = try build(list, local: &local, visiting: &visiting)
+        return CompiledScene(listID: list.id, bounds: list.bounds, storage: plan)
+    }
+
+    private mutating func build(_ list: DisplayList, local: inout [UUID: PagePlan],
+                                visiting: inout Set<UUID>) throws -> PagePlan {
+        try Task.checkCancellation()
+        if let plan = local[list.id] { return plan }
+        if let plan = cache[list.id] {
+            recent.removeAll { $0 == list.id }
+            recent.append(list.id)
+            local[list.id] = plan
+            return plan
+        }
+        guard let recording = list.storage as? Recording, visiting.insert(list.id).inserted
+        else { throw MVGError.invalidResource }
+        defer { visiting.remove(list.id) }
+        var children = [UUID: PagePlan]()
+        let outlines = try recording.legacyOutlines ?? resolveOutlines(recording.commands, resources: recording.resources)
+        for case .child(let child, _, _, _) in recording.commands {
+            children[child.id] = try build(child, local: &local, visiting: &visiting)
+        }
+        try Task.checkCancellation()
+        let plan = PagePlan(list: list, recording: recording, children: children, outlines: outlines)
+        local[list.id] = plan
+        compilationCount += 1
+        if recent.count >= 16 { cache.removeValue(forKey: recent.removeFirst()) }
+        cache[list.id] = plan
+        recent.append(list.id)
+        return plan
+    }
+}

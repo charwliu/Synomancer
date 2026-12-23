@@ -100,18 +100,31 @@ def verify(folder, sdk, target):
     module("EBookSystemRenderer", system)
     compile_swift("-parse-as-library", "-typecheck", "-D", "CHECK_SYSTEM", client)
 
-    # Combine existing value types with future declarations. No kernels run here.
+    # Check the real package surface first. No kernels run here.
     host = folder / "Host.swift"
-    mvg = "\n".join(declarations("SwiftMVG", host)).replace("import SwiftMVG\n", "")
-    mvg += "\nextension Bundle { static var module: Bundle { .main } }\n"
+    blocks = declarations("SwiftMVG", host)
+    implemented, boundary, pending = blocks[4].partition("public struct PreparedScene:")
+    contract = "\n".join([*blocks[:4], implemented]).replace("import SwiftMVG\n", "")
+    actual = LIBRARIES / "SwiftMVG/Sources/SwiftMVG/Contracts.swift"
+    if not boundary or actual.read_text(encoding="utf-8").strip() != contract.strip():
+        raise ValueError("SwiftMVG phase one declarations differ from V1")
+    bundle = "import Foundation\nextension Bundle { static var module: Bundle { .main } }\n"
     sources = sorted((LIBRARIES / "SwiftMVG/Sources/SwiftMVG").glob("*.swift"))
-    module("SwiftMVG", mvg, sources)
+    module("SwiftMVG", bundle, sources)
+    readme = (LIBRARIES / "SwiftMVG/README.md").read_text(encoding="utf-8")
+    example = folder / "WholePage.swift"
+    example.write_text(next(code for code in re.findall(r"^```swift\n(.*?)^```$", readme, re.M | re.S)
+                            if "func drawPage(" in code), encoding="utf-8")
+    compile_swift("-parse-as-library", "-typecheck", example)
     resources = ROOT / "Tests" / "SwiftMVGResourceTests.swift"
     compile_swift("-parse-as-library", "-typecheck", resources)
     if sdk == "macosx":
         compile_swift("-parse-as-library", resources, "-L", ".", "-lSwiftMVG", "-o", "resources")
         subprocess.run([folder / "resources"], cwd=folder, check=True)
 
+    # Only the later phases still need declarations supplied by the design.
+    pending_api = "import Metal\n" + "\n".join([boundary + pending, *blocks[5:]])
+    module("SwiftMVG", bundle + pending_api, sources)
     # Refer to the initializer itself, so failures cannot be due to missing arguments.
     opaque = ["DisplayList", "CompiledScene", "PreparedScene", "RenderedTile", "EncodedRender"]
     probe = folder / "Construction.swift"

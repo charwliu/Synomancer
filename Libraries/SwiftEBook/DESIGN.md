@@ -6,7 +6,7 @@
 
 **交付状态**　[独立包](Package.swift) 已实现第 2 节从 EBookError 到 PublicationSource 的基础声明和 EPUB、Kindle 底层解析。第二阶段已迁入 Kindle 章节重建、共享标记、原文映射、CSS、章节组装与缓存。第三阶段已迁入 EBookLayout。第四阶段已拆分系统绘制和渲染协调，接入 Mac 与 iPad 阅读器。Reader 通过过渡接口完成打开分发、视图呈现和交互，其余冻结接口按第 5 节逐步实现。首版覆盖现有无保护内容，受保护书籍返回 protectedBook。KFX、PDF 和 DRM 处理不在范围内。
 
-**SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。本轮通过独立细化协议补充双后端共享输入。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 提供 Scene 和 VectorRenderer，尚不能直接运行本文的 V1 适配器。
+**SwiftMVG 结论**　[SwiftMVG V1](../SwiftMVG/DESIGN.md) 足以描述普通正文的已定位字形、图片、裁剪和分层重放。复杂 SVG 效果、实际字体资源对接、跨章交互和动态图层仍需适配或保留原路径。本轮通过独立细化协议补充双后端共享输入。当前 [SwiftMVG 产品](../SwiftMVG/README.md) 已提供 MVGRecorder、DisplayList 和整页 MVGRenderer。EBookMVGRenderer 接入仍需实际字体桥、共享片段载荷和后续提交能力。
 
 ## 1. 包与依赖方向
 

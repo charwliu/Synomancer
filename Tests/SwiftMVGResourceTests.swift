@@ -1,7 +1,13 @@
-// External client of the frozen declarations. No Metal device or kernels required.
+// External client of the implemented V1 subset. No Metal device or kernels required.
 import CoreGraphics
 import Foundation
 import SwiftMVG
+
+private func renderPage(_ list: DisplayList, options: RenderOptions) async throws -> RenderedTile {
+    let renderer: any MVGRendering = try MVGRenderer()
+    _ = try await renderer.compile(list)
+    return try await renderer.render(list, options: options)
+}
 
 private struct Frozen: MVGResourceSnapshot {
     let scopeID: UUID
@@ -44,6 +50,11 @@ enum ResourceChecks {
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
         let frozen = Frozen(scopeID: scope, references: use, pixel: context.makeImage()!)
+        let page = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let recorder: any MVGRecording = try MVGRecorder(bounds: page, resources: frozen)
+        try recorder.drawImage(id, in: page)
+        let list = try recorder.finish()
+        precondition(list.bounds == page && list.commandCount == 1)
         var source: Source? = Source(scopeID: scope, frozen: frozen)
         weak let weakSource = source
         let snapshot = try source!.checkedSnapshot(for: use)

@@ -1,0 +1,212 @@
+import CoreGraphics
+import Foundation
+
+struct GraphicsState: Sendable {
+    var transform = Matrix64.identity
+    var fill: Float = 1
+    var stroke: Float = 1
+    var blend = Blend.normal
+    var clips = 0
+}
+
+enum Command: Sendable {
+    case shape(Geometry64, Brush, FillRule, Stroke64?, GraphicsState)
+    case image(ImageID, CGRect, GraphicsState)
+    case text(GlyphRun, Brush, GraphicsState)
+    case child(DisplayList, Matrix64, Float, Blend)
+    case clip(Geometry64, Matrix64, FillRule, Float, Blend)
+    case end
+}
+
+struct Recording: Sendable {
+    let commands: [Command]
+    let resources: any MVGResources
+    let images: [ImageID: CGImage]
+    let legacyOutlines: [GlyphKey: Geometry64]?
+    let depth: Int
+}
+
+/// A task-local builder. No mutable recording state escapes finish().
+public final class MVGRecorder: MVGRecording {
+    private let bounds: CGRect
+    private let resources: any MVGResources
+    private var state = GraphicsState()
+    private var stack: [(saved: GraphicsState, layer: Bool)] = []
+    private var commands: [Command] = []
+    private var sealed = false
+    private var freezing = false
+    private var depth = 1
+    public var transform: Matrix64 { state.transform }
+
+    public init(bounds: CGRect, resources: any MVGResources) throws {
+        guard bounds.validMVGRect else { throw MVGError.invalidGeometry }
+        self.bounds = bounds
+        self.resources = resources
+    }
+
+    private func writable() throws {
+        if sealed || freezing { throw MVGError.invalidState }
+    }
+
+    private func validateOpacity(_ value: Float) throws {
+        guard (0...1).contains(value) else { throw MVGError.invalidState }
+    }
+
+    public func save() throws {
+        try writable()
+        stack.append((state, false))
+    }
+
+    private func pop(layer: Bool) throws {
+        try writable()
+        guard let entry = stack.last, entry.layer == layer else { throw MVGError.invalidState }
+        for _ in entry.saved.clips..<state.clips { commands.append(.end) }
+        state = entry.saved
+        stack.removeLast()
+    }
+
+    public func restore() throws { try pop(layer: false) }
+    public func endLayer() throws { try pop(layer: true) }
+
+    public func concat(_ matrix: Matrix64) throws {
+        try writable()
+        state.transform = try transform.compose(matrix.checked()).checked()
+    }
+
+    public func setFillOpacity(_ value: Float) throws {
+        try writable()
+        try validateOpacity(value)
+        state.fill = value
+    }
+
+    public func setStrokeOpacity(_ value: Float) throws {
+        try writable()
+        try validateOpacity(value)
+        state.stroke = value
+    }
+
+    public func setBlend(_ mode: Blend) throws {
+        try writable()
+        guard mode != .clip else { throw MVGError.invalidState }
+        state.blend = mode
+    }
+
+    public func clip(_ path: Path64, rule: FillRule) throws {
+        try writable()
+        commands.append(.clip(try Geometry64(path), transform, rule, 1, .clip))
+        state.clips += 1
+    }
+
+    public func beginLayer(_ options: LayerOptions) throws {
+        try writable()
+        try validateOpacity(options.opacity)
+        guard options.blend != .clip else { throw MVGError.invalidState }
+        guard options.bounds?.validMVGRect ?? true else { throw MVGError.invalidGeometry }
+        guard options.isolated, !options.knockout, options.mask == nil, options.space == .sRGB
+        else { throw MVGError.unsupportedFeature }
+        let shape = try Geometry64((options.bounds ?? bounds).mvgPath)
+        stack.append((state, true))
+        commands.append(.clip(shape, options.bounds == nil ? .identity : transform, .nonZero,
+                              options.opacity * state.fill, options.blend))
+        state.clips += 1
+        state.fill = 1
+        state.stroke = 1
+        state.blend = .normal
+    }
+
+    public func fill(_ path: Path64, paint: Brush, rule: FillRule) throws {
+        try writable()
+        try paint.validate()
+        commands.append(.shape(try Geometry64(path), paint, rule, nil, state))
+    }
+
+    public func stroke(_ path: Path64, paint: Brush, style: Stroke64) throws {
+        try writable()
+        try style.validate()
+        try paint.validate()
+        commands.append(.shape(try Geometry64(path), paint, .nonZero, style, state))
+    }
+
+    public func drawImage(_ image: ImageID, in rect: CGRect) throws {
+        try writable()
+        guard rect.validMVGRect else { throw MVGError.invalidGeometry }
+        commands.append(.image(image, rect, state))
+    }
+
+    public func drawGlyphs(_ run: GlyphRun, paint: Brush) throws {
+        try writable()
+        try paint.validate()
+        guard run.fontSize.isFinite, run.fontSize > 0, run.glyphs.count == run.positions.count,
+              run.glyphs.count == run.advances.count, run.positions.allSatisfy(\.finitePoint),
+              run.advances.allSatisfy(\.finitePoint),
+              run.glyphTransforms.map({ $0.count == run.glyphs.count }) ?? true
+        else { throw MVGError.invalidGeometry }
+        _ = try run.runToUser.checked()
+        for matrix in run.glyphTransforms ?? [] { _ = try matrix.checked() }
+        switch run.drawingMode {
+        case .fill: break
+        case .stroke(let style): try style.validate()
+        case .fillAndStroke(let brush, let style): try brush.validate(); try style.validate()
+        }
+        commands.append(.text(run, paint, state))
+    }
+
+    public func draw(_ child: DisplayList, transform matrix: Matrix64, opacity: Float) throws {
+        try writable()
+        try validateOpacity(opacity)
+        guard let recording = child.storage as? Recording else { throw MVGError.invalidResource }
+        guard recording.depth < 64 else { throw MVGError.capacityExceeded }
+        let placement = try transform.compose(matrix.checked()).checked()
+        commands.append(.child(child, placement, opacity * state.fill, state.blend))
+        depth = max(depth, recording.depth + 1)
+    }
+
+    public func finish() throws -> DisplayList {
+        try writable()
+        guard stack.isEmpty else { throw MVGError.invalidState }
+        try Task.checkCancellation()
+        freezing = true
+        defer { freezing = false }
+        var images = Set<ImageID>()
+        var fonts = Set<FontID>()
+        func collect(_ brush: Brush) {
+            if case .image(let id, _, _) = brush { images.insert(id) }
+        }
+        for command in commands {
+            try Task.checkCancellation()
+            switch command {
+            case .image(let id, _, _): images.insert(id)
+            case .shape(_, let paint, _, _, _): collect(paint)
+            case .text(let run, let paint, _):
+                fonts.insert(run.font)
+                collect(paint)
+                if case .fillAndStroke(let stroke, _) = run.drawingMode { collect(stroke) }
+            default: break
+            }
+        }
+        let use = MVGResourceUse(images: images, fonts: fonts)
+        let snapshot: any MVGResources
+        var legacyOutlines: [GlyphKey: Geometry64]?
+        if let provider = resources as? any MVGResourceFreezing {
+            snapshot = try provider.checkedSnapshot(for: use)
+        } else {
+            // The original protocol requires an immutable, self-contained provider.
+            snapshot = resources
+            // Without a manifest, resolve each glyph now to validate its font ID.
+            // A nil outline may still be a valid bitmap-only glyph.
+            legacyOutlines = try resolveOutlines(commands, resources: resources)
+        }
+        var resolved = [ImageID: CGImage]()
+        for id in images {
+            try Task.checkCancellation()
+            resolved[id] = try snapshot.image(id)
+        }
+        var output = commands
+        for _ in 0..<state.clips { output.append(.end) }
+        let recording = Recording(commands: output, resources: snapshot, images: resolved,
+                                  legacyOutlines: legacyOutlines, depth: depth)
+        try Task.checkCancellation()
+        sealed = true
+        return DisplayList(id: UUID(), bounds: bounds, commandCount: commands.count, storage: recording)
+    }
+}

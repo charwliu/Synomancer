@@ -1,12 +1,12 @@
 # SwiftMVG V1 绘制与渲染接口设计
 
-**状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一至三阶段尚待按契约实现，尚未切换 PDF 或 EPUB 阅读路径。
+**状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一阶段已实现整页记录、编译与 Metal 重放。第二、三阶段的瓦片、外部提交与字体桥接仍待实现，PDF 和电子书阅读路径保持原状。
 
 **版本边界**　第 2 至 5 节及第 7 节的 Swift 声明、坐标与文字语义、资源所有权、错误与提交规则构成 V1。第 6 节是宿主适配示例。内部存储、Target 拆分、性能调优参数、第四至七阶段的格式功能和应用策略允许独立演进。破坏调用方或协议实现方兼容性的改动需要新的主版本和迁移说明。新增可选能力使用独立细化协议或带默认实现的扩展。
 
 **冻结验证**　保留既有声明，新增资源冻结与预算准入契约。第 7 节的 CoreTextFontBridge 可与资源冻结协议组合。使用 Swift 6 为 arm64 macOS 14 和 iOS 17 编译声明模块，外部客户端核对字体提取与记录器共享资源、宿主页面快照及 compile、prepare、encode 的调用。两端均拒绝外部直接构造 DisplayList、CompiledScene、PreparedScene、RenderedTile 和 EncodedRender。第 9 节的渲染与性能验收随实现分阶段执行。
 
-**本轮冻结复核**　运行 [跨模块校验](../../Tests/verify-swiftebook-v1.py) 编译设计声明与现有基础类型，另在 Mac 执行[资源与预算测试](../../Tests/SwiftMVGResourceTests.swift)。新增接口均独立于原协议的必选成员。合成提供者验证作用域、清单与生命周期，准入函数验证数值边界。实际记录器、调度队列及 GPU 租约仍按第 9 节验收。
+**本轮冻结复核**　运行 [跨模块校验](../../Tests/verify-swiftebook-v1.py) 先单独编译第一阶段包源码，再补入后续阶段声明检查跨模块客户端。另在 Mac 执行[资源与预算测试](../../Tests/SwiftMVGResourceTests.swift)。新增接口均独立于原协议的必选成员。合成提供者验证作用域、清单与生命周期，准入函数验证数值边界。记录器和整页路径由包测试覆盖。调度队列及多帧 GPU 租约仍按第 9 节验收。
 
 **接口文本基线**　按文档顺序提取第 2 至 5 节及第 7 节的九个 Swift 代码块，去掉围栏，保留各块末尾换行，以单个 LF 连接。UTF-8、LF 文本的 SHA-256 为 `2ef5c883d0210050f86a69b28558bbced976c82bcfe993de3e7e91ab50cf3c80`。文本变化时需复核兼容性，示例内部存储方式不属于公开接口。
 
@@ -428,6 +428,14 @@ public protocol MVGRendering: Sendable {
 ```
 
 新增 MVGRenderer 实现此协议。render 内部按列表身份复用 compile 的结果，首次并发请求合并编译。第一阶段可以顺序重放编译结果，第二阶段才要求索引加速。第一阶段只接收整页请求，局部请求返回 unsupportedFeature。可用独立串行执行器桥接旧的同步 VectorRenderer，禁止在主线程或共享协作线程池中阻塞等待 GPU。第二阶段保持同一签名并支持局部请求。整页与瓦片共用 render，避免再引入一组独立的缩放和裁剪参数。
+
+### 第一阶段实现与限制
+
+- [Contracts](Sources/SwiftMVG/Contracts.swift) 收录冻结的记录、整页请求和预算声明。[Recorder](Sources/SwiftMVG/Recorder.swift) 在写入前校验状态、样式和几何，保存调用时的矩阵和裁剪次序。子列表只引用已封存结果，嵌套上限为 64 层。资源提供者实现冻结协议时以清单取得独立快照，否则必须自行保证资源不可变并可长期读取。直接图像在封存时解析，位图字形按输出倍率请求。
+- [Compiler](Sources/SwiftMVG/Compiler.swift) 以列表 UUID 缓存最近 16 个编译入口，父计划强持有子计划。嵌套放置共享资源与字形轮廓，每次重放独立应用父矩阵。并发请求通过同一渲染器的串行执行器复用编译结果。此处按条目淘汰，尚未提供第二阶段的字节硬预算。
+- [PageReplay](Sources/SwiftMVG/PageReplay.swift) 以双精度组合变换并在可见性判断后局部化，之后才生成旧内核的 Float 输入。普通填充与裁剪直接使用像素坐标，描边和渐变保留局部线性变换。整页重放复用原计算内核，受单批资源上限约束。路径使用 MSAA 时，连续普通混合文字先合并为面积覆盖层，遇到非文字操作或裁剪边界即合成。每个独立文字层占用一个整页纹理槽。
+- [PageRenderer](Sources/SwiftMVG/PageRenderer.swift) 使用专用串行执行器。取消时已经提交的 GPU 工作仍会安全结束，完成检查通过且任务没有取消才返回结果。输出纹理由 RenderedTile 保留。带图案的描边、非纯色单色位图着色、MSAA 下的非普通文字混合、强制图集或无抗锯齿文字会明确返回 unsupportedFeature。
+- [整页回归](Tests/SwiftMVGTests/WholePageTests.swift) 覆盖大坐标的像素对照、裁剪、图层透明度、跨作用域图片、资源释放、冻结重试、文字定位、动态高亮复用、取消与绑定。Mac 与 iPad 模拟器分别执行 27 项包测试，包含原始 tiger.svg 的旧入口回归。尚未测量真机性能或第 9 节的瓦片和多帧指标。
 
 ## 4. 第二阶段 · 空间索引和局部重放
 
