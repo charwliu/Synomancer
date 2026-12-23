@@ -16,9 +16,6 @@
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
 		B4D780AD9300000000000003 /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000002 /* BookCompression */; };
 		B4D780AD9300000000000005 /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* SwiftEBook */; };
-		D2FBEAC03100000000000005 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03100000000000004 /* SwiftMath */; };
-		D2FBEAC03200000000000005 /* SwiftMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03200000000000004 /* SwiftMarkdown */; };
-		D2FBEAC03300000000000005 /* SwiftPDF in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03300000000000004 /* SwiftPDF */; };
 		B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9400000000000004 /* EBookSystemRenderer */; };
 		B4D780AD9500000000000005 /* EBookRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9500000000000004 /* EBookRenderer */; };
 		BC0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */; };
@@ -29,6 +26,9 @@
 		CD0000000000000000000005 /* Applications/Synomancer/Services/CodeReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */; };
 		CD0000000000000000000006 /* Tools/CodeCheckService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */; };
 		CD0000000000000000000008 /* CodeCheckService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000007 /* CodeCheckService.xpc */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		D2FBEAC03100000000000005 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03100000000000004 /* SwiftMath */; };
+		D2FBEAC03200000000000005 /* SwiftMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03200000000000004 /* SwiftMarkdown */; };
+		D2FBEAC03300000000000005 /* SwiftPDF in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03300000000000004 /* SwiftPDF */; };
 		F44100000000000000000001 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = F44100000000000000000002 /* CryptoExtras */; };
 		ADAD0000000000000000001C /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001B /* SwiftEBook */; };
 		ADAD00000000000000000022 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000021 /* SwiftMath */; };
@@ -121,43 +121,43 @@
 
 /* Begin PBXFileReference section */
 		01198B852C92A5E600BA8CA3 /* Synomancer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Synomancer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		01ACBA6330DAA46E00120B45 /* DESIGN.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = DESIGN.md; sourceTree = "<group>"; };
 		01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Synomancer-Info.plist"; sourceTree = "<group>"; };
+		07A97297AC33B261D9E27FE9 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		0C30BC2E071A4073FE24FBA1 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		2789A97874FBA7D368B0840D /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		45EDB3A97575070AFEDF9DB8 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		487A24C4251299052384C411 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		62F63C703401EB7D345FAB87 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		638728DE38404736F19C16F7 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
+		6E081E0CA3C5C5F7748E4207 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		83B036999C80A3B3DF92E13B /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		8A6A038A2228451312B961AA /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		8D23B065BAED6E44686D0D32 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		8E1938E882F09FE9C5A55477 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		9B20D03AA0FFF1C1F624FAEE /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		9BE53A23ED1AAAE1D813C499 /* ResearchHTTP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ResearchHTTP.h; sourceTree = "<group>"; };
+		A60000000000000000000001 /* Project.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Project.xcconfig; path = Configurations/Project.xcconfig; sourceTree = SOURCE_ROOT; };
+		A60000000000000000000002 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = App.xcconfig; path = Configurations/App.xcconfig; sourceTree = SOURCE_ROOT; };
+		ABA3AEA7C89FF5E882E2EC43 /* SOURCE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SOURCE.md; sourceTree = "<group>"; };
+		B4D780AD9100000000000002 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		B4D780AD9100000000000003 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		B5F8A47475715BDC1E7C4932 /* SOURCE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SOURCE.md; sourceTree = "<group>"; };
 		BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Applications/Synomancer/Services/BookTeX.swift; sourceTree = SOURCE_ROOT; };
 		BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/BookTeXService/TeXRunner.swift; sourceTree = SOURCE_ROOT; };
 		BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/BookTeXService/Service.swift; sourceTree = SOURCE_ROOT; };
 		BC0000000000000000000007 /* BookTeXService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; path = BookTeXService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
+		C37E3D7C96716440030C894C /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		C9B0E0C1349642170A9C292B /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
 		CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Applications/Synomancer/Services/CodeReview.swift; sourceTree = SOURCE_ROOT; };
 		CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/CodeCheckService/Service.swift; sourceTree = SOURCE_ROOT; };
 		CD0000000000000000000007 /* CodeCheckService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; path = CodeCheckService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
-		A60000000000000000000001 /* Project.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Project.xcconfig; path = Configurations/Project.xcconfig; sourceTree = SOURCE_ROOT; };
-		A60000000000000000000002 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = App.xcconfig; path = Configurations/App.xcconfig; sourceTree = SOURCE_ROOT; };
-		01ACBA6330DAA46E00120B45 /* DESIGN.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = DESIGN.md; sourceTree = "<group>"; };
-		B4D780AD9100000000000002 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		B4D780AD9100000000000003 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
-		F13203EA2AE21AB9965C5DB9 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		45EDB3A97575070AFEDF9DB8 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		C9B0E0C1349642170A9C292B /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		F429E3CA9221AD71DD3159F0 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		2789A97874FBA7D368B0840D /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		0C30BC2E071A4073FE24FBA1 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
-		07A97297AC33B261D9E27FE9 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		8A6A038A2228451312B961AA /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
-		9B20D03AA0FFF1C1F624FAEE /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		F9FEEE050A30BD47DE6C9410 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
-		B5F8A47475715BDC1E7C4932 /* SOURCE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SOURCE.md; sourceTree = "<group>"; };
-		83B036999C80A3B3DF92E13B /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		C37E3D7C96716440030C894C /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
-		8D23B065BAED6E44686D0D32 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		ABA3AEA7C89FF5E882E2EC43 /* SOURCE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SOURCE.md; sourceTree = "<group>"; };
-		638728DE38404736F19C16F7 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
-		8E1938E882F09FE9C5A55477 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		DBFE0BBC9A4B9C9878DAE898 /* SOURCE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SOURCE.md; sourceTree = "<group>"; };
 		D7CF901C5FE1E8A86CDAC0D5 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
-		9BE53A23ED1AAAE1D813C499 /* ResearchHTTP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ResearchHTTP.h; sourceTree = "<group>"; };
-		F71E4D019E8255C4AC52C39C /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.module-map; path = module.modulemap; sourceTree = "<group>"; };
-		6E081E0CA3C5C5F7748E4207 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		62F63C703401EB7D345FAB87 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
-		487A24C4251299052384C411 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		DBFE0BBC9A4B9C9878DAE898 /* SOURCE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SOURCE.md; sourceTree = "<group>"; };
+		F13203EA2AE21AB9965C5DB9 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		F429E3CA9221AD71DD3159F0 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		F71E4D019E8255C4AC52C39C /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
+		F9FEEE050A30BD47DE6C9410 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		ADAD00000000000000000005 /* Synomancer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Synomancer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A70000000000000000000002 /* MyFilesProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyFilesProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A70000000000000000000003 /* MyFilesProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MyFilesProvider.swift; path = Extensions/MyFilesProvider/MyFilesProvider.swift; sourceTree = SOURCE_ROOT; };
@@ -219,33 +219,33 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		01198B862C92A5E600BA8CA3 /* Synomancer */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (018C6BBF2C9A6F6A0044DCE7 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ADAD0000000000000000000A /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Synomancer; sourceTree = "<group>"; };
-		B4D780AD9100000000000004 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		B4D780AD9100000000000005 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
-		3DF7E2DF1566F2D956785FE6 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		6D7137AC5263F4BA613AEF91 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
-		8E0B929B98B4A5098F95B6AD /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		55A01A5970B4C488329B65E8 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
-		B8EDA884AD14DB9FEB21330F /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		1C8F3D352D72BECC101A5068 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
-		EDC9A6FFFDC481F1B6C6FE79 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		7B0778B5397CD32B24AA6C9E /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
-		855AE73ADA22AD6FEA5D15AB /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		61A9C65C36CA138DB058F42C /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		91F4088E15D57CDB9595D098 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		CF7BE9E9DC8557C544D5D2CB /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		9C477568A0F878D69985EA1A /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		078C18001FF17A64C51BAD59 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
-		3B8FEB5EFECBB6B3AC1C474A /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		09BDB420134224DE01EE78F3 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		50C9765C1FE9CFAF06DD8E4D /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
-		B4D780AD9200000000000001 /* SwiftEBook */ = {isa = PBXFileSystemSynchronizedRootGroup; path = SwiftEBook; sourceTree = "<group>"; };
 		027378E4A0A242758C7D2187 /* SwiftPDF */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftPDF; sourceTree = "<group>"; };
+		078C18001FF17A64C51BAD59 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
+		09BDB420134224DE01EE78F3 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		1C8F3D352D72BECC101A5068 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
+		3B8FEB5EFECBB6B3AC1C474A /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		3DF7E2DF1566F2D956785FE6 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		4B7AFB9DF93F4018B1C538F8 /* SwiftText */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftText; sourceTree = "<group>"; };
+		50C9765C1FE9CFAF06DD8E4D /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		55A01A5970B4C488329B65E8 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		5D013A8C453F4ED690622D9D /* SwiftCSS */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftCSS; sourceTree = "<group>"; };
+		61A9C65C36CA138DB058F42C /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		6D7137AC5263F4BA613AEF91 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
+		7B0778B5397CD32B24AA6C9E /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		7DBE187AB68D40A4A418A584 /* SwiftSVG */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftSVG; sourceTree = "<group>"; };
+		855AE73ADA22AD6FEA5D15AB /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		8DE05A66F64B4AEC8FF54B2D /* SwiftMath */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftMath; sourceTree = "<group>"; };
+		8E0B929B98B4A5098F95B6AD /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		91F4088E15D57CDB9595D098 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		9C477568A0F878D69985EA1A /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		A154B46B6C5A42808523FD42 /* SwiftGraphicsCore */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftGraphicsCore; sourceTree = "<group>"; };
+		B4D780AD9100000000000004 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		B4D780AD9100000000000005 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
+		B4D780AD9200000000000001 /* SwiftEBook */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftEBook; sourceTree = "<group>"; };
+		B8EDA884AD14DB9FEB21330F /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		C0AA324BE3F74540951B93E0 /* SwiftMarkdown */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftMarkdown; sourceTree = "<group>"; };
+		CF7BE9E9DC8557C544D5D2CB /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
+		EDC9A6FFFDC481F1B6C6FE79 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -378,107 +378,6 @@
 			path = Applications;
 			sourceTree = "<group>";
 		};
-		BC0000000000000000000011 /* BookTeXService */ = {
-			isa = PBXGroup;
-			children = (
-				BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */,
-				BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */,
-			);
-			name = BookTeXService;
-			sourceTree = "<group>";
-		};
-		CD0000000000000000000011 /* CodeCheckService */ = {
-			isa = PBXGroup;
-			children = (
-				CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */,
-				CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */,
-			);
-			name = CodeCheckService;
-			sourceTree = "<group>";
-		};
-		B4D780AD9100000000000001 /* SwiftMVG */ = {
-			isa = PBXGroup;
-			children = (
-				01ACBA6330DAA46E00120B45 /* DESIGN.md */,
-				B4D780AD9100000000000002 /* Package.swift */,
-				B4D780AD9100000000000003 /* README.md */,
-				B4D780AD9100000000000004 /* Sources */,
-				B4D780AD9100000000000005 /* Tests */,
-			);
-			path = SwiftMVG;
-			sourceTree = "<group>";
-		};
-		8D83564A4B907B67433A4D92 /* BeanCountModel */ = {
-			isa = PBXGroup;
-			children = (
-				F13203EA2AE21AB9965C5DB9 /* Package.swift */,
-				3DF7E2DF1566F2D956785FE6 /* Sources */,
-				6D7137AC5263F4BA613AEF91 /* Tests */,
-			);
-			path = BeanCountModel;
-			sourceTree = "<group>";
-		};
-		EFCB75EC54FC94DD4C6622F9 /* BeanCountParser */ = {
-			isa = PBXGroup;
-			children = (
-				45EDB3A97575070AFEDF9DB8 /* Package.swift */,
-				8E0B929B98B4A5098F95B6AD /* Sources */,
-				55A01A5970B4C488329B65E8 /* Tests */,
-			);
-			path = BeanCountParser;
-			sourceTree = "<group>";
-		};
-		76498618B2FA84D9A8B223F3 /* BeanCountParserUtils */ = {
-			isa = PBXGroup;
-			children = (
-				C9B0E0C1349642170A9C292B /* Package.swift */,
-				B8EDA884AD14DB9FEB21330F /* Sources */,
-				1C8F3D352D72BECC101A5068 /* Tests */,
-			);
-			path = BeanCountParserUtils;
-			sourceTree = "<group>";
-		};
-		9F1F00549F80EEDE58A3AA3D /* BeanCountTax */ = {
-			isa = PBXGroup;
-			children = (
-				F429E3CA9221AD71DD3159F0 /* Package.swift */,
-				EDC9A6FFFDC481F1B6C6FE79 /* Sources */,
-				7B0778B5397CD32B24AA6C9E /* Tests */,
-			);
-			path = BeanCountTax;
-			sourceTree = "<group>";
-		};
-		F80FA1E4D74F3467833B1286 /* MLXEmbedders */ = {
-			isa = PBXGroup;
-			children = (
-				2789A97874FBA7D368B0840D /* Package.swift */,
-				0C30BC2E071A4073FE24FBA1 /* README.md */,
-				855AE73ADA22AD6FEA5D15AB /* Sources */,
-			);
-			path = MLXEmbedders;
-			sourceTree = "<group>";
-		};
-		5B99818C6C4C39AAF865931B /* MLXLLM */ = {
-			isa = PBXGroup;
-			children = (
-				07A97297AC33B261D9E27FE9 /* Package.swift */,
-				8A6A038A2228451312B961AA /* README.md */,
-				61A9C65C36CA138DB058F42C /* Sources */,
-			);
-			path = MLXLLM;
-			sourceTree = "<group>";
-		};
-		CCFA24A781A8416F5472477E /* MLXLMCommon */ = {
-			isa = PBXGroup;
-			children = (
-				9B20D03AA0FFF1C1F624FAEE /* Package.swift */,
-				F9FEEE050A30BD47DE6C9410 /* README.md */,
-				B5F8A47475715BDC1E7C4932 /* SOURCE.md */,
-				91F4088E15D57CDB9595D098 /* Sources */,
-			);
-			path = MLXLMCommon;
-			sourceTree = "<group>";
-		};
 		365685C40BC2DB0C82DB3C4A /* MLXVLM */ = {
 			isa = PBXGroup;
 			children = (
@@ -487,38 +386,6 @@
 				CF7BE9E9DC8557C544D5D2CB /* Sources */,
 			);
 			path = MLXVLM;
-			sourceTree = "<group>";
-		};
-		E7A6FF61E9DCFA47C03234FE /* OllamaKit */ = {
-			isa = PBXGroup;
-			children = (
-				8D23B065BAED6E44686D0D32 /* Package.swift */,
-				ABA3AEA7C89FF5E882E2EC43 /* SOURCE.md */,
-				638728DE38404736F19C16F7 /* LICENSE */,
-				9C477568A0F878D69985EA1A /* Sources */,
-				078C18001FF17A64C51BAD59 /* Tests */,
-			);
-			path = OllamaKit;
-			sourceTree = "<group>";
-		};
-		4A085615275778D7D6921621 /* Qwen3ASR */ = {
-			isa = PBXGroup;
-			children = (
-				8E1938E882F09FE9C5A55477 /* Package.swift */,
-				DBFE0BBC9A4B9C9878DAE898 /* SOURCE.md */,
-				D7CF901C5FE1E8A86CDAC0D5 /* LICENSE */,
-				3B8FEB5EFECBB6B3AC1C474A /* Sources */,
-			);
-			path = Qwen3ASR;
-			sourceTree = "<group>";
-		};
-		C77B7A8274FB60ADAF27AE15 /* ResearchHTTP */ = {
-			isa = PBXGroup;
-			children = (
-				9BE53A23ED1AAAE1D813C499 /* ResearchHTTP.h */,
-				F71E4D019E8255C4AC52C39C /* module.modulemap */,
-			);
-			path = ResearchHTTP;
 			sourceTree = "<group>";
 		};
 		41E958EA21DF139C0602EBA7 /* StableDiffusion */ = {
@@ -538,6 +405,139 @@
 				50C9765C1FE9CFAF06DD8E4D /* Sources */,
 			);
 			path = Synogging;
+			sourceTree = "<group>";
+		};
+		4A085615275778D7D6921621 /* Qwen3ASR */ = {
+			isa = PBXGroup;
+			children = (
+				8E1938E882F09FE9C5A55477 /* Package.swift */,
+				DBFE0BBC9A4B9C9878DAE898 /* SOURCE.md */,
+				D7CF901C5FE1E8A86CDAC0D5 /* LICENSE */,
+				3B8FEB5EFECBB6B3AC1C474A /* Sources */,
+			);
+			path = Qwen3ASR;
+			sourceTree = "<group>";
+		};
+		5B99818C6C4C39AAF865931B /* MLXLLM */ = {
+			isa = PBXGroup;
+			children = (
+				07A97297AC33B261D9E27FE9 /* Package.swift */,
+				8A6A038A2228451312B961AA /* README.md */,
+				61A9C65C36CA138DB058F42C /* Sources */,
+			);
+			path = MLXLLM;
+			sourceTree = "<group>";
+		};
+		76498618B2FA84D9A8B223F3 /* BeanCountParserUtils */ = {
+			isa = PBXGroup;
+			children = (
+				C9B0E0C1349642170A9C292B /* Package.swift */,
+				B8EDA884AD14DB9FEB21330F /* Sources */,
+				1C8F3D352D72BECC101A5068 /* Tests */,
+			);
+			path = BeanCountParserUtils;
+			sourceTree = "<group>";
+		};
+		8D83564A4B907B67433A4D92 /* BeanCountModel */ = {
+			isa = PBXGroup;
+			children = (
+				F13203EA2AE21AB9965C5DB9 /* Package.swift */,
+				3DF7E2DF1566F2D956785FE6 /* Sources */,
+				6D7137AC5263F4BA613AEF91 /* Tests */,
+			);
+			path = BeanCountModel;
+			sourceTree = "<group>";
+		};
+		9F1F00549F80EEDE58A3AA3D /* BeanCountTax */ = {
+			isa = PBXGroup;
+			children = (
+				F429E3CA9221AD71DD3159F0 /* Package.swift */,
+				EDC9A6FFFDC481F1B6C6FE79 /* Sources */,
+				7B0778B5397CD32B24AA6C9E /* Tests */,
+			);
+			path = BeanCountTax;
+			sourceTree = "<group>";
+		};
+		B4D780AD9100000000000001 /* SwiftMVG */ = {
+			isa = PBXGroup;
+			children = (
+				01ACBA6330DAA46E00120B45 /* DESIGN.md */,
+				B4D780AD9100000000000002 /* Package.swift */,
+				B4D780AD9100000000000003 /* README.md */,
+				B4D780AD9100000000000004 /* Sources */,
+				B4D780AD9100000000000005 /* Tests */,
+			);
+			path = SwiftMVG;
+			sourceTree = "<group>";
+		};
+		BC0000000000000000000011 /* BookTeXService */ = {
+			isa = PBXGroup;
+			children = (
+				BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */,
+				BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */,
+			);
+			name = BookTeXService;
+			sourceTree = "<group>";
+		};
+		C77B7A8274FB60ADAF27AE15 /* ResearchHTTP */ = {
+			isa = PBXGroup;
+			children = (
+				9BE53A23ED1AAAE1D813C499 /* ResearchHTTP.h */,
+				F71E4D019E8255C4AC52C39C /* module.modulemap */,
+			);
+			path = ResearchHTTP;
+			sourceTree = "<group>";
+		};
+		CCFA24A781A8416F5472477E /* MLXLMCommon */ = {
+			isa = PBXGroup;
+			children = (
+				9B20D03AA0FFF1C1F624FAEE /* Package.swift */,
+				F9FEEE050A30BD47DE6C9410 /* README.md */,
+				B5F8A47475715BDC1E7C4932 /* SOURCE.md */,
+				91F4088E15D57CDB9595D098 /* Sources */,
+			);
+			path = MLXLMCommon;
+			sourceTree = "<group>";
+		};
+		CD0000000000000000000011 /* CodeCheckService */ = {
+			isa = PBXGroup;
+			children = (
+				CD0000000000000000000002 /* Applications/Synomancer/Services/CodeReview.swift */,
+				CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */,
+			);
+			name = CodeCheckService;
+			sourceTree = "<group>";
+		};
+		E7A6FF61E9DCFA47C03234FE /* OllamaKit */ = {
+			isa = PBXGroup;
+			children = (
+				8D23B065BAED6E44686D0D32 /* Package.swift */,
+				ABA3AEA7C89FF5E882E2EC43 /* SOURCE.md */,
+				638728DE38404736F19C16F7 /* LICENSE */,
+				9C477568A0F878D69985EA1A /* Sources */,
+				078C18001FF17A64C51BAD59 /* Tests */,
+			);
+			path = OllamaKit;
+			sourceTree = "<group>";
+		};
+		EFCB75EC54FC94DD4C6622F9 /* BeanCountParser */ = {
+			isa = PBXGroup;
+			children = (
+				45EDB3A97575070AFEDF9DB8 /* Package.swift */,
+				8E0B929B98B4A5098F95B6AD /* Sources */,
+				55A01A5970B4C488329B65E8 /* Tests */,
+			);
+			path = BeanCountParser;
+			sourceTree = "<group>";
+		};
+		F80FA1E4D74F3467833B1286 /* MLXEmbedders */ = {
+			isa = PBXGroup;
+			children = (
+				2789A97874FBA7D368B0840D /* Package.swift */,
+				0C30BC2E071A4073FE24FBA1 /* README.md */,
+				855AE73ADA22AD6FEA5D15AB /* Sources */,
+			);
+			path = MLXEmbedders;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -1156,6 +1156,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftEBook;
 		};
+		B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/SwiftText;
+		};
 		D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftMath;
@@ -1167,10 +1171,6 @@
 		D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftPDF;
-		};
-		B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Libraries/SwiftText;
 		};
 		A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -1267,6 +1267,16 @@
 			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
 			productName = SwiftEBook;
 		};
+		B4D780AD9400000000000004 /* EBookSystemRenderer */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = EBookSystemRenderer;
+		};
+		B4D780AD9500000000000004 /* EBookRenderer */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = EBookRenderer;
+		};
 		D2FBEAC03100000000000004 /* SwiftMath */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */;
@@ -1281,16 +1291,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */;
 			productName = SwiftPDF;
-		};
-		B4D780AD9400000000000004 /* EBookSystemRenderer */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
-			productName = EBookSystemRenderer;
-		};
-		B4D780AD9500000000000004 /* EBookRenderer */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
-			productName = EBookRenderer;
 		};
 		F44100000000000000000002 /* CryptoExtras */ = {
 			isa = XCSwiftPackageProductDependency;
