@@ -93,11 +93,11 @@ public struct SVGDocument: Sendable {
         guard sheets.count <= 256 - styles.count else { throw SVGError.limitExceeded }
         let media = CSSSyntax.Media(viewport: size)
         let active = styles.filter { media.matches($0.media) }.map(\.sheet)
-        if active.contains(where: { !$0.imports.isEmpty }) { throw SVGError.unsupported("@import") }
         do {
-            let cascade = try CSSCascade(sheets: sheets + active, profile: .svg, viewport: size)
-            let builder = SceneBuilder(document: self, cascade: cascade, viewport: size)
-            return try builder.build(inherited)
+            let resolved = try resolvedSheets(sheets + active, resources: resources)
+            let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
+            let builder = SceneBuilder(document: self, cascade: cascade, viewport: size, inherited: inherited)
+            return try builder.build()
         } catch CSSError.limitExceeded { throw SVGError.limitExceeded }
         catch ResourceError.limitExceeded { throw SVGError.limitExceeded }
         catch is GraphicsValueError { throw SVGError.invalidGeometry }

@@ -4,14 +4,17 @@
 
 **状态**　沿用[共享层的平台与依赖约定](../GraphicsCore/DESIGN.md)。覆盖独立文档和[书内 SVG](../EBook/docs/SVG.md)。首版处理静态内容，禁用脚本、动画、网络及任意文件读取。
 
-### 第一阶段实现与验收边界
+### 第一、二阶段实现与验收边界
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 尚未发布，现有 EBook 和 MVG 阅读与绘制入口保持原样。
 
-- [文档](Sources/SVG/SVGCore/Document.swift) 和 [XML](Sources/SVG/SVGCore/XML.swift) 解析 UTF-8 静态文档，保留元素次序、命名空间、ID、文本及相对资源引用。引用以原始 source 为基址，按发现顺序去重。当前不解码图像、不加载外部样式表，不主动打开链接。拒绝 DTD、实体声明、脚本、动画、事件属性、处理指令和未授权的外部资源。XML 深度默认 96，显式配置最多 256。
+- [文档](Sources/SVG/SVGCore/Document.swift) 和 [XML](Sources/SVG/SVGCore/XML.swift) 解析 UTF-8 静态文档，保留元素次序、命名空间、ID、文本及相对资源引用。引用以原始 source 为基址，按发现顺序去重。当前不解码图像，不主动打开链接。拒绝 DTD、实体声明、脚本、动画、事件属性、处理指令和未授权的外部资源。XML 深度默认 96，显式配置最多 256。
 - [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，尚未提供溢出裁剪。
 - [基础场景](Sources/SVG/SVGRendering/Scene.swift) 将原始元素树交给 SVG profile 的 CSSCascade，按宿主表、内嵌样式表、表现属性和行内样式计算物理几何、纯色填充及描边。每次构建场景按当前视口筛选 style 的 media 条件。局部 use 实例保留独立作用域和实例链。遍历用显式栈跟踪祖先和子节点游标，按当前链判环，允许兄弟实例重复引用同一定义。定义中固定几何的 PathMeasure 在单次场景内复用。支持组透明度、填充命中、链接及图形的 title 和 aria-label 边界。命中尚未覆盖描边和完整 pointer-events 规则。
-- 解析和场景展开分别限制 50 万个路径元素。单个变换列表最多 4096 项。透明组按逻辑视口的 RGBA8 大小累计预检，后端仍须按实际比例和格式独立核算。图片、文字、复杂画刷、图案、滤镜、蒙版、裁剪与 marker 在当前绘制路径上显式失败。仅有基础图形时 definitions 与文字选区为空。文字布局、资源解码、完整交互和后端接入按后续阶段实施。
+- [样式表](Sources/SVG/SVGStyles/StyleSheets.swift) 仅从宿主提供的只读表展开 UTF-8 CSS 的 @import。相对路径按每层表的书内基址归一化，拒绝越界、绝对地址、百分号编码、查询和片段。每场景最多 256 次导入，每次计入累计导入字节预算（上限为 inputBytes），CSS 另行限制递归和规则数量。场景间不共享解析缓存。
+- [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。就近选取公共属性、同类坐标和首组直接色标。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。每次使用按当前对象框或用户视口绑定坐标，保留 gradientTransform、spreadMethod、sRGB 和 linearRGB。
+- [画刷](Sources/SVG/SVGStyles/Paint.swift) 将 CSS 渐变函数交给 CSS 求值。局部画刷缺失时可使用显式备用色或 none，环、越权引用与超限仍报错。填充和描边透明度分别乘入颜色或色标，整体透明度保留在外层组。paint-order 要求先描边时拆成有序命令，命中与无障碍仍按一个图形计算。symbol 仅由 use 实例化。引用 symbol 或 svg 时，use 显式指定的宽高分别覆盖对应尺寸，百分比按父视口解算，再按实例视口映射 viewBox。详见[第二阶段测试](Tests/SVGTests/GradientTests.swift)。
+- 解析和场景展开分别限制 50 万个路径元素。单个变换列表最多 4096 项。透明组按逻辑视口的 RGBA8 大小累计预检，后端仍须按实际比例和格式独立核算。图片、文字、图案、滤镜、蒙版、裁剪与 marker 在当前绘制路径上显式失败。仅有基础图形时 definitions 与文字选区为空。文字布局、资源解码、完整交互和后端接入按后续阶段实施。
 - [验收测试](Tests/SVGTests/SVGTests.swift) 覆盖独立坐标、样式、视口、实例、命中、预算和取消。在包目录执行 `swift test` 及 `xcodebuild -scheme SVG -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test`。真实样本由 macOS 环境变量 `MVG_TIGER` 或临时测试资源 `Tests/SVGTests/Fixtures/tiger.svg` 提供，未提供时单独标记跳过。仓库只保留自制的 Shapes.svg。真实样本核对 495×510 视口、301 条路径、首个坐标、填色与描边宽度。以上为场景级验收，不代表系统或 Metal 像素验收。
 
 ## 1. 模块与产品

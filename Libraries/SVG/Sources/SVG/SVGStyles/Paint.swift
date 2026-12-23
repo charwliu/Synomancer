@@ -1,6 +1,14 @@
 import Foundation
 import GraphicsCore
-@_spi(Values) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
+
+extension ColorValue {
+    func scaledAlpha(_ factor: Double) throws -> ColorValue {
+        var value = channels
+        value.w *= factor
+        return try ColorValue(value, in: space)
+    }
+}
 
 extension CSSComputedStyle {
     func opacity(_ key: String) throws -> Double {
@@ -9,23 +17,53 @@ extension CSSComputedStyle {
         return min(1, max(0, alpha))
     }
 
-    func svgPaint(_ user: Size2D) throws -> Paint? {
+    func paintColor(_ token: String) throws -> ColorValue {
+        switch CSSComputedStyle(values: ["fill": (token, "")]).color("fill") {
+        case .value(let value): return value
+        case .currentColor:
+            if case .value(let value) = color("color") { return value }
+            return try ColorValue(.init(0, 0, 0, 1), in: .sRGB)
+        case nil: throw SVGError.unsupported(token)
+        }
+    }
+
+    private func server(_ token: String, user: Size2D, bounds: Rect2D,
+                        resolver: GradientResolver) throws -> Brush? {
+        if token.lowercased() == "none" { return nil }
+        if let address = CSSSyntax.address(token[...], quoted: false) {
+            let fallback = address.rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            do { return try resolver.resolve(address.url, bounds: bounds, user: user) }
+            catch SVGError.missingResource where !fallback.isEmpty {
+                return try fallback.lowercased() == "none" ? nil : .color(paintColor(fallback))
+            }
+        }
+        if token.lowercased().contains("gradient(") {
+            let css = CSSComputedStyle(values: ["background-image": (token, "")])
+            let layers = try css.background().layers
+            guard layers.count == 1, case .gradient(let gradient) = layers[0].image else {
+                throw SVGError.unsupported(token)
+            }
+            guard bounds.size.width > 0, bounds.size.height > 0 else { return nil }
+            let context = try CSSLengthContext(basis: nil, em: 16, rem: 16, ex: 0, ch: 0, viewport: user)
+            return try gradient.brush(in: bounds, context: context, current: paintColor("currentColor"))
+        }
+        return try .color(paintColor(token))
+    }
+
+    func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver) throws -> Paint? {
         func brush(_ key: String) throws -> Brush? {
             let token = self[key]?.tokens ?? (key == "fill" ? "black" : "none")
-            if token.lowercased() == "none" { return nil }
-            let value: ColorValue
-            switch color(key) {
-            case .value(let c): value = c
-            case .currentColor:
-                guard case .value(let c) = color("color") else { throw SVGError.unsupported("color") }
-                value = c
-            case nil:
-                guard self[key] == nil else { throw SVGError.unsupported(token) }
-                value = try ColorValue(.init(0, 0, 0, 1), in: .sRGB)
+            guard let brush = try server(token, user: user, bounds: bounds, resolver: resolver) else { return nil }
+            let alpha = try opacity(key + "-opacity")
+            switch brush {
+            case .color(let value): return try .color(value.scaledAlpha(alpha))
+            case let .gradient(geometry, stops, space, spread, transform):
+                try resolver.charge(stops.count)
+                guard alpha != 1 else { return brush }
+                let adjusted = try stops.map { try ColorStop(offset: $0.offset, color: $0.color.scaledAlpha(alpha)) }
+                return .gradient(geometry, stops: adjusted, interpolation: space, spread: spread, toUser: transform)
+            default: throw SVGError.unsupported(token)
             }
-            var channels = value.channels
-            channels.w *= try opacity(key + "-opacity")
-            return try .color(ColorValue(channels, in: value.space))
         }
 
         let fill = try brush("fill")
@@ -59,5 +97,17 @@ extension CSSComputedStyle {
         let rule = self["fill-rule"]?.tokens ?? "nonzero"
         guard rule == "evenodd" || rule == "nonzero" else { throw SVGError.unsupported(rule) }
         return try Paint(fill: fill, rule: rule == "evenodd" ? .evenOdd : .nonZero, stroke: stroke, style: style)
+    }
+}
+
+extension CSSComputedStyle {
+    func strokeFirst() throws -> Bool {
+        guard let order = self["paint-order"]?.tokens, order != "normal" else { return false }
+        let items = order.split(whereSeparator: \.isWhitespace)
+        guard !items.isEmpty, items.count <= 3, Set(items).count == items.count,
+              items.allSatisfy({ ["fill", "stroke", "markers"].contains($0) }) else {
+            throw SVGError.unsupported("paint-order")
+        }
+        return items.first(where: { $0 != "markers" }) == "stroke"
     }
 }

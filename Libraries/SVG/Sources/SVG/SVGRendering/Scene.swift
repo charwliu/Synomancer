@@ -41,7 +41,7 @@ final class SceneBuilder {
     private let document: SVGDocument
     private let cascade: CSSCascade
     private let viewport: Rect2D
-    private var remaining: Int
+    private let gradients: GradientResolver
     private var surfaceBytes: Int
     private var segments = 500_000
     private var commands: [SVGCommand] = []
@@ -50,11 +50,11 @@ final class SceneBuilder {
     private var labels: [SVGAccessibleNode] = []
     private var ancestors: Set<Int> = []
 
-    init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D) {
+    init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?) {
         self.document = document
         self.cascade = cascade
         self.viewport = Rect2D(origin: .zero, size: viewport)
-        remaining = document.limits.visits
+        gradients = GradientResolver(document: document, cascade: cascade, inherited: inherited)
         surfaceBytes = document.limits.surfaceBytes
     }
 
@@ -71,8 +71,8 @@ final class SceneBuilder {
     }
     private var stack: [Frame] = []
 
-    func build(_ inherited: CSSComputedStyle?) throws -> SVGScene {
-        try visit(0, root: 0, parent: inherited, user: viewport.size, transform: .identity, chain: [], link: nil)
+    func build() throws -> SVGScene {
+        try visit(0, root: 0, parent: gradients.inherited, user: viewport.size, transform: .identity, chain: [], link: nil)
         while !stack.isEmpty {
             try Task.checkCancellation()
             let index = stack.count - 1
@@ -94,13 +94,13 @@ final class SceneBuilder {
 
     private func visit(_ id: Int, root: Int, parent: CSSComputedStyle?, user: Size2D, transform: Affine2D,
                        chain: [String], link: String?) throws {
-        try Task.checkCancellation()
-        guard remaining > 0, ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
-        remaining -= 1
+        guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
+        try gradients.charge()
         guard !ancestors.contains(id) else { throw SVGError.cyclicReference }
         let node = document.nodes[id]
         if ["defs", "title", "desc", "metadata", "style", "linearGradient", "radialGradient",
             "pattern", "marker", "clipPath", "mask", "filter"].contains(node.name) { return }
+        if node.name == "symbol" && root != id { return }
         let tree = Tree(nodes: document.nodes, root: root)
         let style = try cascade.style(for: id, in: tree, inheriting: parent)
         if style["display"]?.tokens == "none" { return }
@@ -114,9 +114,20 @@ final class SceneBuilder {
         if node.name == "use" || (node.name == "svg" && id != 0) {
             local = try Geometry64.compose(local, .init(translationX: shapes.x("x"), y: shapes.y("y")))
         }
-        if node.name == "svg" {
-            let size = try id == 0 ? user : Size2D(width: shapes.x("width", fallback: user.width),
-                                                  height: shapes.y("height", fallback: user.height)).checked()
+        if node.name == "svg" || node.name == "symbol" {
+            // A use instance can override either dimension independently. Resolve
+            // both against the parent viewport before applying the target viewBox.
+            func dimension(_ key: String, basis: Double) throws -> Double {
+                if id == 0 { return basis }
+                let override = id == root ? parent?[key]?.tokens : nil
+                let token = override == nil || override == "auto" ? style[key]?.tokens : override
+                return try svgLength(token, basis: basis, viewport: user, fallback: basis)
+            }
+            let width = try dimension("width", basis: user.width)
+            let height = try dimension("height", basis: user.height)
+            guard width >= 0, height >= 0 else { throw SVGError.invalidGeometry }
+            if width == 0 || height == 0 { return }
+            let size = try Size2D(width: width, height: height).checked()
             if let box = try svgViewBox(node.attributes["viewBox"]) {
                 local = try Geometry64.compose(local, svgMapping(box, size, node.attributes["preserveAspectRatio"]))
                 childSize = box.size
@@ -138,7 +149,7 @@ final class SceneBuilder {
         var children: ArraySlice<Int> = []
         var scope = root, instances = chain
         switch node.name {
-        case "svg", "g", "a":
+        case "svg", "symbol", "g", "a":
             children = node.children[...]
         case "use":
             guard let href = node.href, href.hasPrefix("#") else { throw SVGError.forbiddenResource }
@@ -151,14 +162,24 @@ final class SceneBuilder {
                 let path = try shapes.path()
                 guard path.count <= segments else { throw SVGError.limitExceeded }
                 segments -= path.count
-                if !path.isEmpty, let paint = try style.svgPaint(user) {
-                    let fixed = style["vector-effect"]?.tokens == "non-scaling-stroke"
-                    commands.append(.path(path, paint: paint, nonScalingStroke: fixed))
+                if !path.isEmpty {
                     let measure: PathMeasure
                     if let existing = measures[id] { measure = existing }
                     else {
                         measure = try PathMeasure(path, tolerance: 0.1)
                         if node.geometry != nil { measures[id] = measure }
+                    }
+                    guard let paint = try style.svgPaint(user, bounds: measure.bounds, resolver: gradients) else {
+                        break
+                    }
+                    let fixed = style["vector-effect"]?.tokens == "non-scaling-stroke"
+                    if try style.strokeFirst(), paint.fill != nil, paint.stroke != nil {
+                        let stroke = try Paint(fill: nil, stroke: paint.stroke, style: paint.style)
+                        let fill = try Paint(fill: paint.fill, rule: paint.rule)
+                        commands.append(.path(path, paint: stroke, nonScalingStroke: fixed))
+                        commands.append(.path(path, paint: fill, nonScalingStroke: false))
+                    } else {
+                        commands.append(.path(path, paint: paint, nonScalingStroke: fixed))
                     }
                     if paint.fill != nil, style["pointer-events"]?.tokens != "none" {
                         regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,

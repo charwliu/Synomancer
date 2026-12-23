@@ -38,6 +38,7 @@ struct Tree: CSSElementTree {
         "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin", "stroke-linecap", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "vector-effect", "transform", "font-size", "font-family",
         "font-weight", "font-style", "text-anchor", "mask", "filter", "clip-path", "marker-start", "marker-mid",
+        "stop-color", "stop-opacity", "offset", "color-interpolation",
         "marker-end", "paint-order", "x", "y", "width", "height", "rx", "ry", "r", "cx", "cy"
     ]
 }

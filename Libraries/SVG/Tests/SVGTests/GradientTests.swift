@@ -1,0 +1,160 @@
+import CSS
+import Foundation
+import GraphicsCore
+import SVG
+import XCTest
+
+@MainActor
+final class GradientTests: XCTestCase {
+    private func scene(_ body: String, visits: Int = 100_000) throws -> SVGScene {
+        let xml = "<svg width='200' height='100'>\(body)</svg>"
+        return try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits(visits: visits)).scene()
+    }
+
+    private func paints(_ scene: SVGScene) -> [Paint] {
+        scene.commands.compactMap {
+            if case .path(_, let paint, _) = $0 { return paint }
+            return nil
+        }
+    }
+
+    func testDefinitionCascadeAndInstanceBinding() throws {
+        let result = try scene("""
+        <style>
+          defs { --ink: red; color: var(--ink) }
+          linearGradient > stop.hot { stop-color:currentColor !important; stop-opacity:50% }
+          rect { fill:url('#derived'); fill-opacity: .4 }
+        </style>
+        <defs>
+          <linearGradient id="base" x2="75%" spreadMethod="reflect" gradientTransform="translate(.25 .5)">
+            <stop class="hot" offset="30%" style="stop-color:green"/>
+            <stop offset="10%" stop-color="blue"/><stop offset="120%" stop-color="white"/>
+          </linearGradient>
+          <linearGradient id="derived" href="#base" y2="50%" color-interpolation="linearRGB"/>
+        </defs>
+        <g color="black"><rect x="10" y="5" width="80" height="20" fill="yellow"/>
+          <rect x="100" width="40" height="40"/></g>
+        """)
+        let list = paints(result)
+        XCTAssertEqual(list.count, 2)
+        guard case let .gradient(.linear(start, end), stops, .linearSRGB, .reflect, map) = list.first?.fill,
+              case .gradient(_, _, _, _, let second) = list.last?.fill else { return XCTFail("linear") }
+        XCTAssertEqual(start, Point2D(x: 0, y: 0))
+        XCTAssertEqual(end, Point2D(x: 0.75, y: 0.5))
+        XCTAssertEqual(map, Affine2D(a: 80, b: 0, c: 0, d: 20, tx: 30, ty: 15))
+        XCTAssertEqual(second, Affine2D(a: 40, b: 0, c: 0, d: 40, tx: 110, ty: 20))
+        XCTAssertEqual(stops.map(\.offset), [0.3, 0.3, 1])
+        XCTAssertEqual(stops.first?.color.channels, SIMD4(1, 0, 0, 0.2))
+        XCTAssertEqual(stops.last?.color.channels, SIMD4(1, 1, 1, 0.4))
+    }
+
+    func testRadialViewportAndStrokeOrder() throws {
+        let result = try scene("""
+        <radialGradient id="base" gradientUnits="userSpaceOnUse" spreadMethod="repeat" cx="25%" fx="10%" fr="10%">
+          <stop stop-color="green"/>
+        </radialGradient>
+        <radialGradient id="g" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#base">
+          <stop/><stop offset="1" stop-color="red"/>
+        </radialGradient>
+        <rect width="10" height="10" stroke="url(#g)" stroke-opacity="25%" paint-order="markers stroke" opacity=".5"/>
+        """)
+        let list = paints(result)
+        XCTAssertEqual(list.count, 2)
+        guard case let .gradient(.radial(center, r, focus, fr), stops, .sRGB, .repeatPattern, map) = list.first?.stroke
+            else { return XCTFail("radial") }
+        XCTAssertEqual(center, Point2D(x: 50, y: 50))
+        XCTAssertEqual(focus, Point2D(x: 20, y: 50))
+        XCTAssertEqual(r, sqrt(25000.0) / 2, accuracy: 1e-9)
+        XCTAssertEqual(fr, sqrt(25000.0) / 10, accuracy: 1e-9)
+        XCTAssertEqual(map, Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
+        XCTAssertEqual(stops.last?.color.channels, SIMD4(1, 0, 0, 0.25))
+        XCTAssertNil(list.first?.fill)
+        XCTAssertNil(list.last?.stroke)
+        XCTAssertNotNil(result.hitTest(Point2D(x: 5, y: 5)))
+    }
+
+    func testCSSGradientAndURLFallback() throws {
+        let list = paints(try scene("""
+        <rect width="100" height="20" style="color:blue;fill:linear-gradient(to right,currentColor,red)"
+              stroke="url(#missing) currentColor"/>
+        <rect width="10" height="10" fill="url(#missing) none" opacity=".5"/>
+        """))
+        XCTAssertEqual(list.count, 1)
+        guard case .gradient(.linear(let start, let end), let stops, _, _, _) = list.first?.fill,
+              case .color(let fallback) = list.first?.stroke else { return XCTFail("CSS gradient") }
+        XCTAssertEqual(end.x - start.x, 100, accuracy: 1e-9)
+        XCTAssertEqual(stops.first?.color.channels, SIMD4(0, 0, 1, 1))
+        XCTAssertEqual(fallback.channels, SIMD4(0, 0, 1, 1))
+    }
+
+    func testSymbolUseViewportAndHit() throws {
+        let result = try scene("""
+        <symbol id="tile" viewBox="0 0 10 10"><rect width="100%" height="100%" fill="currentColor"/></symbol>
+        <use href="#tile" width="20" height="20" color="red"/>
+        <use href="#tile" x="50" width="40" height="40" color="blue"/>
+        """)
+        let list = paints(result)
+        XCTAssertEqual(list.count, 2)
+        guard case .color(let a) = list.first?.fill, case .color(let b) = list.last?.fill else { return XCTFail() }
+        XCTAssertEqual(a.channels, SIMD4(1, 0, 0, 1))
+        XCTAssertEqual(b.channels, SIMD4(0, 0, 1, 1))
+        XCTAssertNil(result.hitTest(Point2D(x: 21, y: 10)))
+        XCTAssertNotNil(result.hitTest(Point2D(x: 89, y: 39)))
+    }
+
+    func testUseDimensionsOverrideDefinitionPerAxis() throws {
+        let result = try scene("""
+        <symbol id="tile" width="10" height="20"><rect width="100%" height="100%"/></symbol>
+        <use href="#tile" style="width: 25%"/>
+        <use href="#tile" x="60" height="30"/>
+        <use href="#tile" x="100" width="0"/>
+        """)
+        XCTAssertEqual(paints(result).count, 2)
+        XCTAssertNotNil(result.hitTest(Point2D(x: 49, y: 19)))
+        XCTAssertNil(result.hitTest(Point2D(x: 49, y: 21)))
+        XCTAssertNotNil(result.hitTest(Point2D(x: 69, y: 29)))
+        XCTAssertNil(result.hitTest(Point2D(x: 71, y: 29)))
+    }
+
+    func testDegenerateServersAndBudgets() throws {
+        let path = "<rect width='5' height='5' fill='url(#a) red'/>"
+        let defs = "<linearGradient id='a' x2='0'><stop/><stop stop-color='blue'/></linearGradient>"
+        guard case .color(let value) = paints(try scene(defs + path)).first?.fill else { return XCTFail() }
+        XCTAssertEqual(value.channels, SIMD4(0, 0, 1, 1))
+        XCTAssertTrue(paints(try scene("<linearGradient id='a'/>" + path)).isEmpty)
+        XCTAssertThrowsError(try scene(defs + path, visits: 5)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertThrowsError(try scene("<linearGradient id='a' href='#b'/><radialGradient id='b' href='#a'/>" + path)) {
+            guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertThrowsError(try scene("<linearGradient id='a' href='remote.svg#b'/>" + path))
+        XCTAssertThrowsError(try scene("<pattern id='a'/>" + path))
+    }
+}
+
+extension GradientTests {
+    func testImportedStylesAndViewportRebuild() throws {
+        let xml = """
+        <svg><style>@import '../css/main.css';</style>
+        <linearGradient id="ink" gradientUnits="userSpaceOnUse"><stop/><stop offset="1"/></linearGradient>
+        <rect width="100%" height="10" fill="url(#ink)"/></svg>
+        """
+        let document = try SVGDocument(data: Data(xml.utf8), source: "img/a.svg", limits: SVGLimits())
+        func resource(_ css: String) -> SVGResource { SVGResource(bytes: Data(css.utf8), revision: "1") }
+        let resources = ["css/main.css": resource("@import './sub/colors.css';"),
+                         "css/sub/colors.css": resource("stop { stop-color:red } @media (min-width:200px) { stop { stop-color:blue } }")]
+        XCTAssertThrowsError(try document.scene())
+        XCTAssertThrowsError(try document.scene(resources: ["css/main.css": resource("@import '../../outside.css';")])) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
+        }
+        for width in [100.0, 240.0] {
+            let result = try document.scene(viewport: Size2D(width: width, height: 60), resources: resources)
+            guard case .gradient(.linear(_, let end), let stops, _, _, _) = paints(result).first?.fill else {
+                return XCTFail("paint")
+            }
+            XCTAssertEqual(end.x, width)
+            XCTAssertEqual(stops.first?.color.channels, width < 200 ? SIMD4(1, 0, 0, 1) : SIMD4(0, 0, 1, 1))
+        }
+    }
+}
