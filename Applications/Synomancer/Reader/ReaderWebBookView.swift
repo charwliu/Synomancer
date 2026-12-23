@@ -525,7 +525,8 @@ struct ReaderReflowBookView: View {
                 sidebarSection = sidebarSection == .ai ? nil : .ai
             } label: {
                 if usesFullReader && !usesFlatTitlebarTools {
-                    ReaderRoundButtonLabel(symbol: "sparkles", showsBackground: showsToolbarButtonBackground)
+                    ReaderRoundButtonLabel(symbol: "sparkles", ink: hasIPadEPUBToolbar ? epubToolbarInk : nil,
+                                           showsBackground: showsToolbarButtonBackground)
                         .accessibilityLabel("AI")
                 } else {
                     Label("AI", systemImage: "sparkles")
@@ -540,7 +541,7 @@ struct ReaderReflowBookView: View {
         }
         if hasIPadEPUBToolbar {
             #if os(iOS)
-            ReaderEPUBSpeechPopover(session: session)
+            ReaderEPUBSpeechPopover(session: session, ink: epubToolbarInk)
             #endif
         } else if editsDesktopBookmarks {
             ReaderReflowSpeechMenu(session: session, round: !usesFlatTitlebarTools)
@@ -561,6 +562,9 @@ struct ReaderReflowBookView: View {
                 .disabled(!session.canGoBack && !session.canGoForward)
         }
     }
+
+    // The page theme can differ from the system appearance on iPad.
+    private var epubToolbarInk: Color { appearance.theme == .dark ? .white : .black }
 
     private var showsToolbarButtonBackground: Bool {
         #if os(iOS)

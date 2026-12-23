@@ -186,7 +186,7 @@ struct ReaderPDFWordSelection {
         return start < end ? start..<end : nil
     }
 
-    private static func character(at point: CGPoint, on page: PDFPage, source: NSString) -> Range<Int>? {
+    static func character(at point: CGPoint, on page: PDFPage, source: NSString) -> Range<Int>? {
         func hit(_ offset: Int) -> Range<Int>? {
             guard (0..<source.length).contains(offset) else { return nil }
             let cluster = source.rangeOfComposedCharacterSequence(at: offset)

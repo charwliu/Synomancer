@@ -85,6 +85,7 @@ private struct ReaderSpeechRowStyle: ButtonStyle {
 
 struct ReaderEPUBSpeechPopover: View {
     let session: EBookSession
+    let ink: Color
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @Environment(\.readerControls) private var controls
     @State private var presented = false
@@ -96,7 +97,7 @@ struct ReaderEPUBSpeechPopover: View {
             presented.toggle()
         } label: {
             ReaderRoundButtonLabel(symbol: playing ? "speaker.wave.2.fill" : "speaker.wave.2",
-                                   showsBackground: false)
+                                   ink: ink, showsBackground: false)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Read Aloud")

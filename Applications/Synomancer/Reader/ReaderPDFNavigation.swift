@@ -338,6 +338,7 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
     private var selecting = false
     private var handles: [CGRect] = []
     var narration = false
+    var cursor = false
 
     func setRegions(_ regions: [CGRect], selecting: Bool, handles: [CGRect]) {
         guard self.regions != regions || self.selecting != selecting || self.handles != handles else { return }
@@ -361,6 +362,11 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
         #else
         guard let context = UIGraphicsGetCurrentContext() else { return }
         #endif
+        if cursor {
+            context.setFillColor(CGColor(red: 0.05, green: 0.46, blue: 0.98, alpha: 1))
+            context.fill(regions)
+            return
+        }
         if narration {
             context.setFillColor(CGColor(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.30))
             context.fill(regions)
@@ -1155,7 +1161,10 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
     var loadOCRSelectionPages: (([Int]) async throws -> Void)?
     var annotateSelection: ((ReaderPDFMark.Kind) -> Void)?
     var selectsReaderWords = false {
-        didSet { if !selectsReaderWords { clearOCRSelection() } }
+        didSet {
+            if !selectsReaderWords { clearOCRSelection() }
+            if selectsReaderWords != oldValue { updateReadingCursor() }
+        }
     }
     private var readerWord: ReaderPDFWordSelection?
     private var holdsReaderWord = false
@@ -1357,6 +1366,21 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
         #endif
         return overlay
     }()
+    private lazy var cursorView: ReaderPDFOCRHighlightView = {
+        let overlay = ReaderPDFOCRHighlightView(frame: .zero)
+        overlay.cursor = true
+        #if os(iOS)
+        overlay.isUserInteractionEnabled = false
+        overlay.backgroundColor = .clear
+        #endif
+        return overlay
+    }()
+    private weak var cursorPage: PDFPage?
+    private var cursorBounds = CGRect.zero
+    private var cursorOrigin: ReaderPDFSpeech.Origin?
+    private var cursorStream: SpeechReadingStream?
+    var onReadingCursor: (() -> Void)?
+
     private weak var narrationPage: PDFPage?
     private var narrationRegions: [CGRect] = []
     #if os(iOS)
@@ -1813,6 +1837,104 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
         updateOCRCitation()
     }
 
+    // A PDF speech position indexes passages in a particular (possibly
+    // clipped) source, not characters in PDFPage.string. Keep its loader.
+    var readingCursor: (origin: ReaderPDFSpeech.Origin, stream: SpeechReadingStream?)? {
+        guard let document, let page = cursorPage, page.document === document,
+              let cursorOrigin else { return nil }
+        return (cursorOrigin, cursorStream)
+    }
+
+    func clearReadingCursor() {
+        cursorPage = nil
+        cursorOrigin = nil
+        cursorStream = nil
+        cursorView.removeFromSuperview()
+    }
+
+    @discardableResult
+    func placeReadingCursor(at point: CGPoint) -> Bool {
+        guard selectsReaderWords, !isInMarkupMode, let document, !document.isLocked, document.allowsCopying,
+              let page = page(for: point, nearest: false) else { return false }
+        let location = convert(point, to: page)
+        if let annotation = page.annotation(at: location), annotation.type == "Link" || annotation.type == "Widget" {
+            return false
+        }
+        let index = document.index(for: page)
+        if let text = page.string as NSString?,
+           let range = ReaderPDFWordSelection.character(at: location, on: page, source: text),
+           let glyph = page.selection(for: NSRange(range)) {
+            cursorOrigin = .character(page: index, offset: range.lowerBound)
+            cursorBounds = glyph.bounds(for: page)
+        } else if let line = ocrSelectionPage?(index)?.lines.first(where: {
+            $0.glyphs?.contains(where: { $0.bounds.contains(location) }) == true
+        }), let glyph = line.glyphs?.first(where: { $0.bounds.contains(location) }) {
+            cursorOrigin = .recognized(page: index, line: line.id, offset: glyph.range.lowerBound)
+            cursorBounds = glyph.bounds
+        } else {
+            return false
+        }
+        cursorPage = page
+        cursorStream = nil
+        clearSelection()
+        clearOCRSelection()
+        onReadingCursor?()
+        updateReadingCursor()
+        return true
+    }
+
+    func isNearReadingCursor(at point: CGPoint) -> Bool {
+        guard let page = cursorPage, cursorView.superview != nil else { return false }
+        let box = convert(cursorBounds, from: page)
+        return abs(point.x - box.minX) <= 12 && point.y >= box.minY - 6 && point.y <= box.maxY + 6
+    }
+
+    func moveReadingCursor(forward: Bool) -> Bool {
+        guard let page = cursorPage, cursorView.superview != nil, selectsReaderWords else { return false }
+        let point = CGPoint(x: cursorBounds.minX + min(1, cursorBounds.width / 2), y: cursorBounds.midY)
+        let target: CGRect
+        if let text = page.string as NSString?,
+           let range = ReaderPDFWordSelection.character(at: point, on: page, source: text) {
+            let index = forward ? range.upperBound : range.lowerBound - 1
+            guard (0..<text.length).contains(index),
+                  let selection = page.selection(for: text.rangeOfComposedCharacterSequence(at: index)) else { return false }
+            target = selection.bounds(for: page)
+        } else if let index = document?.index(for: page), let lines = ocrSelectionPage?(index)?.lines {
+            let glyphs = lines.flatMap { $0.glyphs ?? [] }
+            guard let current = glyphs.firstIndex(where: { $0.bounds.contains(point) }) else { return false }
+            let next = current + (forward ? 1 : -1)
+            guard glyphs.indices.contains(next) else { return false }
+            target = glyphs[next].bounds
+        } else { return false }
+        guard !target.isEmpty else { return false }
+        return placeReadingCursor(at: convert(CGPoint(x: target.midX, y: target.midY), from: page))
+    }
+
+    func followReadingCursor(_ segment: SpeechReadingStream.Segment, in stream: SpeechReadingStream) {
+        let index = segment.start.section
+        guard let page = document?.page(at: index) else { return }
+        cursorPage = page
+        cursorStream = SpeechReadingStream(start: segment.start, load: stream.load)
+        cursorBounds = segment.pageRegions.first ?? .zero
+        cursorOrigin = .point(page: index, point: CGPoint(x: cursorBounds.midX, y: cursorBounds.midY))
+        updateReadingCursor()
+    }
+
+    private func updateReadingCursor() {
+        guard let page = cursorPage, page.document === document else {
+            if cursorOrigin != nil { clearReadingCursor() }
+            return
+        }
+        guard selectsReaderWords, !cursorBounds.isEmpty, let host = documentView,
+              currentPage === page || visiblePages.contains(page) else {
+            cursorView.removeFromSuperview()
+            return
+        }
+        let box = convert(cursorBounds, from: page)
+        let bar = CGRect(x: box.minX - 1, y: box.minY, width: 2, height: box.height)
+        placeTextOverlay(cursorView, in: host, rects: [bar])
+    }
+
     func showNarrationHighlight(_ segment: SpeechReadingStream.Segment?) {
         narrationPage = segment.flatMap { document?.page(at: $0.start.section) }
         narrationRegions = segment?.pageRegions ?? []
@@ -1820,6 +1942,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
     }
 
     private func updateNarrationHighlight() {
+        updateReadingCursor()
         guard let page = narrationPage, let document, page.document === document,
               currentPage === page || visiblePages.contains(page), let host = documentView else {
             narrationHighlightView.removeFromSuperview()

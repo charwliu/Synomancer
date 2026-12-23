@@ -3076,6 +3076,45 @@ struct ReaderLibraryTests {
         let document = PDFDocument(url: url)!
         let page = document.page(at: 0)!
         let source = page.string! as NSString
+        let offset = source.range(of: "二。").location
+        let reader = ReaderPDFSpeech(document: document, recognition: [:], selection: nil,
+                                     origin: .character(page: 0, offset: offset), bySentence: true)!
+        let played = try reader.segment(after: reader.stream().position)!
+        precondition(played.text == "二。", played.text)
+        let cursorView = ReaderPDFNavigationView(frame: CGRect(x: 0, y: 0, width: 600, height: 700))
+        cursorView.document = document
+        cursorView.selectsReaderWords = true
+        cursorView.layoutDocumentView()
+        let character = page.selection(for: NSRange(location: offset, length: 1))!.bounds(for: page)
+        let cursorHit = cursorView.convert(CGPoint(x: character.midX, y: character.midY), from: page)
+        precondition(cursorView.placeReadingCursor(at: cursorHit))
+        guard case .character(0, offset)? = cursorView.readingCursor?.origin else {
+            preconditionFailure("The PDF cursor must use the tapped source character")
+        }
+        cursorView.followReadingCursor(played, in: reader.stream())
+        _ = try reader.segment(after: played.end)
+        precondition(cursorView.readingCursor?.stream?.position == played.start)
+        cursorView.document = nil
+        precondition(cursorView.readingCursor == nil)
+        let repeatedURL = directory.appending(path: "Repeated.pdf")
+        let repeatedContext = CGContext(repeatedURL as CFURL, mediaBox: &mediaBox, nil)!
+        repeatedContext.beginPDFPage(nil)
+        repeatedContext.textPosition = CGPoint(x: 50, y: 600)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "重复。重复。", attributes: [
+            .init(kCTFontAttributeName as String): font,
+        ])), repeatedContext)
+        repeatedContext.endPDFPage()
+        repeatedContext.closePDF()
+        let repeated = PDFDocument(url: repeatedURL)!
+        let repeatedReader = ReaderPDFSpeech(document: repeated, recognition: [:], selection: nil,
+                                             origin: .character(page: 0, offset: 0), bySentence: true)!
+        let initial = try repeatedReader.segment(after: repeatedReader.stream().position)!
+        let following = try repeatedReader.segment(after: initial.end)!
+        precondition(initial.text == "重复。" && following.text == initial.text)
+        precondition(following.pageRegions[0].minX > initial.pageRegions[0].minX)
+        cursorView.document = repeated
+        cursorView.followReadingCursor(following, in: repeatedReader.stream())
+        precondition(cursorView.readingCursor?.stream?.position == following.start)
         let left = page.selection(for: source.range(of: "左二。"))!
         let right = page.selection(for: source.range(of: "右一"))!
         let selection = PDFSelection(document: document)
@@ -13436,16 +13475,27 @@ struct ReaderLibraryTests {
             let narration = stream!
             let first = try await narration.load(narration.position)!
             didPlay?(first.start)
-            let second = try await narration.load(first.end)!
+            precondition(first.text == "朗读继续向前，直到这一页的最后一行。")
+            var previous = first
+            var spoken = first.text
+            var second = try await narration.load(first.end)!
+            while layout.pageIndex(forLogicalOffset: second.start.offset) == 0 {
+                precondition(previous.end == second.start && second.end > second.start)
+                precondition(session.readingCursor == previous.start)
+                didPlay?(second.start)
+                spoken += second.text
+                previous = second
+                second = try await narration.load(previous.end)!
+            }
             precondition(session.layout === layout && session.pageIndex == 0)
-            precondition(first.end == second.start && layout.pageIndex(forLogicalOffset: second.start.offset) == 1)
+            precondition(previous.end == second.start && layout.pageIndex(forLogicalOffset: second.start.offset) == 1)
             didPlay?(second.start)
             precondition(session.layout === layout && session.pageIndex == 1)
             didPlay?(second.start)
             precondition(session.pageIndex == 1)
 
             var cursor = second.end
-            var spoken = first.text + second.text
+            spoken += second.text
             while let segment = try await narration.load(cursor) {
                 let presentation = session.presentation
                 let index = session.pageIndex
@@ -13468,6 +13518,20 @@ struct ReaderLibraryTests {
                 cursor = segment.end
             }
             precondition(spoken == paragraph && cursor.section == 1)
+            session.stopReading()
+            session.readAloud()
+            precondition(stream?.position.section == 1)
+            let current = session.layout!
+            session.placeReadingCursor(at: 2, on: current)
+            session.readAloud()
+            let resumed = stream!
+            precondition(resumed.position == .init(section: 1, offset: 2))
+            let fragment = try await resumed.load(resumed.position)!
+            precondition(fragment.text == "一章开始了。")
+            didPlay?(fragment.start)
+            session.stopReading()
+            session.readAloud()
+            precondition(stream?.position == fragment.start)
         }
         print("EPUB narration split a paragraph at rendered page boundaries and followed actual playback across pages and chapters in both reading modes")
     }

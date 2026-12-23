@@ -11,6 +11,7 @@ final class ReaderPDFSpeech {
     enum Origin {
         case selection
         case fromSelection
+        case character(page: Int, offset: Int)
         case point(page: Int, point: CGPoint)
         case viewport([VisiblePage])
         case recognized(page: Int, line: UUID, offset: Int)
@@ -30,15 +31,18 @@ final class ReaderPDFSpeech {
 
     private let document: PDFDocument
     private let recognition: [Int: [ReaderPDFRecognizedLine]]
+    private let bySentence: Bool
     private let firstPage: Int
     private let lastPage: Int
     private let start: Start?
     private let selection: PDFSelection?
     private var cachedPage: (index: Int, paragraphs: [Passage])?
 
-    init?(document: PDFDocument, recognition: [Int: [ReaderPDFRecognizedLine]], selection: PDFSelection?, origin: Origin) {
+    init?(document: PDFDocument, recognition: [Int: [ReaderPDFRecognizedLine]], selection: PDFSelection?, origin: Origin,
+          bySentence: Bool = false) {
         guard !document.isLocked, document.allowsCopying, document.pageCount > 0 else { return nil }
         self.document = document
+        self.bySentence = bySentence
         self.recognition = recognition
         switch origin {
         case .selection:
@@ -52,6 +56,10 @@ final class ReaderPDFSpeech {
             self.selection = nil
             self.firstPage = point.page
             self.start = .offset(point.offset)
+        case .character(let page, let offset):
+            self.selection = nil
+            self.firstPage = page
+            self.start = .offset(offset)
         case .point(let page, let point):
             self.selection = nil
             self.firstPage = page
@@ -61,7 +69,9 @@ final class ReaderPDFSpeech {
             guard let first = Self.firstVisiblePassage(in: document, pages: pages, recognition: recognition) else { return nil }
             self.firstPage = first.index
             self.start = .visible(first.region)
-            self.cachedPage = (first.index, first.paragraphs)
+            let passages = bySentence ? Self.sentences(first.paragraphs, page: document.page(at: first.index),
+                                                        ocr: recognition[first.index] ?? []) : first.paragraphs
+            self.cachedPage = (first.index, passages)
         case .recognized(let page, let line, let offset):
             self.selection = nil
             self.firstPage = page
@@ -101,12 +111,14 @@ final class ReaderPDFSpeech {
                 guard let page = document.page(at: index) else {
                     throw ReaderFailure.storage(String(appLocalized: "The PDF page could not be opened."))
                 }
+                let passages: [Passage]
                 if let selection {
-                    paragraphs = selectedPassages(on: page, in: selection)
+                    passages = selectedPassages(on: page, in: selection)
                 } else {
-                    paragraphs = Self.passages(on: page, index: index, recognition: recognition[index] ?? [],
+                    passages = Self.passages(on: page, index: index, recognition: recognition[index] ?? [],
                                                start: index == firstPage ? start : nil)
                 }
+                paragraphs = bySentence ? Self.sentences(passages, page: page, ocr: recognition[index] ?? []) : passages
                 cachedPage = (index, paragraphs)
             }
             if paragraphs.isEmpty, index == firstPage {
@@ -122,6 +134,58 @@ final class ReaderPDFSpeech {
                            end: .init(section: index, offset: next + 1), pageRegions: paragraph.bounds)
         }
         return nil
+    }
+
+    private static func sentences(_ passages: [Passage], page: PDFPage?, ocr: [ReaderPDFRecognizedLine]) -> [Passage] {
+        passages.flatMap { passage -> [Passage] in
+            let text = passage.text as NSString
+            let ranges = SpeechReadingStream.sentenceRanges(in: text, range: NSRange(0..<text.length))
+            guard ranges.count > 1, let page else { return [passage] }
+
+            // Passage text may join lines, remove spaces or use OCR instead of
+            // PDFKit. Map in reading order within these lines only, so identical
+            // sentences in other columns cannot steal the cursor.
+            var boxes = Array(repeating: [CGRect](), count: ranges.count)
+            var offset = 0
+            var sentence = 0
+            for box in passage.bounds {
+                let native = page.selection(for: box)
+                let recognized = ocr.first { $0.bounds.contains(CGPoint(x: box.midX, y: box.midY)) }
+                let line = native?.string ?? recognized?.text ?? ""
+                var pieces: [Int: NSRange] = [:]
+                for token in line.split(whereSeparator: \.isWhitespace) {
+                    let match = text.range(of: String(token), options: .literal, range: NSRange(offset..<text.length))
+                    guard match.location != NSNotFound else { continue }
+                    let local = NSRange(token.startIndex..<token.endIndex, in: line)
+                    while sentence < ranges.count, ranges[sentence].location < NSMaxRange(match) {
+                        let overlap = NSIntersectionRange(match, ranges[sentence])
+                        if overlap.length > 0 {
+                            let piece = NSRange(location: local.location + overlap.location - match.location, length: overlap.length)
+                            pieces[sentence] = pieces[sentence].map { NSUnionRange($0, piece) } ?? piece
+                        }
+                        if NSMaxRange(ranges[sentence]) > NSMaxRange(match) { break }
+                        sentence += 1
+                    }
+                    offset = NSMaxRange(match)
+                }
+                for (index, piece) in pieces {
+                    if let native, native.numberOfTextRanges(on: page) == 1 {
+                        let span = native.range(at: 0, on: page)
+                        guard NSMaxRange(piece) <= span.length else { continue }
+                        let source = NSRange(location: span.location + piece.location, length: piece.length)
+                        boxes[index].append(page.selection(for: source)?.bounds(for: page) ?? box)
+                    } else if let glyphs = recognized?.glyphs {
+                        let bounds = glyphs.filter { NSIntersectionRange(NSRange($0.range), piece).length > 0 }
+                            .reduce(CGRect.null) { $0.union($1.bounds) }
+                        if !bounds.isEmpty { boxes[index].append(bounds) }
+                    }
+                }
+            }
+            return ranges.enumerated().compactMap { index, range in
+                guard let sentence = spokenText(text.substring(with: range)) else { return nil }
+                return Passage(text: sentence, bounds: boxes[index].isEmpty ? passage.bounds : boxes[index])
+            }
+        }
     }
 
     private func selectedPassages(on page: PDFPage, in selection: PDFSelection) -> [Passage] {

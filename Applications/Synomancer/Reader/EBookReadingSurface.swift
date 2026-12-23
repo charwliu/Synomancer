@@ -64,6 +64,7 @@ struct EBookReadingSurface: View {
     @State private var translationAnchor = UnitPoint.bottom
     @State private var pageFrames: [EBookPageFrames.Address: CGRect] = [:]
     @State private var surfaceSize = CGSize.zero
+    @Environment(\.readerControls) private var readingControls
     @Environment(\.readerEPUBPageBookmarks) private var pageBookmarks
     #if os(macOS)
     @Environment(\.readerEPUBBookmarkNavigatorIsOpen) private var bookmarkNavigatorIsOpen
@@ -409,6 +410,29 @@ struct EBookReadingSurface: View {
         if layout === session.layout {
             page.rubyMatch = session.rubySearchMatch
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
+        }
+        if let cursor = session.readingCursor, cursor.section == layout.chapter.spineIndex,
+           page.selection == nil, layout.logicalRange(onPage: index)?.contains(cursor.offset) == true {
+            page.readingOffset = cursor.offset
+            if layout.pages[index].table == nil,
+               let caret = layout.selectionCaret(at: cursor.offset, edge: .start, onPage: index) {
+                page.readingCaret = caret.bar
+            } else if cursor.offset < layout.chapter.text.length {
+                let cluster = (layout.chapter.text.string as NSString).rangeOfComposedCharacterSequence(at: cursor.offset)
+                let range = cluster.location..<NSMaxRange(cluster)
+                let rects = layout.pages[index].table == nil ? layout.selectionRects(for: range, onPage: index)
+                    : layout.tableSelectionRects(for: range, onPage: index)
+                if let rect = rects.first {
+                    page.readingCaret = CGRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height)
+                }
+            }
+        }
+        if acceptsArrows {
+            page.onReadingCursor = { offset, point in
+                if continuous { session.interactWithContinuousPage(layout, index: index) }
+                session.placeReadingCursor(at: offset, on: layout, point: point)
+                readingControls?.show()
+            }
         }
         page.onTextHit = { hit, point in
             if continuous { session.interactWithContinuousPage(layout, index: index) }

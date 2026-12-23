@@ -101,6 +101,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     let speechID = UUID()
+    private(set) var readingCursor: SpeechReadingStream.Position?
     let textIndex = ReaderSearchSession()
     var toggleReadingControls: (() -> Void)?
     var acceptsPageArrows = true
@@ -538,6 +539,7 @@ final class EBookSession: ReaderReflowSession {
         chapterLoader = nil
         textIndex.stop()
         sessionID = UUID()
+        readingCursor = nil
         companionTask?.cancel()
         companionTask = nil
         imageProbe?.task.cancel()
@@ -2436,18 +2438,20 @@ final class EBookSession: ReaderReflowSession {
         return true
     }
 
+    private func recordTextPoint(_ point: ReaderPagePoint, offset: Int) {
+        fixedPanViewport = nil
+        cancelPositionRestoration()
+        pendingJumpOrigin = nil
+        address?.offset = offset
+        address?.point = point
+        address?.pointsToText = true
+        publish(reading: false)
+    }
+
     func tap(_ hit: EBookLayout.Hit, on page: EBookLayout, point: ReaderPagePoint?) {
         guard visibleContinuation?.layout === page || activate(page) else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
-        if let point {
-            fixedPanViewport = nil
-            cancelPositionRestoration()
-            pendingJumpOrigin = nil
-            address?.offset = hit.logicalOffset
-            address?.point = point
-            address?.pointsToText = true
-            publish(reading: false)
-        }
+        if let point { recordTextPoint(point, offset: hit.logicalOffset) }
         if let link = page.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) {
             follow(link, originatingSection: page.chapter.spineIndex)
             return
@@ -2920,6 +2924,17 @@ final class EBookSession: ReaderReflowSession {
         }
     }
 
+    func placeReadingCursor(at offset: Int, on page: EBookLayout, point: ReaderPagePoint? = nil) {
+        guard ready, acceptsPageArrows, selectionDrag == nil,
+              offset >= 0, offset < page.chapter.text.length, page.chapter.text.isScalarBoundary(offset) else { return }
+        stopReading()
+        if hasTextSelection || rubySearchMatch != nil { clearSelection() }
+        if let point, activate(page) {
+            recordTextPoint(point, offset: offset)
+        }
+        readingCursor = .init(section: page.chapter.spineIndex, offset: offset)
+    }
+
     func readAloud(selection: String? = nil) {
         guard let chapter, ready, selectionDrag == nil else { return }
         if let bounds = selectionBounds {
@@ -2930,6 +2945,10 @@ final class EBookSession: ReaderReflowSession {
             return
         }
         guard selection == nil else { return }
+        if let readingCursor {
+            startNarration(from: readingCursor, to: nil, in: retainedChapter(for: readingCursor.section) ?? chapter)
+            return
+        }
         if let viewport = narrationViewport, viewport.presentation == presentation {
             for page in viewport.pages {
                 if let offset = page.layout.firstVisibleTextOffset(onPage: page.index, in: page.visible,
@@ -2966,7 +2985,7 @@ final class EBookSession: ReaderReflowSession {
         var prepared: (layout: EBookLayout, spread: EBookFixedSpread?)?
         var began = false
         let source = EBookSpeech(start: start, end: end, publication: package, currentChapter: chapter,
-                                      pageEnd: { [weak self] chapter, offset in
+                                      bySentence: true, pageEnd: { [weak self] chapter, offset in
             guard let self, self.sessionID == revision,
                   let target = narrationLayout(for: chapter, prepared: prepared) else { return nil }
             prepared = target
@@ -2979,6 +2998,10 @@ final class EBookSession: ReaderReflowSession {
             try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onSegmentStarted: { [weak self] position in
                 defer { began = true }
                 guard let self, self.sessionID == revision else { return }
+                if end == nil {
+                    if !began, self.hasTextSelection { self.clearSelection() }
+                    self.readingCursor = position
+                }
                 self.followNarration(at: position, prepared: prepared, starting: !began)
             }, onEmpty: { [weak self] in
                 self?.speechError = String(appLocalized: "There is no readable text at this position.")

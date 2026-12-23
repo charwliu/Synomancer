@@ -4214,6 +4214,10 @@ struct ReaderPDFView: View {
                 else { addMark(kind) }
             } : nil
         let translate: (() -> Void)? = if isTabActive { { translateSelection() } } else { nil }
+        let placedCursor: () -> Void = { [weak controls, speech, speechID] in
+            speech.stopReading(for: speechID)
+            controls?.show()
+        }
         let readAloud: ((ReaderPDFSpeech.Origin) -> Void)? = if isTabActive && canExtractText {
             { readPDF($0) }
         } else { nil }
@@ -4299,7 +4303,7 @@ struct ReaderPDFView: View {
             { imageContextMenu(at: $0) ?? annotationContextMenu(at: $0) }
         } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
+                                     translateSelection: translate, readAloud: readAloud, placedCursor: placedCursor, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      annotateSelection: annotateSelection,
                                      textMarkup: textMarkup,
@@ -4339,7 +4343,7 @@ struct ReaderPDFView: View {
             selectIPadShape(at:)
         } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
+                                     translateSelection: translate, readAloud: readAloud, placedCursor: placedCursor, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      annotateSelection: annotateSelection,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
@@ -4423,10 +4427,14 @@ struct ReaderPDFView: View {
             readPDF(.fromSelection)
             return
         }
-        readPDF(.viewport(pdfView.visibleSpeechPages))
+        if let cursor = pdfView.readingCursor {
+            readPDF(cursor.origin, resuming: cursor.stream)
+        } else {
+            readPDF(.viewport(pdfView.visibleSpeechPages))
+        }
     }
 
-    private func readPDF(_ requested: ReaderPDFSpeech.Origin) {
+    private func readPDF(_ requested: ReaderPDFSpeech.Origin, resuming: SpeechReadingStream? = nil) {
         guard isTabActive, canExtractText, let document else { return }
         let interrupted = { (message: String?) in
             operationError = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
@@ -4444,13 +4452,15 @@ struct ReaderPDFView: View {
             }
         }
         let empty = String(appLocalized: "There is no readable text at this position.")
-        if let selectedOCR {
+        if let resuming {
+            stream = resuming
+        } else if let selectedOCR {
             stream = ReaderPDFSpeech.stream(for: selectedOCR)
         } else {
             var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
             for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
             guard let source = ReaderPDFSpeech(document: document, recognition: recognition,
-                                              selection: pdfView.currentSelection, origin: origin) else {
+                                              selection: pdfView.currentSelection, origin: origin, bySentence: true) else {
                 operationError = empty
                 return
             }
@@ -4459,6 +4469,17 @@ struct ReaderPDFView: View {
         do {
             var narratedPage: Int?
             try speech.read(stream, for: speechID, onSegmentStarted: { position in
+                if self.document === document, pdfView.document === document,
+                   let segment = speech.readingHighlight(for: speechID) {
+                    if narratedPage == nil, case .fromSelection = requested {
+                        pdfView.clearSelection()
+                        pdfView.clearOCRSelection()
+                    }
+                    switch requested {
+                    case .selection: break // Keep the continuous position when reading a finite excerpt.
+                    default: pdfView.followReadingCursor(segment, in: stream)
+                    }
+                }
                 guard pdfView.readingViewportIsActive, !showingPages,
                       self.document === document, pdfView.document === document,
                       position.section != narratedPage, (0..<document.pageCount).contains(position.section),
@@ -13215,6 +13236,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let openWebLink: (URL) -> Void
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
+    let placedCursor: () -> Void
     let addSelectionToNote: (() -> Void)?
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
@@ -13252,6 +13274,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var bookmarkGeometry: ReaderPDFScrollGeometry?
         private var panPoint: CGPoint?
         private var positionMouseDown = false
+        private var cursorMouseDown: CGPoint?
         private var monitor: Any?
         private var ocrMouseDown: (point: CGPoint, anchor: ReaderPDFOCRSelection.Endpoint)?
         private struct MarkupDrag {
@@ -13773,6 +13796,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                   !(responder is NSTextView) else { return false }
             let key = event.charactersIgnoringModifiers
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if modifiers == .option, event.keyCode == 123 || event.keyCode == 124 {
+                return view.moveReadingCursor(forward: event.keyCode == 124)
+            }
             if key?.lowercased() == "z", !event.isARepeat {
                 if modifiers == .command { return editObject?(.undo) == true }
                 if modifiers == [.command, .shift] { return editObject?(.redo) == true }
@@ -13862,6 +13888,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 didNavigate?(false)
                 return
             }
+            if event.type == .leftMouseDown || event.type == .leftMouseDragged { cursorMouseDown = nil }
+            defer { if event.type == .leftMouseUp { cursorMouseDown = nil } }
             if positionMouseDown && event.type == .leftMouseDragged { return }
             if event.type == .leftMouseUp && positionMouseDown {
                 positionMouseDown = false
@@ -13877,12 +13905,20 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 if positionMouseDown { return }
                 let plainClick = event.clickCount == 1 && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
                 if plainClick {
+                    if textMarkup == nil, eraserCursor == nil, pane?.isReading != false, view.selectsReaderWords {
+                        cursorMouseDown = textClickPoint(event, view: view)
+                    }
                     endFieldEditing(in: window, focusing: view)
                     view.clearOCRSelection()
                 }
                 pane?.activate()
                 if let parent = view.superview, view.hitTest(parent.convert(event.locationInWindow, from: nil)) is NSScroller {
                     didNavigate?(false)
+                }
+            case .leftMouseUp:
+                if let down = cursorMouseDown, hypot(point.x - down.x, point.y - down.y) < 4,
+                   view.currentSelection?.string?.isEmpty != false {
+                    view.placeReadingCursor(at: point)
                 }
             case .leftMouseDragged:
                 if pane?.isReading != false { didNavigate?(false) }
@@ -13904,6 +13940,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.openExternalLink = openWebLink
         view.translateSelection = translateSelection
         view.readAloud = readAloud
+        view.onReadingCursor = placedCursor
         view.addSelectionToNote = addSelectionToNote
         view.canFindRecognizedWord = canFindRecognizedWord
         view.findRecognizedWord = findRecognizedWord
@@ -13935,6 +13972,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.openExternalLink = nil
         view.translateSelection = nil
         view.readAloud = nil
+        view.onReadingCursor = nil
         view.addSelectionToNote = nil
         view.canFindRecognizedWord = nil
         view.findRecognizedWord = nil
@@ -14104,6 +14142,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let openWebLink: (URL) -> Void
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
+    let placedCursor: () -> Void
     let addSelectionToNote: (() -> Void)?
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
@@ -14138,6 +14177,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         private var pagePan: (direction: PDFPanDirection, initialDistance: CGFloat)?
         private var pageSlide: (destination: PDFPage, distance: CGFloat)?
         private var wordOrigin: CGPoint?
+        private var draggingCursor = false
         private var pressesRecognizedWord = false
         private var pressesNativeSelection = false
         private var pressesMarkup = false
@@ -14183,7 +14223,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             if gestureRecognizer === tap || gestureRecognizer === wordPress, view.ocrHandle(at: point) != nil { return false }
             if gestureRecognizer === tap {
                 let clearsWord = view.selectedOCRText != nil || view.isSelectingOCR
-                guard clearsWord || selectShape != nil || (toggleControls != nil && view.canToggleReadingControls(at: point))
+                guard clearsWord || selectShape != nil || ((toggleControls != nil || view.selectsReaderWords) && view.canToggleReadingControls(at: point))
                 else { return false }
             }
             if gestureRecognizer === wordPress, !view.selectsReaderWords { return false }
@@ -14193,6 +14233,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
                 target = node.superview
             }
             if gestureRecognizer === wordPress {
+                draggingCursor = view.isNearReadingCursor(at: point)
                 pressesNativeSelection = view.containsNativeSelection(at: point)
                 pressesMarkup = !pressesNativeSelection && view.selectedOCRText == nil && markupColorAction?(point) != nil
                 pressesRecognizedWord = !pressesMarkup && view.canSelectRecognizedWord(at: point)
@@ -14226,7 +14267,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         }
 
         private func takesPriority(over other: UIGestureRecognizer) -> Bool {
-            guard pressesRecognizedWord || pressesMarkup, other !== wordPress, let view = wordPress.view, let target = other.view,
+            guard pressesRecognizedWord || pressesMarkup || draggingCursor, other !== wordPress, let view = wordPress.view, let target = other.view,
                   target.isDescendant(of: view) else { return false }
             return !(other is UIPanGestureRecognizer) && !(other is UIPinchGestureRecognizer)
         }
@@ -14236,7 +14277,9 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
                 let hadSelection = view.selectedOCRText != nil || view.isSelectingOCR
                 view.clearOCRSelection()
                 if hadSelection || view.currentSelection?.string?.isEmpty == false { return }
-                if selectShape?(tap.location(in: view)) == true { return }
+                let point = tap.location(in: view)
+                if selectShape?(point) == true { return }
+                if view.canToggleReadingControls(at: point), view.placeReadingCursor(at: point) { return }
             }
             surface?.focusReader()
             toggleControls?()
@@ -14255,6 +14298,11 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         @objc private func didPressWord() {
             guard let view = wordPress.view as? ReaderPDFNavigationView else { return }
             let point = wordPress.location(in: view)
+            if draggingCursor {
+                if wordPress.state == .changed || wordPress.state == .ended { view.placeReadingCursor(at: point) }
+                if wordPress.state != .changed && wordPress.state != .began { draggingCursor = false }
+                return
+            }
             switch wordPress.state {
             case .began:
                 wordOrigin = point
@@ -14391,6 +14439,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.openExternalLink = openWebLink
         view.translateSelection = translateSelection
         view.readAloud = readAloud
+        view.onReadingCursor = placedCursor
         view.addSelectionToNote = addSelectionToNote
         view.canFindRecognizedWord = canFindRecognizedWord
         view.findRecognizedWord = findRecognizedWord
@@ -14436,6 +14485,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.openExternalLink = nil
         view.translateSelection = nil
         view.readAloud = nil
+        view.onReadingCursor = nil
         view.addSelectionToNote = nil
         view.canFindRecognizedWord = nil
         view.findRecognizedWord = nil

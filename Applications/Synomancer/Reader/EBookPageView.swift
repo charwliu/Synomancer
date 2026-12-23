@@ -44,6 +44,9 @@ struct EBookPageView: View {
     var selection: Range<Int>?
     var rubyMatch: EBookChapter.RubySearchMatch?
     var highlights: [EBookLayout.Highlight] = []
+    var readingCaret: CGRect?
+    var readingOffset: Int?
+    var onReadingCursor: ((Int, ReaderPagePoint?) -> Void)?
     var onTextHit: ((EBookLayout.Hit, ReaderPagePoint?) -> Void)?
     var onGraphicalLink: ((EBookChapter.Link, ReaderPagePoint?) -> Void)?
     var onImageHit: ((ReaderPagePoint) -> Void)?
@@ -99,7 +102,7 @@ struct EBookPageView: View {
         guard let previous, previous.layout === layout, previous.index == index else { return .content }
         // A new presentation also needs a paint acknowledgement on macOS.
         if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
-            || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
+            || previous.readingCaret != readingCaret || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
             return .redraw
         }
         return .unchanged
@@ -359,6 +362,10 @@ struct EBookPageView: View {
         layout.draw(page: index, in: context, selection: selection, highlights: highlights,
                     rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil,
                     origin: crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero)
+        if let readingCaret {
+            context.setFillColor(CGColor(red: 0.05, green: 0.46, blue: 0.98, alpha: 1))
+            context.fill(readingCaret.offsetBy(dx: -(crop?.minX ?? 0), dy: -(crop?.minY ?? 0)))
+        }
     }
 
     fileprivate func hit(_ point: CGPoint) {
@@ -383,6 +390,12 @@ struct EBookPageView: View {
             } else {
                 onOpenImage?(image)
             }
+            return
+        }
+        if let hit, let onReadingCursor, !hit.isRuby,
+           layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == nil,
+           let character = sourceCharacter(at: point) {
+            onReadingCursor(character.lowerBound, pagePoint)
             return
         }
         if let hit { onTextHit?(hit, pagePoint) }
@@ -593,6 +606,15 @@ private struct EBookPlatformPage: NSViewRepresentable {
             case 124: true
             default: event.charactersIgnoringModifiers == " " ? page?.spaceTurnsRight : nil
             }
+            if event.keyCode == 123 || event.keyCode == 124,
+               event.modifierFlags.intersection([.command, .control, .option, .shift]) == .option,
+               let page, let offset = page.readingOffset, let move = page.onReadingCursor {
+                let text = page.layout.chapter.text.string as NSString
+                let next = event.keyCode == 124 ? NSMaxRange(text.rangeOfComposedCharacterSequence(at: offset))
+                    : offset > 0 ? text.rangeOfComposedCharacterSequence(at: offset - 1).location : offset
+                if page.layout.logicalRange(onPage: page.index)?.contains(next) == true { move(next, nil) }
+                return
+            }
             if let turn = page?.onArrowKey, let right,
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
                 if !event.isARepeat { turn(right) }
@@ -743,6 +765,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
         private var page: EBookPageView?
         private var selectedWord: (word: Range<Int>, displayed: Range<Int>)?
         private var press: PadPress?
+        private var movingCursor = false
         private weak var curl: ReaderWebPageCurl?
 
         func configure(_ next: EBookPageView) {
@@ -800,6 +823,20 @@ private struct EBookPlatformPage: UIViewRepresentable {
             guard let page else { return }
             let point = gesture.location(in: self)
             if UIDevice.current.userInterfaceIdiom == .pad {
+                if gesture.state == .began {
+                    movingCursor = page.readingCaret?.insetBy(dx: -12, dy: -6).contains(page.uncroppedPoint(point)) == true
+                }
+                if movingCursor {
+                    if gesture.state == .changed || gesture.state == .ended,
+                       let offset = page.sourceCharacter(at: point)?.lowerBound, offset != page.readingOffset {
+                        page.onReadingCursor?(offset, nil)
+                    }
+                    if gesture.state != .began && gesture.state != .changed {
+                        movingCursor = false
+                        press = nil
+                    }
+                    return
+                }
                 switch gesture.state {
                 case .began:
                     guard let press else { return }

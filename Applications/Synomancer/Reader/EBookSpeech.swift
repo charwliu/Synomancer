@@ -66,17 +66,19 @@ final class EBookSpeech {
     private let end: Position?
     private let linearSections: [Bool]
     private let language: String?
+    private let bySentence: Bool
     private let pageEnd: (EBookChapter, Int) -> Int?
     private let loadChapter: @MainActor (Int) async throws -> EBookChapter
     private var cachedChapter: Chapter?
 
     init(start: Position, end: Position?, publication: any ReaderReflowPublication, currentChapter: EBookChapter,
-         pageEnd: @escaping (EBookChapter, Int) -> Int? = { _, _ in nil },
+         bySentence: Bool = false, pageEnd: @escaping (EBookChapter, Int) -> Int? = { _, _ in nil },
          loadChapter: @escaping @MainActor (Int) async throws -> EBookChapter) {
         self.start = start
         self.end = end
         self.linearSections = publication.spine.map(\.isLinear)
         self.language = publication.language
+        self.bySentence = bySentence
         self.pageEnd = pageEnd
         self.loadChapter = loadChapter
         self.cachedChapter = Chapter(currentChapter, language: publication.language)
@@ -134,6 +136,11 @@ final class EBookSpeech {
                 if let boundary = pageEnd(chapter.value, from), from < boundary, boundary < to {
                     let character = chapter.source.rangeOfComposedCharacterSequence(at: boundary)
                     to = min(to, character.location == boundary ? boundary : NSMaxRange(character))
+                }
+                if bySentence, let sentence = SpeechReadingStream.sentenceRanges(
+                    in: chapter.source, range: NSRange(from..<to), firstOnly: true
+                ).first {
+                    to = NSMaxRange(sentence)
                 }
                 let text = chapter.source.substring(with: NSRange(from..<to))
                     .replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
