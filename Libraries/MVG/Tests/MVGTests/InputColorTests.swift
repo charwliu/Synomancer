@@ -23,7 +23,7 @@ final class InputColorTests: XCTestCase {
 
     private func recording(_ image: ImageResource, width: Int, height: Int) throws -> MVGRecorder {
         let page = Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
-        let resources = try ResourceSnapshot(scope: photo.scope, images: [image], fonts: nil, maxImageBytes: 1 << 20)
+        let resources = try ResourceTable(scope: photo.scope, images: [image], fonts: nil, maxImageBytes: 1 << 20)
         let recorder = try MVGRecorder(bounds: page, resources: resources)
         try recorder.draw(image: photo, in: page)
         return recorder
@@ -52,8 +52,8 @@ final class InputColorTests: XCTestCase {
         let image = try ImageResource(id: photo, width: 2, height: 1, rowBytes: 8,
             format: .rgba8, space: .sRGB, orientation: .right, bytes: [255, 0, 0, 255, 0, 0, 255, 255])
         let page = Rect2D(x: 0, y: 0, width: 4, height: 8)
-        let snapshot = try ResourceSnapshot(scope: photo.scope, images: [image], fonts: nil, maxImageBytes: 8)
-        let recorder = try MVGRecorder(bounds: page, resources: snapshot)
+        let table = try ResourceTable(scope: photo.scope, images: [image], fonts: nil, maxImageBytes: 8)
+        let recorder = try MVGRecorder(bounds: page, resources: table)
         let pattern = try Brush.pattern(.init(tile: photo, step: .init(width: 1, height: 2), toUser: .identity))
         try recorder.draw(path: page.mvgPath, paint: Paint(fill: pattern))
         let cropped = try await pixels(recorder, renderer, region: .init(x: 2, y: 3, width: 1, height: 4))

@@ -21,7 +21,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 ### 数据流与所有权
 
 ```text
-路径、文字快照、图片引用、子列表 + 资源快照
+路径、文本绘制对象、图片引用、子列表 + 资源表
                  │
            MVGRecorder.finish
                  ↓
@@ -62,14 +62,14 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 [录制实现](Sources/MVG/Recorder.swift) 对多命令操作保存命令数、图案修正位置、图形状态、栈层级与深度。任何一步失败都回滚本次追加。对于无法等价合成的分组，必须在发布前报告 unsupportedFeature，禁止默默忽略蒙版或改变混合方式。
 
-### 资源快照与原子发布
+### 资源表与原子发布
 
-1. 宿主先构建 [ResourceSnapshot](../GraphicsCore/Sources/GraphicsCore/Resource/ResourceSnapshot.swift)。同一次打开的图片与字体使用同一作用域。图片由作用域、键和修订识别。重复标识必须具有相同像素、行跨度、格式、方向和色彩信息。累计字节数用溢出检查计算。
-2. finish 校验状态栈，按类型收集直接引用，包含图片画刷、图案、蒙版、文字字体和被裁掉的内容。当前视口不能决定哪些依赖可以省略。子列表继续持有自己的快照，禁止把两个出版物的同名键合并。
+1. 宿主先构建 [ResourceTable](../GraphicsCore/Sources/GraphicsCore/Resource/ResourceTable.swift)。同一次打开的图片与字体使用同一作用域。图片由作用域、键和修订识别。重复标识必须具有相同像素、行跨度、格式、方向和色彩信息。累计字节数用溢出检查计算。
+2. finish 校验状态栈，按类型收集直接引用，包含图片画刷、图案、蒙版、文字字体和被裁掉的内容。当前视口不能决定哪些依赖可以省略。子列表继续持有自己的资源表，禁止把两个出版物的同名键合并。
 3. 逐项检查作用域、修订和可用性。未驻留的轮廓或位图必须能从固定的字体租约重建。晚生成的彩色字形同样受该字体作用域约束。关闭文档后，重放不能再读取源文件、访问页面视图或查询可变注册表。
 4. 检查取消并一次发布列表。关闭先于租约取得且依赖已不可用时，拒绝发布。封存失败释放临时资源并允许修正后重试。成功后任何修改或再次封存均失败。
 
-[快照实现](Sources/MVG/ResourceSnapshot.swift) 在封存时检查所有直接引用。录制时直接展开为轮廓的文字描边在展开前检查字体租约，完成后无需保留该字体引用。作用域不符或资源缺失返回 `invalidResource`，同键但所请求的修订不存在返回 `staleResource`。只有经过验证的图片才会转换为绘制资源。发布的 `DisplayList.resources` 只保留直接使用的图片，按原始行跨度计费，无文字引用时不保留字体租约。外部字体租约作为不可拆分的整体持有。快照字节数只统计源图片和色彩配置，不含平台图片、字形缓存与 GPU 分配。
+[资源表实现](Sources/MVG/ResourceTable.swift) 在封存时检查所有直接引用。录制时直接展开为轮廓的文字描边在展开前检查字体租约，完成后无需保留该字体引用。作用域不符或资源缺失返回 `invalidResource`，同键但所请求的修订不存在返回 `staleResource`。只有经过验证的图片才会转换为绘制资源。发布的 `DisplayList.resources` 只保留直接使用的图片，按原始行跨度计费，无文字引用时不保留字体租约。外部字体租约作为不可拆分的整体持有。资源表字节数只统计源图片和色彩配置，不含平台图片、字形缓存与 GPU 分配。
 
 [Core Text 桥接](Sources/MVG/CoreTextFonts.swift) 在一次打开时分配作用域，也允许宿主指定与图片相同的作用域。完成回退、注音与横竖混排后，调用 `snapshot(for:)` 固定全部实际字体实例。编译通过该租约获取轮廓，位图按重放计划、字形和目标字号缓存。内建桥接只在同一字体注册表及实例内复用图集。外部租约按列表身份隔离，防止同一作用域的不同快照共用字形印模。
 
@@ -81,7 +81,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 [几何运算](Sources/MVG/SharedGeometry.swift) 用 `Geometry64.compose(outer, inner)` 表示先应用内层，再应用外层。`Affine2D` 和 `Rect2D` 贯穿录制、索引与重放。录制入口拒绝非有限值和不可逆变换，像素区域仍使用整数。只有调用平台路径或字体服务时才桥接到平台几何。
 
-[录制器](Sources/MVG/Recorder.swift) 按填充、描边的顺序展开一次 `draw(path:paint:)`。任何一步失败都撤销本次命令和待解析图案引用，并恢复绘制状态。[画刷转换](Sources/MVG/Ink.swift) 将共享画刷转为内部栅格参数。单位变换直接复用路径。画笔坐标与画刷坐标不同时，先在画笔空间按 `StrokeStyle` 展开虚线和轮廓，再映射到画刷空间，避免渐变变换改变线宽。图案保留 `ImageID`，封存时依据快照中的实际像素尺寸换算重复步长。
+[录制器](Sources/MVG/Recorder.swift) 按填充、描边的顺序展开一次 `draw(path:paint:)`。任何一步失败都撤销本次命令和待解析图案引用，并恢复绘制状态。[画刷转换](Sources/MVG/Ink.swift) 将共享画刷转为内部栅格参数。单位变换直接复用路径。画笔坐标与画刷坐标不同时，先在画笔空间按 `StrokeStyle` 展开虚线和轮廓，再映射到画刷空间，避免渐变变换改变线宽。图案保留 `ImageID`，封存时依据资源表中的实际像素尺寸换算重复步长。
 
 [输入颜色转换](Sources/MVG/InputColor.swift)接收 sRGB、线性 sRGB、Display P3 与可转换的 RGB ICC。色标源空间与渐变插值空间分别指定。超出支持范围的颜色、内半径大于外半径的径向渐变和图案字形会显式报错。SVG 将文字填充和描边分别交给同一字形入口。
 
@@ -110,7 +110,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 ### 图片封存与方向
 
-[封存转换](Sources/MVG/ResourceSnapshot.swift)只处理实际引用的图片。原始快照仍保存源尺寸、方向和行跨度。以左上为原点，八种方向各自映射一次，左右旋转及其镜像交换宽高。后续图案步长与直接绘制都使用正向尺寸，瓦片原点不参与方向换算。方向为 up 且行跨度按像素对齐时省去重排。
+[封存转换](Sources/MVG/ResourceTable.swift)只处理实际引用的图片。原始资源表仍保存源尺寸、方向和行跨度。以左上为原点，八种方向各自映射一次，左右旋转及其镜像交换宽高。后续图案步长与直接绘制都使用正向尺寸，瓦片原点不参与方向换算。方向为 up 且行跨度按像素对齐时省去重排。
 
 - alpha8 只提供覆盖率。RGBA8 保留直通或预乘标志。预乘 RGBA16Float 按小端半精度读取，逐行跳过填充，非有限值或 Alpha 越界在封存时失败。
 - 图片保留源 RGB 配置，在纹理上传时由 Core Graphics 转入预乘 sRGB8。画刷通过相对比色转换或线性光编码进入同一工作面。无法构造 RGB 配置时显式失败。
@@ -119,9 +119,9 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 ### 塑形、映射与重放
 
-宿主负责选字、回退、分行、双向排序、连字、注音及竖排。MVG 消费 TextSnapshot 中的 runs 和 fonts，不接收字符串重新排版。文本映射可缺省，允许纯绘制快照。需要选区、搜索或朗读时，由宿主保留原文域、索引单位、字素边界和字形簇的映射。不得将字形编号、数组偏移或某一种编码的长度当作原文位置。
+宿主负责选字、回退、分行、双向排序、连字、注音及竖排。MVG 消费 TextBlob 中的 runs 和 fonts，不接收字符串重新排版。仅绘制时可通过 `TextBlob(drawingOnly:fonts:)` 省略文本映射。需要选区、搜索或朗读时，由宿主保留原文域、索引单位、字素边界和字形簇的映射。不得将字形编号、数组偏移或某一种编码的长度当作原文位置。
 
-`draw(text:paint:)` 校验所有实际字体已在页面资源域登记，并检查运行与逐字形变换可逆。录制命令共享 `PositionedGlyph` 数组，持有 `text.fonts` 提供的租约，用于后续轮廓解析、原生栅格化或位图读取。页面与文字快照中同一 FontID 必须表示同一字体实例。录制器不复制原文映射。Core Text 适配器和 SVG 均使用共享运行，前者的 UTF-16 簇与插入点信息仅属于宿主侧。
+`draw(text:paint:)` 校验所有实际字体已在页面资源域登记，并检查运行与逐字形变换可逆。录制命令共享 `PositionedGlyph` 数组，持有 `text.fonts` 提供的租约，用于后续轮廓解析、原生栅格化或位图读取。页面与文本绘制对象中同一 FontID 必须表示同一字体实例。录制器不复制原文映射。Core Text 适配器和 SVG 均使用共享运行，前者的 UTF-16 簇与插入点信息仅属于宿主侧。
 
 填充和描边可有独立画刷变换。先对全部运行填充，再对全部运行描边。画刷有变换时在用户空间展开描边轮廓，再转换到画刷空间。任一运行失败都撤销整次文字绘制并恢复原状态。
 
@@ -168,7 +168,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 | 边界 | 输入 | 输出与所有权 |
 | --- | --- | --- |
-| [批次规划](Sources/MVG/RasterPlan.swift) | 局部重放选中的有序命令、采样窗口和资源快照 | 解析组依赖，生成批内图片槽、生成层标识、目标和前序输入。文字与特效在此之前或规划过程中转换为路径、图集或离屏任务 |
+| [批次规划](Sources/MVG/RasterPlan.swift) | 局部重放选中的有序命令、采样窗口和资源表 | 解析组依赖，生成批内图片槽、生成层标识、目标和前序输入。文字与特效在此之前或规划过程中转换为路径、图集或离屏任务 |
 | [场景编码](Sources/MVG/Encoding.swift) | 批内 Scene、按槽排列的图像尺寸、生成层集合 | 每批独立生成 Encoding，交回计划持有。编码过程中不访问文件、选择字体、分配 Metal 对象或修改原列表 |
 | [缓冲布局](Sources/MVG/Arena.swift) | 流长、目标尺寸、背景、覆盖模式和容量增长系数 | 为该批确定段表、配置、临时区容量与执行顺序。固定流和可变工作区分别计算 |
 | [命令编码](Sources/MVG/MetalWork.swift) | 计划、已分配资源、管线及命令缓冲区 | 按依赖顺序写入命令。提交、取消、完成回调和资源归还由[提交层](#提交与取消)负责 |
@@ -355,7 +355,7 @@ MVGBudget 分别限制 CPU 字节、GPU 字节与在途数。所有值为正。�
 
 SVGRecorder.record 从已求值的 SVGScene 生成独立 DisplayList。先验证引用、定义、资源与效果支持范围，再在临时列表中录制。任何子树失败都丢弃本次结果。适配器不重新解析 XML、不重新匹配 CSS，也不把文字交回系统塑形。宿主可以将成功的列表放入页面多次。
 
-1. [SVG 录制](Sources/SVGMVGRenderer/SVGRecorder.swift) 直接使用场景的资源快照、图片和字体标识。子列表按直接引用封存，沿用宿主作用域。保留逐字位置、局部变换和运行矩阵。彩色位图由字体租约按目标倍率提供。
+1. [SVG 录制](Sources/SVGMVGRenderer/SVGRecorder.swift) 直接使用场景的资源表、图片和字体标识。子列表按直接引用封存，沿用宿主作用域。保留逐字位置、局部变换和运行矩阵。彩色位图由字体租约按目标倍率提供。
 2. [画刷转换](Sources/MVG/Ink.swift) 对齐画笔与画刷空间。支持线性、双圆径向和锥形渐变。保留场景指定的色标空间、插值空间、重复、反射和边缘延伸。径向渐变保留焦点、内半径和圆锥外透明区域。变换可包含斜切和非等比缩放。
 3. 图案按定义坐标、平铺范围和目标裁剪展开。无效果的单路径裁剪直接进入裁剪栈。复杂裁剪按并集求覆盖，不能把并集误写为多次连续取交。
 4. [离屏合成](Sources/MVG/LayerEffects.swift) 分开录制内容、裁剪与蒙版。[效果内核](Sources/MVG/Kernels/layer_effect.metal) 按依赖顺序执行双轴高斯模糊、偏移、非预乘颜色矩阵及引用已有结果的 normal、multiply、screen 混合。随后应用裁剪并集、Alpha 或亮度蒙版，最后应用组透明度。相交的效果组需要保留完整输入，不能先截掉瓦片外的滤镜源。
@@ -438,17 +438,17 @@ public protocol MVGContext: AnyObject {
     func beginLayer(_ layer: MVGLayer) throws
     func endLayer() throws
     func draw(path: [PathElement2D], paint: Paint) throws
-    func draw(text: TextSnapshot, paint: Paint) throws
+    func draw(text: TextBlob, paint: Paint) throws
     func draw(image: ImageID, in frame: Rect2D) throws
     func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws
 }
 public struct DisplayList: Sendable {
     public var bounds: Rect2D { fatalError() }
-    public var resources: ResourceSnapshot { fatalError() }
+    public var resources: ResourceTable { fatalError() }
     public var commandCount: Int { fatalError() }
 }
 public final class MVGRecorder: MVGContext {
-    public init(bounds: Rect2D, resources: ResourceSnapshot) throws { fatalError() }
+    public init(bounds: Rect2D, resources: ResourceTable) throws { fatalError() }
     public var transform: Affine2D { fatalError() }
     public func save() throws { fatalError() }
     public func restore() throws { fatalError() }
@@ -457,7 +457,7 @@ public final class MVGRecorder: MVGContext {
     public func beginLayer(_ layer: MVGLayer) throws { fatalError() }
     public func endLayer() throws { fatalError() }
     public func draw(path: [PathElement2D], paint: Paint) throws { fatalError() }
-    public func draw(text: TextSnapshot, paint: Paint) throws { fatalError() }
+    public func draw(text: TextBlob, paint: Paint) throws { fatalError() }
     public func draw(image: ImageID, in frame: Rect2D) throws { fatalError() }
     public func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws { fatalError() }
     public func finish() throws -> DisplayList { fatalError() }
@@ -532,8 +532,8 @@ public enum SVGRecorder {
 | --- | --- | --- |
 | 1 · 点、路径和填充规则 | 已接入 | 核心、SVG、字形轮廓与 CSS 绘制直接使用 Point2D、PathElement2D 和 FillRule。验证大坐标、单位变换与完整及局部像素 |
 | 2 · 变换、矩形、画刷与描边 | 已接入 | 共享 Affine2D、Rect2D、Paint、Brush、StrokeStyle 和 ImageID。覆盖组合顺序、奇异输入、虚线相位、图案尺寸和整页及局部绘制 |
-| 3 · 资源快照 | 已接入 | 录制与封存统一到 ResourceSnapshot，验证作用域隔离、修订固定、关闭注册表后重放与图集重建 |
-| 4 · 文字和录制接口 | 已接入 | MVGContext 直接接收 TextSnapshot 和字体租约，MVGLayer 统一组边界、混合与图片蒙版，子列表按变换和透明度放置 |
+| 3 · 资源表 | 已接入 | 录制与封存统一到 ResourceTable，验证作用域隔离、修订固定、关闭注册表后重放与图集重建 |
+| 4 · 文字和录制接口 | 已接入 | MVGContext 直接接收 TextBlob 和字体租约，MVGLayer 统一组边界、混合与图片蒙版，子列表按变换和透明度放置 |
 | 5 · 提交和验收 | 接口已接入 | RenderRequest、MVGBudget、MVGTicket、usage 和 trim 已通过包级功能验证。持续呈现与真机内存验收单列 |
 | 6 · 图片与画刷输入 | 已接入 | 八种图片方向、四种像素格式、RGB 色域转换、预乘渐变插值与像素中心采样 |
 

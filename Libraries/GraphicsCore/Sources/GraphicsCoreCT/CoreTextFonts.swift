@@ -32,27 +32,27 @@ public protocol CoreTextFontRegistry: FontProvider {
  */
 public protocol CoreTextGlyphExtractor {
     /**
-     * @brief 从已排版的 `CTLine` 中提取字形运行、字形簇及光标位置快照。
+     * @brief 从已排版的 `CTLine` 中提取字形串、字形簇和光标位置，构造 `TextBlob`。
      *
      * @param line 待提取的 CoreText 文本行对象。
      * @param lineToUser 从 CoreText 行坐标系映射到用户坐标系的二维仿射变换。
      * @param source 源文本索引映射表，用于将 UTF-16 索引转换至目标索引单位。
      * @param unit 输出文本范围所使用的索引单位。
-     * @return 包含完整字形布局与冻结字体集合的 `TextSnapshot`。
+     * @return 包含完整字形布局与冻结字体集合的 `TextBlob`。
      * @throws 当索引越界、缺失字形、变换非法或任务被取消时抛出相应错误。
      */
     func extract(_ line: CTLine, lineToUser: Affine2D, source: TextIndexMap,
-        unit: TextIndexUnit) throws -> TextSnapshot
+        unit: TextIndexUnit) throws -> TextBlob
 
     /**
-     * @brief 按指定字体请求对输入文本范围执行 CoreText 塑形并生成文本快照。
+     * @brief 按指定字体请求对输入文本范围执行 CoreText 塑形并生成文本绘制对象。
      *
      * @param input 待塑形的文本范围。
      * @param request 包含字体族、字号、样式、特性与书写方向的字体请求。
-     * @return 塑形后的 `TextSnapshot`。
+     * @return 塑形后的 `TextBlob`。
      * @throws 当字体解析失败、缺失字形、索引无效或任务被取消时抛出相应错误。
      */
-    func shape(_ input: TextRange, request: FontRequest) throws -> TextSnapshot
+    func shape(_ input: TextRange, request: FontRequest) throws -> TextBlob
 }
 
 /**

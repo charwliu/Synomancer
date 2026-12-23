@@ -49,8 +49,8 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 ## 资源与平台转换
 
-- [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源快照](Sources/GraphicsCore/Resource/ResourceSnapshot.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
-- [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文字快照](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。
+- [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源表](Sources/GraphicsCore/Resource/ResourceTable.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
+- [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文本绘制对象](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。
 - [文本索引](Sources/GraphicsCore/TextMapping/TextIndexMap.swift) 每段一次建立标量和字素边界表，按二分查找转换偏移。[字形映射](Sources/GraphicsCore/TextMapping/TextMapping.swift) 支持视觉顺序、跨 run 的来源和空锚点。[投影](Sources/GraphicsCore/TextMapping/TextProjection.swift) 在两份文本之间转换选区和光标。实际行命中由布局器实现 [TextGeometry](Sources/GraphicsCore/TextGeometry/TextGeometry.swift)。
 - [GraphicsCoreCG](Sources/GraphicsCoreCG/GraphicsCG.swift) 单独发布。闭合后可从子路径起点继续画线。连续 move 或连续 close 不能无损往返，转换时报告 unsupported。颜色先转扩展 sRGB 再检查通道范围。
 
@@ -64,7 +64,7 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 - [注册与选择](Sources/GraphicsCoreCT/Registry.swift) 从数据描述符加载书内字体，不做进程级注册。按家族顺序查找，每个家族优先书内面，按样式、宽度、字重选取候选，其余家族加入 Core Text 的级联列表。显式轴按首选面的轴范围校验。实际 CTFont 和字体数据保留在本会话内。
 - [塑形和提取](Sources/GraphicsCoreCT/Extractor.swift) 对独立片段建立 CTLine，已有行直接读取。match 只读实际字体、字形和逻辑范围，按完整字素合并相邻同面片段。跨面的字素取首个逻辑标量的面作为候选，最终绘制以各 run 的真实面为准。脚本由 Core Text 依据内容判断，未指定语言时使用脚本生成语言提示。隐藏控制字符的 0xFFFF 占位保留逻辑边界，不发布绘制字形。缺字和 LastResort 报 missingGlyph。
-- [字体快照](Sources/GraphicsCoreCT/FrozenFonts.swift) 仅保留引用面。每面最多缓存 4096 个路径和 65536 个路径元素，超过后继续按需提取。位图按需生成，单边及每 em 像素数上限 16384，单图上限 64 MiB。单色返回 alpha8，彩色返回预乘 sRGBA8。
+- `FontProvider.freeze(_:)` 返回只读的 `FontResources`。排版和渲染通过稳定的 `FontID` 查询字体度量、字形轮廓与位图。[Core Text 实现](Sources/GraphicsCoreCT/FrozenFonts.swift) 仅保留所选字体。每面最多缓存 4096 个路径和 65536 个路径元素，超过后继续按需提取。位图按需生成，单边及每 em 像素数上限 16384，单图上限 64 MiB。单色返回 alpha8，彩色返回预乘 sRGBA8。
 
 ## 冻结接口
 
@@ -165,7 +165,7 @@ public struct Paint: Sendable {
 
 ### Font 与 Text · GraphicsCore 的两个分区
 
-Font 负责文档内的字体身份、匹配请求、度量和资源快照。Text 负责已定位字形及其来源。两个分区与几何同属纯 Swift Target，不引入 UUID、Data、CTFont、CSS 类型或后端画刷。下列声明与几何和资源声明一起组成该 Target 的接口。
+Font 负责文档内的字体身份、匹配请求、度量和字体资源。Text 负责已定位字形及其来源。两个分区与几何同属纯 Swift Target，不引入 UUID、Data、CTFont、CSS 类型或后端画刷。下列声明与几何和资源声明一起组成该 Target 的接口。
 
 ```swift
 // Module: GraphicsCore
@@ -208,7 +208,7 @@ public struct GlyphImage: Sendable {
     public init(format: GlyphImageFormat, width: Int, height: Int,
         bytes: [UInt8], emBounds: Rect2D) throws { fatalError() }
 }
-public protocol FontSnapshot: Sendable {
+public protocol FontResources: Sendable {
     var fonts: Set<FontID> { get }
     func face(_ id: FontID) throws -> FontFace
     func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]?
@@ -218,7 +218,7 @@ public protocol FontProvider: FontFallback {
     var scope: SIMD2<UInt64> { get }
     func register(bytes: [UInt8], faceIndex: Int) throws -> FontID
     func resolve(_ request: FontRequest) throws -> FontFace
-    func freeze(_ ids: Set<FontID>) throws -> any FontSnapshot
+    func freeze(_ ids: Set<FontID>) throws -> any FontResources
 }
 public struct GlyphID: Hashable, Sendable {
     public let value: UInt32
@@ -283,12 +283,12 @@ public struct GlyphRun: Sendable {
     public init(font: FontID, fontSize: Double, glyphs: [PositionedGlyph],
         orientation: WritingOrientation, runToUser: Affine2D) throws { fatalError() }
 }
-public struct TextSnapshot: Sendable {
+public struct TextBlob: Sendable {
     public let runs: [GlyphRun]
-    public let fonts: any FontSnapshot
+    public let fonts: any FontResources
     public let mapping: TextMapping?
-    public init(mapping: TextMapping, fonts: any FontSnapshot) throws { fatalError() }
-    public init(drawingOnly runs: [GlyphRun], fonts: any FontSnapshot) throws { fatalError() }
+    public init(mapping: TextMapping, fonts: any FontResources) throws { fatalError() }
+    public init(drawingOnly runs: [GlyphRun], fonts: any FontResources) throws { fatalError() }
 }
 ```
 
@@ -296,9 +296,9 @@ public struct TextSnapshot: Sendable {
 
 1. 每个文档会话分配独立 128 位 scope。实例键包括实际字体数据修订（系统字体用可验证的系统版本与面身份）、面索引、有效轴、光学尺寸、合成样式和影响轮廓的字体矩阵。同一作用域内按完整键去重，instance 为不复用的 128 位令牌。相同请求可能因字符回退生成多个实际面。禁止只凭家族名、URL 或令牌重建字体。外部构造的 ID 仍须查注册表，跨域报 wrongScope，未知实例报 invalidResource。不得将 ID 持久化为书签或跨启动缓存键。
 2. 匹配按有序家族、具体面和可用特征进行。weight 为 1…1000，width 为正比例，FontStyle.oblique 使用倾角度数，轴标签为四字节 OpenType 标记。缺失面、非法索引、未知显式轴与非有限值均拒绝。字号为正的用户单位，参与光学尺寸选择。度量除正整数 unitsPerEm 外均按 em，升部与降部取非负距离。书内字体仅在本会话可见。
-3. 每个 run 对应一个实际字体实例。按视觉顺序保存字形，字形号仅在对应面内有效。PositionedGlyph 只保存绘制几何，来源、字素与插入点通过快照的独立映射关联。
+3. 每个 run 对应一个实际字体实例。按视觉顺序保存字形，字形号仅在对应面内有效。PositionedGlyph 只保存绘制几何，来源、字素与插入点通过 TextBlob 的独立映射关联。
 4. 轮廓以基线为原点、1 em、Y 向下。先按字号缩放，再做可选字形变换、position 平移、runToUser 和宿主变换。position 与 advance 已是 run 用户单位，后者不再累加到位置。orientation 不触发二次旋转。构造时校验数值、变换和区间。路径空数组表示合法无墨迹，nil 表示需位图，缺字报 missingGlyph。彩色字形必须保留颜色。位图按行紧排，检查尺寸乘法溢出、字节数和预算，按 emBounds 定位。
-5. 布局完成后按实际引用集合一次 freeze。TextSnapshot 校验所有 run 引用均存在且属于同一作用域。快照强持有不可变字体数据或等价的原生面租约，允许线程安全的惰性轮廓与位图缓存。关闭文档拒绝新任务，已发布快照可继续重放，最后一份在途引用释放后回收。取消、缺失或超限不发布半成品。字体修订变化使匹配、排版和绘制失效，纯缩放只更新设备资源。
+5. 布局完成后按实际引用集合一次 freeze。TextBlob 校验所有 run 引用均存在且属于同一作用域。TextBlob 强持有不可变字体数据或等价的原生面租约，允许线程安全的惰性轮廓与位图缓存。关闭文档拒绝新任务，已发布的 TextBlob 可继续重放，最后一份在途引用释放后回收。取消、缺失或超限不发布半成品。字体修订变化使匹配、排版和绘制失效，纯缩放只更新设备资源。
 
 #### 文本索引、字素簇与字形簇
 
@@ -306,13 +306,13 @@ public struct TextSnapshot: Sendable {
 
 **坐标域**　TextIndexMap 绑定一份不可变、已解码的逻辑字符串。UTF-8 按字节、UTF-16 按码元、unicodeScalar 按 Unicode 标量计数，均以该字符串开头为零。宿主为每份新修订或不同起点创建新映射，同一段的行与样式片段共用它。相同内容、规范等价的字符串和子串都不能凭值相等互换映射。TextRange 强持有映射，结构相等要求同源、同单位和同边界。跨单位比较先显式转换。对象身份仅限进程内，持久化交给宿主。
 
-**精确转换**　range 和 convert 校验两个端点，长度末端及空串的 0 均合法。负值、越界或偏移加法溢出报 outOfBounds，跨源报 wrongSource，UTF-8 多字节内部及 UTF-16 代理对中间报 splitScalar。端点可以在组合序列内。换算只使用同一标量序列的累计偏移，不做正规化、截断或字素吸附。不得用只能在 Character 边界切片的操作实现任意标量位置转换。原始文件字节、替换字符、实体解码和折叠空白的对应由格式层另存。优先按段共享边界索引，避免每个字形从头扫描；内存预算和释放跟随快照。
+**精确转换**　range 和 convert 校验两个端点，长度末端及空串的 0 均合法。负值、越界或偏移加法溢出报 outOfBounds，跨源报 wrongSource，UTF-8 多字节内部及 UTF-16 代理对中间报 splitScalar。端点可以在组合序列内。换算只使用同一标量序列的累计偏移，不做正规化、截断或字素吸附。不得用只能在 Character 边界切片的操作实现任意标量位置转换。原始文件字节、替换字符、实体解码和折叠空白的对应由格式层另存。优先按段共享边界索引，避免每个字形从头扫描；内存预算和释放跟随 TextBlob。
 
 **字素簇**　以完整逻辑上下文中的 Swift Character（扩展字素簇）划分用户可选单元，跨样式、字体或节点边界不得重新分段。graphemes 返回与非空查询相交的完整字素范围，保持逻辑序和查询单位，空查询返回空数组。非空拖选取首末字素的外边界。caret 只接受空范围，合法边界原样返回，簇内标量边界按 upstream 向逻辑起点、downstream 向终点移动。无效码元不能借此修补。写入 TextCaret 的点必须已是空的字素边界，否则报 invalidMapping 或 splitGrapheme。分段规则版本变化后重建派生索引。
 
-**字形簇**　TextMapping 是唯一的来源映射。coverage 标识该片段在输入中的逻辑范围及输出单位。所有记录必须同源同单位并落在 coverage 内。GlyphCluster 的 runIndex 指向当前快照的 runs，glyphRange 是该 run 内非空的局部字形半开区间。允许多个记录共享源区间或字形区间，跨字体或不连续片段分别记录。连字、重排和组合标记均无需强制一一对应。合成断字符用逻辑锚点处的空源范围，隐藏文字可无字形，附件由宿主定位。仅有绘制数据时 mapping 为 nil，不能提供准确命中。重排、拆分或合并 run 必须同步重建索引，禁止沿用旧下标。
+**字形簇**　TextMapping 是唯一的来源映射。coverage 标识该片段在输入中的逻辑范围及输出单位。所有记录必须同源同单位并落在 coverage 内。GlyphCluster 的 runIndex 指向当前 TextBlob 的 runs，glyphRange 是该 run 内非空的局部字形半开区间。允许多个记录共享源区间或字形区间，跨字体或不连续片段分别记录。连字、重排和组合标记均无需强制一一对应。合成断字符用逻辑锚点处的空源范围，隐藏文字可无字形，附件由宿主定位。仅有绘制数据时 mapping 为 nil，不能提供准确命中。重排、拆分或合并 run 必须同步重建索引，禁止沿用旧下标。
 
-**查询与校验**　TextMapping 持有构造时校验过的不可变 runs，逐项核对 run 和字形上下界、坐标及来源。带映射的 TextSnapshot 只从 mapping.runs 取得绘制序列并校验字体租约，防止将映射误配给字形数相同但顺序不同的另一组 runs。drawingOnly 入口只校验绘制数据与字体租约，mapping 固定为 nil。clusters 查询先精确换算到 coverage 单位，返回与非空逻辑选区相交的全部记录，按 run 和字形绘制次序排列，空锚点不参与重叠。sources 反查返回去重后的逻辑有序区间，保留不连续段和合成锚点。越出片段或 run 报 outOfBounds。选区使用逻辑顺序，插入点以最终用户坐标保存，双向边界允许同一索引按亲和性对应两个位置。命中取实际可用插入点，缺少连字内部位置时使用已知边界或报告 unavailable，禁止按字形宽度均分。仅有字形范围不能推导精确插入点。
+**查询与校验**　TextMapping 持有构造时校验过的不可变 runs，逐项核对 run 和字形上下界、坐标及来源。带映射的 TextBlob 只从 mapping.runs 取得绘制序列并校验字体租约，防止将映射误配给字形数相同但顺序不同的另一组 runs。drawingOnly 入口只校验绘制数据与字体租约，mapping 固定为 nil。clusters 查询先精确换算到 coverage 单位，返回与非空逻辑选区相交的全部记录，按 run 和字形绘制次序排列，空锚点不参与重叠。sources 反查返回去重后的逻辑有序区间，保留不连续段和合成锚点。越出片段或 run 报 outOfBounds。选区使用逻辑顺序，插入点以最终用户坐标保存，双向边界允许同一索引按亲和性对应两个位置。命中取实际可用插入点，缺少连字内部位置时使用已知边界或报告 unavailable，禁止按字形宽度均分。仅有字形范围不能推导精确插入点。
 
 | 验收输入 | 必须成立 |
 | --- | --- |
@@ -359,12 +359,12 @@ public struct Pattern: Sendable {
     public init(tile: ImageID, step: Size2D, toUser: Affine2D) throws { fatalError() }
 }
 public enum ResourceError: Error { case missing, wrongScope, stale, invalid, limitExceeded, unsupported }
-public struct ResourceSnapshot: Sendable {
+public struct ResourceTable: Sendable {
     public let scope: SIMD2<UInt64>
     public let images: [ImageID: ImageResource]
-    public let fonts: (any FontSnapshot)?
+    public let fonts: (any FontResources)?
     public let imageBytes: Int
-    public init(scope: SIMD2<UInt64>, images: [ImageResource], fonts: (any FontSnapshot)?,
+    public init(scope: SIMD2<UInt64>, images: [ImageResource], fonts: (any FontResources)?,
         maxImageBytes: Int) throws { fatalError() }
     public func image(_ id: ImageID) throws -> ImageResource { fatalError() }
 }
@@ -380,7 +380,7 @@ public struct PathMeasure: Sendable {
 
 - ColorValue 使用直通道 RGBA。只接受 RGB ICC 配置，验证类型、尺寸、预算和可转换性。扩展 RGB 允许有限超域值，alpha 属于 0…1。后端在指定插值空间预乘、插值、解预乘，再转换到输出色域；零透明度输出透明黑。最终写像素时才裁切至目标范围。禁止把无法解析的配置当成 sRGB。
 - 解码器负责图片方向到用户空间的一次映射。行从上到下，RGBA16Float 用小端半精度。宽高为正，最小行宽按每像素 1、4、4、8 字节计算，字节数必须等于行跨度乘高度。所有乘加先查溢出。Pattern 按正步长平铺图片，原点为局部零点。矢量图案留在 SVG 子场景至目标倍率已知。
-- 注册表按文档分配 scope。相同 ID 必须具有相同不可变内容和元数据，冲突即失败。修订改变产生新 ID，缓存键还包括解码参数、目标色域和倍率。快照对重复 ID 只计费一次，图片预算含行填充和配置数据。字体与文字快照共享租约，所有引用的实际 FontID 都须在资源集合内。封存前校验传递依赖。缓存按最近使用次序淘汰未在途条目，关闭禁止新任务，已有租约保持到最后一次 GPU 完成。拒绝隐式重新打开书包。
+- 注册表按文档分配 scope。相同 ID 必须具有相同不可变内容和元数据，冲突即失败。修订改变产生新 ID，缓存键还包括解码参数、目标色域和倍率。资源表对重复 ID 只计费一次，图片预算含行填充和配置数据。资源表与 TextBlob 共享字体租约，所有引用的实际 FontID 都须在资源集合内。封存前校验传递依赖。缓存按最近使用次序淘汰未在途条目，关闭禁止新任务，已有租约保持到最后一次 GPU 完成。拒绝隐式重新打开书包。
 - 路径长度按子路径求和，忽略移动，包含显式闭合边。bounds 包含曲线极值，描边边界保守覆盖端点和斜接。正误差按用户单位控制自适应细分，达到深度或工作预算时失败。采样范围为 0…length，返回单位切向量，接缝取后段、终点取前段，零长无切向时失败。填充命中隐式闭合，边界计入。
 
 ### 字体请求与交互几何
@@ -458,18 +458,18 @@ public protocol CoreTextFontRegistry: FontProvider {
 }
 public protocol CoreTextGlyphExtractor {
     func extract(_ line: CTLine, lineToUser: Affine2D, source: TextIndexMap,
-        unit: TextIndexUnit) throws -> TextSnapshot
-    func shape(_ input: TextRange, request: FontRequest) throws -> TextSnapshot
+        unit: TextIndexUnit) throws -> TextBlob
+    func shape(_ input: TextRange, request: FontRequest) throws -> TextBlob
 }
 public enum CoreTextFonts {
     public static func makeRegistry() -> any CoreTextFontRegistry { fatalError() }
 }
 ```
 
-- shape 处理独立的单一样式文本片段，返回基线原点处的 runs。使用书内匹配及系统回退，按实际 CTRun 字体切分。复杂段落、显式双向控制、富文本、断行和分页由宿主先排好再 extract。shape 用 input.source 和 input.unit，在独立片段中塑形后先加回片段的 UTF-16 起点，再转换到请求单位。extract 要求 source 精确对应 CTLine 所在的完整属性字符串，行范围已含原始偏移，禁止重复加行首。调用方保证输入来源，桥接检查范围和溢出。两者均返回带映射的快照。已有 CTFrame 由宿主逐行传入，行原点只计入 lineToUser 一次。提取不再次匹配或塑形。
+- shape 处理独立的单一样式文本片段，返回基线原点处的 runs。使用书内匹配及系统回退，按实际 CTRun 字体切分。复杂段落、显式双向控制、富文本、断行和分页由宿主先排好再 extract。shape 用 input.source 和 input.unit，在独立片段中塑形后先加回片段的 UTF-16 起点，再转换到请求单位。extract 要求 source 精确对应 CTLine 所在的完整属性字符串，行范围已含原始偏移，禁止重复加行首。调用方保证输入来源，桥接检查范围和溢出。两者均返回带映射的 TextBlob。已有 CTFrame 由宿主逐行传入，行原点只计入 lineToUser 一次。提取不再次匹配或塑形。
 - 原生 UTF-16 索引只在 CT 适配器内解释。先检查 CFRange、无效索引及代理对边界，再按行覆盖范围、逻辑簇边界和实际字形顺序建立映射。禁止将视觉相邻索引相减作为簇长度。缺少可信映射时报告 TextIndexError.unavailable，不能伪造来源。
-- identify 在原生对象所属任务内同步读取字体，结果和 freeze 使用同一注册表。CTLine、CTRun、CTFrame、CTFont 不随共享值传出，提取器不要求 Sendable。平台实现负责同步原生访问、提取轮廓与彩色位图，路径转换复用 GraphicsCoreCG。系统后端可通过同一平台实现访问已封存的实际面，无法原生还原时使用快照轮廓或位图，禁止按名称重匹配。
-- 文字模型不持有段落样式、SVG 锚点、画刷、字形图集或 GPU 资源。无 Apple 依赖的客户端可以自行实现 FontProvider 和 FontSnapshot，直接提交已定位文字。
+- identify 在原生对象所属任务内同步读取字体，结果和 freeze 使用同一注册表。CTLine、CTRun、CTFrame、CTFont 不随共享值传出，提取器不要求 Sendable。平台实现负责同步原生访问、提取轮廓与彩色位图，路径转换复用 GraphicsCoreCG。系统后端可通过同一平台实现访问已封存的实际面，无法原生还原时使用 FontResources 提供的轮廓或位图，禁止按名称重匹配。
+- 文字模型不持有段落样式、SVG 锚点、画刷、字形图集或 GPU 资源。无 Apple 依赖的客户端可以自行实现 FontProvider 和 FontResources，直接提交已定位文字。
 
 ### GraphicsCoreCG · 平台边界
 

@@ -15,7 +15,7 @@ public enum SVGRecorder {
 
 private final class Builder {
     let scene: SVGScene
-    var resources: ResourceSnapshot { scene.resources }
+    var resources: ResourceTable { scene.resources }
     var remaining = 100_000
     var tiles: [SVGInstance: (list: DisplayList, cost: Int)] = [:]
 

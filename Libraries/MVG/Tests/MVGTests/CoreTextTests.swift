@@ -1,6 +1,6 @@
 import struct GraphicsCore.GlyphRun
-import struct GraphicsCore.TextSnapshot
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.TextBlob
+import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
@@ -30,9 +30,9 @@ private func recordLine(_ line: CTLine, provider: CoreTextFontProvider, color: R
     let result = try provider.makeLayoutAdapter().extract(line, lineToUser: transform)
     let recorder = try MVGRecorder(bounds: bounds, resources: provider.resources(for: result.shaped.runs))
     let runs = result.shaped.runs
-    let snapshot = try TextSnapshot(drawingOnly: runs, fonts: provider.snapshot(for: Set(runs.map(\.font))))
+    let blob = try TextBlob(drawingOnly: runs, fonts: provider.snapshot(for: Set(runs.map(\.font))))
     let rgba = SIMD4<Double>(color.value)
-    try recorder.draw(text: snapshot, paint: .init(fill: .solid(.init(rgba.x, rgba.y, rgba.z, rgba.w))))
+    try recorder.draw(text: blob, paint: .init(fill: .solid(.init(rgba.x, rgba.y, rgba.z, rgba.w))))
     return try recorder.finish()
 }
 
@@ -100,9 +100,9 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             let lease = try owner.snapshot(for: ids)
             let other = CoreTextFontProvider()
             XCTAssertThrowsError(try other.snapshot(for: ids))
-            XCTAssertThrowsError(try ResourceSnapshot(scope: other.scope, images: [], fonts: lease, maxImageBytes: 0))
+            XCTAssertThrowsError(try ResourceTable(scope: other.scope, images: [], fonts: lease, maxImageBytes: 0))
             let foreign = try MVGRecorder(bounds: bounds, resources: other.resources(for: []))
-            let text = try TextSnapshot(drawingOnly: runs, fonts: lease)
+            let text = try TextBlob(drawingOnly: runs, fonts: lease)
             XCTAssertThrowsError(try foreign.draw(text: text, paint: .init(fill: .solid(.init(1, 1, 1))))) {
                 XCTAssertEqual($0 as? MVGError, .invalidResource)
             }
@@ -322,7 +322,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
 }
 
 extension CoreTextFontProvider {
-    func resources(for runs: [GlyphRun]) throws -> ResourceSnapshot {
-        try ResourceSnapshot(scope: scope, images: [], fonts: snapshot(for: Set(runs.map(\.font))), maxImageBytes: 0)
+    func resources(for runs: [GlyphRun]) throws -> ResourceTable {
+        try ResourceTable(scope: scope, images: [], fonts: snapshot(for: Set(runs.map(\.font))), maxImageBytes: 0)
     }
 }

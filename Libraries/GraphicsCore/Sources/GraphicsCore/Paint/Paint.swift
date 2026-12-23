@@ -65,7 +65,7 @@ public struct Pattern: Sendable {
  * @brief 表示图形资源解析、校验与预算控制过程中可能抛出的错误类型。
  */
 public enum ResourceError: Error {
-    /// @brief 请求的资源标识在当前快照或资源表中不存在。
+    /// @brief 请求的资源标识在当前资源表中不存在。
     case missing
     /// @brief 资源标识所属的作用域与当前上下文作用域不匹配。
     case wrongScope

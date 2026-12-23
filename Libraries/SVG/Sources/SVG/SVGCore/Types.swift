@@ -90,31 +90,31 @@ public protocol SVGTextProvider: Sendable {
      * @brief 根据给定的文本内容、样式、显式定位与可选路径约束执行文本排版。
      *
      * @param request 文本排版请求参数。
-     * @return 包含文本快照与字形几何的排版结果。
+     * @return 包含文本绘制对象与字形几何的排版结果。
      * @throws 当字体解析、文本塑形或几何构造失败时抛出错误。
      */
     func layout(_ request: SVGTextRequest) throws -> SVGTextLayout
 }
 
 /**
- * @brief 封装已校验一致性的 SVG 文本快照与其对应的渲染字形几何数据。
+ * @brief 封装已校验一致性的 SVG 文本绘制对象与其对应的渲染字形几何数据。
  */
 public struct SVGTextLayout: Sendable {
     /// @brief 排版结束后用于衔接后续文本块的下一光标位置（内部流式定位状态）。
     var next: Point2D?
-    /// @brief 包含字符覆盖范围、簇与光标映射的文本快照。
-    public let text: TextSnapshot
+    /// @brief 包含字符覆盖范围、簇与光标映射的文本绘制对象。
+    public let text: TextBlob
     /// @brief 与 `text` 映射完全一致的字形几何表示，用于绘制与命中测试。
     public let geometry: any TextGeometry
 
     /**
-     * @brief 使用文本快照与字形几何初始化布局结果，并严格验证二者的映射结构完全一致。
+     * @brief 使用文本绘制对象与字形几何初始化布局结果，并严格验证二者的映射结构完全一致。
      *
-     * @param text 文本快照对象，必须携带非空 `mapping`。
+     * @param text 文本绘制对象对象，必须携带非空 `mapping`。
      * @param geometry 对应的字形几何对象，其 `mapping` 必须与 `text.mapping` 在覆盖范围、簇、光标与运行字形上逐项匹配。
      * @throws SVGError.invalidGeometry 当 `text.mapping` 缺失或与 `geometry.mapping` 不一致时抛出。
      */
-    public init(text: TextSnapshot, geometry: any TextGeometry) throws {
+    public init(text: TextBlob, geometry: any TextGeometry) throws {
         let other = geometry.mapping
         guard let mapping = text.mapping, mapping.coverage == other.coverage,
               mapping.clusters.elementsEqual(other.clusters, by: {

@@ -1,6 +1,6 @@
 /**
  * @file Font.swift
- * @brief 定义字体标识、描述符、度量信息、字形位图以及字体提供者、快照和回退匹配协议。
+ * @brief 定义字体标识、描述符、度量信息、字形位图以及字体提供者、资源和回退匹配协议。
  */
 
 /**
@@ -9,7 +9,7 @@
 public enum FontError: Error {
     /// @brief 字体数据、描述符、度量参数、特性标签或位图规格不合法。
     case invalidResource
-    /// @brief 字体标识所属作用域与当前提供者或快照的作用域不匹配。
+    /// @brief 字体标识所属作用域与当前提供者或资源集合的作用域不匹配。
     case wrongScope
     /// @brief 指定字体中不存在请求的字形编号或对应字形数据。
     case missingGlyph
@@ -184,10 +184,10 @@ public struct GlyphImage: Sendable {
 }
 
 /**
- * @brief 不可变字体资源快照协议，用于在渲染期间安全地查询字面、矢量轮廓与字形位图。
+ * @brief 渲染期间可并发读取的字体资源集合，提供字体度量、字形轮廓和位图。
  */
-public protocol FontSnapshot: Sendable {
-    /// @brief 快照中包含的所有已冻结字体标识集合。
+public protocol FontResources: Sendable {
+    /// @brief 可供查询的全部字体标识。
     var fonts: Set<FontID> { get }
 
     /**
@@ -195,7 +195,7 @@ public protocol FontSnapshot: Sendable {
      *
      * @param id 目标字体标识。
      * @return 对应的字面结构。
-     * @throws 当字体不在快照中或作用域不匹配时抛出错误。
+     * @throws 当字体不在资源集合中或作用域不匹配时抛出错误。
      */
     func face(_ id: FontID) throws -> FontFace
 
@@ -222,7 +222,7 @@ public protocol FontSnapshot: Sendable {
 }
 
 /**
- * @brief 字体注册、解析与快照冻结服务协议，同时支持文本字体回退匹配。
+ * @brief 字体注册、解析与资源冻结服务协议，同时支持文本字体回退匹配。
  */
 public protocol FontProvider: FontFallback {
     /// @brief 该字体提供者所绑定的资源作用域标识。
@@ -248,13 +248,13 @@ public protocol FontProvider: FontFallback {
     func resolve(_ request: FontRequest) throws -> FontFace
 
     /**
-     * @brief 将指定集合内的字体冻结为不可变的线程安全快照。
+     * @brief 将指定集合内的字体冻结为可安全并发读取的资源集合。
      *
      * @param ids 需要冻结的字体标识集合。
-     * @return 包含所选字体的不可变字体快照。
+     * @return 包含所选字体的不可变字体资源。
      * @throws 当集合中包含未知或跨作用域字体标识时抛出错误。
      */
-    func freeze(_ ids: Set<FontID>) throws -> any FontSnapshot
+    func freeze(_ ids: Set<FontID>) throws -> any FontResources
 }
 
 /**

@@ -17,14 +17,15 @@ func textSample(_ style: CSSComputedStyle, parent: FontRequest, context: CSSLeng
     let font = try style.font(parent: parent, context: context)
     let registry = CoreTextFonts.makeRegistry()
     _ = try registry.match(span, request: font.request)
-    let snapshot = try registry.makeExtractor().shape(span, request: font.request)
-    guard let mapping = snapshot.mapping else { throw TextIndexError.unavailable }
+    let blob = try registry.makeExtractor().shape(span, request: font.request)
+    guard let mapping = blob.mapping else { throw TextIndexError.unavailable }
     let geometry = try makeGeometry(mapping)
     _ = try mapping.clusters(overlapping: map.convert(span, to: .unicodeScalar))
-    _ = try TextSnapshot(mapping: mapping, fonts: snapshot.fonts)
+    let resources: any FontResources = blob.fonts
+    _ = try TextBlob(mapping: mapping, fonts: resources)
     _ = try geometry.selection(span)
     _ = try GraphicsCG.transform(transform)
-    return try EBookTextFragment(text: snapshot, paint: paint, geometry: geometry, toPage: transform)
+    return try EBookTextFragment(text: blob, paint: paint, geometry: geometry, toPage: transform)
 }
 
 func systemSample(_ source: any BookSource, layout: ReadingLayout) async throws -> GraphicsCore.ImageResource {

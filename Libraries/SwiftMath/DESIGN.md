@@ -50,7 +50,7 @@ public protocol MathFontService: Sendable {
     var provider: any FontProvider { get }
     var revision: UInt64 { get }
     func metrics(for font: FontID) throws -> MathFontMetrics?
-    func shape(_ token: TextRange, request: FontRequest, variant: MathVariant) throws -> TextSnapshot
+    func shape(_ token: TextRange, request: FontRequest, variant: MathVariant) throws -> TextBlob
 }
 public enum MathFonts {
     public static func system(_ registry: any CoreTextFontRegistry) -> any MathFontService { fatalError() }
@@ -68,7 +68,7 @@ public struct MathExpression: Sendable {
                              maxBytes: Int, maxNodes: Int, maxDepth: Int) throws -> Self { fatalError() }
 }
 public enum MathMark: Sendable {
-    case glyphs(TextSnapshot, Paint, Affine2D)
+    case glyphs(TextBlob, Paint, Affine2D)
     case path([PathElement2D], Paint)
 }
 public struct MathBox: Sendable {
@@ -90,7 +90,7 @@ public enum MathLayout {
 - MathFontService 绑定同一 provider.scope 与 revision。shape 接收解码词元的独立范围，输出的字体与字形映射必须属于该服务；系统实现每任务独立获取 CT 提取器。度量按实际 FontID 查询，轴高与正线宽以 em 计，脚标倍率满足 0 < scriptScriptScale ≤ scriptScale ≤ 1。无数学表时采用 0.25、0.04、0.7、0.5，缺字走共享回退链，耗尽报 missingFont。服务版本变化丢弃旧布局。
 - 输入范围沿用原始 TextIndexMap 和单位。每个子节点范围包含于父节点，实体和命令展开仍定位到输入词法单元。行按阅读顺序，分式先分子再分母，根式先被开方项再可选根指数，上下标按基体、下标、上标，缺位用空行。矩阵按行再按格。命中重叠时取最深节点，同深度取最后绘制者，空白外返回 nil。accessibleText 优先非空作者替代文本，再按结构生成线性读法。
 - 支持标识符、数字、运算符、分组、分式、根式、上下标、矩阵与间距。LaTeX 限定命令表，拒绝文件、进程、宏定义和递归展开。MathML 禁止 DTD、外部实体和任意资源加载。语法错误与合法但不支持的结构分开报告。按 UTF-8 字节、节点数和根为 1 的深度在分配前检查正上限，溢出即失败。
-- 左上原点、y 向下、排版点。baseline 为上沿到基线的距离，下降部为高度减 baseline。宽度有限且为正，超宽保留固有尺寸并标记 overflow。display 控制大型运算符和间距。按字体数学度量或确定的字号比例计算轴线、脚标和线宽。仅生成纯色路径与已定位字形，字体租约随 TextSnapshot 保留。布局预算含树、字形、字体快照与路径，超限整式失败。缓存按来源域、范围、语法、替代文本、样式、宽度和字体注册表版本隔离。
+- 左上原点、y 向下、排版点。baseline 为上沿到基线的距离，下降部为高度减 baseline。宽度有限且为正，超宽保留固有尺寸并标记 overflow。display 控制大型运算符和间距。按字体数学度量或确定的字号比例计算轴线、脚标和线宽。仅生成纯色路径与已定位字形，字体租约随 TextBlob 保留。布局预算含树、字形、字体资源与路径，超限整式失败。缓存按来源域、范围、语法、替代文本、样式、宽度和字体注册表版本隔离。
 
 ### 输出
 

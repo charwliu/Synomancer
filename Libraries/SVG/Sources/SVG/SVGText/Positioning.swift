@@ -15,10 +15,10 @@ package protocol SVGTextShaper {
      *
      * @param input 待塑形的源文本索引范围。
      * @param font 目标字体描述与排版特性请求。
-     * @return 包含字形串、簇映射与插入符信息的 `TextSnapshot`。
+     * @return 包含字形串、簇映射与插入符信息的 `TextBlob`。
      * @throws Error 当底层文本塑形引擎失败时抛出。
      */
-    func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextSnapshot
+    func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob
 }
 
 /// @brief 文本范围类型的文件内简写别名。
@@ -121,14 +121,14 @@ private struct PositionedGeometry: TextGeometry {
 
 extension SVGTextRequest {
     /**
-     * @brief 将原始塑形得到的 `TextSnapshot` 按 SVG `x`/`y`/`dx`/`dy`/`rotate`、文本锚点及可选路径定位为 `SVGTextLayout`。
+     * @brief 将原始塑形得到的 `TextBlob` 按 SVG `x`/`y`/`dx`/`dy`/`rotate`、文本锚点及可选路径定位为 `SVGTextLayout`。
      *
-     * @param shaped 由文本塑形器生成的原始字形快照，其覆盖范围必须与请求 `input` 一致。
-     * @return 包含最终定位字形快照、交互几何与下一笔游标位置的 `SVGTextLayout`。
+     * @param shaped 由文本塑形器生成的原始文本绘制对象，其覆盖范围必须与请求 `input` 一致。
+     * @return 包含最终定位文本绘制对象、交互几何与下一笔游标位置的 `SVGTextLayout`。
      * @throws SVGError 当文本方向不受支持、字素簇内部出现非法逐字符定位、路径采样失败或几何无效时抛出。
      * @note 塑形结果提供视觉字形顺序与逻辑文本范围；本方法保持源索引域不变，并将最终变换一次性应用于字形与插入符。
      */
-    package func positioned(_ shaped: TextSnapshot) throws -> SVGTextLayout {
+    package func positioned(_ shaped: TextBlob) throws -> SVGTextLayout {
         guard let original = shaped.mapping, original.coverage == input,
               font.orientation == .horizontal else { throw SVGError.unsupported("text orientation") }
         var placement: [Int: SVGTextPlacement] = [:]
@@ -212,8 +212,8 @@ extension SVGTextRequest {
             cells.append(Cell(source: span, contour: corners.map(local.map), carets: stops))
         }
         let mapping = try TextMapping(runs: runs, coverage: input, clusters: clusters, carets: carets)
-        let snapshot = try TextSnapshot(mapping: mapping, fonts: shaped.fonts)
-        var layout = try SVGTextLayout(text: snapshot, geometry: PositionedGeometry(mapping: mapping, cells: cells))
+        let blob = try TextBlob(mapping: mapping, fonts: shaped.fonts)
+        var layout = try SVGTextLayout(text: blob, geometry: PositionedGeometry(mapping: mapping, cells: cells))
         layout.next = cursor
         return layout
     }

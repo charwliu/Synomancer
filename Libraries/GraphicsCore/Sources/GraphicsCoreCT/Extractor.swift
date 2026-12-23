@@ -75,10 +75,10 @@ extension Registry {
 }
 
 /**
- * @brief 基于 CoreText 的 `CoreTextGlyphExtractor` 内部实现，负责构造 `CTLine` 并提取字形快照。
+ * @brief 基于 CoreText 的 `CoreTextGlyphExtractor` 内部实现，负责构造 `CTLine` 并提取文本绘制对象。
  */
 struct Extractor: CoreTextGlyphExtractor {
-    /// @brief 关联的 CoreText 字体注册表，用于解析请求字体、标识实际回退字体并冻结字体快照。
+    /// @brief 关联的 CoreText 字体注册表，用于解析请求字体、标识实际回退字体并冻结字体资源。
     let registry: Registry
 
     /**
@@ -106,14 +106,14 @@ struct Extractor: CoreTextGlyphExtractor {
     }
 
     /**
-     * @brief 按指定字体请求对输入文本范围执行塑形并提取 `TextSnapshot`。
+     * @brief 按指定字体请求对输入文本范围执行塑形并提取 `TextBlob`。
      *
      * @param input 待塑形的文本范围。
      * @param request 字体与书写方向请求配置。
-     * @return 包含字形运行、字形簇、光标映射及冻结字体的 `TextSnapshot`。
+     * @return 包含字形运行、字形簇、光标映射及冻结字体的 `TextBlob`。
      * @throws 当行构造、字体解析、字形提取或索引转换失败时抛出相应错误。
      */
-    func shape(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextSnapshot {
+    func shape(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob {
         let (line, base) = try makeLine(input, request: request)
         let transform = request.orientation == .horizontal ? flip : vertical
         return try read(line, transform: transform, source: input.source, unit: input.unit,
@@ -127,16 +127,16 @@ struct Extractor: CoreTextGlyphExtractor {
      * @param lineToUser 从行坐标系到用户坐标系的仿射变换。
      * @param source 对应文本行的源文本索引映射表。
      * @param unit 目标输出使用的文本索引单位。
-     * @return 提取得到的 `TextSnapshot`。
+     * @return 提取得到的 `TextBlob`。
      * @throws 当索引越界、缺失字形、变换非法或任务被取消时抛出相应错误。
      */
     func extract(_ line: CTLine, lineToUser: Affine2D, source: TextIndexMap,
-                 unit: TextIndexUnit) throws -> TextSnapshot {
+                 unit: TextIndexUnit) throws -> TextBlob {
         try read(line, transform: lineToUser, source: source, unit: unit, base: 0, orientation: nil)
     }
 
     /**
-     * @brief 遍历 `CTLine` 中的所有 `CTRun` 与光标偏移，统一构建 `TextSnapshot`。
+     * @brief 遍历 `CTLine` 中的所有 `CTRun` 与光标偏移，统一构建 `TextBlob`。
      *
      * @param line 待解析的 `CTLine`。
      * @param transform 从 CoreText 行坐标系到用户坐标系的仿射变换。
@@ -144,11 +144,11 @@ struct Extractor: CoreTextGlyphExtractor {
      * @param unit 输出范围与光标所使用的索引单位。
      * @param base `line` 字符串起点在 `source` 中的 UTF-16 偏移量。
      * @param orientation 显式指定的书写方向；为 `nil` 时根据每个 run 的竖排属性自动推断。
-     * @return 完整的 `TextSnapshot`。
-     * @throws 当任务被取消、索引越界或不可用、字形缺失、变换非法或快照构建失败时抛出相应错误。
+     * @return 完整的 `TextBlob`。
+     * @throws 当任务被取消、索引越界或不可用、字形缺失、变换非法或`TextBlob` 构建失败时抛出相应错误。
      */
     private func read(_ line: CTLine, transform: Affine2D, source: TextIndexMap,
-                      unit: TextIndexUnit, base: Int, orientation: WritingOrientation?) throws -> TextSnapshot {
+                      unit: TextIndexUnit, base: Int, orientation: WritingOrientation?) throws -> TextBlob {
         try Task.checkCancellation()
         let affine = try GraphicsCG.transform(transform)
         let range = try checked(CTLineGetStringRange(line))
@@ -243,7 +243,7 @@ struct Extractor: CoreTextGlyphExtractor {
         }
         if let failure { throw failure }
         let mapping = try TextMapping(runs: runs, coverage: coverage, clusters: clusters, carets: carets)
-        return try TextSnapshot(mapping: mapping, fonts: registry.freeze(Set(runs.map(\.font))))
+        return try TextBlob(mapping: mapping, fonts: registry.freeze(Set(runs.map(\.font))))
     }
 }
 

@@ -41,10 +41,10 @@ public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
      *
      * @param input 待塑形的文本范围。
      * @param spec 原始字体请求配置（字体族、字重、字宽、变体、语言与 OpenType 特性等）。
-     * @return 包含字形序列与运行变换信息的 `TextSnapshot`。
+     * @return 包含字形序列与运行变换信息的 `TextBlob`。
      * @throws 当字体描述符、字体请求构造或 CoreText 塑形失败时抛出相应错误。
      */
-    package func shape(_ input: GraphicsCore.TextRange, font spec: FontRequest) throws -> TextSnapshot {
+    package func shape(_ input: GraphicsCore.TextRange, font spec: FontRequest) throws -> TextBlob {
         let base = spec.descriptor
         let generic = ["serif": "Times New Roman", "sans-serif": "Helvetica",
                        "monospace": "Courier New", "system-ui": "Helvetica"]

@@ -9,7 +9,7 @@ private func renderInto(_ prepared: PreparedScene, renderer: MVGRenderer, target
     precondition(tile.texture === target)
 }
 
-private func record(_ context: any MVGContext, text: TextSnapshot, layer: MVGLayer,
+private func record(_ context: any MVGContext, text: TextBlob, layer: MVGLayer,
                     list: DisplayList, image: ImageID, paint: GraphicsCore.Paint, matrix: Affine2D) throws {
     try context.beginLayer(layer)
     try context.draw(text: text, paint: paint)
@@ -38,7 +38,7 @@ enum ResourceChecks {
         var bytes: [UInt8] = [255, 0, 0, 255]
         let image = try ImageResource(id: id, width: 1, height: 1, rowBytes: 4,
             format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: bytes)
-        let frozen = try ResourceSnapshot(scope: scope, images: [image, image], fonts: nil, maxImageBytes: 4)
+        let frozen = try ResourceTable(scope: scope, images: [image, image], fonts: nil, maxImageBytes: 4)
         bytes[0] = 0
         let page = Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 10, height: 10))
         let recorder = try MVGRecorder(bounds: page, resources: frozen)
@@ -72,6 +72,6 @@ enum ResourceChecks {
         let request = try RenderRequest(pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),
             region: .init(x: -10, y: 0, width: 32, height: 32), sampling: .msaa4, text: .atlas)
         precondition(request.region.x == -10 && request.output == .sRGB)
-        print("Resource snapshot and render contract checks passed")
+        print("Resource table and render contract checks passed")
     }
 }

@@ -36,7 +36,7 @@
 
 包级直接依赖以 [GraphicsCore 表格](GraphicsCore/DESIGN.md) 为准。验证器从公开导入与声明的内部依赖合并推导包图，检查表格一致性和包级环。内部依赖按公开产品汇总，包括 EBookLayout 和 EBookStyles 等下层实现所需的本地模块。冻结清单记录每模块归属、声明指纹和依赖。冻结指纹约束目标接口。当前产品表单独通过 SwiftPM 清单核对，不把尚未迁移的产品当作已实现的目标接口。
 
-PDF、EBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身份、编辑语义和输出请求。跨包共享 TextIndexMap、几何和字体快照。SwiftMath 只处理传入范围，逻辑源域由格式层映射，不能将 PDF 页文本范围当作 Markdown 源码。格式包不能从渲染器反向获取源文件。系统客户端在 PDF 部分仅使用文档、帧请求与原生交互，独立 Metal 客户端在没有 MVG 的目录中验证 PDF 呈现，最后组合所有向量产品。
+PDF、EBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身份、编辑语义和输出请求。跨包共享 TextIndexMap、几何和字体资源协议 `FontResources`。SwiftMath 只处理传入范围，逻辑源域由格式层映射，不能将 PDF 页文本范围当作 Markdown 源码。格式包不能从渲染器反向获取源文件。系统客户端在 PDF 部分仅使用文档、帧请求与原生交互，独立 Metal 客户端在没有 MVG 的目录中验证 PDF 呈现，最后组合所有向量产品。
 
 ## 可重复验证
 

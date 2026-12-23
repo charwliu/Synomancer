@@ -1,6 +1,6 @@
 /**
  * @file Registry.swift
- * @brief 实现基于 CoreText 的线程安全字体注册表、内存字体注册、字体选择及快照冻结逻辑。
+ * @brief 实现基于 CoreText 的线程安全字体注册表、内存字体注册、字体选择及字体资源冻结逻辑。
  */
 
 import CoreText
@@ -17,7 +17,7 @@ private func token() -> SIMD2<UInt64> {
 }
 
 /**
- * @brief 基于 CoreText 的 `CoreTextFontRegistry` 内部实现，管理字体注册、查询、解析与快照冻结。
+ * @brief 基于 CoreText 的 `CoreTextFontRegistry` 内部实现，管理字体注册、查询、解析与字体资源冻结。
  *
  * @note 仅注册表自身持有可变查找表；`CTFont` 实例本身不可变，因此原生字体匹配与塑形均在注册表锁外执行。
  */
@@ -97,13 +97,13 @@ final class Registry: CoreTextFontRegistry, @unchecked Sendable {
     }
 
     /**
-     * @brief 冻结指定 `FontID` 集合并生成不可变的 `FontSnapshot`。
+     * @brief 冻结指定 `FontID` 集合并生成不可变的 `FontResources`。
      *
-     * @param ids 需要包含在快照中的字体标识集合。
-     * @return 持有对应 `NativeFace` 引用的 `FontSnapshot` 实例。
+     * @param ids 需要冻结的字体标识集合。
+     * @return 持有对应 `NativeFace` 引用的 `FontResources` 实例。
      * @throws 当任一 `FontID` 作用域不匹配时抛出 `FontError.wrongScope`；当任一 `FontID` 未在当前注册表中注册时抛出 `FontError.invalidResource`；当任务被取消时抛出取消错误。
      */
-    func freeze(_ ids: Set<FontID>) throws -> any FontSnapshot {
+    func freeze(_ ids: Set<FontID>) throws -> any FontResources {
         try Task.checkCancellation()
         let selected = try lock.withLock {
             var selected = [FontID: NativeFace]()

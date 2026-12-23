@@ -57,15 +57,15 @@ enum Clip: Sendable {
 /**
  * @brief 完成样式级联、几何展开与资源解码后的不可变 SVG 渲染场景。
  *
- * 包含渲染命令流、离屏定义表、资源快照、命中测试区域与无障碍语义节点，支持线程安全传递与查询。
+ * 包含渲染命令流、离屏定义表、资源表、命中测试区域与无障碍语义节点，支持线程安全传递与查询。
  */
 public struct SVGScene: Sendable {
     /// @brief 场景根视口逻辑边界矩形。
     let viewport: Rect2D
     /// @brief 顶层渲染命令流。
     let stream: [SVGCommand]
-    /// @brief 场景引用的图像与字体资源快照。
-    let snapshot: ResourceSnapshot
+    /// @brief 场景引用的图像与字体资源表。
+    let resourceTable: ResourceTable
     /// @brief 按绘制顺序记录的交互命中区域列表。
     let regions: [Region]
     /// @brief 场景提取的无障碍语义节点列表。
@@ -81,8 +81,8 @@ public struct SVGScene: Sendable {
     let table: [SVGInstance: [SVGCommand]]
     /// @brief 供渲染器查询的辅助效果与图案定义命令映射表。
     public var definitions: [SVGInstance: [SVGCommand]] { table }
-    /// @brief 场景关联的图像与字体资源快照。
-    public var resources: ResourceSnapshot { snapshot }
+    /// @brief 场景关联的图像与字体资源表。
+    public var resources: ResourceTable { resourceTable }
     /// @brief 场景导出的无障碍节点列表。
     public var accessibility: [SVGAccessibleNode] { labels }
 
@@ -277,10 +277,10 @@ final class SceneBuilder {
         try drain(until: 0)
         try Task.checkCancellation()
         let scope = fonts.scope ?? images.values.first?.id.scope ?? .zero
-        let resources = try ResourceSnapshot(scope: scope, images: Array(images.values),
+        let resources = try ResourceTable(scope: scope, images: Array(images.values),
                                              fonts: fonts.scope == nil ? nil : fonts,
                                              maxImageBytes: min(document.limits.decodedPixels, Int.max / 4) * 4)
-        return SVGScene(viewport: viewport, stream: output.commands, snapshot: resources,
+        return SVGScene(viewport: viewport, stream: output.commands, resourceTable: resources,
                         regions: output.regions, labels: output.labels, surfaceLimit: document.limits.surfaceBytes, table: table)
     }
 

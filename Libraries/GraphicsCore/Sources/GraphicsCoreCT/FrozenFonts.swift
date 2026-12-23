@@ -1,6 +1,6 @@
 /**
  * @file FrozenFonts.swift
- * @brief 实现冻结字体快照以及单个 CoreText 字体的度量、矢量轮廓与光栅位图提取。
+ * @brief 实现冻结字体资源以及单个 CoreText 字体的度量、矢量轮廓与光栅位图提取。
  */
 
 import CoreText
@@ -9,22 +9,22 @@ import GraphicsCore
 import GraphicsCoreCG
 
 /**
- * @brief 基于 CoreText 的不可变字体快照实现，用于在渲染阶段安全查询字体度量与字形资源。
+ * @brief 基于 CoreText 的不可变字体资源实现，用于在渲染阶段安全查询字体度量与字形资源。
  */
-struct FrozenFonts: FontSnapshot {
+struct FrozenFonts: FontResources {
     /// @brief 所属字体注册表的作用域令牌，用于校验 `FontID` 归属。
     let scope: SIMD2<UInt64>
-    /// @brief 快照持有的字体 ID 到原生字体封装的映射表。
+    /// @brief 资源集合持有的字体 ID 到原生字体封装的映射表。
     let faces: [FontID: NativeFace]
-    /// @brief 当前快照中包含的所有字体标识集合。
+    /// @brief 当前资源集合中包含的所有字体标识集合。
     var fonts: Set<FontID> { Set(faces.keys) }
 
     /**
-     * @brief 在当前快照中查找指定 `FontID` 对应的 `NativeFace`。
+     * @brief 在当前资源集合中查找指定 `FontID` 对应的 `NativeFace`。
      *
      * @param id 待查找的字体标识。
      * @return 匹配的 `NativeFace` 实例。
-     * @throws 当 `id` 不属于当前作用域时抛出 `FontError.wrongScope`；当快照中不存在该字体时抛出 `FontError.invalidResource`。
+     * @throws 当 `id` 不属于当前作用域时抛出 `FontError.wrongScope`；当资源集合中不存在该字体时抛出 `FontError.invalidResource`。
      */
     private func lookup(_ id: FontID) throws -> NativeFace {
         guard id.scope == scope else { throw FontError.wrongScope }
@@ -72,7 +72,7 @@ struct FrozenFonts: FontSnapshot {
 /**
  * @brief 单个不可变 `CTFont` 的线程安全封装，提供归一化字体度量、带缓存的字形轮廓提取及位图光栅化。
  *
- * @note 每个快照或租约均直接强持有实际的不可变 `CTFont` 实例，从而保留文档内嵌字体等非全局注册数据。
+ * @note 资源集合和租约均强引用实际的不可变 `CTFont` 实例，从而保留文档内嵌字体等非全局注册数据。
  */
 final class NativeFace: @unchecked Sendable {
     /// @brief 底层不可变的 CoreText 字体实例。

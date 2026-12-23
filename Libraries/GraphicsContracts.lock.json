@@ -19,7 +19,7 @@
         "GraphicsCoreCT"
       ],
       "package": "EBook",
-      "sha256": "ec1ebeec4bcda9f04a18e4879c7dc19f2aebbccbcdfcfcd2fbf1ca275d205cb1"
+      "sha256": "0436a5ad5536c659f95016311bd3981d51a8caf4e36ab8ab9f10e3f1bd734c0a"
     },
     "EBookMVGRenderer": {
       "imports": [
@@ -64,7 +64,7 @@
       "imports": [],
       "internal": [],
       "package": "GraphicsCore",
-      "sha256": "6aa90deb8d8091ea4d384357f81c28c8d5bcbd4e312cca30c978274fbd9bd905"
+      "sha256": "2ad8bd1353d80a42b98900337ec3486eae88d179648ae85c25bcf9ad389e0eb8"
     },
     "GraphicsCoreCG": {
       "imports": [
@@ -84,7 +84,7 @@
         "GraphicsCoreCG"
       ],
       "package": "GraphicsCore",
-      "sha256": "41c99df023530ee48fc9da797dd5ea385e26583870aa961b403bb6dab14f350a"
+      "sha256": "b1a5b3fb86072b0077def7fceb2230b0f3ffc80314a8018f3f5ddd34b8e6bf4c"
     },
     "MVG": {
       "imports": [
@@ -93,7 +93,7 @@
       ],
       "internal": [],
       "package": "MVG",
-      "sha256": "b62dc92252133c7c68ee81e6d7fc6a6d6f3f95ac2eb1e678698af2ed99c75363"
+      "sha256": "c92b9b62d38d91ba46b1d780d6ea0cb743a6214699d6a11356f43990dc71f4f1"
     },
     "MarkdownMVGRenderer": {
       "imports": [
@@ -197,7 +197,7 @@
       ],
       "internal": [],
       "package": "SVG",
-      "sha256": "3616580c5a8128f0e69a6141cb20117a5781ad8f355167f655ff5477d470c959"
+      "sha256": "fda3949491e881cabd3d0e55327de0a2d07ef524ff09c36656121d9f3be91051"
     },
     "SVGMVGRenderer": {
       "imports": [
@@ -231,7 +231,7 @@
         "GraphicsCoreCT"
       ],
       "package": "SwiftMarkdown",
-      "sha256": "a62334b2c01b6091b0ed21115ae174301771d6b653e4cc59f0bf529179c8fc7e"
+      "sha256": "94f675bcd0021cb71337aa4dd3676e2c0b207727f264484c23a7f7b65e1e35b1"
     },
     "SwiftMath": {
       "imports": [
@@ -240,7 +240,7 @@
       ],
       "internal": [],
       "package": "SwiftMath",
-      "sha256": "2700fbde433049b2297e8462003ade9c9217e8a494f7910f545f4be788ed1dda"
+      "sha256": "114d41762e865365829395b9dd35095a85061b64324ba537dfe0c6886fc04c5b"
     },
     "SwiftText": {
       "imports": [

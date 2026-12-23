@@ -30,7 +30,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 1. XML 解析保留节点顺序和命名空间。拒绝 DTD、实体声明、脚本和事件属性，关闭外部实体解析。ID 引用按文档隔离，use 按实例创建选择器作用域，用当前引用链判环。不同实例可重复使用同一定义。
 2. source 是不透明基址。references 列出待宿主处理的引用。默认仅允许片段与受限内嵌资源。书内适配器规范化并校验基址和路径后提供只读资源表，键为相对于 source 规范化后的完整引用，嵌套资源按各自基址解析，禁止越出书包。资源先异步预取，场景构造不做 I/O。链接作为命中结果返回，不自动打开。
 先确定视口，按宽高、viewBox 比例及既有 300×150 缺省规则处理独立文档，再解算 preserveAspectRatio、嵌套视口和媒体条件。百分比使用属性对应的视口或对象包围盒。CSS 渐变函数由 CSS 解释，SVG 渐变节点、href 继承和坐标映射归 SVG。
-4. 文字由注入的服务定位。需要文字而无服务时明确失败。SVGTextProvider 返回含共享 TextSnapshot 和同一映射几何的 SVGTextLayout，以实际 FontID 绑定 FontSnapshot。系统回退字体也在定位后封存，禁止从图片资源表或名称重建字体。服务依据字形簇应用逐字定位、基线、锚点和路径切向旋转，返回最终几何。服务返回的 mapping.coverage 必须等于 request.input，来源沿用原域和请求单位，命中与两个后端共用最终变换。隐藏节点保留选择器位置，命中按裁剪后的可交互几何和逆绘制顺序计算。出版物位置映射由 EBook 保存。
+4. 文字由注入的服务定位。需要文字而无服务时明确失败。SVGTextProvider 返回含共享 TextBlob 和同一映射几何的 SVGTextLayout，以实际 FontID 绑定 FontResources。系统回退字体也在定位后封存，禁止从图片资源表或名称重建字体。服务依据字形簇应用逐字定位、基线、锚点和路径切向旋转，返回最终几何。服务返回的 mapping.coverage 必须等于 request.input，来源沿用原域和请求单位，命中与两个后端共用最终变换。隐藏节点保留选择器位置，命中按裁剪后的可交互几何和逆绘制顺序计算。出版物位置映射由 EBook 保存。
 5. 默认独立入口沿用 16 MiB UTF-8、XML 和引用各 96 层、节点与绘制访问各 10 万、图片合计 16 Mi 像素的上限。书内路径同时受章节预算约束。图案展开、离屏像素及滤镜中间结果计入预算，分配前检查乘加溢出。长循环检查取消，失败不发布部分场景。
 6. 文档缓存绑定来源与内容修订。场景键另含视口、样式与继承环境、资源和字体修订、文字服务版本。仅改变显示倍率复用场景，设备纹理按倍率另存。上层持有缓存和资源租约，场景不持有服务或上下文。
 
@@ -75,12 +75,12 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 - [文本收集](Sources/SVG/SVGText/TextContent.swift) 按 XML 子节点在直接文本中的字节位置还原 text、tspan、a 和 textPath 的混合顺序。处理空白折叠、xml:space 与保留空格的 white-space。折叠空格保留原片段的样式和定位，避免占用下一段的首字坐标。每个 text 实例共用一个 TextIndexMap，布局请求以 Unicode 标量寻址。样式片段保留逻辑区间、节点及链接，显式 x/y 重新开始定位。切开字素或要求在同一字形簇内应用不等价位置时显式失败。
 - [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset，按簇中心采样切向，中心在路径外的簇不绘制、不命中。垂直书写、textLength、拉伸路径文字和外部路径暂不支持。
-- [轮廓与租约](Sources/SVG/SVGText/Outlines.swift) 在场景中保留实际使用的字体快照，拒绝不同注册作用域混用。常规文字发出 glyphs 命令，轮廓按 em、字号、字形变换、位置和运行变换计算边界。裁剪使用轮廓，只有位图的彩色字形以非透明像素行段构造裁剪路径，采样上限 128 像素每 em。保留彩色字形的原始字体供正常重放。
+- [轮廓与租约](Sources/SVG/SVGText/Outlines.swift) 在场景中保留实际使用的字体资源，拒绝不同注册作用域混用。常规文字发出 glyphs 命令，轮廓按 em、字号、字形变换、位置和运行变换计算边界。裁剪使用轮廓，只有位图的彩色字形以非透明像素行段构造裁剪路径，采样上限 128 像素每 em。保留彩色字形的原始字体供正常重放。
 - [场景](Sources/SVG/SVGText/TextScene.swift) 验证服务返回的覆盖范围，按绘制逆序和祖先裁剪命中。普通文字按簇的排版区域命中，裁剪文字按墨迹命中。SVGScene.selection 接受同一来源域的不同索引单位，返回场景坐标中的字素扩展轮廓。选区几何保留完整簇，绘制方仍需应用裁剪。每个 text 限 64 层、4096 片段和 10 万标量，另受访问、轮廓段和解码像素预算约束。
 
 ### 文字与样式适配
 
-SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 GraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextSnapshot 与 Paint。
+SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 GraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextBlob 与 Paint。
 
 ## 图片和系统绘制
 
@@ -96,7 +96,7 @@ try SVGSystemRenderer.draw(scene, in: context)
 
 - [图片场景](Sources/SVG/SVGRendering/Images.swift) 支持 image 的 href、xlink:href、固有尺寸、百分比、meet、slice 和 none。内嵌资源限 PNG、JPEG 的 base64 数据，不进入外部预取列表。书内资源沿用样式表的路径规范化。命中采用实际可见矩形，保留链接和无障碍名称。重复实例按节点和规范化引用复用解码结果。内嵌图片的缓存键忽略 MIME 大小写及 Base64 排版空白，保留声明的格式。
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
-- [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体快照中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
+- [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体资源中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
 - [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。高斯模糊用 Accelerate 分轴卷积，单轴标准差最多 256 设备像素，单次卷积最多 2.56 亿像素采样。组与定义递归最多 128 层。超限或不支持时直接报错。
 
 ## Metal 录制
@@ -111,7 +111,7 @@ MVG 客户端使用[单页适配器](../MVG/Sources/SVGMVGRenderer/SVGMVGDocumen
 
 - EBookLayout 为独立 SVG 书页和固定 XHTML 的内联 SVG 保存[已求值图形](Sources/SVG/SVGRendering/ResolvedArtwork.swift)。标准路径使用同一套有界扫描器。书内样式、描边轮廓和变换已经求值，绘制时按图层顺序提交填充命令，保留原文档路径、节点和 use 链。这个仅供绘制的 SPI 不生成第二份文字、命中或无障碍树。
 - 普通书包 SVG 图片由 EBook 在已授权字节上建立 SVGDocument，按实际视口生成完整场景。需要书内字体、嵌套资源、条件选择或特殊视图的图片，以及不能无损转换的混合图层，沿用出版物绘制逻辑。适用条件及缓存边界见[书内 SVG](../EBook/DESIGN.md#书内-svg)。
-- EBookSystemRenderer 在单次同步绘制范围内调用 SVGSystemRenderer。EBook 和 SVG 系统路径均不链接 MVG。书内文字快照和整页 MVG 录制仍是后续工作。公开声明保持冻结。
+- EBookSystemRenderer 在单次同步绘制范围内调用 SVGSystemRenderer。EBook 和 SVG 系统路径均不链接 MVG。书内文本绘制对象和整页 MVG 录制仍是后续工作。公开声明保持冻结。
 
 ## 冻结接口
 
@@ -149,9 +149,9 @@ public protocol SVGTextProvider: Sendable {
     func layout(_ request: SVGTextRequest) throws -> SVGTextLayout
 }
 public struct SVGTextLayout: Sendable {
-    public let text: TextSnapshot
+    public let text: TextBlob
     public let geometry: any TextGeometry
-    public init(text: TextSnapshot, geometry: any TextGeometry) throws { fatalError() }
+    public init(text: TextBlob, geometry: any TextGeometry) throws { fatalError() }
 }
 public enum SVGTextAnchor: Sendable { case start, middle, end }
 public struct SVGTextPlacement: Sendable {
@@ -207,7 +207,7 @@ public struct SVGScene: Sendable {
     public var bounds: Rect2D { fatalError() }
     public var commands: [SVGCommand] { fatalError() }
     public var definitions: [SVGInstance: [SVGCommand]] { fatalError() }
-    public var resources: ResourceSnapshot { fatalError() }
+    public var resources: ResourceTable { fatalError() }
     public var accessibility: [SVGAccessibleNode] { fatalError() }
     public func hitTest(_ point: Point2D) -> SVGHit? { fatalError() }
     public func selection(_ range: GraphicsCore.TextRange, in instance: SVGInstance)

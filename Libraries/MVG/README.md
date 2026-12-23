@@ -8,7 +8,7 @@ MVG 代表 Metal Vector Graphics。
 
 ## 记录与重放
 
-`MVGRecorder` 实现 `MVGContext`。用 `draw(text:paint:)` 传入已定位的 `GraphicsCore.TextSnapshot`，将运行使用的字体同时登记到页面 `ResourceSnapshot`。用 `beginLayer(_:)` 与 `endLayer()` 包围需要一起混合的内容。`MVGLayer` 使用当前用户空间的边界，可指定组透明度、混合模式和透明度或亮度图片蒙版。
+`MVGRecorder` 实现 `MVGContext`。用 `draw(text:paint:)` 传入已定位的 `GraphicsCore.TextBlob`，将运行使用的字体同时登记到页面 `ResourceTable`。用 `beginLayer(_:)` 与 `endLayer()` 包围需要一起混合的内容。`MVGLayer` 使用当前用户空间的边界，可指定组透明度、混合模式和透明度或亮度图片蒙版。
 
 录制、裁剪、字形轮廓和描边使用 GraphicsCore 的 `[PathElement2D]`、`Point2D`、`FillRule`、`Affine2D`、`Rect2D`、`Paint` 和 `StrokeStyle`。显式声明这些类型的宿主需要添加 GraphicsCore 产品依赖并导入相应类型。点使用 `.init(x:y:)`。底层 VectorPath 仍使用局部 Float 坐标。
 
@@ -16,9 +16,9 @@ MVG 代表 Metal Vector Graphics。
 import MVG
 import struct GraphicsCore.Rect2D
 
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.ResourceTable
 
-func drawPage(resources: ResourceSnapshot, renderer: MVGRenderer) async throws -> RenderedTile {
+func drawPage(resources: ResourceTable, renderer: MVGRenderer) async throws -> RenderedTile {
     let recorder = try MVGRecorder(bounds: Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 200, height: 100)),
                                    resources: resources)
     try recorder.draw(path: [.move(.init(x: 12, y: 12)), .line(.init(x: 180, y: 12)),
@@ -129,8 +129,8 @@ xcodebuild -scheme MVG -configuration Release -destination 'generic/platform=iOS
 
 ```swift
 import CoreText
-import struct GraphicsCore.TextSnapshot
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.TextBlob
+import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
 import MVG
@@ -140,9 +140,9 @@ func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: Rect2D,
     let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: baseline.x, ty: baseline.y)
     let text = try fonts.makeLayoutAdapter().extract(line, lineToUser: transform)
     let lease = try fonts.snapshot(for: Set(text.shaped.runs.map(\.font)))
-    let snapshot = try ResourceSnapshot(scope: fonts.scope, images: [], fonts: lease, maxImageBytes: 0)
-    let recorder = try MVGRecorder(bounds: bounds, resources: snapshot)
-    let positioned = try TextSnapshot(drawingOnly: text.shaped.runs, fonts: lease)
+    let table = try ResourceTable(scope: fonts.scope, images: [], fonts: lease, maxImageBytes: 0)
+    let recorder = try MVGRecorder(bounds: bounds, resources: table)
+    let positioned = try TextBlob(drawingOnly: text.shaped.runs, fonts: lease)
     try recorder.draw(text: positioned, paint: .init(fill: .solid(.init(0, 0, 0))))
     return try recorder.finish()
 }

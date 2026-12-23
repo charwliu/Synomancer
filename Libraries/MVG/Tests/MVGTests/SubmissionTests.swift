@@ -1,5 +1,5 @@
 import enum GraphicsCore.ColorSpace
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
@@ -168,7 +168,7 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
 private func layered(_ count: Int, unique: Bool, isolated: Bool = false) throws -> DisplayList {
     let ids = try (0..<(unique ? count : 2)).map { try ImageID(scope: .zero, key: String($0), revision: 0) }
     let pixels = try ids.enumerated().map { try testImage($1, red: $0.isMultiple(of: 2) ? 0 : 255) }
-    let images = try ResourceSnapshot(scope: .zero, images: pixels, fonts: nil, maxImageBytes: ids.count * 16)
+    let images = try ResourceTable(scope: .zero, images: pixels, fonts: nil, maxImageBytes: ids.count * 16)
     let bounds = Rect2D(x: 0, y: 0, width: 32, height: 32)
     let r = try MVGRecorder(bounds: bounds, resources: images)
     try r.save()

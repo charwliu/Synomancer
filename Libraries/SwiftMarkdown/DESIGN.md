@@ -84,7 +84,7 @@ applying 以旧域坐标接收非空、升序、互不重叠的编辑，拒绝�
 ```swift
 // Module: SwiftMarkdown
 public enum MarkdownItem: Sendable {
-    case glyphs(TextSnapshot, Paint, Affine2D)
+    case glyphs(TextBlob, Paint, Affine2D)
     case image(ImageID, Rect2D)
     case formula(MathBox, Affine2D)
     case path([PathElement2D], Paint)
@@ -93,7 +93,7 @@ public struct MarkdownPage: Sendable {
     public let document: MarkdownDocument
     public let size: Size2D
     public let items: [MarkdownItem]
-    public let resources: ResourceSnapshot
+    public let resources: ResourceTable
     public let displayText: TextIndexMap
     public let projection: TextProjection
     public func hitTest(_ point: Point2D) throws -> TextRange? { fatalError() }

@@ -2,7 +2,7 @@ import CoreGraphics
 import GraphicsCore
 import XCTest
 
-private final class Faces: FontSnapshot {
+private final class Faces: FontResources {
     let fonts: Set<FontID>
     init(_ fonts: Set<FontID>) { self.fonts = fonts }
     func face(_ id: FontID) throws -> FontFace {
@@ -19,7 +19,7 @@ private final class Faces: FontSnapshot {
     }
 }
 
-final class SnapshotTests: XCTestCase {
+final class TextBlobAndResourceTableTests: XCTestCase {
     private let scope = SIMD2<UInt64>(1, 2)
     private let origin = Point2D(x: 0, y: 0)
     private let identity = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
@@ -33,18 +33,18 @@ final class SnapshotTests: XCTestCase {
         }
         let tile = try image(.up)
         let budget = 12 + profile.count
-        let snapshot = try ResourceSnapshot(scope: scope, images: [tile, tile], fonts: nil, maxImageBytes: budget)
-        XCTAssertEqual(snapshot.imageBytes, budget)
-        XCTAssertEqual(try snapshot.image(id).bytes, tile.bytes)
-        XCTAssertThrowsError(try snapshot.image(ImageID(scope: scope, key: "tile", revision: 2))) {
+        let table = try ResourceTable(scope: scope, images: [tile, tile], fonts: nil, maxImageBytes: budget)
+        XCTAssertEqual(table.imageBytes, budget)
+        XCTAssertEqual(try table.image(id).bytes, tile.bytes)
+        XCTAssertThrowsError(try table.image(ImageID(scope: scope, key: "tile", revision: 2))) {
             XCTAssertEqual($0 as? ResourceError, .stale)
         }
-        XCTAssertThrowsError(try snapshot.image(ImageID(scope: scope, key: "absent", revision: 1))) {
+        XCTAssertThrowsError(try table.image(ImageID(scope: scope, key: "absent", revision: 1))) {
             XCTAssertEqual($0 as? ResourceError, .missing)
         }
-        XCTAssertThrowsError(try ResourceSnapshot(scope: scope, images: [tile], fonts: nil, maxImageBytes: budget - 1))
-        XCTAssertThrowsError(try ResourceSnapshot(scope: scope, images: [tile, image(.down)], fonts: nil, maxImageBytes: budget))
-        XCTAssertThrowsError(try ResourceSnapshot(scope: .zero, images: [tile], fonts: nil, maxImageBytes: budget))
+        XCTAssertThrowsError(try ResourceTable(scope: scope, images: [tile], fonts: nil, maxImageBytes: budget - 1))
+        XCTAssertThrowsError(try ResourceTable(scope: scope, images: [tile, image(.down)], fonts: nil, maxImageBytes: budget))
+        XCTAssertThrowsError(try ResourceTable(scope: .zero, images: [tile], fonts: nil, maxImageBytes: budget))
         XCTAssertThrowsError(try image(.up, width: .max))
         XCTAssertThrowsError(try image(.up, height: .max))
         XCTAssertThrowsError(try image(.up, height: 1))
@@ -74,20 +74,20 @@ final class SnapshotTests: XCTestCase {
         let id = FontID(scope: scope, instance: .zero)
         let runs = try [run(id)]
         XCTAssertThrowsError(try run(id, size: .nan))
-        XCTAssertThrowsError(try TextSnapshot(drawingOnly: runs, fonts: Faces([])))
-        XCTAssertThrowsError(try ResourceSnapshot(scope: .zero, images: [], fonts: Faces([id]), maxImageBytes: 0))
+        XCTAssertThrowsError(try TextBlob(drawingOnly: runs, fonts: Faces([])))
+        XCTAssertThrowsError(try ResourceTable(scope: .zero, images: [], fonts: Faces([id]), maxImageBytes: 0))
         let foreign = FontID(scope: .zero, instance: id.instance)
-        XCTAssertThrowsError(try TextSnapshot(drawingOnly: runs, fonts: Faces([foreign]))) {
+        XCTAssertThrowsError(try TextBlob(drawingOnly: runs, fonts: Faces([foreign]))) {
             XCTAssertEqual($0 as? FontError, .wrongScope)
         }
         var faces: Faces? = Faces([id])
         let lease = { [weak faces] in faces }
-        var snapshot: TextSnapshot? = try TextSnapshot(drawingOnly: runs, fonts: XCTUnwrap(faces))
+        var blob: TextBlob? = try TextBlob(drawingOnly: runs, fonts: XCTUnwrap(faces))
         faces = nil
-        XCTAssertNil(snapshot?.mapping)
-        XCTAssertEqual(try snapshot?.fonts.face(id).id, id)
+        XCTAssertNil(blob?.mapping)
+        XCTAssertEqual(try blob?.fonts.face(id).id, id)
         XCTAssertNotNil(lease())
-        snapshot = nil
+        blob = nil
         XCTAssertNil(lease())
     }
 
@@ -109,8 +109,8 @@ final class SnapshotTests: XCTestCase {
         let carets = try [TextCaret(point: span(4..<4), affinity: .upstream, position: origin),
                           TextCaret(point: span(4..<4), affinity: .downstream, position: Point2D(x: 10, y: 0))]
         let mapping = try TextMapping(runs: runs, coverage: span(1..<8), clusters: clusters, carets: carets)
-        let snapshot = try TextSnapshot(mapping: mapping, fonts: Faces([a, b]))
-        XCTAssertEqual(snapshot.mapping?.carets.count, 2)
+        let blob = try TextBlob(mapping: mapping, fonts: Faces([a, b]))
+        XCTAssertEqual(blob.mapping?.carets.count, 2)
         XCTAssertEqual(try mapping.clusters(overlapping: text.range(2..<10, in: .utf8)).map(\.runIndex), [0, 0, 1, 1, 2])
         XCTAssertEqual(try mapping.sources(runIndex: 0, glyphIndex: 0).map(\.bounds), [1..<4])
         XCTAssertEqual(try mapping.sources(runIndex: 2, glyphIndex: 1).map(\.bounds), [8..<8])

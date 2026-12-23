@@ -2,9 +2,9 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 
-extension ResourceSnapshot {
-    /// Keep only direct references. Children and masks own their own sealed snapshots.
-    func selecting(images ids: Set<ImageID>, fonts used: Set<FontID>) throws -> ResourceSnapshot {
+extension ResourceTable {
+    /// Keep only direct references. Children and masks retain their own sealed resource tables.
+    func selecting(images ids: Set<ImageID>, fonts used: Set<FontID>) throws -> ResourceTable {
         let complete = ids.count == images.count && (fonts == nil || !used.isEmpty)
         var selected = [ImageResource]()
         if !complete { selected.reserveCapacity(ids.count) }
@@ -21,7 +21,7 @@ extension ResourceSnapshot {
         }
         try validateFonts(used)
         if complete { return self }
-        return try ResourceSnapshot(scope: scope, images: selected, fonts: used.isEmpty ? nil : fonts,
+        return try ResourceTable(scope: scope, images: selected, fonts: used.isEmpty ? nil : fonts,
                                     maxImageBytes: imageBytes)
     }
 

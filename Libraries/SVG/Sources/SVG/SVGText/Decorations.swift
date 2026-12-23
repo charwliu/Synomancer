@@ -9,17 +9,17 @@ import GraphicsCore
 
 extension SceneBuilder {
     /**
-     * @brief 为已塑形的文本快照绘制 CSS 文本装饰线，并将下划线/上划线写入背景命令流、返回前景删除线命令。
+     * @brief 为已塑形的文本绘制对象绘制 CSS 文本装饰线，并将下划线/上划线写入背景命令流、返回前景删除线命令。
      *
      * @param layers 当前文本片段生效的 CSS 文本装饰层列表。
-     * @param text 已定位的文本字形快照。
+     * @param text 已定位的文本绘制对象。
      * @param style 当前文本片段的计算样式，用于求值 `fill-opacity` 与 `currentColor`。
      * @param user 当前视口的用户坐标尺寸。
      * @return 需叠加在字形之上的前景装饰线命令数组（`line-through`）。
      * @throws SVGError 当颜色/长度求值失败或波浪线、虚线与路径段数超出文档限制时抛出。
      * @note 定位后的字形串可能细至单个字素簇；该方法会先合并共线且首尾衔接的基线区间，避免虚线或波浪线在簇边界重置相位。
      */
-    func drawDecorations(_ layers: [CSSTextDecoration], text: TextSnapshot,
+    func drawDecorations(_ layers: [CSSTextDecoration], text: TextBlob,
                          style: CSSComputedStyle, user: Size2D) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
         let alpha = try style.opacity("fill-opacity")

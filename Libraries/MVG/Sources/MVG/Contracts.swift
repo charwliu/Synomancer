@@ -1,9 +1,9 @@
 import struct GraphicsCore.GlyphRun
-import struct GraphicsCore.TextSnapshot
+import struct GraphicsCore.TextBlob
 import enum GraphicsCore.WritingOrientation
-import protocol GraphicsCore.FontSnapshot
+import protocol GraphicsCore.FontResources
 import struct GraphicsCore.FontID
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.Paint
 import enum GraphicsCore.Brush
 import struct GraphicsCore.ImageID
@@ -44,7 +44,7 @@ public protocol MVGPage: Sendable {
 public struct DisplayList: Sendable {
     public let id: UUID
     public let bounds: Rect2D
-    public let resources: ResourceSnapshot
+    public let resources: ResourceTable
     public let commandCount: Int
     internal let storage: any Sendable
 }
@@ -107,7 +107,7 @@ public protocol MVGContext: AnyObject {
     func beginLayer(_ layer: MVGLayer) throws
     func endLayer() throws
     func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws
-    func draw(text: TextSnapshot, paint: GraphicsCore.Paint) throws
+    func draw(text: TextBlob, paint: GraphicsCore.Paint) throws
     func draw(image: ImageID, in frame: Rect2D) throws
     func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws
 }
@@ -257,7 +257,7 @@ public struct FontMetrics: Sendable {
 
 public protocol FontProvider: Sendable {
     var scope: SIMD2<UInt64> { get }
-    func snapshot(for ids: Set<FontID>) throws -> any FontSnapshot
+    func snapshot(for ids: Set<FontID>) throws -> any FontResources
     func register(data: Data, faceIndex: Int) throws -> FontID
     func resolve(_ descriptor: FontDescriptor) throws -> FontID
     func metrics(for font: FontID) throws -> FontMetrics

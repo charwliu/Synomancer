@@ -1,4 +1,4 @@
-import protocol GraphicsCore.FontSnapshot
+import protocol GraphicsCore.FontResources
 import enum GraphicsCore.LineCap
 import struct GraphicsCore.GlyphID
 import struct GraphicsCore.StrokeStyle
@@ -273,7 +273,7 @@ final class PageReplay {
     }
 
     // A glyph is local to the immutable plan, face instance and requested raster scale.
-    func bitmap(_ glyph: GlyphKey, size: Int, plan: PagePlan, fonts: any FontSnapshot) throws -> GlyphBitmap {
+    func bitmap(_ glyph: GlyphKey, size: Int, plan: PagePlan, fonts: any FontResources) throws -> GlyphBitmap {
         let key = BitmapKey(plan: ObjectIdentifier(plan), glyph: glyph, size: size)
         if let cached = bitmaps[key] { return cached }
         let value = try GlyphBitmap(fonts.bitmap(GlyphID(glyph.glyph), in: glyph.font, pixelsPerEm: Double(size)))

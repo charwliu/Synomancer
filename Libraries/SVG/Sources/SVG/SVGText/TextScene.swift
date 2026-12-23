@@ -70,7 +70,7 @@ extension SceneBuilder {
         var bounds: Rect2D?
         // A change of style does not end an anchored chunk. Shape each styled
         // fragment once, and share its advance with the positioning pass.
-        var prepared: [Int: TextSnapshot] = [:]
+        var prepared: [Int: TextBlob] = [:]
         var anchorShift: [Int: Double] = [:]
         if let shaper = text as? any SVGTextShaper {
             var first = 0
@@ -89,9 +89,9 @@ extension SceneBuilder {
                     for index in first..<end {
                         let item = content.parts[index]
                         let input = try map.range(item.range, in: .unicodeScalar)
-                        let snapshot = try shaper.shape(input, font: item.font)
-                        prepared[index] = snapshot
-                        for run in snapshot.runs {
+                        let blob = try shaper.shape(input, font: item.font)
+                        prepared[index] = blob
+                        for run in blob.runs {
                             advance += run.glyphs.reduce(0.0) { $0 + $1.advance.x }
                         }
                         advance += content.positions[item.range].reduce(0.0) { $0 + ($1.dx ?? 0) }

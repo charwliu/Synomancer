@@ -1,42 +1,42 @@
 /**
  * @file Outlines.swift
- * @brief 管理场景字体快照聚合、路径仿射映射以及文本字形轮廓与位图墨迹提取。
+ * @brief 管理场景字体资源聚合、路径仿射映射以及文本字形轮廓与位图墨迹提取。
  */
 
 import GraphicsCore
 
 /**
- * @brief 汇总单个 SVG 场景内所有文本快照所引用字体资源的复合 `FontSnapshot` 容器。
+ * @brief 汇总单个 SVG 场景内所有文本绘制对象所引用字体资源的复合 `FontResources` 容器。
  */
-struct SceneFonts: FontSnapshot {
-    /// @brief 字体标识符到其原始 `FontSnapshot` 持有者的映射表。
-    private var owners: [FontID: any FontSnapshot] = [:]
+struct SceneFonts: FontResources {
+    /// @brief 字体标识符到其原始 `FontResources` 持有者的映射表。
+    private var owners: [FontID: any FontResources] = [:]
     /// @brief 当前场景字体集合所属的字体作用域标识；尚未登记字体时为 `nil`。
     var scope: SIMD2<UInt64>? { owners.keys.first?.scope }
     /// @brief 当前场景已登记的所有字体标识符集合。
     var fonts: Set<FontID> { Set(owners.keys) }
 
     /**
-     * @brief 将文本快照中的全部字形串所用字体登记并保留到当前场景字体集合中。
+     * @brief 将文本绘制对象中的全部字形串所用字体登记并保留到当前场景字体集合中。
      *
-     * @param snapshot 待登记的文本字形快照。
-     * @throws FontError 当快照中的字体作用域与现有场景作用域不一致时抛出 `FontError.wrongScope`。
+     * @param blob 待登记的文本绘制对象。
+     * @throws FontError 当文本绘制对象中的字体作用域与现有场景作用域不一致时抛出 `FontError.wrongScope`。
      */
-    mutating func retain(_ snapshot: TextSnapshot) throws {
-        for run in snapshot.runs {
+    mutating func retain(_ blob: TextBlob) throws {
+        for run in blob.runs {
             guard scope == nil || run.font.scope == scope else { throw FontError.wrongScope }
-            owners[run.font] = snapshot.fonts
+            owners[run.font] = blob.fonts
         }
     }
 
     /**
-     * @brief 查找指定字体标识符对应的底层 `FontSnapshot` 持有者。
+     * @brief 查找指定字体标识符对应的底层 `FontResources` 持有者。
      *
      * @param font 目标字体标识符。
-     * @return 管理该字体的字体快照实例。
+     * @return 持有该字体的资源集合。
      * @throws FontError 当字体未在场景中登记时抛出 `FontError.invalidResource`。
      */
-    private func owner(_ font: FontID) throws -> any FontSnapshot {
+    private func owner(_ font: FontID) throws -> any FontResources {
         guard let owner = owners[font] else { throw FontError.invalidResource }
         return owner
     }
@@ -96,15 +96,15 @@ extension PathElement2D {
 
 extension SceneBuilder {
     /**
-     * @brief 提取文本快照中所有字形在用户空间中的组合轮廓路径（用于命中测试、包围盒或裁剪路径）。
+     * @brief 提取文本绘制对象中所有字形在用户空间中的组合轮廓路径（用于命中测试、包围盒或裁剪路径）。
      *
-     * @param snapshot 已定位的文本字形快照。
+     * @param blob 已定位的文本绘制对象。
      * @return 变换到用户空间后的完整路径元素数组。
      * @throws SVGError 当访问配额、像素预算或路径段数超出限制时抛出。
      */
-    func outlines(_ snapshot: TextSnapshot) throws -> [PathElement2D] {
+    func outlines(_ blob: TextBlob) throws -> [PathElement2D] {
         var path: [PathElement2D] = []
-        for run in snapshot.runs {
+        for run in blob.runs {
             let scale = Affine2D(scaleX: run.fontSize, y: run.fontSize)
             for glyph in run.glyphs {
                 try gradients.charge()
@@ -112,13 +112,13 @@ extension SceneBuilder {
                 let local = try Geometry64.compose(glyph.transform ?? .identity, scale)
                 let t = try Geometry64.compose(run.runToUser, Geometry64.compose(position, local))
                 let outline: [PathElement2D]
-                if let vector = try snapshot.fonts.outline(glyph.id, in: run.font) {
+                if let vector = try blob.fonts.outline(glyph.id, in: run.font) {
                     outline = vector
                 } else {
                     // Color glyphs remain glyph commands. Never use their bounding
                     // rectangle as clip ink.
                     guard remainingPixels > 0 else { throw SVGError.limitExceeded }
-                    let image = try snapshot.fonts.bitmap(glyph.id, in: run.font, pixelsPerEm: min(128, run.fontSize))
+                    let image = try blob.fonts.bitmap(glyph.id, in: run.font, pixelsPerEm: min(128, run.fontSize))
                     guard image.width <= remainingPixels / image.height else { throw SVGError.limitExceeded }
                     remainingPixels -= image.width * image.height
                     outline = try output.clipping ? image.ink(limit: segments) : image.emBounds.outline

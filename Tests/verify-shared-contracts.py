@@ -66,8 +66,8 @@ PROBES = [
     ("GraphicsCore", "let space: GraphicsSpace = .sRGB", "cannot find type"),
     ("GraphicsCore", "func f(_ r: TextRange) { _ = r.bounds }", None),
     ("GraphicsCore", "func f(_ m: TextIndexMap) throws { _ = try m.range(0..<1) }", "missing argument"),
-    ("GraphicsCore", "func f(_ m: TextMapping, _ s: any FontSnapshot) throws { "
-     "_ = try TextSnapshot(runs: [], fonts: s, mapping: m) }", "extra argument"),
+    ("GraphicsCore", "func f(_ m: TextMapping, _ s: any FontResources) throws { "
+     "_ = try TextBlob(runs: [], fonts: s, mapping: m) }", "extra argument"),
     ("MVG", "let list = DisplayList()", "inaccessible"),
     ("MVG", "let tile = RenderedTile()", "inaccessible"),
     ("EBook", "let page = BookPage()", "inaccessible"),

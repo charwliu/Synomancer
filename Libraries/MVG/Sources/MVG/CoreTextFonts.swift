@@ -75,7 +75,7 @@ private final class FontFace: @unchecked Sendable {
     }
 }
 
-private struct FrozenFonts: FontSnapshot {
+private struct FrozenFonts: FontResources {
     let domain: UUID
     let faces: [FontID: FontFace]
     var fonts: Set<FontID> { Set(faces.keys) }
@@ -206,7 +206,7 @@ public final class CoreTextFontProvider: CoreTextFontBridge, @unchecked Sendable
     func conversions(_ id: FontID) throws -> Int { try face(id).pathCount }
     public func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { try face(font).outline(glyph) }
     /// Capture the actual fallback faces after layout, without retaining the registry.
-    public func snapshot(for ids: Set<FontID>) throws -> any FontSnapshot {
+    public func snapshot(for ids: Set<FontID>) throws -> any FontResources {
         var selected = [FontID: FontFace]()
         for id in ids {
             try Task.checkCancellation()

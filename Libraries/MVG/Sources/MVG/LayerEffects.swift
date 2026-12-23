@@ -1,4 +1,4 @@
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
@@ -107,7 +107,7 @@ struct ImageMaskGroup {
 }
 
 extension Recording {
-    static func seal(_ commands: [Command], masks: [Int: ImageMaskGroup], resources: ResourceSnapshot,
+    static func seal(_ commands: [Command], masks: [Int: ImageMaskGroup], resources: ResourceTable,
                      images: [ImageID: CGImage], depth: Int) throws -> Recording {
         guard !masks.isEmpty else {
             return Recording(commands: commands, resources: resources, images: images, depth: depth)

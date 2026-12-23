@@ -1,9 +1,9 @@
-import protocol GraphicsCore.FontSnapshot
+import protocol GraphicsCore.FontResources
 import struct GraphicsCore.GlyphRun
-import struct GraphicsCore.TextSnapshot
+import struct GraphicsCore.TextBlob
 import struct GraphicsCore.PositionedGlyph
 import struct GraphicsCore.FontID
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.ResourceTable
 import enum GraphicsCore.Brush
 import struct GraphicsCore.Paint
 import struct GraphicsCore.ImageID
@@ -23,17 +23,17 @@ struct GraphicsState: Sendable {
     var clips = 0
 }
 
-/// The positioned glyph array is shared with the text snapshot. Only paint-space
+/// The positioned glyph array is shared with the text blob. Only paint-space
 /// placement and stroke parameters vary between passes.
 struct RecordedRun: Sendable {
-    let lease: any FontSnapshot
+    let lease: any FontResources
     let font: FontID
     let fontSize: Double
     let glyphs: [PositionedGlyph]
     let runToUser: Affine2D
     let stroke: StrokeStyle?
 
-    init(_ run: GlyphRun, lease: any FontSnapshot, placement: Affine2D, stroke: StrokeStyle?) {
+    init(_ run: GlyphRun, lease: any FontResources, placement: Affine2D, stroke: StrokeStyle?) {
         self.lease = lease
         font = run.font
         fontSize = run.fontSize
@@ -55,7 +55,7 @@ enum Command: Sendable {
 
 struct Recording: Sendable {
     let commands: [Command]
-    let resources: ResourceSnapshot
+    let resources: ResourceTable
     let images: [ImageID: CGImage]
     let depth: Int
     var sourceRanges: [Range<Int>]?
@@ -64,7 +64,7 @@ struct Recording: Sendable {
 /// A task-local builder. No mutable recording state escapes finish().
 public final class MVGRecorder: MVGContext {
     private let bounds: Rect2D
-    private let resources: ResourceSnapshot
+    private let resources: ResourceTable
     private var state = GraphicsState()
     private var stack: [(saved: GraphicsState, layer: Int?)] = []
     private var masks = [Int: ImageMaskGroup]()
@@ -76,7 +76,7 @@ public final class MVGRecorder: MVGContext {
     private var depth = 1
     public var transform: Affine2D { state.transform }
 
-    public init(bounds: Rect2D, resources: ResourceSnapshot) throws {
+    public init(bounds: Rect2D, resources: ResourceTable) throws {
         guard bounds.validMVGRect else { throw MVGError.invalidGeometry }
         self.bounds = bounds
         self.resources = resources
@@ -226,7 +226,7 @@ public final class MVGRecorder: MVGContext {
         commands.append(.image(image, rect, state))
     }
 
-    public func draw(text: TextSnapshot, paint: Paint) throws {
+    public func draw(text: TextBlob, paint: Paint) throws {
         try writable()
         try Task.checkCancellation()
         let fonts = Set(text.runs.map(\.font))
@@ -255,7 +255,7 @@ public final class MVGRecorder: MVGContext {
         }
     }
 
-    private func recordText(_ text: TextSnapshot, ink: Ink, stroke: StrokeStyle?) throws {
+    private func recordText(_ text: TextBlob, ink: Ink, stroke: StrokeStyle?) throws {
         try ink.brush.validate()
         if case .image(_, _, .repeatPattern) = ink.brush { throw MVGError.unsupportedFeature }
         let inverse = ink.placement.isIdentity ? .identity : try ink.placement.inverted()
@@ -325,9 +325,9 @@ public final class MVGRecorder: MVGContext {
             default: break
             }
         }
-        let snapshot = try resources.selecting(images: images, fonts: fonts)
+        let selectedResources = try resources.selecting(images: images, fonts: fonts)
         var resolved = [ImageID: CGImage]()
-        for (id, image) in snapshot.images {
+        for (id, image) in selectedResources.images {
             try Task.checkCancellation()
             resolved[id] = try image.mvgImage()
         }
@@ -339,11 +339,11 @@ public final class MVGRecorder: MVGContext {
             output[index] = .shape(geometry, .image(id, imageToUser: placement, extend: mode), rule, style, saved)
         }
         for _ in 0..<state.clips { output.append(.end) }
-        let recording = try Recording.seal(output, masks: masks, resources: snapshot,
+        let recording = try Recording.seal(output, masks: masks, resources: selectedResources,
                                            images: resolved, depth: depth)
         try Task.checkCancellation()
         sealed = true
-        return DisplayList(id: UUID(), bounds: bounds, resources: snapshot, commandCount: commands.count, storage: recording)
+        return DisplayList(id: UUID(), bounds: bounds, resources: selectedResources, commandCount: commands.count, storage: recording)
     }
 }
 

@@ -177,15 +177,15 @@ final class Planner {
     }
 
     /**
-     * @brief 将已排版字形快照规划为矢量轮廓批次绘制与彩色位图字形绘制的组合闭包。
+     * @brief 将已排版文本绘制对象规划为矢量轮廓批次绘制与彩色位图字形绘制的组合闭包。
      *
-     * @param text 包含字形运行、位置变换与字体提取接口的文本快照。
+     * @param text 包含字形运行、位置变换与字体提取接口的文本绘制对象。
      * @param paint 应用于矢量字形轮廓的填充与描边样式。
      * @param device 当前从用户空间到设备空间的仿射变换。
      * @return 按序绘制矢量字形与位图字形的 `Drawing` 闭包。
      * @throws 当提取字形轮廓或位图失败、遇到不支持的非预乘位图字形格式或任务被取消时抛出相应错误。
      */
-    private func glyphs(_ text: TextSnapshot, _ paint: Paint, device: CGAffineTransform) throws -> Drawing {
+    private func glyphs(_ text: TextBlob, _ paint: Paint, device: CGAffineTransform) throws -> Drawing {
         var ops: [Drawing] = []
         var path = CGMutablePath()
         func flush() throws {

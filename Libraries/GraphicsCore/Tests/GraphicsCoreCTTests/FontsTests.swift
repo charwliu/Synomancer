@@ -21,13 +21,13 @@ final class FontsTests: XCTestCase {
         let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
         let id = try registry.identify(font)
         XCTAssertEqual(try registry.identify(font), id)
-        let snapshot = try registry.freeze([id])
-        let metrics = try snapshot.face(id).metrics
+        let blob = try registry.freeze([id])
+        let metrics = try blob.face(id).metrics
         XCTAssertEqual(metrics.unitsPerEm, Int(CTFontGetUnitsPerEm(font)))
         XCTAssertEqual(metrics.ascent, CTFontGetAscent(font) / 24)
         let other = CoreTextFonts.makeRegistry()
         XCTAssertThrowsError(try other.freeze([id])) { XCTAssertEqual($0 as? FontError, .wrongScope) }
-        XCTAssertThrowsError(try snapshot.face(other.identify(font)))
+        XCTAssertThrowsError(try blob.face(other.identify(font)))
         XCTAssertThrowsError(try registry.freeze([FontID(scope: registry.scope, instance: .zero)]))
         let regular = try registry.resolve(request(["UnknownGraphicsCoreFace", "Helvetica"]))
         XCTAssertEqual(regular.id, try registry.resolve(request()).id)
@@ -52,21 +52,21 @@ final class FontsTests: XCTestCase {
     }
 
     func testRetainedOutlineAndBitmap() throws {
-        let snapshot = try CoreTextFonts.makeRegistry().makeExtractor().shape(whole("A "), request: request())
-        let run = try XCTUnwrap(snapshot.runs.first)
+        let blob = try CoreTextFonts.makeRegistry().makeExtractor().shape(whole("A "), request: request())
+        let run = try XCTUnwrap(blob.runs.first)
         let glyph = try XCTUnwrap(run.glyphs.first).id
-        let path = try XCTUnwrap(snapshot.fonts.outline(glyph, in: run.font))
+        let path = try XCTUnwrap(blob.fonts.outline(glyph, in: run.font))
         let measure = try PathMeasure(path, tolerance: 0.001)
         XCTAssertLessThan(measure.bounds.origin.y, -0.4)
         XCTAssertLessThan(measure.bounds.size.height, 1.1)
-        XCTAssertEqual(try snapshot.fonts.outline(glyph, in: run.font), path)
+        XCTAssertEqual(try blob.fonts.outline(glyph, in: run.font), path)
         let space = try XCTUnwrap(run.glyphs.last).id
-        XCTAssertEqual(try snapshot.fonts.outline(space, in: run.font), [])
-        let mask = try snapshot.fonts.bitmap(glyph, in: run.font, pixelsPerEm: 40)
+        XCTAssertEqual(try blob.fonts.outline(space, in: run.font), [])
+        let mask = try blob.fonts.bitmap(glyph, in: run.font, pixelsPerEm: 40)
         XCTAssertEqual(mask.format, .alpha8)
         XCTAssertTrue(mask.bytes.contains { $0 > 128 })
-        XCTAssertThrowsError(try snapshot.fonts.bitmap(glyph, in: run.font, pixelsPerEm: .infinity))
-        XCTAssertThrowsError(try snapshot.fonts.outline(GraphicsCore.GlyphID(0), in: run.font))
+        XCTAssertThrowsError(try blob.fonts.bitmap(glyph, in: run.font, pixelsPerEm: .infinity))
+        XCTAssertThrowsError(try blob.fonts.outline(GraphicsCore.GlyphID(0), in: run.font))
     }
 
     func testFallbackAndColor() throws {
@@ -82,11 +82,11 @@ final class FontsTests: XCTestCase {
             XCTAssertEqual(try input.source.caret(at: point, affinity: .upstream), point)
         }
         XCTAssertEqual(end, input.bounds.upperBound)
-        let snapshot = try registry.makeExtractor().shape(whole("🙂"), request: request())
-        let run = try XCTUnwrap(snapshot.runs.first)
+        let blob = try registry.makeExtractor().shape(whole("🙂"), request: request())
+        let run = try XCTUnwrap(blob.runs.first)
         let glyph = try XCTUnwrap(run.glyphs.first).id
-        XCTAssertNil(try snapshot.fonts.outline(glyph, in: run.font))
-        let image = try snapshot.fonts.bitmap(glyph, in: run.font, pixelsPerEm: 64)
+        XCTAssertNil(try blob.fonts.outline(glyph, in: run.font))
+        let image = try blob.fonts.bitmap(glyph, in: run.font, pixelsPerEm: 64)
         XCTAssertEqual(image.format, .premultipliedSRGBA8)
         XCTAssertTrue(stride(from: 0, to: image.bytes.count, by: 4).contains {
             image.bytes[$0] != image.bytes[$0 + 2] && image.bytes[$0 + 3] > 0
@@ -99,10 +99,10 @@ final class FontsTests: XCTestCase {
         let extractor = CoreTextFonts.makeRegistry().makeExtractor()
         for unit in [TextIndexUnit.utf8, .utf16, .unicodeScalar] {
             let span = try source.convert(source.range(2..<source.text.utf16.count, in: .utf16), to: unit)
-            let snapshot = try extractor.shape(span, request: request())
-            let mapping = try XCTUnwrap(snapshot.mapping)
+            let blob = try extractor.shape(span, request: request())
+            let mapping = try XCTUnwrap(blob.mapping)
             XCTAssertEqual(mapping.coverage, span)
-            XCTAssertEqual(Set(snapshot.runs.map(\.font)), snapshot.fonts.fonts)
+            XCTAssertEqual(Set(blob.runs.map(\.font)), blob.fonts.fonts)
             let starts = mapping.clusters.map { $0.source.bounds.lowerBound }
             XCTAssertNotEqual(starts, starts.sorted())
             for range in try source.graphemes(overlapping: span) {
@@ -124,13 +124,13 @@ final class FontsTests: XCTestCase {
         let line = CTTypesetterCreateLine(CTTypesetterCreateWithAttributedString(string), CFRange(location: 2, length: 3))
         let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 17, ty: 31)
         let extractor = CoreTextFonts.makeRegistry().makeExtractor()
-        let snapshot = try extractor.extract(line, lineToUser: transform, source: source, unit: .utf8)
-        let mapping = try XCTUnwrap(snapshot.mapping)
+        let blob = try extractor.extract(line, lineToUser: transform, source: source, unit: .utf8)
+        let mapping = try XCTUnwrap(blob.mapping)
         XCTAssertEqual(mapping.coverage.bounds, 4..<7)
         XCTAssertEqual(mapping.clusters.map(\.source.bounds), [4..<5, 5..<6, 6..<7])
         XCTAssertEqual(mapping.carets.first?.position, Point2D(x: 17, y: 31))
-        XCTAssertEqual(snapshot.runs.first?.runToUser.tx, 17)
-        XCTAssertEqual(snapshot.runs.first?.runToUser.ty, 31)
+        XCTAssertEqual(blob.runs.first?.runToUser.tx, 17)
+        XCTAssertEqual(blob.runs.first?.runToUser.ty, 31)
         XCTAssertThrowsError(try extractor.extract(line, lineToUser: transform, source: TextIndexMap("x"), unit: .utf16))
     }
 
@@ -156,18 +156,18 @@ extension FontsTests {
     func testPrivateFontRevisionAndLease() throws {
         let style = try request(["GC Test Triangle"])
         let external = CoreTextFonts.makeRegistry()
-        func load() throws -> (TextSnapshot, any FontSnapshot, FontID, FontID) {
+        func load() throws -> (TextBlob, any FontResources, FontID, FontID) {
             let registry = CoreTextFonts.makeRegistry()
             let narrow = try registry.register(bytes: triangle(400), faceIndex: 0)
             let wide = try registry.register(bytes: triangle(800), faceIndex: 0)
             XCTAssertNotEqual(narrow, wide)
             XCTAssertThrowsError(try external.resolve(style))
-            let snapshot = try registry.makeExtractor().shape(whole("A"), request: style)
-            XCTAssertEqual(snapshot.runs.first?.font, try registry.resolve(style).id)
-            return (snapshot, try registry.freeze([narrow, wide]), narrow, wide)
+            let blob = try registry.makeExtractor().shape(whole("A"), request: style)
+            XCTAssertEqual(blob.runs.first?.font, try registry.resolve(style).id)
+            return (blob, try registry.freeze([narrow, wide]), narrow, wide)
         }
-        let (snapshot, lease, narrow, wide) = try load()
-        let run = try XCTUnwrap(snapshot.runs.first)
+        let (blob, lease, narrow, wide) = try load()
+        let run = try XCTUnwrap(blob.runs.first)
         let glyph = try XCTUnwrap(run.glyphs.first)
         XCTAssertEqual(glyph.advance.x, 9.6, accuracy: 0.01)
         func width(_ outline: [PathElement2D]?) throws -> Double {
@@ -175,7 +175,7 @@ extension FontsTests {
         }
         XCTAssertEqual(try width(lease.outline(glyph.id, in: narrow)), 0.4, accuracy: 0.001)
         XCTAssertEqual(try width(lease.outline(glyph.id, in: wide)), 0.8, accuracy: 0.001)
-        XCTAssertEqual(try width(snapshot.fonts.outline(glyph.id, in: run.font)), 0.4, accuracy: 0.001)
+        XCTAssertEqual(try width(blob.fonts.outline(glyph.id, in: run.font)), 0.4, accuracy: 0.001)
     }
 
     func testConcurrentRegistrationAndOutline() throws {
@@ -195,9 +195,9 @@ extension FontsTests {
         let registry = CoreTextFonts.makeRegistry()
         _ = try registry.register(bytes: triangle(400), faceIndex: 0)
         let style = try request(["GC Test Triangle", "Courier"])
-        let snapshot = try registry.makeExtractor().shape(whole("AB"), request: style)
-        XCTAssertEqual(snapshot.runs.count, 2)
-        let fallback = try XCTUnwrap(snapshot.runs.last)
+        let blob = try registry.makeExtractor().shape(whole("AB"), request: style)
+        XCTAssertEqual(blob.runs.count, 2)
+        let fallback = try XCTUnwrap(blob.runs.last)
         let actual = try XCTUnwrap(fallback.glyphs.last)
         let expected = try registry.makeExtractor().shape(whole("B"), request: request(["Courier"]))
         XCTAssertEqual(actual.advance.x, try XCTUnwrap(expected.runs.first?.glyphs.first).advance.x, accuracy: 0.01)
@@ -264,8 +264,8 @@ extension FontsTests {
         XCTAssertEqual(leading.mapping?.clusters.map(\.glyphRange), [0..<1, 1..<2])
         for value in ["\u{200B}", "A\n", "لا", "a\u{301}\u{323}", "A🇨🇳B"] {
             let input = try whole(value)
-            let snapshot = try registry.makeExtractor().shape(input, request: request())
-            XCTAssertEqual(snapshot.mapping?.coverage, input, value)
+            let blob = try registry.makeExtractor().shape(input, request: request())
+            XCTAssertEqual(blob.mapping?.coverage, input, value)
         }
     }
 }

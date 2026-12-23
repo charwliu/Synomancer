@@ -16,7 +16,7 @@ extension SVGScene {
      * @param useChain `<use>` 实例引用链。
      * @param bounds 场景视口边界矩形。
      * @param fills 待绘制的纯色填充路径列表（每项包含路径元素、sRGBA 颜色与填充规则）。
-     * @throws 当任务被取消或构造画笔/空资源快照失败时抛出错误。
+     * @throws 当任务被取消或构造画笔/空资源表失败时抛出错误。
      */
     @_spi(EBook) public init(source: String, node: String, useChain: [String], bounds: Rect2D,
                              fills: [(path: [PathElement2D], color: SRGBA, rule: FillRule)]) throws {
@@ -28,8 +28,8 @@ extension SVGScene {
             commands.append(.path(fill.path, paint: paint, nonScalingStroke: false))
         }
         commands.append(.pop)
-        let empty = try ResourceSnapshot(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
-        self.init(viewport: bounds, stream: commands, snapshot: empty, regions: [], labels: [],
+        let empty = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
+        self.init(viewport: bounds, stream: commands, resourceTable: empty, regions: [], labels: [],
                   surfaceLimit: 0, table: [:])
     }
 }

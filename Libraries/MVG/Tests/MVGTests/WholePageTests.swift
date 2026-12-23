@@ -1,11 +1,11 @@
 import class GraphicsCore.TextIndexMap
 import struct GraphicsCore.TextMapping
 import struct GraphicsCore.GlyphRun
-import struct GraphicsCore.TextSnapshot
-import struct GraphicsCore.ResourceSnapshot
+import struct GraphicsCore.TextBlob
+import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.ImageResource
 import struct GraphicsCore.FontID
-import protocol GraphicsCore.FontSnapshot
+import protocol GraphicsCore.FontResources
 import struct GraphicsCore.FontFace
 import struct GraphicsCore.GlyphID
 import struct GraphicsCore.GlyphImage
@@ -35,12 +35,12 @@ func testImage(_ id: ImageID, red: UInt8) throws -> ImageResource {
                       bytes: Array(repeating: [red, 0, 0, 255], count: 4).flatMap { $0 })
 }
 
-func testResources(red: UInt8 = 255) throws -> ResourceSnapshot {
-    try ResourceSnapshot(scope: photo.scope, images: [testImage(photo, red: red)],
+func testResources(red: UInt8 = 255) throws -> ResourceTable {
+    try ResourceTable(scope: photo.scope, images: [testImage(photo, red: red)],
                          fonts: TestFonts(red: red), maxImageBytes: 16)
 }
 
-private struct TestFonts: FontSnapshot {
+private struct TestFonts: FontResources {
     let red: UInt8
     var fonts: Set<FontID> = [font]
 
@@ -70,19 +70,19 @@ private struct TestFonts: FontSnapshot {
 }
 
 private final class Source {
-    func snapshot() throws -> ResourceSnapshot { try testResources() }
+    func resourceTable() throws -> ResourceTable { try testResources() }
 }
 
 private func options(_ matrix: Affine2D = .identity, aa: Antialiasing = .area) -> RenderOptions {
     RenderOptions(canvas: pixels, pageToPixels: matrix, region: pixels, antialiasing: aa)
 }
 
-func testText(_ glyphs: [UInt32], _ positions: [Point2D], red: UInt8 = 255) throws -> TextSnapshot {
+func testText(_ glyphs: [UInt32], _ positions: [Point2D], red: UInt8 = 255) throws -> TextBlob {
     guard glyphs.count == positions.count else { throw MVGError.invalidGeometry }
     let run = try GlyphRun(font: font, fontSize: 10, glyphs: zip(glyphs, positions).map {
         .init(id: .init($0), position: $1, advance: .init(100, 0))
     }, orientation: .verticalRightToLeft, runToUser: .init(translationX: 2, y: 20))
-    return try TextSnapshot(drawingOnly: [run], fonts: TestFonts(red: red))
+    return try TextBlob(drawingOnly: [run], fonts: TestFonts(red: red))
 }
 
 private func bytes(_ output: PageOutput) -> [UInt32] {
@@ -95,7 +95,7 @@ private func bytes(_ output: PageOutput) -> [UInt32] {
 }
 
 final class WholePageTests: XCTestCase {
-    func testSnapshotRejectsStaleMissingAndForeignReferencesEvenUnderEmptyClip() throws {
+    func testResourceTableRejectsStaleMissingAndForeignReferencesEvenUnderEmptyClip() throws {
         let stale = try ImageID(scope: photo.scope, key: photo.key, revision: 2)
         let foreign = try ImageID(scope: .init(7, 8), key: photo.key, revision: photo.revision)
         let missing = try ImageID(scope: photo.scope, key: "absent", revision: 0)
@@ -111,16 +111,16 @@ final class WholePageTests: XCTestCase {
     }
 
     @MainActor
-    func testSnapshotPinsRevisionsAndOmitsUnusedResources() async throws {
+    func testResourceTablePinsRevisionsAndOmitsUnusedResources() async throws {
         let newID = try ImageID(scope: photo.scope, key: photo.key, revision: 1)
         let old = try testImage(photo, red: 255)
         let new = try testImage(newID, red: 0)
-        let snapshot = try ResourceSnapshot(scope: photo.scope, images: [old, old, new],
+        let table = try ResourceTable(scope: photo.scope, images: [old, old, new],
             fonts: TestFonts(red: 0), maxImageBytes: 32)
-        XCTAssertEqual(snapshot.imageBytes, 32)
+        XCTAssertEqual(table.imageBytes, 32)
         let renderer = try MVGRenderer()
         for image in [new, old, new] {
-            let r = try MVGRecorder(bounds: page, resources: snapshot)
+            let r = try MVGRecorder(bounds: page, resources: table)
             try r.draw(image: image.id, in: page)
             let list = try r.finish()
             XCTAssertEqual(list.resources.scope, photo.scope)
@@ -135,7 +135,7 @@ final class WholePageTests: XCTestCase {
     @MainActor
     func testGlyphLeaseRequiredAndAlphaBitmapTinted() async throws {
         let run = try testText([4], [.zero])
-        let empty = try ResourceSnapshot(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
+        let empty = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
         let bad = try MVGRecorder(bounds: page, resources: empty)
         XCTAssertThrowsError(try bad.draw(text: run, paint: .init(fill: .solid(.init(1, 0, 0))))) { XCTAssertEqual($0 as? MVGError, .invalidResource) }
         let r = try MVGRecorder(bounds: page, resources: testResources())
@@ -164,7 +164,7 @@ final class WholePageTests: XCTestCase {
         let other = try GlyphRun(font: unleased, fontSize: 10,
             glyphs: [.init(id: .init(1), position: .zero, advance: .zero)],
             orientation: .horizontal, runToUser: .identity)
-        let text = try TextSnapshot(drawingOnly: [other], fonts: TestFonts(red: 0, fonts: [unleased]))
+        let text = try TextBlob(drawingOnly: [other], fonts: TestFonts(red: 0, fonts: [unleased]))
         XCTAssertThrowsError(try recorder.draw(text: text, paint: stroke)) {
             XCTAssertEqual($0 as? MVGError, .invalidResource)
         }
@@ -300,7 +300,7 @@ final class WholePageTests: XCTestCase {
         let collapsed = try GlyphRun(font: font, fontSize: 10, glyphs: [
             .init(id: .init(1), position: .zero, advance: .zero)
         ], orientation: .horizontal, runToUser: .init(scaleX: 0, y: 1))
-        let invalid = try TextSnapshot(drawingOnly: [collapsed], fonts: TestFonts(red: 255))
+        let invalid = try TextBlob(drawingOnly: [collapsed], fonts: TestFonts(red: 255))
         XCTAssertThrowsError(try recorder.draw(text: invalid, paint: .init(fill: .solid(.init(0, 0, 0)))))
         XCTAssertThrowsError(try recorder.beginLayer(.init(bounds: page, opacity: 1, isolated: false)))
         try recorder.save()
@@ -382,7 +382,7 @@ final class WholePageTests: XCTestCase {
         do {
             let source = Source()
             released = source
-            let recorder = try MVGRecorder(bounds: page, resources: source.snapshot())
+            let recorder = try MVGRecorder(bounds: page, resources: source.resourceTable())
             try recorder.draw(image: photo, in: Rect2D(x: 4, y: 32, width: 12, height: 10))
             try recorder.draw(text: testText([1, 2, 1, 3], [.zero, .zero, .init(10, 0), .init(20, 0)]), paint: .init(fill: .solid(.init(1, 1, 1))))
             list = try recorder.finish()
@@ -411,9 +411,9 @@ extension WholePageTests {
         try recorder.draw(text: testText([2], [.zero]), paint: .init(fill: .solid(.init(1, 1, 1))))
         let first = try recorder.finish()
         let otherID = try ImageID(scope: .init(8, 9), key: photo.key, revision: photo.revision)
-        let snapshot = try ResourceSnapshot(scope: otherID.scope, images: [testImage(otherID, red: 0)],
+        let table = try ResourceTable(scope: otherID.scope, images: [testImage(otherID, red: 0)],
                                             fonts: nil, maxImageBytes: 16)
-        let other = try MVGRecorder(bounds: page, resources: snapshot)
+        let other = try MVGRecorder(bounds: page, resources: table)
         try other.draw(image: otherID, in: Rect2D(x: 0, y: 0, width: 16, height: 16))
         let second = try other.finish()
         let parent = try MVGRecorder(bounds: page, resources: testResources())
@@ -549,15 +549,15 @@ extension WholePageTests {
             .init(source: source.range(3..<5, in: .unicodeScalar), runIndex: 0, glyphRange: 1..<2)
         ], carets: [])
         let lease = TestFonts(red: 255)
-        let mapped = try TextSnapshot(mapping: mapping, fonts: lease)
-        let drawing = try TextSnapshot(drawingOnly: [run], fonts: lease)
+        let mapped = try TextBlob(mapping: mapping, fonts: lease)
+        let drawing = try TextBlob(drawingOnly: [run], fonts: lease)
         let renderer = try MVGRenderer()
         var results = [[UInt32]]()
-        for snapshot in [mapped, drawing] {
+        for blob in [mapped, drawing] {
             let recorder = try MVGRecorder(bounds: page, resources: testResources())
             let context: any MVGContext = recorder
             try context.concat(.init(translationX: 4, y: 0))
-            try context.draw(text: snapshot, paint: .init(fill: .solid(.init(1, 1, 1))))
+            try context.draw(text: blob, paint: .init(fill: .solid(.init(1, 1, 1))))
             let output = try await renderer.renderOutput(recorder.finish(), options: options())
             let data = bytes(output)
             XCTAssertEqual(data[15 * 64 + 37], 0xffffffff)
@@ -571,7 +571,7 @@ extension WholePageTests {
     func testTextPaintFailureRollsBackEveryRun() throws {
         let recorder = try MVGRecorder(bounds: page, resources: testResources())
         let runs = try testText([1], [.zero]).runs + testText([3], [.zero]).runs
-        let text = try TextSnapshot(drawingOnly: runs, fonts: TestFonts(red: 255))
+        let text = try TextBlob(drawingOnly: runs, fonts: TestFonts(red: 255))
         let gradient = try Brush.gradient(.linear(start: .zero, end: .init(1, 0)), stops: [
             .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
             .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))
@@ -620,7 +620,7 @@ extension WholePageTests {
     func testAlphaMaskWithPaddedRows() async throws {
         let image = try ImageResource(id: photo, width: 2, height: 2, rowBytes: 3, format: .alpha8,
             space: .sRGB, orientation: .up, bytes: [128, 128, 0, 128, 128, 255])
-        let resources = try ResourceSnapshot(scope: photo.scope, images: [image], fonts: nil, maxImageBytes: 6)
+        let resources = try ResourceTable(scope: photo.scope, images: [image], fonts: nil, maxImageBytes: 6)
         let recorder = try MVGRecorder(bounds: page, resources: resources)
         try recorder.beginLayer(.init(bounds: page, opacity: 1, mask: .alpha(photo)))
         try recorder.draw(path: page.mvgPath, paint: .init(fill: .solid(.init(1, 1, 1))))
