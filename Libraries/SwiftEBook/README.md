@@ -1,6 +1,6 @@
 # SwiftEBook
 
-Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，无第三方包依赖。[共享核心设计](DESIGN.md) 规定目标接口与独立验收要求。
+Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻的 [SwiftMath](../SwiftMath/Package.swift) 本地包。EBookStyles 和 EBookLayout 使用其共享公式模型，无第三方包依赖。[共享核心设计](DESIGN.md) 规定目标接口与独立验收要求。
 
 当前提供四个 SwiftPM 产品。
 

@@ -6,7 +6,7 @@
 
 ## 模块与记录
 
-SwiftMVG 产品依赖 SwiftGraphicsCore 和 Metal。独立 SVGMVGRenderer Target 同时导入 SwiftSVG、SwiftMVG 和共享核心。格式层单向依赖录制层，独立 PDF 或自定义图形客户端无需链接 SVG。SVGSystemRenderer 仍由 SwiftSVG 提供。高精度变换先在 CPU 组合并消除瓦片原点，再下转局部 Float。填充、图像、文字、透明组严格保持记录顺序，禁止为合批跨越其他命令。
+当前 [SwiftMVG 包](Package.swift) 只提供 SwiftMVG 产品，包含 [SVG 解析](Sources/SwiftMVG/SVGDocument.swift) 和 [CSS 背景绘制](Sources/SwiftMVG/CSSBackground.swift)。迁移后，SwiftMVG 核心依赖 SwiftGraphicsCore 和 Metal。独立 SVGMVGRenderer Target 同时导入 SwiftSVG、SwiftMVG 和共享核心。依赖由适配器指向场景和录制模块，SwiftSVG 不导入 SwiftMVG。自定义图形客户端只链接核心即可。SwiftPDF 的 Metal 呈现独立于这两个包。SVGSystemRenderer 仍由 SwiftSVG 提供。高精度变换先在 CPU 组合并消除瓦片原点，再下转局部 Float。填充、图像、文字、透明组严格保持记录顺序，禁止为合批跨越其他命令。
 
 ## 上线前验收
 

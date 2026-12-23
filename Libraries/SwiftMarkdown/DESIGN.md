@@ -137,4 +137,4 @@ public struct MarkdownVector: MarkdownBackend {
 
 ## 迁移验收
 
-先接入 ReaderMarkdownDocument 与 NativeMarkdownParser，再迁移预览和编辑操作。对同一源码逐块比对三个配置，逐字符追加与全量解析须一致。覆盖组合字符、双向文字、表格转义、嵌套列表、代码内公式、未完输入、错域编辑、资源取消、公式基线、局部与整页拼接。系统客户端单独运行，MVG 路径独立验收。
+先用已迁入的 [MarkdownParser](Sources/SwiftMarkdown/MarkdownParser.swift) 验证笔记源码坐标，再让 [ReaderMarkdownDocument](../../Applications/Synomancer/Reader/ReaderMarkdownDocument.swift) 和聊天的 [NativeMarkdownParser](../../Applications/Synomancer/UI/Shared/Chat/Components/ChatMessages/NativeMarkdownParser.swift) 接入同一源码模型。已迁入的格式操作按新编辑结果验证，预览按后端分别验收。对同一源码逐块比对三个配置，逐字符追加与全量解析须一致。覆盖组合字符、双向文字、表格转义、嵌套列表、代码内公式、未完输入、错域编辑、资源取消、公式基线、局部与整页拼接。系统客户端单独运行，MVG 路径独立验收。

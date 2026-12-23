@@ -2,13 +2,13 @@
 
 独立 Swift Package，Swift 6，macOS 14 / iOS 17。向 LLM、朗读和索引提供按需读取的正文与来源。宿主管理授权、版本、语言选择、OCR、模型分词、语音合成、引用展示和缓存。模块不会发送文本或启动播放。
 
-| 产品 | 直接依赖 | 范围 |
+| 当前产品 | 直接依赖 | 范围 |
 | --- | --- | --- |
 | SwiftText | Foundation、CryptoKit | DocumentText、TextUnit、TextPurpose、TextChunk、TextAnchor |
-| SwiftTextPDF | SwiftText、PDFKit | 在私有 actor 内打开授权 PDF 数据，提取原生行，可合入区域识别或请求整页 OCR |
-| SwiftTextEBook | SwiftText、SwiftEBook | 复用 Reader SPI 的 ParsedChapter 及 narrationParagraphs，支持现有 EPUB、KF8 和 MOBI 章节加载器 |
+| SwiftTextPDF | SwiftText、Foundation、PDFKit、AppKit 或 UIKit | 在私有 actor 内打开授权 PDF 数据，提取原生行，可合入区域识别或请求整页 OCR |
+| SwiftTextEBook | SwiftText、Foundation、SwiftEBook | 复用 Reader SPI 的 ParsedChapter 及 narrationParagraphs，支持现有 EPUB、KF8 和 MOBI 章节加载器 |
 
-格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 SwiftEBook，核心 Target 可独立编译。[跨包客户端](../../Tests/TextContractClient.swift)验证后续按 BookSession 或 PDFSnapshot 接入的调用方向，纳入[九包冻结清单](../GraphicsContracts.md)。
+格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 [SwiftEBook](../SwiftEBook/Package.swift) 及其依赖 [SwiftMath](../SwiftMath/Package.swift)，核心 Target 可独立编译。[跨包客户端](../../Tests/TextContractClient.swift)验证后续按 BookSession 或 PDFSnapshot 接入的调用方向，纳入[九包冻结清单](../GraphicsContracts.md)。
 
 ## 调用
 
@@ -41,7 +41,7 @@ func chapters(id: String, revision: String, count: Int,
 
 ## PDF 结构
 
-默认用 U+000C 分页，相邻每两页之间恰好插入一次，保留空白页位置，无附加首尾标记。行框转为显示方向后按行框中心与高度分组，左右相邻的行检测公共栏间空隙，跨栏行分隔上下区域。普通行用一个换行，行中心间距达到较大行高的 1.7 倍后按比例增加换行，最多八个。间距表达相对空间，不保证像素级复原。无法获得完整且不重叠的行范围时保留 PDFKit 原文，避免静默丢字。复杂表格、竖排、从右向左的分栏和多于两栏的阅读顺序仍需额外规则。
+默认用 U+000C 分页，相邻每两页之间恰好插入一次，保留空白页位置，无附加首尾标记。行框转为显示方向后按行框中心与高度分组，左右相邻的行检测公共栏间空隙，跨栏行分隔上下区域。同一行内的片段在水平间隙大于较大行高的 0.15 倍时插入一个空格，否则直接拼接。普通行用一个换行，行中心间距达到较大行高的 1.7 倍后按比例增加换行，最多八个。间距表达相对空间，不保证像素级复原。无法获得完整且不重叠的原生行范围时，若没有区域识别输入则保留 PDFKit 原文，否则抛出 invalidRange，禁止在缺少几何信息时猜测去重。复杂表格、竖排、从右向左的分栏和多于两栏的阅读顺序仍需额外规则。
 
 ## 验证
 
@@ -98,7 +98,9 @@ public protocol TextSource: Sendable {
 }
 ```
 
-TextSection 校验单元身份、非负索引、logical 与原始单元字符串逐字节一致。fragment 属于 logical，按阅读顺序排列，同一块内拼接后加块间分隔符必须恢复 content。每个底层源域各有一份 [TextProjection](../SwiftGraphicsCore/DESIGN.md)，目标域均为 logical。logicalRange 先校验同一快照内的完整锚点再换算；originalRanges 逐份逆投影，按资源及逻辑顺序保留所有不连续命中。缺映射返回空列表，区域可独立命中。合成分隔符不产生可点击的原始字形。一次调用绑定同一次加载，禁止重复读取后套用旧偏移。
+TextUnit 自身不携带文档 ID、修订或单元序号。适配器须从同一次加载构造单元和索引，校验文档与修订非空、序号在 document.count 范围内。TextSection 构造时拒绝空身份和负序号，通过 SwiftText 包内校验方法比对 logical 与单元原始字符串的 UTF-8 字节。不能用删除隐藏内容、调整栏序后的 content 代替原始字符串，也不向包外暴露隐藏文本。
+
+每个 fragment 必须属于同一 logical 映射，边界落在完整字素上。按阅读顺序逐块拼接，首块 separatorBefore 为空，后续先加入 separatorBefore，再按顺序追加块内可见片段。必须逐段核对单元的可见范围、顺序与分隔符，拼接结果逐字节等于 content。即便两段文字相同也不能交换来源。空页使用空块列表。每个底层源域各有一份 [TextProjection](../SwiftGraphicsCore/DESIGN.md)，目标域均为 logical。logicalRange 先校验同一快照内的完整锚点再换算；originalRanges 逐份逆投影，按资源及逻辑顺序保留所有不连续命中。缺映射返回空列表，区域可独立命中。合成分隔符不产生可点击的原始字形。一次调用绑定同一次加载，禁止重复读取后套用旧偏移。
 
 ```swift
 // Module: SwiftTextPDF

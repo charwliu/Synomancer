@@ -6,7 +6,7 @@
 
 ## 模块依赖
 
-以下按模块列共享依赖。详见[共用颜色、几何和平台转换](../SwiftGraphicsCore/DESIGN.md)。
+以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMath，MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../SwiftGraphicsCore/DESIGN.md)。
 
 | Target | 共享依赖 | 交接边界 |
 | --- | --- | --- |
@@ -14,8 +14,9 @@
 | PublicationCore | SwiftGraphicsCore | 使用共享位置、范围和亲和性，不持有设备 |
 | EBookStyles | SwiftCSS、SwiftGraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [SwiftCSS](../SwiftCSS/DESIGN.md) |
 | EBookLayout | SwiftGraphicsCore、SwiftGraphicsCoreCT、SwiftCSS、SwiftSVG、SwiftMath | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SwiftSVG/DESIGN.md) 及节点到出版物的映射 |
-| EBookSystemRenderer | EBookRenderer、MathSystemRenderer、SVGSystemRenderer、SwiftGraphicsCore、SwiftGraphicsCoreCG、SwiftGraphicsCoreCT | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
-| EBookMVGRenderer | EBookRenderer、MathMVGRenderer、SwiftSVG、SwiftGraphicsCore、SwiftMVG、SVGMVGRenderer | 将相同场景交给 SwiftMVG 录制，禁止重新解析或重新塑形 |
+| EBookRenderer | SwiftEBook | 协调整组页面请求和取消，不导入具体后端 |
+| EBookSystemRenderer | SwiftEBook、EBookRenderer、MathSystemRenderer、SVGSystemRenderer、SwiftGraphicsCore、SwiftGraphicsCoreCG、SwiftGraphicsCoreCT | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
+| EBookMVGRenderer | SwiftEBook、EBookRenderer、MathMVGRenderer、SwiftSVG、SwiftGraphicsCore、SwiftMVG、SVGMVGRenderer | 将相同场景交给 SwiftMVG 录制，禁止重新解析或重新塑形 |
 
 PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。Core Text 与 CG 入口通过平台适配文件衔接， EBookLayout 若直接转换 CG 值也须声明 SwiftGraphicsCoreCG。场景不得反向持有会话、书包或排版器。
 

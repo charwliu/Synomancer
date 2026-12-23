@@ -100,6 +100,43 @@ def check_links(path):
     return text
 
 
+def check_products():
+    """Check today's local packages independently of the target module graph."""
+    document = (LIB / "GraphicsContracts.md").read_text()
+    heading = "## 当前 SwiftPM 产品与依赖"
+    if document.splitlines().count(heading) != 1:
+        raise ValueError(f"Expected one {heading} section in GraphicsContracts.md")
+    table = document.split(heading, 1)[1].split("\n## ", 1)[0]
+    rows = {}
+    for line in table.splitlines():
+        if line.startswith("| Swift"):
+            name, products, dependencies = (part.strip() for part in line.strip("|").split("|"))
+            if name in rows:
+                raise ValueError(f"Duplicate package: {name}")
+            local = [] if dependencies == "无" else sorted(dependencies.split("、"))
+            rows[name] = (sorted(products.split("、")), local)
+    actual = {}
+    for name in sorted({entry[0] for entry in MODULES.values()}):
+        root = LIB / name
+        if not (root / "Package.swift").is_file():
+            continue
+        manifest = json.loads(subprocess.check_output(
+            ["swift", "package", "--package-path", root, "dump-package"]))
+        if manifest["name"] != name:
+            raise ValueError(f"{root}: unexpected package name {manifest['name']}")
+        dependencies = []
+        for entry in manifest["dependencies"]:
+            for local in entry.get("fileSystem", []):
+                path = Path(local["path"]).resolve()
+                if path.parent != LIB.resolve() or not (path / "Package.swift").is_file():
+                    raise ValueError(f"{name}: missing or non-sibling local package {path}")
+                dependencies.append(path.name)
+        actual[name] = (sorted(product["name"] for product in manifest["products"]), sorted(dependencies))
+    if rows != actual:
+        raise ValueError(f"Update current SwiftPM product table to match {actual}")
+    print(f"{len(actual)} local package manifests checked", flush=True)
+
+
 def check_graph():
     owners = {name: entry[0] for name, entry in MODULES.items()}
     graph = {package: set() for package in owners.values()}
@@ -141,6 +178,7 @@ def extract():
         root = LIB / package
         paths = [root / "DESIGN.md"]
         if package in ("SwiftMVG", "SwiftEBook"):
+            check_links(root / "README.md")
             paths.append(root / "SHARED-API.md")
         for path in paths:
             text = check_links(path)
@@ -224,7 +262,29 @@ def check_behavior():
     options = ["--package-path", str(package), "--scratch-path", str(ROOT / ".build/swifttext"), "-j", "6"]
     subprocess.run(["swift", "test", *options], check=True)
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
-    subprocess.run(["swift", "build", *options, "--triple", TARGETS[1][1], "--sdk", sdk], check=True)
+    ios = ["--triple", TARGETS[1][1], "--sdk", sdk]
+    subprocess.run(["swift", "build", *options, *ios], check=True)
+    # These examples import the shipping PDFKit and Reader SPI adapters, not the stubs.
+    text = (package / "DESIGN.md").read_text()
+    examples = re.findall(r"^```swift-example\n(.*?)^```$", text, re.M | re.S)
+    adapters = {"SwiftTextPDF", "SwiftTextEBook"}
+    imports = {line.split()[-1] for example in examples for line in example.splitlines()
+               if re.fullmatch(r"(?:@_spi\(Reader\) )?import \w+", line.strip())}
+    if len(examples) < 2 or not adapters <= imports or len(examples) != text.count("```swift-example\n"):
+        raise ValueError("Missing or malformed SwiftText examples")
+    with tempfile.TemporaryDirectory(prefix="swifttext-examples-") as folder:
+        for platform, target in TARGETS:
+            flags = ios if platform == "iphoneos" else []
+            output = Path(subprocess.check_output(
+                ["swift", "build", *options, *flags, "--show-bin-path"], text=True).strip())
+            sdk_path = subprocess.check_output(["xcrun", "--sdk", platform, "--show-sdk-path"], text=True).strip()
+            for index, example in enumerate(examples):
+                path = Path(folder) / f"Example{index}.swift"
+                path.write_text(example)
+                subprocess.run(["xcrun", "swiftc", "-typecheck", "-swift-version", "6", "-warnings-as-errors",
+                                "-target", target, "-sdk", sdk_path, "-I", output, "-I", output / "Modules",
+                                path], check=True)
+            print(f"{target}: {len(examples)} SwiftText examples checked", flush=True)
 
 
 def main():
@@ -232,6 +292,7 @@ def main():
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
     parser.add_argument("--behavior", action="store_true", help="Also test SwiftText and build its iOS products")
     args = parser.parse_args()
+    check_products()
     sources = extract()
     baseline = {"version": 3, "swiftTextFiles": implementation_hashes(), "modules": {
         name: {"package": MODULES[name][0], "imports": sorted(MODULES[name][1].split()),
