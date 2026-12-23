@@ -57,8 +57,8 @@ def instrument_ebooks(repo, worktree):
 def instrument_heavy_suite(reader):
     replace_once(
         reader / "ReaderPDFNavigation.swift",
-        "final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {",
-        "final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {\n"
+        "final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {",
+        "final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {\n"
         "    nonisolated override func drawPagePost(_ page: PDFPage, to context: CGContext) {\n"
         "        // PDFKit can finish its tile on a worker queue. This scan workload has no selection overlay.\n"
         "        ReaderNativePerformance.didDrawPDFPage(ObjectIdentifier(page), in: ObjectIdentifier(self))\n"

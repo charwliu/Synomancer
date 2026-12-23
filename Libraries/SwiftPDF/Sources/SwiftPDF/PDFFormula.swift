@@ -2,7 +2,7 @@ import Foundation
 import JavaScriptCore
 
 /// PDF actions are parsed as expressions. Only this bundled evaluator is run as JavaScript.
-public struct ReaderPDFFormula: Equatable, Sendable {
+public struct PDFFormula: Equatable, Sendable {
     public let source: String
     public let dependencies: Set<String>
 

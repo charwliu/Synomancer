@@ -1,7 +1,7 @@
 import Foundation
 
 /// The original GFM table syntax, with offsets in the note's UTF-16 source.
-public struct ReaderMarkdownTable: Equatable, Identifiable, Sendable {
+public struct MarkdownTable: Equatable, Identifiable, Sendable {
     public enum Alignment: String, CaseIterable, Sendable { case left, center, right }
     public enum Mutation: Sendable {
         case cell(row: Int, column: Int, value: String)
@@ -30,7 +30,7 @@ public struct ReaderMarkdownTable: Equatable, Identifiable, Sendable {
                 if unit == 124, !escaped { pipes.append(offset) }
                 escaped = unit == 92 && !escaped
             }
-            let trimmed = ReaderMarkdownTable.trim(text, range: line)
+            let trimmed = MarkdownTable.trim(text, range: line)
             var start = line.location
             var end = NSMaxRange(line)
             if pipes.first == trimmed.location { start = pipes.removeFirst() + 1 }
@@ -44,7 +44,7 @@ public struct ReaderMarkdownTable: Equatable, Identifiable, Sendable {
                 last = pipe + 1
             }
             self.fields = fields
-            contents = fields.map { ReaderMarkdownTable.trim(text, range: $0) }
+            contents = fields.map { MarkdownTable.trim(text, range: $0) }
         }
 
         public func values(in source: NSString) -> [String] {

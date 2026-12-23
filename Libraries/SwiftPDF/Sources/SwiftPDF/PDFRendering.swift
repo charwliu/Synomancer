@@ -5,7 +5,7 @@ import Metal
 
 /// One allocation for Quartz, the immutable image and Metal. The provider
 /// keeps storage alive even after the cache has released its own reference.
-final class ReaderPDFSurface: @unchecked Sendable {
+final class PDFSurface: @unchecked Sendable {
     static let metalEnabled = device != nil
 
     static let device = MTLCreateSystemDefaultDevice()
@@ -55,7 +55,7 @@ final class ReaderPDFSurface: @unchecked Sendable {
     }
 
     static func draw(width: Int, height: Int, stride: Int, alpha: CGImageAlphaInfo,
-                     space: CGColorSpace, paint: (CGContext) -> Void) -> ReaderPDFSurface? {
+                     space: CGColorSpace, paint: (CGContext) -> Void) -> PDFSurface? {
         let length = stride * height
         guard let buffer = device?.makeBuffer(length: length, options: .storageModeShared),
               buffer.allocatedSize <= charge(length) else { return nil }
@@ -75,7 +75,7 @@ final class ReaderPDFSurface: @unchecked Sendable {
                                   bytesPerRow: stride, space: space, bitmapInfo: .init(rawValue: alpha.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return nil }
-        return ReaderPDFSurface(image, buffer)
+        return PDFSurface(image, buffer)
     }
 }
 
@@ -85,7 +85,7 @@ let readerPDFRenderLog = OSLog(subsystem: "Synomancer", category: "PDFRendering"
 /// Device and process totals overlap PDF allocations. Drawable pool capacity
 /// is a BGRA payload estimate, never an additional budget charge.
 @MainActor
-struct ReaderPDFMemory {
+struct PDFMemory {
     static private(set) var canvases = 0
     static private(set) var parked = 0
     static private(set) var poolCapacity = 0
@@ -94,12 +94,12 @@ struct ReaderPDFMemory {
     static private(set) var inFlight = 0
     static private(set) var peakInFlight = 0
     private static var references: [ObjectIdentifier: Int] = [:]
-    let usage: ReaderPDFSurface.Usage
+    let usage: PDFSurface.Usage
     var buffers: Int { usage.live }
 
     // GPU inputs are a subset of live storage. Shared paper can occur in
     // multiple commands and is charged only once until the last completion.
-    static func track(_ inputs: [ReaderPDFSurface]) -> @MainActor () -> Void {
+    static func track(_ inputs: [PDFSurface]) -> @MainActor () -> Void {
         for input in inputs {
             let id = ObjectIdentifier(input)
             if references[id] == nil { inFlight += input.buffer.allocatedSize }
@@ -119,12 +119,12 @@ struct ReaderPDFMemory {
         }
     }
 
-    let device = ReaderPDFSurface.device?.currentAllocatedSize ?? 0
+    let device = PDFSurface.device?.currentAllocatedSize ?? 0
     let footprint: UInt64?
 
     init() {
-        ReaderPDFSurface.sampleDevice(device)
-        usage = ReaderPDFSurface.usage
+        PDFSurface.sampleDevice(device)
+        usage = PDFSurface.usage
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let status = withUnsafeMutablePointer(to: &info) {
@@ -156,7 +156,7 @@ struct ReaderPDFMemory {
 
 /// One navigation record per input. Only terminal events enter the
 /// denominator. Continuous visibility changes have their own counter.
-struct ReaderPDFRenderMetrics {
+struct PDFRenderMetrics {
     enum Outcome { case buffered, native, failed, cancelled }
     private var sequence: UInt64 = 0
     private var pending: (id: UInt64, mandatory: Bool, ready: Bool)?
@@ -197,7 +197,7 @@ struct ReaderPDFRenderMetrics {
 
 /// Integer backing pixels, measured from the top left of the rotated page.
 /// The sample can extend past the displayed region, never past the paper.
-struct ReaderPDFRaster: Hashable, Sendable {
+struct PDFRaster: Hashable, Sendable {
     let session: UUID
     let index: Int
     let box: Int
@@ -211,7 +211,7 @@ struct ReaderPDFRaster: Hashable, Sendable {
     let rasterVersion = 1
     static func rowBytes(_ width: CGFloat) -> Int { (Int(width) * 4 + 63) & ~63 }
     var stride: Int { Self.rowBytes(sample.width) }
-    var bytes: Int { ReaderPDFSurface.charge(stride * Int(sample.height)) }
+    var bytes: Int { PDFSurface.charge(stride * Int(sample.height)) }
 
     /// Predict only the newly exposed edge. A jump or resolution change
     /// without an overlapping tile is not evidence of a pan.
@@ -257,12 +257,12 @@ struct ReaderPDFRaster: Hashable, Sendable {
 
 /// Measure tile-boundary crossings rather than scroll notification frequency.
 /// A reversal, a jump or a new pixel grid starts a fresh prediction history.
-struct ReaderPDFPanHistory {
+struct PDFPanHistory {
     private var direction = CGPoint.zero
     private var lastTime: CFTimeInterval?
     private var samples: [Double] = []
 
-    mutating func depth(from old: [ReaderPDFRaster], to new: [ReaderPDFRaster],
+    mutating func depth(from old: [PDFRaster], to new: [PDFRaster],
                         at time: CFTimeInterval, missLatency: Double?) -> Int {
         let previous = Set(old)
         guard let base = new.first(where: { $0.tileSize > 0 && previous.contains($0) }) else {
@@ -270,7 +270,7 @@ struct ReaderPDFPanHistory {
             lastTime = time
             return 1
         }
-        func extent(_ keys: [ReaderPDFRaster]) -> CGRect {
+        func extent(_ keys: [PDFRaster]) -> CGRect {
             keys.lazy.filter { $0.index == base.index }.reduce(CGRect.null) { $0.union($1.region) }
         }
         let a = extent(old), b = extent(new)
@@ -295,7 +295,7 @@ struct ReaderPDFPanHistory {
 
 /// The original document remains confined to PDFKit. Each slot serializes its
 /// own drawing handle, including while a cancelled Quartz draw drains.
-private actor ReaderPDFRenderWorker {
+private actor PDFRenderWorker {
     private var session: UUID?
     private var document: CGPDFDocument?
     private var scopedURL: URL?
@@ -308,11 +308,11 @@ private actor ReaderPDFRenderWorker {
         scopedURL = nil
     }
 
-    func draw(_ spec: ReaderPDFRaster, url: URL) -> ReaderPDFSurface? {
+    func draw(_ spec: PDFRaster, url: URL) -> PDFSurface? {
         autoreleasepool { rasterize(spec, url: url) }
     }
 
-    private func rasterize(_ spec: ReaderPDFRaster, url: URL) -> ReaderPDFSurface? {
+    private func rasterize(_ spec: PDFRaster, url: URL) -> PDFSurface? {
         if session != spec.session {
             if let session { close(session) }
             session = spec.session
@@ -332,7 +332,7 @@ private actor ReaderPDFRenderWorker {
         let mapped = bounds.applying(transform).standardized
         guard !mapped.isEmpty else { return nil }
         guard !Task.isCancelled else { return nil }
-        return ReaderPDFSurface.draw(width: Int(region.width), height: Int(region.height), stride: spec.stride,
+        return PDFSurface.draw(width: Int(region.width), height: Int(region.height), stride: spec.stride,
                                      alpha: .noneSkipLast, space: CGColorSpace(name: CGColorSpace.sRGB)!) { context in
             context.saveGState()
             context.setFillColor(gray: 1, alpha: 1)
@@ -353,7 +353,7 @@ private actor ReaderPDFRenderWorker {
 
 /// A transparent overlay is independent of the paper. Only simple markup with
 /// fully described geometry and color may survive the current presentation.
-struct ReaderPDFOverlayKey: Hashable, Sendable {
+struct PDFOverlayKey: Hashable, Sendable {
     struct Stroke: Hashable, Sendable {
         let style: Int
         let dash: [Double]
@@ -372,7 +372,7 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
         let width: CGFloat
         let stroke: Stroke?
     }
-    let paper: ReaderPDFRaster
+    let paper: PDFRaster
     let crop: CGRect
     let marks: [Mark]
     // Valid only while a live layer pins this appearance. Unlike stable
@@ -417,12 +417,12 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
     }
 
     var stride: Int { (Int(crop.width) * 4 + 63) & ~63 }
-    var bytes: Int { ReaderPDFSurface.charge(stride * Int(crop.height)) }
+    var bytes: Int { PDFSurface.charge(stride * Int(crop.height)) }
 }
 
-extension ReaderPDFOverlayKey {
-    func bitmap(_ draw: (CGContext) -> Void) -> ReaderPDFSurface? {
-        ReaderPDFSurface.draw(width: Int(crop.width), height: Int(crop.height), stride: stride,
+extension PDFOverlayKey {
+    func bitmap(_ draw: (CGContext) -> Void) -> PDFSurface? {
+        PDFSurface.draw(width: Int(crop.width), height: Int(crop.height), stride: stride,
                               alpha: .premultipliedLast, space: CGColorSpaceCreateDeviceRGB()) { context in
             context.translateBy(x: -crop.minX, y: crop.maxY - paper.size.height)
             let size = paper.bounds.size
@@ -434,8 +434,8 @@ extension ReaderPDFOverlayKey {
     }
 }
 
-private extension ReaderPDFRenderWorker {
-    func drawMarkup(_ key: ReaderPDFOverlayKey, recording: Data) -> ReaderPDFSurface? {
+private extension PDFRenderWorker {
+    func drawMarkup(_ key: PDFOverlayKey, recording: Data) -> PDFSurface? {
         autoreleasepool {
             guard let provider = CGDataProvider(data: recording as CFData),
                   let document = CGPDFDocument(provider), let page = document.page(at: 1) else { return nil }
@@ -447,7 +447,7 @@ private extension ReaderPDFRenderWorker {
     }
 }
 
-struct ReaderPDFRenderIdentity: Hashable {
+struct PDFRenderIdentity: Hashable {
     let url: URL
     let generation: String
     let revision: String?
@@ -457,7 +457,7 @@ struct ReaderPDFRenderIdentity: Hashable {
 /// Separate from page-step hit rates. One trace spans all restore retries
 /// or one gesture, including cancellation, without storing a path or page text.
 @MainActor
-public final class ReaderPDFNavigationTrace {
+public final class PDFNavigationTrace {
     public enum Kind: Int { case opening, jump, drag }
     public enum Outcome: Int { case confirmed, failed, cancelled, released }
     private let id = OSSignpostID(log: readerPDFRenderLog)
@@ -479,11 +479,11 @@ public final class ReaderPDFNavigationTrace {
 /// One synchronous admission domain for all PDF views. Only metadata and
 /// publication run on the main actor. Quartz draws run on isolated workers.
 @MainActor
-public final class ReaderPDFRenderScheduler {
+public final class PDFRenderScheduler {
     #if os(macOS)
-    public static let shared = ReaderPDFRenderScheduler(limit: 192 << 20, concurrency: 3)
+    public static let shared = PDFRenderScheduler(limit: 192 << 20, concurrency: 3)
     #else
-    public static let shared = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
+    public static let shared = PDFRenderScheduler(limit: 96 << 20, concurrency: 2)
     #endif
 
     private final class Entry {
@@ -492,7 +492,7 @@ public final class ReaderPDFRenderScheduler {
         var pins = Set<UUID>()
         var demand = Set<UUID>()
         var predictor: UUID?
-        var surface: ReaderPDFSurface?
+        var surface: PDFSurface?
         var image: CGImage? { surface?.image }
         var worker: Task<Void, Never>?
         var lastAccess: UInt64
@@ -507,16 +507,16 @@ public final class ReaderPDFRenderScheduler {
         var predictor: UUID?
         var recording: Data?
         var drawing = false
-        var surface: ReaderPDFSurface?
+        var surface: PDFSurface?
         var image: CGImage? { surface?.image }
         var pins = Set<UUID>()
     }
 
     private struct Ticket {
-        let keys: [ReaderPDFRaster]
+        let keys: [PDFRaster]
         let owner: UUID
         let extra: Int
-        let overlays: Set<ReaderPDFOverlayKey>
+        let overlays: Set<PDFOverlayKey>
         let speculative: Bool
         // Object-local ink lives only through demand or a retractable prediction.
         var keepPrediction: Bool { speculative && overlays.contains { $0.transient != nil } }
@@ -527,19 +527,19 @@ public final class ReaderPDFRenderScheduler {
     }
 
     let limit: Int
-    private var entries: [ReaderPDFRaster: Entry] = [:]
+    private var entries: [PDFRaster: Entry] = [:]
     // Keep admission and ranking costs proportional to unfinished work.
-    private var missing = Set<ReaderPDFRaster>()
-    private var overlays: [ReaderPDFOverlayKey: Overlay] = [:]
+    private var missing = Set<PDFRaster>()
+    private var overlays: [PDFOverlayKey: Overlay] = [:]
     // Include both queued and in-flight work until a surface is installed.
-    private var missingOverlays = Set<ReaderPDFOverlayKey>()
-    private var overlaysByPaper: [ReaderPDFRaster: Set<ReaderPDFOverlayKey>] = [:]
+    private var missingOverlays = Set<PDFOverlayKey>()
+    private var overlaysByPaper: [PDFRaster: Set<PDFOverlayKey>] = [:]
     private(set) var overlayDraws = 0
     private(set) var backgroundOverlayDraws = 0
     private var tickets: [UUID: Ticket] = [:]
-    private var free: [ReaderPDFRenderWorker]
+    private var free: [PDFRenderWorker]
     private var affinity: [ObjectIdentifier: UUID] = [:]
-    private let workers: [ReaderPDFRenderWorker]
+    private let workers: [PDFRenderWorker]
     private var tick: UInt64 = 0
     private var lastService: [UUID: UInt64] = [:]
     private var weights: [UUID: @MainActor () -> Int] = [:]
@@ -605,7 +605,7 @@ public final class ReaderPDFRenderScheduler {
 
     private struct Subscription: Sendable {
         let id: UUID
-        let keys: [ReaderPDFRaster]
+        let keys: [PDFRaster]
         let served: UInt64
         let deadline: CFTimeInterval
     }
@@ -613,8 +613,8 @@ public final class ReaderPDFRenderScheduler {
     // Only immutable values leave the ledger. Recheck the winning ticket
     // against current demand after returning to the main actor.
     private actor QueueSelector {
-        func choose(_ requests: [Subscription], available: [ReaderPDFRaster: UInt64],
-                    missing: Set<ReaderPDFRaster>) -> UUID? {
+        func choose(_ requests: [Subscription], available: [PDFRaster: UInt64],
+                    missing: Set<PDFRaster>) -> UUID? {
             var best: (UInt64, CFTimeInterval, Int, UInt64)?
             var selected: UUID?
             for request in requests {
@@ -665,9 +665,9 @@ public final class ReaderPDFRenderScheduler {
     private final class Session {
         weak var document: PDFDocument?
         var owners = Set<UUID>()
-        var workingSets: [UUID: Set<ReaderPDFRaster>] = [:]
-        let identity: ReaderPDFRenderIdentity?
-        init(_ document: PDFDocument, identity: ReaderPDFRenderIdentity?) {
+        var workingSets: [UUID: Set<PDFRaster>] = [:]
+        let identity: PDFRenderIdentity?
+        init(_ document: PDFDocument, identity: PDFRenderIdentity?) {
             self.document = document
             self.identity = identity
         }
@@ -681,7 +681,7 @@ public final class ReaderPDFRenderScheduler {
 
     init(limit: Int, concurrency: Int) {
         self.limit = limit
-        workers = (0..<max(1, concurrency)).map { _ in ReaderPDFRenderWorker() }
+        workers = (0..<max(1, concurrency)).map { _ in PDFRenderWorker() }
         free = workers
         let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         monitor.setEventHandler { [weak self] in
@@ -703,7 +703,7 @@ public final class ReaderPDFRenderScheduler {
         pump()
     }
 
-    func open(_ document: PDFDocument, owner: UUID, verified: ReaderPDFRenderIdentity? = nil) -> UUID {
+    func open(_ document: PDFDocument, owner: UUID, verified: PDFRenderIdentity? = nil) -> UUID {
         let identity = !document.isEncrypted && document.documentURL?.standardizedFileURL == verified?.url ? verified : nil
         let id = active.first { session in
             session.value.identity == identity && (identity != nil || session.value.document === document)
@@ -737,7 +737,7 @@ public final class ReaderPDFRenderScheduler {
     }
 
     /// Working sets are soft preferences. A front/back ticket always wins.
-    func retain(_ keys: Set<ReaderPDFRaster>, session: UUID, owner: UUID) {
+    func retain(_ keys: Set<PDFRaster>, session: UUID, owner: UUID) {
         guard let scope = active[session], scope.owners.contains(owner),
               scope.workingSets[owner] != keys else { return }
         scope.workingSets[owner] = keys
@@ -746,14 +746,14 @@ public final class ReaderPDFRenderScheduler {
 
     private func prune(_ session: UUID) {
         guard let scope = active[session] else { return }
-        let keep = scope.workingSets.values.reduce(into: Set<ReaderPDFRaster>()) { $0.formUnion($1) }
+        let keep = scope.workingSets.values.reduce(into: Set<PDFRaster>()) { $0.formUnion($1) }
         for key in Array(overlays.keys) where key.paper.session == session && !keep.contains(key.paper) {
             evictOverlay(key)
         }
         for key in Array(entries.keys) where key.session == session && !keep.contains(key) { evict(key) }
     }
 
-    private func evictOverlay(_ key: ReaderPDFOverlayKey) {
+    private func evictOverlay(_ key: PDFOverlayKey) {
         guard let overlay = overlays[key], overlay.pins.isEmpty, !overlay.drawing else { return }
         missingOverlays.remove(key)
         overlaysByPaper[key.paper]?.remove(key)
@@ -762,7 +762,7 @@ public final class ReaderPDFRenderScheduler {
         used -= key.bytes + (overlay.recording?.count ?? 0)
     }
 
-    func overlay(_ key: ReaderPDFOverlayKey, ticket: UUID, draw: () -> ReaderPDFSurface?) -> CGImage? {
+    func overlay(_ key: PDFOverlayKey, ticket: UUID, draw: () -> PDFSurface?) -> CGImage? {
         guard let entry = overlays[key], entry.pins.contains(ticket) else { return nil }
         if let image = entry.image { return image }
         guard entry.recording == nil, !entry.drawing, let image = draw(), image.image.bytesPerRow * image.image.height <= key.bytes else { return nil }
@@ -772,7 +772,7 @@ public final class ReaderPDFRenderScheduler {
         return image.image
     }
 
-    private func evict(_ key: ReaderPDFRaster) {
+    private func evict(_ key: PDFRaster) {
         guard let entry = entries[key], entry.pins.isEmpty, entry.worker == nil else { return }
         missing.remove(key)
         entries[key] = nil
@@ -792,7 +792,7 @@ public final class ReaderPDFRenderScheduler {
 
     func isActive(_ id: UUID) -> Bool { tickets[id] != nil }
 
-    func contains(_ keys: [ReaderPDFRaster]) -> Bool {
+    func contains(_ keys: [PDFRaster]) -> Bool {
         !keys.isEmpty && keys.allSatisfy { entries[$0]?.image != nil }
     }
 
@@ -808,25 +808,25 @@ public final class ReaderPDFRenderScheduler {
         return data
     }
 
-    func needsRecording(_ key: ReaderPDFOverlayKey) -> Bool {
+    func needsRecording(_ key: PDFOverlayKey) -> Bool {
         overlays[key]?.image == nil && overlays[key]?.recording == nil
     }
 
-    func overlayImage(_ key: ReaderPDFOverlayKey) -> CGImage? { overlays[key]?.image }
+    func overlayImage(_ key: PDFOverlayKey) -> CGImage? { overlays[key]?.image }
 
-    func hasOverlay(_ key: ReaderPDFOverlayKey) -> Bool { overlays[key]?.image != nil }
+    func hasOverlay(_ key: PDFOverlayKey) -> Bool { overlays[key]?.image != nil }
 
-    func surface(_ key: ReaderPDFRaster) -> ReaderPDFSurface? { entries[key]?.surface }
-    func surface(_ key: ReaderPDFOverlayKey) -> ReaderPDFSurface? { overlays[key]?.surface }
+    func surface(_ key: PDFRaster) -> PDFSurface? { entries[key]?.surface }
+    func surface(_ key: PDFOverlayKey) -> PDFSurface? { overlays[key]?.surface }
 
-    func image(_ key: ReaderPDFRaster) -> CGImage? { entries[key]?.image }
+    func image(_ key: PDFRaster) -> CGImage? { entries[key]?.image }
 
     /// Reserve all missing allocations before dispatch. A cache hit also
     /// takes a pin. No partial ticket can survive rejected admission.
-    func reserve(_ keys: [ReaderPDFRaster], url: URL, owner: UUID, extra: Int = 0,
-                 marks: Set<ReaderPDFOverlayKey> = [], speculative: Bool = false, adjacent: Bool = false,
+    func reserve(_ keys: [PDFRaster], url: URL, owner: UUID, extra: Int = 0,
+                 marks: Set<PDFOverlayKey> = [], speculative: Bool = false, adjacent: Bool = false,
                  deadline: CFTimeInterval = CACurrentMediaTime(), replacing: UUID? = nil,
-                 recordings: [ReaderPDFOverlayKey: Data] = [:]) -> UUID? {
+                 recordings: [PDFOverlayKey: Data] = [:]) -> UUID? {
         // Bridge pins protect shared queued keys while retiring an obsolete
         // demand. Keep its callback out of the ledger transaction.
         var retired: (@MainActor (Bool) -> Void)?
@@ -886,9 +886,9 @@ public final class ReaderPDFRenderScheduler {
         return nil
     }
 
-    private func admit(_ keys: [ReaderPDFRaster], url: URL, owner: UUID, extra: Int,
-                       marks: Set<ReaderPDFOverlayKey>, speculative: Bool, adjacent: Bool = false, deadline: CFTimeInterval,
-                       recordings: [ReaderPDFOverlayKey: Data]) -> UUID? {
+    private func admit(_ keys: [PDFRaster], url: URL, owner: UUID, extra: Int,
+                       marks: Set<PDFOverlayKey>, speculative: Bool, adjacent: Bool = false, deadline: CFTimeInterval,
+                       recordings: [PDFOverlayKey: Data]) -> UUID? {
         guard (!speculative || !constrained), let session = keys.first?.session, active[session]?.owners.contains(owner) == true,
               extra >= 0, extra <= limit, keys.allSatisfy({ $0.session == session }) else { return nil }
         let needed = Set(keys)
@@ -1023,7 +1023,7 @@ public final class ReaderPDFRenderScheduler {
     }
 
     private func dispatchMarkup(allowPrediction: Bool, paperService: UInt64?) -> Bool {
-        var candidate: (ReaderPDFOverlayKey, Overlay, Ticket)?
+        var candidate: (PDFOverlayKey, Overlay, Ticket)?
         for key in missingOverlays {
             guard let entry = overlays[key], entry.recording != nil, !entry.drawing else { continue }
             for id in entry.pins {
@@ -1068,7 +1068,7 @@ public final class ReaderPDFRenderScheduler {
         while !free.isEmpty && (!constrained || free.count == workers.count) {
             // Collect one priority class. Once visible demand appears,
             // discard speculative candidates without filtering a second map.
-            var available: [ReaderPDFRaster: UInt64] = [:]
+            var available: [PDFRaster: UInt64] = [:]
             var subscriptions = Set<UUID>()
             var visible = false
             for key in missing {
@@ -1154,10 +1154,10 @@ public final class ReaderPDFRenderScheduler {
 
 #if PDF_DIRECT_TEST
 /// An isolated worker bypasses scheduler residency without flushing application caches.
-struct ReaderPDFRasterProbe {
-    private let worker = ReaderPDFRenderWorker()
+struct PDFRasterProbe {
+    private let worker = PDFRenderWorker()
 
-    func draw(_ raster: ReaderPDFRaster, url: URL) async -> Bool {
+    func draw(_ raster: PDFRaster, url: URL) async -> Bool {
         await worker.draw(raster, url: url) != nil
     }
 

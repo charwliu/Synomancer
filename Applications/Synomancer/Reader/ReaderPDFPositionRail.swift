@@ -38,7 +38,7 @@ struct ReaderPDFPositionRail: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let track = ReaderPDFPositionTrack(height: geometry.size.height, visibleFraction: visibleFraction)
+            let track = PDFPositionTrack(height: geometry.size.height, visibleFraction: visibleFraction)
             let thumbTop = track.top(at: draft ?? fraction)
             ZStack(alignment: .top) {
                 Capsule()
@@ -164,20 +164,20 @@ struct ReaderPDFPositionRail: View {
     }
     #endif
 
-    private func begin(_ y: CGFloat, on track: ReaderPDFPositionTrack) {
+    private func begin(_ y: CGFloat, on track: PDFPositionTrack) {
         cancelled = false
         grab = track.grab(at: y, fraction: fraction)
         move(y, on: track)
     }
 
-    private func move(_ y: CGFloat, on track: ReaderPDFPositionTrack) {
+    private func move(_ y: CGFloat, on track: PDFPositionTrack) {
         guard !cancelled, let grab else { return }
         let target = track.fraction(at: y, grabOffset: grab)
         if liveScrolling && abs(target - (draft ?? fraction)) > 0.00001 { seek(target) }
         draft = target
     }
 
-    private func finish(_ y: CGFloat, on track: ReaderPDFPositionTrack) {
+    private func finish(_ y: CGFloat, on track: PDFPositionTrack) {
         guard !cancelled, let grab else { reset(); return }
         let target = track.fraction(at: y, grabOffset: grab)
         if !liveScrolling || abs(target - (draft ?? fraction)) > 0.00001 { seek(target) }

@@ -627,7 +627,7 @@ final class ReaderPDFArtwork: NSObject, @preconcurrency PDFPageOverlayViewProvid
 }
 
 @MainActor
-final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
+final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
     let artwork = ReaderPDFArtwork()
 
     func capturePageTurnOrigin() -> () -> Void {
@@ -1166,7 +1166,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private static let markupColorMenu = "PDFMarkupColor"
     private var chooseMarkupColor: ((ReaderPDFAnnotations.MarkupColor) -> Void)?
     #endif
-    private(set) var fitMode: ReaderPDFFitMode?
+    private(set) var fitMode: PDFFitMode?
     private weak var spreadDocument: PDFDocument?
     private var spreadHeight: (count: Int, box: PDFDisplayBox, height: CGFloat)?
     private var fitNeedsUpdate = false
@@ -1267,10 +1267,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let document: PDFDocument
         let canProceed: (() -> Bool)?
         let followsFit: Bool
-        let turnViewport: ReaderPDFPageTurnViewport?
+        let turnViewport: PDFPageTurnViewport?
         let rollback: (() -> Void)?
         let firstFrameReady: (() -> Void)?
-        let trace: ReaderPDFNavigationTrace?
+        let trace: PDFNavigationTrace?
         let finish: (ReadingRestoreResult) -> Void
     }
 
@@ -1288,7 +1288,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private var currentFitReference: PDFPage? {
         fitReferencePage.flatMap { $0.document === document ? $0 : nil }
     }
-    var readingSidebarInsets = ReaderPDFSidebarInsets()
+    var readingSidebarInsets = PDFSidebarInsets()
     var readingSidebarOffset: CGFloat = 0
     private var usesSidebarWidthForFit = false
     #endif
@@ -1363,7 +1363,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private weak var observedPinch: UIPinchGestureRecognizer?
     private var pinchStart: (pageScale: CGFloat, gestureScale: CGFloat)?
     private var pinchAnchor: (page: PDFPage, point: CGPoint)?
-    private var fixedReadingViewport: (page: PDFPage, viewport: ReaderPDFPageTurnViewport)?
+    private var fixedReadingViewport: (page: PDFPage, viewport: PDFPageTurnViewport)?
     private weak var continuousPage: PDFPage?
     private var continuousReadingMode: PDFDisplayMode?
     private var isConstrainingPageOffset = false
@@ -1401,10 +1401,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
     @MainActor private struct PageTurnDrag {
-        let trace = ReaderPDFNavigationTrace(.drag)
+        let trace = PDFNavigationTrace(.drag)
         let origin: PDFPage
         let destination: PDFPage
-        let viewport: ReaderPDFPageTurnViewport
+        let viewport: PDFPageTurnViewport
         let scroll: UIScrollView
         let viewportSize: CGSize
         let start: CGPoint
@@ -2279,7 +2279,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     func restoreReadingTarget(_ target: ReadingTarget, canProceed: (() -> Bool)? = nil, notifyOnReplacement: Bool = true,
                               followsFit: Bool = false, confirmsNavigation: Bool = false,
-                              turnViewport: ReaderPDFPageTurnViewport? = nil, firstFrameReady: (() -> Void)? = nil,
+                              turnViewport: PDFPageTurnViewport? = nil, firstFrameReady: (() -> Void)? = nil,
                               finished: @escaping (ReadingRestoreResult) -> Void) {
         cancelReadingRestore(notify: notifyOnReplacement)
         #if os(macOS)
@@ -2512,7 +2512,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
     #endif
 
-    private func revealReadingTarget(_ target: ReadingTarget, viewport: ReaderPDFPageTurnViewport?) {
+    private func revealReadingTarget(_ target: ReadingTarget, viewport: PDFPageTurnViewport?) {
         let page = target.page
         switch target {
         case .page(_, let region):
@@ -2711,7 +2711,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         if result != .unavailable { restore.firstFrameReady?() }
     }
 
-    func fit(_ mode: ReaderPDFFitMode) {
+    func fit(_ mode: PDFFitMode) {
         fitMode = mode
         finishNativeTurn()
         #if os(macOS)
@@ -2851,7 +2851,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     #if os(macOS)
-    let pageBuffer = ReaderPDFPageBuffer()
+    let pageBuffer = PDFPageBuffer()
     #endif
 
     func refreshBufferedScale() {
@@ -2859,7 +2859,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         schedulePositionUpdate()
     }
 
-    func requestPageStep(to page: PDFPage, viewport: ReaderPDFPageTurnViewport?, commit: @escaping () -> Void) {
+    func requestPageStep(to page: PDFPage, viewport: PDFPageTurnViewport?, commit: @escaping () -> Void) {
         #if os(macOS)
         let previous = committingNativeStep
         committingNativeStep = true
@@ -3088,7 +3088,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         return cover
     }
 
-    private func stepNativePage(_ page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
+    private func stepNativePage(_ page: PDFPage, viewport: PDFPageTurnViewport?) {
         let cover = frozenNativeViewport()
         finishNativeTurn()
         UIView.performWithoutAnimation {
@@ -3112,7 +3112,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     #endif
 
-    func go(toAdjacentReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport?) {
+    func go(toAdjacentReaderPage page: PDFPage, viewport: PDFPageTurnViewport?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -3134,7 +3134,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         #endif
     }
 
-    func go(toReaderPage page: PDFPage, viewport: ReaderPDFPageTurnViewport? = nil) {
+    func go(toReaderPage page: PDFPage, viewport: PDFPageTurnViewport? = nil) {
         finishNativeTurn()
         #if os(macOS)
         if displayMode.readerIsContinuous {
@@ -3327,7 +3327,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     private func openWebLink(_ url: URL?) {
-        guard !isAppNavigation, let url, ReaderExternalLink.isWebURL(url) else { return }
+        guard !isAppNavigation, let url, ExternalLink.isWebURL(url) else { return }
         openExternalLink?(url)
     }
 
@@ -3423,7 +3423,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         scrollFrames.schedule()
         guard scrollTask == nil else { return }
         scrollTask = Task { @MainActor [weak self] in
-            await ReaderPDFDisplayClock().run(in: self?.window, interactive: true) { [weak self] target in
+            await PDFDisplayClock().run(in: self?.window, interactive: true) { [weak self] target in
                 self?.updateScrollFrame(at: target) == true
             }
         }
@@ -3459,7 +3459,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         #endif
     }
 
-    var positionScrollMetrics: ReaderPDFScrollMetrics? {
+    var positionScrollMetrics: PDFScrollMetrics? {
         guard readingDisplayMode.readerIsContinuous, let scrollView else { return nil }
         let axis = positionScrollAxis(in: scrollView)
         guard axis.hasTravel else { return nil }
@@ -3490,7 +3490,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         schedulePositionUpdate()
     }
 
-    private func positionScrollAxis(in scrollView: ReaderPDFNativeScrollView) -> ReaderPDFScrollAxis {
+    private func positionScrollAxis(in scrollView: ReaderPDFNativeScrollView) -> PDFScrollAxis {
         #if os(macOS)
         let clip = scrollView.contentView
         let bounds = clip.bounds
@@ -3723,7 +3723,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     private func sidebarPageBounds(containing page: PDFPage) -> CGRect? {
         guard let document, page.document === document else { return nil }
         let index = document.index(for: page)
-        let stops = ReaderPDFPageStops(pageCount: document.pageCount, spread: displayMode.readerShowsSpread,
+        let stops = PDFPageStops(pageCount: document.pageCount, spread: displayMode.readerShowsSpread,
                                        cover: displaysAsBook)
         guard let range = stops.pages(containing: index) else { return nil }
         let row = range.compactMap { document.page(at: $0) }.reduce(CGRect.null) { bounds, page in
@@ -3805,7 +3805,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         return CGPoint(x: min(viewport.maxX, max(viewport.minX, x)), y: viewport.midY)
     }
 
-    func updateReadingSidebar(_ insets: ReaderPDFSidebarInsets, offset: CGFloat) {
+    func updateReadingSidebar(_ insets: PDFSidebarInsets, offset: CGFloat) {
         if insets != readingSidebarInsets, fitMode != nil, fitWidthBeforeSidebarResize == nil {
             let width = fitViewportSize.width
             if width > 0 {
@@ -3963,7 +3963,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         return needsFittedScale(boundedScale(viewport.scale))
     }
 
-    func distanceToPageGroupEdge(_ direction: ReaderPDFPanDirection) -> CGFloat? {
+    func distanceToPageGroupEdge(_ direction: PDFPanDirection) -> CGFloat? {
         guard usesStablePageTurns, direction.isHorizontal || !usesSpreadPageTurns,
               let scrollView, !isZoomingReadingViewport else { return nil }
         let axis = pageScrollAxis(in: scrollView, direction: direction)
@@ -3972,7 +3972,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         return max(0, direction.advances ? axis.end - offset : offset - axis.start)
     }
 
-    func panWithinPageGroup(_ direction: ReaderPDFPanDirection) -> Bool {
+    func panWithinPageGroup(_ direction: PDFPanDirection) -> Bool {
         guard let remaining = distanceToPageGroupEdge(direction), remaining > 1,
               let scroll = scrollView else { return false }
         let axis = pageScrollAxis(in: scroll, direction: direction)
@@ -4007,7 +4007,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
 
-    func viewportAfterHorizontalTurn(forward: Bool) -> ReaderPDFPageTurnViewport? {
+    func viewportAfterHorizontalTurn(forward: Bool) -> PDFPageTurnViewport? {
         guard let viewport = pageTurnViewport else { return nil }
         return .init(scale: viewport.scale, horizontalFraction: forward ? 0 : 1,
                      verticalFraction: viewport.verticalFraction)
@@ -4067,7 +4067,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         dragDirty = true
         guard dragFrameTask == nil else { return }
         dragFrameTask = Task { [weak self] in
-            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] _ in
+            await PDFDisplayClock().run(in: self?.window) { [weak self] _ in
                 guard let self else { return false }
                 guard dragDirty else { dragFrameTask = nil; return false }
                 dragDirty = false
@@ -4088,7 +4088,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
 
-    func settlePageTurnDrag(completing: Bool, turned: @escaping (ReaderPDFPageTurnViewport) -> Void) {
+    func settlePageTurnDrag(completing: Bool, turned: @escaping (PDFPageTurnViewport) -> Void) {
         guard let drag = pageTurnDrag, pageTurnSettle == nil else { return }
         dragFrameTask?.cancel()
         dragFrameTask = nil
@@ -4105,7 +4105,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
         let releaseTime = CACurrentMediaTime()
         pageTurnSettle = Task { [weak self] in
-            await ReaderPDFDisplayClock().run(in: self?.window) { [weak self] time in
+            await PDFDisplayClock().run(in: self?.window) { [weak self] time in
                 guard let self, let drag = pageTurnDrag else { return false }
                 let elapsed = max(0, time - releaseTime) / duration
                 if elapsed >= 1 {
@@ -4128,7 +4128,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         finishPageTurnDrag(at: drag.start, turned: nil)
     }
 
-    private func finishPageTurnDrag(at offset: CGPoint, turned: ((ReaderPDFPageTurnViewport) -> Void)?) {
+    private func finishPageTurnDrag(at offset: CGPoint, turned: ((PDFPageTurnViewport) -> Void)?) {
         guard let drag = pageTurnDrag else { return }
         dragFrameTask?.cancel()
         dragFrameTask = nil
@@ -4166,11 +4166,11 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                        y: ((start.y + (end.y - start.y) * progress) * scale).rounded() / scale)
     }
 
-    private func pageScrollAxis(in scroll: UIScrollView, direction: ReaderPDFPanDirection) -> ReaderPDFScrollAxis {
+    private func pageScrollAxis(in scroll: UIScrollView, direction: PDFPanDirection) -> PDFScrollAxis {
         direction.isHorizontal ? horizontalScrollAxis(in: scroll) : positionScrollAxis(in: scroll)
     }
 
-    private func horizontalScrollAxis(in scroll: UIScrollView) -> ReaderPDFScrollAxis {
+    private func horizontalScrollAxis(in scroll: UIScrollView) -> PDFScrollAxis {
         if usesStablePageTurns, let page = readingCurrentPage {
             return pageAxes(for: page, in: scroll).horizontal
         }
@@ -4181,9 +4181,9 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     private func pageAxes(for page: PDFPage, in scroll: UIScrollView)
-        -> (horizontal: ReaderPDFScrollAxis, vertical: ReaderPDFScrollAxis) {
+        -> (horizontal: PDFScrollAxis, vertical: PDFScrollAxis) {
         let rect = scroll.convert(pageGroupRect(for: page), from: self).standardized
-        func axis(start: CGFloat, length: CGFloat, visible: CGFloat) -> ReaderPDFScrollAxis {
+        func axis(start: CGFloat, length: CGFloat, visible: CGFloat) -> PDFScrollAxis {
             let travel = max(0, length - visible)
             let origin = start + min(0, (length - visible) / 2)
             return .init(start: origin, end: origin + travel, viewport: visible)
@@ -4192,10 +4192,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
                 axis(start: rect.minY, length: rect.height, visible: scroll.bounds.height))
     }
 
-    private func pageOffset(for page: PDFPage, in scroll: UIScrollView, viewport: ReaderPDFPageTurnViewport?) -> CGPoint {
+    private func pageOffset(for page: PDFPage, in scroll: UIScrollView, viewport: PDFPageTurnViewport?) -> CGPoint {
         let axes = pageAxes(for: page, in: scroll)
         let pixelScale = max(1, traitCollection.displayScale)
-        func offset(for axis: ReaderPDFScrollAxis, fraction: Double) -> CGFloat {
+        func offset(for axis: PDFScrollAxis, fraction: Double) -> CGFloat {
             axis.constrainedPixel(axis.offset(at: fraction) ?? axis.start, scale: pixelScale)
         }
         return CGPoint(x: offset(for: axes.horizontal, fraction: viewport?.horizontalFraction ?? 0),
@@ -4225,7 +4225,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let y = usesSpreadPageTurns && !isAppNavigation && (scroll.isDragging || scroll.isDecelerating)
             ? spreadScrollY ?? offset.y : offset.y
         let scale = max(1, traitCollection.displayScale)
-        func constrain(_ offset: CGFloat, _ axis: ReaderPDFScrollAxis) -> CGFloat {
+        func constrain(_ offset: CGFloat, _ axis: PDFScrollAxis) -> CGFloat {
             if !axis.hasTravel || offset < axis.start || offset > axis.end {
                 return axis.constrainedPixel(offset, scale: scale)
             }
@@ -4272,7 +4272,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
 
     private func spreadPages(containing page: PDFPage) -> ClosedRange<Int>? {
         guard let document, page.document === document else { return nil }
-        let stops = ReaderPDFPageStops(pageCount: document.pageCount, spread: usesSpreadPageTurns,
+        let stops = PDFPageStops(pageCount: document.pageCount, spread: usesSpreadPageTurns,
                                        cover: displaysAsBook)
         return stops.pages(containing: document.index(for: page))
     }
@@ -4336,7 +4336,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
     #endif
 
-    var pageTurnViewport: ReaderPDFPageTurnViewport? {
+    var pageTurnViewport: PDFPageTurnViewport? {
         #if os(iOS)
         guard usesStablePageTurns else { return nil }
         let previous = currentFixedReadingViewport
@@ -4344,7 +4344,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         let scale = previous?.scale ?? scaleFactor
         guard scale.isFinite, scale > 0 else { return nil }
         guard let scroll = scrollView else { return previous ?? .init(scale: scale, horizontalFraction: 0, verticalFraction: 0) }
-        func fraction(on axis: ReaderPDFScrollAxis, offset: CGFloat, previous: Double?) -> Double {
+        func fraction(on axis: PDFScrollAxis, offset: CGFloat, previous: Double?) -> Double {
             guard axis.hasTravel else { return previous ?? 0 }
             // Keep the requested reading position when the only change is pixel alignment.
             if let previous, let aligned = axis.offset(at: previous), abs(aligned - offset) <= 1 {
@@ -4363,12 +4363,12 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
     }
 
     #if os(iOS)
-    private var currentFixedReadingViewport: ReaderPDFPageTurnViewport? {
+    private var currentFixedReadingViewport: PDFPageTurnViewport? {
         guard usesStablePageTurns, let fixedReadingViewport, fixedReadingViewport.page === readingCurrentPage else { return nil }
         return fixedReadingViewport.viewport
     }
 
-    private func restoreFixedReadingScale(_ viewport: ReaderPDFPageTurnViewport) {
+    private func restoreFixedReadingScale(_ viewport: PDFPageTurnViewport) {
         let scale = boundedScale(viewport.scale)
         guard !isFitting, !isZoomingReadingViewport, needsFittedScale(scale) else { return }
         isFitting = true
@@ -4385,7 +4385,7 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFViewportRestoring {
         }
     }
 
-    private func restorePageTurnViewport(_ viewport: ReaderPDFPageTurnViewport) {
+    private func restorePageTurnViewport(_ viewport: PDFPageTurnViewport) {
         guard let scroll = scrollView, let page = readingCurrentPage else { return }
         scroll.setContentOffset(pageOffset(for: page, in: scroll, viewport: viewport), animated: false)
     }

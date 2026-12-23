@@ -244,7 +244,7 @@ enum ReaderPDFPageContent {
         let destination: PDFDestination?
         switch target {
         case .web(let url):
-            guard url.absoluteString.utf8.count <= 4096, ReaderExternalLink.isWebURL(url) else {
+            guard url.absoluteString.utf8.count <= 4096, ExternalLink.isWebURL(url) else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
             action = PDFActionURL(url: url)

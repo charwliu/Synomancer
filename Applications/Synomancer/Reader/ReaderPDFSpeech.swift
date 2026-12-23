@@ -136,13 +136,13 @@ final class ReaderPDFSpeech {
     }
 
     private static func passages(in selection: PDFSelection, on page: PDFPage) -> [Passage] {
-        if let tagged = ReaderPDFTaggedSelection.content(for: selection, joining: ReaderTranslationText.append) {
+        if let tagged = PDFTaggedSelection.content(for: selection, joining: ReaderTranslationText.append) {
             return pagePassages(tagged.passages, on: page)
         }
         return pagePassages(ReaderPDFTranslation.passages(for: selection), rotation: page.rotation)
     }
 
-    private static func pagePassages(_ passages: [ReaderPDFTaggedSelection.Passage], on page: PDFPage) -> [Passage] {
+    private static func pagePassages(_ passages: [PDFTaggedSelection.Passage], on page: PDFPage) -> [Passage] {
         passages.flatMap { part -> [Passage] in
             guard let text = spokenText(part.text) else { return [] }
             let bounds = part.ranges.flatMap { _, range in
@@ -215,7 +215,7 @@ final class ReaderPDFSpeech {
     }
 
     private static func firstSelectedPoint(_ selection: PDFSelection, in document: PDFDocument) -> (page: Int, offset: Int)? {
-        if let tagged = ReaderPDFTaggedSelection.content(for: selection, joining: ReaderTranslationText.append) {
+        if let tagged = PDFTaggedSelection.content(for: selection, joining: ReaderTranslationText.append) {
             return tagged.first
         }
         for page in selection.pages.sorted(by: { document.index(for: $0) < document.index(for: $1) }) {
@@ -283,7 +283,7 @@ final class ReaderPDFSpeech {
                 if first == nil { return [] }
             case .visible(let rect):
                 guard let bounds = ReaderPDFTranslation.displayed(rect, rotation: page.rotation) else { return [] }
-                if ocr.isEmpty, let full, let tagged = ReaderPDFTaggedSelection.visiblePassages(for: full, firstOffset: { range in
+                if ocr.isEmpty, let full, let tagged = PDFTaggedSelection.visiblePassages(for: full, firstOffset: { range in
                     firstVisibleCharacter(in: rect, on: page, source: source, range: range)
                 }, joining: ReaderTranslationText.append) { return pagePassages(tagged, on: page) }
                 for (lineIndex, line) in ordered.enumerated() where line.bounds?.intersects(bounds) == true {
@@ -339,7 +339,7 @@ final class ReaderPDFSpeech {
         }
         if ocr.isEmpty, let full, !isViewport(start) {
             if let tagOffset = offset ?? first.flatMap({ ordered[$0].sourceRange?.lowerBound }),
-               let tagged = ReaderPDFTaggedSelection.content(for: full, startingAt: (index, tagOffset),
+               let tagged = PDFTaggedSelection.content(for: full, startingAt: (index, tagOffset),
                                                               joining: ReaderTranslationText.append) {
                 return pagePassages(tagged.passages, on: page)
             }

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ReaderCodeSnippet: Hashable, Sendable {
+public struct CodeSnippet: Hashable, Sendable {
     public init(language: String, source: Data) {
         self.language = language
         self.source = source
@@ -10,7 +10,7 @@ public struct ReaderCodeSnippet: Hashable, Sendable {
     public let source: Data
 }
 
-public struct ReaderCodeToken: Equatable, Sendable {
+public struct CodeToken: Equatable, Sendable {
     public init(range: Range<Int>, kind: Kind) {
         self.range = range
         self.kind = kind
@@ -25,7 +25,7 @@ public struct ReaderCodeToken: Equatable, Sendable {
 }
 
 /// A code block after Markdown's container prefixes have been removed.
-public struct ReaderMarkdownCode: Sendable {
+public struct MarkdownCode: Sendable {
     public struct Line: Sendable {
         public let body: Range<Int>
         public let source: Range<Int>
@@ -35,8 +35,8 @@ public struct ReaderMarkdownCode: Sendable {
     public let language: String?
     public let lines: [Line]
 
-    public var snippet: ReaderCodeSnippet? {
-        language.map { ReaderCodeSnippet(language: $0, source: Data(text.utf8)) }
+    public var snippet: CodeSnippet? {
+        language.map { CodeSnippet(language: $0, source: Data(text.utf8)) }
     }
 
     private static let lineBreak = CharacterSet(charactersIn: "\r\n")
@@ -103,8 +103,8 @@ public struct ReaderMarkdownCode: Sendable {
         return (start..<contentEnd, end)
     }
 
-    public func sourceTokens(for bodyTokens: [ReaderCodeToken]) -> [ReaderCodeToken] {
-        var result: [ReaderCodeToken] = []
+    public func sourceTokens(for bodyTokens: [CodeToken]) -> [CodeToken] {
+        var result: [CodeToken] = []
         var next = lines.startIndex
         for token in bodyTokens {
             while next < lines.endIndex, lines[next].body.upperBound <= token.range.lowerBound { next += 1 }
@@ -113,7 +113,7 @@ public struct ReaderMarkdownCode: Sendable {
                 let line = lines[index]
                 let intersection = token.range.clamped(to: line.body)
                 let start = line.source.lowerBound + intersection.lowerBound - line.body.lowerBound
-                result.append(ReaderCodeToken(range: start..<(start + intersection.count), kind: token.kind))
+                result.append(CodeToken(range: start..<(start + intersection.count), kind: token.kind))
                 index += 1
             }
         }

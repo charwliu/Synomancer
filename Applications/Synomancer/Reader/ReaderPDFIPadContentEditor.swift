@@ -595,7 +595,7 @@ struct ReaderPDFIPadContentEditor: View {
         private var destination: ReaderPDFPageContent.Link.Destination? {
             let input = draft.destination.trimmingCharacters(in: .whitespacesAndNewlines)
             if draft.webpage {
-                guard let url = URL(string: input), ReaderExternalLink.isWebURL(url) else { return nil }
+                guard let url = URL(string: input), ExternalLink.isWebURL(url) else { return nil }
                 return .web(url)
             }
             guard let page = Int(input), page > 0, page <= pages.count else { return nil }

@@ -400,7 +400,7 @@ enum ReaderPDFEditing {
 
         struct Step: Equatable, Sendable {
             let field: String
-            let formula: ReaderPDFFormula
+            let formula: PDFFormula
         }
 
         let steps: [Step]
@@ -430,7 +430,7 @@ enum ReaderPDFEditing {
         }
 
         func update(_ fields: [String: PDFAnnotation], previous: inout [String: String]) -> Set<PDFPage> {
-            guard !fields.isEmpty, let evaluator = ReaderPDFFormula.evaluator() else { return [] }
+            guard !fields.isEmpty, let evaluator = PDFFormula.evaluator() else { return [] }
             var changed = Set<PDFPage>()
             var values = fields.mapValues { $0.widgetStringValue ?? "" }
             for input in numericInputs {
@@ -468,7 +468,7 @@ enum ReaderPDFEditing {
         -> (calculation: FormCalculation, allowedActions: [CGPDFDictionaryRef: [String: String]])? {
         var order: CGPDFArrayRef?
         guard CGPDFDictionaryGetArray(form, "CO", &order), let order, (1...64).contains(CGPDFArrayGetCount(order)),
-              let evaluator = ReaderPDFFormula.evaluator() else { return nil }
+              let evaluator = PDFFormula.evaluator() else { return nil }
         let ordered = dictionaries(in: form, under: "CO")
         guard ordered.count == CGPDFArrayGetCount(order), Set(ordered).count == ordered.count else { return nil }
 
@@ -497,7 +497,7 @@ enum ReaderPDFEditing {
         for field in ordered {
             guard let name = names[field], let additional = dictionary(field, "AA"), let action = dictionary(additional, "C"),
                   let source = scriptSource(action),
-                  matchesScript(action, source), let formula = ReaderPDFFormula(source, evaluator: evaluator),
+                  matchesScript(action, source), let formula = PDFFormula(source, evaluator: evaluator),
                   formula.dependencies.allSatisfy({ fields[$0] != nil }) else { return nil }
             steps.append(.init(field: name, formula: formula))
             allowedActions[field] = ["C": source]

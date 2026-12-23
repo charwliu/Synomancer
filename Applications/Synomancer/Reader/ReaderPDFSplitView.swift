@@ -101,7 +101,7 @@ extension EnvironmentValues {
     #if os(macOS)
     @Entry var readerPDFSplitOptions: ReaderPDFSplitOptions? = nil
     @Entry var readerPDFUsesSharedToolbar = false
-    @Entry var readerPDFSidebarInsets = ReaderPDFSidebarInsets()
+    @Entry var readerPDFSidebarInsets = PDFSidebarInsets()
     #endif
 }
 
@@ -460,7 +460,7 @@ struct ReaderPDFSplitView: View {
             let rect = proxy.frame(in: .named(paneSpace))
             let leading = max(0, min(rect.width, coveredWidth - rect.minX))
             paneDocument(side, bookID: bookID, initialLocation: initialLocation, context: context)
-                .environment(\.readerPDFSidebarInsets, ReaderPDFSidebarInsets(leading: leading))
+                .environment(\.readerPDFSidebarInsets, PDFSidebarInsets(leading: leading))
         }
         .frame(minWidth: split && splitDirection == .vertical ? 235 : 0, maxWidth: .infinity,
                minHeight: split && splitDirection == .horizontal ? 195 : 0, maxHeight: .infinity)

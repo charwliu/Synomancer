@@ -3,7 +3,7 @@ import Foundation
 import PDFKit
 
 // Source page references retain their original document and page number after a PDFKit move or copy.
-public enum ReaderPDFPageLabels {
+public enum PDFPageLabels {
     public enum LabelError: Error { case unsupportedPDFEdit }
 
     public struct Rule: Equatable {

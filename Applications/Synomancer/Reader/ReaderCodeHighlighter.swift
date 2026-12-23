@@ -8,7 +8,7 @@ import UIKit
 typealias ReaderCodeColor = UIColor
 #endif
 
-extension ReaderCodeToken.Kind {
+extension CodeToken.Kind {
     @MainActor
     var foreground: ReaderCodeColor {
         switch self {
@@ -33,15 +33,15 @@ extension ReaderCodeToken.Kind {
 actor ReaderCodeHighlighter {
     struct SourceColors: Sendable {
         let codeRanges: [Range<Int>]
-        let tokens: [ReaderCodeToken]
+        let tokens: [CodeToken]
     }
 
     static let shared = ReaderCodeHighlighter()
 
     private final class CachedTokens: NSObject {
-        let tokens: [ReaderCodeToken]
+        let tokens: [CodeToken]
 
-        init(_ tokens: [ReaderCodeToken]) { self.tokens = tokens }
+        init(_ tokens: [CodeToken]) { self.tokens = tokens }
     }
 
     private let resources: URL?
@@ -53,8 +53,8 @@ actor ReaderCodeHighlighter {
         cache.totalCostLimit = 2 * 1024 * 1024
     }
 
-    func colors(for snippets: [ReaderCodeSnippet]) -> [ReaderCodeSnippet: [ReaderCodeToken]] {
-        var result: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
+    func colors(for snippets: [CodeSnippet]) -> [CodeSnippet: [CodeToken]] {
+        var result: [CodeSnippet: [CodeToken]] = [:]
         for snippet in snippets where result[snippet] == nil {
             guard !Task.isCancelled else { break }
             result[snippet] = tokens(for: snippet)
@@ -65,7 +65,7 @@ actor ReaderCodeHighlighter {
     func colors(inMarkdown source: String) -> SourceColors {
         let document = ReaderMarkdownDocument(source)
         var codeRanges: [Range<Int>] = []
-        var styled: [ReaderCodeToken] = []
+        var styled: [CodeToken] = []
         for code in document.blocks.compactMap(\.code) {
             guard !Task.isCancelled else { break }
             codeRanges.append(contentsOf: code.lines.map(\.source))
@@ -85,7 +85,7 @@ actor ReaderCodeHighlighter {
         return context.objectForKeyedSubscript("readerCodeTokens")
     }
 
-    private func tokens(for snippet: ReaderCodeSnippet) -> [ReaderCodeToken] {
+    private func tokens(for snippet: CodeSnippet) -> [CodeToken] {
         let key = "\(snippet.language):\(snippet.source.base64EncodedString())" as NSString
         if let cached = cache.object(forKey: key) { return cached.tokens }
         let text = String(decoding: snippet.source, as: UTF8.self)
@@ -93,11 +93,11 @@ actor ReaderCodeHighlighter {
         guard let tokenizer else { return [] }
         tokenizer.context.exception = nil
         let ranges = tokenizer.call(withArguments: [text, snippet.language])?.toArray() as? [[Int]] ?? []
-        let tokens = ranges.compactMap { range -> ReaderCodeToken? in
+        let tokens = ranges.compactMap { range -> CodeToken? in
             guard range.count == 3, range[0] >= 0, range[0] < length,
                   range[1] > 0, range[1] <= length - range[0],
-                  let kind = ReaderCodeToken.Kind(rawValue: range[2]) else { return nil }
-            return ReaderCodeToken(range: range[0]..<(range[0] + range[1]), kind: kind)
+                  let kind = CodeToken.Kind(rawValue: range[2]) else { return nil }
+            return CodeToken(range: range[0]..<(range[0] + range[1]), kind: kind)
         }
         cache.setObject(CachedTokens(tokens), forKey: key, cost: key.length * 2 + tokens.count * 24)
         return tokens

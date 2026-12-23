@@ -1,7 +1,7 @@
 import Foundation
 import PDFKit
 
-public enum ReaderPDFTaggedSelection {
+public enum PDFTaggedSelection {
     private struct Key: Hashable {
         let page: OpaquePointer
         let stream: CGPDFStreamRef?

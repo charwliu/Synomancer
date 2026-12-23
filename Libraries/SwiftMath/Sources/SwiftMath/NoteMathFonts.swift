@@ -1,7 +1,7 @@
 import CoreText
 import Foundation
 
-public struct ReaderNoteMathFonts {
+public struct NoteMathFonts {
     @MainActor public static let bundled = Self()
 
     private enum Variant: String, CaseIterable {

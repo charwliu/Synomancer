@@ -2469,7 +2469,7 @@ final class EBookSession: ReaderReflowSession {
     private func follow(_ link: EBookChapter.Link, originatingSection: Int) {
         switch link {
         case .book(let target): open(target, originatingSection: originatingSection)
-        case .web(let url): if ReaderExternalLink.isWebURL(url) { openExternal?(url) }
+        case .web(let url): if ExternalLink.isWebURL(url) { openExternal?(url) }
         }
     }
 

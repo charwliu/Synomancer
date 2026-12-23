@@ -446,7 +446,7 @@ enum ReaderPDFExportData {
     static func writeSnapshot(of document: PDFDocument, to url: URL, formSource: URL? = nil,
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
         let forms = try captureButtons(in: document, source: formSource)
-        let labels = try ReaderPDFPageLabels.ranges(in: document)
+        let labels = try PDFPageLabels.ranges(in: document)
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
@@ -463,7 +463,7 @@ enum ReaderPDFExportData {
                                formSource: URL? = nil, insertedPages: ReaderPDFInsertedPages? = nil,
                                originalNotes: ReaderPDFOriginalNotes? = nil,
                                reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]) throws -> Data {
-        let labels = try ReaderPDFPageLabels.ranges(in: document)
+        let labels = try PDFPageLabels.ranges(in: document)
         if options[.burnInAnnotationsOption] as? Bool == true {
             guard let bytes = performPDFKitWrite({ document.dataRepresentation(options: options) }) else {
                 throw ReaderFailure.unsupportedPDFEdit
@@ -523,7 +523,7 @@ enum ReaderPDFExportData {
     }
 
     private static func representation(of document: PDFDocument, restoring forms: PDFButtonAppearances,
-                                       labels: [ReaderPDFPageLabels.LabelRange],
+                                       labels: [PDFPageLabels.LabelRange],
                                        options: [PDFDocumentWriteOption: Any] = [:],
                                        insertedPages: ReaderPDFInsertedPages) throws -> Data {
         let calculation = forms.hasWidgets ? ReaderPDFEditing.formCalculation(in: document) : nil
@@ -2461,7 +2461,7 @@ private struct IncrementalPDF {
         appended[reference] = serialize(fields)
     }
 
-    mutating func restorePageLabels(_ labels: [ReaderPDFPageLabels.LabelRange]) throws {
+    mutating func restorePageLabels(_ labels: [PDFPageLabels.LabelRange]) throws {
         guard !labels.isEmpty else { return }
         let entries = labels.map { "\($0.index) \($0.rule.pdfDictionary)" }.joined(separator: "\n")
         let tree = append(Data("<< /Nums [\n\(entries)\n] >>".utf8))

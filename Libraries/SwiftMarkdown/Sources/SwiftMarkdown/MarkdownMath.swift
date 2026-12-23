@@ -2,7 +2,7 @@ import SwiftMath
 import Foundation
 
 /// Shields math from Markdown escapes and emphasis while retaining the original UTF-16 positions.
-public struct ReaderMarkdownMath: Sendable {
+public struct MarkdownMath: Sendable {
     public struct Formula: Sendable {
         public let range: Range<Int>
         public let source: String
@@ -140,7 +140,7 @@ public struct ReaderMarkdownMath: Sendable {
         let range = opening.range.lowerBound..<closing.range.upperBound
         let body = text.substring(with: NSRange(opening.range.upperBound..<closing.range.lowerBound))
         return Formula(range: range, source: text.substring(with: NSRange(range)), display: display,
-                       expression: ReaderLaTeXMath.expression(body, display: display))
+                       expression: LaTeXMath.expression(body, display: display))
     }
 
     private static func isInlinePair(_ opener: Token, _ closer: Token, in text: NSString) -> Bool {

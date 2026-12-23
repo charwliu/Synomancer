@@ -3851,11 +3851,11 @@ private struct ReaderNoteEditor: View {
 
     private var linkURL: URL? {
         let value = linkAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: value), ReaderExternalLink.isWebURL(url) else { return nil }
+        guard let url = URL(string: value), ExternalLink.isWebURL(url) else { return nil }
         return url
     }
 
-    private func applyFormat(_ format: ReaderMarkdownFormatting, to selection: SourceSelection) {
+    private func applyFormat(_ format: MarkdownFormatting, to selection: SourceSelection) {
         guard canEditBody, selection.source.utf8.elementsEqual(editing.markdown.utf8),
               let result = format.apply(to: selection.source, selections: selection.ranges) else { return }
         editing.replaceMarkdown(result.source, expecting: selection.source, selection: result.selections)

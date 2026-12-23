@@ -123,7 +123,7 @@ final class ReaderStickyTextController: NSObject {
         guard !composing, !applying, let storage else { return }
         if previousText != storage.string {
             applying = true
-            if let range = ReaderMarkdownFormatting.renumberStickyList(storage, previous: previousText, selection: selected) {
+            if let range = MarkdownFormatting.renumberStickyList(storage, previous: previousText, selection: selected) {
                 selected = range
             }
             previousText = storage.string
@@ -137,7 +137,7 @@ final class ReaderStickyTextController: NSObject {
 
     fileprivate func handleListReturn() -> Bool {
         guard !composing, let view, let storage,
-              let edit = ReaderMarkdownFormatting.stickyReturn(in: storage.string, selection: selected) else { return false }
+              let edit = MarkdownFormatting.stickyReturn(in: storage.string, selection: selected) else { return false }
         #if os(macOS)
         view.insertText(NSAttributedString(string: edit.replacement, attributes: Self.attributes),
                         replacementRange: edit.range)
@@ -153,7 +153,7 @@ final class ReaderStickyTextController: NSObject {
         return true
     }
 
-    func format(_ style: ReaderMarkdownFormatting) {
+    func format(_ style: MarkdownFormatting) {
         guard !composing, let view, let storage else { return }
         focus()
         let range = selected

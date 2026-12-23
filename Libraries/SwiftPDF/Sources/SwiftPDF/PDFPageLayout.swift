@@ -4,7 +4,7 @@ import UIKit
 #endif
 
 #if os(macOS)
-public struct ReaderPDFSidebarInsets: Equatable, Sendable {
+public struct PDFSidebarInsets: Equatable, Sendable {
     public init(leading: CGFloat = 0, trailing: CGFloat = 0) {
         self.leading = leading
         self.trailing = trailing
@@ -18,22 +18,22 @@ public struct ReaderPDFSidebarInsets: Equatable, Sendable {
     }
 }
 
-public struct ReaderPDFSidebarPlacement: Equatable {
+public struct PDFSidebarPlacement: Equatable {
     public init() {}
 
     public private(set) var offset: CGFloat = 0
     // A center established in a region with a sidebar survives later sidebar changes.
     private var centeredOffset: CGFloat?
     private var zoomCenter: CGFloat?
-    private var previousInsets = ReaderPDFSidebarInsets()
+    private var previousInsets = PDFSidebarInsets()
     private var retainedRightSidebarOrigin: CGFloat?
     private static let leftGap: CGFloat = 8
 
-    public func isOpeningRightSidebar(_ insets: ReaderPDFSidebarInsets) -> Bool {
+    public func isOpeningRightSidebar(_ insets: PDFSidebarInsets) -> Bool {
         previousInsets.trailing == 0 && insets.trailing > 0
     }
 
-    public mutating func update(viewportWidth: CGFloat, page: CGRect, insets: ReaderPDFSidebarInsets,
+    public mutating func update(viewportWidth: CGFloat, page: CGRect, insets: PDFSidebarInsets,
                          scrollbarWidth: CGFloat = 0, centering: Bool = false) {
         let usableWidth = max(0, viewportWidth - scrollbarWidth)
         let width = min(viewportWidth, page.width)
@@ -93,7 +93,7 @@ public struct ReaderPDFSidebarPlacement: Equatable {
 }
 #endif
 
-public enum ReaderPDFFitMode {
+public enum PDFFitMode {
     case page, width
 
     public func factor(current: CGFloat, row: CGSize, viewport: CGSize) -> CGFloat? {
@@ -138,7 +138,7 @@ extension PDFDisplayMode {
     public var readerShowsSpread: Bool { self == .twoUp || self == .twoUpContinuous }
 }
 
-public struct ReaderPDFPageStops {
+public struct PDFPageStops {
     public init(pageCount: Int, spread: Bool, cover: Bool) {
         self.pageCount = pageCount
         self.spread = spread
@@ -189,7 +189,7 @@ public struct ReaderPDFPageStops {
     }
 }
 
-public struct ReaderPDFScrollAxis {
+public struct PDFScrollAxis {
     public init(start: CGFloat, end: CGFloat, viewport: CGFloat) {
         self.start = start
         self.end = end
@@ -229,7 +229,7 @@ public struct ReaderPDFScrollAxis {
     }
 }
 
-public struct ReaderPDFScrollMetrics: Equatable {
+public struct PDFScrollMetrics: Equatable {
     public init(fraction: Double, visibleFraction: Double) {
         self.fraction = fraction
         self.visibleFraction = visibleFraction
@@ -239,7 +239,7 @@ public struct ReaderPDFScrollMetrics: Equatable {
     public let visibleFraction: Double
 }
 
-public struct ReaderPDFPageTurnViewport {
+public struct PDFPageTurnViewport {
     public init(scale: CGFloat, horizontalFraction: Double, verticalFraction: Double) {
         self.scale = scale
         self.horizontalFraction = horizontalFraction
@@ -251,7 +251,7 @@ public struct ReaderPDFPageTurnViewport {
     public let verticalFraction: Double
 }
 
-public enum ReaderPDFPanDirection: Equatable {
+public enum PDFPanDirection: Equatable {
     case left, right, up, down
 
     public init(movement: CGPoint) {
@@ -272,7 +272,7 @@ public enum ReaderPDFPanDirection: Equatable {
     }
 }
 
-public struct ReaderPDFPositionTrack {
+public struct PDFPositionTrack {
     public let height: CGFloat
     public let thumb: CGFloat
 

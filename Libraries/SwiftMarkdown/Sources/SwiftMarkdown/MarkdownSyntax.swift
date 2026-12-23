@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ReaderMarkdownSyntax {
+public enum MarkdownSyntax {
     public enum Kind: Sendable { case heading, marker, emphasis, code, fencedCode, link, formula }
 
     public struct Span: Sendable {
@@ -64,7 +64,7 @@ public enum ReaderMarkdownSyntax {
         }
 
         if source.contains("$") || source.contains(#"\("#) || source.contains(#"\["#) {
-            let formulas = ReaderMarkdownMath(source, visible: [0..<text.length], code: code).formulas
+            let formulas = MarkdownMath(source, visible: [0..<text.length], code: code).formulas
             highlighted.append(contentsOf: formulas.map { Span(range: NSRange($0.range), kind: .formula) })
         }
         return highlighted.sorted { lhs, rhs in

@@ -1,16 +1,16 @@
 import QuartzCore
 #if os(macOS)
 import AppKit
-public typealias ReaderPDFWindow = NSWindow
+public typealias PDFWindow = NSWindow
 #else
 import UIKit
-public typealias ReaderPDFWindow = UIWindow
+public typealias PDFWindow = UIWindow
 #endif
 
 /// A clock lives only for the duration of a burst. A stalled display link
 /// (e.g. an occluded window) must not strand a final position or a rollback.
 @MainActor
-public final class ReaderPDFDisplayClock: NSObject {
+public final class PDFDisplayClock: NSObject {
     private let ticks = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var lastTick = CACurrentMediaTime()
     public private(set) var stalled = false
@@ -21,7 +21,7 @@ public final class ReaderPDFDisplayClock: NSObject {
         ticks.continuation.yield(link.targetTimestamp)
     }
 
-    public func run(in window: ReaderPDFWindow?, interactive: Bool = false, _ update: (Double) -> Bool) async {
+    public func run(in window: PDFWindow?, interactive: Bool = false, _ update: (Double) -> Bool) async {
         let selector = #selector(tick(_:))
         #if os(macOS)
         let link = window?.displayLink(target: self, selector: selector)
@@ -75,7 +75,7 @@ public final class ReaderPDFDisplayClock: NSObject {
 #if os(macOS) || PDF_DIRECT_TEST
 /// One per viewport. Frame IDs never restart on a navigation or screen change.
 /// The GPU and presentation callbacks may arrive in either order.
-struct ReaderPDFPresentationBudget {
+struct PDFPresentationBudget {
     struct Reservation: Equatable {
         let id: UInt64
         let generation: UInt64
@@ -209,7 +209,7 @@ import Metal
 
 /// Acquisition can block. Only the immutable layer reference crosses to the
 /// serial acquisition queue. All admission and publication happen on MainActor.
-private final class ReaderPDFDrawableSource: @unchecked Sendable {
+private final class PDFDrawableSource: @unchecked Sendable {
     struct Lease: @unchecked Sendable { let drawable: CAMetalDrawable }
     private let layer: CAMetalLayer
     #if os(macOS)
@@ -231,22 +231,22 @@ private final class ReaderPDFDrawableSource: @unchecked Sendable {
 
 /// The caller retains the last presented Metal frame until replacement. A frame that has crossed commit can no longer be cancelled.
 @MainActor
-final class ReaderPDFMetalPresenter: NSObject {
+final class PDFMetalPresenter: NSObject {
     #if PDF_DIRECT_TEST
     static var callbacks = 0
     static var discardedCallbacks = 0
     #endif
-    typealias Token = ReaderPDFPresentationBudget.Reservation
+    typealias Token = PDFPresentationBudget.Reservation
     struct Submission {
         let id: UInt64
         let admitted, acquired, committed: Double
         let older: Int
     }
 
-    private let source: ReaderPDFDrawableSource
+    private let source: PDFDrawableSource
     private let queue: MTLCommandQueue
-    private weak var window: ReaderPDFWindow?
-    private var budget: ReaderPDFPresentationBudget
+    private weak var window: PDFWindow?
+    private var budget: PDFPresentationBudget
     private var waiter: CheckedContinuation<Void, Never>?
     private var acquiring = false
     private var latest: UInt64 = 0
@@ -266,12 +266,12 @@ final class ReaderPDFMetalPresenter: NSObject {
     @objc private func screenChanged(_ note: Notification) { invalidate(screenChanged: true) }
     @objc private func closed(_ note: Notification) { retire() }
 
-    init(layer: CAMetalLayer, window: ReaderPDFWindow, queue: MTLCommandQueue,
+    init(layer: CAMetalLayer, window: PDFWindow, queue: MTLCommandQueue,
          slots: Int = 3, experimentalLimit: Int? = nil) {
         fixedExperiment = experimentalLimit != nil
         self.window = window
         self.queue = queue
-        source = ReaderPDFDrawableSource(layer)
+        source = PDFDrawableSource(layer)
         budget = .init(pool: layer.maximumDrawableCount, slots: slots, experimentalLimit: experimentalLimit ?? 2)
         super.init()
         let center = NotificationCenter.default
@@ -295,7 +295,7 @@ final class ReaderPDFMetalPresenter: NSObject {
         pressure.resume()
     }
 
-    func idle(in target: ReaderPDFWindow) -> Bool {
+    func idle(in target: PDFWindow) -> Bool {
         window === target && !budget.retired && !acquiring && waiter == nil &&
             deadlines.isEmpty && budget.outstanding.isEmpty && budget.reservation == nil
     }
@@ -324,7 +324,7 @@ final class ReaderPDFMetalPresenter: NSObject {
         onRetire(missing)
     }
 
-    private func ended(_ token: Token, result: ReaderPDFPresentationBudget.Result) -> Bool {
+    private func ended(_ token: Token, result: PDFPresentationBudget.Result) -> Bool {
         guard budget.end(token.id, result) else { return false }
         if !budget.inUse(token.id) { deadlines.removeValue(forKey: token.id)?.cancel() }
         wake()
@@ -338,7 +338,7 @@ final class ReaderPDFMetalPresenter: NSObject {
     }
 
     private func waitForRefresh(plan: UInt64, generation: UInt64) async throws {
-        let clock = ReaderPDFDisplayClock()
+        let clock = PDFDisplayClock()
         var target: Double?
         await clock.run(in: window) { target = $0; return false }
         // A superseded wait cannot retire the new path or reset its cadence.
@@ -402,7 +402,7 @@ final class ReaderPDFMetalPresenter: NSObject {
                 continue
             }
             let acquired = CACurrentMediaTime()
-            ReaderPDFSurface.sampleDevice(queue.device.currentAllocatedSize)
+            PDFSurface.sampleDevice(queue.device.currentAllocatedSize)
             guard let command = queue.makeCommandBuffer() else { throw CancellationError() }
             try encode(slot, lease.drawable.texture, command)
             guard !Task.isCancelled, budget.publish(token) else { break }
@@ -419,8 +419,8 @@ final class ReaderPDFMetalPresenter: NSObject {
                     print("CALLBACK", committed, callback, resumed)
                     #endif
                     #if PDF_DIRECT_TEST
-                    ReaderPDFMetalPresenter.callbacks += 1
-                    if !time.isFinite || time < committed { ReaderPDFMetalPresenter.discardedCallbacks += 1 }
+                    PDFMetalPresenter.callbacks += 1
+                    if !time.isFinite || time < committed { PDFMetalPresenter.discardedCallbacks += 1 }
                     #endif
                     // A terminal callback with zero time signals a skipped drawable.
                     // A missing callback has no such proof and keeps its credit.
@@ -462,9 +462,9 @@ final class ReaderPDFMetalPresenter: NSObject {
 /// A spread is one drawable, including all its paper tiles and their marks.
 /// The scheduler owns the shared pixel buffers. Commands only copy geometry.
 @MainActor
-final class ReaderPDFMetalCanvas {
+final class PDFMetalCanvas {
     struct Patch {
-        let surface: ReaderPDFSurface
+        let surface: PDFSurface
         let source: CGRect
         let destination: CGRect
         let overlay: Bool
@@ -474,7 +474,7 @@ final class ReaderPDFMetalCanvas {
         let queue: MTLCommandQueue
         let state: MTLRenderPipelineState
         init?() {
-            guard let device = ReaderPDFSurface.device, let queue = device.makeCommandQueue() else { return nil }
+            guard let device = PDFSurface.device, let queue = device.makeCommandQueue() else { return nil }
             self.queue = queue
             let source = """
             #include <metal_stdlib>
@@ -518,7 +518,7 @@ final class ReaderPDFMetalCanvas {
         if cachedPipeline == nil { cachedPipeline = Pipeline() }
         return cachedPipeline
     }
-    private let presenter: ReaderPDFMetalPresenter
+    private let presenter: PDFMetalPresenter
     private let layer: CAMetalLayer
     private var viewportFrame: CGRect?
     private var drawingFrame: CGRect { viewportFrame ?? layer.frame }
@@ -537,7 +537,7 @@ final class ReaderPDFMetalCanvas {
     private(set) var presentedTime: Double?
     private(set) var presented = false
 
-    init?(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat, clip: CALayer? = nil) {
+    init?(window: PDFWindow, host: CALayer, frame: CGRect, scale: CGFloat, clip: CALayer? = nil) {
         guard let pipeline = Self.pipeline else { return nil }
         let frame = clip.map { host.convert($0.bounds, from: $0) } ?? frame
         if clip != nil { viewportFrame = frame }
@@ -569,7 +569,7 @@ final class ReaderPDFMetalCanvas {
         layer.isOpaque = false
         #endif
         layer.zPosition = 1.5
-        presenter = ReaderPDFMetalPresenter(layer: layer, window: window, queue: pipeline.queue)
+        presenter = PDFMetalPresenter(layer: layer, window: window, queue: pipeline.queue)
         presenter.onDiscard = { [weak self] _ in
             guard self?.result != nil else { return }
             self?.discarded = true
@@ -578,7 +578,7 @@ final class ReaderPDFMetalCanvas {
         }
         presenter.onRetire = { [weak self] _ in self?.finish(false) }
         if layer !== clip { (clip ?? host).addSublayer(layer) }
-        ReaderPDFMemory.update(canvasDelta: 1, capacityDelta: capacity)
+        PDFMemory.update(canvasDelta: 1, capacityDelta: capacity)
     }
 
     isolated deinit { retire() }
@@ -612,7 +612,7 @@ final class ReaderPDFMetalCanvas {
     // Sparse Metal updates can return a zero timestamp after an idle gap.
     // Reuse the already pinned surfaces twice, never prolong a turn or
     // count these refreshes as presentation evidence for navigation.
-    func bridgeIdleGap(_ patches: [Patch], window: ReaderPDFWindow,
+    func bridgeIdleGap(_ patches: [Patch], window: PDFWindow,
                        allowed: @escaping @MainActor () -> Bool) {
         guard let frame = viewportFrame, presented else { return }
         refreshTask?.cancel()
@@ -627,7 +627,7 @@ final class ReaderPDFMetalCanvas {
                     _ = try await presenter.submit { _, texture, command in
                         guard allowed(), self.viewportFrame == frame else { throw CancellationError() }
                         try Self.encode(patches, frame: frame, to: texture, command: command)
-                        release = ReaderPDFMemory.track(patches.map(\.surface))
+                        release = PDFMemory.track(patches.map(\.surface))
                     } completed: { _, _, _ in release?() } presented: { _ in }
                 } catch {
                     release?()
@@ -644,7 +644,7 @@ final class ReaderPDFMetalCanvas {
     // the old page data, but must redraw it if the new turn is rejected.
     var viewportMounted: Bool { viewportFrame != nil && layer.superlayer != nil }
 
-    func advance(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat, clip: CALayer?) -> Bool {
+    func advance(window: PDFWindow, host: CALayer, frame: CGRect, scale: CGFloat, clip: CALayer?) -> Bool {
         let parent = viewportFrame == nil ? host : clip
         guard let parent, presented, !retired, !parked, result == nil, originalHost === host,
               (layer === parent || layer.superlayer === parent), presenter.idle(in: window),
@@ -685,7 +685,7 @@ final class ReaderPDFMetalCanvas {
     func park() -> Bool {
         guard viewportFrame == nil, presented, !retired, result == nil, layer.superlayer != nil else { return false }
         parked = true
-        ReaderPDFMemory.update(parkedDelta: 1)
+        PDFMemory.update(parkedDelta: 1)
         layer.removeFromSuperlayer()
         layer.contents = nil
         presentedTime = nil
@@ -694,14 +694,14 @@ final class ReaderPDFMetalCanvas {
         return true
     }
 
-    func reuse(window: ReaderPDFWindow, host: CALayer, frame: CGRect, scale: CGFloat) -> Bool {
+    func reuse(window: PDFWindow, host: CALayer, frame: CGRect, scale: CGFloat) -> Bool {
         guard parked, !retired, !presented, layer.superlayer == nil, originalHost === host,
               presenter.idle(in: window), layer.contentsScale == scale,
               layer.drawableSize == CGSize(width: (frame.width * scale).rounded(),
                                            height: (frame.height * scale).rounded()) else { return false }
         parked = false
         reused = true
-        ReaderPDFMemory.update(parkedDelta: -1)
+        PDFMemory.update(parkedDelta: -1)
         presenter.invalidate()
         layer.frame = frame
         host.addSublayer(layer)
@@ -755,7 +755,7 @@ final class ReaderPDFMetalCanvas {
     func retire() {
         guard !retired else { return }
         retired = true
-        ReaderPDFMemory.update(canvasDelta: -1, parkedDelta: parked ? -1 : 0, capacityDelta: -capacity)
+        PDFMemory.update(canvasDelta: -1, parkedDelta: parked ? -1 : 0, capacityDelta: -capacity)
         task?.cancel()
         refreshTask?.cancel()
         #if PDF_DIRECT_TEST
@@ -768,7 +768,7 @@ final class ReaderPDFMetalCanvas {
     }
 
     #if os(macOS)
-    func retryDiscard(in window: ReaderPDFWindow) -> Bool {
+    func retryDiscard(in window: PDFWindow) -> Bool {
         guard discarded, !retired, result == nil, layer.superlayer != nil,
               presenter.idle(in: window) else { return false }
         discarded = false
@@ -786,7 +786,7 @@ final class ReaderPDFMetalCanvas {
                 do {
                     _ = try await presenter.submit { _, texture, command in
                         try Self.encode(patches, frame: self.drawingFrame, to: texture, command: command)
-                        endInputs = ReaderPDFMemory.track(patches.map(\.surface))
+                        endInputs = PDFMemory.track(patches.map(\.surface))
                     } completed: { [weak self] _, _, success in
                         endInputs?()
                         release()

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Foundation Markdown parsing with original source coordinates and protected formulas.
-public enum ReaderMarkdownParser {
+public enum MarkdownParser {
     public struct EmptyFence: Sendable {
         public init(range: Range<Int>, kind: PresentationIntent.Kind, quoted: Bool) {
             self.range = range
@@ -136,7 +136,7 @@ public enum ReaderMarkdownParser {
         return result
     }
 
-    public static func math(in source: String, parsed: AttributedString) -> ReaderMarkdownMath? {
+    public static func math(in source: String, parsed: AttributedString) -> MarkdownMath? {
         guard source.contains("$") || source.contains(#"\("#) || source.contains(#"\["#) else { return nil }
         let coordinates = SourceCoordinates(source)
         var visible: [Range<Int>] = []
@@ -161,7 +161,7 @@ public enum ReaderMarkdownParser {
             }
             return result
         }
-        let math = ReaderMarkdownMath(source, visible: union(visible), code: union(code))
+        let math = MarkdownMath(source, visible: union(visible), code: union(code))
         return math.formulas.isEmpty ? nil : math
     }
 
@@ -181,7 +181,7 @@ public enum ReaderMarkdownParser {
 
         public init(_ source: String) {
             let bytes = Array(source.utf8)
-            lines = ReaderMarkdownParser.sourceLineStarts(in: bytes)
+            lines = MarkdownParser.sourceLineStarts(in: bytes)
             var offsets: [Int] = []
             offsets.reserveCapacity(bytes.count + 1)
             var offset = 0

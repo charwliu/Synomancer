@@ -50,7 +50,7 @@ struct ReaderRawMarkdownEditor {
             pending?.cancel()
             let layout: NSLayoutManager? = editor.layoutManager
             guard enabled, let layout else { return }
-            let styles = ReaderMarkdownSyntax.spans(in: text).compactMap { span in
+            let styles = MarkdownSyntax.spans(in: text).compactMap { span in
                 Self.markdownColor(span.kind).map { (span.range, $0) }
             }
             Self.apply(styles, layout: layout, resetLength: text.utf16.count)
@@ -75,10 +75,10 @@ struct ReaderRawMarkdownEditor {
             }
         }
 
-        private static func markdownColor(_ kind: ReaderMarkdownSyntax.Kind) -> MarkdownSyntaxColor? {
+        private static func markdownColor(_ kind: MarkdownSyntax.Kind) -> MarkdownSyntaxColor? {
             switch kind {
             case .heading: .systemBlue
-            case .marker: ReaderCodeToken.Kind.comment.foreground
+            case .marker: CodeToken.Kind.comment.foreground
             case .emphasis: .systemPurple
             case .code: .systemTeal
             case .fencedCode: nil

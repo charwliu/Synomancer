@@ -36,7 +36,7 @@ struct ReaderMarkdownPreview: View {
     #if os(iOS)
     private struct TableCellEdit: Identifiable {
         let id = UUID()
-        let table: ReaderMarkdownTable
+        let table: MarkdownTable
         let source: String
         let row: Int
         let column: Int
@@ -75,7 +75,7 @@ struct ReaderMarkdownPreview: View {
     @State private var mermaidImages: [Data: CGImage] = [:]
     @State private var failedMermaid: Set<Data> = []
     @State private var mermaidDark: Bool?
-    @State private var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
+    @State private var codeColors: [CodeSnippet: [CodeToken]] = [:]
     @State private var isEditingProse = false
     @State private var proseProjectionTask: Task<Void, Never>?
     #if os(iOS)
@@ -199,7 +199,7 @@ struct ReaderMarkdownPreview: View {
         MermaidRequest(sources: document.blocks.compactMap(\.mermaid?.source), dark: colorScheme == .dark)
     }
 
-    private var codeSnippets: [ReaderCodeSnippet] {
+    private var codeSnippets: [CodeSnippet] {
         document.blocks.compactMap(\.code?.snippet)
     }
 
@@ -290,7 +290,7 @@ struct ReaderMarkdownPreview: View {
         }
     }
 
-    private func tableCellEditor(for table: ReaderMarkdownTable, source: String) -> ((Int, Int) -> Void)? {
+    private func tableCellEditor(for table: MarkdownTable, source: String) -> ((Int, Int) -> Void)? {
         #if os(iOS)
         return { row, column in
             tableCellEdit = .init(table: table, source: source, row: row, column: column)
@@ -300,7 +300,7 @@ struct ReaderMarkdownPreview: View {
         #endif
     }
 
-    private func changeTable(_ table: ReaderMarkdownTable, _ mutation: ReaderMarkdownTable.Mutation, in source: String) -> Bool {
+    private func changeTable(_ table: MarkdownTable, _ mutation: MarkdownTable.Mutation, in source: String) -> Bool {
         guard let proseEditing, let markdown = table.changed(mutation, in: source) else { return false }
         let updated = parseNote(markdown)
         var caret = table.id
@@ -621,13 +621,13 @@ private struct ReaderMarkdownTextView {
     var prose: Prose? = nil
     var overlayFramesChanged: (([Int: CGRect]) -> Void)? = nil
     var mermaidImages: [Data: CGImage] = [:]
-    var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
+    var codeColors: [CodeSnippet: [CodeToken]] = [:]
     var noteViewport: ReaderNoteViewport? = nil
     var viewportRestoration: ReaderNoteViewport.Restoration? = nil
 
     private var hasOverlays: Bool { document.blocks.contains { $0.table != nil || $0.embed != nil } }
 
-    private func tableSize(_ table: ReaderMarkdownTable) -> CGSize {
+    private func tableSize(_ table: MarkdownTable) -> CGSize {
         CGSize(width: max(1, width - 24), height: ReaderMarkdownTableGrid.height(for: table, bodySize: bodySize))
     }
 
@@ -849,7 +849,7 @@ private struct ReaderMarkdownTextView {
                     result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
                 }
                 if let link = run.link,
-                   ReaderExternalLink.isWebURL(link) || (openAICitation != nil && document.aiCitation(for: run) != nil) {
+                   ExternalLink.isWebURL(link) || (openAICitation != nil && document.aiCitation(for: run) != nil) {
                     result.addAttribute(.link, value: link, range: range)
                 }
                 if let image = run.noteImage {
@@ -937,7 +937,7 @@ private struct ReaderMarkdownTextView {
                                 displayFractions: Bool) -> NSTextAttachment {
         let textFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
         let color = colorScheme == .dark ? PreviewColor.white : PreviewColor.black
-        let fonts = useComputerModern ? ReaderNoteMathFonts.bundled : nil
+        let fonts = useComputerModern ? NoteMathFonts.bundled : nil
         let tokenFont = fonts.map { faces -> EBookMathLayout.TokenFont in
             { text, style, size in faces.font(for: text, style: style, size: size, bold: bold) }
         }
@@ -1034,7 +1034,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var settings: ReaderMarkdownTextView?
         let passageViewport = ReaderNoteViewport()
         var source: Data?
-        var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
+        var codeColors: [CodeSnippet: [CodeToken]] = [:]
         var sizingContainer: NSTextContainer?
         private var proposed: InputChange?
         private var overlayLayoutPending = false
@@ -1512,7 +1512,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         var settings: ReaderMarkdownTextView?
         let passageViewport = ReaderNoteViewport()
         var source: Data?
-        var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
+        var codeColors: [CodeSnippet: [CodeToken]] = [:]
         private var proposed: InputChange?
         private var viewportBeforeReturn: CGPoint?
         private var pastedLineBreak: NSRange?

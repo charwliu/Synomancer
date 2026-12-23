@@ -169,7 +169,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerWindowIsFullScreen) private var windowIsFullScreen
     @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
-    private var pdfSidebarInsetsChanged: ((ReaderPDFSidebarInsets) -> Void)?
+    private var pdfSidebarInsetsChanged: ((PDFSidebarInsets) -> Void)?
     private var toolbarPosition: ReaderPDFToolbarPosition = .top
     #endif
     @State private var size = CGSize.zero
@@ -246,7 +246,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     #if os(macOS)
-    func reportingPDFSidebarInsets(to report: @escaping (ReaderPDFSidebarInsets) -> Void,
+    func reportingPDFSidebarInsets(to report: @escaping (PDFSidebarInsets) -> Void,
                                    toolbarPosition: ReaderPDFToolbarPosition) -> Self {
         var layout = self
         layout.pdfSidebarInsetsChanged = report

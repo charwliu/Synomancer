@@ -3303,9 +3303,9 @@ struct ReaderLibraryTests {
         precondition(ReaderPDFTranslation.text(for: full) == "The author placed the continuation on another page.\nRead the caption separately.")
         precondition(full.string == original && original?.contains("Archived document") == true)
         let author = (document.page(at: 0)!.string! as NSString).range(of: "author placed").location
-        let taggedParagraph = ReaderPDFTaggedSelection.paragraph(for: full, page: 0, offset: author)!
+        let taggedParagraph = PDFTaggedSelection.paragraph(for: full, page: 0, offset: author)!
         precondition(taggedParagraph.map(\.page) == [0, 1])
-        let narrated = ReaderPDFTaggedSelection.content(for: full, startingAt: (0, author), joining: ReaderTranslationText.append)
+        let narrated = PDFTaggedSelection.content(for: full, startingAt: (0, author), joining: ReaderTranslationText.append)
         precondition(narrated?.text == "author placed the continuation on another page.\nRead the caption separately.")
 
         let partial = PDFSelection(document: document)
@@ -3331,7 +3331,7 @@ struct ReaderLibraryTests {
             objects[7] = invalid
             let damaged = PDFDocument(data: makeClassicPDF(objects))!
             let selection = damaged.selectionForEntireDocument!
-            precondition(ReaderPDFTaggedSelection.text(for: selection, joining: { $1 += $0 }) == nil)
+            precondition(PDFTaggedSelection.text(for: selection, joining: { $1 += $0 }) == nil)
             let fallback = ReaderPDFTranslation.text(for: selection)
             precondition(fallback.contains("Read the caption") && fallback.contains("The author placed the")
                          && fallback.contains("continuation on another page."))
@@ -3374,12 +3374,12 @@ struct ReaderLibraryTests {
         let formDocument = PDFDocument(data: makeClassicPDF(formObjects))!
         let formSelection = formDocument.selectionForEntireDocument!
         let formText = "The author watched boats enter the harbour.\nRead the caption separately."
-        precondition(ReaderPDFTaggedSelection.text(for: formSelection, joining: ReaderTranslationText.append) == formText)
+        precondition(PDFTaggedSelection.text(for: formSelection, joining: ReaderTranslationText.append) == formText)
         precondition(ReaderPDFTranslation.text(for: formSelection) == formText)
         let formPage = formDocument.page(at: 0)!
         let formSource = formPage.string! as NSString
         let formOffset = formSource.range(of: "author watched").location
-        let formParagraph = ReaderPDFTaggedSelection.paragraph(for: formSelection, page: 0, offset: formOffset)
+        let formParagraph = PDFTaggedSelection.paragraph(for: formSelection, page: 0, offset: formOffset)
         precondition(formParagraph?.map {
             formSource.substring(with: NSRange($0.range)).trimmingCharacters(in: .whitespacesAndNewlines)
         } == ["The author watched", "boats enter", "the harbour."])
@@ -3421,7 +3421,7 @@ struct ReaderLibraryTests {
         formObjects[6] = formOrder.replacingOccurrences(of: "/Stm 12 0 R", with: "/Stm 13 0 R")
         let unresolvedDocument = PDFDocument(data: makeClassicPDF(formObjects))!
         let unresolved = unresolvedDocument.selectionForEntireDocument!
-        precondition(ReaderPDFTaggedSelection.text(for: unresolved, joining: ReaderTranslationText.append) == nil)
+        precondition(PDFTaggedSelection.text(for: unresolved, joining: ReaderTranslationText.append) == nil)
         precondition(ReaderPDFTranslation.text(for: unresolved).contains("The author watched"))
         print("Tagged PDF followed nested Form XObjects, inherited form tags and distinct stream-local MCIDs through excerpt and citation recovery")
 
@@ -3854,8 +3854,8 @@ struct ReaderLibraryTests {
         for cover in [false, true] {
             view.displaysAsBook = cover
             view.configureReadingLayout(.twoUpContinuous)
-            let stops = ReaderPDFPageStops(pageCount: document.pageCount, spread: true, cover: cover)
-            for fit in [ReaderPDFFitMode.width, .page] {
+            let stops = PDFPageStops(pageCount: document.pageCount, spread: true, cover: cover)
+            for fit in [PDFFitMode.width, .page] {
                 view.go(toReaderPage: document.page(at: fit == .width ? 0 : 4)!)
                 view.fit(fit)
                 view.layoutSubtreeIfNeeded()
@@ -4118,7 +4118,7 @@ struct ReaderLibraryTests {
         }
         precondition(synchronous && view.pageBuffer.mountedTiles.isEmpty && !view.defersReadingPosition)
         let buffer = view.pageBuffer
-        func layers() -> [ReaderPDFPageBuffer.Tile] { buffer.mountedTiles }
+        func layers() -> [PDFPageBuffer.Tile] { buffer.mountedTiles }
         let first = document.page(at: 0)!
         let next = document.page(at: 1)!
         await buffer.prepare(first, in: view, viewport: nil)
@@ -4245,7 +4245,7 @@ struct ReaderLibraryTests {
 
         view.observePositionScroll(true)
         defer { view.observePositionScroll(false) }
-        for fit in [ReaderPDFFitMode.width, .page] {
+        for fit in [PDFFitMode.width, .page] {
             view.go(toReaderPage: document.page(at: 0)!)
             view.fit(fit)
             try await Task.sleep(for: .milliseconds(90))
@@ -4302,14 +4302,14 @@ struct ReaderLibraryTests {
 
     private static func checkPDFSidebarPlacement() {
         let narrow = CGRect(x: 350, y: 0, width: 300, height: 600)
-        let both = ReaderPDFSidebarInsets(leading: 290, trailing: 290)
-        var placement = ReaderPDFSidebarPlacement()
+        let both = PDFSidebarInsets(leading: 290, trailing: 290)
+        var placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: narrow, insets: both)
         precondition(placement.offset == 0)
         placement.update(viewportWidth: 1_000, page: narrow, insets: .init())
         precondition(placement.offset == 0)
 
-        let twoPanels = ReaderPDFSidebarInsets(leading: 354, trailing: 256)
+        let twoPanels = PDFSidebarInsets(leading: 354, trailing: 256)
         let screenshotPage = CGRect(x: 354, y: 0, width: 806, height: 1_140)
         placement.update(viewportWidth: 1_737, page: screenshotPage, insets: twoPanels, centering: true)
         let leftGap = screenshotPage.minX + placement.offset - twoPanels.leading
@@ -4317,7 +4317,7 @@ struct ReaderLibraryTests {
         precondition(leftGap == rightGap && leftGap > 0, "Zoom must leave equal gaps between unequal sidebars")
 
         let page = CGRect(x: 250, y: 0, width: 500, height: 600)
-        placement = ReaderPDFSidebarPlacement()
+        placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: page, insets: .init())
         placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 200))
         precondition(placement.offset == 100, "Opening the first sidebar must center the PDF in the remaining area")
@@ -4338,7 +4338,7 @@ struct ReaderLibraryTests {
         precondition(relaidPage.midX + placement.offset == 500,
                      "A new zoom without sidebars must center in the full viewport")
 
-        placement = ReaderPDFSidebarPlacement()
+        placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: page, insets: .init(leading: 300))
         precondition(placement.offset == 150, "Centering in the available region must avoid the sidebar")
         placement.update(viewportWidth: 1_000, page: page, insets: .init())
@@ -4348,7 +4348,7 @@ struct ReaderLibraryTests {
         placement.update(viewportWidth: 1_000, page: page, insets: .init())
         precondition(placement.offset == 150, "Removing an overlapping sidebar must restore the previous center")
 
-        placement = ReaderPDFSidebarPlacement()
+        placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: page, insets: .init(trailing: 300))
         precondition(placement.offset == -150)
         placement.update(viewportWidth: 1_000, page: page, insets: .init(trailing: 600))
@@ -4356,13 +4356,13 @@ struct ReaderLibraryTests {
         placement.update(viewportWidth: 1_000, page: page, insets: .init())
         precondition(page.minX + placement.offset == 8, "Closing the right sidebar must retain left alignment")
 
-        placement = ReaderPDFSidebarPlacement()
+        placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: page, insets: .init(trailing: 200))
         precondition(placement.offset == -100, "The first right sidebar must center the PDF in the remaining area")
         placement.update(viewportWidth: 1_000, page: page, insets: .init())
         precondition(placement.offset == -100, "Closing the right sidebar must retain its center")
 
-        placement = ReaderPDFSidebarPlacement()
+        placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: narrow, insets: .init(leading: 200), scrollbarWidth: 28)
         placement.update(viewportWidth: 1_000, page: narrow, insets: .init(leading: 200, trailing: 150), scrollbarWidth: 28)
         precondition(narrow.midX + placement.offset == 511, "Opening the right sidebar must center even an unobstructed page")
@@ -4374,14 +4374,14 @@ struct ReaderLibraryTests {
         precondition(page.minX + placement.offset == 208, "Closing the right sidebar must retain left alignment with both sidebars")
 
         let wide = CGRect(x: -100, y: 0, width: 1_200, height: 600)
-        placement = ReaderPDFSidebarPlacement()
+        placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: wide, insets: .init(leading: 300))
         precondition(placement.offset == 0, "A viewport filled at high zoom should stay at its current scroll position")
         placement.update(viewportWidth: 1_000, page: wide, insets: .init())
         precondition(placement.offset == 0, "Restore the original scroll position for a zoomed page")
 
-        let leadingSidebar = ReaderPDFSidebarInsets(leading: 600)
-        placement = ReaderPDFSidebarPlacement()
+        let leadingSidebar = PDFSidebarInsets(leading: 600)
+        placement = PDFSidebarPlacement()
         placement.update(viewportWidth: 1_000, page: page, insets: leadingSidebar, scrollbarWidth: 28)
         precondition(page.maxX + placement.offset == 972, "A right-aligned page must stop before the scrollbar")
         placement.update(viewportWidth: 1_000, page: wide, insets: leadingSidebar, scrollbarWidth: 28)
@@ -4494,7 +4494,7 @@ struct ReaderLibraryTests {
         precondition(view.fitMode == .width)
         view.restoreReadingZoom(for: book.generation, defaults: defaults)
         precondition(view.fitMode == nil && abs(view.scaleFactor - 2.5) < 0.01)
-        for mode in [ReaderPDFFitMode.page, .width] {
+        for mode in [PDFFitMode.page, .width] {
             view.fit(mode)
             view.saveReadingZoom(for: book.generation, defaults: defaults)
             view.setReadingZoom(1.2)
@@ -4546,7 +4546,7 @@ struct ReaderLibraryTests {
             checkAnchor()
         }
 
-        let sidebar = ReaderPDFSidebarInsets(leading: 200)
+        let sidebar = PDFSidebarInsets(leading: 200)
         view.updateReadingSidebar(sidebar, offset: 0)
         let openCenter = CGPoint(x: center.x + 100, y: center.y)
         let sidebarAnchor = view.convert(openCenter, to: page)
@@ -4672,7 +4672,7 @@ struct ReaderLibraryTests {
             checkAnchor()
         }
 
-        for fit in [ReaderPDFFitMode.width, .page] {
+        for fit in [PDFFitMode.width, .page] {
             view.fit(fit)
             view.layoutSubtreeIfNeeded()
             let fitted = view.scaleFactor
@@ -4748,7 +4748,7 @@ struct ReaderLibraryTests {
             for _ in 0..<100 where view.isRestoringReadingPage { try await Task.sleep(for: .milliseconds(20)) }
         }
 
-        for fit in [ReaderPDFFitMode.width, .page] {
+        for fit in [PDFFitMode.width, .page] {
             view.cancelReadingRestore()
             window.setContentSize(frame.size)
             view.layoutSubtreeIfNeeded()
@@ -4878,9 +4878,9 @@ struct ReaderLibraryTests {
         view.layoutDocumentView()
         precondition(!view.hasReachedReadingEnd)
 
-        let increasing = ReaderPDFScrollAxis(start: -10, end: 100_000, viewport: 360)
+        let increasing = PDFScrollAxis(start: -10, end: 100_000, viewport: 360)
         precondition(!increasing.isAtEnd(99_997) && increasing.isAtEnd(99_999.5) && increasing.isAtEnd(100_025))
-        let decreasing = ReaderPDFScrollAxis(start: 1_000, end: 0, viewport: 360)
+        let decreasing = PDFScrollAxis(start: 1_000, end: 0, viewport: 360)
         precondition(!decreasing.isAtEnd(2) && decreasing.isAtEnd(0.5) && decreasing.isAtEnd(-15))
         print("PDF completion required an actually visible final page or the continuous scroll end")
     }
@@ -5291,35 +5291,35 @@ struct ReaderLibraryTests {
 
         let viewport = CGSize(width: 800, height: 640)
         let tallRow = CGSize(width: 500, height: 800)
-        precondition(ReaderPDFFitMode.width.factor(current: 1, row: tallRow, viewport: viewport) == 1.6)
-        precondition(ReaderPDFFitMode.page.factor(current: 1, row: tallRow, viewport: viewport) == 0.8)
+        precondition(PDFFitMode.width.factor(current: 1, row: tallRow, viewport: viewport) == 1.6)
+        precondition(PDFFitMode.page.factor(current: 1, row: tallRow, viewport: viewport) == 0.8)
         let wideSpread = CGSize(width: 1_600, height: 400)
-        precondition(ReaderPDFFitMode.page.factor(current: 2, row: wideSpread, viewport: viewport) == 1)
-        precondition(ReaderPDFFitMode.width.factor(current: 1, row: .zero, viewport: viewport) == nil)
+        precondition(PDFFitMode.page.factor(current: 2, row: wideSpread, viewport: viewport) == 1)
+        precondition(PDFFitMode.width.factor(current: 1, row: .zero, viewport: viewport) == nil)
 
-        let single = ReaderPDFPageStops(pageCount: 7, spread: false, cover: false)
+        let single = PDFPageStops(pageCount: 7, spread: false, cover: false)
         precondition(single.pages(at: 0.5) == 3...3 && single.pages(at: 1) == 6...6)
-        let double = ReaderPDFPageStops(pageCount: 7, spread: true, cover: false)
+        let double = PDFPageStops(pageCount: 7, spread: true, cover: false)
         precondition(double.count == 4 && double.pages(containing: 3) == 2...3 && double.pages(at: 1) == 6...6)
         precondition(double.nextPage(from: 3, forward: true) == 4 && double.nextPage(from: 6, forward: true) == nil)
-        let book = ReaderPDFPageStops(pageCount: 8, spread: true, cover: true)
+        let book = PDFPageStops(pageCount: 8, spread: true, cover: true)
         precondition(book.pages(at: 0) == 0...0 && book.pages(containing: 4) == 3...4)
         precondition(book.pages(at: book.fraction(for: 4)) == 3...4 && book.pages(at: 1) == 7...7)
         precondition(book.pages(at: .nan) == nil)
         for position: CGFloat in [29.388, 29.626, 29.363, -0.26] {
-            let axis = ReaderPDFScrollAxis(start: position, end: position, viewport: 1024)
+            let axis = PDFScrollAxis(start: position, end: position, viewport: 1024)
             let landing = axis.constrainedPixel(position, scale: 2)
             precondition(landing * 2 == (landing * 2).rounded())
             precondition(axis.constrainedPixel(landing, scale: 2) == landing,
                          "The follow-up PDF layout must not undo the pixel-aligned turn")
         }
-        let oriented = ReaderPDFScrollAxis(start: 1000, end: 0, viewport: 250)
+        let oriented = PDFScrollAxis(start: 1000, end: 0, viewport: 250)
         precondition(oriented.visibleFraction == 0.2 && oriented.position(from: 250) == 0.75)
         precondition(oriented.offset(at: 0.25) == 750 && oriented.position(from: 1050) == 0)
-        let inset = ReaderPDFScrollAxis(start: -12, end: 888, viewport: 300)
+        let inset = PDFScrollAxis(start: -12, end: 888, viewport: 300)
         precondition(inset.offset(at: 0.5) == 438 && inset.position(from: 888) == 1)
-        precondition(ReaderPDFScrollAxis(start: 0, end: 0, viewport: 300).offset(at: 1) == nil)
-        let track = ReaderPDFPositionTrack(height: 400, visibleFraction: 0.25)
+        precondition(PDFScrollAxis(start: 0, end: 0, viewport: 300).offset(at: 1) == nil)
+        let track = PDFPositionTrack(height: 400, visibleFraction: 0.25)
         let grab = track.grab(at: 164, fraction: 0.5)
         precondition(track.thumb == 100 && grab == 14 && track.fraction(at: 164, grabOffset: grab) == 0.5)
         precondition(track.fraction(at: 550, grabOffset: grab) == 1 && track.grab(at: 20, fraction: 0.5) == 50)
@@ -9652,11 +9652,11 @@ struct ReaderLibraryTests {
         let multiple = ReaderStickyTextController.display("**第一行**\n**第二行**")
         precondition(ReaderStickyTextController.encode(multiple) == "**第一行**\n**第二行**")
         let lines = "• 你好🌏\n  • 世界"
-        let numbered = try expect(ReaderMarkdownFormatting.numbers.apply(to: lines, selections: [NSRange(lines.startIndex..., in: lines)]))
+        let numbered = try expect(MarkdownFormatting.numbers.apply(to: lines, selections: [NSRange(lines.startIndex..., in: lines)]))
         precondition(numbered.source == "1. 你好🌏\n  2. 世界")
-        let bullets = try expect(ReaderMarkdownFormatting.bullets.apply(to: numbered.source, selections: numbered.selections))
+        let bullets = try expect(MarkdownFormatting.bullets.apply(to: numbered.source, selections: numbered.selections))
         precondition(bullets.source == "- 你好🌏\n  - 世界")
-        let plain = try expect(ReaderMarkdownFormatting.bullets.apply(to: bullets.source, selections: bullets.selections))
+        let plain = try expect(MarkdownFormatting.bullets.apply(to: bullets.source, selections: bullets.selections))
         precondition(plain.source == "你好🌏\n  世界")
         print("Sticky note preserved marked Chinese input across refreshes and committed only the candidate")
     }
@@ -13583,8 +13583,8 @@ struct ReaderLibraryTests {
         ].joined(separator: "\r\n")
         let bytes = Data(source.utf8)
         let text = source as NSString
-        let spans = ReaderMarkdownSyntax.spans(in: source)
-        func tokens(_ kind: ReaderMarkdownSyntax.Kind) -> [String] {
+        let spans = MarkdownSyntax.spans(in: source)
+        func tokens(_ kind: MarkdownSyntax.Kind) -> [String] {
             spans.filter { $0.kind == kind }.map { text.substring(with: $0.range) }
         }
         precondition(tokens(.heading) == ["# 中文 **标题**", "# 结束"])
@@ -13631,10 +13631,10 @@ struct ReaderLibraryTests {
         precondition(document.source.utf8.elementsEqual(note.utf8))
 
         let extra = [
-            ReaderCodeSnippet(language: "rust", source: Data("fn run() { let token = 11; }".utf8)),
-            ReaderCodeSnippet(language: "typescript", source: Data("const x: number = 12".utf8)),
-            ReaderCodeSnippet(language: "cpp", source: Data("int x = 13;".utf8)),
-            ReaderCodeSnippet(language: "json", source: Data(#"{"count": 14}"#.utf8)),
+            CodeSnippet(language: "rust", source: Data("fn run() { let token = 11; }".utf8)),
+            CodeSnippet(language: "typescript", source: Data("const x: number = 12".utf8)),
+            CodeSnippet(language: "cpp", source: Data("int x = 13;".utf8)),
+            CodeSnippet(language: "json", source: Data(#"{"count": 14}"#.utf8)),
         ]
         let extraColors = await highlighter.colors(for: extra)
         precondition(extra.allSatisfy { extraColors[$0]?.contains { $0.kind == .number } == true })
@@ -13961,7 +13961,7 @@ struct ReaderLibraryTests {
             "开始", "", "| **名称** | 数字 | 字面值 |", "| :--- | ---: | :---: |",
             #"| 甲\|乙 | | 三 | ignored |"#, "| 少一格 |", "| | | |", "", "尾声"
         ].joined(separator: "\r\n")
-        func model(_ source: String) -> (ReaderMarkdownDocument, ReaderMarkdownTable) {
+        func model(_ source: String) -> (ReaderMarkdownDocument, MarkdownTable) {
             let document = ReaderMarkdownDocument(source, inlineTables: true)
             let tables = document.blocks.compactMap(\.table)
             precondition(tables.count == 1, source)
@@ -13972,7 +13972,7 @@ struct ReaderLibraryTests {
         precondition(table.alignments == [.left, .right, .center])
         precondition(table.cellSource(row: 0, column: 0, in: original) == "**名称**")
         precondition(table.cellSource(row: 1, column: 0, in: original) == #"甲\|乙"#)
-        precondition(String(ReaderMarkdownTable.displayCell(#"`a\|b`"#).characters) == "a|b")
+        precondition(String(MarkdownTable.displayCell(#"`a\|b`"#).characters) == "a|b")
         precondition(document.text == "开始\n\u{FFFC}\n尾声")
         precondition(document.copyWithFormulas(in: NSRange(location: 3, length: 1))?.contains("甲|乙\t\t三") == true)
         let reveal = document.revealingProse(at: 0)
@@ -14120,34 +14120,34 @@ struct ReaderLibraryTests {
         let source = "甲 👀\r\n  second\r\n\r\nlast"
         let text = source as NSString
         let firstLines = NSRange(location: 0, length: text.range(of: "last").location)
-        let bold = ReaderMarkdownFormatting.bold.apply(to: source,
+        let bold = MarkdownFormatting.bold.apply(to: source,
             selections: [text.range(of: "甲 👀"), text.range(of: "second")])!
         precondition(bold.source.utf8.elementsEqual("**甲 👀**\r\n  **second**\r\n\r\nlast".utf8))
-        precondition(ReaderMarkdownFormatting.bold.apply(to: bold.source, selections: bold.selections)?
+        precondition(MarkdownFormatting.bold.apply(to: bold.source, selections: bold.selections)?
             .source.utf8.elementsEqual(source.utf8) == true)
-        let italic = ReaderMarkdownFormatting.italic.apply(to: source, selections: [firstLines])!
+        let italic = MarkdownFormatting.italic.apply(to: source, selections: [firstLines])!
         precondition(italic.source.utf8.elementsEqual("*甲 👀*\r\n  *second*\r\n\r\nlast".utf8))
 
-        let checklist = ReaderMarkdownFormatting.checklist.apply(to: source, selections: [firstLines])!
+        let checklist = MarkdownFormatting.checklist.apply(to: source, selections: [firstLines])!
         precondition(checklist.source.utf8.elementsEqual("- [ ] 甲 👀\r\n  - [ ] second\r\n\r\nlast".utf8))
-        precondition(ReaderMarkdownFormatting.checklist.apply(to: checklist.source, selections: checklist.selections)?
+        precondition(MarkdownFormatting.checklist.apply(to: checklist.source, selections: checklist.selections)?
             .source.utf8.elementsEqual(source.utf8) == true)
-        let numbered = ReaderMarkdownFormatting.numbers.apply(to: checklist.source, selections: checklist.selections)!
+        let numbered = MarkdownFormatting.numbers.apply(to: checklist.source, selections: checklist.selections)!
         precondition(numbered.source.utf8.elementsEqual("1. 甲 👀\r\n  2. second\r\n\r\nlast".utf8))
         let quoted = "> 1. 你好\r\n> 2. 再见"
-        let bullets = ReaderMarkdownFormatting.bullets.apply(to: quoted,
+        let bullets = MarkdownFormatting.bullets.apply(to: quoted,
             selections: [NSRange(location: 0, length: quoted.utf16.count)])!
         precondition(bullets.source.utf8.elementsEqual("> - 你好\r\n> - 再见".utf8))
-        let blank = ReaderMarkdownFormatting.numbers.apply(to: "x\r\n", selections: [NSRange(location: 3, length: 0)])!
+        let blank = MarkdownFormatting.numbers.apply(to: "x\r\n", selections: [NSRange(location: 3, length: 0)])!
         precondition(blank.source == "x\r\n1. " && blank.selections == [NSRange(location: 6, length: 0)])
 
         let label = "附[录] e\u{0301}"
         let selected = NSRange(location: 0, length: label.utf16.count)
         let url = URL(string: "https://example.org/book_(2)")!
-        let link = ReaderMarkdownFormatting.link(url).apply(to: label, selections: [selected])!
+        let link = MarkdownFormatting.link(url).apply(to: label, selections: [selected])!
         precondition(link.source.utf8.elementsEqual("[附\\[录\\] e\u{0301}](<https://example.org/book_(2)>)".utf8))
         precondition(ReaderMarkdownDocument(link.source).blocks.flatMap(\.runs).first?.link == url)
-        precondition(ReaderMarkdownFormatting.link(URL(string: "file:///tmp/sample")!)
+        precondition(MarkdownFormatting.link(URL(string: "file:///tmp/sample")!)
             .apply(to: label, selections: [selected]) == nil)
         print("Markdown formatting respects UTF-16 selections, CRLF, list indentation, safe URLs and exact source bytes")
     }
@@ -14656,7 +14656,7 @@ struct ReaderLibraryTests {
         precondition(listPreview.text.contains("代码 $$x$$ 和转义 $$y$$。"))
         let firstFormula = listPreview.editableBlock(at: listFormulas[0].range.lowerBound)
         precondition(firstFormula?.text(in: sample) == #"$$\frac{1}{6}$$"#)
-        let syntaxFormulas = ReaderMarkdownSyntax.spans(in: sample).filter { $0.kind == .formula }
+        let syntaxFormulas = MarkdownSyntax.spans(in: sample).filter { $0.kind == .formula }
         precondition(syntaxFormulas.map { (sample as NSString).substring(with: $0.range) }
                      == [#"$$\frac{1}{6}$$"#, #"$$\frac{1}{12}$$"#, #"$$\frac{1}{7}$$"#, displayOnOneLine])
 
@@ -14692,8 +14692,8 @@ struct ReaderLibraryTests {
         ], "\(rendered.map { $0.formula!.expression!.linearText })")
         precondition(rendered.filter { $0.formula!.display }.count == 2)
         precondition(formulaRuns.contains { $0.formula?.source == #"$\unknown{x}$"# && $0.formula?.expression == nil })
-        precondition(ReaderLaTeXMath.expression(#"\frac{x}"#, display: false) == nil)
-        precondition(ReaderLaTeXMath.expression(String(repeating: "{", count: 80) + "x" + String(repeating: "}", count: 80),
+        precondition(LaTeXMath.expression(#"\frac{x}"#, display: false) == nil)
+        precondition(LaTeXMath.expression(String(repeating: "{", count: 80) + "x" + String(repeating: "}", count: 80),
                                                 display: false) == nil)
         precondition(document.source.utf8.elementsEqual(markdown.utf8))
         precondition(document.text.contains(#"$5 涨到 $10，转义 $20"#) && document.text.contains("$c$") && document.text.contains("$z$")
@@ -14732,7 +14732,7 @@ struct ReaderLibraryTests {
         let fractions = document.blocks.flatMap(\.runs).compactMap(\.formula)
         precondition(fractions.map(\.display) == [false, false, false, false, true, true])
         precondition(fractions.compactMap { $0.expression?.linearText } == Array(repeating: "(1)/(2)", count: 6))
-        let fonts = ReaderNoteMathFonts.bundled
+        let fonts = NoteMathFonts.bundled
         let baseFont = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
         let ink = CGColor(gray: 0, alpha: 1)
         let layouts = fractions.map { formula in
@@ -14756,7 +14756,7 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkBundledNoteMathFonts() {
-        let fonts = ReaderNoteMathFonts.bundled
+        let fonts = NoteMathFonts.bundled
         let size: CGFloat = 20
         func name(_ text: String, style: EBookMathExpression.TokenStyle, bold: Bool = false) -> String? {
             fonts.font(for: text, style: style, size: size, bold: bold).map { CTFontCopyPostScriptName($0) as String }
@@ -14768,7 +14768,7 @@ struct ReaderLibraryTests {
         precondition(name("∑∫≠∉", style: .operation) == "LatinModernMath-Regular")
         precondition(name("中文", style: .text) == nil)
 
-        let formula = ReaderLaTeXMath.expression(#"\frac{x+\alpha}{2}+\sum_{i=1}^{n}\mathbf{v}"#, display: true)!
+        let formula = LaTeXMath.expression(#"\frac{x+\alpha}{2}+\sum_{i=1}^{n}\mathbf{v}"#, display: true)!
         let bitmap = FormulaBitmap.make(size: CGSize(width: 280, height: 120))
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
         bitmap.fill(CGRect(x: 0, y: 0, width: 280, height: 120))

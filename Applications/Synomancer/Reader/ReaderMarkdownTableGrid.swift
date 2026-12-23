@@ -7,14 +7,14 @@ struct ReaderMarkdownTableGrid: View {
         let column: Int
     }
 
-    let table: ReaderMarkdownTable
+    let table: MarkdownTable
     let source: String
     let bodySize: CGFloat
-    let citationCells: [NSRange: ReaderMarkdownTable.CitationCell]
+    let citationCells: [NSRange: MarkdownTable.CitationCell]
     let openCitation: (ReaderAINoteInlineCitations.Link) -> Void
     var allowsEdits = true
     var editCell: ((Int, Int) -> Void)? = nil
-    let change: (ReaderMarkdownTable.Mutation) -> Bool
+    let change: (MarkdownTable.Mutation) -> Bool
 
     @State private var selected = Cell(row: 0, column: 0)
     @State private var editing: Cell?
@@ -23,7 +23,7 @@ struct ReaderMarkdownTableGrid: View {
 
     static func rowHeight(for bodySize: CGFloat) -> CGFloat { ceil(max(38, bodySize * 1.85)) }
 
-    static func height(for table: ReaderMarkdownTable, bodySize: CGFloat) -> CGFloat {
+    static func height(for table: MarkdownTable, bodySize: CGFloat) -> CGFloat {
         rowHeight(for: bodySize) * CGFloat(table.rows.count + 1)
     }
 
@@ -134,7 +134,7 @@ struct ReaderMarkdownTableGrid: View {
             Button {
                 beginEditing(cell)
             } label: {
-                Text(ReaderMarkdownTable.displayCell(cellText(cell)))
+                Text(MarkdownTable.displayCell(cellText(cell)))
                     .font(cellFont(cell))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(cell.column))
@@ -144,7 +144,7 @@ struct ReaderMarkdownTableGrid: View {
             .buttonStyle(.plain)
             .disabled(!allowsEdits)
             .background(selected == cell ? Color.accentColor.opacity(0.08) : .clear)
-            .accessibilityLabel(cellText(cell).isEmpty ? Text("Empty Cell") : Text(ReaderMarkdownTable.displayCell(cellText(cell))))
+            .accessibilityLabel(cellText(cell).isEmpty ? Text("Empty Cell") : Text(MarkdownTable.displayCell(cellText(cell))))
             .accessibilityIdentifier("MarkdownTableCell-\(cell.row)-\(cell.column)")
         }
     }
@@ -176,11 +176,11 @@ struct ReaderMarkdownTableGrid: View {
         if value != cellText(cell) { _ = change(.cell(row: cell.row, column: cell.column, value: value)) }
     }
 
-    private func apply(_ mutation: ReaderMarkdownTable.Mutation) { _ = change(mutation) }
+    private func apply(_ mutation: MarkdownTable.Mutation) { _ = change(mutation) }
 
     private func cellText(_ cell: Cell) -> String { table.cellSource(row: cell.row, column: cell.column, in: source) }
 
-    private func citationCell(_ cell: Cell) -> ReaderMarkdownTable.CitationCell? {
+    private func citationCell(_ cell: Cell) -> MarkdownTable.CitationCell? {
         let contents = table.rows[cell.row].contents
         guard contents.indices.contains(cell.column) else { return nil }
         return citationCells[contents[cell.column]]
@@ -205,7 +205,7 @@ struct ReaderMarkdownTableGrid: View {
             let widest = table.rows.indices.map { row in
                 let cell = Cell(row: row, column: column)
                 let citation = citationCell(cell)
-                let display = citation?.text ?? ReaderMarkdownTable.displayCell(cellText(cell))
+                let display = citation?.text ?? MarkdownTable.displayCell(cellText(cell))
                 let line = CTLineCreateWithAttributedString(
                     NSAttributedString(string: String(display.characters), attributes: [fontKey: font])
                 )

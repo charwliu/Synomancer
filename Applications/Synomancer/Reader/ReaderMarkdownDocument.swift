@@ -21,7 +21,7 @@ struct ReaderMarkdownDocument {
         let exact: Bool
         let style: InlinePresentationIntent
         let link: URL?
-        let formula: ReaderMarkdownMath.Formula?
+        let formula: MarkdownMath.Formula?
         let noteImage: ReaderNoteAttachmentReference?
     }
 
@@ -32,9 +32,9 @@ struct ReaderMarkdownDocument {
         let quoted: Bool
         let task: TaskMarker?
         let runs: [Run]
-        var table: ReaderMarkdownTable? = nil
+        var table: MarkdownTable? = nil
         var mermaid: Mermaid? = nil
-        var code: ReaderMarkdownCode? = nil
+        var code: MarkdownCode? = nil
         var embed: ReaderNoteEmbed? = nil
     }
 
@@ -44,8 +44,8 @@ struct ReaderMarkdownDocument {
         let rendered: Bool
     }
 
-    private typealias EmptyFence = ReaderMarkdownParser.EmptyFence
-    private typealias SourceCoordinates = ReaderMarkdownParser.SourceCoordinates
+    private typealias EmptyFence = MarkdownParser.EmptyFence
+    private typealias SourceCoordinates = MarkdownParser.SourceCoordinates
 
     struct EditableBlock: Equatable {
         enum Kind: Equatable { case formula, code, diagram, embed }
@@ -72,9 +72,9 @@ struct ReaderMarkdownDocument {
 
     init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false, inlineEmbeds: Bool = false,
          renderedMermaid: Set<Data>? = nil, aiCitationRevision: ReaderNoteRevision? = nil) {
-        let original = ReaderMarkdownParser.parseNote(source)
-        let math = ReaderMarkdownParser.math(in: source, parsed: original)
-        let parsed = math.map { ReaderMarkdownParser.parseNote($0.projected) } ?? original
+        let original = MarkdownParser.parseNote(source)
+        let math = MarkdownParser.math(in: source, parsed: original)
+        let parsed = math.map { MarkdownParser.parseNote($0.projected) } ?? original
         var builder = Builder(source: source, math: math)
         for run in parsed.runs {
             let noteImage = inlineNoteImages ? run.imageURL.flatMap { ReaderNoteAttachmentReference(url: $0, isImage: true) } : nil
@@ -88,7 +88,7 @@ struct ReaderMarkdownDocument {
                 .projectingAICitations(from: revision)
         } else { nil }
         let prose = (citedProse?.text ?? builder.text, citedProse?.blocks ?? builder.blocks)
-        let tables = inlineTables ? ReaderMarkdownTable.recognized(in: source, parsed: original) : []
+        let tables = inlineTables ? MarkdownTable.recognized(in: source, parsed: original) : []
         var projection = tables.isEmpty ? prose : Self.projectTables(tables, from: prose.0, blocks: prose.1)
         if let renderedMermaid {
             projection = Self.projectCodeBlocks(in: source, from: projection.0, blocks: projection.1, rendered: renderedMermaid)
@@ -255,7 +255,7 @@ struct ReaderMarkdownDocument {
         return (text, blocks)
     }
 
-    private static func projectTables(_ tables: [ReaderMarkdownTable], from text: String,
+    private static func projectTables(_ tables: [MarkdownTable], from text: String,
                                       blocks: [Block]) -> (String, [Block]) {
         let display = text as NSString
         var projected = ""
@@ -265,7 +265,7 @@ struct ReaderMarkdownDocument {
         func separator() {
             if !result.isEmpty { projected += "\n"; offset += 1 }
         }
-        func appendTable(_ table: ReaderMarkdownTable) {
+        func appendTable(_ table: MarkdownTable) {
             guard consumed.insert(table.id).inserted else { return }
             separator()
             let span = offset..<(offset + 1)
@@ -306,17 +306,17 @@ struct ReaderMarkdownDocument {
                                           rendered: Set<Data>) -> (String, [Block]) {
         let display = text as NSString
         let raw = source as NSString
-        var omitted = ReaderMarkdownParser.emptyFences(in: raw, occupied: blocks.flatMap(\.runs).compactMap(\.sourceRange))[...]
+        var omitted = MarkdownParser.emptyFences(in: raw, occupied: blocks.flatMap(\.runs).compactMap(\.sourceRange))[...]
         var annotated = blocks
         var blankBlocks: [Int: EmptyFence] = [:]
         for index in annotated.indices {
             let block = annotated[index]
             guard let edit = editableCode(block, in: source), let fenced = edit.text(in: source) else { continue }
             let body = display.substring(with: NSRange(block.range))
-            if body.allSatisfy(\.isWhitespace), ReaderMarkdownParser.openingFence(in: fenced) != nil {
+            if body.allSatisfy(\.isWhitespace), MarkdownParser.openingFence(in: fenced) != nil {
                 blankBlocks[index] = EmptyFence(range: edit.sourceRange.location..<NSMaxRange(edit.sourceRange),
                                                 kind: block.kind, quoted: block.quoted)
-            } else if edit.kind == .diagram, ReaderMarkdownParser.isClosedFence(fenced) {
+            } else if edit.kind == .diagram, MarkdownParser.isClosedFence(fenced) {
                 let bytes = Data(body.utf8)
                 annotated[index].mermaid = Mermaid(source: bytes, edit: edit, rendered: rendered.contains(bytes))
             }
@@ -558,7 +558,7 @@ struct ReaderMarkdownDocument {
                 output += string.substring(with: NSRange(offset..<block.range.lowerBound))
                 output += table.rows.indices.map { row in
                     (0..<table.columns).map { column in
-                        String(ReaderMarkdownTable.displayCell(table.cellSource(row: row, column: column, in: source)).characters)
+                        String(MarkdownTable.displayCell(table.cellSource(row: row, column: column, in: source)).characters)
                     }.joined(separator: "\t")
                 }.joined(separator: "\n")
                 offset = block.range.upperBound
@@ -616,7 +616,7 @@ struct ReaderMarkdownDocument {
         private static let listMarker = try! NSRegularExpression(pattern: #"^[\t >]*(?:[-+*]|[0-9]{1,9}[.)])[\t ]+$"#)
         let source: NSString
         let coordinates: SourceCoordinates
-        let math: ReaderMarkdownMath?
+        let math: MarkdownMath?
         var text = ""
         var blocks: [Block] = []
         private var offset = 0
@@ -627,10 +627,10 @@ struct ReaderMarkdownDocument {
         private var quoted = false
         private var task: TaskMarker?
         private var runs: [Run] = []
-        private var code: ReaderMarkdownCode?
+        private var code: MarkdownCode?
         private var afterHTMLLineBreak = false
 
-        init(source: String, math: ReaderMarkdownMath?) {
+        init(source: String, math: MarkdownMath?) {
             self.source = source as NSString
             self.math = math
             self.coordinates = SourceCoordinates(math?.projected ?? source)
@@ -653,7 +653,7 @@ struct ReaderMarkdownDocument {
             let isRule = intent.kind == .thematicBreak
             var value = isRule || noteImage != nil ? "\u{FFFC}" : (style.contains(.softBreak) ? "\n" : raw)
             var projected = position.flatMap { coordinates.range(for: $0) }
-            if !style.intersection([.inlineHTML, .blockHTML]).isEmpty, ReaderMarkdownParser.isHTMLLineBreak(raw) {
+            if !style.intersection([.inlineHTML, .blockHTML]).isEmpty, MarkdownParser.isHTMLLineBreak(raw) {
                 if style.contains(.blockHTML) {
                     finishBlock()
                     if !blocks.isEmpty { appendText("\n") }
@@ -698,7 +698,7 @@ struct ReaderMarkdownDocument {
             guard !value.isEmpty else { return }
             let sourceRange = projected.map { math?.sourceRange(for: $0) ?? $0 }
             if case .codeBlock(let language) = intent.kind, let sourceRange {
-                let body = ReaderMarkdownCode(parsedBody: value, languageHint: language, source: source, range: sourceRange)
+                let body = MarkdownCode(parsedBody: value, languageHint: language, source: source, range: sourceRange)
                 code = body
                 appendRun(body.text, style: style, link: link, sourceRange: sourceRange)
                 return
@@ -749,7 +749,7 @@ struct ReaderMarkdownDocument {
         }
 
         private mutating func appendRun(_ value: String, style: InlinePresentationIntent, link: URL?,
-                                        sourceRange: Range<Int>?, formula: ReaderMarkdownMath.Formula? = nil,
+                                        sourceRange: Range<Int>?, formula: MarkdownMath.Formula? = nil,
                                         noteImage: ReaderNoteAttachmentReference? = nil) {
             guard !value.isEmpty else { return }
             let start = offset
@@ -776,7 +776,7 @@ struct ReaderMarkdownDocument {
     }
 
     static func sourceLineStarts(in bytes: [UInt8]) -> [Int] {
-        ReaderMarkdownParser.sourceLineStarts(in: bytes)
+        MarkdownParser.sourceLineStarts(in: bytes)
     }
 }
 

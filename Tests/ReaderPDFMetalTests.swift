@@ -16,24 +16,24 @@ final class ReaderPDFMetalTests {
     /// Exercise the shipping fragment shader, including channel order, transparent
     /// gutters, padded source rows, tile bleed and premultiplied annotation ink.
     static func checkCanvas() async throws {
-        guard ReaderPDFSurface.metalEnabled, let device = ReaderPDFSurface.device else { return }
+        guard PDFSurface.metalEnabled, let device = PDFSurface.device else { return }
         let tiles = [CGRect(x: 0, y: 10, width: 256, height: 256),
                      CGRect(x: 256.5, y: 0, width: 128, height: 256)]
         var moved = tiles.map { $0.offsetBy(dx: -0.25, dy: 0.125) }
-        precondition(ReaderPDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == CGPoint(x: -0.25, y: 0.125))
+        precondition(PDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == CGPoint(x: -0.25, y: 0.125))
         moved[1].origin.x += 0.25
-        precondition(ReaderPDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == nil)
+        precondition(PDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == nil)
         moved[1] = tiles[1].offsetBy(dx: -0.25, dy: 0.125)
         moved[0].size.width += 0.25
-        precondition(ReaderPDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == nil)
+        precondition(PDFMetalCanvas.translation(from: tiles, to: moved, scale: 4) == nil)
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        let paper = ReaderPDFSurface.draw(width: 4, height: 2, stride: 64, alpha: .noneSkipLast, space: space) {
+        let paper = PDFSurface.draw(width: 4, height: 2, stride: 64, alpha: .noneSkipLast, space: space) {
             $0.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
             $0.fill(CGRect(x: 0, y: 0, width: 4, height: 2))
             $0.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
             $0.fill(CGRect(x: 1, y: 1, width: 2, height: 1))
         }!
-        let ink = ReaderPDFSurface.draw(width: 1, height: 1, stride: 64, alpha: .premultipliedLast, space: space) {
+        let ink = PDFSurface.draw(width: 1, height: 1, stride: 64, alpha: .premultipliedLast, space: space) {
             $0.setFillColor(red: 0, green: 1, blue: 0, alpha: 0.5)
             $0.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
         }!
@@ -42,7 +42,7 @@ final class ReaderPDFMetalTests {
         descriptor.usage = .renderTarget
         let texture = device.makeTexture(descriptor: descriptor)!
         let command = device.makeCommandQueue()!.makeCommandBuffer()!
-        try ReaderPDFMetalCanvas.encode([
+        try PDFMetalCanvas.encode([
             .init(surface: paper, source: CGRect(x: 1, y: 0, width: 2, height: 2),
                   destination: CGRect(x: 12, y: 8, width: 2, height: 2), overlay: false),
             .init(surface: ink, source: CGRect(x: 0, y: 0, width: 1, height: 1),
@@ -251,7 +251,7 @@ extension ReaderPDFMetalTests {
         let document: PDFDocument
         let url: URL
         let owner = UUID()
-        let scheduler = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
+        let scheduler = PDFRenderScheduler(limit: 96 << 20, concurrency: 2)
         let session: UUID
 
         init(_ url: URL) throws {
@@ -268,7 +268,7 @@ extension ReaderPDFMetalTests {
 
         func next(_ frame: Int) async throws -> [CGImage] {
             let first = (frame % (document.pageCount / 2)) * 2
-            let keys: [ReaderPDFRaster] = try [first, first + 1].map { index in
+            let keys: [PDFRaster] = try [first, first + 1].map { index in
                 guard let page = document.page(at: index) else { throw CocoaError(.fileReadCorruptFile) }
                 let bounds = page.bounds(for: .cropBox)
                 guard !bounds.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
@@ -398,8 +398,8 @@ extension ReaderPDFMetalTests {
         let args = CommandLine.arguments
         let hz = args.contains("--follow-display") ? 0 : args.contains("--low-input") ? 40 : 120
         let ticks = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let display = ReaderPDFDisplayClock()
-        weak var activePresenter: ReaderPDFMetalPresenter?
+        let display = PDFDisplayClock()
+        weak var activePresenter: PDFMetalPresenter?
         let clock = Task {
             await display.run(in: window) { time in
                 guard !display.stalled else { ticks.continuation.finish(); return false }
@@ -487,7 +487,7 @@ extension ReaderPDFMetalTests {
             #endif
             // Render straight into the drawable, no private output copies.
             let probe = try ReaderPDFMetalTests(device: device, images: images, slots: 0)
-            let presenter = ReaderPDFMetalPresenter(layer: layer, window: window, queue: probe.queue,
+            let presenter = PDFMetalPresenter(layer: layer, window: window, queue: probe.queue,
                                                    slots: slots, experimentalLimit: limit == 3 ? 3 : nil)
             activePresenter = presenter
             try await probe.measure(layer, stream: stream, presenter: presenter, limit: limit, slots: slots, pace: pace)
@@ -553,7 +553,7 @@ extension ReaderPDFMetalTests {
         print("PDF_STREAM_PASS 100 spreads, 52428800 pixels, including seam and marker")
     }
 
-    private func measure(_ layer: CAMetalLayer, stream: PageStream?, presenter: ReaderPDFMetalPresenter,
+    private func measure(_ layer: CAMetalLayer, stream: PageStream?, presenter: PDFMetalPresenter,
                          limit: Int, slots: Int, pace: (Double) async throws -> Void) async throws {
         defer { presenter.retire() }
         let timing = Timing()
@@ -583,7 +583,7 @@ extension ReaderPDFMetalTests {
             let pair = try await stream?.next(i)
             let ready = CACurrentMediaTime()
             var used = -1
-            let phase: ReaderPDFMetalPresenter.Phase = i == 0 ? .progress : (i == 109 ? .landing : .discrete)
+            let phase: PDFMetalPresenter.Phase = i == 0 ? .progress : (i == 109 ? .landing : .discrete)
             let frame = try await presenter.submit(phase: phase) { slot, texture, command in
                 precondition(resources[slot] == nil)
                 used = slot

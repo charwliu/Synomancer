@@ -84,10 +84,10 @@ Mac 书库回归用两个嵌套表单与页面标签复用同一编号，核对�
 
 | 代码入口 | 当前行为 | 目标职责 |
 | --- | --- | --- |
-| [ReaderPDFPageBuffer](../Libraries/SwiftPDF/Sources/SwiftPDF/ReaderPDFPageBuffer.swift) | 每个视图持有串行绘制器，缓存当前和前后页组。主线程在 `stage` 中为带批注的页面另建位图并绘制。 | 每个视口只管理前后缓冲和提交令牌。正文、批注的绘制任务及内存额度由进程统一管理。 |
+| [PDFPageBuffer](../Libraries/SwiftPDF/Sources/SwiftPDF/PDFPageBuffer.swift) | 每个视图持有串行绘制器，缓存当前和前后页组。主线程在 `stage` 中为带批注的页面另建位图并绘制。 | 每个视口只管理前后缓冲和提交令牌。正文、批注的绘制任务及内存额度由进程统一管理。 |
 | [ReaderPDFNavigationView](../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) | 首屏恢复、键盘翻页、拖动各自准备目标。双页滚动和布局回调会重复执行 `alignSpreads()`。 | 统一产生目标视口和几何快照，协调手势、提交和命中测试。 |
 | [ReaderPDFView](../Applications/Synomancer/Reader/ReaderPDFView.swift) | 缩放通知触发 `reset()` 和重新预取。选择、批注更新可能撤下已有覆盖层。 | 合并视口事件，区分缩放、局部编辑与文档替换。负责选择可安全使用的显示路径。 |
-| [ReaderPDFPageStops](../Libraries/SwiftPDF/Sources/SwiftPDF/ReaderPDFPageLayout.swift) | 已能按单页、双页及独立封面计算页组。 | 所有导航、预取和进度定位共用该页组规则，包括末尾孤页。 |
+| [PDFPageStops](../Libraries/SwiftPDF/Sources/SwiftPDF/PDFPageLayout.swift) | 已能按单页、双页及独立封面计算页组。 | 所有导航、预取和进度定位共用该页组规则，包括末尾孤页。 |
 
 以上为源码观察。各项耗时占比与收益须按第 7 节采样确认。
 
@@ -417,7 +417,7 @@ PDFViewportCoordinator.presented(frameID, timestamp) → 仅接收有效呈现�
 
 | 现有模块与入口 | 迁移到目标组件 | 替换前必须验证 |
 | --- | --- | --- |
-| `ReaderPDFPageBuffer.plan`、`ReaderPDFPageStops` | 协调器与文档会话生成页组、锚点和几何快照 | 独立封面、奇数尾页、混合旋转和适宽跳转的目标一致 |
+| `PDFPageBuffer.plan`、`PDFPageStops` | 协调器与文档会话生成页组、锚点和几何快照 | 独立封面、奇数尾页、混合旋转和适宽跳转的目标一致 |
 | `ReaderPDFRenderer.draw`、`fetch`、`jobs` | 调度器合并订阅，绘制池隔离句柄，内存管理器预留与结算 | 并发读取同页只绘制一次，慢页取消和晚到回调不会阻塞或覆盖最新目标 |
 | `prefetch`、`prefetchPDFPages`、`cache` | 每个视口预测候选，共享正文、批注与纹理缓存 | 同书双视口独立导航，关闭其一不撤销另一方所需工作 |
 | `prepare`、`request`、`stage`、`present` | 页组双缓冲与合成器统一处理首帧、键盘、拖动、搜索和接力 | 冷开不闪首页，双页原子提交，取消不写历史 |

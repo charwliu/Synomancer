@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ReaderMarkdownFormatting: Equatable, Sendable {
+public enum MarkdownFormatting: Equatable, Sendable {
     case bold, italic, link(URL), bullets, numbers, checklist
 
     public struct Result: Sendable {
@@ -82,7 +82,7 @@ public enum ReaderMarkdownFormatting: Equatable, Sendable {
             return Edit(range: range, replacement: delimiter + value + delimiter,
                         selected: NSRange(location: count, length: range.length))
         case .link(let url):
-            guard ReaderExternalLink.isWebURL(url) else { return nil }
+            guard ExternalLink.isWebURL(url) else { return nil }
             let label = value.replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "[", with: "\\[")
                 .replacingOccurrences(of: "]", with: "\\]")
@@ -95,7 +95,7 @@ public enum ReaderMarkdownFormatting: Equatable, Sendable {
 
     private struct ListLine {
         let prefix: NSRange
-        let style: ReaderMarkdownFormatting?
+        let style: MarkdownFormatting?
         let empty: Bool
     }
 
@@ -112,7 +112,7 @@ public enum ReaderMarkdownFormatting: Equatable, Sendable {
             return ListLine(prefix: NSRange(location: range.location + start, length: 0),
                             style: nil, empty: start == range.length)
         }
-        let style: ReaderMarkdownFormatting
+        let style: MarkdownFormatting
         if mark.range(at: 2).location != NSNotFound {
             style = .checklist
         } else {

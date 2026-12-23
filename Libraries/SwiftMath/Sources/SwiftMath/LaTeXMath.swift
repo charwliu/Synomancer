@@ -1,7 +1,7 @@
 import Foundation
 
 /// Parses the supported LaTeX math syntax into the same boxes used by EPUB MathML.
-public enum ReaderLaTeXMath {
+public enum LaTeXMath {
     public static func expression(_ source: String, display: Bool) -> EBookMathExpression? {
         guard source.utf8.count <= 8192 else { return nil }
         var parser = Parser(input: Array(source), display: display)

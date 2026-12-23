@@ -1,7 +1,7 @@
 import Foundation
 import SwiftMarkdown
 
-extension ReaderMarkdownTable {
+extension MarkdownTable {
     struct CitationCell {
         let text: AttributedString
         let links: [URL: ReaderAINoteInlineCitations.Link]

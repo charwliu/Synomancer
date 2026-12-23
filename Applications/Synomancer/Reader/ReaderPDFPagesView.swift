@@ -149,7 +149,7 @@ private struct ReaderPDFThumbnail: View {
                 try? await Task.sleep(for: .milliseconds(120))
                 guard !Task.isCancelled else { return }
             }
-            do { try await ReaderPDFRenderScheduler.shared.waitForForeground() }
+            do { try await PDFRenderScheduler.shared.waitForForeground() }
             catch { return }
             let thumbnail = page.thumbnail(of: size, for: .cropBox)
             #if os(macOS)

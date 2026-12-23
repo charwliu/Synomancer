@@ -133,7 +133,7 @@ struct ReaderPDFWordSelection {
             if let nearby { nearby.add(pageText) }
             else { nearby = pageText }
         }
-        guard let nearby, let ranges = ReaderPDFTaggedSelection.paragraph(for: nearby, page: index, offset: offset)
+        guard let nearby, let ranges = PDFTaggedSelection.paragraph(for: nearby, page: index, offset: offset)
         else { return nil }
         return ranges.compactMap { piece in document.page(at: piece.page).map { ($0, piece.range) } }
     }

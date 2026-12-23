@@ -75,7 +75,7 @@ struct ReaderPDFRenderingTests {
     static func checkThreeWindows(_ url: URL) async throws {
         _ = NSApplication.shared
         var windows: [NSWindow] = []
-        var readers: [ReaderPDFPageBuffer] = []
+        var readers: [PDFPageBuffer] = []
         defer {
             readers.forEach { $0.reset() }
             windows.forEach { $0.close() }
@@ -96,7 +96,7 @@ struct ReaderPDFRenderingTests {
             window.orderFrontRegardless()
             view.layoutSubtreeIfNeeded()
             view.go(to: first)
-            let buffer = ReaderPDFPageBuffer()
+            let buffer = PDFPageBuffer()
             readers.append(buffer)
             guard await buffer.presentOpening(first, in: view, viewport: nil) else { throw CancellationError() }
         }
@@ -142,7 +142,7 @@ struct ReaderPDFRenderingTests {
     #endif
 
     private static func checkPresentationBudget() {
-        typealias Budget = ReaderPDFPresentationBudget
+        typealias Budget = PDFPresentationBudget
         var budget = Budget()
         func publish() -> Budget.Reservation {
             let token = budget.reserve()!
@@ -246,9 +246,9 @@ struct ReaderPDFRenderingTests {
         let source = CGRect(x: -100, y: 40, width: 8000, height: 4000)
         let crop = CGRect(x: 1900, y: 1040, width: 2000, height: 1000)
         let zoom = CGRect(x: 50, y: -20, width: 4000, height: 2000)
-        let scaled = ReaderPDFMetalCanvas.mapped(crop, from: source, to: zoom)
+        let scaled = PDFMetalCanvas.mapped(crop, from: source, to: zoom)
         try requireWindow(scaled == CGRect(x: 1050, y: 480, width: 1000, height: 500))
-        try requireWindow(ReaderPDFMetalCanvas.mapped(scaled, from: zoom, to: source) == crop)
+        try requireWindow(PDFMetalCanvas.mapped(scaled, from: zoom, to: source) == crop)
         #if !targetEnvironment(simulator)
         try await ReaderPDFMetalTests.checkCanvas()
         #endif
@@ -274,24 +274,24 @@ struct ReaderPDFRenderingTests {
         #endif
         // Command-line overrides apply even to named suites. Exercise the
         // decision table independently and check the running backend below.
-        guard ReaderPDFSurface.metalEnabled else { throw CocoaError(.featureUnsupported) }
+        guard PDFSurface.metalEnabled else { throw CocoaError(.featureUnsupported) }
         checkMetrics()
         let viewport = CGSize(width: 820, height: 680)
         let zoomed = CGSize(width: 1600, height: 1200)
-        func accepts(_ visible: Int, _ total: Int, _ mode: ReaderPDFFitMode?, _ extent: CGSize) -> Bool {
-            ReaderPDFPageBuffer.acceptsSpread(visible: visible, total: total, mode: mode,
+        func accepts(_ visible: Int, _ total: Int, _ mode: PDFFitMode?, _ extent: CGSize) -> Bool {
+            PDFPageBuffer.acceptsSpread(visible: visible, total: total, mode: mode,
                                                extent: extent, viewport: viewport)
         }
         precondition(!accepts(1, 2, .page, viewport) && !accepts(1, 2, .page, zoomed))
         precondition(accepts(2, 2, .page, viewport) && accepts(1, 1, .page, viewport))
         precondition(accepts(1, 2, .width, zoomed) && accepts(1, 2, nil, zoomed))
         precondition(!accepts(0, 2, nil, zoomed))
-        var limiter = ReaderPDFPageBuffer.ScrollLimiter()
+        var limiter = PDFPageBuffer.ScrollLimiter()
         precondition(limiter.travel(100, height: 1200, speed: 2, at: 0) == 20)
         precondition(limiter.travel(100, height: 1200, speed: 2, at: 0) == 0)
         precondition(limiter.travel(-4, height: 1200, speed: 2, at: 0.01) == -4)
         precondition(limiter.travel(-100, height: 1200, speed: 1, at: 2) == -10)
-        var slow = ReaderPDFPageBuffer.ScrollLimiter()
+        var slow = PDFPageBuffer.ScrollLimiter()
         for tick in 0...60 {
             let time = Double(tick) / 60
             slow.frame(at: time, peak: 120)
@@ -306,7 +306,7 @@ struct ReaderPDFRenderingTests {
             if tick == 60 { precondition(abs(recovered - 17) < 0.001) }
         }
         precondition(abs(recovered - 20) < 0.001)
-        var forecast = ReaderPDFPageBuffer.ScrollForecast()
+        var forecast = PDFPageBuffer.ScrollForecast()
         forecast.sample(position: 0, time: 0)
         forecast.sample(position: 0.01, time: 0.01)
         precondition(forecast.forward && forecast.depth == 1)
@@ -327,7 +327,7 @@ struct ReaderPDFRenderingTests {
         precondition(forecast.depth == 0)
         forecast.sample(position: 20, time: 0.51)
         precondition(forecast.depth == 0)
-        let depth = ReaderPDFPageBuffer.predictionDepth(intervals:durations:)
+        let depth = PDFPageBuffer.predictionDepth(intervals:durations:)
         precondition(depth([], []) == 1 && depth([1, 1, 1], []) == 1)
         precondition(depth([0.13, 0.14, 0.12], []) == 2)
         #if os(macOS)
@@ -336,15 +336,15 @@ struct ReaderPDFRenderingTests {
         let leaf = CGSize(width: 1700, height: 2400)
         for (height, expected) in [(1300, 768), (1800, 1024), (1940, 1024)] {
             let viewport = CGSize(width: 1700, height: CGFloat(height))
-            let edge = ReaderPDFPageBuffer.tileEdge(size: leaf, viewport: viewport)
+            let edge = PDFPageBuffer.tileEdge(size: leaf, viewport: viewport)
             precondition(edge == expected)
             let area = CGRect(origin: .zero, size: viewport).insetBy(dx: -128, dy: -128)
-            let original = ReaderPDFRaster.tiles(size: leaf, visible: area)
-            let larger = ReaderPDFRaster.tiles(size: leaf, visible: area, edge: edge)
+            let original = PDFRaster.tiles(size: leaf, visible: area)
+            let larger = PDFRaster.tiles(size: leaf, visible: area, edge: edge)
             precondition(larger.count < original.count)
             precondition(larger.reduce(CGRect.null) { $0.union($1.0) } == original.reduce(CGRect.null) { $0.union($1.0) })
         }
-        precondition(ReaderPDFPageBuffer.tileEdge(size: leaf, viewport: CGSize(width: 900, height: 1300)) == 512)
+        precondition(PDFPageBuffer.tileEdge(size: leaf, viewport: CGSize(width: 900, height: 1300)) == 512)
         #endif
         precondition(depth([0.1, 0.1, 0.1], Array(repeating: 0.5, count: 5)) == 3)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
@@ -363,20 +363,20 @@ struct ReaderPDFRenderingTests {
         let document = PDFDocument(url: url)!
         let owner = UUID()
         let other = UUID()
-        let scheduler = ReaderPDFRenderScheduler(limit: (2112 + 2112) * 512, concurrency: 2)
+        let scheduler = PDFRenderScheduler(limit: (2112 + 2112) * 512, concurrency: 2)
         let session = scheduler.open(document, owner: owner)
         precondition(scheduler.open(document, owner: other) == session)
         let separate = scheduler.open(PDFDocument(url: url)!, owner: other)
         precondition(separate != session)
         scheduler.close(separate, owner: other)
-        let managed = ReaderPDFRenderIdentity(url: url.standardizedFileURL, generation: "a:1", revision: nil, fingerprint: "a")
+        let managed = PDFRenderIdentity(url: url.standardizedFileURL, generation: "a:1", revision: nil, fingerprint: "a")
         let secondDocument = PDFDocument(url: url)!
         let shared = scheduler.open(document, owner: owner, verified: managed)
         precondition(shared != session && scheduler.open(secondDocument, owner: other, verified: managed) == shared)
         for isolated in [
-            ReaderPDFRenderIdentity(url: managed.url, generation: "a:2", revision: nil, fingerprint: "a"),
-            ReaderPDFRenderIdentity(url: managed.url, generation: "a:1", revision: "r", fingerprint: "b"),
-            ReaderPDFRenderIdentity(url: managed.url, generation: "a:1", revision: nil, fingerprint: "b")
+            PDFRenderIdentity(url: managed.url, generation: "a:2", revision: nil, fingerprint: "a"),
+            PDFRenderIdentity(url: managed.url, generation: "a:1", revision: "r", fingerprint: "b"),
+            PDFRenderIdentity(url: managed.url, generation: "a:1", revision: nil, fingerprint: "b")
         ] {
             let distinct = scheduler.open(secondDocument, owner: other, verified: isolated)
             precondition(distinct != shared)
@@ -384,50 +384,50 @@ struct ReaderPDFRenderingTests {
         }
         scheduler.close(shared, owner: owner)
         scheduler.close(shared, owner: other)
-        let scratch = ReaderPDFRenderScheduler(limit: 128, concurrency: 1)
+        let scratch = PDFRenderScheduler(limit: 128, concurrency: 1)
         let overflow = scratch.recordOverlay(maximum: 256) { capacity in
             precondition(capacity == 128 && scratch.used == 128)
             return Data(count: 129)
         }
         precondition(overflow == nil && scratch.used == 0 && scratch.peak == 128)
-        let trace = ReaderPDFNavigationTrace(.opening)
+        let trace = PDFNavigationTrace(.opening)
         trace.finish(.confirmed)
         trace.finish(.cancelled)
         precondition(trace.outcome == .confirmed)
         print("Verified PDF sharing, generation isolation, scratch accounting and terminal traces passed.")
-        let tiles = ReaderPDFRaster.tiles(size: rect.size, visible: rect)
+        let tiles = PDFRaster.tiles(size: rect.size, visible: rect)
         precondition(tiles.count == 2 && tiles[0].0.maxX == tiles[1].0.minX)
         precondition(tiles[0].1.maxX == 514 && tiles[1].1.minX == 510)
-        precondition(ReaderPDFRaster.tiles(size: rect.size, visible: tiles[0].0).count == 1)
-        precondition(ReaderPDFRaster.tiles(size: rect.size, visible: .null).isEmpty)
-        func key(_ i: Int, edge: Int = 512, bleed: Int = 2, page: Int = 0) -> ReaderPDFRaster {
-            ReaderPDFRaster(session: session, index: page, box: Int(CGPDFBox.mediaBox.rawValue),
+        precondition(PDFRaster.tiles(size: rect.size, visible: tiles[0].0).count == 1)
+        precondition(PDFRaster.tiles(size: rect.size, visible: .null).isEmpty)
+        func key(_ i: Int, edge: Int = 512, bleed: Int = 2, page: Int = 0) -> PDFRaster {
+            PDFRaster(session: session, index: page, box: Int(CGPDFBox.mediaBox.rawValue),
                             bounds: rect, rotation: 0, size: rect.size, region: tiles[i].0, sample: tiles[i].1,
                             tileSize: edge, bleed: bleed)
         }
         let left = key(0), right = key(1)
         let wide = CGSize(width: 2300, height: 512)
-        let row = ReaderPDFRaster.tiles(size: wide, visible: CGRect(origin: .zero, size: wide)).map {
-            ReaderPDFRaster(session: session, index: 0, box: left.box, bounds: rect, rotation: 0,
+        let row = PDFRaster.tiles(size: wide, visible: CGRect(origin: .zero, size: wide)).map {
+            PDFRaster(session: session, index: 0, box: left.box, bounds: rect, rotation: 0,
                             size: wide, region: $0.0, sample: $0.1, tileSize: 512, bleed: 2)
         }
         let start = Array(row[1...2]), end = Array(row[2...3])
-        precondition(ReaderPDFRaster.leadingEdge(from: start, to: end) == [row[4]])
-        precondition(ReaderPDFRaster.leadingEdge(from: end, to: start) == [row[0]])
-        precondition(ReaderPDFRaster.leadingEdge(from: start, to: start).isEmpty)
-        precondition(ReaderPDFRaster.leadingEdge(from: start, to: [row[4]]).isEmpty)
-        precondition(ReaderPDFRaster.leadingEdge(from: end, to: Array(row[3...4])).isEmpty)
+        precondition(PDFRaster.leadingEdge(from: start, to: end) == [row[4]])
+        precondition(PDFRaster.leadingEdge(from: end, to: start) == [row[0]])
+        precondition(PDFRaster.leadingEdge(from: start, to: start).isEmpty)
+        precondition(PDFRaster.leadingEdge(from: start, to: [row[4]]).isEmpty)
+        precondition(PDFRaster.leadingEdge(from: end, to: Array(row[3...4])).isEmpty)
         let longSize = CGSize(width: 8192, height: 512)
-        let strip = ReaderPDFRaster.tiles(size: longSize, visible: CGRect(origin: .zero, size: longSize)).map {
-            ReaderPDFRaster(session: session, index: 0, box: left.box, bounds: rect, rotation: 0,
+        let strip = PDFRaster.tiles(size: longSize, visible: CGRect(origin: .zero, size: longSize)).map {
+            PDFRaster(session: session, index: 0, box: left.box, bounds: rect, rotation: 0,
                             size: longSize, region: $0.0, sample: $0.1, tileSize: 512, bleed: 2)
         }
-        var history = ReaderPDFPanHistory()
+        var history = PDFPanHistory()
         for i in 0..<5 {
             let previous = Array(strip[i...i+1]), now = Array(strip[i+1...i+2])
             let depth = history.depth(from: previous, to: now, at: Double(i) * 0.01, missLatency: 0.05)
             precondition(depth == (i < 4 ? 1 : 3))
-            precondition(ReaderPDFRaster.leadingEdge(from: previous, to: now, depth: depth) == Array(strip[i+3...i+2+depth]))
+            precondition(PDFRaster.leadingEdge(from: previous, to: now, depth: depth) == Array(strip[i+3...i+2+depth]))
         }
         precondition(history.depth(from: Array(strip[5...6]), to: Array(strip[4...5]), at: 0.05, missLatency: 0.05) == 1)
         precondition(Set([left, key(0, edge: 256), key(0, bleed: 1)]).count == 3)
@@ -508,7 +508,7 @@ struct ReaderPDFRenderingTests {
     }
 
     static func checkMetrics() {
-        var stats = ReaderPDFRenderMetrics()
+        var stats = PDFRenderMetrics()
         for _ in 0..<20 {
             let id = stats.begin(mandatory: true, ready: false)
             stats.finish(id, .native)
@@ -529,11 +529,11 @@ struct ReaderPDFRenderingTests {
 
     @MainActor
     static func quotas(document: PDFDocument, url: URL) async throws {
-        let scheduler = ReaderPDFRenderScheduler(limit: 6 << 20, concurrency: 1)
+        let scheduler = PDFRenderScheduler(limit: 6 << 20, concurrency: 1)
         let owner = UUID()
         let session = scheduler.open(document, owner: owner)
         let box = CGRect(x: 0, y: 0, width: 1024, height: 512)
-        func page(_ i: Int) -> ReaderPDFRaster {
+        func page(_ i: Int) -> PDFRaster {
             .init(session: session, index: i, box: Int(CGPDFBox.mediaBox.rawValue),
                   bounds: box, rotation: 0, size: box.size, region: box, sample: box, tileSize: 0, bleed: 0)
         }
@@ -602,11 +602,11 @@ struct ReaderPDFRenderingTests {
     @MainActor
     static func scheduling(document: PDFDocument, url: URL) async throws {
         try await quotas(document: document, url: url)
-        let scheduler = ReaderPDFRenderScheduler(limit: 6 << 20, concurrency: 1)
+        let scheduler = PDFRenderScheduler(limit: 6 << 20, concurrency: 1)
         let owner = UUID()
         let session = scheduler.open(document, owner: owner)
         let box = CGRect(x: 0, y: 0, width: 1024, height: 512)
-        func page(_ i: Int) -> ReaderPDFRaster {
+        func page(_ i: Int) -> PDFRaster {
             .init(session: session, index: i, box: Int(CGPDFBox.mediaBox.rawValue),
                   bounds: box, rotation: 0, size: box.size, region: box, sample: box, tileSize: 0, bleed: 0)
         }
@@ -664,22 +664,22 @@ struct ReaderPDFRenderingTests {
     // The next unique raster must be rejected without losing existing pins.
     @MainActor
     static func saturateBudget(_ url: URL) async throws {
-        let limit = ReaderPDFRenderScheduler.shared.limit
-        let scheduler = ReaderPDFRenderScheduler(limit: limit, concurrency: limit > 96 << 20 ? 3 : 2)
+        let limit = PDFRenderScheduler.shared.limit
+        let scheduler = PDFRenderScheduler(limit: limit, concurrency: limit > 96 << 20 ? 3 : 2)
         let owners = (0..<5).map { _ in UUID() }
         let documents = owners.compactMap { _ in PDFDocument(url: url) }
         try requireWindow(documents.count == owners.count)
         let sessions = zip(documents, owners).map { scheduler.open($0, owner: $1) }
         defer { for (session, owner) in zip(sessions, owners) { scheduler.close(session, owner: owner) } }
         let pixels = CGRect(x: 0, y: 0, width: 2048, height: 1024)
-        func key(_ i: Int) -> ReaderPDFRaster {
+        func key(_ i: Int) -> PDFRaster {
             .init(session: sessions[i % owners.count], index: i / owners.count,
                   box: Int(CGPDFBox.mediaBox.rawValue), bounds: CGRect(x: 0, y: 0, width: 1024, height: 512),
                   rotation: 0, size: pixels.size, region: pixels, sample: pixels, tileSize: 0, bleed: 0)
         }
         let count = limit / key(0).bytes
         var pins = [UUID]()
-        let baseline = ReaderPDFSurface.usage.live
+        let baseline = PDFSurface.usage.live
         for i in 0..<count {
             guard let pin = scheduler.reserve([key(i)], url: url, owner: owners[i % owners.count]) else {
                 throw CancellationError()
@@ -692,16 +692,16 @@ struct ReaderPDFRenderingTests {
             let ready = await withCheckedContinuation { c in scheduler.whenReady(pin) { c.resume(returning: $0) } }
             try requireWindow(ready)
         }
-        let full = ReaderPDFMemory()
+        let full = PDFMemory()
         try requireWindow(full.buffers >= limit && full.usage.peak >= full.buffers)
         if let surface = scheduler.surface(key(0)) {
             let size = surface.buffer.allocatedSize
-            let first = ReaderPDFMemory.track([surface])
-            let second = ReaderPDFMemory.track([surface])
+            let first = PDFMemory.track([surface])
+            let second = PDFMemory.track([surface])
             first()
-            try requireWindow(ReaderPDFMemory.inFlight == size)
+            try requireWindow(PDFMemory.inFlight == size)
             second()
-            try requireWindow(ReaderPDFMemory.inFlight == 0)
+            try requireWindow(PDFMemory.inFlight == 0)
         } else { throw CancellationError() }
         scheduler.setMemoryPressure(true)
         try requireWindow(scheduler.used == limit && scheduler.contains((0..<count).map(key)))
@@ -718,21 +718,21 @@ struct ReaderPDFRenderingTests {
             scheduler.trim()
         }
         let deadline = ContinuousClock.now + .seconds(5)
-        while ReaderPDFSurface.usage.live > baseline && ContinuousClock.now < deadline { await Task.yield() }
-        try requireWindow(scheduler.used == 0 && ReaderPDFSurface.usage.live <= baseline)
+        while PDFSurface.usage.live > baseline && ContinuousClock.now < deadline { await Task.yield() }
+        try requireWindow(scheduler.used == 0 && PDFSurface.usage.live <= baseline)
         print("Saturation", limit, "live", full.buffers, "peak", full.usage.peak, "device", full.device,
-              "footprint", full.footprint ?? 0, "after", ReaderPDFSurface.usage.live)
+              "footprint", full.footprint ?? 0, "after", PDFSurface.usage.live)
     }
 
     @MainActor
     static func stress(document: PDFDocument, url: URL) async {
         let owners = (0..<5).map { _ in UUID() }
-        let scheduler = ReaderPDFRenderScheduler(limit: 6 << 20, concurrency: 3)
+        let scheduler = PDFRenderScheduler(limit: 6 << 20, concurrency: 3)
         let sessions = owners.map { scheduler.open(document, owner: $0) }
         let paper = CGRect(x: 0, y: 0, width: 1024, height: 512)
-        func pair(_ index: Int) -> [ReaderPDFRaster] {
+        func pair(_ index: Int) -> [PDFRaster] {
             [index, index + 1].map {
-                ReaderPDFRaster(session: sessions[0], index: $0, box: Int(CGPDFBox.mediaBox.rawValue),
+                PDFRaster(session: sessions[0], index: $0, box: Int(CGPDFBox.mediaBox.rawValue),
                                 bounds: paper, rotation: 0, size: paper.size, region: paper, sample: paper,
                                 tileSize: 0, bleed: 0)
             }
@@ -757,7 +757,7 @@ struct ReaderPDFRenderingTests {
         for iteration in 0..<20 {
             let owner = UUID()
             let session = scheduler.open(document, owner: owner)
-            let key = ReaderPDFRaster(session: session, index: iteration % 8, box: Int(CGPDFBox.mediaBox.rawValue),
+            let key = PDFRaster(session: session, index: iteration % 8, box: Int(CGPDFBox.mediaBox.rawValue),
                                       bounds: paper, rotation: 0, size: paper.size, region: paper, sample: paper,
                                       tileSize: 0, bleed: 0)
             let ticket = scheduler.reserve([key], url: url, owner: owner)!
@@ -792,7 +792,7 @@ struct ReaderPDFRenderingTests {
         guard tracked.count == groups, root?.sublayers?.contains(where: { $0.name == "ReaderPDFBufferedPage" }) != true
         else { throw CancellationError() }
         print("Confirmed Metal spread", tracked[0].frame)
-        let clock = ReaderPDFDisplayClock()
+        let clock = PDFDisplayClock()
         var start: Double?
         var baseline = [CGRect]()
         var maximum: CGFloat = 0
@@ -824,7 +824,7 @@ struct ReaderPDFRenderingTests {
     /// Metal drawable or both fallback layers relative to the live document through rapid reversals.
     /// Screen capture is still required to check the text pixels themselves.
     @MainActor
-    static func checkMovingSpread(_ view: PDFView, buffer: ReaderPDFPageBuffer) async throws {
+    static func checkMovingSpread(_ view: PDFView, buffer: PDFPageBuffer) async throws {
         guard let document = view.document, let first = document.page(at: 0),
               let host = view.documentView, let window = view.window else { throw CancellationError() }
         #if os(macOS)
@@ -850,7 +850,7 @@ struct ReaderPDFRenderingTests {
         defer { move(0) }
         let tracked = root.sublayers?.filter { $0.name == "ReaderPDFMetalSpread" } ?? []
         guard tracked.count == 1, buffer.mountedTiles.count == 2 else { throw CancellationError() }
-        let clock = ReaderPDFDisplayClock()
+        let clock = PDFDisplayClock()
         var samples = 0
         var previous: CGFloat?
         var travel: CGFloat = 0
@@ -882,7 +882,7 @@ struct ReaderPDFRenderingTests {
     }
 
     @MainActor
-    private static func checkMutableInk(_ buffer: ReaderPDFPageBuffer, _ page: PDFPage, in view: PDFView) throws {
+    private static func checkMutableInk(_ buffer: PDFPageBuffer, _ page: PDFPage, in view: PDFView) throws {
         #if os(macOS)
         typealias Path = NSBezierPath
         #else
@@ -944,7 +944,7 @@ struct ReaderPDFRenderingTests {
     }
 
     @MainActor
-    private static func checkDenseMarkup(_ buffer: ReaderPDFPageBuffer, _ page: PDFPage, in view: PDFView) throws {
+    private static func checkDenseMarkup(_ buffer: PDFPageBuffer, _ page: PDFPage, in view: PDFView) throws {
         var marks = [PDFAnnotation]()
         defer {
             buffer.discardBack()
@@ -1074,7 +1074,7 @@ struct ReaderPDFRenderingTests {
     static func scrollAudit(_ url: URL) async throws {
         guard let document = PDFDocument(url: url), document.pageCount >= 6 else { throw CancellationError() }
         let (view, scale, close) = try benchmarkView(document)
-        let buffer = ReaderPDFPageBuffer()
+        let buffer = PDFPageBuffer()
         defer { buffer.reset(); close() }
         try await Task.sleep(for: .milliseconds(450))
         guard let window = view.window, let host = view.documentView else { throw CancellationError() }
@@ -1125,7 +1125,7 @@ struct ReaderPDFRenderingTests {
             move(0)
             buffer.refreshVisible(document.page(at: 0)!, in: view)
             try await Task.sleep(for: .milliseconds(500))
-            let clock = ReaderPDFDisplayClock()
+            let clock = PDFDisplayClock()
             var start: Double?
             var previous: CGFloat?
             var lastChange = 0.0
@@ -1134,11 +1134,11 @@ struct ReaderPDFRenderingTests {
             var visited = Set<Int>()
             var elapsed = 0.0
             var distance: CGFloat = 0
-            var limiter = ReaderPDFPageBuffer.ScrollLimiter()
+            var limiter = PDFPageBuffer.ScrollLimiter()
             var travel = 0.0
             var lastTarget: Double?
-            let callbacks = ReaderPDFMetalPresenter.callbacks
-            let discarded = ReaderPDFMetalPresenter.discardedCallbacks
+            let callbacks = PDFMetalPresenter.callbacks
+            let discarded = PDFMetalPresenter.discardedCallbacks
             buffer.resetScrollMeasurements()
             let entries = buffer.metrics.entries
             await clock.run(in: window, interactive: true) { target in
@@ -1161,7 +1161,7 @@ struct ReaderPDFRenderingTests {
                 }.map { document.index(for: $0) }
                 visited.formUnion(pages)
                 if !pages.isEmpty && buffer.measuredPages.isSuperset(of: pages) { covered += 1 }
-                peak = max(peak, ReaderPDFSurface.usage.live)
+                peak = max(peak, PDFSurface.usage.live)
                 let delta = (target - (lastTarget ?? target)) * Double(speed) * view.bounds.height
                 lastTarget = target
                 limiter.frame(at: target, peak: hz)
@@ -1176,8 +1176,8 @@ struct ReaderPDFRenderingTests {
             gaps.append((elapsed - lastChange) * 1000)
             gaps.sort()
             print("PREDICT", document.pageCount, speed, buffer.predictedRows, buffer.readyRows, buffer.maximumDepth)
-            print("METAL", document.pageCount, speed, ReaderPDFMetalPresenter.callbacks - callbacks,
-                  ReaderPDFMetalPresenter.discardedCallbacks - discarded)
+            print("METAL", document.pageCount, speed, PDFMetalPresenter.callbacks - callbacks,
+                  PDFMetalPresenter.discardedCallbacks - discarded)
             print("SCROLL", document.pageCount, speed, elapsed, samples, foreground, changes,
                   Double(changes) / max(0.001, elapsed), gaps[(gaps.count * 95 - 1) / 100],
                   gaps.last!, covered, visited.count, buffer.metrics.entries - entries, peak, distance / view.bounds.height)
@@ -1199,7 +1199,7 @@ struct ReaderPDFRenderingTests {
     @MainActor
     static func auditMarkup(_ url: URL, annotated: Bool) async throws {
         guard let document = PDFDocument(url: url), let focus = document.page(at: 0),
-              let device = ReaderPDFSurface.device else { throw CocoaError(.fileReadCorruptFile) }
+              let device = PDFSurface.device else { throw CocoaError(.fileReadCorruptFile) }
         let marks = focus.annotations.filter { $0.shouldDisplay && $0.type != "Link" }
         try requireWindow(annotated == !marks.isEmpty)
         let (view, scale, close) = try benchmarkView(document)
@@ -1208,7 +1208,7 @@ struct ReaderPDFRenderingTests {
             try await comparePipeline(view, focus, document, observe: true)
             return
         }
-        let buffer = ReaderPDFPageBuffer()
+        let buffer = PDFPageBuffer()
         defer { buffer.reset() }
         func go(_ page: PDFPage) async throws {
             #if os(macOS)
@@ -1238,11 +1238,11 @@ struct ReaderPDFRenderingTests {
         var bufferPeak = 0, poolPeak = 0, canvasPeak = 0
         var footprintPeak: UInt64 = 0
         func sample() {
-            let memory = ReaderPDFMemory()
+            let memory = PDFMemory()
             bufferPeak = max(bufferPeak, memory.buffers)
             footprintPeak = max(footprintPeak, memory.footprint ?? 0)
-            poolPeak = max(poolPeak, ReaderPDFMemory.poolCapacity)
-            canvasPeak = max(canvasPeak, ReaderPDFMemory.canvases)
+            poolPeak = max(poolPeak, PDFMemory.poolCapacity)
+            canvasPeak = max(canvasPeak, PDFMemory.canvases)
         }
         let hold = CommandLine.arguments.contains("--hold-first")
         let sequence = hold ? [2, 0] : [0, 2, 4, 2, 0, 2, 4, 2, 0, 4, 2, 0]
@@ -1271,12 +1271,12 @@ struct ReaderPDFRenderingTests {
             // After two fresh spreads we have a spare, before any reuse can
             // trigger a cooldown. Exercise pressure without another scroll.
             if !hold && turns.count == 2 {
-                let scheduler = ReaderPDFRenderScheduler.shared
+                let scheduler = PDFRenderScheduler.shared
                 let front = buffer.mountedTiles.map(\.image)
-                let parked = ReaderPDFMemory.parked
+                let parked = PDFMemory.parked
                 try requireWindow(parked > 0 && (!annotated || buffer.annotationIndexBytes > 0))
                 scheduler.setMemoryPressure(true)
-                try requireWindow(buffer.annotationIndexBytes == 0 && ReaderPDFMemory.parked == 0)
+                try requireWindow(buffer.annotationIndexBytes == 0 && PDFMemory.parked == 0)
                 try requireWindow(buffer.mountedTiles.map(\.image) == front)
                 scheduler.setMemoryPressure(false)
                 print("Pressure released", parked, "idle canvases and preserved front")
@@ -1297,7 +1297,7 @@ struct ReaderPDFRenderingTests {
         if annotated, let neighbor = document.page(at: 2) {
             // The last landing was on page one. Its transient ink should
             // survive as a prediction after the next spread takes over.
-            let scheduler = ReaderPDFRenderScheduler.shared
+            let scheduler = PDFRenderScheduler.shared
             guard let image = buffer.mountedTiles.first?.ink?.image else { throw CancellationError() }
             try await go(neighbor)
             try requireWindow(await buffer.presentOpening(neighbor, in: view, viewport: nil))
@@ -1346,7 +1346,7 @@ struct ReaderPDFRenderingTests {
         if annotated { try compareMarkup(buffer, focus, marks) }
         try requireWindow(bufferPeak > 0 && footprintPeak > 0 && poolPeak > 0 && canvasPeak > 0)
         buffer.reset()
-        try requireWindow(ReaderPDFMemory.canvases == 0 && ReaderPDFMemory.parked == 0 && ReaderPDFMemory.poolCapacity == 0)
+        try requireWindow(PDFMemory.canvases == 0 && PDFMemory.parked == 0 && PDFMemory.poolCapacity == 0)
         fflush(nil)
         try await comparePipeline(view, focus, document)
     }
@@ -1372,7 +1372,7 @@ struct ReaderPDFRenderingTests {
         try requireWindow(visibleIndices() == Set(0..<6), "Pipeline pages \(visibleIndices())")
         let rows = 3
         if observe {
-            let buffer = ReaderPDFPageBuffer()
+            let buffer = PDFPageBuffer()
             defer { buffer.reset() }
             buffer.refreshVisible(page, in: view)
             let limit = ContinuousClock.now + .seconds(5)
@@ -1385,7 +1385,7 @@ struct ReaderPDFRenderingTests {
             return
         }
         for width in [1, 2, 2, 1] {
-            let buffer = ReaderPDFPageBuffer(submissionLimit: width)
+            let buffer = PDFPageBuffer(submissionLimit: width)
             defer { buffer.reset() }
             var times = [Double]()
             for i in 0..<12 {
@@ -1404,15 +1404,15 @@ struct ReaderPDFRenderingTests {
             }
             try requireWindow(buffer.peakPublishing == width)
             print("Pipeline", document.pageCount, "groups", rows, "width", width, "P50", times.sorted()[4],
-                  "P95", times.sorted()[9], "peakInputs", ReaderPDFMemory.peakInFlight,
-                  "peakPool", ReaderPDFMemory.peakPoolCapacity, "peakBuffers", ReaderPDFSurface.usage.peak,
-                  "sampledDevicePeak", ReaderPDFSurface.usage.sampledDevicePeak)
+                  "P95", times.sorted()[9], "peakInputs", PDFMemory.peakInFlight,
+                  "peakPool", PDFMemory.peakPoolCapacity, "peakBuffers", PDFSurface.usage.peak,
+                  "sampledDevicePeak", PDFSurface.usage.sampledDevicePeak)
             fflush(nil)
         }
         // Under pressure, three competing rows must drain through one slot.
-        let ledger = ReaderPDFRenderScheduler(limit: ReaderPDFRenderScheduler.shared.limit, concurrency: 2)
+        let ledger = PDFRenderScheduler(limit: PDFRenderScheduler.shared.limit, concurrency: 2)
         ledger.setMemoryPressure(true)
-        let pressure = ReaderPDFPageBuffer(scheduler: ledger)
+        let pressure = PDFPageBuffer(scheduler: ledger)
         pressure.refreshVisible(page, in: view)
         let until = ContinuousClock.now + .seconds(5)
         while pressure.confirmedSpreadCount < 3 && ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(1)) }
@@ -1420,12 +1420,12 @@ struct ReaderPDFRenderingTests {
         pressure.reset()
         ledger.setMemoryPressure(false)
         let drain = ContinuousClock.now + .seconds(5)
-        while (ReaderPDFMemory.inFlight > 0 || ledger.used > 0) && ContinuousClock.now < drain { await Task.yield() }
+        while (PDFMemory.inFlight > 0 || ledger.used > 0) && ContinuousClock.now < drain { await Task.yield() }
         try requireWindow(ledger.used == 0)
         // Interrupt two acquired rows with a third queued. The final refresh
         // must still publish all rows, even after prior callbacks arrive.
         for _ in 0..<10 {
-            let interrupted = ReaderPDFPageBuffer(scheduler: ledger)
+            let interrupted = PDFPageBuffer(scheduler: ledger)
             #if PDF_RENDER_WINDOW && os(macOS)
             // Cold rows may finish serially. Hold both permits until the
             // third request is actually queued, then reset before release.
@@ -1445,7 +1445,7 @@ struct ReaderPDFRenderingTests {
             try requireWindow(interrupted.peakPublishing == 2)
             interrupted.reset()
         }
-        let final = ReaderPDFPageBuffer(scheduler: ledger)
+        let final = PDFPageBuffer(scheduler: ledger)
         final.refreshVisible(page, in: view)
         let landing = ContinuousClock.now + .seconds(5)
         while final.confirmedSpreadCount < rows && ContinuousClock.now < landing { try await Task.sleep(for: .milliseconds(1)) }
@@ -1472,16 +1472,16 @@ struct ReaderPDFRenderingTests {
         print("Annotation insertion and removal kept both neighboring spreads", document.pageCount)
         final.reset()
         let cleanup = ContinuousClock.now + .seconds(5)
-        while (ReaderPDFMemory.inFlight > 0 || ledger.used > 0) && ContinuousClock.now < cleanup { await Task.yield() }
+        while (PDFMemory.inFlight > 0 || ledger.used > 0) && ContinuousClock.now < cleanup { await Task.yield() }
         try requireWindow(ledger.used == 0 && ledger.peak <= ledger.limit)
-        print("Pipeline reset", document.pageCount, "interruptions", 10, "ledger", ledger.used, "inputs", ReaderPDFMemory.inFlight)
-        try requireWindow(ReaderPDFMemory.inFlight == 0 && ReaderPDFMemory.canvases == 0)
+        print("Pipeline reset", document.pageCount, "interruptions", 10, "ledger", ledger.used, "inputs", PDFMemory.inFlight)
+        try requireWindow(PDFMemory.inFlight == 0 && PDFMemory.canvases == 0)
     }
 
     // Independently record the entire page, then compare each visible tile
     // with its uncropped reference, including transparent areas and seams.
     @MainActor
-    private static func compareMarkup(_ buffer: ReaderPDFPageBuffer, _ page: PDFPage,
+    private static func compareMarkup(_ buffer: PDFPageBuffer, _ page: PDFPage,
                                       _ annotations: [PDFAnnotation]) throws {
         let data = NSMutableData()
         var bounds = page.bounds(for: .cropBox)
@@ -1499,7 +1499,7 @@ struct ReaderPDFRenderingTests {
               let reference = document.page(at: 1) else { throw CancellationError() }
         var total = 0, painted = 0, missing = 0, different = 0
         for (spec, key, image) in buffer.mountedOverlays {
-            let full = ReaderPDFOverlayKey(paper: spec, crop: spec.sample, marks: [], transient: nil)
+            let full = PDFOverlayKey(paper: spec, crop: spec.sample, marks: [], transient: nil)
             guard let surface = full.bitmap({ $0.drawPDFPage(reference) }),
                   let expected = surface.image.dataProvider?.data else { throw CancellationError() }
             let crop = key?.crop ?? .zero
@@ -1552,7 +1552,7 @@ struct ReaderPDFRenderingTests {
             #endif
             print("Fullscreen", view.bounds, "scale", scale, "direct", direct, "root", rootMetal)
         }
-        let renderer = ReaderPDFPageBuffer()
+        let renderer = PDFPageBuffer()
         let buffer = renderer
         defer { buffer.reset() }
         print("Metal", "PDF pages", document.pageCount, scale, view.scaleFactor, "paced", paced)
@@ -1729,7 +1729,7 @@ struct ReaderPDFRenderingTests {
                 try checkViewportScroll(buffer, in: view, target: lastTarget)
             }
             #endif
-            print("reuses", buffer.reusedCanvases - previousReuses, "peakPool", ReaderPDFMemory.peakPoolCapacity)
+            print("reuses", buffer.reusedCanvases - previousReuses, "peakPool", PDFMemory.peakPoolCapacity)
             print("N", result.total - baseline.total, "M", result.mandatory - baseline.mandatory,
                   "R", result.resident - baseline.resident, "H", result.hits - baseline.hits,
                   "cancelled", result.cancelled - baseline.cancelled,
@@ -1742,7 +1742,7 @@ struct ReaderPDFRenderingTests {
 
     #if PDF_RENDER_WINDOW && os(macOS)
     @MainActor
-    private static func checkViewportScroll(_ buffer: ReaderPDFPageBuffer, in view: PDFView, target: Int) throws {
+    private static func checkViewportScroll(_ buffer: PDFPageBuffer, in view: PDFView, target: Int) throws {
         guard let host = view.documentView, let root = host.layer,
               let clip = host.enclosingScrollView?.contentView, let container = clip.layer,
               let page = view.document?.page(at: target),
@@ -1770,9 +1770,9 @@ struct ReaderPDFRenderingTests {
 
     @MainActor
     static func windowCompetition(_ document: PDFDocument, url: URL) async throws {
-        let ledger = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
+        let ledger = PDFRenderScheduler(limit: 96 << 20, concurrency: 2)
         var windows: [NSWindow] = []
-        var buffers: [ReaderPDFPageBuffer] = []
+        var buffers: [PDFPageBuffer] = []
         var openings: [Task<Bool, Never>] = []
         for i in 0..<5 {
             let window = NSWindow(contentRect: CGRect(x: 50 * i, y: 50 * i, width: 680, height: 440),
@@ -1787,7 +1787,7 @@ struct ReaderPDFRenderingTests {
             view.scaleFactor = 0.5
             window.orderFrontRegardless()
             view.layoutSubtreeIfNeeded()
-            let buffer = ReaderPDFPageBuffer(scheduler: ledger)
+            let buffer = PDFPageBuffer(scheduler: ledger)
             buffers.append(buffer)
             windows.append(window)
             openings.append(Task { @MainActor in
@@ -1802,15 +1802,15 @@ struct ReaderPDFRenderingTests {
             try requireWindow(confirmed)
         }
         try requireWindow(ledger.used > 0 && ledger.peak <= ledger.limit)
-        let memory = ReaderPDFMemory()
-        try requireWindow(ReaderPDFMemory.canvases == buffers.count && memory.buffers > 0)
-        print("Five windows", "poolCapacity", ReaderPDFMemory.poolCapacity, "imageBuffers", memory.buffers,
+        let memory = PDFMemory()
+        try requireWindow(PDFMemory.canvases == buffers.count && memory.buffers > 0)
+        print("Five windows", "poolCapacity", PDFMemory.poolCapacity, "imageBuffers", memory.buffers,
               "device", memory.device, "footprint", memory.footprint ?? 0)
         for (buffer, window) in zip(buffers, windows) {
             buffer.reset()
             window.close()
         }
-        try requireWindow(ReaderPDFMemory.canvases == 0 && ReaderPDFMemory.poolCapacity == 0)
+        try requireWindow(PDFMemory.canvases == 0 && PDFMemory.poolCapacity == 0)
         let limit = ContinuousClock.now + .seconds(5)
         while ledger.used > 0 && ContinuousClock.now < limit { await Task.yield() }
         try requireWindow(ledger.used == 0)
@@ -1852,11 +1852,11 @@ struct ReaderPDFRenderingTests {
             window.orderFrontRegardless()
         }
         view.layoutSubtreeIfNeeded()
-        let buffer = ReaderPDFPageBuffer()
+        let buffer = PDFPageBuffer()
         defer { buffer.reset(); window.close() }
-        func layers() -> [ReaderPDFPageBuffer.Tile] { buffer.mountedTiles }
+        func layers() -> [PDFPageBuffer.Tile] { buffer.mountedTiles }
         let first = document.page(at: 0)!
-        let tiny = ReaderPDFPageBuffer(scheduler: .init(limit: 1, concurrency: 1))
+        let tiny = PDFPageBuffer(scheduler: .init(limit: 1, concurrency: 1))
         var landings = 0
         tiny.request(first, in: view, viewport: nil) {
             landings += 1
@@ -1874,7 +1874,7 @@ struct ReaderPDFRenderingTests {
         view.layoutSubtreeIfNeeded()
         let hidden = document.page(at: 6)!
         try requireWindow(!view.visiblePages.contains(hidden))
-        for target in [tiny, ReaderPDFPageBuffer()] {
+        for target in [tiny, PDFPageBuffer()] {
             let prior = target.metrics
             target.request(hidden, in: view, viewport: nil) {
                 target.present(hidden, in: view, viewport: nil)
@@ -1945,12 +1945,12 @@ struct ReaderPDFRenderingTests {
         buffer.present(first, in: view, viewport: nil)
         try requireWindow((layers()[1].ink!.image!) === highlighted)
         buffer.reset()
-        let beforeReplay = ReaderPDFRenderScheduler.shared.backgroundOverlayDraws
+        let beforeReplay = PDFRenderScheduler.shared.backgroundOverlayDraws
         await buffer.prepare(first, in: view, viewport: nil)
         buffer.present(first, in: view, viewport: nil)
         let paper = layers()[1].image!
         let replay = layers()[1].ink!.image!
-        try requireWindow(ReaderPDFRenderScheduler.shared.backgroundOverlayDraws > beforeReplay)
+        try requireWindow(PDFRenderScheduler.shared.backgroundOverlayDraws > beforeReplay)
         let referenceBytes = highlighted.dataProvider!.data! as Data
         let actual = replay.dataProvider!.data! as Data
         try requireWindow(replay.width == highlighted.width && replay.height == highlighted.height)
@@ -2077,7 +2077,7 @@ struct ReaderPDFRenderingTests {
         buffer.cancelRequest()
         try await settleKey()
         buffer.resumePageKeys(enabled: true) { _ in preconditionFailure("Cancelled taps leaked into the next turn") }
-        var limiter = ReaderPDFPageBuffer.ScrollLimiter()
+        var limiter = PDFPageBuffer.ScrollLimiter()
         guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                   wheel1: -120, wheel2: 3, wheel3: 0) else { throw CancellationError() }
         wheel.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2)
@@ -2129,9 +2129,9 @@ struct ReaderPDFRenderingTests {
             buffer.reset()
             view.go(to: first)
             rightPage.addAnnotation(note)
-            let background = ReaderPDFRenderScheduler.shared.backgroundOverlayDraws
+            let background = PDFRenderScheduler.shared.backgroundOverlayDraws
             let opened = await buffer.presentOpening(first, in: view, viewport: nil)
-            try requireWindow(ReaderPDFRenderScheduler.shared.backgroundOverlayDraws > background)
+            try requireWindow(PDFRenderScheduler.shared.backgroundOverlayDraws > background)
             let stableFront = layers()
             try requireWindow(opened && stableFront.count == 2)
             buffer.refreshVisible(first, in: view)
@@ -2238,7 +2238,7 @@ struct ReaderPDFRenderingTests {
         try requireWindow(tiles.count > 2 && tiles.allSatisfy { $0.image != nil })
         try requireWindow(tiles[0].frame.origin == previous)
         try requireWindow(tiles[0].frame.maxX == tiles[1].frame.minX)
-        func checkPixelGrid(_ layers: [ReaderPDFPageBuffer.Tile]) throws {
+        func checkPixelGrid(_ layers: [PDFPageBuffer.Tile]) throws {
             guard let host = view.documentView, !layers.isEmpty else { throw CancellationError() }
             for layer in layers {
                 let frame = host.convertToBacking(layer.frame)
@@ -2407,7 +2407,7 @@ extension ReaderPDFRenderingTests {
         view.document = document
         view.scaleFactor = min(view.bounds.width / 2100, view.bounds.height / 540)
         view.layoutIfNeeded()
-        let buffer = ReaderPDFPageBuffer()
+        let buffer = PDFPageBuffer()
         defer { buffer.reset() }
         func count() -> Int {
             buffer.mountedTiles.filter { $0.image != nil }.count
@@ -2443,17 +2443,17 @@ extension ReaderPDFRenderingTests {
                                  forType: .highlight, withProperties: nil)
         mark.color = .yellow
         first.addAnnotation(mark)
-        let prior = ReaderPDFRenderScheduler.shared.backgroundOverlayDraws
+        let prior = PDFRenderScheduler.shared.backgroundOverlayDraws
         await buffer.prepare(first, in: view, viewport: nil)
         buffer.present(first, in: view, viewport: nil)
-        try requireWindow(count() == 2 && ReaderPDFRenderScheduler.shared.backgroundOverlayDraws > prior)
+        try requireWindow(count() == 2 && PDFRenderScheduler.shared.backgroundOverlayDraws > prior)
         try requireWindow(buffer.mountedTiles.contains { $0.ink?.image != nil })
         first.removeAnnotation(mark)
         buffer.reset()
         await buffer.prepare(first, in: view, viewport: nil)
         try checkMutableInk(buffer, first, in: view)
         buffer.reset()
-        let native = ReaderPDFPageBuffer()
+        let native = PDFPageBuffer()
         first.addAnnotation(PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 35, height: 18),
                                           forType: .widget, withProperties: nil))
         var callbacks = 0
