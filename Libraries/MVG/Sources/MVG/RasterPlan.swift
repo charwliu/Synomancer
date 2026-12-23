@@ -92,7 +92,17 @@ struct RasterPlan: Sendable {
     let output: Surface
     var wide: Bool { output.floating }
 
-    init(_ page: PagePlan, options: RenderOptions, indexed: Bool?, atlas: GlyphAtlasCache, wide: Bool = false) throws {
+    private var remainingStreamBytes: Int
+
+    private mutating func encode(_ scene: Scene, images: [SIMD2<UInt32>]) throws -> Encoding {
+        let encoding = try Encoding(scene, images: images, wide: wide, byteLimit: remainingStreamBytes)
+        remainingStreamBytes -= encoding.storageBytes
+        return encoding
+    }
+
+    init(_ page: PagePlan, options: RenderOptions, indexed: Bool?, atlas: GlyphAtlasCache,
+         wide: Bool = false, cpuLimit: Int = .max) throws {
+        remainingStreamBytes = cpuLimit - MemoryLayout<Self>.stride
         let sample = options.sample
         output = Surface(width: sample.width, height: sample.height, floating: wide)
         // Large samples are subdivided before building any command streams.
@@ -147,7 +157,7 @@ struct RasterPlan: Sendable {
         // No texture indices to remap or batches to split. Encoding already
         // checks balanced clips and nesting, so consume the scene directly.
         if ids.isEmpty, scene.draws.count <= 65536 {
-            let encoding = try Encoding(scene, images: [], wide: wide)
+            let encoding = try encode(scene, images: [])
             batches.append(.init(encoding: encoding, background: scene.background, aa: aa,
                                  inputs: [], previous: nil, target: target, rect: rect))
             return
@@ -160,7 +170,7 @@ struct RasterPlan: Sendable {
         var pingPong = [Int]()
         func flush(_ destination: Int, into plan: inout RasterPlan) throws {
             let sizes = inputs.map { SIMD2(UInt32(plan.surfaces[$0].width), UInt32(plan.surfaces[$0].height)) }
-            let encoding = try Encoding(stream, images: sizes, wide: plan.wide)
+            let encoding = try plan.encode(stream, images: sizes)
             plan.batches.append(.init(encoding: encoding, background: scene.background, aa: aa, inputs: inputs,
                                       previous: previous, target: destination, rect: destination == target ? rect : local))
             previous = destination
@@ -295,10 +305,7 @@ extension RasterPlan {
     var storageBytes: Int {
         var bytes = MemoryLayout<Self>.stride + batches.storageBytes + surfaces.storageBytes + atlases.storageBytes
         for batch in batches {
-            let e = batch.encoding
-            bytes += e.colors.storageBytes + e.knots.storageBytes
-            bytes += e.tags.storageBytes + e.points.storageBytes + e.draws.storageBytes + e.data.storageBytes
-            bytes += e.transforms.storageBytes + e.styles.storageBytes + e.ramps.storageBytes + batch.inputs.storageBytes
+            bytes += batch.encoding.storageBytes + batch.inputs.storageBytes
         }
         for atlas in atlases { bytes += atlas.page.pixels.storageBytes + atlas.page.instances.storageBytes }
         for passes in effects.values {

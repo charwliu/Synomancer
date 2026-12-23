@@ -78,10 +78,14 @@ final class ComparisonTests: XCTestCase {
             if benchmark {
                 let prepared = try await renderer.prepare(compiled, request: request)
                 let ready = nowMS()
+                let streams = prepared.work.plan.batches.map { $0.encoding }
+                let used = streams.reduce(0) { $0 + $1.points.count * 4 }
+                let reserved = streams.reduce(0) { $0 + $1.points.storageBytes }
                 output = try await renderer.submit(prepared).result()
                 let elapsed = nowMS() - first
                 let usage = await renderer.usage()
                 print("Paris prepareMS=\(ready-first) peakGPU=\(usage.peakGPUBytes) peakCPU=\(usage.peakCPUBytes)")
+                print("Paris pointBytes=\(used) reserved=\(reserved) planBytes=\(prepared.work.plan.storageBytes)")
                 var submits = [Double]()
                 for _ in 0..<10 {
                     let t = nowMS()
@@ -143,7 +147,37 @@ final class ComparisonTests: XCTestCase {
             XCTAssertLessThan(seam, 0.5)
             if full.isEmpty { full = bytes }
         }
+        if benchmark { try await stressMap(list, canvas: canvas) }
         return full
+    }
+
+    private func stressMap(_ list: DisplayList, canvas: PixelRegion) async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let budget = try MVGBudget(cpuBytes: 96 << 20, gpuBytes: 512 << 20, inFlight: 3)
+        let renderer = try MVGRenderer(device: device, budget: budget)
+        func drawViews() async throws {
+            let compiled = try await renderer.compile(list)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for offset in [0, 32, 64] {
+                    let region = try PixelRegion(x: offset, y: offset, width: canvas.width / 2, height: canvas.height / 2)
+                    let request = try RenderRequest(pageToPixels: .identity, region: region)
+                    group.addTask {
+                        let tile = try await renderer.render(compiled, request: request)
+                        XCTAssertEqual(tile.region, region)
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+        try await drawViews()
+        await renderer.trim()
+        let usage = await renderer.usage()
+        print("Paris views=3 peakCPU=\(usage.peakCPUBytes) peakGPU=\(usage.peakGPUBytes) remainingCPU=\(usage.cpuBytes) remainingGPU=\(usage.gpuBytes)")
+        XCTAssertLessThanOrEqual(usage.peakCPUBytes, budget.cpuBytes)
+        XCTAssertLessThanOrEqual(usage.peakGPUBytes, budget.gpuBytes)
+        XCTAssertEqual(usage.inFlight, 0)
+        XCTAssertEqual(usage.cpuBytes, 0)
+        XCTAssertEqual(usage.gpuBytes, 0)
     }
 
     func testSharedViewportAndDecoration() async throws {

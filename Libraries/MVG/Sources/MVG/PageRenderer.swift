@@ -123,7 +123,8 @@ public actor MVGRenderer {
         guard backend.pool.budget.cpuBytes >= MemoryLayout<RasterPlan>.stride + 1024 else {
             throw MVGError.capacityExceeded
         }
-        let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas, wide: wide)
+        let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas, wide: wide,
+                                  cpuLimit: backend.pool.budget.cpuBytes)
         let bytes = plan.storageBytes
         var images = [ObjectIdentifier: CGImage]()
         for surface in plan.surfaces {

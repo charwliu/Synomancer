@@ -80,12 +80,41 @@ struct Encoding {
     private var rampIDs: [Gradient: UInt32] = [:]
     private var previous: Transform?
 
-    init(_ scene: Scene, images: [SIMD2<UInt32>], wide: Bool = false) throws {
+    private var byteLimit: Int
+    var storageBytes: Int {
+        colors.storageBytes + knots.storageBytes + tags.storageBytes + points.storageBytes +
+            draws.storageBytes + data.storageBytes + transforms.storageBytes + styles.storageBytes + ramps.storageBytes
+    }
+
+    private func checkCapacity() throws {
+        guard storageBytes <= byteLimit else { throw VectorError.capacityExceeded }
+    }
+
+    // Grow by a quarter instead of doubling large streams. Swift may round
+    // capacity up, so recheck actual storage at checkpoints and batch end.
+    private func reservation(for count: Int, capacity: Int) throws -> Int {
+        let available = (byteLimit - storageBytes) / MemoryLayout<UInt32>.stride
+        guard count - capacity <= available else { throw VectorError.capacityExceeded }
+        return capacity + min(available, max(count - capacity, capacity / 4))
+    }
+
+    private mutating func reserveKnots(_ count: Int) throws {
+        if count > knots.capacity {
+            let size = try reservation(for: count, capacity: knots.capacity)
+            knots.reserveCapacity(size)
+        }
+    }
+
+    init(_ scene: Scene, images: [SIMD2<UInt32>], wide: Bool = false, byteLimit: Int = .max) throws {
+        self.byteLimit = byteLimit
         self.wide = wide
         if wide { _ = try colorWord(scene.background) }
         var depth = 0
         for (index, draw) in scene.draws.enumerated() {
-            if index.isMultiple(of: 1024) { try Task.checkCancellation() }
+            if index.isMultiple(of: 256) {
+                try Task.checkCancellation()
+                try checkCapacity()
+            }
             if case .end = draw.operation {
                 guard depth > 0 else { throw VectorError.invalidClip }
                 tags.append(0x10)
@@ -146,85 +175,94 @@ struct Encoding {
         }
         guard depth == 0 else { throw VectorError.invalidClip }
         if draws.isEmpty {
-            self = try Encoding.backgroundOnly(scene.background, wide: wide)
+            self = try Encoding.backgroundOnly(scene.background, wide: wide, byteLimit: byteLimit)
             return
         }
         rampIDs.removeAll() // Only needed while building the palette.
         info = draws.reduce(0) { $0 + Int(($1 >> 6) & 15) }
         guard tags.count <= 1 << 24, draws.count <= 65536 else { throw VectorError.capacityExceeded }
         tags += repeatElement(0, count: (1024 - tags.count % 1024) % 1024)
+        try checkCapacity()
     }
 
-    private static func backgroundOnly(_ background: RGBA, wide: Bool) throws -> Encoding {
+    private static func backgroundOnly(_ background: RGBA, wide: Bool, byteLimit: Int) throws -> Encoding {
         var scene = Scene(background: background)
         scene.fill(.rect(0, 0, 1, 1), with: .solid(.clear))
-        return try Encoding(scene, images: [], wide: wide)
+        return try Encoding(scene, images: [], wide: wide, byteLimit: byteLimit)
     }
 
     private mutating func path(_ path: VectorPath, stroke: Bool) throws {
         var first: Point?
         var last = Point.zero
         var tangent: Point?
-        func finish(closed: Bool) {
+        func finish(closed: Bool) throws {
             guard let origin = first, let direction = tangent else { return }
             if (closed || !stroke) && last != origin {
                 tags.append(9)
-                points += origin.words
+                try append(origin)
             }
             // flatten.metal expects a sentinel tangent after stroked contours.
             if stroke {
                 tags.append(closed ? 9 : 10)
-                if !closed { points += origin.words }
-                points += direction.words
+                if !closed { try append(origin) }
+                try append(direction)
             }
             tags[tags.count - 1] |= 4
             tangent = nil
             last = origin
         }
-        func append(_ p: Point) {
+        func append(_ p: Point) throws {
+            if points.count + 2 > points.capacity, points.capacity >= 65536 {
+                let size = try reservation(for: points.count + 2, capacity: points.capacity)
+                points.reserveCapacity(size)
+            }
             points.append(p.x.bitPattern)
             points.append(p.y.bitPattern)
         }
         func begin(_ direction: Point, _ tag: UInt8) throws {
             guard let first else { throw VectorError.invalidGeometry }
             if tangent == nil {
-                append(first)
+                try append(first)
                 tangent = direction
             }
             tags.append(tag)
         }
-        for command in path.commands {
+        for (index, command) in path.commands.enumerated() {
+            if index > 0, index.isMultiple(of: 4096) {
+                try Task.checkCancellation()
+                try checkCapacity()
+            }
             switch command {
             case .move(let p):
-                finish(closed: false)
+                try finish(closed: false)
                 guard p.valid else { throw VectorError.invalidGeometry }
                 first = p
                 last = p
-            case .close: finish(closed: true)
+            case .close: try finish(closed: true)
             case .line(let p):
                 guard first != nil, p.valid else { throw VectorError.invalidGeometry }
                 if p == last { continue }
                 try begin(p, 9)
-                append(p)
+                try append(p)
                 last = p
             case .quad(let c, let p):
                 guard first != nil, c.valid, p.valid else { throw VectorError.invalidGeometry }
                 if c == last && p == last { continue }
                 try begin(c != last ? c : p, 10)
-                append(c)
-                append(p)
+                try append(c)
+                try append(p)
                 last = p
             case .cubic(let c, let d, let p):
                 guard first != nil, c.valid, d.valid, p.valid else { throw VectorError.invalidGeometry }
                 if c == last && d == last && p == last { continue }
                 try begin(c != last ? c : (d != last ? d : p), 11)
-                append(c)
-                append(d)
-                append(p)
+                try append(c)
+                try append(d)
+                try append(p)
                 last = p
             }
         }
-        finish(closed: false)
+        try finish(closed: false)
     }
 
     private mutating func ramp(_ gradient: Gradient) throws -> UInt32 {
@@ -241,6 +279,11 @@ struct Encoding {
         let premultiplied = gradient.interpolation != nil
         let id: UInt32
         if stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
+            let required = ramps.count + 512 * (rampStride / 4)
+            if required > ramps.capacity {
+                let size = try reservation(for: required, capacity: ramps.capacity)
+                ramps.reserveCapacity(size)
+            }
             id = UInt32(rampRows) << 2 | gradient.extend.rawValue
             for i in 0..<512 {
                 let sample = Self.interpolate(stops[0].color.value, stops[1].color.value, Float(i) / 511,
@@ -257,6 +300,7 @@ struct Encoding {
             let stride = (split ? 2 : 1) + colorWords
             let limit = 1 << 24
             guard stops.count <= (limit - base - 1) / stride else { throw VectorError.capacityExceeded }
+            try reserveKnots(base + 1 + stops.count * stride)
             knots.append(0)
             // In working space the GPU already interpolates premultiplied endpoints.
             // Clipping extended colors before interpolation would change packed output.
@@ -273,6 +317,7 @@ struct Encoding {
                 let affine = direct && (premultiplied || a.color.value.w == b.color.value.w)
                 let steps = !affine && span > 0 && a.color != b.color ? max(32, Int(ceil(span * 511))) : 1
                 guard knots.count + steps * stride <= limit else { throw VectorError.capacityExceeded }
+                try reserveKnots(knots.count + steps * stride)
                 for k in 0..<steps {
                     let t = Double(k) / Double(steps)
                     let x = a.offset + span * t

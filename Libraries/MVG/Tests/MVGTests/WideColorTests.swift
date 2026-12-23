@@ -337,3 +337,34 @@ extension WideColorTests {
         }
     }
 }
+
+extension WideColorTests {
+    func testUniqueRampsRejectedBeforeGPUAndRendererRecovers() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device, budget: .init(cpuBytes: 1 << 20,
+            gpuBytes: 64 << 20, inFlight: 1))
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        let white = try ColorValue(.init(repeating: 1), in: .linearSRGB)
+        for i in 0..<512 {
+            let color = try ColorValue(.init(Double(i) / 512, 0, 0, 1), in: .linearSRGB)
+            let stops = try [ColorStop(offset: 0, color: color), ColorStop(offset: 1, color: white)]
+            let brush = Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(32, 0)),
+                stops: stops, interpolation: .linearSRGB, spread: .pad, toUser: .identity))
+            try recorder.draw(path: bounds.mvgPath, paint: .init(fill: brush))
+        }
+        let compiled = try await renderer.compile(recorder.finish())
+        let before = await renderer.usage()
+        do {
+            _ = try await renderer.prepare(compiled, request: request())
+            XCTFail("Expected CPU budget rejection")
+        } catch MVGError.capacityExceeded {}
+        let rejected = await renderer.usage()
+        XCTAssertEqual(rejected.cpuBytes, before.cpuBytes)
+        XCTAssertEqual(rejected.peakGPUBytes, 0)
+        XCTAssertEqual(rejected.inFlight, 0)
+        let small = try MVGRecorder(bounds: bounds, resources: testResources())
+        try small.draw(path: bounds.mvgPath, paint: .init(fill: .color(white)))
+        let tile = try await renderer.render(renderer.compile(small.finish()), request: request())
+        XCTAssertEqual(sample(tile), SIMD4<Float>(repeating: 1))
+    }
+}

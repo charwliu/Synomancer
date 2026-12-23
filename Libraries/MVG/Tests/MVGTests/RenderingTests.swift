@@ -206,3 +206,56 @@ extension RenderingTests {
         XCTAssertEqual(pixel(image, 110, 30), 0)
     }
 }
+
+extension RenderingTests {
+    func testStreamBudgetStopsBeforeInvalidTail() throws {
+        // The unmatched clip distinguishes early rejection from a final size check.
+        var scene = Scene()
+        let box = VectorPath.rect(0, 0, 1, 1)
+        for i in 0..<1024 {
+            let color = RGBA(Float(i) / 1024, 0, 0)
+            let gradient = Gradient([.init(0, color), .init(1, .white)])
+            scene.fill(box, with: .linear(gradient, from: .zero, to: Point(1, 0)))
+        }
+        for wide in [false, true] {
+            let encoding = try Encoding(scene, images: [], wide: wide)
+            XCTAssertEqual(encoding.rampRows, 1024)
+            // Allocator rounding varies between invocations. Only the payload
+            // is a deterministic lower bound for a fresh encoding.
+            let payload = 1024 * 512 * encoding.rampStride
+            let limit = payload * 2
+            let bounded = try Encoding(scene, images: [], wide: wide, byteLimit: limit)
+            XCTAssertEqual(bounded.ramps, encoding.ramps)
+            XCTAssertLessThanOrEqual(bounded.storageBytes, limit)
+            XCTAssertThrowsError(try Encoding(scene, images: [], wide: wide, byteLimit: payload - 1)) {
+                XCTAssertEqual($0 as? VectorError, .capacityExceeded)
+            }
+            var invalid = scene
+            invalid.endClip()
+            XCTAssertThrowsError(try Encoding(invalid, images: [], wide: wide, byteLimit: 64 << 10)) {
+                XCTAssertEqual($0 as? VectorError, .capacityExceeded)
+            }
+        }
+    }
+
+    func testBudgetForExpandedKnotsAndLongContour() throws {
+        let gradient = Gradient([.init(0, .clear), .init(0.5, .white), .init(1, .clear)])
+        var scene = Scene()
+        scene.fill(.rect(0, 0, 32, 32), with: .linear(gradient, from: .zero, to: Point(32, 0)))
+        XCTAssertThrowsError(try Encoding(scene, images: [], byteLimit: 2048)) {
+            XCTAssertEqual($0 as? VectorError, .capacityExceeded)
+        }
+        var path = VectorPath()
+        path.move(to: .zero)
+        for i in 1...100_000 { path.line(to: Point(Float(i), Float(i % 7))) }
+        var lines = Scene()
+        lines.fill(path, with: .solid(.black))
+        let stream = try Encoding(lines, images: [])
+        XCTAssertEqual(stream.points.count, 200_004)
+        path.line(to: Point(.nan, 0))
+        lines.fill(path, with: .solid(.white))
+        XCTAssertThrowsError(try Encoding(lines, images: [], byteLimit: 512 << 10)) {
+            XCTAssertEqual($0 as? VectorError, .capacityExceeded)
+        }
+    }
+}
