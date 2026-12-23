@@ -13,6 +13,29 @@ public enum SVGRecorder {
     }
 }
 
+private extension SVGGroupBlend {
+    var rasterMode: MVG.Blend {
+        switch self {
+        case .normal: .normal
+        case .multiply: .multiply
+        case .screen: .screen
+        case .overlay: .overlay
+        case .darken: .darken
+        case .lighten: .lighten
+        case .colorDodge: .colorDodge
+        case .colorBurn: .colorBurn
+        case .hardLight: .hardLight
+        case .softLight: .softLight
+        case .difference: .difference
+        case .exclusion: .exclusion
+        case .hue: .hue
+        case .saturation: .saturation
+        case .color: .color
+        case .luminosity: .luminosity
+        }
+    }
+}
+
 private final class Builder {
     let scene: SVGScene
     // SVG interpolates unassociated RGB and opacity before compositing.
@@ -56,7 +79,7 @@ private final class Builder {
                 }
                 if group.filters.isEmpty, group.mask == nil, clip == nil || simple != nil {
                     try r.beginLayer(.init(bounds: group.region, opacity: group.opacity),
-                                     blend: group.hardLight ? .hardLight : .normal)
+                                     blend: group.blend.rasterMode)
                     if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
                     try r.endLayer()
@@ -70,12 +93,14 @@ private final class Builder {
                         try record(stream, into: child, depth: depth + 1, parent: world)
                         return try finishEffectInput(child)
                     }
-                    if group.hardLight { try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: .hardLight) }
+                    if group.blend != .normal {
+                        try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: group.blend.rasterMode)
+                    }
                     try r.composite(finishEffectInput(content), filters: group.filters.map(filter),
                                     clip: clip.map(layer), mask: group.mask.map { try layer(definition($0)) },
                                     mode: group.maskMode == .alpha ? .alpha : (group.linearLuminance ? .linearLuminosity : .luminosity),
                                     opacity: Float(group.opacity))
-                    if group.hardLight { try r.endLayer() }
+                    if group.blend != .normal { try r.endLayer() }
                 }
             case .endGroup:
                 guard grouped else { throw MVGError.invalidState }

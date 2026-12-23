@@ -136,12 +136,18 @@ extension SceneBuilder {
     func reserveGroup(_ style: CSSComputedStyle) throws -> Int? {
         let opacity = try output.clipping ? 1 : style.opacity("opacity")
         let keys = output.clipping ? ["clip-path"] : ["clip-path", "filter", "mask"]
-        let hardLight = !output.clipping && style["mix-blend-mode"]?.tokens.lowercased() == "hard-light"
-        guard hardLight || opacity < 1 || keys.contains(where: { (style[$0]?.tokens ?? "none") != "none" }) else { return nil }
+        // An ordinary group lets children blend against the existing backdrop.
+        // Explicit isolation, opacity and effects start a transparent backdrop.
+        let blend = output.clipping ? .normal : style["mix-blend-mode"].flatMap {
+            SVGGroupBlend(rawValue: $0.tokens.lowercased())
+        } ?? SVGGroupBlend.normal
+        let isolate = !output.clipping && style["isolation"]?.tokens.lowercased() == "isolate"
+        guard isolate || blend != .normal || opacity < 1 ||
+              keys.contains(where: { (style[$0]?.tokens ?? "none") != "none" }) else { return nil }
         let index = output.commands.count
         // The final object box is known only after all children have contributed.
         output.commands.append(.beginGroup(.init(opacity: opacity, clip: nil, mask: nil, maskMode: .alpha,
-                                                 hardLight: hardLight, filters: [], region: viewport)))
+                                                 blend: blend, filters: [], region: viewport)))
         return index
     }
 
@@ -201,7 +207,7 @@ extension SceneBuilder {
         }
         output.commands[index] = .beginGroup(.init(opacity: placeholder.opacity, clip: clip, mask: mask,
                                                    maskMode: mode, linearLuminance: linear,
-                                                   hardLight: placeholder.hardLight,
+                                                   blend: placeholder.blend,
                                                    filters: filters, region: region))
     }
 

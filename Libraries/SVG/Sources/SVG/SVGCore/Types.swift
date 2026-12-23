@@ -243,6 +243,14 @@ public enum SVGMaskMode: Sendable {
     case luminance
 }
 
+// CSS compositing is distinct from the filter graph's feBlend primitive.
+@_spi(MVG) public enum SVGGroupBlend: String, Sendable {
+    case normal, multiply, screen, overlay, darken, lighten
+    case colorDodge = "color-dodge", colorBurn = "color-burn"
+    case hardLight = "hard-light", softLight = "soft-light"
+    case difference, exclusion, hue, saturation, color, luminosity
+}
+
 /**
  * @brief 描述需要隔离合成的渲染图层组参数，包括不透明度、裁剪、遮罩、滤镜与作用区域。
  */
@@ -254,7 +262,7 @@ public struct SVGGroup: Sendable {
     /// @brief 遮罩生效时的通道计算模式。
     public let maskMode: SVGMaskMode
     @_spi(MVG) public internal(set) var linearLuminance = false
-    @_spi(MVG) public internal(set) var hardLight = false
+    @_spi(MVG) public internal(set) var blend: SVGGroupBlend = .normal
     /// @brief 依次应用于图层组输出的滤镜原语列表。
     public let filters: [SVGFilter]
     /// @brief 图层组及滤镜计算的裁剪/效果区域矩形。

@@ -41,7 +41,28 @@ SMOKE = [
     "paint-servers/linearGradient/hsla-color.svg",
     "paint-servers/stop-opacity/simple-case.svg",
     "paint-servers/stop/hsla-color.svg",
+    # Core Graphics color-dodge differs for partial alpha. Keep it in the survey.
+    "painting/isolation/as-property.svg",
+    "painting/isolation/isolate.svg",
+    "painting/mix-blend-mode/as-property.svg",
+    "painting/mix-blend-mode/color-burn.svg",
+    "painting/mix-blend-mode/color.svg",
+    "painting/mix-blend-mode/darken.svg",
+    "painting/mix-blend-mode/difference.svg",
+    "painting/mix-blend-mode/exclusion.svg",
     "painting/mix-blend-mode/hard-light.svg",
+    "painting/mix-blend-mode/hue.svg",
+    "painting/mix-blend-mode/lighten.svg",
+    "painting/mix-blend-mode/luminosity.svg",
+    "painting/mix-blend-mode/multiply.svg",
+    "painting/mix-blend-mode/normal.svg",
+    "painting/mix-blend-mode/opacity-on-element.svg",
+    "painting/mix-blend-mode/opacity-on-group.svg",
+    "painting/mix-blend-mode/overlay.svg",
+    "painting/mix-blend-mode/saturation.svg",
+    "painting/mix-blend-mode/screen.svg",
+    "painting/mix-blend-mode/soft-light.svg",
+    "painting/mix-blend-mode/xor.svg",
 ]
 
 

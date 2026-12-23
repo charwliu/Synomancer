@@ -950,7 +950,7 @@ extension VectorPath {
 | 优先级 | 现状与证据 | 后续验收 |
 | --- | --- | --- |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
-| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 仅有 normal、multiply、screen，与组混合的六种模式不同 | 补充背景依赖的组与滤镜对照图，覆盖透明背景、嵌套蒙版、跨批次和局部重放。未支持的模式继续显式拒绝 |
+| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 仅有 normal、multiply、screen。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 补充滤镜原语对照、嵌套蒙版及跨批次的背景依赖测试。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
 
 ### 格式适配记录
@@ -1070,3 +1070,13 @@ Release 分开运行，单位为毫秒。解析、场景构建、录制、编译
 [像素测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对两种色带检查中点、整页与局部结果，并对图案放大、父级非均匀缩放和嵌套平铺逐行检查线宽。两倍放大后宽 2 的描边由 4 像素恢复到 2 像素。固定版 resvg 没有非缩放描边样本，此项单独验收。
 
 [双后端调查](../SVG/DESIGN.md#resvg-参考图对照)中，原来仅 Metal 超差的 12 个 mask 样本在两端均恢复匹配。simple-case.svg 的 Metal 平均通道差从 10.219 降至约 0.054。全部 1,679 项中两端 Metal 各新增 21 项匹配，系统后端各新增 3 项，未丢失已有匹配。
+
+### 第十五阶段 · SVG 图层混合与隔离
+
+[场景构建](../SVG/Sources/SVG/SVGRendering/Effects.swift)保留普通分组的背景。只有显式隔离、非普通混合、组透明度小于 1 或需要组效果时才建立独立图层。子项在隔离组内从透明背景开始绘制，整组完成后与父级背景合成。裁剪定义不参与背景混合。
+
+[SVG 适配器](Sources/SVGMVGRenderer/SVGRecorder.swift)将共享场景的 16 种 CSS 混合模式逐个映射到已有的底层 Blend。简单分组在结束图层时一次应用透明度和混合。复杂蒙版或滤镜先执行子列表效果和组透明度，非普通混合再使用单位透明度的外层与背景合成。公开 MVGLayer 和滤镜 feBlend 的模式集合不变。[Metal 混合函数](Sources/MVG/Kernels/blend.h)修复 color-burn 绿色通道误取源蓝色的问题。
+
+[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)检查半透明红色背景上蓝色正片叠底的预乘结果、显式与隐式隔离、蒙版与透明度的执行顺序、整页与局部重放。另用局部纹理读取单独核对 color-burn 和 color-dodge 的绿色通道。
+
+固定版 resvg 的 painting/mix-blend-mode 与 painting/isolation 共 22 项，在 macOS 和 iPad 模拟器上 Metal 各匹配 22 项，系统后端各匹配 21 项。相对第十四阶段，两端全量调查中 Metal 各新增 16 项匹配，系统后端各新增 15 项，原先的匹配全部保留。详见[参考图对照](../SVG/DESIGN.md#resvg-参考图对照)。

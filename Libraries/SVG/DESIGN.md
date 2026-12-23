@@ -73,7 +73,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 - 独立文件与内联子树均以 XML 字节输入，内联宿主传递命名空间、基址、祖先已匹配的规则与继承样式，保存节点到原文投影。定义表存放闭合的命令流。每次 use 实例化追加稳定节点键，匿名节点采用文档内路径，禁止只按 XML id 缓存。marker 展开为带实例变换的子命令，闭合点分别保留起止标记。命中返回实例链和最终文字位置，无障碍节点按原文顺序输出。
 - push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。滤镜首输入为 SourceGraphic，后续默认前一结果，blend 仅引用此前结果，模式限 normal、multiply、screen。颜色矩阵为行优先 4×5。无效引用、循环和超出区域预算须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
-- 蒙版定义本身忽略 transform，保留 maskContentUnits 提供的映射和子元素变换。mask-type 为 alpha 时只取透明度。亮度模式按蒙版的 color-interpolation 选择默认 sRGB 或 linearRGB，转换时避免重复预乘。透明渐变保留端点直通色。样式 mix-blend-mode 为 hard-light 时，两后端在组效果完成后与背景混合。此路径独立于滤镜 feBlend。
+- 蒙版定义本身忽略 transform，保留 maskContentUnits 提供的映射和子元素变换。mask-type 为 alpha 时只取透明度。亮度模式按蒙版的 color-interpolation 选择默认 sRGB 或 linearRGB，转换时避免重复预乘。透明渐变保留端点直通色。样式 mix-blend-mode 和 isolation 只从 CSS 声明读取，忽略同名 XML 属性。
+- [组混合](Sources/SVG/SVGCore/Types.swift)支持 normal、multiply、screen、overlay、darken、lighten、color-dodge、color-burn、hard-light、soft-light、difference、exclusion、hue、saturation、color、luminosity。普通组允许子项访问背景，isolation 为 isolate 时从透明背景开始。组效果和组透明度完成后才将整组与背景混合。该路径独立于滤镜 feBlend。
 - 资源输入为宿主预取的只读字节，解码后以共享 ImageID 和字体租约封存。定义及所有实例共用访问与离屏预算。两个后端逐组预检；无法等价实现的组抛 unsupported，不发布半页。
 
 ## 文字与交互几何
@@ -248,7 +249,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 27 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 47 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -262,18 +263,19 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到任一差异或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。样本缺失、重复、构建失败或测试中断均不能算作完整调查。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
-#### MVG 第十四阶段调查与缺口
+#### MVG 第十五阶段调查与缺口
 
-固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 27 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
+固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 47 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
 
 | 平台 | 系统匹配 | Metal 匹配 | 同时匹配 | 仅系统匹配 | 仅 Metal 匹配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS | 934 | 929 | 928 | 6 | 1 |
-| iPad 模拟器 | 907 | 902 | 901 | 6 | 1 |
+| macOS | 949 | 945 | 943 | 6 | 2 |
+| iPad 模拟器 | 922 | 918 | 916 | 6 | 2 |
 
 1. 两端各有 58 例在解析阶段停止，552 例在场景构建阶段停止。仅 filters 就有 334 例在场景阶段停止。先区分禁止资源与非法输入，再按滤镜输入、原语区域、feFlood 等功能归类。绘制阶段另有 3 例两后端均报错，需要区分超大模糊半径的预算拒绝与零宽高对象边界。
 2. mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例在 Mac 两后端均匹配，模拟器两后端仍有 maskContentUnits=objectBoundingBox.svg 超差。系统后端另有 27 例在 Mac 匹配、模拟器超差，其中 17 例属于 painting。先核对参考图解码、透明度和预乘，避免把平台共有差异归因于 Metal。
-3. 像素对照不验证交互。已在两端复现 fill 为 none、stroke-width 为 4、pointer-events 为 stroke 的水平线中心无法命中。应补描边轮廓、虚线空隙、端帽、非缩放描边和裁剪交集的命中断言。
+3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。
+4. 像素对照不验证交互。已在两端复现 fill 为 none、stroke-width 为 4、pointer-events 为 stroke 的水平线中心无法命中。应补描边轮廓、虚线空隙、端帽、非缩放描边和裁剪交集的命中断言。
 
 ## 实施进展
 

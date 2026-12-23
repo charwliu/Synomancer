@@ -187,7 +187,7 @@ inline metal::float3 blend_mix(metal::float3 cb, metal::float3 cs, uint mode) {
     }
     case MIX_COLOR_BURN:
     {
-        b = metal::float3(color_burn(cb.r, cs.r), color_burn(cb.g, cs.b), color_burn(cb.b, cs.b));
+        b = metal::float3(color_burn(cb.r, cs.r), color_burn(cb.g, cs.g), color_burn(cb.b, cs.b));
         break;
     }
     case MIX_HARD_LIGHT:

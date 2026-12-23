@@ -486,3 +486,77 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testBlendingBackdropAndIsolation() async throws {
+        let s = try scene("""
+          <svg width="96" height="64">
+            <style>.mix { mix-blend-mode: multiply }</style>
+            <rect width="96" height="64" fill="red" fill-opacity=".5"/>
+            <g><rect class="mix" width="32" height="64" fill="blue" fill-opacity=".5"/></g>
+            <g style="isolation:isolate">
+              <rect class="mix" x="32" width="32" height="64" fill="blue" fill-opacity=".5"/>
+            </g>
+            <g opacity=".5">
+              <rect class="mix" x="64" width="32" height="64" fill="blue"/>
+            </g>
+          </svg>
+          """)
+        let pixels = try await compare(s, label: "blend-backdrop")
+        // Only the first blue rectangle sees red when computing the product.
+        for (x, blue) in [(28, 64), (48, 128), (68, 128)] {
+            let i = (32 * 96 + x) * 4
+            for (channel, value) in [64, 0, blue, 191].enumerated() {
+                XCTAssertEqual(Int(pixels[i + channel]), value, accuracy: 2)
+            }
+        }
+    }
+
+    func testMaskedGroupBlendsAfterEffects() async throws {
+        let s = try scene("""
+          <svg width="64" height="64">
+            <mask id="m"><rect width="48" height="64" fill="white" fill-opacity=".5"/></mask>
+            <rect width="64" height="64" fill="red"/>
+            <g style="mix-blend-mode:screen" mask="url(#m)" opacity=".5">
+              <rect width="64" height="64" fill="blue"/>
+              <rect width="32" height="64" fill="lime"/>
+            </g>
+          </svg>
+          """)
+        let pixels = try await compare(s, label: "blend-mask")
+        for (x, green, blue) in [(20, 64, 0), (40, 0, 64), (56, 0, 0)] {
+            let i = (32 * 64 + x) * 4
+            for (channel, value) in [255, green, blue, 255].enumerated() {
+                XCTAssertEqual(Int(pixels[i + channel]), value, accuracy: 2)
+            }
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testMetalBurnAndDodgeChannels() async throws {
+        // Quartz and SVG differ on partially transparent color dodge. Check the
+        // two GPU pixels against the source-over equation independently.
+        let s = try scene("""
+          <svg width="64" height="32">
+            <rect width="64" height="32" fill="#008000"/>
+            <rect width="32" height="32" fill="yellow" style="mix-blend-mode:color-burn"/>
+            <rect x="32" width="32" height="32" fill="yellow" fill-opacity=".5" style="mix-blend-mode:color-dodge"/>
+          </svg>
+          """)
+        let renderer = try MVGRenderer()
+        let compiled = try await renderer.compile(SVGRecorder.record(s))
+        let region = try PixelRegion(x: 16, y: 15, width: 32, height: 1)
+        let output = try await renderer.render(compiled, request: RenderRequest(pageToPixels: .identity, region: region))
+        var row = [UInt8](repeating: 0, count: 32 * 4)
+        row.withUnsafeMutableBytes {
+            output.texture.getBytes($0.baseAddress!, bytesPerRow: $0.count,
+                                    from: MTLRegionMake2D(0, 0, 32, 1), mipmapLevel: 0)
+        }
+        for (x, green) in [(0, 128), (31, 192)] {
+            for (c, value) in [0, green, 0, 255].enumerated() {
+                XCTAssertEqual(Int(row[x * 4 + c]), value, accuracy: 1)
+            }
+        }
+    }
+}

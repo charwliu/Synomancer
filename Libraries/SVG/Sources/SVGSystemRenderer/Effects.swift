@@ -8,6 +8,29 @@ import CoreGraphics
 import GraphicsCoreCG
 @_spi(MVG) import SVG
 
+private extension SVGGroupBlend {
+    var systemMode: CGBlendMode {
+        switch self {
+        case .normal: .normal
+        case .multiply: .multiply
+        case .screen: .screen
+        case .overlay: .overlay
+        case .darken: .darken
+        case .lighten: .lighten
+        case .colorDodge: .colorDodge
+        case .colorBurn: .colorBurn
+        case .hardLight: .hardLight
+        case .softLight: .softLight
+        case .difference: .difference
+        case .exclusion: .exclusion
+        case .hue: .hue
+        case .saturation: .saturation
+        case .color: .color
+        case .luminosity: .luminosity
+        }
+    }
+}
+
 extension Planner {
     /**
      * @brief 为指定用户空间区域分配离屏 RGBA8 位图上下文，并配置左上角原点的坐标变换。
@@ -86,7 +109,7 @@ extension Planner {
         return { ctx in
             ctx.clip(to: region)
             ctx.setAlpha(group.opacity)
-            if group.hardLight { ctx.setBlendMode(.hardLight) }
+            if group.blend != .normal { ctx.setBlendMode(group.blend.systemMode) }
             blit(image, in: rect, to: ctx)
         }
     }
