@@ -1,21 +1,57 @@
+/**
+ * @file KindleCompression.swift
+ * @brief 实现 Kindle/Mobipocket 文本记录的解压解码（无压缩、PalmDOC LZ77 与 HUFF/CDIC 霍夫曼编码）。
+ */
+
 import Foundation
 
+/**
+ * @brief Kindle 文本记录解压器。
+ *
+ * 根据 MOBI 文件头声明的压缩类型，对单条文本记录负载进行无压缩直通、
+ * PalmDOC（LZ77 变体）或 HUFF/CDIC 字典霍夫曼解码，并强制校验记录大小上限与任务取消状态。
+ */
 public struct KindleCompression {
+    /**
+     * @brief Kindle 容器支持的文本压缩算法类型。
+     */
     public enum Kind: Int, Sendable {
+        /// @brief 无压缩原始字节流（编码值 `1`）。
         case uncompressed = 1
+        /// @brief PalmDOC LZ77 压缩算法（编码值 `2`）。
         case palmDOC = 2
+        /// @brief HUFF/CDIC 霍夫曼字典压缩算法（编码值 `0x4448`，即 `"DH"`）。
         case huffman = 0x4448
     }
 
+    /**
+     * @brief 内部绑定的具体解码后端状态。
+     */
     private enum Decoder {
+        /// @brief 无压缩直通模式。
         case uncompressed
+        /// @brief PalmDOC 解码模式。
         case palmDOC
+        /// @brief 持有已解析 HUFF/CDIC 字典表的霍夫曼解码器。
         case huffman(Huffman)
     }
 
+    /// @brief 单条文本记录解压后允许的最大字节数（4 MiB）。
     private static let textRecordLimit = 4 * 1024 * 1024
+    /// @brief 当前实例绑定的解码后端。
     private let decoder: Decoder
 
+    /**
+     * @brief 使用指定的压缩类型与字典读取闭包初始化解压器。
+     *
+     * 当 `kind` 为 `.huffman` 时，会立即通过 `readDictionary` 读取 HUFF 表与全部 CDIC 字典记录并校验其结构。
+     *
+     * @param kind MOBI 文件头声明的压缩类型。
+     * @param dictionaryCount HUFF/CDIC 字典记录总数（仅 `.huffman` 模式使用）。
+     * @param readDictionary 按相对索引读取字典记录原始字节的闭包。
+     * @throws KindleFailure 当字典记录损坏或超过资源上限时抛出错误。
+     * @throws CancellationError 当任务被取消时抛出取消错误。
+     */
     public init(_ kind: Kind, dictionaryCount: Int, readDictionary: (Int) throws -> Data) throws {
         switch kind {
         case .uncompressed: decoder = .uncompressed
@@ -24,6 +60,14 @@ public struct KindleCompression {
         }
     }
 
+    /**
+     * @brief 解压单条文本记录的负载数据。
+     *
+     * @param input 去除尾部附加字节后的文本记录负载。
+     * @return 解压后的原始文本字节流。
+     * @throws KindleFailure 当压缩流损坏或解压结果超出单条记录大小上限时抛出错误。
+     * @throws CancellationError 当任务被取消时抛出取消错误。
+     */
     public func decode(_ input: Data) throws -> Data {
         switch decoder {
         case .uncompressed:
@@ -36,6 +80,17 @@ public struct KindleCompression {
         }
     }
 
+    /**
+     * @brief 使用 PalmDOC（LZ77 变体）算法解压输入字节流。
+     *
+     * 支持字面字节、`1...8` 长度原样拷贝、`128...191` 双字节距离-长度回溯引用，
+     * 以及 `192...255` 空格加低位字符的压缩编码。
+     *
+     * @param input 压缩后的 PalmDOC 字节流。
+     * @return 解压后的字节数据。
+     * @throws KindleFailure 当回溯距离非法、字节截断或输出超过 `textRecordLimit` 时抛出错误。
+     * @throws CancellationError 当任务被取消时抛出取消错误。
+     */
     private static func decodePalmDOC(_ input: Data) throws -> Data {
         var output: [UInt8] = []
         output.reserveCapacity(min(textRecordLimit, input.count * 2))
@@ -73,32 +128,68 @@ public struct KindleCompression {
         return Data(output)
     }
 
+    /**
+     * @brief HUFF/CDIC 霍夫曼字典解压器。
+     *
+     * 解析一条 `HUFF` 码表记录与多条 `CDIC` 词典记录，并在解码期间按需递归展开非字面词条并缓存展开结果。
+     */
     private final class Huffman {
+        /**
+         * @brief 8 位前缀查找表条目（对应 `HUFF` 表 1）。
+         */
         private struct Prefix {
+            /// @brief 指示当前 8 位前缀是否可直接唯一确定码字，无需继续查边界表。
             let final: Bool
+            /// @brief 该前缀对应的初始或最终码字比特长度。
             let length: Int
+            /// @brief 该前缀映射的最大码字基准值（用于计算词典索引）。
             let maximum: UInt32
         }
 
+        /**
+         * @brief 按码字比特长度索引的最小/最大码字边界（对应 `HUFF` 表 2）。
+         */
         private struct CodeBounds {
+            /// @brief 当前码长下的最小有效码字。
             let minimum: UInt32
+            /// @brief 当前码长下的最大有效码字基准值。
             let maximum: UInt32
         }
 
+        /**
+         * @brief CDIC 词典中的单个词条。
+         */
         private struct Entry {
+            /// @brief 词条原始字节（若 `isLiteral` 为 `false` 则为待递归解码的霍夫曼比特流）。
             var bytes: Data
+            /// @brief 指示 `bytes` 是否已经是最终解压后的字面字节。
             var isLiteral: Bool
         }
 
+        /// @brief 整个词典（含缓存展开结果）允许占用的最大总字节数（48 MiB）。
         private static let dictionaryLimit = 48 * 1024 * 1024
+        /// @brief CDIC 词典允许的最大词条总数。
         private static let entryLimit = 1_048_576
 
+        /// @brief 256 项 8 位快速前缀查找表。
         private let prefixes: [Prefix]
+        /// @brief 32 项按码长划分的码字上下界表。
         private let bounds: [CodeBounds]
+        /// @brief 全部 CDIC 词典词条列表（按需就地缓存展开后的字面值）。
         private var entries: [Entry] = []
+        /// @brief 当前词典内容累计占用的字节数。
         private var dictionaryBytes = 0
+        /// @brief 正在递归展开中的词条索引集合，用于检测环路与限制递归深度。
         private var expanding: Set<Int> = []
 
+        /**
+         * @brief 解析 HUFF 码表与全部 CDIC 词典记录。
+         *
+         * @param recordCount 字典记录总数（至少包含 1 条 `HUFF` 与 1 条 `CDIC`）。
+         * @param readRecord 按相对索引读取字典记录的闭包。
+         * @throws KindleFailure 当记录头标识、偏移、条目数量非法或超过资源上限时抛出错误。
+         * @throws CancellationError 当任务被取消时抛出取消错误。
+         */
         init(recordCount: Int, readRecord: (Int) throws -> Data) throws {
             guard recordCount >= 2, recordCount <= Int(UInt16.max) else { throw KindleFailure.damagedKindleBook }
             let table = try readRecord(0)
@@ -155,6 +246,14 @@ public struct KindleCompression {
             guard entries.count == expectedCount else { throw KindleFailure.damagedKindleBook }
         }
 
+        /**
+         * @brief 将霍夫曼编码的比特流解码为原始字节数据。
+         *
+         * @param bytes 霍夫曼压缩字节数据。
+         * @return 解码后的字节流。
+         * @throws KindleFailure 当码字非法、词典索引越界或输出超出记录上限时抛出错误。
+         * @throws CancellationError 当任务被取消时抛出取消错误。
+         */
         func decode(_ bytes: Data) throws -> Data {
             var output = Data()
             var offset = 0
@@ -192,6 +291,13 @@ public struct KindleCompression {
             return output
         }
 
+        /**
+         * @brief 展开指定索引的 CDIC 词条，并在首次展开后将其缓存为字面条目。
+         *
+         * @param index 目标词条在 `entries` 中的索引。
+         * @return 展开后的字面字节数据。
+         * @throws KindleFailure 当检测到循环引用、递归深度达到上限（64）或词典缓存超限时抛出错误。
+         */
         private func expand(_ index: Int) throws -> Data {
             let entry = entries[index]
             if entry.isLiteral { return entry.bytes }
@@ -204,6 +310,13 @@ public struct KindleCompression {
             return expanded
         }
 
+        /**
+         * @brief 从指定比特偏移处向前窥视最多 32 位大端无符号整数（不足高位右侧补零）。
+         *
+         * @param bytes 输入字节缓冲区。
+         * @param offset 起始比特偏移量。
+         * @return 左对齐的 32 位窥视窗口值。
+         */
         private static func lookahead(in bytes: Data, at offset: Int) -> UInt32 {
             let start = offset / 8
             let end = min(start + 5, bytes.count)

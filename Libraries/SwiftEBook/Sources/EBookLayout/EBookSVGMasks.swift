@@ -1,16 +1,50 @@
+/**
+ * @file EBookSVGMasks.swift
+ * @brief 实现 SVG 与 CSS 遮罩的解析、瓦片平铺计算以及基于位图覆盖率的合成裁剪。
+ */
+
 import PublicationCore
 import EBookStyles
 import CoreGraphics
 import Foundation
 
+/**
+ * @brief 表示可应用于绘制上下文的多层 SVG/CSS 遮罩。
+ *
+ * 负责将多个遮罩层按指定合成模式光栅化为单通道灰度覆盖率位图，
+ * 并在像素预算约束下裁剪目标 `CGContext`。
+ */
 struct EBookSVGMask {
+    /**
+     * @brief 遮罩像素覆盖率的提取模式。
+     */
     enum Mode: String {
-        case alpha, luminance
+        /// @brief 直接使用像素的 Alpha 通道作为遮罩覆盖率。
+        case alpha
+        /// @brief 按像素亮度（乘以 Alpha）计算遮罩覆盖率。
+        case luminance
     }
 
+    /**
+     * @brief 多层遮罩之间的布尔合成操作符（对应 CSS `mask-composite`）。
+     */
     enum Composite: String {
-        case add, subtract, intersect, exclude
+        /// @brief 源覆盖在目标之上（Porter-Duff source-over）。
+        case add
+        /// @brief 从源中减去目标区域（source-out）。
+        case subtract
+        /// @brief 取源与目标的交集（source-in）。
+        case intersect
+        /// @brief 取源与目标的对称差（xor）。
+        case exclude
 
+        /**
+         * @brief 计算单个像素在当前合成模式下的合并覆盖率。
+         *
+         * @param source 当前遮罩层的 8 位覆盖率值（0...255）。
+         * @param destination 下层已累积的 8 位覆盖率值（0...255）。
+         * @return 合成后的 8 位覆盖率值（0...255）。
+         */
         func coverage(source: UInt8, destination: UInt8) -> UInt8 {
             let source = Int(source)
             let destination = Int(destination)
@@ -23,6 +57,13 @@ struct EBookSVGMask {
             return UInt8((numerator + 127) / 255)
         }
 
+        /**
+         * @brief 计算两个遮罩层边界矩形在当前合成模式下的有效包围盒。
+         *
+         * @param source 当前遮罩层的边界矩形。
+         * @param destination 下层已累积的边界矩形。
+         * @return 合成后的有效边界矩形。
+         */
         func bounds(source: CGRect, destination: CGRect) -> CGRect {
             switch self {
             case .add, .exclude: source.union(destination)
@@ -32,34 +73,62 @@ struct EBookSVGMask {
         }
     }
 
+    /**
+     * @brief 单个遮罩层的绘制内容、裁剪区域及覆盖率转换配置。
+     */
     struct Content {
+        /**
+         * @brief 遮罩层承载的底层图形来源。
+         */
         enum Artwork {
+            /// @brief 由 SVG `<mask>` 元素展开的矢量图层集合。
             case svg([EBookFixedPage.Layer])
+            /// @brief 按平铺规则绘制的位图或外部 SVG 图像引用。
             case image(EBookMaskImage.Tiles, EBookReference)
+            /// @brief 按平铺规则绘制的 CSS 渐变及其 `currentColor` 与字体字号。
             case gradient(EBookMaskImage.Tiles, EBookCSSGradient, CGColor, em: CGFloat)
         }
 
+        /// @brief 遮罩在页面坐标系下的有效裁剪路径。
         let region: CGPath
+        /// @brief 将遮罩像素转换为覆盖率时采用的模式（Alpha 或亮度）。
         let mode: Mode
+        /// @brief 亮度模式下是否先将 sRGB 通道反伽马解码至线性 RGB 空间。
         let linearLuminance: Bool
+        /// @brief 遮罩层的实际绘制内容。
         let artwork: Artwork
 
+        /// @brief 当前遮罩内容在页面坐标系下的外接矩形；若 SVG 图层为空则返回 `.null`。
         var bounds: CGRect {
             if case .svg(let layers) = artwork, layers.isEmpty { return .null }
             return region.boundingBoxOfPath
         }
     }
 
+    /**
+     * @brief 遮罩堆叠中的单个图层及其与下层的合成操作。
+     */
     struct MaskLayer {
+        /// @brief 当前层的遮罩内容；对应 `mask-image: none` 或无效引用时为 `nil`。
         let content: Content?
+        /// @brief 当前层与下方已合成结果之间的合成模式。
         let composite: Composite
     }
 
+    /// @brief 按 CSS 声明顺序（由顶到底）排列的遮罩图层列表。
     private let sources: [MaskLayer]
+    /// @brief 遮罩嵌套的最大深度，用于限制递归光栅化的并发内存预算。
     let depth: Int
+    /// @brief 绘制整个遮罩树所需的总光栅化遍数。
     private let rasterPasses: Int
+    /// @brief 所有遮罩层合成后的总有效边界矩形。
     let bounds: CGRect
 
+    /**
+     * @brief 使用给定遮罩图层列表构造遮罩对象，并预先汇总嵌套深度、光栅化遍数与总边界。
+     *
+     * @param sources 按 CSS 声明顺序排列的遮罩图层列表。
+     */
     init(sources: [MaskLayer]) {
         self.sources = sources
         var depth = 1
@@ -82,6 +151,19 @@ struct EBookSVGMask {
         self.bounds = bounds
     }
 
+    /**
+     * @brief 将当前多层遮罩光栅化为灰度掩码并应用到目标图形上下文。
+     *
+     * 所有遮罩层共享同一光栅网格与临时位图，按从底到顶的顺序累积单通道覆盖率，
+     * 最终通过 `CGContext.clip(to:mask:)` 裁切上下文。
+     *
+     * @param context 待应用遮罩的目标 Core Graphics 上下文。
+     * @param source 被遮罩元素在页面坐标系下的可见边界矩形。
+     * @param pixelLimit 可选的外部像素数上限；为 `nil` 时按嵌套深度和遍数自动计算预算。
+     * @param drawSVG 绘制 SVG 遮罩图层的回调，参数依次为图层列表、位图上下文、缩放倍率与像素预算。
+     * @param drawImage 绘制位图或外部图像遮罩的回调，参数依次为资源引用、目标矩形、位图上下文与解码尺寸。
+     * @return 成功应用遮罩时返回 `true`；若有效交集为空或无法分配位图则返回 `false`。
+     */
     func apply(in context: CGContext, within source: CGRect, pixelLimit: Int?,
                drawSVG: ([EBookFixedPage.Layer], CGContext, CGFloat, Int) -> Void,
                drawImage: (EBookReference, CGRect, CGContext, CGFloat) -> Void) -> Bool {
@@ -164,11 +246,20 @@ struct EBookSVGMask {
         return true
     }
 
+    /// @brief 预计算的 8 位 sRGB 分量到线性 RGB（0...1）的查找表。
     private static let linearComponents: [Double] = (0...255).map {
         let value = Double($0) / 255
         return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
     }
 
+    /**
+     * @brief 从单个预乘 RGBA 像素中提取 8 位遮罩覆盖率值。
+     *
+     * @param pixel 指向 4 字节预乘 RGBA 像素首地址的指针。
+     * @param mode 覆盖率提取模式（`.alpha` 或 `.luminance`）。
+     * @param linearLuminance 亮度模式下是否在线性 RGB 空间计算亮度权重。
+     * @return 提取得到的 8 位灰度覆盖率值（0...255）。
+     */
     private static func coverage(_ pixel: UnsafePointer<UInt8>, mode: Mode, linearLuminance: Bool) -> UInt8 {
         let alpha = pixel[3]
         if mode == .alpha || alpha == 0 { return alpha }
@@ -186,17 +277,47 @@ struct EBookSVGMask {
     }
 }
 
-/// The positioning and painting rectangles for a CSS mask image are in the target's local space.
+/**
+ * @brief 描述 CSS 遮罩图像的定位盒、裁剪盒、位置、尺寸及重复平铺规则。
+ *
+ * 定位与绘制矩形均定义在目标元素自身的局部坐标系中。
+ */
 struct EBookMaskImage {
+    /**
+     * @brief CSS `mask-origin` 与 `mask-clip` 支持的参考盒模型类型。
+     */
     enum Box: String {
-        case border = "border-box", padding = "padding-box", content = "content-box"
-        case fill = "fill-box", stroke = "stroke-box", view = "view-box", noClip = "no-clip"
+        /// @brief 边框盒（`border-box`）。
+        case border = "border-box"
+        /// @brief 内边距盒（`padding-box`）。
+        case padding = "padding-box"
+        /// @brief 内容盒（`content-box`）。
+        case content = "content-box"
+        /// @brief SVG 填充包围盒（`fill-box`）。
+        case fill = "fill-box"
+        /// @brief SVG 描边包围盒（`stroke-box`）。
+        case stroke = "stroke-box"
+        /// @brief SVG 视口盒（`view-box`）。
+        case view = "view-box"
+        /// @brief 不对遮罩绘制区域执行裁剪（`no-clip`）。
+        case noClip = "no-clip"
     }
 
+    /**
+     * @brief 目标元素可供遮罩定位和裁剪参考的局部几何区域集合。
+     */
     enum Geometry {
+        /// @brief SVG 元素的填充盒、描边盒与视口盒。
         case svg(fill: CGRect, stroke: CGRect, viewport: CGRect)
+        /// @brief HTML 元素的边框盒、内边距盒、内容盒及圆角信息。
         case html(border: CGRect, padding: CGRect, content: CGRect, corners: EBookBoxCorners)
 
+        /**
+         * @brief 返回指定参考盒类型对应的局部矩形。
+         *
+         * @param box 目标参考盒类型。
+         * @return 对应的局部坐标矩形。
+         */
         func rect(for box: Box) -> CGRect {
             switch self {
             case let .svg(fill, stroke, viewport):
@@ -214,6 +335,12 @@ struct EBookMaskImage {
             }
         }
 
+        /**
+         * @brief 返回指定参考盒类型对应的裁剪路径（HTML 盒会保留内缩后的圆角）。
+         *
+         * @param box 目标参考盒类型。
+         * @return 局部坐标系下的裁剪路径；矩形为空时返回空路径。
+         */
         func path(for box: Box) -> CGPath {
             let rect = rect(for: box)
             guard !rect.isEmpty else { return CGMutablePath() }
@@ -225,9 +352,25 @@ struct EBookMaskImage {
         }
     }
 
+    /**
+     * @brief 单轴方向上的遮罩平铺重复模式（对应 CSS `mask-repeat`）。
+     */
     enum Repeat: String {
-        case repeatImage = "repeat", noRepeat = "no-repeat", space, round
+        /// @brief 连续平铺重复（`repeat`）。
+        case repeatImage = "repeat"
+        /// @brief 仅绘制一次不重复（`no-repeat`）。
+        case noRepeat = "no-repeat"
+        /// @brief 尽可能完整重复并均匀分配间隙（`space`）。
+        case space
+        /// @brief 缩放瓦片尺寸以整数倍铺满定位区域（`round`）。
+        case round
 
+        /**
+         * @brief 解析 `mask-repeat` 属性值为水平与垂直方向上的重复模式对。
+         *
+         * @param value 已去除多余逗号拆分的单层重复模式字符串（如 `"repeat-x"` 或 `"space no-repeat"`）。
+         * @return 成功时返回 `(horizontal, vertical)` 元组，语法无效时返回 `nil`。
+         */
         static func pair(_ value: String) -> (Self, Self)? {
             let parts = value.split(whereSeparator: \.isWhitespace).map(String.init)
             if parts == ["repeat-x"] { return (.repeatImage, .noRepeat) }
@@ -238,26 +381,61 @@ struct EBookMaskImage {
         }
     }
 
+    /**
+     * @brief 表示 CSS `<position>` 语法解析出的二维锚点位置。
+     */
     struct Position {
+        /**
+         * @brief 定位锚点所属的坐标轴。
+         */
         enum Axis {
-            case x, y
+            /// @brief 水平 X 轴。
+            case x
+            /// @brief 垂直 Y 轴。
+            case y
         }
 
+        /**
+         * @brief 单轴上的边缘锚点及其可选偏移量。
+         */
         struct Anchor {
+            /// @brief 相对剩余空间的比例位置（0 表示起点，0.5 表示居中，1 表示终点）。
             let edge: CGFloat
+            /// @brief 相对参考边缘的额外长度或百分比偏移量。
             var length: EBookCSSMeasurement?
+            /// @brief 指示偏移量是否从终点边向内计算（如 `right 10px` 或 `bottom 5%`）。
             var fromEnd = false
+            /// @brief 指示逻辑水平锚点在从右到左（RTL）书写方向下是否需要镜像翻转。
             var mirrorsInRightToLeft = false
 
+            /**
+             * @brief 根据剩余可用空间与书写方向计算最终像素偏移量。
+             *
+             * @param freeSpace 定位区域尺寸减去图像尺寸后的可用空间。
+             * @param em 当前字体字号（用于解析 `em` 单位）。
+             * @param viewport 可选视口尺寸（用于解析视口相对单位）。
+             * @param rightToLeft 是否处于从右到左的布局环境。
+             * @return 从定位区域起点算起的坐标偏移量。
+             */
             func offset(freeSpace: CGFloat, em: CGFloat, viewport: CGSize? = nil, rightToLeft: Bool = false) -> CGFloat {
                 let extra = length?.resolve(relative: freeSpace, em: em, viewport: viewport) ?? 0
                 let mirrored = rightToLeft && mirrorsInRightToLeft
                 return freeSpace * (mirrored ? 1 - edge : edge) + (fromEnd != mirrored ? -extra : extra)
             }
         }
+        /// @brief 水平方向定位锚点。
         let x: Anchor
+        /// @brief 垂直方向定位锚点。
         let y: Anchor
 
+        /**
+         * @brief 将单个 CSS 方位关键词解析为指定轴上的锚点。
+         *
+         * @param token 小写方位关键词（如 `left`、`center`、`inline-start`）。
+         * @param axis 目标坐标轴。
+         * @param logical 是否允许逻辑方向关键词（如 `x-start`、`inline-end`、`block-start`）。
+         * @return 匹配时返回对应锚点，否则返回 `nil`。
+         */
         static func anchor(_ token: String, axis: Axis, logical: Bool) -> Anchor? {
             switch (token, axis) {
             case ("center", _): return Anchor(edge: 0.5)
@@ -275,6 +453,13 @@ struct EBookMaskImage {
             }
         }
 
+        /**
+         * @brief 解析 1 至 4 个词元组成的 CSS 位置语法（支持 `mask-position` 与基础形状定位）。
+         *
+         * @param value 待解析的位置属性字符串。
+         * @param forBasicShape 是否按 CSS 基础形状规则启用逻辑关键字及视口单位。
+         * @return 解析成功时返回 `Position`，语法非法时返回 `nil`。
+         */
         static func parse(_ value: String, forBasicShape: Bool = false) -> Position? {
             let parts = EBookCSS.words(in: value[...]).map { $0.lowercased() }
             let center = Anchor(edge: 0.5)
@@ -338,9 +523,24 @@ struct EBookMaskImage {
         }
     }
 
+    /**
+     * @brief 表示 CSS `mask-size` 的缩放策略。
+     */
     enum Size {
-        case cover, contain, dimensions(EBookCSSMeasurement?, EBookCSSMeasurement?)
+        /// @brief 等比缩放以完全覆盖定位区域（`cover`）。
+        case cover
+        /// @brief 等比缩放以完整容纳在定位区域内（`contain`）。
+        case contain
+        /// @brief 显式指定的宽高尺寸（`nil` 表示 `auto`）。
+        case dimensions(EBookCSSMeasurement?, EBookCSSMeasurement?)
 
+        /**
+         * @brief 解析 CSS `mask-size` 属性字符串。
+         *
+         * @param value 待解析的尺寸字符串（如 `"cover"`、`"50% auto"`）。
+         * @param allowsViewportUnits 是否允许视口相对单位。
+         * @return 解析成功时返回 `Size`，非法输入返回 `nil`。
+         */
         static func parse(_ value: String, allowsViewportUnits: Bool = false) -> Size? {
             if value == "cover" { return .cover }
             if value == "contain" { return .contain }
@@ -356,6 +556,14 @@ struct EBookMaskImage {
             return .dimensions(dimensions[0], dimensions.count == 2 ? dimensions[1] : nil)
         }
 
+        /**
+         * @brief 按给定宽高比在目标盒内计算 `contain` 或 `cover` 适配尺寸。
+         *
+         * @param ratio 图像固有宽高比；无固有比例时直接返回目标盒尺寸。
+         * @param box 目标定位盒尺寸。
+         * @param cover 为 `true` 时使用 `cover` 适配，否则使用 `contain` 适配。
+         * @return 适配后的瓦片尺寸。
+         */
         private func fitting(ratio: CGFloat?, in box: CGSize, cover: Bool = false) -> CGSize {
             guard let ratio else { return box }
             let widthAtFullHeight = box.height * ratio
@@ -365,6 +573,17 @@ struct EBookMaskImage {
             return CGSize(width: widthAtFullHeight, height: box.height)
         }
 
+        /**
+         * @brief 结合图像固有尺寸、定位区域与 `round` 重复规则解析最终单个瓦片尺寸。
+         *
+         * @param intrinsic 遮罩图像的固有尺寸与宽高比信息；渐变等无固有尺寸时为 `nil`。
+         * @param box 遮罩定位区域矩形。
+         * @param em 当前字体字号。
+         * @param viewport 可选视口尺寸。
+         * @param repeatX 水平方向重复模式。
+         * @param repeatY 垂直方向重复模式。
+         * @return 解析后的瓦片宽高；尺寸退化时返回 `.zero`。
+         */
         func resolve(intrinsic: EBookImageIntrinsicSize?, in box: CGRect, em: CGFloat, viewport: CGSize?,
                      repeatX: Repeat, repeatY: Repeat) -> CGSize {
             let size: CGSize
@@ -406,26 +625,53 @@ struct EBookMaskImage {
         }
     }
 
+    /**
+     * @brief 校验字符串是否为受支持的遮罩长度或百分比词元。
+     *
+     * @param value 待校验的 CSS 词元字符串。
+     * @param negative 是否允许负值，默认为 `true`。
+     * @return 为合法长度或百分比且满足符号约束时返回 `true`。
+     */
     static func isLength(_ value: String, negative: Bool = true) -> Bool {
         guard value.hasSuffix("%") || ["px", "pt", "em"].contains(where: value.hasSuffix) || Double(value) == 0,
               let length = EBookFixedPage.length(value, relative: 100) else { return false }
         return negative || length >= 0
     }
 
+    /// @brief 遮罩定位参考盒（`mask-origin`）。
     let origin: Box
+    /// @brief 遮罩绘制裁剪盒（`mask-clip`）。
     let clip: Box
+    /// @brief 遮罩图像起始对齐位置（`mask-position`）。
     let position: Position
+    /// @brief 遮罩图像缩放规则（`mask-size`）。
     let size: Size
+    /// @brief 水平方向平铺模式。
     let horizontal: Repeat
+    /// @brief 垂直方向平铺模式。
     let vertical: Repeat
 
-    /// A repeating image is rasterized once in local coordinates, then tiled by Core Graphics.
+    /**
+     * @brief 表示已解算的遮罩图像平铺几何及绘制器。
+     *
+     * 需要重复平铺的图像会在局部坐标系下光栅化一次，再交由 Core Graphics 平铺绘制。
+     */
     struct Tiles {
+        /// @brief 首个瓦片在元素局部坐标系中的位置与尺寸。
         let first: CGRect
+        /// @brief 平铺周期尺寸（含 `space` 间隔）；非重复绘制时为 `.zero`。
         let tileSize: CGSize
+        /// @brief 映射到页面坐标系后的有效绘制裁剪路径。
         let region: CGPath
+        /// @brief 从元素局部坐标系到页面坐标系的仿射变换。
         let transform: CGAffineTransform
 
+        /**
+         * @brief 判断页面坐标系下的给定点是否落在任一有效瓦片内部。
+         *
+         * @param point 页面坐标系中的测试点。
+         * @return 点位于裁剪区域且命中实际瓦片绘制区时返回 `true`。
+         */
         func contains(_ point: CGPoint) -> Bool {
             guard region.contains(point) else { return false }
             let local = point.applying(transform.inverted())
@@ -438,6 +684,13 @@ struct EBookMaskImage {
                 && offset(local.y - first.minY, period: tileSize.height) < first.height
         }
 
+        /**
+         * @brief 在目标图形上下文中绘制单个瓦片或平铺重复图案。
+         *
+         * @param context 目标 Core Graphics 上下文。
+         * @param limit 单次离屏瓦片光栅化允许的最大像素预算。
+         * @param paint 实际绘制单个瓦片内容的回调，参数依次为绘制矩形、目标上下文与建议解码尺寸。
+         */
         func draw(in context: CGContext, limit: Int, paint: (CGRect, CGContext, CGFloat) -> Void) {
             context.saveGState()
             defer { context.restoreGState() }
@@ -479,6 +732,19 @@ struct EBookMaskImage {
         }
     }
 
+    /**
+     * @brief 根据目标几何信息与可见区域计算具体的遮罩平铺方案。
+     *
+     * @param intrinsic 遮罩图像的固有尺寸信息，无固有尺寸时为 `nil`。
+     * @param geometry 目标元素的参考盒几何定义。
+     * @param transform 从元素局部坐标系到页面坐标系的仿射变换。
+     * @param visible 页面坐标系下的可见裁剪矩形。
+     * @param em 当前字体字号。
+     * @param viewport 可选视口尺寸。
+     * @param rightToLeft 是否处于从右到左布局环境。
+     * @param positioningArea 可选的显式定位区域覆盖值；为 `nil` 时按 `origin` 取盒。
+     * @return 计算出的平铺方案；若定位区为空、变换不可逆或无可见绘制区域则返回 `nil`。
+     */
     func tiles(intrinsic: EBookImageIntrinsicSize?, geometry: Geometry, transform: CGAffineTransform,
                visible: CGRect, em: CGFloat, viewport: CGSize? = nil, rightToLeft: Bool = false,
                positioningArea: CGRect? = nil) -> Tiles? {
@@ -518,72 +784,149 @@ struct EBookMaskImage {
     }
 }
 
-/// Resolves SVG masks without treating their definitions as book text or page artwork.
+/**
+ * @brief 负责解析、校验并规划 SVG `<mask>` 定义及 CSS 遮罩属性。
+ *
+ * 在不将 `<mask>` 定义内容视为正文文本或页面直接图元的前提下，
+ * 追踪引用依赖、验证特性支持度并生成可供页面渲染器消费的遮罩计划。
+ */
 final class EBookSVGMasks {
+    /// @brief 章节 DOM 元素类型别名。
     typealias Element = EBookChapter.Element
+    /// @brief 遮罩覆盖率模式类型别名。
     typealias Mode = EBookSVGMask.Mode
+    /// @brief SVG 资源解析作用域类型别名。
     typealias Scope = EBookSVGResources.Scope
 
+    /**
+     * @brief 已解算的 SVG `<mask>` 元素渲染计划。
+     */
     struct DefinitionPlan {
+        /// @brief 指向该 `<mask>` 定义的完整资源引用（含文档路径与片段 ID）。
         let reference: EBookReference
+        /// @brief `<mask>` 定义所在的文档作用域。
         let scope: Scope
+        /// @brief 对应的 `<mask>` DOM 元素。
         let element: Element
+        /// @brief 映射到页面坐标系的遮罩裁剪区域路径。
         let region: CGPath
+        /// @brief 渲染遮罩子内容时使用的仿射变换矩阵。
         let transform: CGAffineTransform
+        /// @brief 解析遮罩子内容百分比长度时使用的视口尺寸。
         let viewport: CGSize
+        /// @brief 最终生效的遮罩覆盖率提取模式。
         let mode: Mode
+        /// @brief 是否依据继承的 `color-interpolation: linearRGB` 执行线性亮度转换。
         let linearLuminance: Bool
     }
 
+    /**
+     * @brief 单层遮罩经解析后可执行的渲染计划。
+     */
     enum Plan {
+        /// @brief 引用 SVG `<mask>` 元素的矢量遮罩计划。
         case svg(DefinitionPlan)
+        /// @brief 引用外部位图或 SVG 图像资源的遮罩计划。
         case image(EBookReference, Mode, EBookMaskImage, intrinsic: EBookImageIntrinsicSize?)
+        /// @brief 使用 CSS 渐变生成的遮罩计划。
         case gradient(EBookCSSGradient, Mode, EBookMaskImage, CGColor)
     }
 
+    /**
+     * @brief 解析单层 `mask-image` 得到的原始图像来源。
+     */
     private enum ImageSource {
+        /// @brief 显式 `none`，不产生遮罩内容。
         case none
+        /// @brief URL 引用（可能指向 `<mask>` 定义或图像资源）。
         case url(String)
+        /// @brief CSS 渐变函数。
         case gradient(EBookCSSGradient)
     }
 
+    /// @brief SVG `<mask>` 定义三元组：完整引用、所属作用域与对应元素。
     private typealias MaskDefinition = (reference: EBookReference, scope: Scope, element: Element)
 
+    /**
+     * @brief URL 遮罩引用经资源查找后的目标分类。
+     */
     private enum URLTarget {
+        /// @brief 命中同文档或外部文档中的 SVG `<mask>` 元素定义。
         case definition(MaskDefinition)
+        /// @brief 命中可直接绘制的图像资源引用（标记其是否为 SVG 文档）。
         case image(address: EBookReference, isSVG: Bool)
     }
 
+    /**
+     * @brief 由 CSS 遮罩属性列表对齐展开的单层遮罩引用描述。
+     */
     private struct LayerReference {
+        /// @brief 该层的遮罩图像源。
         let source: ImageSource
+        /// @brief 该层显式声明的遮罩模式；为 `match-source` 时取 `nil`。
         let mode: Mode?
+        /// @brief 该层与下层的合成操作符。
         let composite: EBookSVGMask.Composite
+        /// @brief 该层的定位、裁剪、尺寸与重复规则。
         let image: EBookMaskImage
     }
 
+    /**
+     * @brief 样式属性集合中遮罩声明的整体解析结果。
+     */
     private enum Source {
+        /// @brief 未声明遮罩或仅为单个 `none`。
         case none
+        /// @brief 成功解析出的一组多层遮罩引用。
         case layers([LayerReference])
+        /// @brief 包含当前引擎不支持的遮罩语法或取值。
         case unsupported
     }
 
+    /// @brief 允许递归嵌套遮罩的最大深度上限，用于防止循环引用与栈溢出。
     private static let maximumDepth = 64
+    /// @brief 遮罩验证与展开阶段允许访问的最大节点总数上限。
     static let maximumExpandedNodes = 100_000
+    /// @brief 当前页面章节对应的主解析作用域。
     private let page: Scope
+    /// @brief 可选的跨文档 SVG 资源管理器。
     private let resources: EBookSVGResources?
+    /// @brief 已通过顶层校验的 `<mask>` 引用及其验证视口缓存。
     private var validated: [EBookReference: CGSize] = [:]
+    /// @brief 校验阶段剩余可遍历的节点预算。
     private var remainingValidationNodes = maximumExpandedNodes
 
+    /**
+     * @brief 初始化当前章节的 SVG/CSS 遮罩解析器。
+     *
+     * @param chapter 当前章节文档模型。
+     * @param css 章节关联的样式表。
+     * @param children 预先构建的元素路径到子节点列表的映射表。
+     * @param resources 可选的跨文档 SVG 资源解析器。
+     */
     init(chapter: EBookChapter, css: EBookCSS, children: [[Int]: [Element]], resources: EBookSVGResources?) {
         page = Scope(chapter: chapter, css: css, children: children)
         self.resources = resources
     }
 
+    /**
+     * @brief 判断给定样式属性字典是否声明了非 `none` 的遮罩效果。
+     *
+     * @param properties 元素的计算样式属性表。
+     * @return 声明了遮罩（含不支持的遮罩语法）时返回 `true`，否则返回 `false`。
+     */
     static func usesMask(_ properties: [String: String]) -> Bool {
         if case .none = source(properties) { return false }
         return true
     }
 
+    /**
+     * @brief 在指定作用域下解析遮罩 URL 指向的具体目标（`<mask>` 定义或图像资源）。
+     *
+     * @param address CSS `url(...)` 中的原始地址字符串。
+     * @param origin 发起引用的源文档作用域。
+     * @return 匹配到有效 `<mask>` 定义或图像资源时返回 `URLTarget`，否则返回 `nil`。
+     */
     private func target(for address: String, in origin: Scope) -> URLTarget? {
         if let definition = definition(address, in: origin) { return .definition(definition) }
         guard origin.chapter.reference.path == page.chapter.reference.path,
@@ -591,10 +934,23 @@ final class EBookSVGMasks {
         return .image(address: image.address, isSVG: image.isSVG)
     }
 
+    /**
+     * @brief 检查给定元素样式中的遮罩声明是否完全受当前渲染器支持。
+     *
+     * @param properties 元素的样式属性字典。
+     * @param viewport 当前渲染视口尺寸。
+     * @return 无遮罩或所有引用的遮罩层均受支持时返回 `true`。
+     */
     func supports(_ properties: [String: String], viewport: CGSize) -> Bool {
         supports(properties, in: page, viewport: viewport, visited: [])
     }
 
+    /**
+     * @brief 判断计算当前遮罩是否依赖目标元素的对象包围盒（`objectBoundingBox`）。
+     *
+     * @param properties 元素的样式属性字典。
+     * @return 任一遮罩层为渐变、图像或使用 `objectBoundingBox` 单位的 `<mask>` 时返回 `true`。
+     */
     func needsObjectBounds(_ properties: [String: String]) -> Bool {
         guard case .layers(let layers) = Self.source(properties) else { return false }
         return layers.contains {
@@ -612,6 +968,14 @@ final class EBookSVGMasks {
         }
     }
 
+    /**
+     * @brief 收集遮罩元素从祖先链继承的指定绘制样式属性。
+     *
+     * @param element 目标 DOM 元素。
+     * @param scope 元素所在的文档作用域。
+     * @param keys 需要继承收集的 CSS/SVG 属性名集合。
+     * @return 包含默认 `fill`/`stroke` 及沿祖先链覆盖后的样式字典。
+     */
     static func inheritedPaint(for element: Element, in scope: Scope, keys: Set<String>) -> [String: String] {
         var paint: [String: String] = ["fill": "black", "stroke": "none"]
         for count in 0..<element.path.count {
@@ -625,6 +989,16 @@ final class EBookSVGMasks {
         return paint
     }
 
+    /**
+     * @brief 为给定样式属性生成各遮罩层的渲染计划与合成操作序列。
+     *
+     * @param properties 元素的样式属性字典。
+     * @param objectBounds 被遮罩元素在局部坐标系下的对象包围盒。
+     * @param viewport 当前渲染视口尺寸。
+     * @param transform 从元素局部坐标系到页面坐标系的仿射变换。
+     * @param visited 已进入的 `<mask>` 引用集合，用于避免循环引用。
+     * @return 无遮罩时返回 `nil`；语法不受支持时返回空数组；否则返回逐层 `(plan, composite)` 列表。
+     */
     func plans(for properties: [String: String], objectBounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
                visited: Set<EBookReference>) -> [(plan: Plan?, composite: EBookSVGMask.Composite)]? {
         switch Self.source(properties) {
@@ -654,6 +1028,15 @@ final class EBookSVGMasks {
         }
     }
 
+    /**
+     * @brief 为位图或外部 SVG 图像资源构造遮罩渲染计划。
+     *
+     * @param reference 图像资源引用。
+     * @param isSVG 指示目标资源是否为 SVG 文档（需要读取固有尺寸）。
+     * @param mode 遮罩覆盖率模式。
+     * @param placement 遮罩图像的定位与平铺配置。
+     * @return 构建成功时返回 `.image` 计划；SVG 资源不可用时返回 `nil`。
+     */
     private func imagePlan(for reference: EBookReference, isSVG: Bool, mode: Mode, placement: EBookMaskImage) -> Plan? {
         let intrinsic: EBookImageIntrinsicSize?
         if isSVG {
@@ -663,6 +1046,17 @@ final class EBookSVGMasks {
         return .image(reference, mode, placement, intrinsic: intrinsic)
     }
 
+    /**
+     * @brief 为 SVG `<mask>` 元素定义计算区域路径、内容变换及渲染计划。
+     *
+     * @param definition 已定位的 `<mask>` 定义三元组。
+     * @param mode CSS `mask-mode` 指定的覆盖模式；为 `nil` 时回退到元素自身的 `mask-type` 或 `.luminance`。
+     * @param objectBounds 被遮罩元素的对象包围盒。
+     * @param viewport 当前渲染视口尺寸。
+     * @param transform 从元素局部坐标系到页面坐标系的仿射变换。
+     * @param visited 已访问的 `<mask>` 引用集合。
+     * @return 构建成功时返回 `DefinitionPlan`；若触发循环、超深或区域为空则返回 `nil`。
+     */
     private func plan(for definition: MaskDefinition, mode: Mode?, objectBounds: CGRect, viewport: CGSize,
                       transform: CGAffineTransform, visited: Set<EBookReference>) -> DefinitionPlan? {
         let (reference, scope, element) = definition
@@ -692,6 +1086,15 @@ final class EBookSVGMasks {
                               mode: mode, linearLuminance: linear)
     }
 
+    /**
+     * @brief 递归验证指定作用域下样式属性中的遮罩声明是否受支持。
+     *
+     * @param properties 待检查的样式属性字典。
+     * @param origin 属性所属的文档作用域。
+     * @param viewport 当前视口尺寸。
+     * @param visited 已访问的 `<mask>` 引用集合，用于检测循环引用。
+     * @return 所有引用遮罩均合法且受支持时返回 `true`。
+     */
     private func supports(_ properties: [String: String], in origin: Scope, viewport: CGSize, visited: Set<EBookReference>) -> Bool {
         switch Self.source(properties) {
         case .none: return true
@@ -711,6 +1114,15 @@ final class EBookSVGMasks {
         }
     }
 
+    /**
+     * @brief 验证单个 `<mask>` 定义及其子树内容是否符合受支持的 SVG 遮罩子集。
+     *
+     * @param definition 待验证的 `<mask>` 定义三元组。
+     * @param origin 发起引用的源文档作用域。
+     * @param viewport 当前视口尺寸。
+     * @param visited 已访问的 `<mask>` 引用集合。
+     * @return 该 `<mask>` 定义及其子元素均受支持且未超预算时返回 `true`。
+     */
     private func supports(_ definition: MaskDefinition, in origin: Scope, viewport: CGSize, visited: Set<EBookReference>) -> Bool {
         let (reference, scope, element) = definition
         guard remainingValidationNodes > 0, visited.count < Self.maximumDepth,
@@ -733,6 +1145,15 @@ final class EBookSVGMasks {
         return true
     }
 
+    /**
+     * @brief 递归校验父元素下所有可渲染子节点（含 `<use>` 目标）的嵌套遮罩支持情况。
+     *
+     * @param parent 父级 DOM 元素。
+     * @param scope 元素所在的文档作用域。
+     * @param viewport 当前内容视口尺寸。
+     * @param visited 已访问的 `<mask>` 引用集合。
+     * @return 所有子节点均受支持且未超出节点预算时返回 `true`。
+     */
     private func supportsChildren(of parent: Element, in scope: Scope, viewport: CGSize, visited: Set<EBookReference>) -> Bool {
         for child in scope.children[parent.path, default: []] {
             if ["defs", "mask", "clippath", "title", "desc", "metadata"].contains(child.name) { continue }
@@ -747,6 +1168,13 @@ final class EBookSVGMasks {
         return true
     }
 
+    /**
+     * @brief 追踪指定根元素及其引用的本地遮罩、裁剪路径、标记与 `<use>` 目标所涉及的全部 DOM 元素路径。
+     *
+     * @param root 起始遍历的根元素。
+     * @param clips 当前页面的 SVG 裁剪路径解析器。
+     * @return 所有被直接或间接使用到的元素路径集合。
+     */
     func elementsUsed(by root: Element, clips: EBookSVGClips) -> Set<[Int]> {
         var paths: Set<[Int]> = []
         let markers = EBookSVGMarkers(page: page, resources: nil)
@@ -778,6 +1206,12 @@ final class EBookSVGMasks {
         return paths
     }
 
+    /**
+     * @brief 将 CSS `mask` 简写属性展开为独立的 `mask-*` 长写属性字典。
+     *
+     * @param value CSS `mask` 简写属性原始值（支持逗号分隔的多层语法）。
+     * @return 展开后的各长写属性字典；若语法无效则返回 `nil`。
+     */
     static func shorthand(_ value: String) -> [String: String]? {
         var output: [String: [String]] = [:]
         for component in EBookCSS.components(value[...], separatedBy: ",") {
@@ -847,6 +1281,12 @@ final class EBookSVGMasks {
         return output.mapValues { $0.joined(separator: ",") }
     }
 
+    /**
+     * @brief 合并元素的 `mask` 简写与各 `mask-*` 长写属性并解析为多层遮罩源描述。
+     *
+     * @param properties 元素的样式属性字典。
+     * @return 解析结果：无遮罩（`.none`）、合法图层序列（`.layers`）或不支持（`.unsupported`）。
+     */
     private static func source(_ properties: [String: String]) -> Source {
         let presentation = properties["mask"].map { shorthand($0) ?? ["mask-image": $0] } ?? [:]
         guard let images = properties["mask-image"] ?? presentation["mask-image"] else { return .none }
@@ -897,6 +1337,13 @@ final class EBookSVGMasks {
         return .layers(layers)
     }
 
+    /**
+     * @brief 根据地址字符串在当前或外部文档中查找对应的 SVG `<mask>` 元素定义。
+     *
+     * @param address URL 引用地址字符串。
+     * @param origin 发起引用的源文档作用域。
+     * @return 找到合法 SVG `<mask>` 元素时返回 `MaskDefinition`，否则返回 `nil`。
+     */
     private func definition(_ address: String, in origin: Scope) -> MaskDefinition? {
         guard let reference = EBookReference(href: address, from: origin.chapter.reference.path),
               let fragment = reference.fragment else { return nil }
@@ -914,18 +1361,44 @@ final class EBookSVGMasks {
         return (reference, target, element)
     }
 
+    /**
+     * @brief 读取元素上的驼峰或全小写单位属性（如 `maskUnits` / `maskContentUnits`）。
+     *
+     * @param key 属性名。
+     * @param element 目标 DOM 元素。
+     * @return 属性原始值；不存在时返回 `nil`。
+     */
     private static func unit(_ key: String, in element: Element) -> String? {
         element.attributes[key] ?? element.attributes[key.lowercased()]
     }
 
+    /**
+     * @brief 判断 `<mask>` 元素的遮罩区域是否使用 `objectBoundingBox` 单位（SVG 默认值）。
+     *
+     * @param element `<mask>` DOM 元素。
+     * @return 未显式指定为 `userSpaceOnUse` 时返回 `true`。
+     */
     private func usesObjectBounds(_ element: Element) -> Bool {
         Self.unit("maskUnits", in: element) != "userSpaceOnUse"
     }
 
+    /**
+     * @brief 判断 `<mask>` 元素内部图形内容是否使用 `objectBoundingBox` 坐标系。
+     *
+     * @param element `<mask>` DOM 元素。
+     * @return `maskContentUnits` 为 `objectBoundingBox` 时返回 `true`。
+     */
     static func usesObjectContent(_ element: Element) -> Bool {
         unit("maskContentUnits", in: element) == "objectBoundingBox"
     }
 
+    /**
+     * @brief 沿祖先链查找指定路径处继承生效的 `color-interpolation` 属性值。
+     *
+     * @param path 起始元素在章节树中的路径。
+     * @param scope 元素所在的文档作用域。
+     * @return 最近一个非 `inherit` 的小写 `color-interpolation` 值；未声明时返回 `nil`。
+     */
     private func inheritedColorInterpolation(at path: [Int], in scope: Scope) -> String? {
         var path = path
         while let element = scope.chapter.element(at: path) {

@@ -1,25 +1,57 @@
+/**
+ * @file MOBI6Markup.swift
+ * @brief 在字符解码前对 Mobipocket（MOBI6）原始解压字节流执行分页符、可读节与 `filepos` 锚点索引。
+ */
+
 import EBookStyles
 import PublicationCore
 import KindleCore
 import Foundation
 
-/// Indexes Mobipocket markup before decoding. Page delimiters and filepos point
-/// into the assembled, decompressed byte stream, not into its Unicode text.
+/**
+ * @brief Mobipocket（MOBI6）解码前标记索引器命名空间。
+ *
+ * 由于分页标签（`<mbp:pagebreak>`/`<pagebreak>`）和 `filepos` 偏移量均指向解压并拼接后的原始字节流
+ * 而非解码后的 Unicode 文本，本类型直接在字节流层面扫描定位分页边界与锚点插入位置。
+ */
 enum MOBI6Markup {
+    /**
+     * @brief 解析并对齐到安全字节边界的 `filepos` 锚点描述。
+     */
     struct Anchor: Sendable {
+        /// @brief 原始链接中声明的 `filepos` 字符串（保留前导零以匹配链接键）。
         let filepos: String
+        /// @brief 经标签边界与 HTML 实体边界修正后的原始字节流插入偏移。
         let byte: Int
 
+        /// @brief 注入到 HTML 标记中的锚点元素 `id`（形如 `"filepos0000012345"`）。
         var id: String { "filepos" + filepos }
     }
 
+    /**
+     * @brief 对整本 MOBI6 原始字节流扫描后产出的结构索引。
+     */
     struct Index {
+        /// @brief 所有 `<mbp:pagebreak>` 与 `<pagebreak>` 标签在原始字节流中的字节范围。
         var breaks: [Range<Int>] = []
+        /// @brief 与各分页区间一一对应的布尔标记，指示该节是否包含可见文本或图像内容。
         var readableSections: [Bool] = []
+        /// @brief 按最终安全插入字节偏移升序排列的全部去重 `filepos` 锚点。
         var anchors: [Anchor] = []
+        /// @brief 来自 `<reference type="toc">` 的目录起始 `filepos` 值；未声明时为 `nil`。
         var contents: String?
     }
 
+    /**
+     * @brief 扫描整本 MOBI6 解压字节流，提取分页范围、可读节标记、目录入口及安全对齐的锚点列表。
+     *
+     * @param data 解压并拼接完成的整本 MOBI6 原始字节数据。
+     * @param encoding 书籍声明的字符编码（UTF-8 下会过滤落在多字节续字节上的锚点）。
+     * @param fixed 是否为固定版式书籍（为 `true` 时将 `<svg>` 视作可见内容）。
+     * @return 构建完成的 `Index` 索引结果。
+     * @throws KindleFailure 当分页数（20,000）或锚点数（100,000）超出安全资源上限时抛出错误。
+     * @throws CancellationError 当任务被取消时抛出取消错误。
+     */
     static func index(_ data: Data, encoding: KindleFile.Encoding, fixed: Bool = false) throws -> Index {
         try data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
@@ -84,17 +116,36 @@ enum MOBI6Markup {
         }
     }
 
+    /**
+     * @brief 从标签属性字典中提取 `filepos` 目标值（支持 `filepos="..."` 与 `href="filepos:..."`）。
+     *
+     * @param attributes 扫描器提取的小写属性键值对。
+     * @return 提取出的原始 `filepos` 字符串；不存在时返回 `nil`。
+     */
     static func filepos(_ attributes: [String: String]) -> String? {
         if let direct = attributes["filepos"] { return direct }
         guard let href = attributes["href"], href.lowercased().hasPrefix("filepos:") else { return nil }
         return String(href.dropFirst("filepos:".count))
     }
 
+    /**
+     * @brief 严格解析非空纯 ASCII 十进制整数字符串（最多 12 位数字）。
+     *
+     * @param value 待解析的十进制数字字符串。
+     * @return 对应的非负整数值；为空、超长或含非数字字符时返回 `nil`。
+     */
     static func decimal(_ value: String) -> Int? {
         guard !value.isEmpty, value.utf8.count <= 12, value.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         return Int(value)
     }
 
+    /**
+     * @brief 检查指定字节偏移是否位于某个 HTML 字符实体（`&...;`）内部，若是则返回该实体结束分号之后的偏移。
+     *
+     * @param byte 原始字节流中的候选锚点插入偏移。
+     * @param bytes 原始字节缓冲区。
+     * @return 若落在字符实体内部则返回实体末尾后的字节偏移，否则返回 `nil`。
+     */
     private static func entityEnd(containing byte: Int, in bytes: UnsafeBufferPointer<UInt8>) -> Int? {
         func entityCharacter(_ value: UInt8) -> Bool {
             (48...57).contains(value) || (65...90).contains(value) || (97...122).contains(value) || value == 35

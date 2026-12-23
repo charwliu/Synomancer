@@ -1,28 +1,65 @@
+/**
+ * @file EBookSVGPatterns.swift
+ * @brief 解析 SVG `<pattern>` 重复图案绘制服务器并执行光栅化平铺绘制。
+ */
+
 import PublicationCore
 import EBookStyles
 import CoreGraphics
 import Foundation
 
-/// Resolves repeatable SVG paint servers without adding their content to the reading order.
+/**
+ * @brief SVG 重复图案（`<pattern>`）绘制服务器解析器。
+ *
+ * 解析阅读文档及外部资源中的 `<pattern>` 模板继承链、平铺单元几何与样式继承，
+ * 而不将图案内部图形加入到阅读顺序中。
+ */
 final class EBookSVGPatterns {
+    /// @brief SVG 资源解析作用域类型别名。
     typealias Scope = EBookSVGResources.Scope
+    /// @brief 章节 DOM 元素类型别名。
     typealias Element = EBookChapter.Element
 
+    /**
+     * @brief SVG 图案坐标单位模式（用于 `patternUnits` 与 `patternContentUnits`）。
+     */
     fileprivate enum Units: String {
-        case userSpaceOnUse, objectBoundingBox
+        /// @brief 使用宿主用户空间坐标系（`userSpaceOnUse`）。
+        case userSpaceOnUse
+        /// @brief 使用目标对象归一化边界盒坐标系（`objectBoundingBox`）。
+        case objectBoundingBox
     }
 
+    /**
+     * @brief 沿 `href` 模板链解析合并后的 `<pattern>` 定义。
+     */
     struct Definition {
+        /// @brief 解析过程中访问过的引用集合，供后续嵌套绘制防止递归循环。
         let visited: Set<EBookReference>
+        /// @brief 实际提供图案图形内容的元素所属作用域。
         let scope: Scope
+        /// @brief 实际承载图案子元素的源 `<pattern>` 元素。
         let source: Element
+        /// @brief 从引用根元素及其祖先继承的样式属性字典。
         let inherited: [String: String]
+        /// @brief 沿模板链合并后的图案几何与变换属性字典。
         let attributes: [String: String]
+        /// @brief 可选的 `viewBox` 矩形。
         let viewBox: CGRect?
+        /// @brief 平铺单元格的位置与尺寸单位（`patternUnits`）。
         fileprivate let units: Units
+        /// @brief 图案内部图形坐标单位（`patternContentUnits`）。
         fileprivate let contentUnits: Units
+        /// @brief 解析后的 `patternTransform` 仿射变换矩阵。
         let transform: CGAffineTransform
 
+        /**
+         * @brief 计算图案在指定宿主边界盒和视口下的单个平铺单元几何配置。
+         *
+         * @param bounds 宿主图形的对象边界矩形。
+         * @param viewport 当前 SVG 视口矩形。
+         * @return 合法的平铺单元 `Tile`；若宽高非正、边界退化或变换出现非有限值则返回 `nil`。
+         */
         func tile(in bounds: CGRect, viewport: CGRect) -> Tile? {
             let objectUnits = units == .objectBoundingBox
             let basis = objectUnits ? CGRect(x: 0, y: 0, width: 1, height: 1) : viewport
@@ -53,19 +90,40 @@ final class EBookSVGPatterns {
         }
     }
 
+    /**
+     * @brief 单个图案平铺单元格的几何与内容坐标系配置。
+     */
     struct Tile {
+        /// @brief 图案单元在宿主坐标系下的矩形位置与尺寸。
         let rect: CGRect
+        /// @brief 应用到整个平铺网格的图案变换矩阵。
         let transform: CGAffineTransform
+        /// @brief 图案内部内容排版所使用的参考视口。
         let contentViewport: CGRect
+        /// @brief 无 `viewBox` 且内容使用 `objectBoundingBox` 时的内容缩放变换。
         let contentTransform: CGAffineTransform
     }
 
+    /**
+     * @brief 已完成图层构建、可直接光栅化并平铺填充的图案绘制对象。
+     */
     struct Paint {
+        /// @brief 单个平铺单元的逻辑矩形。
         let rect: CGRect
+        /// @brief 从图案局部坐标系映射到目标绘制坐标系的仿射变换。
         let transform: CGAffineTransform
+        /// @brief 构成单个图案单元的固定页面绘制图层数组。
         let layers: [EBookFixedPage.Layer]
+        /// @brief 应用于平铺填充的整体不透明度。
         let opacity: CGFloat
 
+        /**
+         * @brief 将图案单元按当前设备像素密度光栅化并在裁切区域内平铺绘制。
+         *
+         * @param context 目标 Core Graphics 绘制上下文。
+         * @param pixelLimit 可选的离屏单元格位图像素预算上限；未指定时默认上限为 1,048,576 像素。
+         * @param drawImage 绘制图案内部嵌入图像时使用的回调闭包。
+         */
         func draw(in context: CGContext, pixelLimit: Int?,
                   drawImage: EBookFixedPage.DrawImage?) {
             guard !layers.isEmpty, opacity > 0 else { return }
@@ -99,6 +157,16 @@ final class EBookSVGPatterns {
             fill(with: image, step: step, in: context)
         }
 
+        /**
+         * @brief 使用已光栅化的图案单元位图覆盖当前裁切可见区域。
+         *
+         * 对高密度重复自动合并为像素对齐的图集（atlas）以减少绘制调用，
+         * 在极端重复次数下回退为 Core Graphics 原生平铺接口，其余场景按精确坐标逐格绘制以避免累积漂移。
+         *
+         * @param image 光栅化后的单个图案单元位图。
+         * @param step 逻辑坐标系中的水平与垂直重复步长。
+         * @param context 已设置图案变换与不透明度的目标上下文。
+         */
         private func fill(with image: CGImage, step: CGSize, in context: CGContext) {
             let visible = context.boundingBoxOfClipPath
             guard !visible.isEmpty, [visible.minX, visible.minY, visible.maxX, visible.maxY].allSatisfy(\.isFinite) else { return }
@@ -148,14 +216,30 @@ final class EBookSVGPatterns {
         }
     }
 
+    /// @brief 当前页面所属的 SVG 解析作用域。
     private let page: Scope
+    /// @brief 可选的外部 SVG 资源加载器。
     private let resources: EBookSVGResources?
 
+    /**
+     * @brief 初始化 SVG 图案解析器。
+     *
+     * @param scope 当前页面的 SVG 作用域。
+     * @param resources 可选的外部 SVG 资源加载器。
+     */
     init(scope: Scope, resources: EBookSVGResources?) {
         page = scope
         self.resources = resources
     }
 
+    /**
+     * @brief 检查绘制属性值中引用的 `<pattern>` 及其外部内容是否受当前渲染管线支持。
+     *
+     * @param value `fill` 或 `stroke` 绘制属性值。
+     * @param viewport 当前 SVG 视口尺寸。
+     * @param inheritedKeys 需要沿图案祖先继承的属性名集合。
+     * @return 若无需外部校验或图案内容完全受支持则返回 `true`，否则返回 `false`。
+     */
     func supportsPaint(_ value: String?, viewport: CGSize, inheritedKeys: Set<String>) -> Bool {
         guard let value, let address = EBookCSS.address(in: value[...]),
               let definition = definition(for: address.url, inheritedKeys: inheritedKeys, chain: []) else { return true }
@@ -166,6 +250,14 @@ final class EBookSVGPatterns {
         return EBookFixedPage.supportsMaskContent(in: definition.scope, root: definition.source, viewport: size)
     }
 
+    /**
+     * @brief 按给定 URL 解析 `<pattern>` 定义并展开 `href` 模板继承链。
+     *
+     * @param address 图案元素的 URL 引用地址。
+     * @param inheritedKeys 需从调用文档侧继承的样式属性名集合。
+     * @param chain 外层已激活的图案引用集合，用于限制嵌套深度和阻断循环。
+     * @return 解析成功的图案定义；遇到循环、无效属性、超深嵌套或任务取消时返回 `nil`。
+     */
     func definition(for address: String, inheritedKeys: Set<String>, chain: Set<EBookReference>) -> Definition? {
         guard let start = EBookReference(href: address, from: page.chapter.reference.path),
               let (rootScope, root) = target(start) else { return nil }
@@ -226,6 +318,12 @@ final class EBookSVGPatterns {
                           attributes: attributes, viewBox: viewBox, units: units, contentUnits: contentUnits, transform: transform)
     }
 
+    /**
+     * @brief 根据引用定位当前文档或外部 SVG 资源中的 `<pattern>` 目标元素。
+     *
+     * @param reference 包含片段标识的目标引用。
+     * @return 对应的作用域与 `<pattern>` 元素元组；未找到或元素类型不匹配时返回 `nil`。
+     */
     private func target(_ reference: EBookReference) -> (Scope, Element)? {
         guard let fragment = reference.fragment else { return nil }
         let scope: Scope

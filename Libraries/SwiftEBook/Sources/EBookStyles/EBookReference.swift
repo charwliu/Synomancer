@@ -1,15 +1,45 @@
+/**
+ * @file EBookReference.swift
+ * @brief 定义出版物资源引用、内联 Data URL 图像解码及内存缓存。
+ */
+
 import CoreGraphics
 import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 
-/// The original resource path and fragment are shared by the spine, navigation and future locators.
+/**
+ * @brief 指向出版物内部资源或内联 Data URL 图像的规范化引用。
+ *
+ * 原始资源路径与可选片段标识符由书脊、目录导航以及定位系统共同使用。
+ */
 public struct EBookReference: Hashable, Sendable {
+    /**
+     * @brief 从内联 `data:` URL 解码得到的图像格式与原始字节负载。
+     */
     public struct InlineImage: Sendable {
+        /**
+         * @brief 支持的内联图像 MIME 格式枚举。
+         */
         public enum Format: String, Sendable {
-            case png = "image/png", jpeg = "image/jpeg", gif = "image/gif", webP = "image/webp"
-            case bmp = "image/bmp", tiff = "image/tiff", svg = "image/svg+xml"
+            /// @brief PNG 位图（`image/png`）。
+            case png = "image/png"
+            /// @brief JPEG 位图（`image/jpeg`）。
+            case jpeg = "image/jpeg"
+            /// @brief GIF 位图（`image/gif`）。
+            case gif = "image/gif"
+            /// @brief WebP 位图（`image/webp`）。
+            case webP = "image/webp"
+            /// @brief BMP 位图（`image/bmp`）。
+            case bmp = "image/bmp"
+            /// @brief TIFF 位图（`image/tiff`）。
+            case tiff = "image/tiff"
+            /// @brief SVG 矢量图（`image/svg+xml`）。
+            case svg = "image/svg+xml"
 
+            /**
+             * @brief 当前格式对应的系统统一类型标识符（`UTType`）。
+             */
             public var imageType: UTType {
                 switch self {
                 case .png: .png
@@ -22,12 +52,25 @@ public struct EBookReference: Hashable, Sendable {
                 }
             }
 
+            /**
+             * @brief 当前格式允许解码的最大字节数上限（SVG 为 4 MiB，位图为 16 MiB）。
+             */
             public var byteLimit: Int { (self == .svg ? 4 : 16) * 1024 * 1024 }
         }
 
+        /// @brief 解码后的图像媒体格式。
         public let format: Format
+        /// @brief 解码后的原始图像二进制数据。
         public let bytes: Data
 
+        /**
+         * @brief 解析并解码 `data:` 协议的内联图像 URL。
+         *
+         * 校验 MIME 头长度与参数语法，兼容 `image/jpg` 别名，支持百分号转义与 Base64 编码，
+         * 并强制检查格式对应的解码字节上限且拒绝包含 `#` 片段符的负载。
+         *
+         * @param url 完整的 `data:` URL 字符串。
+         */
         public init?(url: String) {
             guard EBookReference.isDataURL(url), let comma = url.firstIndex(of: ",") else { return nil }
             let header = url[url.index(url.startIndex, offsetBy: 5)..<comma]
@@ -47,6 +90,14 @@ public struct EBookReference: Hashable, Sendable {
             self.bytes = bytes
         }
 
+        /**
+         * @brief 对 `data:` URL 逗号之后的负载执行百分号解码及可选的 Base64 解码。
+         *
+         * @param payload 逗号之后的数据负载子串。
+         * @param base64 是否按 Base64 编码解码（会自动忽略 ASCII 空白并补齐合法填充 `=`）。
+         * @param limit 允许解码产出的最大字节数。
+         * @return 解码成功的数据；格式非法或超出大小限制时返回 `nil`。
+         */
         private static func decode(_ payload: Substring, base64: Bool, limit: Int) -> Data? {
             let maximum = base64 ? (limit + 2) / 3 * 4 : limit
             guard payload.utf8.count <= maximum * 3 else { return nil }
@@ -74,6 +125,12 @@ public struct EBookReference: Hashable, Sendable {
             return data
         }
 
+        /**
+         * @brief 将单个 ASCII 十六进制字符字节转换为 `0...15` 数值。
+         *
+         * @param byte ASCII 编码的字节值。
+         * @return 对应的半字节数值；非十六进制字符时返回 `nil`。
+         */
         private static func hex(_ byte: UInt8) -> UInt8? {
             switch byte {
             case 0x30...0x39: byte - 0x30
@@ -84,12 +141,24 @@ public struct EBookReference: Hashable, Sendable {
         }
     }
 
+    /// @brief 内联图像虚拟路径前缀，以斜杠开头以区分归档内相对路径。
     private static let inlineImagePrefix = "/data-image/"
+    /// @brief 规范化后的归档内资源路径或内联图像虚拟路径。
     public let path: String
+    /// @brief 可选的 URL 片段标识符（如元素 ID 或 SVG 视图片段，已做百分号解码）。
     public let fragment: String?
+    /// @brief 可选的源码字节定位偏移（主要用于 Kindle 内部跳转）。
     public let sourceByte: Int?
+    /// @brief 当本引用源自 `data:` URL 时承载解码后的内联图像数据。
     public let inlineImage: InlineImage?
 
+    /**
+     * @brief 使用归档路径、可选片段标识符和可选源码字节偏移初始化资源引用。
+     *
+     * @param path 归档内资源路径。
+     * @param fragment 可选的片段标识符，默认为 `nil`。
+     * @param sourceByte 可选的源码字节偏移，默认为 `nil`。
+     */
     public init(path: String, fragment: String? = nil, sourceByte: Int? = nil) {
         self.path = path
         self.fragment = fragment
@@ -97,6 +166,13 @@ public struct EBookReference: Hashable, Sendable {
         inlineImage = nil
     }
 
+    /**
+     * @brief 从 `data:` 协议的内联图像 URL 构造资源引用。
+     *
+     * 基于解码字节的 SHA-256 摘要与 MIME 类型生成唯一虚拟路径，便于与归档图像统一缓存。
+     *
+     * @param inlineImageURL 内联图像 `data:` URL 字符串。
+     */
     public init?(inlineImageURL: String) {
         let url = inlineImageURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let image = InlineImage(url: url) else { return nil }
@@ -108,10 +184,22 @@ public struct EBookReference: Hashable, Sendable {
         inlineImage = image
     }
 
+    /**
+     * @brief 比较两个资源引用是否指向同一路径、片段及源码字节位置。
+     *
+     * @param lhs 左侧资源引用。
+     * @param rhs 右侧资源引用。
+     * @return 当 `path`、`fragment` 与 `sourceByte` 均相等时返回 `true`。
+     */
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.path == rhs.path && lhs.fragment == rhs.fragment && lhs.sourceByte == rhs.sourceByte
     }
 
+    /**
+     * @brief 将路径、片段与源码字节偏移混入哈希计算器。
+     *
+     * @param hasher 目标哈希计算器。
+     */
     public func hash(into hasher: inout Hasher) {
         hasher.combine(path)
         hasher.combine(fragment)
@@ -119,16 +207,42 @@ public struct EBookReference: Hashable, Sendable {
     }
 
     // Archive paths cannot include NUL. Keep a decoded # in a filename distinct from a view fragment.
+    /**
+     * @brief 生成用于图像缓存索引的唯一键。
+     *
+     * 使用 NUL 字符（`\u{0}`）分隔 `path` 与 `fragment`，确保文件名中解码出的 `#` 不会与视图片段冲突。
+     */
     public var imageCacheKey: String { path + "\u{0}" + (fragment ?? "") }
 
+    /**
+     * @brief 判断链接字符串是否以大小写无关的 `data:` 协议开头。
+     *
+     * @param href 待检查的链接字符串。
+     * @return 若为 `data:` URL 返回 `true`。
+     */
     public static func isDataURL(_ href: String) -> Bool {
         href.prefix(5).lowercased() == "data:"
     }
 
+    /**
+     * @brief 判断路径是否为本类型生成的内联图像虚拟路径。
+     *
+     * @param path 待检查的资源路径。
+     * @return 若以 `/data-image/` 开头返回 `true`。
+     */
     public static func isInlineImagePath(_ path: String) -> Bool {
         path.hasPrefix(inlineImagePrefix)
     }
 
+    /**
+     * @brief 将相对或同文档链接相对于来源文档路径解析并规范化为出版物内部资源引用。
+     *
+     * 会去除查询串、解码片段与路径段、折叠 `.` 与 `..` 目录跳转、拒绝外部协议或越界根目录的路径，
+     * 并将最终路径转换为规范组合形式（NFC）。当 `source` 为内联图像虚拟路径时，仅允许解析同文档 `#fragment` 引用。
+     *
+     * @param href 原始超链接或资源 `href` 字符串。
+     * @param source 发起引用的基准文档路径。
+     */
     public init?(href: String, from source: String) {
         let href = href.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
@@ -165,21 +279,47 @@ public struct EBookReference: Hashable, Sendable {
     }
 }
 
-/// A page-relative spatial media fragment from a book link.
+/**
+ * @brief 基于 `NSCache` 的内联 `data:` 图像解析结果内存缓存。
+ *
+ * 缓存由 `data:` URL 字符串解码得到的 `EBookReference`（含无效 URL 的负缓存结果），
+ * 限制条目数上限为 64 且总字节开销上限为 24 MiB，避免重复 Base64 解码与 SHA-256 哈希计算。
+ */
 public final class EBookInlineImageCache {
+    /**
+     * @brief 包装可选资源引用的引用类型缓存条目，用于支持负缓存（`nil`）。
+     */
     private final class Entry {
+        /// @brief 缓存的解码后内联图像引用；解码失败时为 `nil`。
         let reference: EBookReference?
 
+        /**
+         * @brief 使用可选的资源引用初始化缓存条目。
+         *
+         * @param reference 已解析的内联图像引用或 `nil`。
+         */
         init(_ reference: EBookReference?) { self.reference = reference }
     }
 
+    /// @brief 底层内存受限缓存容器。
     private let entries = NSCache<NSString, Entry>()
 
+    /**
+     * @brief 创建一个带有默认容量与内存开销限制的内联图像缓存。
+     */
     public init() {
         entries.countLimit = 64
         entries.totalCostLimit = 24 * 1024 * 1024
     }
 
+    /**
+     * @brief 查询或解码指定 `data:` URL 对应的内联图像资源引用。
+     *
+     * 若命中缓存则直接返回缓存结果；否则执行解码并按 URL 长度与解码字节数之和计入缓存开销。
+     *
+     * @param url 待解析的 `data:` 协议图像 URL。
+     * @return 解析成功的 `EBookReference`；若 URL 非法或不受支持则返回 `nil`。
+     */
     public func reference(for url: String) -> EBookReference? {
         let key = url as NSString
         if let cached = entries.object(forKey: key) { return cached.reference }

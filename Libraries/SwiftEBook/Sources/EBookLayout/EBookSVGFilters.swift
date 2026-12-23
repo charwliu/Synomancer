@@ -1,3 +1,8 @@
+/**
+ * @file EBookSVGFilters.swift
+ * @brief 实现 SVG 滤镜图元链与 CSS 滤镜函数的解析、执行计划生成以及离屏光栅化求值。
+ */
+
 import PublicationCore
 import EBookStyles
 import Accelerate
@@ -6,28 +11,66 @@ import CoreText
 import Foundation
 import simd
 
-/// Filter chains use the element's own coordinates, before its clip, mask and opacity.
+/**
+ * @brief 负责解析并执行 SVG `<filter>` 定义与 CSS `filter` 函数链。
+ *
+ * 滤镜链在元素自身的局部坐标系下求值，执行顺序早于该元素的裁剪、遮罩与不透明度。
+ */
 final class EBookSVGFilters {
+    /// @brief 章节 DOM 元素类型别名。
     typealias Element = EBookChapter.Element
 
+    /**
+     * @brief SVG `filterUnits` 与 `primitiveUnits` 支持的坐标单位空间。
+     */
     private enum Units: String {
-        case userSpaceOnUse, objectBoundingBox
+        /// @brief 使用元素所在的用户坐标系（`userSpaceOnUse`）。
+        case userSpaceOnUse
+        /// @brief 使用目标元素对象包围盒的归一化比例坐标（`objectBoundingBox`）。
+        case objectBoundingBox
     }
 
+    /**
+     * @brief 滤镜图元的输入源引用。
+     */
     fileprivate enum Input {
-        case graphic, alpha, result(Int)
+        /// @brief 原始绘制图像（`SourceGraphic`）。
+        case graphic
+        /// @brief 仅保留原始图像 Alpha 通道的黑色剪影（`SourceAlpha`）。
+        case alpha
+        /// @brief 前序指定索引滤镜步骤的输出结果。
+        case result(Int)
     }
 
+    /**
+     * @brief `feImage` 图元解析得到的外部或片段图像引用描述。
+     */
     struct ImageReference {
+        /// @brief `href` 属性指向的原始目标地址。
         let href: String
+        /// @brief 发起该引用的 SVG 文档作用域。
         let origin: EBookSVGResources.Scope
+        /// @brief 可选的 `preserveAspectRatio` 纵横比对齐配置。
         let aspectRatio: String?
     }
 
+    /**
+     * @brief `feImage` 图元加载完成后可直接绘制的图像载体。
+     */
     enum ImageArtwork {
+        /// @brief 外部位图或图像资源及其绘制矩形。
         case resource(EBookReference, CGRect)
+        /// @brief 内联 SVG 元素片段展开后的矢量图层列表与文本排布器。
         case fragment([EBookFixedPage.Layer], CTFramesetter)
 
+        /**
+         * @brief 将当前 `feImage` 载体绘制到指定的离屏位图上下文中。
+         *
+         * @param context 目标 Core Graphics 上下文。
+         * @param scale 当前光栅网格相对逻辑坐标的缩放倍率。
+         * @param budget 内部嵌套遮罩允许使用的最大像素预算。
+         * @param drawImage 绘制图像资源的回调闭包。
+         */
         func draw(in context: CGContext, scale: CGFloat, budget: Int, drawImage: EBookFixedPage.DrawImage?) {
             switch self {
             case let .resource(reference, frame):
@@ -41,28 +84,51 @@ final class EBookSVGFilters {
         }
     }
 
+    /// @brief 加载 `feImage` 引用内容的回调类型（参数依次为图像引用、目标框、视口尺寸与坐标变换）。
     typealias LoadImage = (ImageReference, CGRect, CGSize, CGAffineTransform) throws -> ImageArtwork?
 
+    /**
+     * @brief 单个滤镜步骤对应的具体像素运算操作。
+     */
     fileprivate enum Operation {
+        /// @brief 原样透传输入图像（用于退化或无效卷积回退）。
         case passthrough
+        /// @brief CSS `blur()` 使用的全画布盒式近似模糊。
         case blur(CGSize)
+        /// @brief SVG `feGaussianBlur` 高斯模糊（支持边缘采样模式）。
         case gaussianBlur(CGSize, RasterEdge)
+        /// @brief SVG `feConvolveMatrix` 空间卷积矩阵滤波。
         case convolution(Convolution)
+        /// @brief SVG `feDiffuseLighting` / `feSpecularLighting` 光照着色。
         case lighting(Lighting)
+        /// @brief SVG `feMorphology` 形态学膨胀（`dilate`）或腐蚀（`erode`）。
         case morphology(radius: CGSize, dilates: Bool)
+        /// @brief SVG `feDisplacementMap` 基于通道的像素置换映射。
         case displacement(scale: CGSize, horizontal: Channel, vertical: Channel)
+        /// @brief SVG `feOffset` 像素平移偏移。
         case offset(CGSize)
+        /// @brief SVG `feFlood` 纯色填充。
         case flood(CGColor)
+        /// @brief SVG `feImage` 图像导入。
         case image(ImageReference?)
+        /// @brief SVG `feTurbulence` Perlin 湍流或分形噪声纹理生成。
         case turbulence(Noise)
+        /// @brief SVG `feTile` 区域平铺。
         case tile
+        /// @brief SVG `feComposite`（Porter-Duff 模式）与 `feBlend` 混合。
         case composite(CGBlendMode)
+        /// @brief SVG `feComposite` 的 `arithmetic` 算术合成系数 `(k1, k2, k3, k4)`。
         case arithmetic(SIMD4<Float>)
+        /// @brief SVG `feColorMatrix` 或等效 CSS 色彩矩阵变换（含偏移向量）。
         case colorMatrix(simd_float4x4, bias: SIMD4<Float>)
+        /// @brief SVG `feComponentTransfer` 四通道（R/G/B/A）分量传递函数。
         case transfer([Transfer])
+        /// @brief SVG `feMerge` 多输入图层叠加合并。
         case merge
+        /// @brief SVG `feDropShadow` 或 CSS `drop-shadow()` 投影效果。
         case shadow(offset: CGSize, deviation: CGSize, color: CGColor)
 
+        /// @brief 估算该操作在每个像素上的相对计算开销权重，用于动态缩放离屏光栅像素预算。
         var pixelWork: Int {
             switch self {
             case .turbulence(let noise): return max(1, noise.octaves)
@@ -75,22 +141,52 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief 光栅滤波在采样越界时使用的边缘扩展模式（对应 `edgeMode`）。
+     */
     fileprivate enum RasterEdge: String {
-        case duplicate, wrap, none
+        /// @brief 复制最近的边界像素值（`duplicate`）。
+        case duplicate
+        /// @brief 周期性环绕回另一侧边界（`wrap`）。
+        case wrap
+        /// @brief 越界像素视为全透明黑（`none`）。
+        case none
     }
 
+    /**
+     * @brief SVG `feConvolveMatrix` 卷积核参数及非零抽头表。
+     */
     fileprivate struct Convolution {
+        /**
+         * @brief 卷积核中的单个非零权重抽头。
+         */
         struct Tap {
+            /// @brief 抽头在反转卷积核中的列索引。
             let column: Int
+            /// @brief 抽头在反转卷积核中的行索引。
             let row: Int
+            /// @brief 除以 `divisor` 后的归一化权重。
             let weight: Float
         }
 
+        /**
+         * @brief 一维像素坐标经边缘处理后的双线性插值采样索引。
+         */
         struct Sample {
+            /// @brief 下界整数像素索引；越界且模式为 `.none` 时为 `-1`。
             let lower: Int
+            /// @brief 上界整数像素索引；越界且模式为 `.none` 时为 `-1`。
             let upper: Int
+            /// @brief 在 `lower` 与 `upper` 之间的插值小数权重（0..<1）。
             let fraction: Float
 
+            /**
+             * @brief 按给定范围与边缘模式构造一维采样位置。
+             *
+             * @param position 目标连续采样坐标。
+             * @param range 有效像素索引范围。
+             * @param edge 越界时的边缘扩展策略。
+             */
             init(_ position: CGFloat, within range: Range<Int>, edge: RasterEdge) {
                 let start = CGFloat(range.lowerBound)
                 let end = CGFloat(range.upperBound)
@@ -113,23 +209,47 @@ final class EBookSVGFilters {
             }
         }
 
+        /// @brief 卷积核列数（宽度）。
         let columns: Int
+        /// @brief 卷积核行数（高度）。
         let rows: Int
+        /// @brief 卷积核锚点所在列索引（`targetX`）。
         let targetX: Int
+        /// @brief 卷积核锚点所在行索引（`targetY`）。
         let targetY: Int
+        /// @brief 经行列翻转及归一化后的非零权重抽头列表。
         let taps: [Tap]
+        /// @brief 卷积累加后附加的常量偏置值（`bias`）。
         let bias: Float
+        /// @brief 采样越界时的边缘模式（`edgeMode`）。
         let edge: RasterEdge
+        /// @brief 是否仅对 RGB 执行卷积并保留原始 Alpha（`preserveAlpha`）。
         let preserveAlpha: Bool
+        /// @brief 可选的自定义卷积步长（`kernelUnitLength`）。
         var spacing: CGSize?
     }
 
+    /**
+     * @brief SVG `feDiffuseLighting` 与 `feSpecularLighting` 光照模型参数。
+     */
     fileprivate struct Lighting {
+        /**
+         * @brief 光照滤镜支持的三类光源定义。
+         */
         enum Source {
+            /// @brief 无限远平行光源，保存单位方向向量（`feDistantLight`）。
             case distant(SIMD3<Double>)
+            /// @brief 点光源，保存三维空间坐标（`fePointLight`）。
             case point(SIMD3<Double>)
+            /// @brief 聚光灯，保存光源位置、主轴单位向量、聚光指数与余弦截止阈值（`feSpotLight`）。
             case spot(position: SIMD3<Double>, axis: SIMD3<Double>, exponent: Double, cutoff: Double)
 
+            /**
+             * @brief 计算表面指定三维点处入射光线的单位方向与衰减强度。
+             *
+             * @param position 表面采样点在三维高度场中的坐标。
+             * @return 入射光单位方向向量及光强衰减系数。
+             */
             func ray(at position: SIMD3<Double>) -> (direction: SIMD3<Double>, strength: Double) {
                 switch self {
                 case .distant(let direction):
@@ -145,39 +265,80 @@ final class EBookSVGFilters {
             }
         }
 
+        /// @brief 光源几何与方向配置。
         let source: Source
+        /// @brief 光照颜色（`lighting-color`）。
         let color: CGColor
+        /// @brief 将 Alpha 映射为表面高度的比例因子（`surfaceScale`）。
         let surfaceScale: Double
+        /// @brief 漫反射系数（`diffuseConstant`）或镜面反射系数（`specularConstant`）。
         let constant: Double
+        /// @brief 镜面高光指数（`specularExponent`）；漫反射光照时为 `nil`。
         let specularExponent: Double?
+        /// @brief 可选的法线差分采样步长（`kernelUnitLength`）。
         let spacing: CGSize?
+        /// @brief 当 `primitiveUnits` 为 `objectBoundingBox` 时记录的目标对象包围盒。
         var objectBounds: CGRect?
 
+        /**
+         * @brief 将三维双精度向量归一化为单位向量；零向量或非有限值时返回 `.zero`。
+         *
+         * @param vector 待归一化的三维向量。
+         * @return 归一化后的单位向量或 `.zero`。
+         */
         static func normalized(_ vector: SIMD3<Double>) -> SIMD3<Double> {
             let length = simd_length(vector)
             return length > 0 && length.isFinite ? vector / length : .zero
         }
     }
 
+    /**
+     * @brief SVG `feTurbulence` 规范兼容的 Perlin 噪声与分形湍流生成器。
+     */
     fileprivate struct Noise {
+        /**
+         * @brief 单个坐标轴在某一倍频程上的晶格索引与平滑插值因子。
+         */
         struct AxisSample {
+            /// @brief 下界晶格索引。
             let lower: Int
+            /// @brief 上界晶格索引。
             let upper: Int
+            /// @brief 晶格内相对小数位置（0..<1）。
             let fraction: Float
 
+            /// @brief 经三次 Hermite 缓动曲线（$3t^2 - 2t^3$）计算得到的平滑插值权重。
             var blend: Float { fraction * fraction * (3 - 2 * fraction) }
         }
 
+        /// @brief 噪声排列表与梯度表的固定晶格尺寸（256）。
         private static let latticeSize = 256
+        /// @brief SVG 规范定义的 Park-Miller 线性同余随机数模数（$2^{31} - 1$）。
         private static let randomModulus = Int64(2_147_483_647)
+        /// @brief 基于种子生成的 256 项随机排列表。
         private let permutation: [Int]
+        /// @brief 每个晶格索引对应的 RGBA 四通道二维单位梯度向量。
         private let gradients: [(x: SIMD4<Float>, y: SIMD4<Float>)]
+        /// @brief 叠加的噪声倍频程数量（上限截断至 12）。
         let octaves: Int
+        /// @brief 为 `true` 时生成 `fractalNoise`，为 `false` 时生成绝对值叠加的 `turbulence`。
         let fractal: Bool
+        /// @brief 是否启用平铺无缝拼接模式（`stitchTiles="stitch"`）。
         let stitches: Bool
+        /// @brief 基础空间频率（水平与垂直方向）。
         var frequency: CGSize
+        /// @brief 噪声采样坐标原点（`objectBoundingBox` 模式下对齐对象包围盒原点）。
         var origin = CGPoint.zero
 
+        /**
+         * @brief 按 SVG 规范的伪随机序列初始化噪声排列表与四通道梯度向量表。
+         *
+         * @param frequency 水平与垂直基础频率。
+         * @param seed 伪随机数种子。
+         * @param octaves 噪声倍频程数量。
+         * @param fractal 是否采用 `fractalNoise` 模式。
+         * @param stitches 是否启用瓦片边缘无缝拼接。
+         */
         init(frequency: CGSize, seed: Int64, octaves: Int, fractal: Bool, stitches: Bool) {
             self.frequency = frequency
             // Beyond 12 octaves the remaining amplitude is below one step of the raster's 8-bit channels.
@@ -218,6 +379,17 @@ final class EBookSVGFilters {
             gradients = vectors
         }
 
+        /**
+         * @brief 预先计算单个坐标轴上各倍频程的晶格采样表。
+         *
+         * @param count 当前轴需要采样的像素总数。
+         * @param first 首个采样像素在噪声坐标系中的位置。
+         * @param spacing 相邻采样像素在噪声坐标系中的步长。
+         * @param start 拼接瓦片区域起点。
+         * @param size 拼接瓦片区域长度。
+         * @param frequency 当前轴的基础噪声频率。
+         * @return 按倍频程索引组织的一维采样数组表。
+         */
         func samples(count: Int, first: CGFloat, spacing: CGFloat, start: CGFloat, size: CGFloat,
                      frequency: CGFloat) -> [[AxisSample]] {
             let cycles = frequency * size
@@ -250,6 +422,15 @@ final class EBookSVGFilters {
             }
         }
 
+        /**
+         * @brief 利用预先生成的水平与垂直采样表求值单个像素的四通道噪声结果。
+         *
+         * @param horizontal 水平轴各倍频程采样表。
+         * @param vertical 垂直轴各倍频程采样表。
+         * @param x 像素在水平采样表中的索引。
+         * @param y 像素在垂直采样表中的索引。
+         * @return 归一化后的 RGBA 四通道浮点噪声值。
+         */
         func pixel(horizontal: [[AxisSample]], vertical: [[AxisSample]], x: Int, y: Int) -> SIMD4<Float> {
             var sum = SIMD4<Float>.zero
             var amplitude: Float = 1
@@ -276,9 +457,24 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief `feDisplacementMap` 用于选取置换位移分量的颜色通道枚举。
+     */
     fileprivate enum Channel: Int {
-        case red, green, blue, alpha
+        /// @brief 红色通道（`R`）。
+        case red
+        /// @brief 绿色通道（`G`）。
+        case green
+        /// @brief 蓝色通道（`B`）。
+        case blue
+        /// @brief 透明度通道（`A`）。
+        case alpha
 
+        /**
+         * @brief 从 SVG 通道选择器字符串（`R`、`G`、`B`、`A`）构造通道枚举。
+         *
+         * @param value 属性字符串值。
+         */
         init?(_ value: String) {
             switch value {
             case "R": self = .red
@@ -289,6 +485,12 @@ final class EBookSVGFilters {
             }
         }
 
+        /**
+         * @brief 从 4 字节预乘 RGBA 像素中读取对应通道的非预乘归一化值（0...1）。
+         *
+         * @param pixel 指向预乘 RGBA 像素的指针；为空时返回 `0`。
+         * @return 归一化到 `0...1` 的通道数值。
+         */
         func value(in pixel: UnsafePointer<UInt8>?) -> Float {
             guard let pixel else { return 0 }
             let alpha = Float(pixel[Self.alpha.rawValue])
@@ -297,13 +499,27 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief SVG `feComponentTransfer` 单通道颜色传递函数类型。
+     */
     fileprivate enum Transfer {
+        /// @brief 恒等映射（`identity`）。
         case identity
+        /// @brief 线性分段查找表插值映射（`table`）。
         case table([Float])
+        /// @brief 阶梯离散查找表映射（`discrete`）。
         case discrete([Float])
+        /// @brief 线性仿射变换 `slope * C + intercept`（`linear`）。
         case linear(slope: Float, intercept: Float)
+        /// @brief 伽马幂函数变换 `amplitude * pow(C, exponent) + offset`（`gamma`）。
         case gamma(amplitude: Float, exponent: Float, offset: Float)
 
+        /**
+         * @brief 对单个归一化通道值执行当前传递函数映射。
+         *
+         * @param value 输入的非预乘通道值（0...1）。
+         * @return 映射后的通道值（尚未裁剪至 0...1）。
+         */
         func apply(_ value: Float) -> Float {
             switch self {
             case .identity:
@@ -324,12 +540,25 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief 保存未解算的滤镜或滤镜图元区域属性（`x`/`y`/`width`/`height`）。
+     */
     private struct Region {
+        /// @brief 区域左上角 X 属性原始字符串。
         let x: String?
+        /// @brief 区域左上角 Y 属性原始字符串。
         let y: String?
+        /// @brief 区域宽度属性原始字符串。
         let width: String?
+        /// @brief 区域高度属性原始字符串。
         let height: String?
 
+        /**
+         * @brief 从属性字典读取并校验区域长度语法。
+         *
+         * @param values 元素属性或计算样式字典。
+         * @param units 区域属性所使用的坐标单位空间。
+         */
         init?(_ values: [String: String], units: Units) {
             x = values["x"]
             y = values["y"]
@@ -340,6 +569,14 @@ final class EBookSVGFilters {
             }
         }
 
+        /**
+         * @brief 将相对或绝对区域属性解算为具体坐标矩形。
+         *
+         * @param extent 参考基准矩形（对象包围盒或视口）。
+         * @param units 区域单位空间。
+         * @param defaults 属性缺省时使用的默认矩形。
+         * @return 解算后的有效矩形；宽高非正或非有限值时返回 `.null`。
+         */
         func resolve(in extent: CGRect, units: Units, defaults: CGRect) -> CGRect {
             let left = x.flatMap { Self.length($0, extent: extent.width, units: units) }.map { $0 + extent.minX } ?? defaults.minX
             let top = y.flatMap { Self.length($0, extent: extent.height, units: units) }.map { $0 + extent.minY } ?? defaults.minY
@@ -349,6 +586,14 @@ final class EBookSVGFilters {
             return CGRect(x: left, y: top, width: width, height: height)
         }
 
+        /**
+         * @brief 按指定单位空间解析单个长度或比例字符串。
+         *
+         * @param source 原始长度字符串。
+         * @param extent 百分比或比例对应的参考边长。
+         * @param units 单位空间类型。
+         * @return 解析后的长度数值；格式无效时返回 `nil`。
+         */
         private static func length(_ source: String, extent: CGFloat, units: Units) -> CGFloat? {
             let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
             if units == .objectBoundingBox, !value.hasSuffix("%") {
@@ -360,52 +605,107 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief SVG `<filter>` 内部单个已解析的滤镜图元定义。
+     */
     private struct Primitive {
+        /// @brief 图元对应的运算操作。
         let operation: Operation
+        /// @brief 图元依赖的输入源列表。
         let inputs: [Input]
+        /// @brief 图元的子区域约束（`x`/`y`/`width`/`height`）。
         let region: Region
+        /// @brief 该图元是否在线性 RGB（`linearRGB`）色彩空间下执行。
         let linearRGB: Bool
     }
 
+    /**
+     * @brief 完整的 SVG `<filter>` 元素解析结果。
+     */
     private struct Definition {
+        /// @brief 滤镜整体区域的坐标单位（`filterUnits`）。
         let units: Units
+        /// @brief 滤镜图元参数与子区域的坐标单位（`primitiveUnits`）。
         let primitiveUnits: Units
+        /// @brief 滤镜整体作用区域。
         let region: Region
+        /// @brief 按声明顺序排列的滤镜图元列表。
         let primitives: [Primitive]
+        /// @brief 滤镜默认的色彩插值空间是否为线性 RGB。
         let linearRGB: Bool
     }
 
+    /**
+     * @brief 滤镜引用查找缓存条目状态。
+     */
     private enum Lookup {
+        /// @brief 引用目标不存在或形成非法循环。
         case missing
+        /// @brief 引用目标存在但包含不受支持的图元或属性。
         case unsupported
+        /// @brief 成功解析的滤镜定义。
         case definition(Definition)
     }
 
+    /**
+     * @brief 滤镜链中的单个效果项（SVG `<filter>` 引用或 CSS 滤镜函数）。
+     */
     private enum Effect {
+        /// @brief 指向 SVG `<filter>` 定义的引用。
         case reference(Definition)
+        /// @brief 内联 CSS 滤镜函数对应的单个操作。
         case function(Operation)
     }
 
+    /**
+     * @brief 已绑定目标几何与变换的可执行滤镜渲染计划。
+     */
     struct Plan {
+        /**
+         * @brief 单个滤镜阶段中的一步具体运算及其子区域解析闭包。
+         */
         fileprivate struct Step {
+            /// @brief 当前步骤执行的具体像素运算。
             let operation: Operation
+            /// @brief 当前步骤消费的输入源列表。
             let inputs: [Input]
+            /// @brief 当前步骤的工作色彩空间是否为线性 RGB。
             let linearRGB: Bool
+            /// @brief 针对 `feImage` 预加载好的图像载体；其他步骤为 `nil`。
             let artwork: ImageArtwork?
+            /// @brief 根据默认子区域计算当前步骤实际子区域的闭包。
             let region: (CGRect) -> CGRect
         }
 
+        /**
+         * @brief 滤镜链中的一个独立阶段（对应一次 SVG `<filter>` 引用或 CSS 滤镜函数）。
+         */
         fileprivate struct Pass {
+            /// @brief 当前阶段在元素局部坐标系下的滤镜作用区域。
             let region: CGRect
+            /// @brief 当前阶段内部按顺序执行的图元步骤列表。
             let steps: [Step]
+            /// @brief 当前阶段输入准备使用的色彩插值空间是否为线性 RGB。
             let linearRGB: Bool
         }
 
+        /// @brief 所有滤镜阶段区域的并集，决定统一离屏光栅网格的覆盖范围。
         fileprivate let region: CGRect
+        /// @brief 从元素局部坐标系到页面坐标系的仿射变换。
         fileprivate let transform: CGAffineTransform
+        /// @brief 串联执行的滤镜阶段列表。
         fileprivate let passes: [Pass]
+        /// @brief 最终滤镜输出在页面坐标系下与裁剪区求交后的可见边界。
         let bounds: CGRect
 
+        /**
+         * @brief 光栅化源内容、依次执行所有滤镜阶段并将结果绘制回目标图形上下文。
+         *
+         * @param context 目标页面 Core Graphics 上下文。
+         * @param limit 可选的外部离屏像素预算上限。
+         * @param drawImage 绘制图像资源的回调闭包。
+         * @param source 在离屏位图上绘制原始被滤镜元素的回调（参数为位图上下文、缩放倍率与像素预算）。
+         */
         func draw(in context: CGContext, limit: Int?, drawImage: EBookFixedPage.DrawImage?,
                   source: (CGContext, CGFloat, Int) -> Void) {
             guard !bounds.isEmpty, bounds.intersects(context.boundingBoxOfClipPath), let first = passes.first else { return }
@@ -433,6 +733,16 @@ final class EBookSVGFilters {
             context.restoreGState()
         }
 
+        /**
+         * @brief 在统一光栅网格上求值单个滤镜阶段的所有图元步骤。
+         *
+         * @param pass 待执行的滤镜阶段。
+         * @param source 上一阶段（或原始图形）输出的光栅图像。
+         * @param raster 共享的离屏光栅网格定义。
+         * @param budget `feImage` 等嵌套渲染可用的像素预算。
+         * @param drawImage 绘制图像资源的回调闭包。
+         * @return 当前阶段最终输出的光栅图像及有效区域。
+         */
         private func evaluate(_ pass: Pass, source: Raster, in raster: RasterGrid, budget: Int,
                               drawImage: EBookFixedPage.DrawImage?) -> Raster {
             let sourceGrid = raster.workingSpace(linearRGB: pass.linearRGB)
@@ -484,11 +794,26 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief 封装单步滤镜求值产生的光栅图像及其在局部坐标系下的有效区域。
+     */
     private struct Raster {
+        /// @brief 光栅化结果位图；区域为空或输出透明时为 `nil`。
         let image: CGImage?
+        /// @brief 该光栅图像对应的有效局部坐标矩形。
         let region: CGRect
     }
 
+    /**
+     * @brief 将指定矢量路径以单色填充并应用高斯近似模糊后直接绘制到目标上下文。
+     *
+     * @param path 待填充并模糊的矢量路径。
+     * @param color 路径填充颜色。
+     * @param deviation 水平与垂直方向共用的模糊标准差。
+     * @param context 目标 Core Graphics 上下文。
+     * @param region 离屏光栅化覆盖的局部坐标区域。
+     * @param limit 可选的外部离屏像素预算上限。
+     */
     static func drawBlurredShape(_ path: CGPath, color: CGColor, deviation: CGFloat, in context: CGContext,
                                  region: CGRect, limit: Int?) {
         let budget = min(limit ?? 2_097_152, 2_097_152)
@@ -503,18 +828,38 @@ final class EBookSVGFilters {
         raster.draw(result, in: context)
     }
 
+    /**
+     * @brief 封装滤镜离屏光栅化网格的分辨率、色彩空间及全部像素级滤镜原语实现。
+     */
     private struct RasterGrid {
+        /// @brief 网格覆盖的局部坐标矩形。
         let region: CGRect
+        /// @brief 离屏位图像素宽度。
         let width: Int
+        /// @brief 离屏位图像素高度。
         let height: Int
+        /// @brief 是否使用线性 sRGB 工作色彩空间。
         let linearRGB: Bool
+        /// @brief 水平方向每局部坐标单位对应的像素数。
         var scaleX: CGFloat { CGFloat(width) / region.width }
+        /// @brief 垂直方向每局部坐标单位对应的像素数。
         var scaleY: CGFloat { CGFloat(height) / region.height }
+        /// @brief 像素空间下的完整位图矩形 `(0, 0, width, height)`。
         private var pixels: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
+        /// @brief 与 `linearRGB` 对应的 Core Graphics 工作色彩空间。
         private var colorSpace: CGColorSpace {
             CGColorSpace(name: linearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
         }
 
+        /**
+         * @brief 按设备变换和像素预算创建分辨率受控的离屏光栅网格。
+         *
+         * @param region 局部坐标系下需要覆盖的滤镜区域。
+         * @param device 局部坐标系到设备像素空间的合成仿射变换。
+         * @param budget 允许分配的最大像素总数。
+         * @param linearRGB 初始工作空间是否为线性 RGB。
+         * @return 区域与预算合法时返回 `RasterGrid`，否则返回 `nil`。
+         */
         static func bounded(region: CGRect, device: CGAffineTransform, budget: Int, linearRGB: Bool) -> Self? {
             let width = region.width * hypot(device.a, device.b)
             let height = region.height * hypot(device.c, device.d)
@@ -524,16 +869,34 @@ final class EBookSVGFilters {
                         linearRGB: linearRGB)
         }
 
+        /**
+         * @brief 返回具有相同几何分辨率但切换至指定工作色彩空间的网格副本。
+         *
+         * @param linearRGB 目标工作空间是否为线性 RGB。
+         * @return 切换色彩空间后的 `RasterGrid`。
+         */
         func workingSpace(linearRGB: Bool) -> Self {
             RasterGrid(region: region, width: width, height: height, linearRGB: linearRGB)
         }
 
+        /**
+         * @brief 分配一块 8 位预乘 RGBA 大端序离屏位图上下文。
+         *
+         * @return 新建的 `CGContext`，内存不足或参数非法时返回 `nil`。
+         */
         private func bitmap() -> CGContext? {
             return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                              space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                                  | CGBitmapInfo.byteOrder32Big.rawValue)
         }
 
+        /**
+         * @brief 在当前网格上配置坐标系并裁剪到 `output` 后执行绘制，返回生成的位图。
+         *
+         * @param output 局部坐标系下的输出裁剪矩形。
+         * @param content 在配置好变换的位图上下文中执行的绘制闭包。
+         * @return 绘制生成的 `CGImage`；区域为空或无法分配位图时返回 `nil`。
+         */
         func render(in output: CGRect, _ content: (CGContext) -> Void) -> CGImage? {
             guard !output.isEmpty, let bitmap = bitmap() else { return nil }
             bitmap.translateBy(x: 0, y: CGFloat(height))
@@ -544,6 +907,13 @@ final class EBookSVGFilters {
             return bitmap.makeImage()
         }
 
+        /**
+         * @brief 将与网格对齐的位图按 Y 轴翻转规则绘制到局部坐标系上下文中。
+         *
+         * @param image 待绘制的光栅图像；为 `nil` 时直接返回。
+         * @param context 目标 Core Graphics 上下文。
+         * @param offset 可选的局部坐标系平移偏移量。
+         */
         func draw(_ image: CGImage?, in context: CGContext, offset: CGSize = .zero) {
             guard let image else { return }
             context.saveGState()
@@ -553,6 +923,13 @@ final class EBookSVGFilters {
             context.restoreGState()
         }
 
+        /**
+         * @brief 提取输入光栅图像的 Alpha 轮廓并用指定纯色填充生成剪影图像。
+         *
+         * @param input 输入光栅图像。
+         * @param color 剪影填充颜色。
+         * @return 着色后的剪影 `CGImage`；输入图像为空时返回 `nil`。
+         */
         func silhouette(of input: Raster, color: CGColor) -> CGImage? {
             guard input.image != nil else { return nil }
             return render(in: input.region) { context in
@@ -563,6 +940,15 @@ final class EBookSVGFilters {
             }
         }
 
+        /**
+         * @brief 分发并执行指定的滤镜原语操作。
+         *
+         * @param operation 待求值的滤镜操作。
+         * @param inputs 已准备好的输入光栅数组。
+         * @param output 与滤镜总区域求交后的输出裁剪矩形。
+         * @param primitive 图元自身声明的完整子区域（供湍流平铺等使用）。
+         * @return 求值生成的 `CGImage`；无输出时返回 `nil`。
+         */
         func evaluate(_ operation: Operation, inputs: [Raster], output: CGRect, primitive: CGRect) -> CGImage? {
             switch operation {
             case .passthrough:
@@ -630,10 +1016,24 @@ final class EBookSVGFilters {
             }
         }
 
+        /**
+         * @brief 将浮点通道值钳位到 `[0, 1]` 区间，并将 `NaN` 映射为 `0`。
+         *
+         * @param value 待钳位的浮点值。
+         * @return 钳位后的安全单位区间值。
+         */
         private static func unit(_ value: Float) -> Float {
             value.isNaN ? 0 : min(1, max(0, value))
         }
 
+        /**
+         * @brief 在非预乘（straight）RGBA 通道上逐像素应用颜色变换，并重新预乘输出。
+         *
+         * @param input 输入光栅图像。
+         * @param output 输出裁剪矩形。
+         * @param adjust 接收非预乘 RGBA 向量并返回变换后向量的闭包。
+         * @return 颜色调整后的 `CGImage`。
+         */
         private func adjustColor(_ input: Raster, output: CGRect, _ adjust: (SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
             mapPixels(input.image, output: output) { premultiplied, _ in
                 // SVG color transforms take straight channel values. Transparent samples have no color.
@@ -647,6 +1047,15 @@ final class EBookSVGFilters {
             }
         }
 
+        /**
+         * @brief 对一张或两张输入位图执行逐像素浮点 RGBA 变换并裁剪到输出区域。
+         *
+         * @param first 第一张输入位图。
+         * @param second 可选的第二张输入位图（供算术合成等双输入操作使用）。
+         * @param output 局部坐标系下的输出裁剪矩形。
+         * @param transform 逐像素变换函数，输入两个归一化预乘 RGBA 向量并返回输出向量。
+         * @return 生成的位图图像；分配失败或输出为空时返回 `nil`。
+         */
         private func mapPixels(_ first: CGImage?, second: CGImage? = nil, output: CGRect,
                                _ transform: (SIMD4<Float>, SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
             guard !output.isEmpty, let target = bitmap(), let data = target.data else { return nil }
@@ -681,15 +1090,35 @@ final class EBookSVGFilters {
             return render(in: output) { draw(image, in: $0) }
         }
 
+        /**
+         * @brief 将局部坐标矩形映射到连续浮点像素坐标系。
+         *
+         * @param rect 局部坐标系下的矩形。
+         * @return 像素坐标系下的浮点矩形。
+         */
         private func pixelBounds(_ rect: CGRect) -> CGRect {
             CGRect(x: (rect.minX - region.minX) * scaleX, y: (rect.minY - region.minY) * scaleY,
                    width: rect.width * scaleX, height: rect.height * scaleY)
         }
 
+        /**
+         * @brief 将局部坐标矩形转换为对齐整数像素边界且限制在位图范围内的矩形。
+         *
+         * @param rect 局部坐标系下的矩形。
+         * @return 像素空间内的整数有效矩形。
+         */
         private func pixelRect(_ rect: CGRect) -> CGRect {
             pixelBounds(rect).integral.intersection(pixels)
         }
 
+        /**
+         * @brief 对输入光栅执行 `feConvolveMatrix` 空间卷积滤波（支持双线性步长采样与边缘模式）。
+         *
+         * @param input 输入光栅图像。
+         * @param kernel 已解析的卷积核参数。
+         * @param output 输出裁剪矩形。
+         * @return 卷积后的位图图像；无法分配或区域为空时返回 `nil`。
+         */
         private func convolve(_ input: Raster, kernel: Convolution, output: CGRect) -> CGImage? {
             guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
@@ -762,14 +1191,30 @@ final class EBookSVGFilters {
             return render(in: output) { draw(filtered, in: $0) }
         }
 
+        /**
+         * @brief 光照法线估算在单个像素位置上使用的前/中/后 Sobel 差分采样参数。
+         */
         private struct LightingSamples {
+            /// @brief 当前位置向负方向偏移一步的采样索引。
             let before: Convolution.Sample
+            /// @brief 当前位置的中心采样索引。
             let center: Convolution.Sample
+            /// @brief 当前位置向正方向偏移一步的采样索引。
             let after: Convolution.Sample
+            /// @brief 负侧边界差分权重（处于左/上边界时为 0，其余为 1）。
             let beforeWeight: Double
+            /// @brief 正侧边界差分权重（处于右/下边界时为 0，其余为 1）。
             let afterWeight: Double
+            /// @brief 对应 SVG 规范 Sobel 边界/内部核的导数归一化系数。
             let derivative: Double
 
+            /**
+             * @brief 为给定像素索引构造单轴 Sobel 差分采样描述。
+             *
+             * @param index 当前像素整数坐标。
+             * @param step 差分步长（像素单位）。
+             * @param range 输入图像在当前轴上的有效像素范围。
+             */
             init(_ index: Int, step: CGFloat, within range: Range<Int>) {
                 let inside = range.contains(index)
                 let edge: RasterEdge = inside ? .duplicate : .none
@@ -782,11 +1227,22 @@ final class EBookSVGFilters {
                 derivative = sides == 0 ? 0 : 2 / sides
             }
 
+            /// @brief 垂直于差分轴方向的平滑权重总和（角点为 3，边上为 3，内部为 4）。
             var smoothingWeight: Double { 2 + beforeWeight + afterWeight }
+            /// @brief 负侧有效采样点（负侧权重为 0 时退化为中心点）。
             var lower: Convolution.Sample { beforeWeight == 0 ? center : before }
+            /// @brief 正侧有效采样点（正侧权重为 0 时退化为中心点）。
             var upper: Convolution.Sample { afterWeight == 0 ? center : after }
         }
 
+        /**
+         * @brief 以输入图像的 Alpha 通道为高度场计算 `feDiffuseLighting` 或 `feSpecularLighting` 着色结果。
+         *
+         * @param input 作为高度场来源的输入光栅图像。
+         * @param light 光源与材质反射参数。
+         * @param output 输出裁剪矩形。
+         * @return 光照着色生成的位图图像。
+         */
         private func illuminate(_ input: Raster, light: Lighting, output: CGRect) -> CGImage? {
             guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
@@ -880,6 +1336,14 @@ final class EBookSVGFilters {
             return render(in: output) { draw(illuminated, in: $0) }
         }
 
+        /**
+         * @brief 生成 `feTurbulence` 程序化噪声纹理位图。
+         *
+         * @param noise 已初始化的噪声生成器。
+         * @param output 输出裁剪矩形。
+         * @param tile 无缝拼接计算所依据的图元子区域。
+         * @return 生成的噪声位图图像。
+         */
         private func texture(_ noise: Noise, output: CGRect, tile: CGRect) -> CGImage? {
             guard !output.isEmpty, let bitmap = bitmap(),
                   let buffer = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -909,6 +1373,13 @@ final class EBookSVGFilters {
             return render(in: output) { draw(image, in: $0) }
         }
 
+        /**
+         * @brief 执行 `feTile` 操作，将输入光栅的有效子区域周期性平铺填充至输出区域。
+         *
+         * @param input 提供平铺瓦片源的输入光栅图像。
+         * @param output 目标填充区域矩形。
+         * @return 平铺后的位图图像。
+         */
         private func tile(_ input: Raster, output: CGRect) -> CGImage? {
             guard !input.region.isEmpty, !output.isEmpty, let image = input.image,
                   let source = bitmap(), let target = bitmap(),
@@ -950,6 +1421,15 @@ final class EBookSVGFilters {
             return render(in: output) { draw(tiled, in: $0) }
         }
 
+        /**
+         * @brief 借助 Accelerate `vImage` 执行 `feMorphology` 形态学膨胀（最大值）或腐蚀（最小值）滤波。
+         *
+         * @param image 输入位图图像。
+         * @param radius 局部坐标系下的水平与垂直滤波半径。
+         * @param dilates 为 `true` 时执行膨胀，为 `false` 时执行腐蚀。
+         * @param output 输出裁剪矩形。
+         * @return 形态学处理后的位图图像。
+         */
         private func morphology(_ image: CGImage?, radius: CGSize, dilates: Bool, output: CGRect) -> CGImage? {
             guard let image, !output.isEmpty else { return nil }
             let horizontal = Int(min(CGFloat(width - 1), floor(max(0, radius.width) * scaleX)))
@@ -978,6 +1458,17 @@ final class EBookSVGFilters {
             return render(in: valid) { draw(filtered, in: $0) }
         }
 
+        /**
+         * @brief 执行 `feDisplacementMap` 像素位移重采样，按置换图指定通道双线性采样源图像。
+         *
+         * @param image 待置换的源图像（保留其自身色彩空间）。
+         * @param map 提供水平与垂直偏移量的置换贴图图像。
+         * @param scale 局部坐标系下的置换幅度系数。
+         * @param horizontal 决定水平偏移量的置换图通道。
+         * @param vertical 决定垂直偏移量的置换图通道。
+         * @param output 输出裁剪矩形。
+         * @return 置换重采样后的位图图像。
+         */
         private func displace(_ image: CGImage?, using map: CGImage?, scale: CGSize,
                               horizontal: Channel, vertical: Channel, output: CGRect) -> CGImage? {
             guard let image, !output.isEmpty else { return nil }
@@ -1021,6 +1512,12 @@ final class EBookSVGFilters {
             return sourceGrid.render(in: output) { sourceGrid.draw(filtered, in: $0) }
         }
 
+        /**
+         * @brief 计算三遍盒式模糊近似高斯核所需的三个奇数窗口宽度。
+         *
+         * @param deviation 像素单位的高斯标准差。
+         * @return 长度为 3 的奇数窗口宽度数组。
+         */
         private static func blurBoxWidths(_ deviation: CGFloat) -> [Int] {
             let sigma = min(1024, max(0, deviation))
             let ideal = sqrt(4 * sigma * sigma + 1)
@@ -1030,13 +1527,29 @@ final class EBookSVGFilters {
             return (0..<3).map { max(1, Int(low) + ($0 < smallCount ? 0 : 2)) }
         }
 
+        /**
+         * @brief 一维可分离高斯模糊扫描线卷积器（小标准差用精确高斯核，大标准差用三遍盒式近似）。
+         */
         private struct GaussianScanline {
+            /// @brief 含边缘扩展半径的输入像素索引映射表（越界透明像素记为 `-1`）。
             let samples: [Int]
+            /// @brief 小标准差时使用的精确离散高斯权重表；启用盒式近似时为空。
             let weights: [Float]
+            /// @brief 大标准差时使用的三遍盒式滤波窗口宽度表；启用精确核时为空。
             let boxes: [Int]
+            /// @brief 可复用的主扫描线浮点 RGBA 缓冲区。
             var first: [SIMD4<Float>]
+            /// @brief 盒式多遍滤波使用的乒乓辅助缓冲区。
             var second: [SIMD4<Float>]
 
+            /**
+             * @brief 为单个坐标轴预计算采样映射与滤波核配置。
+             *
+             * @param deviation 当前轴的像素空间高斯标准差。
+             * @param input 输入图像在当前轴上的浮点像素覆盖范围。
+             * @param output 输出图像在当前轴上的整数像素范围。
+             * @param edge 采样越界时的边缘扩展模式。
+             */
             init(deviation: CGFloat, input: Range<CGFloat>, output: Range<Int>, edge: RasterEdge) {
                 let radius: Int
                 if deviation < 2 {
@@ -1081,6 +1594,12 @@ final class EBookSVGFilters {
                 second = boxes.isEmpty ? [] : first
             }
 
+            /**
+             * @brief 对当前单行或单列执行一维卷积并将结果写入目标回调。
+             *
+             * @param read 按源像素索引读取浮点 RGBA 向量的回调。
+             * @param write 按输出偏移写入卷积结果 RGBA 向量的回调。
+             */
             mutating func convolve(read: (Int) -> SIMD4<Float>, write: (Int, SIMD4<Float>) -> Void) {
                 for (index, sample) in samples.enumerated() {
                     first[index] = sample < 0 ? .zero : read(sample)
@@ -1112,6 +1631,15 @@ final class EBookSVGFilters {
             }
         }
 
+        /**
+         * @brief 执行支持 `edgeMode` 的可分离两遍 SVG `feGaussianBlur` 高斯模糊。
+         *
+         * @param input 输入光栅图像。
+         * @param deviation 局部坐标系下的水平与垂直标准差。
+         * @param edge 边缘采样模式（`none`/`duplicate`/`wrap`）。
+         * @param output 输出裁剪矩形。
+         * @return 模糊后的位图图像。
+         */
         private func gaussianBlur(_ input: Raster, deviation: CGSize, edge: RasterEdge, output: CGRect) -> CGImage? {
             guard let image = input.image, !input.region.isEmpty, !output.isEmpty else { return nil }
             if deviation == .zero { return render(in: output) { draw(image, in: $0) } }
@@ -1159,6 +1687,13 @@ final class EBookSVGFilters {
             return render(in: output) { draw(filtered, in: $0) }
         }
 
+        /**
+         * @brief 使用 `vImageBoxConvolve_ARGB8888` 对整幅画布执行三遍盒式近似高斯模糊。
+         *
+         * @param image 输入位图图像。
+         * @param deviation 局部坐标系下的水平与垂直模糊标准差。
+         * @return 模糊后的位图图像；无需模糊时直接返回原图。
+         */
         func blur(_ image: CGImage?, deviation: CGSize) -> CGImage? {
             guard let image else { return nil }
             // The drop shadow and CSS blur operate on the full filter canvas.
@@ -1183,27 +1718,71 @@ final class EBookSVGFilters {
         }
     }
 
+    /// @brief 当前章节对应的主 SVG 解析作用域。
     private let scope: EBookSVGResources.Scope
+    /// @brief 可选的跨文档 SVG 资源管理器。
     private let resources: EBookSVGResources?
+    /// @brief 已解析 `<filter>` 引用到查找结果的缓存表。
     private var definitions: [EBookReference: Lookup] = [:]
 
+    /**
+     * @brief 初始化当前章节的 SVG/CSS 滤镜解析器。
+     *
+     * @param chapter 当前章节文档模型。
+     * @param css 章节样式表。
+     * @param children 预构建的 DOM 元素路径到子节点列表的映射。
+     * @param resources 可选的跨文档 SVG 资源解析器。
+     */
     init(chapter: EBookChapter, css: EBookCSS, children: [[Int]: [Element]], resources: EBookSVGResources? = nil) {
         scope = .init(chapter: chapter, css: css, children: children)
         self.resources = resources
     }
 
+    /**
+     * @brief 判断给定的 `filter` 属性值是否声明了非 `none` 的滤镜。
+     *
+     * @param value CSS/SVG `filter` 属性原始值。
+     * @return 属性存在且去除空白后不为 `none` 时返回 `true`。
+     */
     static func usesFilter(_ value: String?) -> Bool {
         value.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "none" } ?? false
     }
 
+    /**
+     * @brief 检查给定的 `filter` 属性值是否可被当前滤镜引擎完整解析和支持。
+     *
+     * @param value CSS/SVG `filter` 属性原始值。
+     * @return 未启用滤镜或滤镜链全部受支持时返回 `true`。
+     */
     func supports(_ value: String?) -> Bool {
         !Self.usesFilter(value) || effects(value, em: 16, color: nil) != nil
     }
 
+    /**
+     * @brief 判断给定的 `filter` 属性值是否会产生至少一个实际生效的滤镜操作。
+     *
+     * @param value CSS/SVG `filter` 属性原始值。
+     * @return 解析结果非空且不存在缺失引用导致整体失效时返回 `true`。
+     */
     func applies(_ value: String?) -> Bool {
         effects(value, em: 16, color: nil)?.isEmpty == false
     }
 
+    /**
+     * @brief 为目标元素构建可执行的滤镜渲染计划。
+     *
+     * @param value CSS/SVG `filter` 属性值。
+     * @param bounds 目标元素的对象包围盒（用于 `objectBoundingBox` 单位计算）。
+     * @param ink 可选的实际墨迹包围盒；为 `nil` 时回退到 `bounds`。
+     * @param viewport 当前 SVG/页面视口尺寸。
+     * @param transform 从元素局部坐标系到页面坐标系的仿射变换。
+     * @param clip 页面坐标系下的可见裁剪区域。
+     * @param em 当前字体字号（用于解析 CSS 滤镜中的 `em` 长度）。
+     * @param color 当前元素的 `currentColor`（用于解析 `drop-shadow` 颜色）。
+     * @param loadImage 加载 `feImage` 引用内容的回调。
+     * @return 滤镜链有效且非空时返回 `Plan`，否则返回 `nil`。
+     * @throws 当 `loadImage` 加载外部资源失败时重新抛出错误。
+     */
     func plan(for value: String?, bounds: CGRect, ink: CGRect? = nil, viewport: CGSize,
               transform: CGAffineTransform, clip: CGRect, em: CGFloat = 16, color: CGColor? = nil,
               loadImage: LoadImage) throws -> Plan? {
@@ -1230,6 +1809,16 @@ final class EBookSVGFilters {
         return Plan(region: region, transform: transform, passes: passes, bounds: output)
     }
 
+    /**
+     * @brief 将单个已解析的 SVG `<filter>` 定义实例化为绑定几何尺寸的执行阶段。
+     *
+     * @param filter SVG `<filter>` 解析定义。
+     * @param bounds 目标元素的对象包围盒。
+     * @param viewport 当前渲染视口尺寸。
+     * @param loadImage 用于预加载 `feImage` 图元内容的回调。
+     * @return 构建完成的 `Plan.Pass`。
+     * @throws 当 `loadImage` 抛出错误时向外传递。
+     */
     private static func pass(for filter: Definition, bounds: CGRect, viewport: CGSize,
                              loadImage: LoadImage) throws -> Plan.Pass {
         let sheet = CGRect(origin: .zero, size: viewport)
@@ -1291,6 +1880,13 @@ final class EBookSVGFilters {
         return Plan.Pass(region: region, steps: steps, linearRGB: filter.linearRGB)
     }
 
+    /**
+     * @brief 计算单个 CSS 滤镜函数操作在给定输入边界上的输出扩展区域。
+     *
+     * @param operation CSS 滤镜函数对应的内部操作。
+     * @param input 前一阶段输出的局部坐标矩形。
+     * @return 考虑模糊半径或投影偏移后的输出区域矩形。
+     */
     private static func functionBounds(_ operation: Operation, input: CGRect) -> CGRect {
         guard !input.isEmpty else { return .null }
         switch operation {
@@ -1305,6 +1901,15 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief 将 `filter` 属性字符串按顺序解析为 SVG 引用与 CSS 滤镜函数混合列表。
+     *
+     * @param value `filter` 属性原始值。
+     * @param em 当前字体字号。
+     * @param color 当前元素的 `currentColor`。
+     * @return 成功时返回效果列表（若存在缺失的 `<filter>` 引用则按规范返回空数组以禁用滤镜）；
+     *         若语法非法、包含不支持的滤镜或超出步骤上限则返回 `nil`。
+     */
     private func effects(_ value: String?, em: CGFloat, color: CGColor?) -> [Effect]? {
         guard let value, Self.usesFilter(value) else { return [] }
         guard value.utf8.count <= 16_384 else { return nil }
@@ -1340,6 +1945,15 @@ final class EBookSVGFilters {
         return missingReference ? [] : effects
     }
 
+    /**
+     * @brief 将单个 CSS 滤镜函数（如 `blur`、`drop-shadow`、`contrast`、`sepia` 等）转换为内部操作。
+     *
+     * @param name 小写 CSS 滤镜函数名。
+     * @param arguments 函数括号内的参数子串。
+     * @param em 当前字体字号。
+     * @param color 当前元素的 `currentColor`。
+     * @return 对应的 `Operation`；函数名不受支持或参数非法时返回 `nil`。
+     */
     private static func cssOperation(_ name: String, arguments: Substring, em: CGFloat, color: CGColor?) -> Operation? {
         let argument = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         switch name {
@@ -1382,11 +1996,27 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief 构造对 RGB 三通道应用相同线性传递函数且保持 Alpha 不变的 `.transfer` 操作。
+     *
+     * @param slope 线性变换斜率。
+     * @param intercept 线性变换截距。
+     * @return 对应的四通道 `.transfer` 操作。
+     */
     private static func rgbTransfer(slope: Float, intercept: Float) -> Operation {
         let transfer = Transfer.linear(slope: slope, intercept: intercept)
         return .transfer([transfer, transfer, transfer, .identity])
     }
 
+    /**
+     * @brief 按给定强度在单位矩阵与目标 RGB 色彩矩阵之间线性插值构造 `.colorMatrix` 操作。
+     *
+     * @param red 目标矩阵的红通道系数行。
+     * @param green 目标矩阵的绿通道系数行。
+     * @param blue 目标矩阵的蓝通道系数行。
+     * @param amount 插值权重（0 表示恒等，1 表示完全应用目标矩阵）。
+     * @return 插值后的 `.colorMatrix` 操作。
+     */
     private static func cssMatrix(red: SIMD4<Float>, green: SIMD4<Float>, blue: SIMD4<Float>, amount: Float) -> Operation {
         let useInput = 1 - amount
         let rows = [red * amount + SIMD4(useInput, 0, 0, 0), green * amount + SIMD4(0, useInput, 0, 0),
@@ -1394,6 +2024,13 @@ final class EBookSVGFilters {
         return .colorMatrix(simd_float4x4(rows: rows), bias: .zero)
     }
 
+    /**
+     * @brief 解析 CSS 滤镜参数中的绝对或字体相对长度值（换算为 CSS 像素）。
+     *
+     * @param source 长度字符串（如 `"4px"`、`"0.5em"`、`"0"`）。
+     * @param em 当前字体字号。
+     * @return 换算后的 CSS 像素长度；格式无效或越界时返回 `nil`。
+     */
     private static func cssLength(_ source: String, em: CGFloat) -> CGFloat? {
         if number(source) == 0 { return 0 }
         let lower = source.lowercased()
@@ -1405,6 +2042,12 @@ final class EBookSVGFilters {
         return length.isFinite && abs(length) <= 32_768 ? length : nil
     }
 
+    /**
+     * @brief 解析 CSS 角度值（`deg`/`grad`/`rad`/`turn`）并规范化为角度制度数。
+     *
+     * @param source 角度参数字符串；空字符串或 `0` 返回 `0`。
+     * @return 模 360 度后的角度值；语法无效时返回 `nil`。
+     */
     private static func cssDegrees(_ source: String) -> CGFloat? {
         if source.isEmpty || number(source) == 0 { return 0 }
         let lower = source.lowercased()
@@ -1414,6 +2057,14 @@ final class EBookSVGFilters {
         return (magnitude * unit.1).truncatingRemainder(dividingBy: 360)
     }
 
+    /**
+     * @brief 解析 CSS `drop-shadow()` 函数的偏移量、可选模糊半径及阴影颜色。
+     *
+     * @param source 函数参数子串。
+     * @param em 当前字体字号。
+     * @param color 当前元素的 `currentColor`；为 `nil` 时默认不透明黑色。
+     * @return 解析成功时返回 `.shadow` 操作，否则返回 `nil`。
+     */
     private static func cssShadow(_ source: Substring, em: CGFloat, color: CGColor?) -> Operation? {
         let current = color ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
         var lengths: [CGFloat] = []
@@ -1434,6 +2085,12 @@ final class EBookSVGFilters {
                        deviation: CGSize(width: radius, height: radius), color: paint ?? current)
     }
 
+    /**
+     * @brief 按完整引用在当前章节或外部 SVG 文档中定位目标 `<filter>` 元素。
+     *
+     * @param reference 包含文档路径与片段 ID 的资源引用。
+     * @return 找到合法 SVG `<filter>` 元素时返回其所属作用域与元素，否则返回 `nil`。
+     */
     private func filter(at reference: EBookReference) -> (EBookSVGResources.Scope, Element)? {
         let origin: EBookSVGResources.Scope
         if reference.path == scope.chapter.reference.path {
@@ -1447,6 +2104,12 @@ final class EBookSVGFilters {
         return (origin, element)
     }
 
+    /**
+     * @brief 查找并缓存指定 URL 字符串对应的 `<filter>` 解析状态。
+     *
+     * @param address CSS `url(...)` 中的目标地址字符串。
+     * @return 查找状态（缺失、不受支持或已解析定义）。
+     */
     private func definition(_ address: String) -> Lookup {
         guard let reference = EBookReference(href: address, from: scope.chapter.reference.path),
               reference.fragment != nil else { return .missing }
@@ -1456,6 +2119,12 @@ final class EBookSVGFilters {
         return result
     }
 
+    /**
+     * @brief 展开 `<filter>` 的 `href` 模板继承链，合并区域/单位属性并解析图元序列。
+     *
+     * @param reference 起始 `<filter>` 元素引用。
+     * @return 解析结果（`.missing`、`.unsupported` 或 `.definition`）。
+     */
     private func resolve(_ reference: EBookReference) -> Lookup {
         guard let (origin, root) = filter(at: reference) else { return .missing }
         var current = reference
@@ -1488,6 +2157,14 @@ final class EBookSVGFilters {
         return .definition(definition)
     }
 
+    /**
+     * @brief 解析单个 `<filter>` 元素及其所有子滤镜图元节点。
+     *
+     * @param element 包含滤镜图元子节点的 `<filter>` DOM 元素。
+     * @param scope 该元素所属的文档作用域。
+     * @param attributes 沿 `href` 继承链合并后的滤镜区域与单位属性表。
+     * @return 所有属性与图元均受支持时返回 `Definition`，否则返回 `nil`。
+     */
     private func parse(_ element: Element, in scope: EBookSVGResources.Scope, attributes: [String: String]) -> Definition? {
         var style = scope.properties(of: element)
         for key in ["color-interpolation-filters", "color"]
@@ -1620,12 +2297,24 @@ final class EBookSVGFilters {
         return Definition(units: units, primitiveUnits: primitiveUnits, region: region, primitives: primitives, linearRGB: colorSpace != "sRGB")
     }
 
+    /**
+     * @brief 解析 `feComposite` 算术模式所需的四个系数 `(k1, k2, k3, k4)`。
+     *
+     * @param values 图元属性字典。
+     * @return 四个合法浮点系数组成的 `SIMD4<Float>`，解析失败时返回 `nil`。
+     */
     private static func arithmetic(_ values: [String: String]) -> SIMD4<Float>? {
         let terms = ["k1", "k2", "k3", "k4"].compactMap { number(values[$0] ?? "0").map(Float.init) }
         guard terms.count == 4 else { return nil }
         return SIMD4(terms[0], terms[1], terms[2], terms[3])
     }
 
+    /**
+     * @brief 解析 `feConvolveMatrix` 图元属性，生成卷积操作或在参数无效时回退为 `.passthrough`。
+     *
+     * @param values 图元属性字典。
+     * @return 解析后的 `.convolution` 操作或 `.passthrough`。
+     */
     private static func convolution(_ values: [String: String]) -> Operation {
         guard let order = sizePair(values["order"], defaultValue: 3),
               (1...256).contains(order.width), (1...256).contains(order.height) else { return .passthrough }
@@ -1654,6 +2343,16 @@ final class EBookSVGFilters {
                                   bias: Float(bias), edge: edge, preserveAlpha: preserve == "true", spacing: spacing))
     }
 
+    /**
+     * @brief 解析 `feDiffuseLighting` 或 `feSpecularLighting` 图元属性及其唯一光源子元素。
+     *
+     * @param values 光照图元属性字典。
+     * @param inherited 从祖先继承的样式属性（含 `lighting-color` 与 `color`）。
+     * @param specular 为 `true` 表示镜面光照，为 `false` 表示漫反射光照。
+     * @param descendants 过滤掉描述性节点后的子元素列表（必须恰好包含一个光源节点）。
+     * @param scope 元素所属的文档作用域。
+     * @return 解析成功时返回 `Lighting` 配置，否则返回 `nil`。
+     */
     private static func lighting(_ values: [String: String], inherited: [String: String], specular: Bool,
                                  descendants: [Element], in scope: EBookSVGResources.Scope) -> Lighting? {
         let constantKey = specular ? "specularConstant" : "diffuseConstant"
@@ -1686,6 +2385,12 @@ final class EBookSVGFilters {
                         specularExponent: exponent, spacing: spacing)
     }
 
+    /**
+     * @brief 解析光照图元内的光源子元素（`feDistantLight`/`fePointLight`/`feSpotLight`）。
+     *
+     * @param node 光源 DOM 元素。
+     * @return 对应的 `Lighting.Source`，标签或数值非法时返回 `nil`。
+     */
     private static func lightSource(_ node: Element) -> Lighting.Source? {
         let values = node.attributes
         func component(_ key: String, default fallback: String = "0") -> Double? {
@@ -1709,6 +2414,12 @@ final class EBookSVGFilters {
                      cutoff: cos(min(90, max(0, angle)) * Double.pi / 180))
     }
 
+    /**
+     * @brief 解析 `feColorMatrix` 图元属性并构造对应的 4x4 色彩矩阵与偏移向量操作。
+     *
+     * @param properties 图元属性字典（含 `type` 与 `values`）。
+     * @return 解析得到的 `.colorMatrix` 操作；类型不受支持或数值列表非法时返回 `nil`。
+     */
     private static func colorMatrix(_ properties: [String: String]) -> Operation? {
         let type = properties["type"] ?? "matrix"
         if type == "luminanceToAlpha" {
@@ -1753,6 +2464,12 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief 解析 `feComponentTransfer` 下的通道函数子元素（`feFuncR`/`G`/`B`/`A`）。
+     *
+     * @param children 过滤掉描述性节点后的子元素列表。
+     * @return 长度为 4（依次对应 R、G、B、A）的传递函数数组；存在非法子元素时返回 `nil`。
+     */
     private func componentTransfer(_ children: [Element]) -> [Transfer]? {
         let channelForName = ["fefuncr": 0, "fefuncg": 1, "fefuncb": 2, "fefunca": 3]
         var functions = Array(repeating: Transfer.identity, count: 4)
@@ -1766,6 +2483,12 @@ final class EBookSVGFilters {
         return functions
     }
 
+    /**
+     * @brief 解析单个 `feFunc*` 通道传递函数元素的属性。
+     *
+     * @param values 通道函数元素的属性字典。
+     * @return 对应的 `Transfer` 枚举；类型或参数无效时返回 `nil`。
+     */
     private static func transfer(_ values: [String: String]) -> Transfer? {
         switch values["type"] ?? "identity" {
         case "identity":
@@ -1786,6 +2509,13 @@ final class EBookSVGFilters {
         }
     }
 
+    /**
+     * @brief 解析以空白或逗号分隔的浮点数列表，并校验总长度及元素数量上限。
+     *
+     * @param value 属性原始字符串；为 `nil` 时返回空数组。
+     * @param limit 允许解析的最大数字个数。
+     * @return 解析得到的单精度浮点数组；包含非法数字或超限时返回 `nil`。
+     */
     private static func numbers(_ value: String?, limit: Int) -> [Float]? {
         guard let value else { return [] }
         guard value.utf8.count <= 16_384 else { return nil }
@@ -1795,21 +2525,47 @@ final class EBookSVGFilters {
         return values.count == tokens.count ? values : nil
     }
 
+    /**
+     * @brief 判断子元素是否为 SVG 描述性元数据节点（`title`、`desc`、`metadata`）。
+     *
+     * @param child 待检查的 DOM 子元素。
+     * @return 为描述性节点时返回 `true`。
+     */
     private static func descriptive(_ child: Element) -> Bool {
         ["title", "desc", "metadata"].contains(child.name)
     }
 
+    /**
+     * @brief 解析有限且绝对值不超过 `32_768` 的 SVG 数值字符串。
+     *
+     * @param value 待解析的数字字符串。
+     * @return 合法的 `CGFloat` 数值，否则返回 `nil`。
+     */
     private static func number(_ value: String) -> CGFloat? {
         guard let number = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)),
               number.isFinite, abs(number) <= 32_768 else { return nil }
         return CGFloat(number)
     }
 
+    /**
+     * @brief 解析非负的模糊标准差数对（`stdDeviation`）。
+     *
+     * @param value 属性原始字符串；为 `nil` 时使用默认值。
+     * @param defaultValue 属性缺失时的水平与垂直默认标准差。
+     * @return 非负标准差 `CGSize`；格式非法或存在负值时返回 `nil`。
+     */
     private static func deviation(_ value: String?, defaultValue: CGFloat) -> CGSize? {
         guard let result = sizePair(value, defaultValue: defaultValue), result.width >= 0, result.height >= 0 else { return nil }
         return result
     }
 
+    /**
+     * @brief 解析由 1 或 2 个数值组成的 SVG 数对（单值时水平与垂直取同值）。
+     *
+     * @param value 属性原始字符串；为 `nil` 时使用默认值填充宽和高。
+     * @param defaultValue 缺省数值。
+     * @return 解析得到的 `CGSize`；元素个数不在 `1...2` 或数值无效时返回 `nil`。
+     */
     private static func sizePair(_ value: String?, defaultValue: CGFloat) -> CGSize? {
         guard let value else { return CGSize(width: defaultValue, height: defaultValue) }
         let parts = value.split(whereSeparator: { $0.isWhitespace || $0 == "," })
@@ -1818,12 +2574,25 @@ final class EBookSVGFilters {
         return CGSize(width: width, height: height)
     }
 
+    /**
+     * @brief 解析 `dx`/`dy` 二维偏移属性。
+     *
+     * @param values 图元属性字典。
+     * @param defaultValue `dx` 或 `dy` 缺失时使用的默认偏移量。
+     * @return 解析得到的偏移 `CGSize`，数值非法时返回 `nil`。
+     */
     private static func offset(_ values: [String: String], defaultValue: CGFloat) -> CGSize? {
         guard let width = number(values["dx"] ?? String(Double(defaultValue))),
               let height = number(values["dy"] ?? String(Double(defaultValue))) else { return nil }
         return CGSize(width: width, height: height)
     }
 
+    /**
+     * @brief 解析 `feTurbulence` 图元属性并构造噪声生成器实例。
+     *
+     * @param values 图元属性字典。
+     * @return 解析成功时返回 `Noise` 实例，否则返回 `nil`。
+     */
     private static func noise(_ values: [String: String]) -> Noise? {
         let type = values["type"] ?? "turbulence"
         let mode = values["stitchTiles"] ?? values["stitchtiles"] ?? "noStitch"
@@ -1840,6 +2609,13 @@ final class EBookSVGFilters {
         return Noise(frequency: frequency, seed: seed, octaves: count, fractal: type == "fractalNoise", stitches: mode == "stitch")
     }
 
+    /**
+     * @brief 解析 `feFlood` 与 `feDropShadow` 的 `flood-color` 与 `flood-opacity` 属性并合并为 `CGColor`。
+     *
+     * @param values 图元属性字典。
+     * @param inherited 从祖先继承的样式属性（含 `color` 与 `flood-opacity`）。
+     * @return 乘以最终不透明度后的 `CGColor`；颜色或不透明度非法时返回 `nil`。
+     */
     private static func floodColor(_ values: [String: String], inherited: [String: String]) -> CGColor? {
         let paint = values["flood-color"] ?? "black"
         let color = EBookCSSColor.isCurrent(paint)

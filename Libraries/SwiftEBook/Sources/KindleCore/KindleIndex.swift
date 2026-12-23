@@ -1,25 +1,65 @@
+/**
+ * @file KindleIndex.swift
+ * @brief 解析 Kindle 通用的 `INDX` 索引记录（含 `TAGX` 模式、`IDXT` 条目偏移与可选 `CNCX` 字符串池）。
+ */
+
 import Foundation
 
-/// Shared INDX records carry a TAGX schema, IDXT entry offsets and optional CNCX strings.
+/**
+ * @brief Kindle `INDX` 索引表解析结果。
+ *
+ * 共享的 `INDX` 记录承载 `TAGX` 标签模式定义、各子表中的 `IDXT` 条目偏移表，
+ * 以及可选的 `CNCX` 扩展字符串记录，广泛用于 KF8 骨架（SKEL）、片段（FRAG）和目录（NCX）索引。
+ */
 public struct KindleIndex {
+    /**
+     * @brief 索引表中的单条解码记录。
+     */
     public struct Entry {
+        /// @brief 条目键名字符串（按索引表字符编码解码）。
         public let name: String
+        /// @brief 按 TAGX 标签编号归类的变长整数值列表。
         public let tags: [Int: [Int]]
 
+        /**
+         * @brief 获取指定标签编号对应的首个整数值。
+         *
+         * @param tag TAGX 定义的标签编号。
+         * @return 标签存在且非空时返回首个值，否则返回 `nil`。
+         */
         public func value(_ tag: Int) -> Int? { tags[tag]?.first }
     }
 
+    /**
+     * @brief `TAGX` 模式表中的单个标签字段描述符。
+     */
     private struct Tag {
+        /// @brief 标签编号。
         let number: Int
+        /// @brief 每个控制位计数单位对应的数值个数。
         let width: Int
+        /// @brief 对应控制字节中的位掩码。
         let mask: Int
+        /// @brief 该标签所属控制字节在控制字节区中的零基索引。
         let control: Int
     }
 
+    /**
+     * @brief 从主 `INDX` 记录的 `TAGX` 区块解析出的条目解码模式。
+     */
     private struct Schema {
+        /// @brief 每条索引记录携带的控制字节数量。
         let controlCount: Int
+        /// @brief 全部有序的标签描述符列表。
         let tags: [Tag]
 
+        /**
+         * @brief 从主 `INDX` 记录的指定偏移处解析 `TAGX` 模式表。
+         *
+         * @param header 主 `INDX` 记录原始字节数据。
+         * @param start `TAGX` 区块在记录中的起始字节偏移。
+         * @throws KindleFailure 当 `TAGX` 魔数、长度、控制字节数或标签定义非法时抛出错误。
+         */
         init(_ header: Data, at start: Int) throws {
             guard header.count - start >= 12, header.kindleMatches("TAGX", at: start) else {
                 throw KindleFailure.damagedKindleBook
@@ -46,6 +86,16 @@ public struct KindleIndex {
             self.tags = tags
         }
 
+        /**
+         * @brief 依据当前 `TAGX` 模式从子表字节切片中解码单条索引记录。
+         *
+         * @param bytes 所属 `INDX` 子表的完整字节数据。
+         * @param start 当前条目在子表中的起始字节偏移。
+         * @param end 当前条目在子表中的结束字节偏移（开区间）。
+         * @param encoding 条目键名使用的字符编码。
+         * @return 解码得到的索引条目。
+         * @throws KindleFailure 当条目边界越界或变长整数解码失败时抛出错误。
+         */
         func decode(from bytes: Data, start: Int, end: Int, encoding: KindleFile.Encoding) throws -> Entry {
             guard start < end else { throw KindleFailure.damagedKindleBook }
             let nameStart = start + 1
@@ -85,12 +135,24 @@ public struct KindleIndex {
         }
     }
 
+    /// @brief 单个索引表允许的最大条目数与 CNCX 字符串数上限。
     private static let entryLimit = 250_000
+    /// @brief 解析整个索引及其关联子表与 CNCX 记录允许消耗的最大累计字节数（48 MiB）。
     private static let byteLimit = 48 * 1024 * 1024
 
+    /// @brief 按子表顺序解码得到的全部索引条目列表。
     public let entries: [Entry]
+    /// @brief 从关联 `CNCX` 记录解析出的偏移键到字符串的映射表。
     public let strings: [Int: String]
 
+    /**
+     * @brief 从指定的 Kindle 文件和主索引记录偏移处解析完整的 `INDX` 索引结构。
+     *
+     * @param index 主 `INDX` 记录相对于 `file.headerRecord` 的零基索引。
+     * @param file 底层 Kindle 文件读取器。
+     * @throws KindleFailure 当主记录、子表 `INDX`/`IDXT`、条目数量或 `CNCX` 记录损坏或超限时抛出错误。
+     * @throws CancellationError 当任务被取消时抛出取消错误。
+     */
     public init(at index: Int, in file: KindleFile) throws {
         let main = try file.record(at: index)
         guard main.count >= 56, main.kindleMatches("INDX", at: 0) else { throw KindleFailure.damagedKindleBook }
@@ -152,6 +214,15 @@ public struct KindleIndex {
         self.strings = strings
     }
 
+    /**
+     * @brief 读取 Kindle 前向变长整数（VWI，每字节低 7 位为数据，最高位 `0x80` 标记末字节）。
+     *
+     * @param bytes 输入字节数据。
+     * @param cursor 输入输出游标位置，成功返回时指向该整数之后的下一个字节。
+     * @param end 允许读取的右边界偏移（开区间）。
+     * @return 解码得到的 32 位以内非负整数。
+     * @throws KindleFailure 当未遇到终止位、超出 5 字节或数值超过 `UInt32.max` 时抛出错误。
+     */
     private static func number(in bytes: Data, cursor: inout Int, end: Int) throws -> Int {
         var number = 0
         for _ in 0..<5 {

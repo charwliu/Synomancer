@@ -1,38 +1,88 @@
+/**
+ * @file EBookSVGGradients.swift
+ * @brief 解析阅读文档及打包 SVG 资源中的线性与径向渐变绘制服务器，生成 Core Graphics 渐变着色与相切径向光栅回退绘制。
+ */
+
 import PublicationCore
 import EBookStyles
 import CoreGraphics
 import Foundation
 
-/// Resolves paint servers from the reading document and its packaged SVG resources. Gradient coordinates stay
-/// in their own space until Core Graphics draws through the transformed path.
+/**
+ * @brief SVG 渐变（`<linearGradient>` 与 `<radialGradient>`）绘制服务器解析器。
+ *
+ * 从阅读文档及其打包的外部 SVG 资源中解析渐变定义、模板继承链与色标列表。
+ * 渐变坐标始终保留在渐变自身坐标系中，直到 Core Graphics 在应用路径变换后统一绘制。
+ */
 final class EBookSVGGradients {
+    /// @brief 矢量绘制源类型别名。
     typealias Paint = EBookFixedPage.Vector.Paint.Source
+    /// @brief 受支持的渐变元素名称集合（小写）。
     static let elementNames: Set<String> = ["lineargradient", "radialgradient"]
 
+    /**
+     * @brief SVG 渐变超出 `[0, 1]` 范围时的扩散方式（`spreadMethod`）。
+     */
     fileprivate enum Spread: String {
-        case pad, repeatColors = "repeat", reflect
+        /// @brief 使用起止端点色标填充外部区域（`pad`）。
+        case pad
+        /// @brief 周期性重复渐变色带（`repeat`）。
+        case repeatColors = "repeat"
+        /// @brief 镜像往返反射渐变色带（`reflect`）。
+        case reflect
     }
 
+    /**
+     * @brief 单个规范化后的渐变色标。
+     */
     fileprivate struct Stop {
+        /// @brief 单调递增的色标位置，范围限定在 `0...1`。
         let position: CGFloat
+        /// @brief 目标色彩空间下的 RGBA 四分量颜色值（未预乘）。
         let components: SIMD4<Double>
     }
 
+    /**
+     * @brief 沿 `href` 模板链合并完成后的完整渐变定义。
+     */
     private struct Definition {
+        /// @brief 是否为径向渐变（`true` 表示 `<radialGradient>`，`false` 表示 `<linearGradient>`）。
         let radial: Bool
+        /// @brief 继承合并后的几何与变换属性字典。
         let attributes: [String: String]
+        /// @brief 渐变插值所使用的色彩空间（sRGB 或线性 sRGB）。
         let space: CGColorSpace
+        /// @brief 解析并转换到 `space` 的色标序列。
         let stops: [Stop]
+        /// @brief 渐变变换等特性是否受当前渲染管线支持。
         let supported: Bool
 
+        /// @brief 指示渐变是否采用 `userSpaceOnUse` 坐标单位。
         var userSpace: Bool { attributes["gradientUnits"] == "userSpaceOnUse" }
+        /// @brief 渐变的扩散模式，默认回退为 `.pad`。
         var spread: Spread { attributes["spreadMethod"].flatMap(Spread.init(rawValue:)) ?? .pad }
 
+        /**
+         * @brief 解析渐变坐标对（如 `x1/y1`、`x2/y2`、`cx/cy`）。
+         *
+         * @param x X 轴属性名。
+         * @param y Y 轴属性名。
+         * @param defaultX X 轴缺失时的默认值字符串。
+         * @param defaultY Y 轴缺失时的默认值字符串。
+         * @param size 百分比换算所相对的参考尺寸。
+         * @return 求值后的二维坐标点。
+         */
         func point(_ x: String, _ y: String, defaultX: String, defaultY: String, in size: CGSize) -> CGPoint {
             CGPoint(x: EBookFixedPage.length(attributes[x] ?? defaultX, relative: size.width) ?? 0,
                     y: EBookFixedPage.length(attributes[y] ?? defaultY, relative: size.height) ?? 0)
         }
 
+        /**
+         * @brief 计算径向渐变的焦点圆（`fx, fy, fr`）与外圆（`cx, cy, r`）几何参数。
+         *
+         * @param size 坐标与半径百分比换算所相对的参考尺寸。
+         * @return 包含焦点坐标、焦点半径、圆心坐标及外圆半径的元组。
+         */
         func circles(in size: CGSize) -> (focus: CGPoint, focalRadius: CGFloat, center: CGPoint, radius: CGFloat) {
             let center = point("cx", "cy", defaultX: "50%", defaultY: "50%", in: size)
             let focus = CGPoint(x: EBookFixedPage.length(attributes["fx"], relative: size.width) ?? center.x,
@@ -44,12 +94,27 @@ final class EBookSVGGradients {
         }
     }
 
+    /**
+     * @brief 负责对渐变色标进行区间映射、扩散折叠与颜色插值的采样函数对象。
+     */
     fileprivate final class Ramp {
+        /// @brief 已排序的渐变色标数组。
         let stops: [Stop]
+        /// @brief 将 `CGFunction` 的 `[0, 1]` 定义域映射到的实际参数区间。
         let interval: ClosedRange<CGFloat>
+        /// @brief 渐变扩散方式。
         let spread: Spread
+        /// @brief 额外叠加到输出透明度的整体不透明度。
         let opacity: CGFloat
 
+        /**
+         * @brief 创建一个渐变色带采样器。
+         *
+         * @param stops 色标列表。
+         * @param interval 参数映射闭区间。
+         * @param spread 扩散方式。
+         * @param opacity 整体不透明度。
+         */
         init(stops: [Stop], interval: ClosedRange<CGFloat>, spread: Spread, opacity: CGFloat) {
             self.stops = stops
             self.interval = interval
@@ -57,6 +122,11 @@ final class EBookSVGGradients {
             self.opacity = opacity
         }
 
+        /**
+         * @brief 构造供 `CGShading` 使用的一维到四维（RGBA）`CGFunction` 回调对象。
+         *
+         * @return 构造成功的 `CGFunction`；失败时返回 `nil`。
+         */
         func function() -> CGFunction? {
             let info = Unmanaged.passRetained(self).toOpaque()
             var callbacks = CGFunctionCallbacks(version: 0, evaluate: { info, input, output in
@@ -75,6 +145,12 @@ final class EBookSVGGradients {
             return function
         }
 
+        /**
+         * @brief 计算指定偏移位置处的渐变插值颜色。
+         *
+         * @param offset 原始渐变参数偏移量。
+         * @return 应用扩散模式、色标插值与整体不透明度后的 RGBA 向量。
+         */
         func color(at offset: CGFloat) -> SIMD4<Double> {
             var position = offset
             switch spread {
@@ -99,6 +175,7 @@ final class EBookSVGGradients {
             return color
         }
 
+        /// @brief 色带在 `[0, 1]` 区间上的积分平均颜色，用于高频相切区域的极限收敛填充。
         var average: SIMD4<Double> {
             var color = Double(stops[0].position) * stops[0].components
             for (left, right) in zip(stops, stops.dropFirst()) {
@@ -112,15 +189,34 @@ final class EBookSVGGradients {
         }
     }
 
+    /**
+     * @brief 焦点圆与外圆内切的重复/反射径向渐变光栅绘制器。
+     *
+     * 当径向渐变的半径扩张速率恰好等于圆心漂移距离且扩散模式非 `.pad` 时，
+     * `CGShading` 无法解析相切奇点附近无穷循环的同切圆族，因此由该类型逐像素解析并渲染为位图。
+     */
     struct TangentRadial {
+        /// @brief 所有同切圆族的公共切点（顶点）。
         let apex: CGPoint
+        /// @brief 从焦点指向外圆圆心的单位轴向量。
         let axis: CGPoint
+        /// @brief 单位参数变化对应的半径扩张量（`r - fr`）。
         let expansion: CGFloat
+        /// @brief 切点处对应的渐变参数偏移（`-fr / expansion`）。
         let apexOffset: CGFloat
+        /// @brief 从渐变局部空间映射到目标绘制坐标系的仿射变换。
         let transform: CGAffineTransform
+        /// @brief 渲染位图所使用的色彩空间。
         let space: CGColorSpace
+        /// @brief 用于逐像素颜色采样的色带对象。
         fileprivate let ramp: Ramp
 
+        /**
+         * @brief 在当前裁切区域内逐像素光栅化相切径向渐变并绘制到图形上下文。
+         *
+         * @param context 目标 Core Graphics 绘制上下文。
+         * @param pixelLimit 可选的最大离屏光栅像素预算；未指定时默认上限为 1,048,576 像素。
+         */
         func draw(in context: CGContext, pixelLimit: Int?) {
             let bounds = context.boundingBoxOfClipPath
             let device = context.userSpaceToDeviceSpaceTransform
@@ -177,27 +273,61 @@ final class EBookSVGGradients {
         }
     }
 
+    /**
+     * @brief 渐变解析所需的文档级作用域。
+     */
     private struct Scope {
+        /// @brief 文档对应的章节结构。
         let chapter: EBookChapter
+        /// @brief 文档对应的样式表。
         let css: EBookCSS
+        /// @brief 元素路径到直接子节点数组的映射。
         let children: [[Int]: [EBookChapter.Element]]
     }
 
+    /// @brief 当前阅读页面的作用域。
     private let page: Scope
+    /// @brief 可选的外部 SVG 资源加载器。
     private let resources: EBookSVGResources?
+    /// @brief 按引用缓存的已解析渐变定义字典。
     private var definitions: [EBookReference: Definition] = [:]
 
+    /**
+     * @brief 初始化 SVG 渐变解析器。
+     *
+     * @param chapter 当前章节文档。
+     * @param css 当前章节样式表。
+     * @param children 章节元素子节点索引表。
+     * @param resources 可选的外部 SVG 资源加载器。
+     */
     init(chapter: EBookChapter, css: EBookCSS, children: [[Int]: [EBookChapter.Element]],
          resources: EBookSVGResources?) {
         page = Scope(chapter: chapter, css: css, children: children)
         self.resources = resources
     }
 
+    /**
+     * @brief 检查给定的绘制属性值中引用的渐变是否受当前渲染管线支持。
+     *
+     * @param source `fill` 或 `stroke` 等绘制属性值。
+     * @return 若不含 URL 引用、未找到渐变定义或渐变定义受支持则返回 `true`；否则返回 `false`。
+     */
     func supportsPaint(_ source: String?) -> Bool {
         guard let source, let address = EBookCSS.address(in: source[...]) else { return true }
         return definition(for: address.url)?.supported ?? true
     }
 
+    /**
+     * @brief 为目标图形解析指定 URL 对应的渐变绘制源。
+     *
+     * @param address 渐变元素的引用 URL。
+     * @param bounds 目标图形的对象边界盒（`objectBoundingBox`）。
+     * @param paintBounds 实际需要填充或描边的边界矩形，用于计算非 `pad` 扩散模式的参数扩展范围。
+     * @param viewport 当前 SVG 视口尺寸。
+     * @param opacity 叠加到渐变上的绘制不透明度。
+     * @param transform 目标图形坐标系到页面绘制坐标系的仿射变换。
+     * @return 解析生成的 `Paint`（纯色、空绘制、相切径向光栅或 `CGShading`）；引用无效或不受支持时返回 `nil`。
+     */
     func paint(for address: String, bounds: CGRect, paintBounds: CGRect, viewport: CGSize, opacity: CGFloat,
                transform: CGAffineTransform) -> Paint? {
         guard let definition = definition(for: address), definition.supported else { return nil }
@@ -291,12 +421,24 @@ final class EBookSVGGradients {
         return shading.map { .shading($0, localMap.concatenating(transform)) }
     }
 
+    /**
+     * @brief 获取引用目标所属的文档作用域。
+     *
+     * @param reference 目标资源引用。
+     * @return 当前页面作用域或已加载外部 SVG 文档的作用域；加载失败返回 `nil`。
+     */
     private func scope(for reference: EBookReference) -> Scope? {
         if reference.path == page.chapter.reference.path { return page }
         guard let document = try? resources?.document(for: reference) else { return nil }
         return Scope(chapter: document.chapter, css: document.stylesheet, children: document.children)
     }
 
+    /**
+     * @brief 解析并缓存指定地址对应的渐变定义，并沿 `href` 链继承模板属性与色标。
+     *
+     * @param address 渐变元素的 URL 地址。
+     * @return 解析后的渐变定义；地址无效、未指向渐变元素或任务已取消时返回 `nil`。
+     */
     private func definition(for address: String) -> Definition? {
         guard let reference = EBookReference(href: address, from: page.chapter.reference.path),
               let fragment = reference.fragment else { return nil }
@@ -362,6 +504,13 @@ final class EBookSVGGradients {
         return definition
     }
 
+    /**
+     * @brief 沿祖先链解析渐变根元素继承的 `color` 与 `color-interpolation` 样式属性。
+     *
+     * @param path 渐变根元素在章节树中的路径。
+     * @param scope 渐变元素所属作用域。
+     * @return 包含已解析 `color` 和/或 `color-interpolation` 的属性字典。
+     */
     private func colorStyle(at path: [Int], in scope: Scope) -> [String: String] {
         var values: [String: String] = [:]
         var path = path
@@ -378,6 +527,12 @@ final class EBookSVGGradients {
         return values
     }
 
+    /**
+     * @brief 判断元素是否为受支持的 SVG 渐变元素。
+     *
+     * @param element 待判断的章节元素。
+     * @return 属于 SVG 命名空间且名称在 `elementNames` 中时返回 `true`。
+     */
     private func isGradient(_ element: EBookChapter.Element) -> Bool {
         element.namespace == EBookMarkup.svgNamespace && Self.elementNames.contains(element.name)
     }

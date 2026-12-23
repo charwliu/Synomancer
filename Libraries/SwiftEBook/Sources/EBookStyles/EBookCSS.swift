@@ -1,50 +1,106 @@
+/**
+ * @file EBookCSS.swift
+ * @brief 实现原生电子书排版引擎的 CSS 样式表加载、媒体查询求值、选择器匹配、层叠与自定义属性解析。
+ */
+
 import PublicationCore
 import CoreGraphics
 import Foundation
 import os
 
-/// Applies the typography declarations understood by the native layout. Rules and URLs remain data.
+/**
+ * @brief 解析并应用原生排版引擎所支持的 CSS 排版与绘图样式声明。
+ *
+ * 样式规则与资源 URL 均以纯数据形式处理，支持选择器匹配、媒体查询、
+ * `@font-face` 字体注册、CSS 自定义属性（`var()`）展开、SVG 表现属性及外部样式表缓存。
+ */
 public struct EBookCSS {
+    /**
+     * @brief 从 `@font-face` 规则解析得到的自定义字体声明。
+     */
     public struct FontFace: Sendable {
+        /// @brief 字体族名称。
         public let family: String
+        /// @brief 是否匹配粗体字重（`bold` 或数值不小于 600）。
         public let bold: Bool
+        /// @brief 是否匹配斜体字形（`italic` 或 `oblique`）。
         public let italic: Bool
+        /// @brief 按声明顺序排列的字体资源引用列表（最多保留 16 项）。
         public let sources: [EBookReference]
+        /// @brief 关联的 OpenType 字体特性开关表（如 `liga`、`kern` 等）。
         public let features: [String: Int]
+        /// @brief 可选的 `unicode-range` 字符覆盖集合；未声明时表示覆盖全部字符。
         public let unicodeRange: CharacterSet?
     }
 
+    /**
+     * @brief 单条已解析的 CSS 属性声明及其来源元数据。
+     */
     private struct Declaration: Sendable {
+        /// @brief 声明值字符串（若包含 `var()`，则保留原始未展开表达式）。
         let value: String
+        /// @brief 是否带有 `!important` 优先级标记。
         let important: Bool
         // Shared rules remember the presence of var(), never its element-specific value.
+        /// @brief 标记该声明是否在元素求值阶段需要展开 `var()` 自定义属性或延迟简写展开。
         var needsExpansion = false
+        /// @brief 声明所在样式表的出版物路径，用于解析相对 URL。
         let path: String
+        /// @brief 若声明源自延迟展开的简写属性（如 `margin`、`mask`），记录原简写属性名。
         var shorthand: String? = nil
     }
 
+    /**
+     * @brief CSS 属性选择器（`[attr]`、`[ns|attr=val i]` 等）的解析与匹配实现。
+     */
     private struct AttributeSelector {
+        /**
+         * @brief 属性选择器前缀声明的命名空间限定方式。
+         */
         enum Namespace {
+            /// @brief 无命名空间前缀，匹配无命名空间的本地属性。
             case none
+            /// @brief 通配命名空间（`*|attr`），匹配任意命名空间及无命名空间属性。
             case any
+            /// @brief 指定命名空间 URI（通过 `@namespace` 解析得到）。
             case named(String)
         }
 
+        /**
+         * @brief 属性值比较操作符。
+         */
         enum Comparison: String {
+            /// @brief 精确相等（`=`）。
             case equal = "="
+            /// @brief 空白分隔词列表包含（`~=`）。
             case word = "~="
+            /// @brief 语言前缀匹配：完全相等或后接连字符（`|=`）。
             case language = "|="
+            /// @brief 前缀匹配（`^=`）。
             case prefix = "^="
+            /// @brief 后缀匹配（`$=`）。
             case suffix = "$="
+            /// @brief 子串包含匹配（`*=`）。
             case substring = "*="
         }
 
+        /// @brief 属性本地名。
         let name: String
+        /// @brief 属性命名空间限定方式。
         let namespace: Namespace
+        /// @brief 可选的值比较操作符；为 `nil` 时仅检查属性是否存在。
         let comparison: Comparison?
+        /// @brief 期望比较的目标值（忽略大小写模式下已预转为 ASCII 小写）。
         let value: String
+        /// @brief 是否启用 ASCII 大小写不敏感匹配（`i` 修饰符）。
         let caseInsensitive: Bool
 
+        /**
+         * @brief 从方括号内部的子串解析属性选择器。
+         *
+         * @param source 去掉外层 `[` 与 `]` 后的选择器文本。
+         * @param namespaces 当前样式表通过 `@namespace` 声明的前缀到 URI 映射表。
+         */
         init?(_ source: Substring, namespaces: [String: String]) {
             var text = source.drop(while: \.isWhitespace)
             let head = text.first == "*" ? text.prefix(1) : text.prefix(while: EBookCSS.isIdentifierCharacter)
@@ -94,6 +150,12 @@ public struct EBookCSS {
             value = caseInsensitive ? Self.asciiLowercase(expected) : expected
         }
 
+        /**
+         * @brief 判断指定章节元素是否满足该属性选择器。
+         *
+         * @param element 待匹配的章节元素。
+         * @return 匹配成功时返回 `true`。
+         */
         func matches(_ element: EBookChapter.Element) -> Bool {
             let attributes = EBookChapter.Element.urlAttributes.contains(name.lowercased())
                 ? element.selectorURLAttributes : element.attributes
@@ -107,6 +169,12 @@ public struct EBookCSS {
             }
         }
 
+        /**
+         * @brief 按当前比较操作符和大小写规则判断原始属性值是否匹配。
+         *
+         * @param raw 元素上实际的原始属性值。
+         * @return 匹配时返回 `true`。
+         */
         private func matchesValue(_ raw: String) -> Bool {
             guard let comparison else { return true }
             let candidate = caseInsensitive ? Self.asciiLowercase(raw) : raw
@@ -121,15 +189,31 @@ public struct EBookCSS {
             }
         }
 
+        /**
+         * @brief 仅将字符串中的 ASCII 大写字母转换为小写，遵循 CSS 选择器大小写折叠规范。
+         *
+         * @param value 输入字符串。
+         * @return ASCII 小写化后的字符串。
+         */
         private static func asciiLowercase(_ value: String) -> String {
             String(decoding: value.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
         }
     }
 
+    /**
+     * @brief CSS `:lang(...)` 伪类选择器，支持逗号分隔的扩展语言范围过滤（RFC 4647）。
+     */
     private struct LanguageSelector {
+        /// @brief 解析后的扩展语言范围子标签序列集合。
         private let ranges: [[Substring]]
+        /// @brief 是否包含空语言范围，从而允许匹配未声明语言的元素。
         private let matchesUnknown: Bool
 
+        /**
+         * @brief 从 `:lang(...)` 的括号参数解析语言范围列表。
+         *
+         * @param argument 括号内的原始参数子串。
+         */
         init?(_ argument: Substring) {
             var ranges: [[Substring]] = []
             var matchesUnknown = false
@@ -152,6 +236,13 @@ public struct EBookCSS {
             self.matchesUnknown = matchesUnknown
         }
 
+        /**
+         * @brief 判断元素的语言标签是否匹配任一扩展语言范围。
+         *
+         * @param language 元素自身或继承得到的语言标签。
+         * @param context 包含语言解析缓存的匹配上下文。
+         * @return 匹配成功时返回 `true`。
+         */
         func matches(_ language: String?, in context: SelectorMatch) -> Bool {
             guard let language, !language.isEmpty else { return matchesUnknown }
             let key = language as NSString
@@ -180,25 +271,61 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 供 `NSCache` 缓存已拆分子标签的规范化内容语言包装类。
+     */
     private final class ContentLanguage {
+        /// @brief 规范化拆分后的 BCP 47 语言子标签数组；非法标签为 `nil`。
         let subtags: [Substring]?
 
+        /**
+         * @brief 使用拆分后的语言子标签数组初始化缓存项。
+         *
+         * @param subtags 语言子标签数组，可为 `nil`。
+         */
         init(_ subtags: [Substring]?) { self.subtags = subtags }
     }
 
+    /**
+     * @brief 结构性子元素位置伪类（`:first-child`、`:last-of-type`、`:nth-child(An+B of S)` 等）。
+     */
     private struct ChildPosition: Sendable {
-        enum Direction { case forward, reverse, only }
+        /**
+         * @brief 子元素计数方向。
+         */
+        enum Direction {
+            /// @brief 从前向后计数（如 `:first-child`、`:nth-child`）。
+            case forward
+            /// @brief 从后向前计数（如 `:last-child`、`:nth-last-child`）。
+            case reverse
+            /// @brief 要求为唯一兄弟元素（如 `:only-child`、`:only-of-type`）。
+            case only
+        }
 
+        /// @brief 位置计数方向。
         let direction: Direction
+        /// @brief `An+B` 公式中的步长 `A`。
         let step: Int
+        /// @brief `An+B` 公式中的常数偏移 `B`。
         let offset: Int
+        /// @brief 是否仅在同类型兄弟元素间计数（`*-of-type`）。
         let ofType: Bool
+        /// @brief 可选的 `of S` 兄弟选择器过滤器（仅 `:nth-child` / `:nth-last-child` 支持）。
         private let filter: SiblingFilter?
 
+        /// @brief 当前位置伪类的选择器优先级（含可选 `of S` 过滤器的最高优先级）。
         var specificity: Specificity {
             .init(classes: 1) + (filter?.specificity ?? .init())
         }
 
+        /**
+         * @brief 根据伪类名称和可选括号参数解析子元素位置伪类。
+         *
+         * @param name 小写伪类名称（不含前导冒号）。
+         * @param argument 括号内的 `An+B [of S]` 参数子串；无括号伪类为 `nil`。
+         * @param namespaces 当前样式表的命名空间映射。
+         * @param depth 递归解析嵌套选择器时的深度计数（限制最大深度为 16）。
+         */
         init?(_ name: String, argument: Substring?, namespaces: [String: String], depth: Int) {
             let suffix = name.hasSuffix("-of-type") ? "-of-type" : "-child"
             guard name.hasSuffix(suffix) else { return nil }
@@ -227,8 +354,15 @@ public struct EBookCSS {
             }
         }
 
+        /// @brief 匹配 `An+B` 线性公式的正则表达式。
         private static let progression = try! NSRegularExpression(pattern: #"^([+-]?[0-9]*)n(?:\s*([+-])\s*([0-9]+))?$"#)
 
+        /**
+         * @brief 将 `:nth-child()` 参数拆分为 `An+B` 表达式部分与可选的 `of <selector-list>` 部分。
+         *
+         * @param argument 原始参数子串。
+         * @return 元组 `(formula, selectors)`；无 `of` 子句时第二项为 `nil`。
+         */
         private static func splitFormula(_ argument: Substring) -> (Substring, Substring?) {
             for separator in argument.indices where EBookCSS.isCSSWhitespace(argument[separator]) {
                 let suffix = argument[argument.index(after: separator)...]
@@ -239,6 +373,12 @@ public struct EBookCSS {
             return (argument, nil)
         }
 
+        /**
+         * @brief 解析 `odd`、`even`、整数或 `An+B` 微语法为 `(step, offset)`。
+         *
+         * @param source 公式子串。
+         * @return 步长与偏移二元组；语法非法或溢出 32 位整数时返回 `nil`。
+         */
         private static func formula(_ source: Substring) -> (Int, Int)? {
             let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if value == "odd" { return (2, 1) }
@@ -262,6 +402,13 @@ public struct EBookCSS {
             return (step, Int(offset))
         }
 
+        /**
+         * @brief 判断指定元素在其兄弟集合中的位置是否满足该结构伪类。
+         *
+         * @param element 待匹配的章节元素。
+         * @param context 选择器匹配上下文。
+         * @return 满足条件时返回 `true`。
+         */
         func matches(_ element: EBookChapter.Element, in context: SelectorMatch) -> Bool {
             if let filter {
                 guard let position = filter.position(of: element, in: context) else { return false }
@@ -291,6 +438,12 @@ public struct EBookCSS {
             return matches(index: index)
         }
 
+        /**
+         * @brief 判断 1 基位置索引 `index` 是否满足 `step * n + offset`（其中 `n >= 0`）。
+         *
+         * @param index 1 基位置序号。
+         * @return 存在非负整数 `n` 使等式成立时返回 `true`。
+         */
         private func matches(index: Int) -> Bool {
             if step == 0 { return index == offset }
             let difference = index - offset
@@ -298,25 +451,54 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 单次元素选择器匹配过程中共享的章节视图、实例根路径与临时缓存上下文。
+     */
     private struct SelectorMatch {
+        /// @brief 当前匹配所属的章节。
         let chapter: EBookChapter
+        /// @brief 当匹配 SVG `<use>` 实例化子树时的实例根路径；普通文档为 `nil`。
         let instanceRoot: [Int]?
+        /// @brief `of S` 兄弟过滤器位置计算结果缓存。
         let siblingPositions: NSCache<NSString, FilteredSiblingPositions>
+        /// @brief 规范化语言标签拆分结果缓存。
         let languages: NSCache<NSString, ContentLanguage>
     }
 
+    /**
+     * @brief 缓存某父节点下经 `of S` 过滤后的兄弟 CFI 步骤到 1 基序号映射的包装类。
+     */
     private final class FilteredSiblingPositions {
+        /// @brief 兄弟元素 CFI 步骤号到过滤后 1 基位置的字典。
         let indices: [Int: Int]
 
+        /**
+         * @brief 使用计算好的兄弟位置映射初始化缓存项。
+         *
+         * @param indices CFI 步骤号到 1 基序号的映射字典。
+         */
         init(indices: [Int: Int]) { self.indices = indices }
     }
 
+    /**
+     * @brief `:nth-child(An+B of S)` 与 `:nth-last-child(An+B of S)` 中的兄弟选择器过滤器。
+     */
     private struct SiblingFilter: Sendable {
+        /// @brief 唯一过滤器标识，用于构造缓存键避免跨规则冲突。
         private let id = UUID()
+        /// @brief `of` 子句中的选择器列表。
         let selectors: [Selector]
 
+        /// @brief 过滤器中所有选择器的最大优先级。
         var specificity: Specificity { selectors.map(\.specificity).max() ?? .init() }
 
+        /**
+         * @brief 计算元素在同父且匹配 `selectors` 的兄弟子集中的 1 基序号与总数。
+         *
+         * @param element 目标元素。
+         * @param context 选择器匹配上下文。
+         * @return 元组 `(index, count)`；若元素本身不匹配过滤器或父节点不可达则返回 `nil`。
+         */
         func position(of element: EBookChapter.Element, in context: SelectorMatch) -> (index: Int, count: Int)? {
             if element.path == context.instanceRoot || element.path.isEmpty {
                 return selectors.contains { $0.matches(element, in: context) } ? (1, 1) : nil
@@ -347,34 +529,74 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief CSS 选择器优先级三元组 `(ID, 类/属性/伪类, 类型)`。
+     */
     private struct Specificity: Comparable {
+        /// @brief ID 选择器数量。
         var ids = 0
+        /// @brief 类、属性与伪类选择器数量。
         var classes = 0
+        /// @brief 类型（标签）选择器数量。
         var types = 0
 
+        /**
+         * @brief 将两个优先级分量分别相加。
+         *
+         * @param lhs 左侧优先级。
+         * @param rhs 右侧优先级。
+         * @return 累加后的优先级。
+         */
         static func + (lhs: Self, rhs: Self) -> Self {
             .init(ids: lhs.ids + rhs.ids, classes: lhs.classes + rhs.classes, types: lhs.types + rhs.types)
         }
 
+        /**
+         * @brief 按 `(ids, classes, types)` 字典序比较两个优先级。
+         *
+         * @param lhs 左侧优先级。
+         * @param rhs 右侧优先级。
+         * @return 当 `lhs` 低于 `rhs` 时返回 `true`。
+         */
         static func < (lhs: Self, rhs: Self) -> Bool {
             (lhs.ids, lhs.classes, lhs.types) < (rhs.ids, rhs.classes, rhs.types)
         }
     }
 
+    /**
+     * @brief 逻辑组合伪类选择器（`:is()`、`:not()`、`:where()`）。
+     */
     private struct LogicalSelector: Sendable {
+        /**
+         * @brief 逻辑组合伪类的具体语义类型。
+         */
         private enum Kind: String {
+            /// @brief `:is(...)`，宽容解析且取内部最高优先级。
             case any = "is"
+            /// @brief `:not(...)`，严格解析并取反，取内部最高优先级。
             case none = "not"
+            /// @brief `:where(...)`，宽容解析且优先级恒为零。
             case zeroSpecificity = "where"
         }
 
+        /// @brief 伪类种类。
         private let kind: Kind
+        /// @brief 内部嵌套的完整选择器列表。
         private let selectors: [Selector]
 
+        /// @brief 该逻辑伪类贡献的优先级（`:where()` 恒为零，其余取内部最大值）。
         var specificity: Specificity {
             kind == .zeroSpecificity ? .init() : selectors.map(\.specificity).max() ?? .init()
         }
 
+        /**
+         * @brief 解析 `:is()`/`:not()`/`:where()` 逻辑伪类。
+         *
+         * @param name 小写伪类名称。
+         * @param argument 括号内选择器列表文本。
+         * @param namespaces 当前样式表的命名空间映射。
+         * @param depth 递归嵌套深度。
+         */
         init?(_ name: String, argument: Substring?, namespaces: [String: String], depth: Int) {
             guard let kind = Kind(rawValue: name), let argument, depth < 16,
                   let selectors = Selector.list(argument, namespaces: namespaces, depth: depth + 1,
@@ -383,23 +605,43 @@ public struct EBookCSS {
             self.selectors = selectors
         }
 
+        /**
+         * @brief 评估指定元素是否满足该逻辑组合伪类。
+         *
+         * @param element 待匹配的章节元素。
+         * @param context 选择器匹配上下文。
+         * @return 匹配时返回 `true`。
+         */
         func matches(_ element: EBookChapter.Element, in context: SelectorMatch) -> Bool {
             let found = selectors.contains { $0.matches(element, in: context) }
             return kind == .none ? !found : found
         }
     }
 
+    /**
+     * @brief 单个复合选择器（不包含组合器，可同时含标签、ID、类、属性与各类伪类）。
+     */
     private struct Compound: Sendable {
+        /// @brief 可选的小写标签名；通配或省略标签时为 `nil`。
         let tag: String?
+        /// @brief 所有 `#id` 选择器名称列表。
         let ids: [String]
+        /// @brief 所有 `.class` 选择器名称列表。
         let classes: [String]
+        /// @brief 属性选择器列表。
         let attributes: [AttributeSelector]
+        /// @brief 结构性位置伪类列表。
         let positions: [ChildPosition]
+        /// @brief 逻辑组合伪类列表。
         let logicalSelectors: [LogicalSelector]
+        /// @brief 语言伪类列表。
         let languageSelectors: [LanguageSelector]
+        /// @brief `:root` 伪类出现次数（影响优先级）。
         let rootCount: Int
 
+        /// @brief 规则索引桶键：按 ID、类名、标签名、通配符的优先级选取最具选择性的桶键。
         var key: String { ids.first.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
+        /// @brief 当前复合选择器的总优先级。
         var specificity: Specificity {
             let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + languageSelectors.count + rootCount,
                                    types: tag == nil ? 0 : 1)
@@ -407,6 +649,13 @@ public struct EBookCSS {
             return logicalSelectors.reduce(structural) { $0 + $1.specificity }
         }
 
+        /**
+         * @brief 解析单个复合选择器文本。
+         *
+         * @param source 复合选择器源码子串。
+         * @param namespaces 当前样式表的命名空间映射。
+         * @param depth 嵌套选择器递归深度。
+         */
         init?(_ source: Substring, namespaces: [String: String], depth: Int) {
             var tag: String?
             var ids: [String] = []
@@ -472,6 +721,14 @@ public struct EBookCSS {
             self.rootCount = rootCount
         }
 
+        /**
+         * @brief 判断章节元素是否满足当前复合选择器的所有条件。
+         *
+         * @param element 待匹配的章节元素。
+         * @param context 选择器匹配上下文。
+         * @param classTokens 可选的已预拆分 `class` 词元列表，用于避免重复切分。
+         * @return 全部条件满足时返回 `true`。
+         */
         func matches(_ element: EBookChapter.Element, in context: SelectorMatch,
                      classTokens: [Substring]? = nil) -> Bool {
             guard rootCount == 0 || element.path.isEmpty, tag == nil || tag == element.name,
@@ -487,18 +744,38 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 由一个或多个复合选择器及关系组合器构成的完整复杂 CSS 选择器。
+     */
     private struct Selector: Sendable {
+        /**
+         * @brief 相邻复合选择器之间的树关系组合器。
+         */
         private enum Relation: Character {
+            /// @brief 后代组合器（空白）。
             case descendant = " "
+            /// @brief 直接子代组合器（`>`）。
             case child = ">"
+            /// @brief 相邻后续兄弟组合器（`+`）。
             case adjacentSibling = "+"
+            /// @brief 通用后续兄弟组合器（`~`）。
             case precedingSibling = "~"
         }
 
+        /// @brief 从左到右排列的复合选择器序列（最多 16 项）。
         let terms: [Compound]
+        /// @brief 连接相邻复合选择器的组合器数组（数量为 `terms.count - 1`）。
         private let relations: [Relation]
+        /// @brief 整个复杂选择器的累计优先级。
         let specificity: Specificity
 
+        /**
+         * @brief 从选择器源码解析单个复杂选择器。
+         *
+         * @param source 单个选择器子串（不含顶层逗号）。
+         * @param namespaces 当前样式表的命名空间映射。
+         * @param depth 递归解析嵌套选择器时的深度计数。
+         */
         init?(_ source: Substring, namespaces: [String: String], depth: Int = 0) {
             var terms: [Compound] = []
             var relations: [Relation] = []
@@ -527,6 +804,15 @@ public struct EBookCSS {
             specificity = terms.reduce(.init()) { $0 + $1.specificity }
         }
 
+        /**
+         * @brief 解析以逗号分隔的 CSS 选择器列表。
+         *
+         * @param source 选择器列表子串。
+         * @param namespaces 当前样式表的命名空间映射。
+         * @param depth 嵌套深度计数。
+         * @param forgiving 是否采用宽容解析（忽略无效项，如 `:is()`/`:where()`），默认为 `false`。
+         * @return 解析得到的选择器数组；严格模式下遇到无效选择器时返回 `nil`。
+         */
         static func list(_ source: Substring, namespaces: [String: String], depth: Int,
                          forgiving: Bool = false) -> [Self]? {
             var selectors: [Self] = []
@@ -538,6 +824,14 @@ public struct EBookCSS {
             return selectors
         }
 
+        /**
+         * @brief 自右向左匹配复杂选择器，沿祖先或前序兄弟路径回溯验证所有组合器。
+         *
+         * @param element 待匹配的章节元素。
+         * @param context 选择器匹配上下文。
+         * @param classTokens 目标元素已预拆分的 `class` 词元列表。
+         * @return 匹配成功时返回 `true`。
+         */
         func matches(_ element: EBookChapter.Element, in context: SelectorMatch,
                      classTokens: [Substring]? = nil) -> Bool {
             guard let last = terms.last, last.matches(element, in: context, classTokens: classTokens) else { return false }
@@ -574,12 +868,19 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 绑定单一选择器、已解析声明表及源顺序编号的样式规则。
+     */
     private struct Rule: Sendable {
+        /// @brief 规则对应的匹配选择器。
         let selector: Selector
+        /// @brief 规则体中解析出的有效声明字典。
         let declarations: [String: Declaration]
+        /// @brief 规则在样式表加载顺序中的单调递增序号，用于同优先级决胜。
         let order: Int
     }
 
+    /// @brief 原生排版与 SVG/布局渲染引擎支持解析的标准 CSS 属性白名单集合。
     private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "font-kerning",
         "font-feature-settings", "font-variant-ligatures", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
@@ -606,37 +907,64 @@ public struct EBookCSS {
         "text-overflow", "overflow-wrap", "word-wrap", "word-break", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy",
         "border-collapse", "border-spacing", "caption-side"])
 
+    /// @brief 当前章节关联的样式支持能力提供者类型。
     private var support: any ChapterStyleSupport.Type { chapter.support }
+    /// @brief 样式表所绑定的目标章节。
     private let chapter: EBookChapter
+    /// @brief 可选的出版物资源提供者，用于解析外部背景图与样式资源。
     private let publication: (any ChapterResources)?
+    /// @brief 内联 `data:` 图像 URL 缓存。
     private let inlineImages = EBookInlineImageCache()
+    /// @brief 按最右侧复合选择器桶键（`#id`/`.class`/`tag`/`*`）分桶索引的规则表。
     private let indexed: [String: [Rule]]
+    /// @brief 指示当前样式或章节内联样式是否声明了任何 `--*` 自定义属性。
     private let hasCustomProperties: Bool
+    /// @brief 元素路径到已计算 CSS 自定义属性表的缓存。
     private let variableCache: VariableCache
+    /// @brief 语言标签子标签拆分缓存。
     private let languages: NSCache<NSString, ContentLanguage> = {
         let cache = NSCache<NSString, ContentLanguage>()
         cache.countLimit = 256
         return cache
     }()
+    /// @brief `of S` 兄弟位置过滤结果缓存。
     private let siblingPositions: NSCache<NSString, FilteredSiblingPositions> = {
         let entries = NSCache<NSString, FilteredSiblingPositions>()
         entries.countLimit = 256
         entries.totalCostLimit = 1024 * 1024
         return entries
     }()
+    /// @brief 从样式表 `@font-face` 规则提取出的所有有效字体声明列表。
     public let fontFaces: [FontFace]
 
+    /// @brief 元素级 CSS 自定义属性（`--*`）名称到计算值的映射表类型别名。
     public typealias Variables = [String: String]
 
+    /**
+     * @brief 管理单个章节内已计算 CSS 自定义属性映射的 `NSCache` 封装。
+     */
     private final class VariableCache {
+        /**
+         * @brief 供 `NSCache` 持有的自定义属性字典引用包装。
+         */
         final class Entry {
+            /// @brief 元素计算得到的自定义属性表。
             let values: Variables
 
+            /**
+             * @brief 使用已计算自定义属性表初始化缓存项。
+             *
+             * @param values 自定义属性字典。
+             */
             init(_ values: Variables) { self.values = values }
         }
 
+        /// @brief 底层 `NSCache`（最多 512 项，总成本上限 8 MiB）。
         let entries: NSCache<NSString, Entry>
 
+        /**
+         * @brief 创建带容量和成本限制的变量缓存实例。
+         */
         init() {
             entries = NSCache()
             entries.countLimit = 512
@@ -644,25 +972,54 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 跨章节可安全共享的不可变已编译样式表规则产物。
+     */
     private struct Compiled: Sendable {
+        /// @brief 分桶索引后的规则表。
         let indexed: [String: [Rule]]
+        /// @brief 已提取的 `@font-face` 声明列表。
         let faces: [FontFace]
+        /// @brief 编译规则中是否包含 `--*` 自定义属性声明。
         let hasCustomProperties: Bool
     }
 
-    /// A publication owns its rules. Never share chapter elements, resolved
-    /// variables or selector match caches across documents.
+    /**
+     * @brief 出版物级外部样式表编译结果线程安全缓存。
+     *
+     * 每本出版物独立持有自己的规则缓存；绝不跨文档共享章节元素、已解析变量或选择器匹配缓存。
+     */
     public final class RuleCache: Sendable {
+        /**
+         * @brief 创建一个空的外部样式表规则缓存。
+         */
         public init() {}
 
+        /**
+         * @brief 绑定样式表列表与视口尺寸的缓存条目。
+         */
         private struct Entry: Sendable {
+            /// @brief 章节引用的外部样式表有序列表。
             let sheets: [EBookChapter.Stylesheet]
+            /// @brief 编译时用于求值 `@media` 查询的视口尺寸。
             let viewport: CGSize?
+            /// @brief 对应的已编译样式规则。
             let rules: Compiled
         }
 
+        /// @brief 受自旋锁保护的近期缓存条目数组（最多保留 2 项）。
         private let entries = OSAllocatedUnfairLock(initialState: [Entry]())
 
+        /**
+         * @brief 加载并缓存仅包含外部样式表的章节 `EBookCSS`。
+         *
+         * I/O 与解析操作在锁外执行，避免后台分页计数与前台排版并发请求同一样式表时互相阻塞。
+         *
+         * @param chapter 目标章节。
+         * @param publication 出版物资源提供者。
+         * @param viewport 用于求值媒体查询的视口尺寸。
+         * @return 绑定到 `chapter` 的 `EBookCSS` 实例。
+         */
         fileprivate func load(_ chapter: EBookChapter, publication: any ChapterResources, viewport: CGSize?) -> EBookCSS {
             let sheets = chapter.stylesheets
             let matches: @Sendable (Entry) -> Bool = { $0.viewport == viewport && $0.sheets == sheets }
@@ -686,6 +1043,13 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 为指定章节加载并编译全部样式表（含外部样式与内联 `<style>`），可复用出版物级 `RuleCache`。
+     *
+     * @param chapter 目标章节。
+     * @param publication 提供外部样式表与资源解析能力的出版物对象。
+     * @param viewport 可选的视口尺寸；为 `nil` 时对固定版面章节自动推断作者声明视口。
+     */
     public init(chapter: EBookChapter, publication: any ChapterResources, viewport: CGSize? = nil) {
         let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter))
         if let cache = publication.externalStyleCache, !chapter.stylesheets.isEmpty,
@@ -698,6 +1062,12 @@ public struct EBookCSS {
                   compiled: Self.compile(chapter.support, loader.read(chapter), publication: publication, media: media))
     }
 
+    /**
+     * @brief 为独立的嵌入式 SVG 文档构建样式解析器（不访问外部出版物资源）。
+     *
+     * @param chapter 封装嵌入式 SVG 标记树的章节对象。
+     * @param viewport 可选的视口尺寸；为 `nil` 时自动按嵌入 SVG 规则推导视口。
+     */
     public init(embeddedSVG chapter: EBookChapter, viewport: CGSize? = nil) {
         let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter, embeddedSVG: true))
         var loader = Stylesheets(publication: nil, media: media)
@@ -705,6 +1075,14 @@ public struct EBookCSS {
                   compiled: Self.compile(chapter.support, loader.read(chapter), publication: nil, media: media))
     }
 
+    /**
+     * @brief 直接从给定的 CSS 源码字符串列表构建样式解析器（常用于测试或自定义样式注入）。
+     *
+     * @param sources 按层叠顺序排列的 CSS 源码字符串数组。
+     * @param chapter 目标章节。
+     * @param paths 与 `sources` 一一对应的虚拟或实际样式表路径，不足时回退到 `chapter.reference.path`。
+     * @param publication 可选的出版物资源提供者。
+     */
     public init(sources: [String], chapter: EBookChapter, paths: [String] = [], publication: (any ChapterResources)? = nil) {
         let media = Media(viewport: Self.authoredViewport(for: chapter))
         let sheets = sources.indices.map { (css: sources[$0], path: $0 < paths.count ? paths[$0] : chapter.reference.path) }
@@ -712,11 +1090,25 @@ public struct EBookCSS {
                   compiled: Self.compile(chapter.support, sheets, publication: publication, media: media))
     }
 
+    /**
+     * @brief 为固定版面章节或嵌入式 SVG 推导作者声明的逻辑视口尺寸。
+     *
+     * @param chapter 目标章节。
+     * @param embeddedSVG 是否按嵌入式 SVG 模式推导，默认为 `false`。
+     * @return 固定版面视口尺寸；流式章节返回 `nil`。
+     */
     private static func authoredViewport(for chapter: EBookChapter, embeddedSVG: Bool = false) -> CGSize? {
         guard chapter.fixedMarkup else { return nil }
         return chapter.support.viewport(chapter, embeddedSVG: embeddedSVG)
     }
 
+    /**
+     * @brief 使用已编译规则产物初始化章节绑定的 `EBookCSS` 实例。
+     *
+     * @param chapter 目标章节。
+     * @param publication 可选的出版物资源提供者。
+     * @param compiled 已编译样式规则与字体声明。
+     */
     private init(chapter: EBookChapter, publication: (any ChapterResources)?, compiled: Compiled) {
         self.chapter = chapter
         self.publication = publication
@@ -726,6 +1118,17 @@ public struct EBookCSS {
         variableCache = VariableCache()
     }
 
+    /**
+     * @brief 将一组 CSS 源码与路径编译为分桶规则索引与 `@font-face` 声明集合。
+     *
+     * 支持 `@namespace`、`@media` 嵌套求值、`@font-face` 解析，并限制总规则数（4096）与字体数（256）。
+     *
+     * @param support 样式支持能力类型。
+     * @param sheets 待编译的 `(css, path)` 样式表序列。
+     * @param publication 可选出版物资源提供者。
+     * @param media 媒体查询求值器。
+     * @return 编译产物 `Compiled`。
+     */
     private static func compile(_ support: any ChapterStyleSupport.Type, _ sheets: [(css: String, path: String)], publication: (any ChapterResources)?,
                                 media: Media) -> Compiled {
         var indexed: [String: [Rule]] = [:]
@@ -781,9 +1184,22 @@ public struct EBookCSS {
         return Compiled(indexed: indexed, faces: faces, hasCustomProperties: hasCustomProperties)
     }
 
+    /**
+     * @brief CSS `@media` 与样式表 `media` 属性媒体查询求值器。
+     *
+     * 支持 `all`/`screen` 媒体类型、`not`/`only`/`and`/`or` 逻辑组合，以及基于视口的
+     * `width`、`height`、`aspect-ratio`、`orientation` 与区间比较语法（Media Queries Level 4）。
+     */
     private struct Media {
+        /// @brief 当前视口逻辑尺寸；流式无固定视口时为 `nil`。
         let viewport: CGSize?
 
+        /**
+         * @brief 判断逗号分隔的媒体查询列表是否至少有一项匹配当前视口。
+         *
+         * @param expression 媒体查询表达式字符串；为 `nil` 或空白时视为匹配。
+         * @return 匹配时返回 `true`。
+         */
         func matches(_ expression: String?) -> Bool {
             guard let expression else { return true }
             let query = expression.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -793,6 +1209,12 @@ public struct EBookCSS {
             }
         }
 
+        /**
+         * @brief 评估单条媒体查询词元序列的三值逻辑结果（真、假或未知 `nil`）。
+         *
+         * @param words 已按空白拆分的查询词元数组。
+         * @return 求值结果；语法无法识别或特性未知时返回 `nil`。
+         */
         private func evaluate(_ words: [Substring]) -> Bool? {
             guard let first = words.first else { return nil }
             if first.hasPrefix("(") || (first == "not" && words.dropFirst().first?.hasPrefix("(") == true) {
@@ -809,6 +1231,14 @@ public struct EBookCSS {
             return first == "not" ? result.map { !$0 } : result
         }
 
+        /**
+         * @brief 递归求值媒体条件表达式（支持 `not`、`and`、`or` 及括号分组）。
+         *
+         * @param words 媒体条件词元序列。
+         * @param depth 当前递归深度（限制最大 16 层）。
+         * @param allowsOr 是否允许顶层出现 `or`（跟在媒体类型 `and` 后按规范不允许）。
+         * @return 三值逻辑结果；未知或语法非法返回 `nil`。
+         */
         private func condition(_ words: [Substring], depth: Int, allowsOr: Bool = true) -> Bool? {
             guard depth < 16, let first = words.first else { return nil }
             if first == "not" {
@@ -831,6 +1261,13 @@ public struct EBookCSS {
             return unknown ? nil : !decisive
         }
 
+        /**
+         * @brief 求值括号包裹的嵌套媒体条件或单个媒体特性表达式。
+         *
+         * @param text 以 `(` 开头的括号表达式子串。
+         * @param depth 当前递归深度。
+         * @return 三值逻辑求值结果。
+         */
         private func inParentheses(_ text: Substring, depth: Int) -> Bool? {
             guard text.first == "(" else { return nil }
             let rest = text.dropFirst()
@@ -843,6 +1280,12 @@ public struct EBookCSS {
             return feature(inner[...])
         }
 
+        /**
+         * @brief 求值单个媒体特性表达式（如 `min-width: 600px`、`orientation: landscape` 或区间比较）。
+         *
+         * @param text 去掉外层括号后的媒体特性子串。
+         * @return 特性求值结果；不受支持或视口缺失时返回 `nil`。
+         */
         private func feature(_ text: Substring) -> Bool? {
             let parts = EBookCSS.components(text, separatedBy: ":")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -866,6 +1309,12 @@ public struct EBookCSS {
             return range(text)
         }
 
+        /**
+         * @brief 读取当前视口对应媒体特性的实际数值。
+         *
+         * @param name 特性名（支持 `width`、`height`、`aspect-ratio`）。
+         * @return 对应的度量值；视口缺失或特性不支持时返回 `nil`。
+         */
         private func measure(_ name: String) -> CGFloat? {
             guard let viewport, viewport.width.isFinite, viewport.height.isFinite,
                   viewport.width > 0, viewport.height > 0 else { return nil }
@@ -877,6 +1326,13 @@ public struct EBookCSS {
             }
         }
 
+        /**
+         * @brief 将媒体查询中声明的阈值字符串解析为与 `measure(_:)` 同量纲的数值。
+         *
+         * @param input 阈值字符串（长度或宽高比分数）。
+         * @param name 对应媒体特性名。
+         * @return 解析得到的阈值；语法非法时返回 `nil`。
+         */
         private func threshold(_ input: String, for name: String) -> CGFloat? {
             if name == "aspect-ratio" {
                 let parts = input.split(separator: "/", omittingEmptySubsequences: false)
@@ -891,6 +1347,12 @@ public struct EBookCSS {
                 .resolve(relative: 0, em: 16, viewport: viewport)
         }
 
+        /**
+         * @brief 求值媒体查询区间语法（如 `400px <= width <= 800px`）。
+         *
+         * @param text 区间表达式子串。
+         * @return 比较结果；表达式非法或特性不可度量时返回 `nil`。
+         */
         private func range(_ text: Substring) -> Bool? {
             var values: [String] = []
             var operators: [String] = []
@@ -925,23 +1387,48 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 带容量、数量、循环引用与深度限制的章节样式表及 `@import` 递归加载器。
+     */
     private struct Stylesheets {
+        /// @brief 可选出版物资源提供者。
         let publication: (any ChapterResources)?
+        /// @brief 媒体查询求值器，用于过滤不匹配的样式表与 `@import`。
         let media: Media
+        /// @brief 按层叠顺序收集的 `(css, path)` 列表。
         private var sheets: [(css: String, path: String)] = []
+        /// @brief 当前正在递归加载的资源路径集合，用于检测 `@import` 环路。
         private var active: Set<String> = []
+        /// @brief 标记全部外部样式表是否均成功读取（若存在失败则不写入 `RuleCache`）。
         private(set) var complete = true
+        /// @brief 允许读取的剩余总字节预算（初始 2 MiB）。
         private var remainingBytes = 2 * 1024 * 1024
+        /// @brief 单章节最多允许加载的样式表总数上限（128）。
         static let limit = 128
+        /// @brief 剩余可加载样式表计数。
         private var remainingSheets = Self.limit
+        /// @brief 指示预算充足且当前任务未被取消。
         private var available: Bool { remainingSheets > 0 && remainingBytes > 0 && !Task.isCancelled }
+        /// @brief 单份样式表的字节读取上限（不超过 512 KiB 且不超过剩余总预算）。
         private var sheetLimit: Int { min(remainingBytes, 512 * 1024) }
 
+        /**
+         * @brief 初始化样式表加载器。
+         *
+         * @param publication 可选出版物资源提供者。
+         * @param media 媒体查询求值器。
+         */
         init(publication: (any ChapterResources)?, media: Media) {
             self.publication = publication
             self.media = media
         }
 
+        /**
+         * @brief 按顺序读取章节声明的全部匹配样式表及其递归 `@import` 依赖。
+         *
+         * @param chapter 目标章节。
+         * @return 展开后的 `(css, path)` 样式表序列。
+         */
         mutating func read(_ chapter: EBookChapter) -> [(css: String, path: String)] {
             for sheet in chapter.stylesheets where available {
                 switch sheet {
@@ -956,6 +1443,12 @@ public struct EBookCSS {
             return sheets
         }
 
+        /**
+         * @brief 读取单份外部样式表资源并递归处理其中的 `@import`。
+         *
+         * @param reference 外部样式表资源引用。
+         * @param depth 当前 `@import` 递归深度（最大 16 层）。
+         */
         private mutating func addResource(_ reference: EBookReference, depth: Int) {
             guard let publication, available, depth <= 16, active.insert(reference.path).inserted else { return }
             defer { active.remove(reference.path) }
@@ -967,6 +1460,13 @@ public struct EBookCSS {
             add(css, path: reference.path, depth: depth)
         }
 
+        /**
+         * @brief 扣减字节预算，先加载前置 `@import` 样式表，再追加当前样式表正文。
+         *
+         * @param css 样式表源码。
+         * @param path 样式表所在出版物路径。
+         * @param depth 当前 `@import` 递归深度。
+         */
         private mutating func add(_ css: String, path: String, depth: Int) {
             let size = css.utf8.count
             guard size <= sheetLimit else { return }
@@ -979,6 +1479,13 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 解析样式表开头连续的 `@charset` 与 `@import` 规则，返回满足当前媒体查询的导入地址及剩余主体。
+     *
+     * @param css 已去除注释的 CSS 源码。
+     * @param media 媒体查询求值器。
+     * @return 元组 `(references, body)`，包含符合条件的导入 URL 列表与剩余规则体。
+     */
     private static func imports(in css: String, media: Media) -> (references: [String], body: String) {
         var text = css.drop(while: { $0.isWhitespace || $0 == "\u{feff}" })
         var references: [String] = []
@@ -999,10 +1506,22 @@ public struct EBookCSS {
         return (references, String(text))
     }
 
+    /**
+     * @brief 移除 CSS 源码中的块注释（`/* ... */`）。
+     *
+     * @param css 原始 CSS 字符串。
+     * @return 移除注释后的 CSS 字符串。
+     */
     private static func withoutComments(_ css: String) -> String {
         css.replacingOccurrences(of: #"(?s)/\*.*?\*/"#, with: "", options: .regularExpression)
     }
 
+    /**
+     * @brief 解析样式表头部的命名 `@namespace prefix "uri";` 或 `@namespace prefix url(...);` 语句。
+     *
+     * @param statement 单条不带末尾分号的语句子串。
+     * @return 解析成功时返回 `(prefix, uri)` 元组；非有效命名空间声明时返回 `nil`。
+     */
     private static func attributeNamespace(_ statement: Substring) -> (String, String)? {
         let text = statement.drop(while: isCSSWhitespace)
         let keyword = "@namespace"
@@ -1021,10 +1540,22 @@ public struct EBookCSS {
         return (String(prefix), address.url)
     }
 
+    /**
+     * @brief 计算并返回指定章节元素层叠与变量展开后的所有 CSS 声明值。
+     *
+     * @param element 目标章节元素。
+     * @param instanceRoot 可选的 SVG `<use>` 实例根路径；普通文档匹配传 `nil`。
+     * @return 属性名到最终声明值字符串的字典。
+     */
     public func declarations(for element: EBookChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
         resolved(for: element, instanceRoot: instanceRoot).mapValues(\.value)
     }
 
+    /**
+     * @brief 指示当前样式表或章节内联属性中是否存在任何 `display` 或 `visibility` 声明。
+     *
+     * 可用于在不存在相关规则时快速跳过固定版面可见性全树扫描。
+     */
     public var hasDisplayOrVisibilityStyles: Bool {
         indexed.values.contains { rules in
             rules.contains { $0.declarations["display"] != nil || $0.declarations["visibility"] != nil }
@@ -1035,11 +1566,28 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 指示当前样式表或章节内联样式中是否存在任何 `white-space` 声明。
+     */
     public var hasWhitespaceStyles: Bool {
         indexed.values.contains { rules in rules.contains { $0.declarations["white-space"] != nil } }
             || chapter.elements.contains { $0.attributes["style"]?.localizedCaseInsensitiveContains("white-space") == true }
     }
 
+    /**
+     * @brief 计算 SVG 元素最终生效的 CSS 与表现属性声明。
+     *
+     * 在常规层叠和 `var()` 展开的基础上，进一步处理：
+     * - SVG 表现属性与 `clip-path`/`d` 的 `inherit` 回溯；
+     * - 独立变换属性（`translate`/`rotate`/`scale`）与 `transform` 的合成；
+     * - 外部样式表中 `fill`、`stroke`、`clip-path`、`mask-image`、`marker-*`、`shape-*`、`filter` 相对 URL 的路径重定基。
+     *
+     * @param element 目标 SVG 元素。
+     * @param instanceRoot 若处于 `<use>` 实例化子树中，则为实例根路径；否则为 `nil`。
+     * @param instanceVariables 从 `<use>` 宿主继承的自定义属性表。
+     * @param instancePathData 从 `<use>` 宿主继承的 SVG `d` 路径数据（用于 `d: inherit`）。
+     * @return 规范化后的 SVG 样式属性字典。
+     */
     public func svgDeclarations(for element: EBookChapter.Element, instanceRoot: [Int]? = nil,
                          instanceVariables: Variables = [:], instancePathData: String? = nil) -> [String: String] {
         let isSVG = element.namespace == EBookMarkup.svgNamespace
@@ -1123,6 +1671,14 @@ public struct EBookCSS {
         return values
     }
 
+    /**
+     * @brief 沿祖先链向上解析 SVG 元素 `clip-path: inherit` 对应的非继承声明。
+     *
+     * @param element 当前 SVG 元素。
+     * @param instanceRoot `<use>` 实例根路径。
+     * @param instanceVariables 实例继承的自定义属性表。
+     * @return 首个非 `inherit` 的 `clip-path` 声明；到达根部仍未找到时返回 `nil`。
+     */
     private func inheritedClipDeclaration(for element: EBookChapter.Element, instanceRoot: [Int]?,
                                           instanceVariables: Variables) -> Declaration? {
         var path = element.path
@@ -1136,6 +1692,15 @@ public struct EBookCSS {
         return nil
     }
 
+    /**
+     * @brief 沿祖先链向上解析 SVG 元素 `d: inherit` 对应的路径数据字符串。
+     *
+     * @param element 当前 SVG 元素。
+     * @param instanceRoot `<use>` 实例根路径。
+     * @param instanceVariables 实例继承的自定义属性表。
+     * @param instancePathData 实例宿主传入的继承路径数据。
+     * @return 解析得到的 SVG 路径数据字符串；无可用路径时返回空串。
+     */
     private func inheritedSVGPathData(for element: EBookChapter.Element, instanceRoot: [Int]?,
                                       instanceVariables: Variables, instancePathData: String?) -> String {
         var path = element.path
@@ -1151,6 +1716,12 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 解析 CSS 函数调用形式（如 `blur(4px)`、`path("...")`），返回小写函数名、括号内参数与后续文本。
+     *
+     * @param text 以函数名开头的 CSS 子串。
+     * @return 元组 `(name, arguments, rest)`；括号不匹配或缺少函数名时返回 `nil`。
+     */
     public static func filterFunction(in text: Substring) -> (name: String, arguments: Substring, rest: Substring)? {
         guard let open = text.firstIndex(of: "("), open != text.startIndex else { return nil }
         let name = text[..<open].lowercased()
@@ -1164,11 +1735,24 @@ public struct EBookCSS {
         return nil
     }
 
+    /**
+     * @brief 对 URL 路径段或片段标识执行 RFC 3986 非保留字符集百分号编码。
+     *
+     * @param value 待编码的路径段或片段字符串。
+     * @return 百分号编码后的字符串。
+     */
     private static func encodeURLComponent(_ value: String) -> String {
         let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
     }
 
+    /**
+     * @brief 解析元素背景相关 CSS 声明，并在其来源样式表路径下提供背景图像资源解析器。
+     *
+     * @param element 目标章节元素。
+     * @param make 接收样式字典与相对地址解析闭包并构造调用方所需背景对象的回调。
+     * @return 回调 `make` 返回的结果。
+     */
     public func backgrounds<Result>(for element: EBookChapter.Element, make: ([String: String], (String) -> EBookReference?) -> Result) -> Result {
         let values = resolved(for: element)
         let path = values["background-image"]?.path ?? chapter.reference.path
@@ -1180,6 +1764,14 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 对非默认继承的 CSS 属性处理显式 `inherit` 关键字，沿祖先元素链查找实际指定值。
+     *
+     * @param specified 当前元素上的属性值。
+     * @param property CSS 属性名。
+     * @param element 当前章节元素。
+     * @return 解析后的属性值；若非 `inherit` 则原样返回，若直至根部仍无有效值则返回 `nil`。
+     */
     public func nonInheritedValue(_ specified: String?, for property: String, at element: EBookChapter.Element) -> String? {
         guard specified?.lowercased() == "inherit" else { return specified }
         for depth in (0..<element.path.count).reversed() {
@@ -1190,10 +1782,17 @@ public struct EBookCSS {
         return nil
     }
 
+    /**
+     * @brief 将 CSS 混合模式名称映射为 Core Graphics 的 `CGBlendMode`。
+     *
+     * @param value CSS 混合模式关键字（大小写不敏感）。
+     * @return 对应的 `CGBlendMode`；不受支持或为 `nil` 时返回 `nil`。
+     */
     public static func blendMode(_ value: String?) -> CGBlendMode? {
         value.flatMap { blendModes[$0.lowercased()] }
     }
 
+    /// @brief CSS 混合模式关键字到 `CGBlendMode` 的静态映射表。
     private static let blendModes: [String: CGBlendMode] = [
         "normal": .normal, "multiply": .multiply, "screen": .screen, "overlay": .overlay,
         "darken": .darken, "lighten": .lighten, "color-dodge": .colorDodge, "color-burn": .colorBurn,
@@ -1201,6 +1800,13 @@ public struct EBookCSS {
         "hue": .hue, "saturation": .saturation, "color": .color, "luminosity": .luminosity, "plus-lighter": .plusLighter
     ]
 
+    /**
+     * @brief 校验 `mix-blend-mode` 或 `isolation` 属性值是否合法。
+     *
+     * @param value 声明值。
+     * @param property 属性名（`isolation` 或 `mix-blend-mode`）。
+     * @return 合法时返回 `true`。
+     */
     private static func validCompositingValue(_ value: String, property: String) -> Bool {
         let normalized = value.lowercased()
         if ["initial", "inherit", "unset", "revert", "revert-layer"].contains(normalized) { return true }
@@ -1208,6 +1814,13 @@ public struct EBookCSS {
         return blendMode(normalized) != nil
     }
 
+    /**
+     * @brief 对指定元素执行选择器匹配、优先级与源序排序、规则合并及内联 `style` 覆盖。
+     *
+     * @param element 目标章节元素。
+     * @param instanceRoot 可选的 `<use>` 实例根路径。
+     * @return 层叠完成但尚未展开 `var()` 的声明字典。
+     */
     private func cascaded(for element: EBookChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
         guard !indexed.isEmpty else {
             return element.attributes["style"].map { Self.parse(support, $0[...], path: chapter.reference.path) } ?? [:]
@@ -1242,6 +1855,16 @@ public struct EBookCSS {
         return result
     }
 
+    /**
+     * @brief 计算并返回指定元素生效的全部 CSS 自定义属性（`--*`）映射表（含继承与循环依赖检测）。
+     *
+     * 普通文档元素的结果会缓存在 `variableCache` 中以加速深层子树求值。
+     *
+     * @param element 目标章节元素。
+     * @param instanceRoot 可选的 `<use>` 实例根路径。
+     * @param instanceVariables 从 `<use>` 宿主继承的自定义属性表。
+     * @return 自定义属性名到计算值的字典。
+     */
     public func computedVariables(for element: EBookChapter.Element, instanceRoot: [Int]? = nil,
                            instanceVariables: Variables = [:]) -> Variables {
         if !hasCustomProperties { return instanceVariables }
@@ -1256,6 +1879,15 @@ public struct EBookCSS {
         return values
     }
 
+    /**
+     * @brief 结合父元素继承变量与当前元素的本地自定义属性声明解析最终变量表。
+     *
+     * @param element 目标元素。
+     * @param local 元素已层叠的本地声明字典。
+     * @param instanceRoot 可选 `<use>` 实例根路径。
+     * @param instanceVariables 宿主实例继承的自定义属性表。
+     * @return 解析完成的自定义属性表。
+     */
     private func computedVariables(for element: EBookChapter.Element, local: [String: Declaration],
                                    instanceRoot: [Int]?, instanceVariables: Variables) -> Variables {
         let inherited: Variables
@@ -1269,6 +1901,15 @@ public struct EBookCSS {
         return VariableResolver(declarations: custom, inherited: inherited).values()
     }
 
+    /**
+     * @brief 执行完整的元素声明求解流程：层叠、合并 SVG 表现属性、展开 `var()`、延迟简写展开及展开后合法性回退。
+     *
+     * @param element 目标元素。
+     * @param instanceRoot 可选 `<use>` 实例根路径。
+     * @param instanceVariables 宿主实例继承的自定义属性表。
+     * @param includePresentationAttributes 是否将 SVG 元素属性作为表现属性参与变量展开与求值。
+     * @return 剔除 `--*` 声明后的最终属性声明字典。
+     */
     private func resolved(for element: EBookChapter.Element, instanceRoot: [Int]? = nil,
                           instanceVariables: Variables = [:], includePresentationAttributes: Bool = false) -> [String: Declaration] {
         let local = cascaded(for: element, instanceRoot: instanceRoot)
@@ -1330,6 +1971,12 @@ public struct EBookCSS {
         return output
     }
 
+    /**
+     * @brief 返回 SVG 表现属性在 `var()` 展开失效时应使用的规范初始/回退值。
+     *
+     * @param property SVG 表现属性名。
+     * @return 对应的回退值字符串；无特定回退值时返回 `nil`。
+     */
     private static func invalidPresentationValue(_ property: String) -> String? {
         switch property {
         case "fill", "stroke": return "unset"
@@ -1344,18 +1991,33 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 解析 CSS `font-family` 列表，去除首尾空白与引号并过滤空项。
+     *
+     * @param source `font-family` 属性值字符串。
+     * @return 按优先级顺序排列的字体族名称数组。
+     */
     public static func families(_ source: String) -> [String] {
         components(source[...], separatedBy: ",").map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
         }.filter { !$0.isEmpty }
     }
 
+    /// @brief 支持解析为 OpenType 特性表的字体特性 CSS 属性集合。
     private static let fontFeatureProperties: Set<String> = ["font-feature-settings", "font-variant-ligatures"]
+    /// @brief `font-variant-ligatures` 关键字到对应 OpenType 连字标签的映射表。
     private static let ligatureTags = [
         "common-ligatures": ["liga", "clig"], "discretionary-ligatures": ["dlig"],
         "historical-ligatures": ["hlig"], "contextual": ["calt"]
     ]
 
+    /**
+     * @brief 将 `font-feature-settings` 或 `font-variant-ligatures` 声明解析为 OpenType 四字符标签开关字典。
+     *
+     * @param source 属性值字符串。
+     * @param property 属性名（`font-feature-settings` 或 `font-variant-ligatures`）。
+     * @return 4 字节 ASCII 标签到整型值（`0`/`1`/索引）的映射表；语法非法时返回 `nil`。
+     */
     public static func fontFeatures(_ source: String, property: String) -> [String: Int]? {
         let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let keyword = value.lowercased()
@@ -1391,10 +2053,26 @@ public struct EBookCSS {
         return features
     }
 
+    /**
+     * @brief 校验字体特性属性值是否为 CSS 全局关键字或合法的 OpenType 特性声明。
+     *
+     * @param value 属性值字符串。
+     * @param property 属性名。
+     * @return 合法时返回 `true`。
+     */
     private static func validFontFeatures(_ value: String, property: String) -> Bool {
         ["inherit", "unset", "revert", "revert-layer"].contains(value.lowercased()) || fontFeatures(value, property: property) != nil
     }
 
+    /**
+     * @brief 解析 `@font-face` 声明块并构建 `FontFace` 描述。
+     *
+     * @param support 样式支持能力类型。
+     * @param source `@font-face` 大括号内部的声明文本。
+     * @param path 样式表所在出版物路径。
+     * @param publication 可选出版物资源提供者。
+     * @return 有效的 `FontFace` 实例；缺少 `font-family` 或有效 `src` 时返回 `nil`。
+     */
     private static func fontFace(_ support: any ChapterStyleSupport.Type, _ source: Substring, path: String, publication: (any ChapterResources)?) -> FontFace? {
         let declarations = parse(support, source, path: path,
                                  allowing: ["font-family", "font-style", "font-weight", "src", "font-feature-settings", "unicode-range"])
@@ -1413,6 +2091,14 @@ public struct EBookCSS {
                         unicodeRange: declarations["unicode-range"].flatMap { unicodeRange($0.value) })
     }
 
+    /**
+     * @brief 解析 `@font-face` 的 `unicode-range` 列表（支持单码点、区间 `U+A-B` 与通配符 `U+4??`）。
+     *
+     * 自动跳过 UTF-16 代理项码位区间 `0xD800...0xDFFF`。
+     *
+     * @param value `unicode-range` 属性值字符串。
+     * @return 解析得到的 `CharacterSet`；存在语法错误或非法码点范围时返回 `nil`。
+     */
     private static func unicodeRange(_ value: String) -> CharacterSet? {
         func codePoint(_ text: Substring) -> UInt32? {
             guard (1...6).contains(text.utf8.count), text.utf8.allSatisfy({
@@ -1455,11 +2141,26 @@ public struct EBookCSS {
         return coverage
     }
 
+    /**
+     * @brief 基于样式表所在路径将 CSS 资源 URL 解析为 `EBookReference`。
+     *
+     * @param url 原始 URL 字符串。
+     * @param path 来源样式表的出版物路径。
+     * @param publication 可选出版物资源提供者。
+     * @return 解析得到的资源引用；无效地址时返回 `nil`。
+     */
     private static func reference(_ url: String, from path: String, publication: (any ChapterResources)?) -> EBookReference? {
         if let publication { return publication.styleResource(url, from: path) }
         return EBookReference(href: url, from: path)
     }
 
+    /**
+     * @brief 从 CSS 词法片段开头提取 `url(...)` 或（当 `allowQuoted` 为 `true` 时）裸引号字符串地址。
+     *
+     * @param source 输入 CSS 子串。
+     * @param allowQuoted 是否允许无 `url()` 包裹的纯引号字符串（如 `@import "..."`），默认为 `false`。
+     * @return 元组 `(url, rest)`，分别为提取出的非空 URL 与紧随其后的剩余子串；不匹配时返回 `nil`。
+     */
     public static func address(in source: Substring, allowQuoted: Bool = false) -> (url: String, rest: Substring)? {
         var text = source.drop(while: \.isWhitespace)
         let wrapped = text.prefix(4).lowercased() == "url("
@@ -1478,24 +2179,54 @@ public struct EBookCSS {
         return url.isEmpty ? nil : (url, rest)
     }
 
+    /**
+     * @brief 判断属性名是否为合法的 CSS 自定义属性（以 `--` 开头且后续均为标识符字符）。
+     *
+     * @param name 属性名。
+     * @return 合法自定义属性返回 `true`。
+     */
     private static func isCustomProperty(_ name: String) -> Bool {
         name.hasPrefix("--") && name.count > 2 && name.allSatisfy(isIdentifierCharacter)
     }
 
+    /**
+     * @brief 判断字符是否可出现在 CSS 标识符中（字母、数字、`-` 或 `_`）。
+     *
+     * @param character 待检测字符。
+     * @return 合法标识符字符返回 `true`。
+     */
     private static func isIdentifierCharacter(_ character: Character) -> Bool {
         character.isLetter || character.isNumber || character == "-" || character == "_"
     }
 
+    /**
+     * @brief 快速检测属性值字符串中是否可能包含 `var(` 引用（大小写不敏感）。
+     *
+     * @param value 属性值字符串。
+     * @return 包含 `var(` 时返回 `true`。
+     */
     private static func mayUseVariables(_ value: String) -> Bool {
         value.range(of: "var(", options: .caseInsensitive) != nil
     }
 
+    /**
+     * @brief 描述属性值中单次顶层 `var(--name[, fallback])` 函数调用的位置与参数。
+     */
     private struct VariableCall {
+        /// @brief 整个 `var(...)` 在原字符串中的范围。
         let range: Range<String.Index>
+        /// @brief 被引用的自定义属性名称。
         let name: String
+        /// @brief 可选的逗号后回退值子串。
         let fallback: Substring?
     }
 
+    /**
+     * @brief 扫描属性值子串并提取全部顶层 `var(...)` 调用，自动跳过字符串字面量与 `url(...)`。
+     *
+     * @param source 待扫描的属性值子串。
+     * @return 提取出的 `VariableCall` 列表；括号未闭合、变量名非法或调用数达上限（1024）时返回 `nil`。
+     */
     private static func variableCalls(in source: Substring) -> [VariableCall]? {
         var result: [VariableCall] = []
         var index = source.startIndex
@@ -1529,6 +2260,12 @@ public struct EBookCSS {
         return result
     }
 
+    /**
+     * @brief 查找函数参数体中与起始 `(` 匹配的右括号 `)` 索引（忽略引号及转义字符）。
+     *
+     * @param source 紧跟在左括号 `(` 之后的子串。
+     * @return 匹配的右括号 `)` 索引；未找到时返回 `nil`。
+     */
     private static func endOfFunction(_ source: Substring) -> String.Index? {
         var depth = 1
         var quote: Character?
@@ -1550,9 +2287,19 @@ public struct EBookCSS {
         return nil
     }
 
+    /// @brief 单次变量展开结果的 UTF-8 字节长度上限（64 KiB），防止指数级展开攻击。
     private static let variableLengthLimit = 64 * 1024
+    /// @brief 嵌套 `var()` 展开与回退的最大递归深度上限（64 层）。
     private static let variableDepthLimit = 64
 
+    /**
+     * @brief 递归展开属性值中的所有 `var()` 引用，并在缺失时尝试展开回退表达式。
+     *
+     * @param value 待展开的原始属性值。
+     * @param depth 当前递归深度。
+     * @param lookup 按变量名查找已解析值的闭包。
+     * @return 展开并去除首尾空白后的字符串；超出深度/长度限制或任一引用无有效值且无有效回退时返回 `nil`。
+     */
     private static func expandVariables(_ value: String, depth: Int = 0, lookup: (String) -> String?) -> String? {
         guard depth < variableDepthLimit, value.utf8.count <= variableLengthLimit,
               let calls = variableCalls(in: value[...]) else { return nil }
@@ -1578,23 +2325,48 @@ public struct EBookCSS {
         return output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /**
+     * @brief 单个元素范围内 CSS 自定义属性的依赖环检测与求值求解器。
+     */
     private final class VariableResolver {
+        /// @brief 当前元素本地声明的自定义属性表。
         private let declarations: Variables
+        /// @brief 从父元素或 `<use>` 宿主继承的自定义属性表。
         private let inherited: Variables
+        /// @brief 已完成求值的自定义属性缓存。
         private var complete: Variables = [:]
+        /// @brief 因环路、深度超限或求值失败而被标记为无效的变量名集合。
         private var invalid = Set<String>()
 
+        /**
+         * @brief 使用本地声明与继承变量初始化求解器。
+         *
+         * @param declarations 当前元素本地声明的 `--*` 变量。
+         * @param inherited 继承的 `--*` 变量。
+         */
         init(declarations: Variables, inherited: Variables) {
             self.declarations = declarations
             self.inherited = inherited
         }
 
+        /**
+         * @brief 递归提取变量值及其回退表达式中引用的全部自定义属性名。
+         *
+         * @param value 变量声明值子串。
+         * @param depth 当前递归深度。
+         * @return 依赖的自定义属性名列表。
+         */
         private func dependencies(_ value: Substring, depth: Int = 0) -> [String] {
             guard depth < variableDepthLimit, value.utf8.count <= variableLengthLimit,
                   let calls = variableCalls(in: value) else { return [] }
             return calls.flatMap { call in [call.name] + (call.fallback.map { dependencies($0, depth: depth + 1) } ?? []) }
         }
 
+        /**
+         * @brief 执行有向依赖图环检测并计算元素最终全部自定义属性的值。
+         *
+         * @return 合并继承与本地求值结果后的变量字典（无效变量会被移除）。
+         */
         func values() -> Variables {
             var stack: [String] = []
             var positions: [String: Int] = [:]
@@ -1619,6 +2391,13 @@ public struct EBookCSS {
             return result
         }
 
+        /**
+         * @brief 按需递归求值单个自定义属性并缓存结果（支持 `initial`/`inherit`/`unset`/`revert`）。
+         *
+         * @param name 自定义属性名。
+         * @param depth 当前递归深度。
+         * @return 计算得到的字符串值；无效或为 `initial` 时返回 `nil`。
+         */
         private func value(for name: String, depth: Int) -> String? {
             if let value = complete[name] { return value }
             guard !invalid.contains(name), depth < variableDepthLimit else { return nil }
@@ -1636,6 +2415,13 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 解析 CSS `d` 属性值（`path("...")`、引号路径串或 `none`/`inherit` 关键字）并校验路径有效性。
+     *
+     * @param support 样式支持能力类型。
+     * @param value `d` 属性原始声明值。
+     * @return 规范化后的路径数据、`"inherit"` 或 `""`；语法或路径非法时返回 `nil`。
+     */
     private static func svgPathDeclaration(_ support: any ChapterStyleSupport.Type, _ value: String) -> String? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         switch value.lowercased() {
@@ -1657,6 +2443,12 @@ public struct EBookCSS {
         return data
     }
 
+    /**
+     * @brief 解析 CSS 单引号或双引号字符串字面量，处理换行续行与十六进制 Unicode 转义序列。
+     *
+     * @param value 以引号开头的 CSS 子串。
+     * @return 元组 `(decoded, rest)`，分别为解码后的字符串内容与闭合引号后的剩余文本；格式非法时返回 `nil`。
+     */
     private static func quotedCSSString(_ value: Substring) -> (String, String)? {
         guard let quote = value.unicodeScalars.first, quote == "\"" || quote == "'" else { return nil }
         var rest = value.unicodeScalars.dropFirst()
@@ -1692,34 +2484,77 @@ public struct EBookCSS {
         return nil
     }
 
+    /**
+     * @brief 校验 SVG `paint-order` 属性值是否有效。
+     *
+     * @param support 样式支持能力类型。
+     * @param value 属性值。
+     * @return 有效时返回 `true`。
+     */
     private static func validPaintOrder(_ support: any ChapterStyleSupport.Type, _ value: String) -> Bool {
         ["inherit", "initial", "unset", "revert"].contains(value) || support.supportsPaintOrder(value)
     }
 
+    /**
+     * @brief 校验 SVG `shape-rendering` 属性值是否有效。
+     *
+     * @param value 属性值。
+     * @return 有效时返回 `true`。
+     */
     private static func validShapeRendering(_ value: String) -> Bool {
         ["auto", "optimizespeed", "crispedges", "geometricprecision",
          "inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
     }
 
+    /**
+     * @brief 校验 `pointer-events` 属性值是否有效。
+     *
+     * @param support 样式支持能力类型。
+     * @param value 属性值。
+     * @return 有效时返回 `true`。
+     */
     private static func validPointerEvents(_ support: any ChapterStyleSupport.Type, _ value: String) -> Bool {
         let value = value.lowercased()
         return support.supportsPointerEvents(value)
             || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(value)
     }
 
+    /**
+     * @brief 校验 `object-fit` 或 `object-position` 属性值是否有效。
+     *
+     * @param support 样式支持能力类型。
+     * @param value 属性值。
+     * @param property 属性名。
+     * @return 有效时返回 `true`。
+     */
     private static func validObjectPlacement(_ support: any ChapterStyleSupport.Type, _ value: String, property: String) -> Bool {
         if ["initial", "inherit", "unset", "revert", "revert-layer"].contains(value.lowercased()) { return true }
         return support.supportsObjectPlacement(value, property: property)
     }
 
+    /**
+     * @brief 校验 `z-index` 属性值是否为整数或合法 CSS 关键字。
+     *
+     * @param value 属性值。
+     * @return 有效时返回 `true`。
+     */
     private static func validZIndex(_ value: String) -> Bool {
         Int(value) != nil || ["auto", "inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
     }
 
     // CSS composes these properties before the existing transform function list.
+    /// @brief 按 CSS 规范合成顺序排列的独立变换属性列表（先于 `transform` 生效）。
     private static let individualTransforms = ["translate", "rotate", "scale"]
+    /// @brief 独立变换与 `transform` 属性中的无变换/全局关键字集合。
     private static let transformKeywords: Set<String> = ["none", "inherit", "initial", "unset", "revert", "revert-layer"]
 
+    /**
+     * @brief 将独立 CSS 变换属性（`translate`、`rotate`、`scale`）转换为等效的标准 `transform` 函数调用文本。
+     *
+     * @param value 独立变换属性值。
+     * @param property 属性名（`translate`/`rotate`/`scale`）。
+     * @return 等效变换函数字符串（如 `translate(...)`、`rotate3d(...)`、`scale(...)`）；非法时返回 `nil`。
+     */
     private static func transformFunction(_ value: String, property: String) -> String? {
         guard value.utf8.count <= 16_384 else { return nil }
         let parts = words(in: value[...])
@@ -1761,6 +2596,15 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 解析 CSS 声明块（规则体或内联 `style` 属性），完成厂商前缀规范化、合法性校验与简写展开。
+     *
+     * @param support 样式支持能力类型。
+     * @param source 分号分隔的声明文本子串。
+     * @param path 来源样式表的出版物路径。
+     * @param allowed 可选属性名白名单；为 `nil` 时使用默认受支持属性集与 `support.additionalProperties`。
+     * @return 解析并按 `!important` 与后写优先合并后的声明字典。
+     */
     private static func parse(_ support: any ChapterStyleSupport.Type, _ source: Substring, path: String, allowing allowed: Set<String>? = nil) -> [String: Declaration] {
         var result: [String: Declaration] = [:]
         for entry in components(source, separatedBy: ";") {
@@ -1821,6 +2665,14 @@ public struct EBookCSS {
         return result
     }
 
+    /**
+     * @brief 按顶层分隔符拆分 CSS 子串，自动忽略引号、转义、圆括号（及可选方括号）内部的分隔符。
+     *
+     * @param source 待拆分的 CSS 子串。
+     * @param separator 顶层分隔字符（如 `,`、`;`、`:`）。
+     * @param skippingBrackets 是否跳过方括号 `[...]` 内部内容，默认为 `false`。
+     * @return 拆分得到的子串数组。
+     */
     public static func components(_ source: Substring, separatedBy separator: Character, skippingBrackets: Bool = false) -> [Substring] {
         var start = source.startIndex
         var components: [Substring] = []
@@ -1832,6 +2684,12 @@ public struct EBookCSS {
         return components
     }
 
+    /**
+     * @brief 按顶层 CSS 空白字符拆分非空词元，自动保持引号与圆括号内的表达式完整。
+     *
+     * @param source 待拆分的 CSS 子串。
+     * @return 拆分出的非空词元子串数组。
+     */
     public static func words(in source: Substring) -> [Substring] {
         var start = source.startIndex
         var words: [Substring] = []
@@ -1843,6 +2701,12 @@ public struct EBookCSS {
         return words
     }
 
+    /**
+     * @brief 判断字符是否属于 CSS 语法定义的空白字符（空格、制表、换行、回车、换页）。
+     *
+     * @param character 待检测字符。
+     * @return 为 CSS 空白字符时返回 `true`。
+     */
     private static func isCSSWhitespace(_ character: Character) -> Bool {
         switch character {
         case " ", "\t", "\n", "\r", "\r\n", "\u{c}": return true
@@ -1850,6 +2714,14 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 生成 CSS 子串中所有位于顶层（非引号、非转义、非圆括号及可选非方括号内）的分隔符索引序列。
+     *
+     * @param source 待扫描子串。
+     * @param separators 目标分隔字符集合。
+     * @param skippingBrackets 是否追踪方括号嵌套深度，默认为 `false`。
+     * @return 满足条件的顶层字符索引懒序列。
+     */
     private static func boundaries(in source: Substring, for separators: Set<Character>,
                                    skippingBrackets: Bool = false) -> some Sequence<String.Index> {
         var depth = 0
@@ -1882,10 +2754,23 @@ public struct EBookCSS {
         }
     }
 
+    /**
+     * @brief 比较先后两条同名声明，依据 `!important` 与后声明覆盖原则返回胜出者。
+     *
+     * @param first 先前的声明。
+     * @param second 随后的声明。
+     * @return 层叠胜出的声明。
+     */
     private static func preferred(_ first: Declaration, _ second: Declaration) -> Declaration {
         first.important && !second.important ? first : second
     }
 
+    /**
+     * @brief 查找规则块内与起始 `{` 匹配的闭合 `}` 索引（自动忽略引号、转义与嵌套 `{}`）。
+     *
+     * @param text 紧跟在开大括号 `{` 之后的子串。
+     * @return 匹配的闭大括号 `}` 索引；块未闭合时返回 `nil`。
+     */
     private static func endOfBlock(_ text: Substring) -> String.Index? {
         var depth = 1
         var quote: Character?

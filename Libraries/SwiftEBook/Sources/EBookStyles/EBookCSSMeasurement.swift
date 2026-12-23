@@ -1,16 +1,46 @@
+/**
+ * @file EBookCSSMeasurement.swift
+ * @brief 实现带量纲检查的 CSS 长度、角度与数值表达式解析及按使用上下文延迟求值。
+ */
+
 import Foundation
 
-/// A typed CSS calculation whose percentages and font-relative terms resolve at the point of use.
+/**
+ * @brief 带量纲类型的 CSS 数值与数学表达式测量模型。
+ *
+ * 支持绝对与相对单位、视口单位以及 `calc()`、`min()`、`max()`、`clamp()`、`round()`、
+ * 三角函数与指数对数等 CSS Values 4 数学函数；其中的百分比、字体相对项与视口项会在实际使用点延迟求值。
+ */
 public struct EBookCSSMeasurement {
+    /**
+     * @brief CSS 表达式的量纲类别，用于在解析期校验运算与函数参数兼容性。
+     */
     public enum Dimension {
-        case length, angle, number, percentage
+        /// @brief 长度量纲（如 `px`、`em`、`%`、`vw` 等）。
+        case length
+        /// @brief 角度量纲（如 `deg`、`rad`、`grad`、`turn`）。
+        case angle
+        /// @brief 无单位纯数值量纲。
+        case number
+        /// @brief 非长度上下文下的纯百分比量纲（规范化为 `0...1` 比例值）。
+        case percentage
     }
 
+    /**
+     * @brief 支持的 CSS 长度、百分比、视口与角度单位枚举。
+     */
     private enum Unit: String {
         case px, pt, em, rem, pc, inch = "in", cm, mm, q, percent = "%"
         case vw, vh, vi, vb, vmin, vmax
         case deg, rad, grad, turn
 
+        /**
+         * @brief 将单位标识符解析为 `Unit`，在允许视口单位时兼容 `s`/`l`/`d` 前缀变体（如 `svw`、`dvh`）。
+         *
+         * @param source 小写单位后缀字符串。
+         * @param allowsViewportUnits 是否允许解析视口相关单位。
+         * @return 匹配的 `Unit`；不受支持或禁止视口单位时返回 `nil`。
+         */
         static func parse(_ source: String, allowsViewportUnits: Bool) -> Unit? {
             let name = allowsViewportUnits && ["s", "l", "d"].contains(String(source.prefix(1))) && source.dropFirst().hasPrefix("v")
                 ? String(source.dropFirst()) : source
@@ -18,6 +48,7 @@ public struct EBookCSSMeasurement {
             return unit
         }
 
+        /// @brief 该单位对应的基础量纲（角度单位归为 `.angle`，其余归为 `.length`）。
         var dimension: Dimension {
             switch self {
             case .deg, .rad, .grad, .turn: .angle
@@ -25,6 +56,15 @@ public struct EBookCSSMeasurement {
             }
         }
 
+        /**
+         * @brief 计算将当前单位转换为基准单位（长度转 CSS `px`，角度转弧度 `rad`）所需的缩放因子。
+         *
+         * @param relative 百分比所对应的基准参考值。
+         * @param em 当前元素的字号（`1em` 对应的像素值）。
+         * @param rem 根元素的字号（`1rem` 对应的像素值）。
+         * @param viewport 可选视口逻辑尺寸；缺少视口时视口单位返回 `.nan`。
+         * @return 单位换算系数。
+         */
         func factor(relative: Double, em: Double, rem: Double, viewport: CGSize?) -> Double {
             switch self {
             case .percent: relative / 100
@@ -49,11 +89,20 @@ public struct EBookCSSMeasurement {
         }
     }
 
+    /**
+     * @brief 支持的 CSS 数学内置函数枚举。
+     */
     private enum Function: String {
         case min, max, clamp, mod, rem
         case sin, cos, tan, asin, acos, atan, atan2
         case pow, sqrt, hypot, log, exp, abs, sign
 
+        /**
+         * @brief 校验函数实参数量与量纲一致性，并推导返回值量纲。
+         *
+         * @param arguments 已解析的实参列表（至少包含一个参数）。
+         * @return 合法时返回函数结果的 `Dimension`；参数数量或量纲不合法时返回 `nil`。
+         */
         func resultDimension(_ arguments: [Term]) -> Dimension? {
             let first = arguments[0].dimension
             guard arguments.allSatisfy({ $0.dimension == first }) else { return nil }
@@ -73,6 +122,14 @@ public struct EBookCSSMeasurement {
             }
         }
 
+        /**
+         * @brief 对已求值的浮点参数数组执行对应的 CSS 数学函数运算。
+         *
+         * 遵循 CSS Values 4 对特殊值（如 `NaN`、无穷大、`mod`/`rem` 符号与 `pow(±1, ∞)`）的语义规定。
+         *
+         * @param values 已换算到基准单位的参数值数组。
+         * @return 运算结果浮点数；非法输入时返回 `.nan`。
+         */
         func resolve(_ values: [Double]) -> Double {
             guard !values.contains(where: \.isNaN) else { return .nan }
             let first = values[0]
@@ -113,6 +170,12 @@ public struct EBookCSSMeasurement {
         }
     }
 
+    /**
+     * @brief 判断商值是否在浮点 ULP 误差容限内近似为非零整数步长。
+     *
+     * @param quotient `value / step` 的商。
+     * @return 若商为有限数且距离非零整数不超过 `1e-9` 及单 ULP 容差则返回 `true`。
+     */
     private static func isWholeStep(_ quotient: Double) -> Bool {
         guard quotient.isFinite else { return false }
         let nearest = quotient.rounded()
@@ -120,9 +183,19 @@ public struct EBookCSSMeasurement {
         return nearest != 0 && abs(quotient - nearest) <= min(1e-9, max(quotient.ulp, nearest.ulp))
     }
 
+    /**
+     * @brief CSS `round()` 函数支持的舍入策略枚举。
+     */
     private enum Rounding: String {
         case nearest, up, down, toZero = "to-zero"
 
+        /**
+         * @brief 按当前舍入策略将数值舍入到给定步长的整数倍。
+         *
+         * @param value 待舍入的数值。
+         * @param step 舍入步长（内部取绝对值）。
+         * @return 舍入后的结果，保留零值符号语义；输入非法时返回 `.nan`。
+         */
         func resolve(_ value: Double, step: Double) -> Double {
             let step = abs(step)
             guard !value.isNaN, !step.isNaN, step != 0 else { return .nan }
@@ -148,12 +221,28 @@ public struct EBookCSSMeasurement {
         }
     }
 
+    /**
+     * @brief CSS 数学表达式的递归抽象语法树（AST）节点。
+     */
     private indirect enum Value {
+        /// @brief 带可选单位的数值字面量节点。
         case literal(Double, Unit?)
+        /// @brief 四则二元运算节点（`+`、`-`、`*`、`/`）。
         case operation(String, Value, Value)
+        /// @brief CSS 内置数学函数调用节点。
         case function(Function, [Value])
+        /// @brief CSS `round()` 舍入表达式节点。
         case rounded(Rounding, Value, Value)
 
+        /**
+         * @brief 在给定上下文参数下递归求值整棵表达式树。
+         *
+         * @param relative 百分比基准值。
+         * @param em 当前字体尺寸。
+         * @param rem 根字体尺寸，默认为 `16`。
+         * @param viewport 可选视口尺寸，默认为 `nil`。
+         * @return 表达式求值后的双精度浮点结果。
+         */
         func resolve(relative: Double, em: Double, rem: Double = 16, viewport: CGSize? = nil) -> Double {
             switch self {
             case let .literal(value, unit):
@@ -176,32 +265,62 @@ public struct EBookCSSMeasurement {
         }
     }
 
+    /**
+     * @brief 解析阶段携带量纲信息的表达式项。
+     */
     private struct Term {
+        /// @brief 表达式抽象语法树节点。
         let value: Value
+        /// @brief 该项对应的量纲类别。
         let dimension: Dimension
     }
 
+    /**
+     * @brief 词法分析产出的单个词元，记录其文本、可选字面量项及前方是否由空白分隔。
+     */
     private struct Token {
+        /// @brief 小写规范化后的词元原始文本。
         let text: String
+        /// @brief 若词元为数值或带单位字面量，则存放对应的 `Term`；否则为 `nil`。
         let term: Term?
+        /// @brief 该词元与前一词元之间是否存在空白字符（用于校验 `+`/`-` 两侧空白规则及函数名紧邻 `(`）。
         let separated: Bool
     }
 
+    /// @brief 用于切分 CSS 数值字面量（含科学计数法与单位）、标识符和运算符的正则表达式。
     private static let tokenPattern = try! NSRegularExpression(
         pattern: #"([+-]?(?:[0-9]*\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?)([a-zA-Z]+|%)?|-?[a-zA-Z][a-zA-Z0-9-]*|[-+*/(),]"#)
 
+    /**
+     * @brief 递归下降解析器，负责将 CSS 数学词元序列解析为量纲合法的 `Term`。
+     */
     private struct Parser {
+        /// @brief 输入词元序列。
         let tokens: [Token]
+        /// @brief 当前读取游标位置。
         var index = 0
 
+        /// @brief 窥视当前游标处的词元；到达末尾时返回 `nil`。
         var next: Token? { index < tokens.count ? tokens[index] : nil }
 
+        /**
+         * @brief 若当前词元文本与期望值匹配则消费它并前进游标。
+         *
+         * @param text 期望匹配的词元文本。
+         * @return 匹配并消费成功返回 `true`，否则返回 `false`。
+         */
         mutating func take(_ text: String) -> Bool {
             guard next?.text == text else { return false }
             index += 1
             return true
         }
 
+        /**
+         * @brief 解析加减法层级表达式，要求 `+`/`-` 两侧具备空白分隔且操作数量纲一致。
+         *
+         * @param depth 当前递归嵌套深度。
+         * @return 解析得到的表达式项；语法或量纲非法时返回 `nil`。
+         */
         mutating func sum(depth: Int) -> Term? {
             guard var lhs = product(depth: depth) else { return nil }
             while let token = next, token.text == "+" || token.text == "-" {
@@ -213,6 +332,12 @@ public struct EBookCSSMeasurement {
             return lhs
         }
 
+        /**
+         * @brief 解析乘除法层级表达式并执行量纲推导与常量除零检查。
+         *
+         * @param depth 当前递归嵌套深度。
+         * @return 解析得到的表达式项；语法或量纲非法时返回 `nil`。
+         */
         mutating func product(depth: Int) -> Term? {
             guard var lhs = primary(depth: depth) else { return nil }
             while let token = next, token.text == "*" || token.text == "/" {
@@ -232,6 +357,14 @@ public struct EBookCSSMeasurement {
             return lhs
         }
 
+        /**
+         * @brief 解析基本原子项：字面量、括号/嵌套 `calc()`、数学常量（`pi`/`e`/`infinity`/`nan`）以及函数调用。
+         *
+         * 限制最大嵌套深度为 24 以防止恶意深层嵌套导致栈溢出。
+         *
+         * @param depth 当前递归嵌套深度。
+         * @return 解析得到的表达式项；超出深度或语法非法时返回 `nil`。
+         */
         mutating func primary(depth: Int) -> Term? {
             guard depth < 24, let token = next else { return nil }
             index += 1
@@ -264,6 +397,14 @@ public struct EBookCSSMeasurement {
             return Term(value: .function(function, terms.map(\.value)), dimension: dimension)
         }
 
+        /**
+         * @brief 解析 `round([strategy,] value [, step])` 函数参数列表。
+         *
+         * 若省略步长参数，则仅允许纯数值量纲并默认步长为 `1`。
+         *
+         * @param depth 当前递归嵌套深度。
+         * @return 舍入表达式项；语法或量纲不匹配时返回 `nil`。
+         */
         mutating func rounded(depth: Int) -> Term? {
             var strategy = Rounding.nearest
             if let token = next, let explicit = Rounding(rawValue: token.text) {
@@ -285,9 +426,22 @@ public struct EBookCSSMeasurement {
         }
     }
 
+    /// @brief 解析完成的表达式抽象语法树根节点。
     private let value: Value
+    /// @brief 求值时是否将结果钳制为非负数。
     private let nonnegative: Bool
 
+    /**
+     * @brief 解析单个 CSS 数值字面量或数学函数表达式。
+     *
+     * 限制源码长度不超过 4096 字节、词元数不超过 256 个、字面量绝对值不超过 1,000,000，
+     * 并校验最终结果的量纲与 `dimension` 匹配（在 `.length` 量纲下允许无单位 `0`）。
+     *
+     * @param source 原始 CSS 属性值字符串。
+     * @param dimension 期望的最终量纲，默认为 `.length`。
+     * @param nonnegative 是否禁止负数并在求值时钳制下界为 `0`，默认为 `false`。
+     * @param allowsViewportUnits 是否允许使用视口单位（如 `vw`/`vh`/`vmin`/`vmax`），默认为 `false`。
+     */
     public init?(_ source: String, dimension: Dimension = .length, nonnegative: Bool = false, allowsViewportUnits: Bool = false) {
         guard source.utf8.count <= 4096 else { return nil }
         let text = source as NSString
@@ -333,6 +487,15 @@ public struct EBookCSSMeasurement {
         self.nonnegative = nonnegative
     }
 
+    /**
+     * @brief 解析 CSS 纯数值或百分比字符串（含数学表达式）并返回规范化后的浮点比例值。
+     *
+     * 例如 `"50%"` 返回 `0.5`，`"0.8"` 返回 `0.8`。
+     *
+     * @param source CSS 数值或百分比字符串。
+     * @param nonnegative 是否禁止负数，默认为 `false`。
+     * @return 解析并规范化后的 `CGFloat`；解析失败时返回 `nil`。
+     */
     public static func numberOrPercentage(_ source: String, nonnegative: Bool = false) -> CGFloat? {
         let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let percentage = value.hasSuffix("%")
@@ -345,6 +508,17 @@ public struct EBookCSSMeasurement {
         return amount?.resolve(relative: 1, em: 0)
     }
 
+    /**
+     * @brief 使用调用点提供的排版上下文参数对当前测量表达式求值。
+     *
+     * 若表达式结果为 `NaN` 则返回 `0`；否则将结果钳制在 `[0, 1_000_000]`（非负模式）或 `[-1_000_000, 1_000_000]` 范围内。
+     *
+     * @param relative 百分比所对应的基准参考长度。
+     * @param em 当前字体大小（`1em`）。
+     * @param rem 根字体大小（`1rem`），默认为 `16`。
+     * @param viewport 可选视口逻辑尺寸，默认为 `nil`。
+     * @return 求值并限幅后的 `CGFloat` 结果。
+     */
     public func resolve(relative: CGFloat, em: CGFloat, rem: CGFloat = 16, viewport: CGSize? = nil) -> CGFloat {
         let result = value.resolve(relative: Double(relative), em: Double(em), rem: Double(rem), viewport: viewport)
         if result.isNaN { return 0 }

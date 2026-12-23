@@ -1,3 +1,8 @@
+/**
+ * @file EBookLayout.swift
+ * @brief 电子书章节排版引擎，负责分页、图文混排、固定版式、命中测试、选区几何、无障碍块生成与 Core Graphics 绘制。
+ */
+
 import PublicationCore
 import EBookStyles
 import CoreText
@@ -9,27 +14,60 @@ import os
 import AppKit
 #endif
 
-/// Shares decoded illustrations across layouts belonging to the same open book.
+/**
+ * @brief 在同一本打开的电子书的多个排版实例之间共享已解码插图缓存。
+ *
+ * 线程安全，内部使用带总内存开销上限（48 MB）的 `NSCache` 缓存位图，
+ * 避免翻页或重新排版时重复解码相同尺寸与主题处理的插图。
+ */
 public final class EBookDecodedImages: Sendable {
+    /**
+     * @brief 创建一个空的解码插图共享缓存实例。
+     */
     public init() {}
 
+    /**
+     * @brief 描述单次插图解码请求的参数。
+     */
     public struct Request: Sendable {
+        /// @brief 目标插图在出版物中的资源引用。
         let reference: EBookReference
+        /// @brief 解码缩略图允许的最大像素边长。
         let maxSize: Int
+        /// @brief 是否将近白背景像素转为透明（常用于暖色纸张主题）。
         let removesWhite: Bool
     }
 
-    // NSCache supports lookup, insertion and eviction from different threads.
+    /**
+     * @brief 封装底层 `NSCache` 存储以在多并发上下文中共享解码图像。
+     *
+     * @note `NSCache` 本身支持跨线程的查找、插入与自动淘汰。
+     */
     private final class Storage: @unchecked Sendable {
+        /// @brief 按请求键缓存的 `CGImage` 表。
         let images = NSCache<NSString, CGImage>()
 
+        /**
+         * @brief 初始化缓存并设置 48 MB 的总内存开销上限。
+         */
         init() {
             images.totalCostLimit = 48 * 1024 * 1024
         }
     }
 
+    /// @brief 底层线程安全缓存容器。
     private let storage = Storage()
 
+    /**
+     * @brief 获取或按需解码请求指定的插图位图。
+     *
+     * 若缓存中已命中则直接返回；否则从出版物解码并按需执行白底透明化处理，
+     * 在当前任务未被取消时写入缓存。
+     *
+     * @param request 插图解码请求（包含资源引用、目标尺寸上限及是否去白底）。
+     * @param package 提供原始图像数据的出版物对象。
+     * @return 解码后的 `CGImage`；若资源不可读或解码失败则返回 `nil`。
+     */
     public func image(_ request: Request, in package: any LayoutPublication) -> CGImage? {
         let key = "\(request.reference.path):\(request.maxSize):\(request.removesWhite)" as NSString
         if let cached = storage.images.object(forKey: key) { return cached }
@@ -43,26 +81,56 @@ public final class EBookDecodedImages: Sendable {
     }
 }
 
-/// Retains the incoming column of each section so jumps and sequential turns agree.
+/**
+ * @brief 记录各章节在双栏分页模式下的衔接起始栏位，确保跳转与顺序翻页的页面对齐一致。
+ *
+ * 当章节跨栏衔接或前置独立插图并入上一章尾页时，通过按排版配置缓存各章开篇栏位与插图宿主章，
+ * 避免直接跳转至中间章节时与从头翻页产生的分页边界产生偏差。
+ */
 public final class EBookChapterOpenings: Sendable {
+    /**
+     * @brief 创建一个空的章节衔接起始栏位缓存实例。
+     */
     public init() {}
 
+    /**
+     * @brief 描述某章节在上一章尾页中承接开篇内容的栏位信息。
+     */
     public struct Opening: Sendable {
+        /// @brief 承载该章开篇内容的宿主章节脊柱（spine）索引。
         public let host: Int
+        /// @brief 宿主页面中分配给该章开篇内容的栏位矩形区域。
         public let frame: CGRect
     }
 
+    /**
+     * @brief 按标准化排版配置维护的章节衔接计算进度与缓存表。
+     */
     private struct Entries: Sendable {
+        /// @brief 归一化后的排版配置键（已清除翻页特效差异）。
         let configuration: EBookLayout.Configuration
         // Background page counting can fill the prefix independently of resumed reading.
+        /// @brief 从书籍开头顺序推进时已计算完成的最后一个章节脊柱索引。
         var lastSection = -1
+        /// @brief 从恢复阅读左页边界推进时已计算完成的最后一个章节脊柱索引。
         var lastResumedSection: Int?
+        /// @brief 章节脊柱索引到其开篇承接栏位的映射。
         var openings: [Int: Opening] = [:]
+        /// @brief 独立插图章节脊柱索引到其宿主章节脊柱索引的映射。
         var illustrationHosts: [Int: Int] = [:]
     }
 
+    /// @brief 受自旋锁保护的配置缓存队列（最多保留最近 2 份配置）。
     private let entries = OSAllocatedUnfairLock(initialState: [Entries]())
 
+    /**
+     * @brief 计算或查询指定章节在双栏流式排版中承接自上一章尾页的开篇栏位。
+     *
+     * @param chapter 待查询的目标章节。
+     * @param package 支持跨章续排的出版物对象。
+     * @param configuration 当前排版配置。
+     * @return 若该章节需承接在上一章的剩余栏位中开篇，则返回对应的 `Opening`；否则返回 `nil`。
+     */
     public func opening(for chapter: EBookChapter, in package: any ChapterFlowPublication,
                  configuration: EBookLayout.Configuration) -> Opening? {
         guard configuration.columnCount == 2, chapter.spineIndex > 0 else { return nil }
@@ -111,6 +179,13 @@ public final class EBookChapterOpenings: Sendable {
         }
     }
 
+    /**
+     * @brief 查询将指定独立插图章节吸纳到尾页的宿主章节脊柱索引。
+     *
+     * @param section 独立插图章节的脊柱索引。
+     * @param configuration 当前排版配置。
+     * @return 宿主章节的脊柱索引；若尚未吸纳或不存在宿主则返回 `nil`。
+     */
     public func illustrationHost(for section: Int, configuration: EBookLayout.Configuration) -> Int? {
         var normalized = configuration
         normalized.appearance.pageTurnEffect = nil
@@ -120,19 +195,55 @@ public final class EBookChapterOpenings: Sendable {
     }
 }
 
-/// All public geometry is in points from the top left of the page.
+/**
+ * @brief 电子书单章排版结果与交互/渲染核心对象。
+ *
+ * 负责将章节内容排版为分页或连续滚动页面，支持横排/竖排及混排、表格分页与行内表格、
+ * 浮动插图与跨栏插图、数学公式、注音（Ruby）、纵中横（Tate-chu-yoko）及固定版式（Fixed Layout / SVG）。
+ * 同时提供坐标命中测试、选区与高亮几何计算、无障碍朗读块构建以及 Core Graphics 绘制能力。
+ *
+ * @note 所有公开几何坐标均以逻辑点（pt）为单位，原点位于页面左上角，Y 轴向下递增。
+ */
 public final class EBookLayout {
+    /**
+     * @brief 描述单章排版所需的视口、外观、分栏与锚点配置。
+     */
     public struct Configuration: Equatable, Sendable {
+        /**
+         * @brief 指定某一章节中强行开启新页的源文本起始偏移锚点。
+         */
         public struct PageStart: Equatable, Sendable {
+            /**
+             * @brief 创建一个强制分页起始锚点。
+             *
+             * @param section 目标章节的脊柱索引。
+             * @param offset 章节逻辑文本中的 UTF-16 起始偏移。
+             */
             public init(section: Int, offset: Int) {
                 self.section = section
                 self.offset = offset
             }
 
+            /// @brief 目标章节的脊柱索引。
             public var section: Int
+            /// @brief 强制从新页开始的源文本 UTF-16 偏移。
             public var offset: Int
         }
 
+        /**
+         * @brief 创建一个章节排版配置。
+         *
+         * @param viewport 目标视口逻辑尺寸。
+         * @param appearance 排版外观设置（字号、主题、页边距、栏数、分页/滚动模式等）。
+         * @param fixedMagnification 固定版式在预设缩放基础上的附加放大倍率，默认为 `1`。
+         * @param fixedScale 可选的固定版式绝对缩放比例，设置后会覆盖预设倍率。
+         * @param fixedDocumentViewport 可选的固定版式文档参考视口尺寸。
+         * @param singleColumnInPortrait 竖屏（宽小于高）时是否强制降级为单栏，默认为 `false`。
+         * @param pageStart 可选的强制新页起始锚点。
+         * @param leftPageSection 双栏模式下强制作为左页起点的章节脊柱索引（禁止并入上一章尾页）。
+         * @param fixedAnchorPaths 按章节脊柱索引映射的固定版式额外图形锚点元素路径集合。
+         * @param focusedRegion 可选的固定版式归一化局部聚焦区域。
+         */
         public init(viewport: CGSize, appearance: LayoutAppearance, fixedMagnification: CGFloat = 1,
                     fixedScale: CGFloat? = nil, fixedDocumentViewport: CGSize? = nil,
                     singleColumnInPortrait: Bool = false, pageStart: PageStart? = nil,
@@ -149,21 +260,38 @@ public final class EBookLayout {
             self.focusedRegion = focusedRegion
         }
 
+        /// @brief 排版目标视口的逻辑尺寸。
         public var viewport: CGSize
+        /// @brief 排版外观与阅读样式配置。
         public var appearance: LayoutAppearance
+        /// @brief 固定版式在预设缩放比例之上的附加放大倍率。
         public var fixedMagnification: CGFloat
+        /// @brief 固定版式的显式绝对缩放比例；为 `nil` 时按预设缩放与放大倍率计算。
         public var fixedScale: CGFloat?
+        /// @brief 固定版式文档解析视口尺寸；为 `nil` 时沿用 `viewport`。
         public var fixedDocumentViewport: CGSize?
+        /// @brief 竖屏时是否强制使用单栏布局。
         public var singleColumnInPortrait: Bool
+        /// @brief 可选的强制分页起点锚点。
         public var pageStart: PageStart?
+        /// @brief 双栏模式下强制从左页开始、不可衔接至上一章尾页的章节脊柱索引。
         public var leftPageSection: Int?
+        /// @brief 固定版式各章节中需要额外记录几何边界的锚点元素路径集合。
         public var fixedAnchorPaths: [Int: Set<[Int]>]
+        /// @brief 可选的固定版式归一化聚焦区域矩形（范围 `0...1`）。
         public var focusedRegion: CGRect?
 
+        /**
+         * @brief 判断指定章节是否允许衔接并入上一章节的最后一页。
+         *
+         * @param section 待判断章节的脊柱索引。
+         * @return 若不在双栏模式或该章未被指定为强制左页起点，则返回 `true`。
+         */
         public func canJoinPreviousPage(_ section: Int) -> Bool {
             columnCount != 2 || section != leftPageSection
         }
 
+        /// @brief 根据页边距偏好与视口短边上限（13%）计算出的实际页边距（逻辑点）。
         fileprivate var margin: CGFloat {
             let preferred: CGFloat = switch appearance.margins {
             case .narrow: 18
@@ -173,10 +301,12 @@ public final class EBookLayout {
             return min(preferred, min(viewport.width, viewport.height) * 0.13)
         }
 
+        /// @brief 结合竖屏单栏策略后实际生效的分栏模式设置。
         public var columns: LayoutAppearance.Columns {
             singleColumnInPortrait && viewport.width < viewport.height ? .single : appearance.columns
         }
 
+        /// @brief 当前配置下实际生成的栏数（1 或 2）。
         public var columnCount: Int {
             guard appearance.flow == .paginated else { return 1 }
             switch columns {
@@ -187,15 +317,30 @@ public final class EBookLayout {
         }
     }
 
-    /// Maps Core Text indices in a substring or inline formatting context to the chapter's layout indices.
+    /**
+     * @brief 将子串或行内格式化上下文中的 Core Text 局部索引映射回章节排版索引的投影表。
+     */
     struct InlineProjection {
+        /**
+         * @brief 单个连续的局部索引范围到原始排版索引范围的对应区间。
+         */
         struct Span {
+            /// @brief 局部 Core Text 字符串中的 UTF-16 范围。
             let local: Range<Int>
+            /// @brief 章节排版属性字符串中对应的原始 UTF-16 范围。
             let original: Range<Int>
         }
 
+        /// @brief 按索引单调有序排列的投影区间列表。
         let spans: [Span]
 
+        /**
+         * @brief 将局部 Core Text 字符索引映射为原始排版字符串索引。
+         *
+         * @param index 局部字符串中的 UTF-16 索引。
+         * @param affinity 边界亲和方向（向前或向后）。
+         * @return 对应的原始排版索引；若落在不可映射的占位符区间内则返回 `nil`。
+         */
         func originalIndex(at index: Int, affinity: TextAffinity) -> Int? {
             let start = EBookLayout.lowerBound(spans.count) { spans[$0].local.upperBound >= index }
             for span in spans.dropFirst(start).prefix(2) {
@@ -205,6 +350,13 @@ public final class EBookLayout {
             return nil
         }
 
+        /**
+         * @brief 将原始排版字符串索引映射为局部 Core Text 字符索引。
+         *
+         * @param index 原始排版字符串中的 UTF-16 索引。
+         * @param affinity 边界亲和方向（向前或向后）。
+         * @return 对应的局部索引；若不存在对应区间则返回 `nil`。
+         */
         func localIndex(at index: Int, affinity: TextAffinity) -> Int? {
             let start = EBookLayout.lowerBound(spans.count) { spans[$0].original.upperBound >= index }
             for span in spans.dropFirst(start).prefix(2) {
@@ -214,6 +366,12 @@ public final class EBookLayout {
             return nil
         }
 
+        /**
+         * @brief 将局部字符范围映射为覆盖的原始排版索引范围。
+         *
+         * @param range 局部字符串中的 UTF-16 范围。
+         * @return 合并后的原始排版索引范围；若无重叠则返回 `nil`。
+         */
         func originalRange(for range: Range<Int>) -> Range<Int>? {
             let start = EBookLayout.lowerBound(spans.count) { spans[$0].local.upperBound > range.lowerBound }
             var first: Int?
@@ -230,25 +388,55 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 表示单行排版文本的几何边界、基线位置与 Core Text 行对象。
+     */
     public struct Line {
+        /// @brief 该行在栏坐标系下的外接排版边界矩形。
         public let bounds: CGRect
+        /// @brief 该行基线起点在栏坐标系下的位置。
         public let baseline: CGPoint
+        /// @brief 该行所覆盖的章节排版字符串 UTF-16 范围。
         public let layoutRange: Range<Int>
+        /// @brief 该行的书写方向模式（横排、竖排右至左或竖排左至右）。
         public let mode: EBookWritingMode
+        /// @brief 底层 Core Text 排版行对象。
         fileprivate let line: CTLine
+        /// @brief 标记该行是否属于浮动图注（用于在主文本流隐藏图注时仍允许命中与选区）。
         fileprivate var isFloatingCaption = false
+        /// @brief 可选的行内局部索引到章节排版索引的投影映射。
         var projection: InlineProjection? = nil
 
+        /**
+         * @brief 将章节排版索引转换为该 `CTLine` 内部的局部字符索引。
+         *
+         * @param index 章节排版字符串索引。
+         * @param affinity 边界亲和方向，默认为 `.after`。
+         * @return 局部字符串索引；无投影时直接返回 `index`，无法映射时返回 `nil`。
+         */
         fileprivate func stringIndex(_ index: Int, affinity: TextAffinity = .after) -> Int? {
             guard let projection else { return index }
             return projection.localIndex(at: index, affinity: affinity)
         }
 
+        /**
+         * @brief 计算章节排版索引在该行内沿书写方向上的坐标偏移。
+         *
+         * @param index 章节排版字符串索引。
+         * @param affinity 边界亲和方向，默认为 `.after`。
+         * @return 沿行方向的偏移量（逻辑点）；索引不可映射时返回 `nil`。
+         */
         fileprivate func inlineOffset(at index: Int, affinity: TextAffinity = .after) -> CGFloat? {
             guard let raw = stringIndex(index, affinity: affinity) else { return nil }
             return CTLineGetOffsetForStringIndex(line, raw, nil)
         }
 
+        /**
+         * @brief 获取给定 `CTRun` 对应的章节排版字符串范围。
+         *
+         * @param run 该行内的字形游程对象。
+         * @return 章节排版字符串中的 UTF-16 范围；若为不可映射的内联占位游程则返回 `nil`。
+         */
         fileprivate func originalRange(of run: CTRun) -> Range<Int>? {
             let raw = CTRunGetStringRange(run)
             let range = raw.location..<(raw.location + raw.length)
@@ -256,95 +444,199 @@ public final class EBookLayout {
             return projection.originalRange(for: range)
         }
 
+        /**
+         * @brief 返回按指定偏移量平移后的行副本。
+         *
+         * @param x X 轴平移量。
+         * @param y Y 轴平移量。
+         * @return 边界与基线均平移后的新 `Line` 实例。
+         */
         func translated(x: CGFloat, y: CGFloat) -> Line {
             Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: CGPoint(x: baseline.x + x, y: baseline.y + y),
                  layoutRange: layoutRange, mode: mode, line: line, isFloatingCaption: isFloatingCaption, projection: projection)
         }
     }
 
+    /**
+     * @brief 表示页面中的一个文本栏位或固定版式文本层。
+     */
     public struct Column {
+        /// @brief 栏位在其局部坐标系下的可见边界矩形。
         public let bounds: CGRect
+        /// @brief 栏位内包含的排版行列表。
         public let lines: [Line]
+        /// @brief 可选的 Core Text 帧对象；存在时可直接整帧绘制。
         fileprivate let frame: CTFrame?
+        /// @brief 栏位局部坐标系到页面（或固定版式画布）坐标系的仿射变换。
         fileprivate var transform: CGAffineTransform = .identity
+        /// @brief 可选的页面空间矩形裁切区域。
         fileprivate var clipInPage: CGRect?
+        /// @brief 可选的页面空间矢量路径裁切区域（如 SVG `clipPath`）。
         fileprivate var clipPathInPage: CGPath?
+        /// @brief 可选的固定版式路径弯曲文本变形器（如 SVG `textPath`）。
         fileprivate var warp: EBookFixedPage.TextWarp?
+        /// @brief 弯曲文本对应的页面空间单元轮廓路径，用于快速命中过滤。
         fileprivate var warpedCell: CGPath?
+        /// @brief 该栏位在固定版式图层树中的地址路径。
         fileprivate var fixedLayerAddress: [Int]?
+        /// @brief 标记该栏位是否源自 SVG 定位文本图层。
         fileprivate var isSVGText = false
+        /// @brief 若栏位位于 SVG 容器内，记录该容器在图层树中的地址前缀。
         fileprivate var svgContainerAddress: [Int]?
 
+        /**
+         * @brief 判断页面坐标点是否通过该栏位的所有矩形、路径与弯曲轮廓裁切约束。
+         *
+         * @param pagePoint 页面或固定版式画布坐标系下的测试点。
+         * @return 若点未被任何裁切区域排除则返回 `true`。
+         */
         fileprivate func admits(_ pagePoint: CGPoint) -> Bool {
             clipInPage?.contains(pagePoint) != false && clipPathInPage?.contains(pagePoint) != false
                 && warpedCell?.contains(pagePoint) != false
         }
     }
 
+    /**
+     * @brief 表示章节排版生成的单个页面及其包含的文本栏、插图、表格与续页信息。
+     */
     public struct Page {
+        /// @brief 页面的逻辑画布尺寸。
         public let size: CGSize
+        /// @brief 页面包含的文本栏与文本层列表。
         public var columns: [Column]
+        /// @brief 页面覆盖的章节排版字符串 UTF-16 范围。
         public var layoutRange: Range<Int>
+        /// @brief 页面中排版放置的浮动插图列表。
         public var floatingImages: [FloatingImage] = []
+        /// @brief 页面中跨越全栏宽度的插图列表。
         public var spanningImages: [SpanningImage] = []
+        /// @brief 纯图页（如封面或整页扫描插图）的图像放置信息。
         fileprivate var image: ImagePlacement?
+        /// @brief 固定版式（XHTML/SVG）页面的绘制上下文信息。
         fileprivate var fixedDrawing: FixedDrawing?
+        /// @brief 独立表格页的表格分片信息；非独立表格页为 `nil`。
         public var table: TablePage?
+        /// @brief 随正文排布在当前页内的行内表格列表。
         public var inlineTables: [TablePage] = []
+        /// @brief 吸纳自下一独立插图章节并绘制在当前页剩余栏位中的插图。
         fileprivate var followingIllustration: FollowingIllustration?
+        /// @brief 承接在当前页剩余栏位中的下一章节开篇续排信息。
         public var continuation: Continuation?
+        /// @brief 若跨栏插图的图注未在当前页排完，记录该图注在排版字符串中的结束偏移。
         fileprivate var continuedCaption: Int?
     }
 
+    /**
+     * @brief 描述承接在当前章尾页剩余栏位中的下一章续排结果。
+     */
     public struct Continuation {
+        /// @brief 下一章节的完整排版实例（其首页即绘制在 `frame` 栏位内）。
         public let layout: EBookLayout
+        /// @brief 当前页面中分配给下一章首页的栏位矩形。
         public let frame: CGRect
+        /// @brief 是否为双栏流式阅读中的常规章节开篇衔接（而非独立插图后的段落衔接）。
         public var isChapterOpening = false
     }
 
+    /**
+     * @brief 标识流式排版中插图原始尺寸的测量状态。
+     */
     public enum ImageDimensions: Equatable, Sendable {
-        case pending, unavailable, measured(CGSize)
+        /// @brief 尚未完成异步尺寸测量，排版阶段暂以占位或样式声明尺寸估算。
+        case pending
+        /// @brief 图像资源缺失或无法解码测量。
+        case unavailable
+        /// @brief 已成功测得图像的固有逻辑尺寸。
+        case measured(CGSize)
     }
 
+    /**
+     * @brief 描述单页中展示的表格分片及其可滚动视口几何。
+     */
     public struct TablePage {
+        /// @brief 当前页显示的表格分片。
         public let fragment: EBookTableLayout.Fragment
+        /// @brief 完整表格排版结果（用于全表预览）。
         public let whole: EBookTableLayout.Fragment
+        /// @brief 表格在页面坐标系中的可见框矩形。
         public let frame: CGRect
+        /// @brief 表格分片宽度超出可见框宽度（允许 0.5 pt 误差），需要横向滚动。
         public var needsHorizontalScroll: Bool { fragment.width > frame.width + 0.5 }
+        /// @brief 表格分片高度超出可见框高度（允许 0.5 pt 误差），需要纵向滚动。
         public var needsVerticalScroll: Bool { fragment.height > frame.height + 0.5 }
+        /// @brief 表格在任一方向上是否需要滚动查看。
         public var needsScroll: Bool { needsHorizontalScroll || needsVerticalScroll }
+        /// @brief 主滚动轴上的最大可滚动偏移量（逻辑点）。
         public var maximumScrollOffset: CGFloat {
             max(0, needsVerticalScroll ? fragment.height - frame.height : fragment.width - frame.width)
         }
 
+        /**
+         * @brief 从表格局部可见矩形中提取主滚动轴上的当前滚动偏移。
+         *
+         * @param visible 表格内容坐标系下的当前可见区域。
+         * @return 纵向滚动时返回 `visible.minY`，否则返回 `visible.minX`。
+         */
         public func contentOffset(_ visible: CGRect) -> CGFloat {
             needsVerticalScroll ? visible.minY : visible.minX
         }
 
+        /**
+         * @brief 将标量滚动偏移转换为二维位移向量。
+         *
+         * @param offset 主滚动轴上的偏移量。
+         * @return 对应主滚动轴的 `CGPoint` 位移。
+         */
         public func displacement(_ offset: CGFloat) -> CGPoint {
             needsVerticalScroll ? CGPoint(x: 0, y: offset) : CGPoint(x: offset, y: 0)
         }
     }
 
+    /**
+     * @brief 封装固定版式页面的绘制模型、缩放映射及文本层索引。
+     */
     fileprivate struct FixedDrawing {
+        /// @brief 解析并排布后的固定版式页面模型。
         let page: EBookFixedPage
+        /// @brief 固定版式纸张在页面画布坐标系下的放置矩形。
         let rect: CGRect
+        /// @brief 固定版式文档坐标到页面画布坐标的等比缩放因子。
         let scale: CGFloat
+        /// @brief 图层树地址到对应排版 `Column` 的映射表，供绘制回调按图层顺序渲染文本。
         let textLayers: [[Int]: Column]
 
+        /// @brief 将固定版式作者坐标系变换到页面画布坐标系的仿射变换矩阵。
         var transform: CGAffineTransform {
             CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
         }
     }
 
+    /**
+     * @brief 描述页面坐标点命中文本或注音后的逻辑位置结果。
+     */
     public struct Hit {
+        /// @brief 命中的章节逻辑文本 UTF-16 偏移（命中注音时为其基准文本起始偏移）。
         public let logicalOffset: Int
+        /// @brief 对应的原始文档源码节点位置。
         public let source: EBookPoint
+        /// @brief 光标在字符边界处的亲和方向（前侧或后侧）。
         public let affinity: TextAffinity
+        /// @brief 标识本次命中是否落在注音（Ruby）文本上。
         public var isRuby = false
     }
 
+    /**
+     * @brief 描述需叠加绘制在页面文本上的高亮或下划线标注。
+     */
     public struct Highlight: Equatable {
+        /**
+         * @brief 创建一个文本高亮标注描述。
+         *
+         * @param markID 可选的批注/书签唯一标识。
+         * @param range 章节逻辑文本中的 UTF-16 范围。
+         * @param color 标注颜色主题。
+         * @param style 可选的装饰样式（如填充或下划线），为 `nil` 时按默认填充处理。
+         */
         public init(markID: String?, range: Range<Int>, color: LayoutDecoration.Color,
                     style: LayoutDecoration.Style? = nil) {
             self.markID = markID
@@ -353,61 +645,127 @@ public final class EBookLayout {
             self.style = style
         }
 
+        /// @brief 可选的标注唯一标识符。
         public let markID: String?
+        /// @brief 标注覆盖的章节逻辑文本 UTF-16 范围。
         public let range: Range<Int>
+        /// @brief 标注使用的语义配色。
         public let color: LayoutDecoration.Color
+        /// @brief 可选的标注绘制样式。
         public var style: LayoutDecoration.Style?
     }
 
+    /**
+     * @brief 描述文本选区起止端点处的选择游标竖条与拖拽圆点几何。
+     */
     public struct SelectionCaret {
+        /// @brief 选区端点游标条的矩形区域。
         public let bar: CGRect
+        /// @brief 游标拖拽手柄圆点的中心坐标。
         public let knob: CGPoint
 
+        /**
+         * @brief 返回按指定原点偏移平移后的选区游标副本。
+         *
+         * @param origin 平移偏移量。
+         * @return 平移后的 `SelectionCaret`。
+         */
         public func translated(by origin: CGPoint) -> Self {
             Self(bar: bar.offsetBy(dx: origin.x, dy: origin.y), knob: CGPoint(x: knob.x + origin.x, y: knob.y + origin.y))
         }
     }
 
+    /**
+     * @brief 表示嵌入在正文或表格中的数学公式及其排版度量。
+     */
     public struct EmbeddedFormula: Identifiable {
+        /**
+         * @brief 数学公式的底层绘制方式。
+         */
         enum Drawing {
+            /// @brief 使用原生矢量数学排版引擎绘制。
             case math(EBookMathLayout)
+            /// @brief 回退使用出版物附带的公式位图/矢量图像资源绘制。
             case image(EBookReference)
         }
 
+        /// @brief 章节中解析出的原始公式元数据。
         public let formula: EBookFormula
+        /// @brief 公式占位符在排版属性字符串中的 UTF-16 偏移。
         public var layoutOffset: Int
+        /// @brief 公式的具体渲染载体（矢量数学布局或回退图像）。
         let drawing: Drawing
+        /// @brief 公式在原始 1:1 比例下的排版宽度。
         public let width: CGFloat
+        /// @brief 公式基线以上的升部高度（原始比例）。
         public let ascent: CGFloat
+        /// @brief 公式基线以下的降部深度（原始比例）。
         public let descent: CGFloat
+        /// @brief 为适配当前栏宽/栏高而施加的页面缩小比例（取值 `(0, 1]`）。
         public let pageScale: CGFloat
 
+        /// @brief 以公式在章节逻辑文本中的起始偏移作为稳定唯一标识。
         public var id: Int { formula.range.lowerBound }
+        /// @brief 公式在原始 1:1 比例下的整体尺寸（宽 × (升部 + 降部)）。
         public var size: CGSize { CGSize(width: width, height: ascent + descent) }
+        /// @brief 指示该公式因页面空间受限而被缩小，支持用户点开放大查看。
         public var canExpand: Bool { pageScale < 0.999 }
     }
 
+    /**
+     * @brief 单个公式在排版行内的具体放置矩形。
+     */
     private struct FormulaPlacement {
+        /// @brief 对应的嵌入公式模型。
         let item: EmbeddedFormula
+        /// @brief 公式在栏坐标系下缩放后的绘制与命中矩形。
         let rect: CGRect
     }
 
+    /**
+     * @brief 单个插图资源及其在页面中的目标绘制矩形。
+     */
     fileprivate struct ImagePlacement {
+        /// @brief 插图资源引用。
         let reference: EBookReference
+        /// @brief 插图绘制矩形。
         let rect: CGRect
     }
 
+    /**
+     * @brief 吸纳自下一独立插图章节、并置于当前章尾页的插图记录。
+     */
     fileprivate struct FollowingIllustration {
+        /// @brief 来源独立插图章节的脊柱索引。
         let section: Int
+        /// @brief 插图在当前页中的放置信息。
         let placement: ImagePlacement
+        /// @brief 插图的替代文本说明。
         let description: String
+        /// @brief 可选的无障碍语音朗读标签。
         let speech: ImageSpeech?
     }
 
+    /**
+     * @brief 图像的无障碍朗读标签与对应文档元素路径。
+     */
     fileprivate struct ImageSpeech {
+        /// @brief 图像元素在章节 DOM 树中的节点路径。
         let path: [Int]
+        /// @brief 经空白折叠整理后的朗读标签文本。
         let label: String
 
+        /**
+         * @brief 根据 HTML/ARIA 属性与 CSS 可见性提取作者声明的图像无障碍朗读信息。
+         *
+         * 若元素的 `role` 为 `presentation`/`none`，或其自身/任意祖先声明了 `aria-hidden="true"`、
+         * `display: none`，或自身声明了 `visibility: hidden`，则返回 `nil`。
+         *
+         * @param element 目标图像元素。
+         * @param chapter 元素所属章节。
+         * @param css 可选的章节 CSS 样式表。
+         * @return 有效的 `ImageSpeech`；若该图像不应对辅读技术暴露则返回 `nil`。
+         */
         static func authored(for element: EBookChapter.Element, in chapter: EBookChapter, css: EBookCSS? = nil) -> Self? {
             let role = element.attributes["role"]?.split(whereSeparator: \.isWhitespace).first
             guard role != "presentation", role != "none" else { return nil }
@@ -425,11 +783,22 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 用于全屏插图灯箱预览的图像句柄，支持异步按需解码高分辨率图像。
+     */
     public struct ImagePreview: Sendable {
+        /// @brief 插图在出版物中的资源引用。
         public let reference: EBookReference
+        /// @brief 插图的替代文本或无障碍说明。
         public let description: String
+        /// @brief 提供图像原始数据的出版物引用。
         fileprivate let package: any LayoutPublication
 
+        /**
+         * @brief 在并发执行器上异步解码并返回高分辨率预览位图（最大边长 4096 像素）。
+         *
+         * @return 解码或渲染后的 `CGImage`；失败时返回 `nil`。
+         */
         @concurrent public func load() async -> CGImage? {
             if package.isSVGImage(reference) {
                 return EBookSVGImages(publication: package).preview(reference)
@@ -438,6 +807,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 将位图中的近白色像素（阈值 ≥ 250/255）替换为全透明，以便与暖色纸张底色融合。
+     *
+     * @param image 原始位图。
+     * @return 处理后的透明背景位图；若未发现近白像素、任务被取消或上下文创建失败则返回原图。
+     */
     public nonisolated static func withTransparentWhiteBackground(_ image: CGImage) -> CGImage {
         let width = image.width
         let height = image.height
@@ -467,52 +842,115 @@ public final class EBookLayout {
         return removedWhite ? bitmap.makeImage() ?? image : image
     }
 
+    /**
+     * @brief 描述页面中允许正文环绕排布的浮动插图及其排斥框。
+     */
     public struct FloatingImage {
+        /// @brief 浮动插图锚点在排版字符串中的 UTF-16 偏移。
         public let layoutOffset: Int
+        /// @brief 插图在出版物中的资源引用。
         public let reference: EBookReference
+        /// @brief 插图自身的绘制矩形（页面坐标系）。
         public let rect: CGRect
+        /// @brief 含外边距的文本环绕排斥区域矩形。
         public let exclusion: CGRect
+        /// @brief 插图或外层锚点携带的可选超链接目标。
         public let link: EBookChapter.Link?
+        /// @brief 可选的无障碍语音朗读标签。
         fileprivate let speech: ImageSpeech?
     }
 
+    /**
+     * @brief 描述横跨整个页面内容宽度的跨栏插图。
+     */
     public struct SpanningImage {
+        /// @brief 跨栏插图锚点在排版字符串中的 UTF-16 偏移。
         public let layoutOffset: Int
+        /// @brief 插图在出版物中的资源引用。
         public let reference: EBookReference
+        /// @brief 插图在页面坐标系下的绘制矩形。
         public let rect: CGRect
+        /// @brief 插图或外层锚点携带的可选超链接目标。
         public let link: EBookChapter.Link?
+        /// @brief 可选的无障碍语音朗读标签。
         fileprivate let speech: ImageSpeech?
     }
 
+    /**
+     * @brief 单个注音（Ruby）在排版行旁的具体定位与缩放信息。
+     */
     private struct RubyPlacement {
+        /// @brief 注音分组模型（含基准范围与 `CTLine`）。
         let group: EBookTypography.Ruby
+        /// @brief 注音文本绘制基线起点。
         let baseline: CGPoint
+        /// @brief 注音文本的外接边界矩形（用于绘制与命中测试）。
         let bounds: CGRect
+        /// @brief 为适应基准字宽而施加的压缩缩放因子（范围 `[0.55, 1]`）。
         let scale: CGFloat
     }
 
+    /**
+     * @brief 竖排中的纵中横（Tate-chu-yoko）组合文本放置信息。
+     */
     private struct CombinedPlacement {
+        /// @brief 排版文本中的纵中横标记项。
         let item: EBookLayoutText.CombinedMark
+        /// @brief 组合文本在竖排行内占据的方框区域。
         let rect: CGRect
 
+        /// @brief 纵中横文本绘制基线起点。
         var baseline: CGPoint { CGPoint(x: rect.midX + item.group.origin.x, y: rect.midY + item.group.origin.y) }
+
+        /**
+         * @brief 将组合行内的水平偏移映射为栏坐标系下的 X 坐标。
+         *
+         * @param offset 组合 `CTLine` 内的横向偏移量。
+         * @return 缩放并平移后的 X 坐标。
+         */
         func x(at offset: CGFloat) -> CGFloat { baseline.x + offset * item.group.scale.width }
     }
 
+    /// @brief 本次排版对应的电子书章节模型。
     public let chapter: EBookChapter
+    /// @brief 本次排版使用的配置参数。
     public let configuration: Configuration
+    /// @brief 章节解析后的主导书写模式（横排或竖排）。
     public let writingMode: EBookWritingMode
+    /// @brief 排版生成的全部页面数组。
     public let pages: [Page]
+    /// @brief 包含独立表格分片的页面索引列表（用于加速偏移量到页码的查找）。
     private let tablePageIndices: [Int]
+    /// @brief 各插图资源引用对应的尺寸测量状态表。
     public let imageDimensions: [EBookReference: ImageDimensions]
+    /// @brief 若本章承接在上一章尾页的剩余栏位中开篇，记录该开篇栏位矩形。
     public let openingLeaf: CGRect?
+    /// @brief 是否启用双栏流式阅读的跨章衔接续排。
     private let continuesChapters: Bool
+    /// @brief 经样式、占位符与索引映射构建后的章节排版文本对象。
     private let text: EBookLayoutText
+    /// @brief 所属电子书出版物对象。
     private let package: any LayoutPublication
+    /// @brief 跨布局共享的解码位图缓存。
     private let imageCache: EBookDecodedImages
+    /// @brief SVG 矢量插图解析与渲染管理器。
     private let svgImages: EBookSVGImages
+    /// @brief 固定版式或纯图页的作者原始画布尺寸；流式章节为 `nil`。
     private let fixedAuthorSize: CGSize?
 
+    /**
+     * @brief 为指定章节创建排版实例。
+     *
+     * 当 `continuesChapters` 为 `true` 且出版物支持跨章续排时，会自动向 `chapterOpenings`
+     * 查询本章是否需要承接在上一章尾页的剩余栏位中开篇。
+     *
+     * @param package 章节所属的出版物对象。
+     * @param chapter 待排版的章节模型。
+     * @param configuration 排版视口、外观与分栏配置。
+     * @param imageDimensions 预先测得的插图尺寸表，默认为空字典。
+     * @param continuesChapters 是否启用跨章尾页续排，默认为 `false`。
+     * @throws PublicationReadError 当视口无效、超过排版行数限制或资源读取失败时抛出。
+     */
     public convenience init(package: any LayoutPublication, chapter: EBookChapter, configuration: Configuration,
                      imageDimensions: [EBookReference: ImageDimensions] = [:], continuesChapters: Bool = false) throws {
         var opening: CGRect?
@@ -523,6 +961,16 @@ public final class EBookLayout {
                       previous: nil, openingLeaf: opening, continuesChapters: continuesChapters)
     }
 
+    /**
+     * @brief 构建分页模式下的章节排版，并自动处理独立插图宿主衔接与双栏跨章续排。
+     *
+     * @param package 章节所属的出版物对象。
+     * @param chapter 待排版的章节模型。
+     * @param configuration 排版配置。
+     * @param imageDimensions 已知插图尺寸表。
+     * @return 构建完成的 `EBookLayout` 实例。
+     * @throws PublicationReadError 排版或读取资源出错时抛出。
+     */
     public static func paginatedSection(package: any LayoutPublication, chapter: EBookChapter,
                                  configuration: Configuration, imageDimensions: [EBookReference: ImageDimensions]) throws -> EBookLayout {
         let continuesChapters = package is any ChapterFlowPublication && configuration.columnCount == 2 && !chapter.isFixedPage
@@ -534,6 +982,18 @@ public final class EBookLayout {
                                     imageDimensions: imageDimensions, continuesChapters: continuesChapters)
     }
 
+    /**
+     * @brief 内部主初始化器，支持复用前一次排版结果中未受插图尺寸变更影响的前缀页面。
+     *
+     * @param package 章节所属出版物对象。
+     * @param chapter 待排版章节模型。
+     * @param configuration 排版配置。
+     * @param imageDimensions 插图尺寸表。
+     * @param previous 可选的旧版排版实例，用于增量重排时复用前缀页面与缓存。
+     * @param openingLeaf 可选的承接开篇栏位矩形。
+     * @param continuesChapters 是否允许在本章尾页继续承接下一章开篇。
+     * @throws PublicationReadError 视口尺寸非法、任务取消或资源超限时抛出。
+     */
     fileprivate init(package: any LayoutPublication, chapter: EBookChapter, configuration: Configuration,
                      imageDimensions: [EBookReference: ImageDimensions], previous: EBookLayout?,
                      openingLeaf: CGRect? = nil, continuesChapters: Bool = false) throws {
@@ -663,6 +1123,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 收集流式章节中所有需要预先测量尺寸的非公式插图引用（按文档顺序去重）。
+     *
+     * @param chapter 目标章节模型。
+     * @return 去重后的插图资源引用列表；固定版式章节返回空数组。
+     */
     public static func reflowImages(in chapter: EBookChapter) -> [EBookReference] {
         guard !chapter.isFixedPage else { return [] }
         var references: Set<EBookReference> = []
@@ -672,6 +1138,14 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 批量测量指定插图列表的固有尺寸，并在每次迭代检查任务取消状态。
+     *
+     * @param references 待测量的插图资源引用列表。
+     * @param package 提供图像数据的出版物对象。
+     * @return 插图引用到 `ImageDimensions` 测量结果的字典。
+     * @throws CancellationError 当前并发任务被取消时抛出。
+     */
     public static func measureImages(_ references: [EBookReference], in package: any LayoutPublication) throws -> [EBookReference: ImageDimensions] {
         var result: [EBookReference: ImageDimensions] = [:]
         for reference in references {
@@ -683,6 +1157,13 @@ public final class EBookLayout {
         return result
     }
 
+    /**
+     * @brief 使用新测得的插图尺寸增量重排当前章节，并复用受影响位置之前的页面。
+     *
+     * @param dimensions 新增或更新的插图尺寸映射表。
+     * @return 若尺寸有变化则返回重新排版后的新 `EBookLayout`，否则直接返回 `self`。
+     * @throws PublicationReadError 重新排版失败或任务取消时抛出。
+     */
     public func updatingImageDimensions(_ dimensions: [EBookReference: ImageDimensions]) throws -> EBookLayout {
         let updated = imageDimensions.merging(dimensions, uniquingKeysWith: { _, measured in measured })
         guard updated != imageDimensions else { return self }
@@ -691,6 +1172,15 @@ public final class EBookLayout {
                                     continuesChapters: continuesChapters)
     }
 
+    /**
+     * @brief 找出在首个尺寸发生变化的插图之前、可直接复用的前缀页面列表。
+     *
+     * 回溯至包含该插图（或其所属 `figure` / 正交横排块）的段落起点，确保前缀页面与新排版文本偏移完全一致。
+     *
+     * @param dimensions 更新后的插图尺寸表。
+     * @param updatedText 使用新尺寸构建的排版文本对象。
+     * @return 可安全复用的旧前缀页面数组。
+     */
     private func pagesBeforeImageChanges(in dimensions: [EBookReference: ImageDimensions], updatedText: EBookLayoutText) -> [Page] {
         var firstImage = chapter.text.length
         for element in chapter.elements {
@@ -714,11 +1204,25 @@ public final class EBookLayout {
         return Array(prefix)
     }
 
+    /**
+     * @brief 查找指定位置选择器（如片段 ID 或 CFI 选择器）所在的页码索引。
+     *
+     * @param selector 章节内的逻辑位置选择器字符串。
+     * @return 对应页面的零基索引；选择器无法解析时返回 `nil`。
+     */
     public func pageIndex(forSelector selector: String) -> Int? {
         guard let range = chapter.logicalRange(for: selector) else { return nil }
         return pageIndex(forLogicalOffset: range.lowerBound)
     }
 
+    /**
+     * @brief 查找章节逻辑文本中指定 UTF-16 偏移量所在的页码索引。
+     *
+     * 优先检查独立表格分片页，再通过二分查找定位到正文页。
+     *
+     * @param offset 章节逻辑文本中的 UTF-16 偏移量（范围 `0...chapter.text.length`）。
+     * @return 对应页面的零基索引；偏移越界或页面列表为空时返回 `nil`。
+     */
     public func pageIndex(forLogicalOffset offset: Int) -> Int? {
         guard (0...chapter.text.length).contains(offset), !pages.isEmpty else { return nil }
         let target = text.layoutOffset(forSource: offset, affinity: .after)
@@ -733,26 +1237,57 @@ public final class EBookLayout {
         return min(index, pages.count - 1)
     }
 
+    /**
+     * @brief 返回指定页面上各有效逻辑页片（单页或双栏中的左右栏）中心点的归一化 X 坐标（范围 `0...1`）。
+     *
+     * @param index 页面零基索引。
+     * @param includesContinuation 是否将承接在当前页的下一章续排栏位计入有效页片，默认为 `true`。
+     * @return 各页片中心 X 坐标占页宽比例的数组。
+     */
     public func positionPageCenters(onPage index: Int, includesContinuation: Bool = true) -> [CGFloat] {
         positionLeaves(onPage: index, includesContinuation: includesContinuation).map(\.center)
     }
 
+    /// @brief 若本章尾页吸纳了下一章的独立插图，返回该插图章节的脊柱索引。
     public var followingIllustrationSection: Int? { pages.last?.followingIllustration?.section }
 
+    /// @brief 若本章尾页承接了下一章的开篇续排，返回对应的 `Continuation` 信息。
     public var followingContinuation: Continuation? { pages.last?.continuation }
 
+    /**
+     * @brief 描述可用于书签角标定位与范围判定的单个逻辑页片（单页或双栏中的一栏）。
+     */
     public struct BookmarkLeaf: Hashable {
+        /// @brief 该页片内容所属章节的脊柱索引。
         public let section: Int
+        /// @brief 该页片覆盖的逻辑文本起始 UTF-16 偏移。
         public let start: Int
+        /// @brief 该页片覆盖的逻辑文本结束 UTF-16 偏移。
         public let end: Int
+        /// @brief 该页片在页面坐标系下的右边缘 X 坐标（用于放置书签标记）。
         public let right: CGFloat
     }
 
+    /**
+     * @brief 计算指定书签页片的右边缘在给定视口裁切矩形内的局部 X 坐标。
+     *
+     * @param leaf 目标书签页片。
+     * @param crop 页面坐标系下的当前可见裁切矩形。
+     * @return 若页片右边缘可见，返回其相对于 `crop.minX` 的 X 坐标；否则返回 `nil`。
+     */
     public func bookmarkEdge(for leaf: BookmarkLeaf, in crop: CGRect) -> CGFloat? {
         guard leaf.right > crop.minX, leaf.right <= crop.maxX + configuration.margin + 1 else { return nil }
         return min(leaf.right, crop.maxX) - crop.minX
     }
 
+    /**
+     * @brief 枚举指定页面上用于书签匹配与绘制的逻辑页片列表。
+     *
+     * 在双栏模式下会分别拆出左右栏对应的逻辑范围或吸纳的独立插图章节，排除下一章续排栏位。
+     *
+     * @param index 页面零基索引。
+     * @return 该页对应的 `BookmarkLeaf` 数组。
+     */
     public func bookmarkLeaves(onPage index: Int) -> [BookmarkLeaf] {
         let page = pages[index]
         let range = logicalRange(onPage: index) ?? 0..<0
@@ -776,6 +1311,7 @@ public final class EBookLayout {
         }
     }
 
+    /// @brief 若本章尾页吸纳了后续独立插图，返回该插图在尾页各逻辑页片中的零基序号。
     public var followingIllustrationLeafNumber: Int? {
         guard let page = pages.last, let image = page.followingIllustration else { return nil }
         return positionPageCenters(onPage: pages.count - 1).lastIndex { center in
@@ -783,6 +1319,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算指定页面中实际包含内容的逻辑页片（双栏时逐栏检测文本、插图或续排）及其首行排版偏移。
+     *
+     * @param index 页面零基索引。
+     * @param includesContinuation 是否计入续排栏位，默认为 `true`。
+     * @return 每项包含页片中心归一化 X 坐标与可选首行排版起始偏移的元组数组。
+     */
     private func positionLeaves(onPage index: Int, includesContinuation: Bool = true) -> [(center: CGFloat, firstLine: Int?)] {
         let page = pages[index]
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
@@ -802,6 +1345,13 @@ public final class EBookLayout {
         return leaves.isEmpty ? [(0.5, nil)] : leaves
     }
 
+    /**
+     * @brief 生成用于全书阅读进度计算与页码统计的章节分页摘要。
+     *
+     * @param titles 本章节内提取的目录标题锚点列表，默认为空。
+     * @param includesContinuation 是否在页片计数中包含尾页的下一章续排栏位，默认为 `true`。
+     * @return 包含各页结束偏移、页片范围、次栏起点及表格映射的 `LayoutProgress.ChapterPages`。
+     */
     public func progressPages(titles: [LayoutProgress.ChapterTitle] = [], includesContinuation: Bool = true) -> LayoutProgress.ChapterPages {
         func sourceBoundary(_ part: Int) -> Int {
             Self.lowerBound(chapter.text.length + 1) {
@@ -826,12 +1376,24 @@ public final class EBookLayout {
                      pageLeaves: leaves, secondLeafStarts: secondStarts, tables: tables, titles: titles)
     }
 
+    /**
+     * @brief 获取指定页面起始文本位置对应的持久化位置选择器。
+     *
+     * @param index 页面零基索引。
+     * @return 章节选择器字符串；页码越界时返回 `nil`。
+     */
     public func startSelector(onPage index: Int) -> String? {
         guard pages.indices.contains(index) else { return nil }
         let start = logicalRange(onPage: index)?.lowerBound ?? 0
         return chapter.selector(for: start..<start)
     }
 
+    /**
+     * @brief 提取指定页面当前可见的正文纯文本（不含无障碍附加说明）。
+     *
+     * @param index 页面零基索引。
+     * @return 该页的可见文本字符串；页码无效时返回空字符串。
+     */
     public func visibleText(onPage index: Int) -> String {
         guard let range = logicalRange(onPage: index) else { return "" }
         if let table = pages[index].table {
@@ -852,6 +1414,12 @@ public final class EBookLayout {
         return (chapter.text.string as NSString).substring(with: NSRange(range))
     }
 
+    /**
+     * @brief 提取指定页面用于屏幕阅读器的完整朗读文本（融合注音读法、图片替代文本与表格单元格标题）。
+     *
+     * @param index 页面零基索引。
+     * @return 适合辅读技术朗读的纯文本字符串；页码无效时返回空字符串。
+     */
     public func accessibilityText(onPage index: Int) -> String {
         guard pages.indices.contains(index) else { return "" }
         let source = chapter.text.string as NSString
@@ -889,33 +1457,62 @@ public final class EBookLayout {
         return text.accessibleText(in: pages[index].layoutRange, source: source)
     }
 
+    /**
+     * @brief 描述无障碍元素关联的可激活超链接及其触发方式。
+     */
     public struct AccessibilityLink {
+        /**
+         * @brief 链接激活时采用的语义触发类型。
+         */
         public enum Activation {
+            /// @brief 文本链接，附带对应的文本命中位置信息。
             case text(Hit)
+            /// @brief 图形或插图链接。
             case graphic
         }
 
+        /// @brief 超链接指向的目标地址或文档锚点。
         public let destination: EBookChapter.Link
+        /// @brief 链接的激活方式（文本命中或图形激活）。
         public let activation: Activation
+        /// @brief 固定版式页面中链接的归一化参考点；流式页面通常为 `nil`。
         public let point: LayoutPagePoint?
     }
 
+    /**
+     * @brief 描述页面中面向屏幕阅读器与键盘导航暴露的单个无障碍语义块。
+     */
     public struct AccessibilityBlock: Identifiable {
+        /**
+         * @brief 无障碍块的稳定唯一标识，区分文本段、图像、吸纳插图与表格单元格。
+         */
         public enum ID: Hashable {
+            /// @brief 文本段落或链接/公式片段，以章节逻辑起始偏移作为标识。
             case text(Int)
+            /// @brief 正文或固定版式中的图像元素，以 DOM 节点路径作为标识。
             case image([Int])
+            /// @brief 尾页吸纳的后续独立插图，以来源章节脊柱索引作为标识。
             case followingIllustration(Int)
+            /// @brief 表格单元格或其内部的链接/公式片段。
             case cell(table: Range<Int>, path: [Int], start: Int? = nil)
         }
 
+        /// @brief 无障碍块的稳定唯一标识。
         public let id: ID
+        /// @brief 该块对应的章节逻辑文本 UTF-16 范围。
         public let source: Range<Int>
+        /// @brief 供屏幕阅读器朗读的标签文本。
         public let label: String
+        /// @brief 该块在页面坐标系下与可见视口求交后的外接矩形。
         public let frame: CGRect
+        /// @brief 若该块是 HTML 标题（`h1`–`h6`），记录标题级别 `1...6`；否则为 `nil`。
         public let headingLevel: Int?
+        /// @brief 若该块为可点击链接，携带对应的无障碍链接激活信息。
         public var link: AccessibilityLink?
+        /// @brief 若该块代表嵌入式数学公式，携带对应的 `EmbeddedFormula`。
         public var formula: EmbeddedFormula?
 
+        /// @brief 指示该无障碍块是否表示图像元素。
         public var isImage: Bool {
             switch id {
             case .image, .followingIllustration: true
@@ -924,6 +1521,16 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 构建指定页面在给定可见视口内所有按阅读顺序排列的无障碍语义块。
+     *
+     * 支持固定版式图层、流式正文、行内表格、插图、超链接、标题级别及数学公式。
+     * 独立表格页需由滚动容器单独调用 `accessibilityTableBlocks(_:origin:viewport:)`，本方法对其返回空数组。
+     *
+     * @param index 页面零基索引。
+     * @param viewport 页面坐标系下的当前可见视口矩形。
+     * @return 按文档阅读顺序排列的 `AccessibilityBlock` 数组。
+     */
     public func accessibilityBlocks(onPage index: Int, in viewport: CGRect) -> [AccessibilityBlock] {
         guard let visible = logicalRange(onPage: index) else { return [] }
         let page = pages[index]
@@ -1014,6 +1621,13 @@ public final class EBookLayout {
         return blocks
     }
 
+    /**
+     * @brief 按超链接与嵌入式公式边界将一段逻辑文本拆分为无障碍朗读子片段。
+     *
+     * @param source 待拆分的章节逻辑文本范围。
+     * @param links 与该范围重叠的链接元素列表。
+     * @return 拆分后的子范围、所属链接目标及嵌入式公式组成的元组数组。
+     */
     private func accessibilityTextRuns(in source: Range<Int>, links: [EBookChapter.Element])
         -> [(range: Range<Int>, destination: EBookChapter.Link?, formula: EmbeddedFormula?)] {
         let enclosing = links.filter { $0.range.overlaps(source) }
@@ -1042,6 +1656,17 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 为文本范围对应的超链接构建无障碍链接激活描述。
+     *
+     * 优先通过对可见矩形中心点做命中测试获取精确 `Hit`，若字形禁用指针事件则回退构造起始偏移处的 `Hit`。
+     *
+     * @param destination 超链接目标。
+     * @param range 链接覆盖的章节逻辑文本范围。
+     * @param frames 链接在当前视口内的可见矩形列表。
+     * @param index 页面零基索引。
+     * @return 构建成功的 `AccessibilityLink`，无法解析源码位置时返回 `nil`。
+     */
     private func accessibilityLink(to destination: EBookChapter.Link, in range: Range<Int>, frames: [CGRect],
                                    onPage index: Int) -> AccessibilityLink? {
         for frame in frames {
@@ -1059,6 +1684,13 @@ public final class EBookLayout {
         return .init(destination: destination, activation: .text(hit), point: point)
     }
 
+    /**
+     * @brief 收集流式页面中所有带无障碍标签的图像（浮动图、跨栏图、行内图、图片替代文本、纯图页及吸纳插图）。
+     *
+     * @param page 目标页面模型。
+     * @param viewport 页面坐标系下的可见视口矩形。
+     * @return 按排版偏移有序排列的图像无障碍块数组。
+     */
     private func accessibilityReflowImages(on page: Page, in viewport: CGRect) -> [AccessibilityBlock] {
         var images: [(offset: Int, block: AccessibilityBlock)] = []
         func add(_ speech: ImageSpeech?, at offset: Int, frame: CGRect, label: String? = nil,
@@ -1117,6 +1749,16 @@ public final class EBookLayout {
         return images.enumerated().sorted { ($0.element.offset, $0.offset) < ($1.element.offset, $1.offset) }.map(\.element.block)
     }
 
+    /**
+     * @brief 为指定表格分片中的非重复表头单元格生成无障碍语义块。
+     *
+     * 自动将行列标题前缀拼接至单元格朗读文本，并在单元格内包含链接或公式时进一步拆分可交互子块。
+     *
+     * @param fragment 目标表格分片。
+     * @param origin 表格分片在目标坐标系中的原点偏移（独立表格滚动视图传 `.zero`，行内表格传 `table.frame.origin`）。
+     * @param viewport 可选的可见裁切视口矩形。
+     * @return 表格单元格的无障碍块数组。
+     */
     public func accessibilityTableBlocks(_ fragment: EBookTableLayout.Fragment, origin: CGPoint = .zero,
                                   viewport: CGRect? = nil) -> [AccessibilityBlock] {
         let links = chapter.links(overlapping: fragment.source)
@@ -1172,6 +1814,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 返回指定页面覆盖的章节逻辑文本 UTF-16 范围。
+     *
+     * @param index 页面零基索引。
+     * @return 逻辑文本范围；页码越界时返回 `nil`。
+     */
     public func logicalRange(onPage index: Int) -> Range<Int>? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -1184,6 +1832,15 @@ public final class EBookLayout {
         return start..<end
     }
 
+    /**
+     * @brief 计算指定页面在连续滚动模式下应占用的有效内容矩形。
+     *
+     * 对固定版式去除居中留白以紧凑拼接纸张；对流式章节的最后一页按实际排版内容裁剪末尾空白。
+     *
+     * @param index 页面零基索引。
+     * @param mode 当前连续滚动所遵循的书写方向模式。
+     * @return 页面局部坐标系下的裁剪后内容帧矩形。
+     */
     public func continuousFrame(onPage index: Int, mode: EBookWritingMode) -> CGRect {
         let page = pages[index]
         let sheet = CGRect(origin: .zero, size: page.size)
@@ -1221,6 +1878,14 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算固定版式归一化坐标点在连续滚动页面内的主轴前缘偏移。
+     *
+     * @param point 归一化固定版式页面点。
+     * @param index 页面零基索引。
+     * @param mode 连续滚动书写模式。
+     * @return 距连续滚动页起始边的距离；非固定版式页返回 `nil`。
+     */
     public func continuousLeadingOffset(forFixedPoint point: LayoutPagePoint, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
         guard let paper = fixedPageBounds(onPage: index) else { return nil }
         let frame = continuousFrame(onPage: index, mode: mode)
@@ -1231,18 +1896,42 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算逻辑文本偏移在连续滚动页面内沿阅读主轴的前缘偏移。
+     *
+     * @param offset 章节逻辑文本 UTF-16 偏移。
+     * @param index 页面零基索引。
+     * @param mode 连续滚动书写模式。
+     * @return 距连续滚动页起始边的距离；位于页首或无有效锚点矩形时返回 `nil`。
+     */
     public func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
         guard let range = logicalRange(onPage: index), offset > range.lowerBound,
               let target = readingAnchorRects(at: offset, onPage: index).first else { return nil }
         return continuousLeadingOffset(of: target, onPage: index, mode: mode)
     }
 
+    /**
+     * @brief 计算注音搜索命中项在连续滚动页面内沿阅读主轴的前缘偏移。
+     *
+     * @param match 注音搜索命中描述。
+     * @param index 页面零基索引。
+     * @param mode 连续滚动书写模式。
+     * @return 距连续滚动页起始边的距离；该页无对应注音命中矩形时返回 `nil`。
+     */
     public func continuousLeadingOffset(forRubyMatch match: EBookChapter.RubySearchMatch, onPage index: Int,
                                  mode: EBookWritingMode) -> CGFloat? {
         guard let target = searchTargetRects(.ruby(match), onPage: index).first else { return nil }
         return continuousLeadingOffset(of: target, onPage: index, mode: mode)
     }
 
+    /**
+     * @brief 将目标矩形的阅读方向前缘转换为相对于连续滚动帧起点的距离。
+     *
+     * @param target 页面坐标系下的目标矩形。
+     * @param index 页面零基索引。
+     * @param mode 连续滚动书写模式。
+     * @return 沿主滚动轴的前缘距离。
+     */
     private func continuousLeadingOffset(of target: CGRect, onPage index: Int, mode: EBookWritingMode) -> CGFloat {
         let frame = continuousFrame(onPage: index, mode: mode)
         switch mode {
@@ -1252,24 +1941,63 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 检测指定阅读锚点在给定可见视口区域内是否可见。
+     *
+     * @param offset 章节逻辑文本 UTF-16 偏移。
+     * @param index 页面零基索引。
+     * @param visible 页面坐标系下的当前可见区域。
+     * @param tableOffset 若目标页为可滚动独立表格页，传入其当前表格滚动偏移。
+     * @return 若可见返回 `true`，被裁切/遮挡返回 `false`；若该偏移在页面上无对应锚点几何则返回 `nil`。
+     */
     public func readingAnchorVisibility(at offset: Int, onPage index: Int, in visible: CGRect,
                                  tableOffset: CGFloat? = nil) -> Bool? {
         exposed(readingAnchorRects(at: offset, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
     }
 
+    /**
+     * @brief 判断指定逻辑偏移在给定页面上是否存在可定位的视觉锚点矩形。
+     *
+     * @param offset 章节逻辑文本 UTF-16 偏移。
+     * @param index 页面零基索引。
+     * @return 存在至少一个可见锚点几何时返回 `true`。
+     */
     public func hasReadingAnchor(at offset: Int, onPage index: Int) -> Bool {
         !readingAnchorRects(at: offset, onPage: index).isEmpty
     }
 
+    /**
+     * @brief 检测指定搜索命中目标（正文或注音）在给定可见区域内是否可见。
+     *
+     * @param target 搜索命中目标。
+     * @param index 页面零基索引。
+     * @param visible 页面坐标系下的当前可见区域。
+     * @param tableOffset 可选的独立表格当前滚动偏移。
+     * @return 可见返回 `true`，不可见返回 `false`；页面上无匹配几何时返回 `nil`。
+     */
     public func searchTargetVisibility(_ target: EBookChapter.SearchTarget, onPage index: Int, in visible: CGRect,
                                 tableOffset: CGFloat? = nil) -> Bool? {
         exposed(searchTargetRects(target, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
     }
 
+    /**
+     * @brief 判断指定搜索命中目标是否在给定页面上具有可展示的几何区域。
+     *
+     * @param target 搜索命中目标。
+     * @param index 页面零基索引。
+     * @return 存在有效几何区域时返回 `true`。
+     */
     public func hasSearchTarget(_ target: EBookChapter.SearchTarget, onPage index: Int) -> Bool {
         !searchTargetRects(target, onPage: index).isEmpty
     }
 
+    /**
+     * @brief 计算搜索命中目标在页面坐标系下的所有包围矩形。
+     *
+     * @param target 正文范围或注音搜索目标。
+     * @param index 页面零基索引。
+     * @return 页面坐标系下的命中矩形数组（表格页已偏移至 `table.frame` 原点）。
+     */
     private func searchTargetRects(_ target: EBookChapter.SearchTarget, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index) else { return [] }
         let table = pages[index].table
@@ -1291,6 +2019,15 @@ public final class EBookLayout {
         return rectangles.map { $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY) }
     }
 
+    /**
+     * @brief 判断一组目标矩形中是否存在至少一个与当前可见区域（含表格滚动视口）相交。
+     *
+     * @param rectangles 待检测的目标矩形列表。
+     * @param index 页面零基索引。
+     * @param visible 页面坐标系下的可见区域。
+     * @param tableOffset 可选的独立表格滚动偏移。
+     * @return 有相交返回 `true`，无相交返回 `false`；目标矩形列表为空返回 `nil`。
+     */
     private func exposed(_ rectangles: [CGRect], onPage index: Int, in visible: CGRect, tableOffset: CGFloat?) -> Bool? {
         guard !rectangles.isEmpty else { return nil }
         guard !visible.isEmpty else { return false }
@@ -1303,6 +2040,13 @@ public final class EBookLayout {
         return rectangles.contains { !$0.intersection(exposure).isEmpty }
     }
 
+    /**
+     * @brief 解析指定逻辑偏移在页面上对应的视觉锚点矩形列表（支持插图、字符簇、图片替代文本及固定版式省略号）。
+     *
+     * @param offset 章节逻辑文本 UTF-16 偏移。
+     * @param index 页面零基索引。
+     * @return 页面坐标系下的锚点矩形数组。
+     */
     private func readingAnchorRects(at offset: Int, onPage index: Int) -> [CGRect] {
         guard let range = logicalRange(onPage: index), (range.lowerBound...range.upperBound).contains(offset) else { return [] }
         let page = pages[index]
@@ -1357,12 +2101,28 @@ public final class EBookLayout {
         return rectangles
     }
 
+    /**
+     * @brief 获取固定版式页面中被 `text-overflow: ellipsis` 截断的源码范围所对应的省略号绘制区域。
+     *
+     * @param sourceRange 章节逻辑文本范围。
+     * @param drawing 固定版式绘制上下文。
+     * @return 变换并裁切到纸张区域内的省略号矩形数组。
+     */
     private func fixedEllipsisRects(for sourceRange: Range<Int>, drawing: FixedDrawing) -> [CGRect] {
         drawing.page.ellipsisBounds(for: text.inclusiveLayoutRange(sourceRange)).map {
             $0.applying(drawing.transform).intersection(drawing.rect)
         }.filter { !$0.isEmpty }
     }
 
+    /**
+     * @brief 快速查找指定页面在可见矩形内首个暴露出来的正文逻辑文本起始偏移。
+     *
+     * 当行沿书写方向被裁切、存在路径裁切或弯曲文本时，会自动退回精确字符级的 `firstVisibleTextOffset(onPage:in:tableOffset:)`。
+     *
+     * @param index 页面零基索引。
+     * @param rect 页面坐标系下的可见视口矩形。
+     * @return 首个可见逻辑文本偏移；无可见文本行时返回 `nil`。
+     */
     public func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
@@ -1392,6 +2152,14 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 按组合字符簇粒度精确查找指定页面（含独立表格与固定版式）在可见区域内首个非空白可见字符的逻辑偏移。
+     *
+     * @param index 页面零基索引。
+     * @param rect 页面坐标系下的可见视口矩形。
+     * @param tableOffset 独立表格页的当前滚动偏移；非表格页传 `nil`。
+     * @return 最小的可见非空白字符逻辑偏移；无可见字符时返回 `nil`。
+     */
     public func firstVisibleTextOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat?) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
@@ -1439,6 +2207,16 @@ public final class EBookLayout {
         return first
     }
 
+    /**
+     * @brief 计算连续滚动模式下用于保存与恢复阅读进度的页面可见锚点逻辑偏移。
+     *
+     * 优先返回首个可见文本偏移；若可见区域内仅有插图或固定版式媒体，则回退为该页起始逻辑偏移。
+     *
+     * @param index 页面零基索引。
+     * @param rect 页面坐标系下的可见视口矩形。
+     * @param tableOffset 可选的独立表格滚动偏移。
+     * @return 可用于进度同步的逻辑文本偏移；该页与可见区域无内容交集时返回 `nil`。
+     */
     public func continuousAnchorOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat? = nil) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
@@ -1452,6 +2230,15 @@ public final class EBookLayout {
         return hasVisibleMedia ? logicalRange(onPage: index)?.lowerBound ?? 0 : nil
     }
 
+    /**
+     * @brief 对页面坐标系下的点击或指针位置执行文本、公式与注音命中测试。
+     *
+     * 自动避开浮动/跨栏插图区域，处理固定版式图层叠放顺序、SVG 指针容器与路径弯曲文本的逆变换。
+     *
+     * @param point 页面坐标系下的测试点。
+     * @param index 页面零基索引。
+     * @return 命中结果 `Hit`；未命中任何可选文本、公式或注音时返回 `nil`。
+     */
     public func hit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard chapter.text.length > 0, pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -1493,6 +2280,15 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 根据沿行书写方向的局部坐标计算该行内命中的章节排版偏移与边界亲和方向。
+     *
+     * 会剔除投影行内不可见对象占位符（如内联盒子）所占据的空白区域。
+     *
+     * @param coordinate 相对于行基线的沿行方向坐标。
+     * @param line 目标排版行。
+     * @return 排版字符串偏移及可选强制亲和方向；未命中有效正文字符时返回 `nil`。
+     */
     private func layoutHit(at coordinate: CGFloat, on line: Line) -> (offset: Int, affinity: TextAffinity?)? {
         let candidate = CTLineGetStringIndexForPosition(line.line, CGPoint(x: coordinate, y: 0))
         guard candidate != kCFNotFound else { return nil }
@@ -1519,6 +2315,13 @@ public final class EBookLayout {
         return projection.originalIndex(at: candidate, affinity: .before).map { ($0, .before) }
     }
 
+    /**
+     * @brief 对指定排版行中的纵中横组合文本或常规正文执行坐标命中测试。
+     *
+     * @param point 栏局部坐标系下的测试点。
+     * @param line 目标排版行。
+     * @return 对应的 `Hit` 结果；命中图片替代文本或隐藏图注时返回 `nil`。
+     */
     private func textHit(at point: CGPoint, on line: Line) -> Hit? {
         if let placement = combinedPlacements(on: line).first(where: { $0.rect.contains(point) }) {
             let group = placement.item.group
@@ -1548,16 +2351,37 @@ public final class EBookLayout {
         return Hit(logicalOffset: logical, source: point, affinity: affinity)
     }
 
+    /**
+     * @brief 在独立表格页的表格局部坐标系下执行文本与注音命中测试。
+     *
+     * @param point 独立表格内容坐标系下的测试点。
+     * @param index 页面零基索引。
+     * @return 命中结果 `Hit`；未命中任何单元格内文本时返回 `nil`。
+     */
     public func tableHit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard let cell = tableCell(at: point, onPage: index) else { return nil }
         return tableHit(at: point, in: cell)
     }
 
+    /**
+     * @brief 在指定表格分片的局部坐标系下执行文本与注音命中测试。
+     *
+     * @param point 表格分片坐标系下的测试点。
+     * @param fragment 目标表格分片。
+     * @return 命中结果 `Hit`；未命中时返回 `nil`。
+     */
     public func tableHit(at point: CGPoint, in fragment: EBookTableLayout.Fragment) -> Hit? {
         guard let cell = fragment.cells.first(where: { $0.rect.contains(point) }) else { return nil }
         return tableHit(at: point, in: cell)
     }
 
+    /**
+     * @brief 在单个已排布表格单元格内执行注音与正文命中测试。
+     *
+     * @param point 表格分片坐标系下的测试点。
+     * @param cell 目标单元格。
+     * @return 命中结果 `Hit`；未命中时返回 `nil`。
+     */
     private func tableHit(at point: CGPoint, in cell: EBookTableLayout.PlacedCell) -> Hit? {
         for line in cell.lines where line.bounds.insetBy(dx: -1, dy: -1).contains(point) {
             if let hit = rubyHit(at: point, on: line) ?? textHit(at: point, on: line) { return hit }
@@ -1565,6 +2389,14 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 定位指定坐标点精确覆盖的源文本组合字符簇（或完整公式）逻辑范围。
+     *
+     * @param point 页面坐标系（或 `inTableFragment` 为 `true` 时的表格内容坐标系）下的测试点。
+     * @param index 页面零基索引。
+     * @param inTableFragment 是否在独立表格分片坐标系下测试，默认为 `false`。
+     * @return 包含该点的字符簇或公式逻辑范围；未精确落在字形选区框内或命中注音时返回 `nil`。
+     */
     public func sourceCharacter(at point: CGPoint, onPage index: Int, inTableFragment: Bool = false) -> Range<Int>? {
         let result = inTableFragment ? tableHit(at: point, onPage: index) : hit(at: point, onPage: index)
         guard let hit = result, !hit.isRuby else { return nil }
@@ -1580,6 +2412,13 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 检测指定坐标点是否命中该行上的任一注音（Ruby）标注。
+     *
+     * @param point 栏局部坐标系下的测试点。
+     * @param line 目标排版行。
+     * @return 命中注音时返回 `isRuby == true` 的 `Hit`；否则返回 `nil`。
+     */
     private func rubyHit(at point: CGPoint, on line: Line) -> Hit? {
         for note in rubyPlacements(on: line) where note.bounds.contains(point) {
             let along = line.mode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
@@ -1591,12 +2430,25 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 查找独立表格页中覆盖指定表格局部坐标点的单元格。
+     *
+     * @param point 独立表格内容坐标系下的坐标点。
+     * @param index 页面零基索引。
+     * @return 命中的已排布单元格；非表格页或未命中时返回 `nil`。
+     */
     public func tableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
         guard pages.indices.contains(index) else { return nil }
         return pages[index].table?.fragment.cells.first { $0.rect.contains(point) }
     }
 
-    /// Dedicated tables receive points in their scroll content coordinates. Inline tables use page coordinates.
+    /**
+     * @brief 查找指定坐标点命中的完整表格预览模型（支持独立表格页与行内表格）。
+     *
+     * @param point 独立表格页使用其滚动内容坐标系，行内表格使用页面坐标系。
+     * @param index 页面零基索引。
+     * @return 完整表格的 `EBookTableLayout.Fragment`；未命中表格时返回 `nil`。
+     */
     public func tablePreview(at point: CGPoint, onPage index: Int) -> EBookTableLayout.Fragment? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -1607,6 +2459,13 @@ public final class EBookLayout {
         return page.inlineTables.first { $0.frame.contains(point) }?.whole
     }
 
+    /**
+     * @brief 查找页面内行内表格中覆盖指定页面坐标点的单元格。
+     *
+     * @param point 页面坐标系下的坐标点。
+     * @param index 页面零基索引。
+     * @return 命中的行内表格单元格；未命中时返回 `nil`。
+     */
     public func inlineTableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
         guard pages.indices.contains(index),
               let table = pages[index].inlineTables.first(where: { $0.frame.contains(point) }) else { return nil }
@@ -1614,6 +2473,12 @@ public final class EBookLayout {
         return table.fragment.cells.first { $0.rect.contains(local) }
     }
 
+    /**
+     * @brief 拼接表格单元格的关联表头与单元格无障碍朗读文本。
+     *
+     * @param cell 目标表格单元格。
+     * @return 以逗号分隔表头与正文内容的完整可读文本。
+     */
     public func tableCellText(_ cell: EBookTableLayout.PlacedCell) -> String {
         let string = chapter.text.string as NSString
         let text = cell.lines.map { line in
@@ -1622,16 +2487,38 @@ public final class EBookLayout {
         return (cell.headings + [text]).filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
+    /**
+     * @brief 在独立表格页的内容坐标系下查找命中的嵌入式数学公式。
+     *
+     * @param point 独立表格内容坐标系下的坐标点。
+     * @param index 页面零基索引。
+     * @return 命中的 `EmbeddedFormula`；未命中时返回 `nil`。
+     */
     public func tableFormula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index), let table = pages[index].table else { return nil }
         return tableFormula(at: point, in: table.fragment)
     }
 
+    /**
+     * @brief 在指定表格分片的局部坐标系下查找命中的嵌入式数学公式。
+     *
+     * @param point 表格分片局部坐标系下的坐标点。
+     * @param table 目标表格分片。
+     * @return 命中的 `EmbeddedFormula`；未命中时返回 `nil`。
+     */
     public func tableFormula(at point: CGPoint, in table: EBookTableLayout.Fragment) -> EmbeddedFormula? {
         guard let cell = table.cells.first(where: { $0.rect.contains(point) }) else { return nil }
         return cell.lines.lazy.flatMap(formulaPlacements).first { $0.rect.contains(point) }?.item
     }
 
+    /**
+     * @brief 计算使指定逻辑偏移或注音搜索命中项尽量居中展示所需的独立表格滚动偏移量。
+     *
+     * @param offset 章节逻辑文本 UTF-16 偏移。
+     * @param index 页面零基索引。
+     * @param rubyMatch 可选的注音搜索命中项，非空时优先按注音位置定位。
+     * @return 钳制在 `[0, table.maximumScrollOffset]` 范围内的滚动偏移；非表格页或无定位矩形时返回 `nil`。
+     */
     public func tableScrollOffset(for offset: Int, onPage index: Int, rubyMatch: EBookChapter.RubySearchMatch? = nil) -> CGFloat? {
         guard pages.indices.contains(index), let table = pages[index].table else { return nil }
         let rectangles = rubyMatch.map { searchTargetRects(.ruby($0), onPage: index) }
@@ -1641,12 +2528,26 @@ public final class EBookLayout {
         return min(max(0, offset), table.maximumScrollOffset)
     }
 
+    /**
+     * @brief 将固定版式或纯图页上的页面坐标点归一化为纸张比例坐标（范围 `0...1`）。
+     *
+     * @param point 页面坐标系下的点。
+     * @param index 页面零基索引。
+     * @return 归一化页面点 `LayoutPagePoint`；非固定版式/纯图页或点落在纸张区域外时返回 `nil`。
+     */
     public func imagePoint(at point: CGPoint, onPage index: Int) -> LayoutPagePoint? {
         guard let rect = fixedPageBounds(onPage: index),
               rect.contains(point) else { return nil }
         return LayoutPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
     }
 
+    /**
+     * @brief 计算固定版式页面在当前可见视口内暴露区域的中心点（归一化纸张坐标）。
+     *
+     * @param index 页面零基索引。
+     * @param visible 页面坐标系下的可见视口矩形。
+     * @return 暴露区域中心对应的 `LayoutPagePoint`；无可见交集时返回 `nil`。
+     */
     public func visibleFixedPoint(onPage index: Int, in visible: CGRect) -> LayoutPagePoint? {
         guard let bounds = fixedPageBounds(onPage: index) else { return nil }
         let exposed = bounds.intersection(visible)
@@ -1654,6 +2555,15 @@ public final class EBookLayout {
         return imagePoint(at: CGPoint(x: exposed.midX, y: exposed.midY), onPage: index)
     }
 
+    /**
+     * @brief 对页面坐标点执行插图命中测试，返回可用于高分辨率灯箱预览的 `ImagePreview`。
+     *
+     * 依次检查尾页吸纳插图、纯图页、浮动图、跨栏图、固定版式图像/背景图层与行内附着图像。
+     *
+     * @param point 页面坐标系下的点击点。
+     * @param index 页面零基索引。
+     * @return 命中的插图预览句柄；未命中插图或被更上层可选文本遮挡时返回 `nil`。
+     */
     public func imagePreview(at point: CGPoint, onPage index: Int) -> ImagePreview? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -1696,12 +2606,29 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 计算将固定版式纸张上的归一化坐标点平移至视口指定位置所需的滚动/平移偏移量。
+     *
+     * @param point 纸张上的归一化目标点。
+     * @param index 页面零基索引。
+     * @param viewport 容器视口尺寸。
+     * @param viewportPoint 希望该点对齐到的视口坐标；为 `nil` 时对齐到视口正中。
+     * @return 钳制后的画布平移偏移量；非固定版式页时返回 `nil`。
+     */
     public func imagePanOffset(for point: LayoutPagePoint, onPage index: Int, viewport: CGSize, at viewportPoint: CGPoint? = nil) -> CGPoint? {
         guard let rect = fixedPageBounds(onPage: index) else { return nil }
         return point.panOffset(in: rect, canvas: pages[index].size, viewport: viewport,
                                                  at: viewportPoint ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2))
     }
 
+    /**
+     * @brief 判断固定版式纸张上的指定归一化坐标点当前是否落在可见矩形内。
+     *
+     * @param point 归一化纸张坐标点（`x, y ∈ [0, 1]`）。
+     * @param index 页面零基索引。
+     * @param visible 页面坐标系下的可见视口矩形。
+     * @return 点位于纸张有效范围内且落在 `visible` 内时返回 `true`。
+     */
     public func showsFixedPoint(_ point: LayoutPagePoint, onPage index: Int, in visible: CGRect) -> Bool {
         guard let rect = fixedPageBounds(onPage: index), !rect.isEmpty, !visible.isEmpty,
               (0...1).contains(point.x), (0...1).contains(point.y) else { return false }
@@ -1710,6 +2637,14 @@ public final class EBookLayout {
         return (visible.minX...visible.maxX).contains(x) && (visible.minY...visible.maxY).contains(y)
     }
 
+    /**
+     * @brief 判断固定版式纸张上的指定归一化区域是否已完整包含在可见矩形内（允许 1 pt 误差）。
+     *
+     * @param region 归一化目标矩形区域。
+     * @param index 页面零基索引。
+     * @param visible 页面坐标系下的可见视口矩形。
+     * @return 整个目标区域均可见时返回 `true`。
+     */
     public func showsFixedRegion(_ region: CGRect, onPage index: Int, in visible: CGRect) -> Bool {
         guard let page = fixedPageBounds(onPage: index), !page.isEmpty, !visible.isEmpty else { return false }
         let target = CGRect(x: page.minX + page.width * region.minX, y: page.minY + page.height * region.minY,
@@ -1717,6 +2652,12 @@ public final class EBookLayout {
         return visible.insetBy(dx: -1, dy: -1).contains(target)
     }
 
+    /**
+     * @brief 将 EPUB/SVG 片段标识（如 `svgView`、`xywh` 媒体片段或 SVG 元素 ID）解析为固定版式归一化区域。
+     *
+     * @param fragment URL 片段字符串。
+     * @return 归一化页面区域矩形；非固定版式页或无法解析时返回 `nil`。
+     */
     public func fixedRegion(for fragment: String) -> CGRect? {
         guard let fixedAuthorSize else { return nil }
         if let id = EBookPageRegion.svgElementID(fragment),
@@ -1727,17 +2668,31 @@ public final class EBookLayout {
         return EBookPageRegion(fragment)?.normalized(in: fixedAuthorSize)
     }
 
+    /// @brief 当启用 `focusedRegion` 聚焦缩放时，返回实际缩放比例相对于基础预设缩放的等效放大倍率。
     public var focusedRegionMagnification: CGFloat? {
         guard configuration.focusedRegion != nil, let fixedAuthorSize,
               let page = fixedPageBounds(onPage: 0) else { return nil }
         return (page.width / fixedAuthorSize.width) / Self.fixedPreset(fixedAuthorSize, configuration: configuration)
     }
 
+    /**
+     * @brief 返回指定固定版式页或纯图页的纸张内容在页面画布坐标系下的外接矩形。
+     *
+     * @param index 页面零基索引。
+     * @return 纸张矩形；流式页面或页码越界时返回 `nil`。
+     */
     public func fixedPageBounds(onPage index: Int) -> CGRect? {
         guard pages.indices.contains(index) else { return nil }
         return pages[index].fixedDrawing?.rect ?? pages[index].image?.rect
     }
 
+    /**
+     * @brief 查找固定版式页面中指定逻辑文本偏移对应的归一化纸张坐标点。
+     *
+     * @param offset 章节逻辑文本 UTF-16 偏移。
+     * @param index 页面零基索引。
+     * @return 对应字符选区框（或省略号框）中心的归一化坐标点；无法定位时返回 `nil`。
+     */
     public func fixedTextPoint(for offset: Int, onPage index: Int) -> LayoutPagePoint? {
         guard pages.indices.contains(index), let drawing = pages[index].fixedDrawing, chapter.text.length > 0 else { return nil }
         let start = scalarBoundary(min(offset, chapter.text.length - 1), affinity: .before)
@@ -1748,12 +2703,25 @@ public final class EBookLayout {
         return imagePoint(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
     }
 
+    /**
+     * @brief 查找固定版式页面中指定图形锚点元素中心的归一化纸张坐标点。
+     *
+     * @param element 章节中的图形元素。
+     * @return 元素边界中心对应的 `LayoutPagePoint`；无对应图形锚点时返回 `nil`。
+     */
     public func fixedGraphicPoint(for element: EBookChapter.Element) -> LayoutPagePoint? {
         guard let drawing = pages.first?.fixedDrawing,
               let rect = drawing.page.graphicAnchors[element.path] else { return nil }
         return LayoutPagePoint(x: rect.midX / drawing.page.size.width, y: rect.midY / drawing.page.size.height)
     }
 
+    /**
+     * @brief 对页面坐标点执行图形/插图超链接命中测试（支持浮动图、跨栏图、行内图、图片替代文本及固定版式图形层）。
+     *
+     * @param point 页面坐标系下的测试点。
+     * @param index 页面零基索引。
+     * @return 命中的超链接目标；未命中或被上层文本命中拦截时返回 `nil`。
+     */
     public func graphicalLink(at point: CGPoint, onPage index: Int) -> EBookChapter.Link? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -1787,7 +2755,15 @@ public final class EBookLayout {
         return layer.link
     }
 
-    /// Keep whole marks in painting order, including those spanning a page break.
+    /**
+     * @brief 筛选出与指定页面文本内容存在重叠的高亮标注列表，并保持原始绘制顺序。
+     *
+     * 跨页标注会保留完整对象以保证绘制语义一致；固定版式页与独立表格页直接返回原列表。
+     *
+     * @param highlights 章节内的全部高亮标注列表。
+     * @param index 页面零基索引。
+     * @return 需要在当前页面参与绘制的 `Highlight` 子集。
+     */
     public func pageHighlights(_ highlights: [Highlight], onPage index: Int) -> [Highlight] {
         guard !highlights.isEmpty, pages.indices.contains(index) else { return [] }
         let page = pages[index]
@@ -1815,6 +2791,15 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算指定章节逻辑文本范围在目标页面上的全部可视化选区矩形（页面坐标系）。
+     *
+     * 自动适配独立表格页、固定版式页（含仿射变换、路径裁切与文字弯曲变形）以及流式正文页。
+     *
+     * @param selection 章节逻辑文本的 UTF-16 范围。
+     * @param index 页面零基索引。
+     * @return 页面坐标系下的非空选区矩形列表。
+     */
     public func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
               selection.upperBound <= chapter.text.length else { return [] }
@@ -1832,6 +2817,14 @@ public final class EBookLayout {
         return selectionRects(for: selection, in: page.columns)
     }
 
+    /**
+     * @brief 为固定版式页面的文本列计算选区原始矩形及其对应的变换、矩形裁切、路径裁切与文字弯曲上下文。
+     *
+     * @param selection 章节逻辑文本 UTF-16 范围。
+     * @param columns 待处理的固定版式文本列数组。
+     * @param drawing 固定版式绘制上下文。
+     * @return 包含每段选区几何及绘制/裁切参数的元组数组。
+     */
     private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing)
         -> [(rect: CGRect, transform: CGAffineTransform, clip: CGRect, pathClip: CGPath?, warp: EBookFixedPage.TextWarp?)] {
         columns.flatMap { column in
@@ -1842,6 +2835,16 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 将固定版式局部选区矩形经变形、仿射变换及矩形/路径裁切后，求取最终页面坐标系外接矩形。
+     *
+     * @param rect 栏局部坐标系下的选区矩形。
+     * @param transform 栏局部坐标到页面坐标的复合仿射变换。
+     * @param clip 页面坐标系下的矩形裁切边界。
+     * @param pathClip 可选的页面坐标系矢量路径裁切区域。
+     * @param warp 可选的路径弯曲文字变形器。
+     * @return 裁切后的外接矩形；若完全不可见则返回空或 `.null` 矩形。
+     */
     private static func clippedFixedBounds(_ rect: CGRect, transform: CGAffineTransform,
                                            clip: CGRect, pathClip: CGPath?, warp: EBookFixedPage.TextWarp? = nil) -> CGRect {
         if let warp {
@@ -1858,16 +2861,39 @@ public final class EBookLayout {
     }
 
     #if os(macOS)
+    /**
+     * @brief 供 macOS 系统查词弹窗（Look Up / Dictionary）使用的带样式词条与基线起点。
+     */
     public struct DictionaryPresentation {
+        /**
+         * @brief 创建一个查词弹窗展示载荷。
+         *
+         * @param string 按页面实际缩放字号、颜色与字距重建后的属性字符串。
+         * @param baseline 词条首字符在页面坐标系下的基线原点。
+         */
         public init(string: NSAttributedString, baseline: CGPoint) {
             self.string = string
             self.baseline = baseline
         }
 
+        /// @brief 与当前渲染外观一致的带格式查询词条属性字符串。
         public let string: NSAttributedString
+        /// @brief 词条在页面坐标系下的绘制基线起点。
         public let baseline: CGPoint
     }
 
+    /**
+     * @brief 为 macOS 系统词典弹窗提取指定横排单词的缩放字体样式与基线位置。
+     *
+     * 仅适用于无旋转、无倾斜、无路径弯曲且等比缩放的水平文本行。
+     *
+     * @param selection 单词对应的章节逻辑文本范围。
+     * @param word 待展示的单词文本（需与排版字符串对应子串一致）。
+     * @param index 页面零基索引。
+     * @param point 触发查词的坐标点（页面坐标系或独立表格内容坐标系）。
+     * @param inTableFragment 是否位于独立表格分片内。
+     * @return 构造好的 `DictionaryPresentation`；不满足条件时返回 `nil`。
+     */
     public func dictionaryPresentation(for selection: Range<Int>, word: String, onPage index: Int,
                                 at point: CGPoint, inTableFragment: Bool) -> DictionaryPresentation? {
         guard pages.indices.contains(index) else { return nil }
@@ -1935,6 +2961,16 @@ public final class EBookLayout {
     }
     #endif
 
+    /**
+     * @brief 计算流式页面中指定逻辑文本偏移处选区起止端点游标（竖条与拖拽圆点）的几何位置。
+     *
+     * 支持横排、竖排以及竖排中的纵中横组合文本；独立表格页与固定版式页返回 `nil`。
+     *
+     * @param offset 章节逻辑文本中的 Unicode 标量边界 UTF-16 偏移。
+     * @param edge 选区端点类型（起始 `.start` 或结束 `.end`）。
+     * @param index 页面零基索引。
+     * @return 对应端点的 `SelectionCaret`；偏移不在该页或无法定位时返回 `nil`。
+     */
     public func selectionCaret(at offset: Int, edge: LayoutSelectionEdge, onPage index: Int) -> SelectionCaret? {
         guard pages.indices.contains(index), pages[index].table == nil, pages[index].fixedDrawing == nil,
               chapter.text.isScalarBoundary(offset) else { return nil }
@@ -1983,6 +3019,14 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 计算独立表格页中指定逻辑范围在表格局部内容坐标系下的选区或下划线矩形列表。
+     *
+     * @param selection 章节逻辑文本 UTF-16 范围。
+     * @param index 页面零基索引。
+     * @param underline 是否仅返回用于下划线标注的细条矩形，默认为 `false`。
+     * @return 表格内容坐标系下的矩形数组。
+     */
     public func tableSelectionRects(for selection: Range<Int>, onPage index: Int, underline: Bool = false) -> [CGRect] {
         guard pages.indices.contains(index), let table = pages[index].table else { return [] }
         let columns = table.fragment.cells.filter { selection.overlaps($0.source.range) }
@@ -1990,6 +3034,14 @@ public final class EBookLayout {
         return selectionRects(for: selection, in: columns, underline: underline)
     }
 
+    /**
+     * @brief 在给定文本栏列表内计算逻辑文本范围（自动向完整公式边界扩展）对应的选区或下划线矩形。
+     *
+     * @param selection 章节逻辑文本 UTF-16 范围。
+     * @param columns 待计算的文本栏数组。
+     * @param underline 是否将结果转为下划线细条矩形，默认为 `false`。
+     * @return 栏坐标系下的非空矩形数组。
+     */
     private func selectionRects(for selection: Range<Int>, in columns: [Column], underline: Bool = false) -> [CGRect] {
         let selection = chapter.expandingFormulas(in: selection)
         let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
@@ -2042,6 +3094,13 @@ public final class EBookLayout {
         return rectangles
     }
 
+    /**
+     * @brief 根据书写方向将整行选区矩形转换为贴合底边（横排）或侧边（竖排）的下划线矩形。
+     *
+     * @param rect 原始字形选区矩形。
+     * @param mode 该行的书写方向模式。
+     * @return 厚度不超过 2.5 pt 的下划线矩形。
+     */
     private func underlineRect(_ rect: CGRect, mode: EBookWritingMode) -> CGRect {
         if mode == .horizontal {
             let thickness = min(2.5, rect.height * 0.09)
@@ -2052,7 +3111,17 @@ public final class EBookLayout {
         return CGRect(x: x, y: rect.minY, width: thickness, height: rect.height)
     }
 
-    /// The caller provides a context whose origin is the top left and whose y axis points down.
+    /**
+     * @brief 在图形上下文中填充指定逻辑文本范围的高亮或下划线区域。
+     *
+     * 支持固定版式的变形/路径裁切填充、独立表格局部坐标填充以及流式正文填充。
+     *
+     * @param range 章节逻辑文本 UTF-16 范围。
+     * @param index 页面零基索引。
+     * @param table 是否按独立表格局部坐标系填充。
+     * @param underline 是否按下划线样式而非整块选区样式填充。
+     * @param context 原点位于左上角、Y 轴向下的目标 Core Graphics 上下文。
+     */
     // Selection paths may be warped, clipped or local to a scrollable table.
     package func fillRange(_ range: Range<Int>, onPage index: Int, table: Bool, underline: Bool,
                            in context: CGContext) {
@@ -2082,12 +3151,26 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 若目标页为固定版式页，将其全部图层内容绘制到指定图形上下文中。
+     *
+     * @param index 页面零基索引。
+     * @param context 目标 Core Graphics 上下文。
+     * @return 目标页包含固定版式内容并完成绘制时返回 `true`，否则返回 `false`。
+     */
     package func drawFixedContent(onPage index: Int, in context: CGContext) -> Bool {
         guard let fixed = pages[index].fixedDrawing else { return false }
         drawFixed(fixed, in: context)
         return true
     }
 
+    /**
+     * @brief 绘制纯图页主图像或页面尾栏吸纳的后续独立插图。
+     *
+     * @param index 页面零基索引。
+     * @param following 为 `true` 时绘制尾页吸纳的后续插图，为 `false` 时绘制纯图页主图像。
+     * @param context 目标 Core Graphics 上下文。
+     */
     package func drawPageImage(onPage index: Int, following: Bool, in context: CGContext) {
         let page = pages[index]
         if let image = following ? page.followingIllustration?.placement : page.image {
@@ -2095,10 +3178,23 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 将指定插图资源绘制到给定的页面矩形区域内。
+     *
+     * @param reference 插图资源引用。
+     * @param rect 目标绘制矩形。
+     * @param context 目标 Core Graphics 上下文。
+     */
     package func drawIllustration(_ reference: EBookReference, in rect: CGRect, context: CGContext) {
         drawImage(.init(reference: reference, rect: rect), in: context)
     }
 
+    /**
+     * @brief 绘制表格分片中与当前裁切区域相交的所有单元格文本、公式、注音与行内插图。
+     *
+     * @param fragment 待绘制的表格分片。
+     * @param context 目标 Core Graphics 上下文。
+     */
     package func drawTableText(_ fragment: EBookTableLayout.Fragment, in context: CGContext) {
         let visible = context.boundingBoxOfClipPath
         for cell in fragment.cells where cell.rect.intersects(visible) {
@@ -2108,7 +3204,14 @@ public final class EBookLayout {
         }
     }
 
-    /// Table results use the scrollable table's local coordinates, like its selection rectangles.
+    /**
+     * @brief 计算注音（Ruby）搜索命中范围在指定页面上的高亮包围矩形列表。
+     *
+     * @note 独立表格页返回表格局部内容坐标系下的矩形，与 `tableSelectionRects` 保持一致。
+     * @param match 注音搜索命中描述（含目标元素路径、基准范围与注音内字符范围）。
+     * @param index 页面零基索引。
+     * @return 对应的非空高亮矩形数组。
+     */
     public func rubySearchRects(for match: EBookChapter.RubySearchMatch, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index) else { return [] }
         let page = pages[index]
@@ -2133,6 +3236,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 绘制单个文本栏的正文以及该栏内全部内联元素（纵中横、注音、数学公式与行内插图）。
+     *
+     * @param column 待绘制的文本栏。
+     * @param pageHeight 所属页面或表格分片的高度（用于 Core Text Y 轴翻转）。
+     * @param context 目标 Core Graphics 上下文。
+     */
     package func drawColumn(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
         drawText(column, pageHeight: pageHeight, in: context)
         guard text.hasInlineDrawings else { return }
@@ -2160,6 +3270,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算行内附着插图在指定排版行中的绘制与命中矩形。
+     *
+     * @param attachment 行内插图附件记录。
+     * @param line 所在排版行。
+     * @return 栏局部坐标系下的图像矩形。
+     */
     private func inlineImageRect(_ attachment: EBookLayoutText.Attachment, on line: Line) -> CGRect {
         let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
         let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
@@ -2170,6 +3287,13 @@ public final class EBookLayout {
         return CGRect(origin: origin, size: attachment.size)
     }
 
+    /**
+     * @brief 对页面坐标点执行嵌入式数学公式命中测试（包含行内表格、流式正文与固定版式文本层）。
+     *
+     * @param point 页面坐标系下的测试点。
+     * @param index 页面零基索引。
+     * @return 命中的 `EmbeddedFormula`；未命中公式时返回 `nil`。
+     */
     public func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -2190,6 +3314,12 @@ public final class EBookLayout {
         return nil
     }
 
+    /**
+     * @brief 列出指定页面上因页面尺寸受限而被缩小、支持点开放大查看的全部数学公式。
+     *
+     * @param index 页面零基索引。
+     * @return 可放大查看的 `EmbeddedFormula` 列表。
+     */
     public func expandableFormulas(onPage index: Int) -> [EmbeddedFormula] {
         guard pages.indices.contains(index) else { return [] }
         if let table = pages[index].table {
@@ -2201,6 +3331,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算指定排版行内所有嵌入式数学公式的实际绘制与命中矩形。
+     *
+     * @param line 目标排版行。
+     * @return 该行内的 `FormulaPlacement` 数组。
+     */
     private func formulaPlacements(on line: Line) -> [FormulaPlacement] {
         text.formulas(in: line.layoutRange).compactMap { item in
             guard let a = line.inlineOffset(at: item.layoutOffset),
@@ -2220,6 +3356,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 按指定缩放比例绘制单个嵌入式公式（原生数学矢量或回退图像），坐标原点位于公式外框左上角。
+     *
+     * @param item 待绘制的嵌入式公式模型。
+     * @param context 已平移旋转就绪的目标 Core Graphics 上下文。
+     * @param scale 绘制缩放因子。
+     */
     package func drawFormulaFragment(_ item: EmbeddedFormula, in context: CGContext, scale: CGFloat) {
         switch item.drawing {
         case .math(let math): math.draw(in: context, baseline: CGPoint(x: 0, y: item.ascent * scale), scale: scale)
@@ -2229,6 +3372,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 填充固定版式白纸底色并按作者图层顺序渲染文本层与图像层。
+     *
+     * @param fixed 固定版式绘制上下文。
+     * @param context 目标 Core Graphics 上下文。
+     */
     private func drawFixed(_ fixed: FixedDrawing, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
@@ -2244,6 +3393,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算指定排版行中所有注音（Ruby）相对于其基准文字的居中定位、边界框与压缩缩放比例。
+     *
+     * @param line 目标排版行。
+     * @return 该行内的 `RubyPlacement` 数组。
+     */
     private func rubyPlacements(on line: Line) -> [RubyPlacement] {
         text.rubies(in: line.layoutRange).compactMap { mark in
             let group = mark.group
@@ -2270,6 +3425,14 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算单个注音布局内指定字符子范围对应的高亮矩形列表。
+     *
+     * @param range 注音字符串内的 UTF-16 范围。
+     * @param note 注音定位与缩放信息。
+     * @param mode 所在行的书写方向模式。
+     * @return 栏局部坐标系下的注音高亮矩形数组。
+     */
     private func rubySearchRects(for range: Range<Int>, in note: RubyPlacement, mode: EBookWritingMode) -> [CGRect] {
         let line = note.group.line
         return (CTLineGetGlyphRuns(line) as! [CTRun]).compactMap { run in
@@ -2290,6 +3453,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算竖排版行内所有纵中横（Tate-chu-yoko）组合文本的方框放置信息。
+     *
+     * @param line 目标排版行。
+     * @return 该行内的 `CombinedPlacement` 数组。
+     */
     private func combinedPlacements(on line: Line) -> [CombinedPlacement] {
         text.combinations(in: line.layoutRange).compactMap { item in
             guard let a = line.inlineOffset(at: item.layoutOffset),
@@ -2301,6 +3470,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算逻辑文本选区与单个纵中横组合文本重叠部分的可视化选区矩形。
+     *
+     * @param selection 章节逻辑文本 UTF-16 范围。
+     * @param placement 纵中横放置信息。
+     * @return 重叠范围对应的选区矩形列表。
+     */
     private func combinedSelection(_ selection: Range<Int>, in placement: CombinedPlacement) -> [CGRect] {
         let group = placement.item.group
         let overlap = group.source.clamped(to: selection)
@@ -2319,6 +3495,12 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 在图形上下文中按纵中横的横向压缩比例绘制组合文本行。
+     *
+     * @param placement 纵中横定位信息。
+     * @param context 目标 Core Graphics 上下文。
+     */
     private func drawCombinedText(_ placement: CombinedPlacement, in context: CGContext) {
         let group = placement.item.group
         context.saveGState()
@@ -2330,6 +3512,13 @@ public final class EBookLayout {
         CTLineDraw(group.line, context)
     }
 
+    /**
+     * @brief 在图形上下文中按基线位置、缩放比例及书写方向绘制单个注音（Ruby）。
+     *
+     * @param note 注音定位与缩放信息。
+     * @param mode 所在行的书写方向模式。
+     * @param context 目标 Core Graphics 上下文。
+     */
     private func drawRuby(_ note: RubyPlacement, mode: EBookWritingMode, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
@@ -2341,6 +3530,13 @@ public final class EBookLayout {
         CTLineDraw(note.group.line, context)
     }
 
+    /**
+     * @brief 绘制文本栏的 Core Text 帧或逐行字形，并在竖排模式下额外绘制上移的降部字符。
+     *
+     * @param column 待绘制的文本栏。
+     * @param pageHeight 所属页面或表格分片的高度。
+     * @param context 目标 Core Graphics 上下文。
+     */
     private func drawText(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
         let vertical = column.lines.first.map { $0.mode != .horizontal } ?? false
         context.saveGState()
@@ -2373,6 +3569,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 对竖排文本行中带有 `verticalDescenderLift` 标记的字形游程，以原字色在向行首偏移的位置重绘。
+     *
+     * @param line 目标竖排版行。
+     * @param pageHeight 所属页面高度。
+     * @param context 已完成 Y 轴翻转的 Core Graphics 上下文。
+     */
     private func drawLiftedDescenders(on line: Line, pageHeight: CGFloat, in context: CGContext) {
         let colorKey = kCTUnderlineColorAttributeName as String
         let liftKey = EBookTypography.verticalDescenderLift.rawValue
@@ -2402,6 +3605,16 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 绘制单个插图（自动分派 SVG 矢量绘制或带缓存的位图解码绘制，并按纸张主题去白底）。
+     *
+     * @param placement 插图资源引用与目标绘制矩形。
+     * @param context 目标 Core Graphics 上下文。
+     * @param decodeSize 可选的显式解码参考边长；为 `nil` 时取目标矩形长边。
+     * @param followsTheme 是否随纸张主题执行白底透明化处理，默认为 `true`。
+     * @param svgImageElement 是否处于 SVG `<image>` 元素语义下绘制，默认为 `false`。
+     * @param sampling 位图采样与插值策略，默认为 `.auto`。
+     */
     private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil,
                            followsTheme: Bool = true, svgImageElement: Bool = false,
                            sampling: EBookImageSampling = .auto) {
@@ -2418,6 +3631,12 @@ public final class EBookLayout {
         sampling.draw(image, in: placement.rect, context: context)
     }
 
+    /**
+     * @brief 收集指定页面（及尾页续排首页）上所有需要提前解码缓存的非 SVG 光栅插图请求。
+     *
+     * @param index 页面零基索引。
+     * @return 供后台预热 `EBookDecodedImages` 使用的解码请求数组。
+     */
     public func illustrationsToDecode(onPage index: Int) -> [EBookDecodedImages.Request] {
         guard pages.indices.contains(index) else { return [] }
         let page = pages[index]
@@ -2440,6 +3659,13 @@ public final class EBookLayout {
         return requests + (page.continuation?.layout.illustrationsToDecode(onPage: 0) ?? [])
     }
 
+    /**
+     * @brief 将落在组合字符序列内部的 UTF-16 偏移按亲和方向对齐到合法的字符簇边界。
+     *
+     * @param offset 待对齐的章节逻辑文本偏移。
+     * @param affinity 对齐方向（`.before` 向前取起始边界，`.after` 向后取结束边界）。
+     * @return 对齐后的字符簇边界偏移。
+     */
     private func scalarBoundary(_ offset: Int, affinity: TextAffinity) -> Int {
         guard offset > 0, offset < chapter.text.length else { return offset }
         let characters = chapter.text.string as NSString
@@ -2448,10 +3674,24 @@ public final class EBookLayout {
         return affinity == .before ? cluster.location : NSMaxRange(cluster)
     }
 
+    /**
+     * @brief 将栏局部坐标点投影到排版行基线沿书写方向的一维坐标轴上。
+     *
+     * @param point 栏局部坐标系下的点。
+     * @param line 目标排版行。
+     * @return 相对行基线的沿行方向坐标（横排取 X 差值，竖排取 Y 差值）。
+     */
     private func inlineCoordinate(_ point: CGPoint, on line: Line) -> CGFloat {
         line.mode == .horizontal ? point.x - line.baseline.x : point.y - line.baseline.y
     }
 
+    /**
+     * @brief 计算单个 `CTRun` 相对于基线的垂直选区覆盖带（降部负值至升部正值），避免被内联大对象撑大。
+     *
+     * @param run 目标字形游程。
+     * @param upright 是否为竖排直立字形游程。
+     * @return 相对基线的垂直闭区间；度量无效时返回 `nil`。
+     */
     private static func selectionBand(for run: CTRun, upright: Bool) -> ClosedRange<CGFloat>? {
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
@@ -2472,6 +3712,15 @@ public final class EBookLayout {
         return -descent...ascent
     }
 
+    /**
+     * @brief 根据沿行方向的起点、长度及可选垂直覆盖带，在指定排版行上构造选区矩形。
+     *
+     * @param line 目标排版行。
+     * @param start 相对行基线的沿行起始偏移。
+     * @param length 沿行方向的长度。
+     * @param band 可选的垂直选区覆盖带；为 `nil` 时沿用整行边界。
+     * @return 栏局部坐标系下的选区矩形。
+     */
     private func inlineRect(on line: Line, start: CGFloat, length: CGFloat, band: ClosedRange<CGFloat>?) -> CGRect {
         if line.mode == .horizontal {
             let top = band.map { line.baseline.y - $0.upperBound } ?? line.bounds.minY
@@ -2483,12 +3732,26 @@ public final class EBookLayout {
         return CGRect(x: left, y: line.baseline.y + start, width: right - left, height: length)
     }
 
+    /**
+     * @brief 比较双向文本字符边界处主次光标偏移与目标坐标的距离，判定光标亲和方向。
+     *
+     * @param line 目标 Core Text 行。
+     * @param offset 行内局部字符索引。
+     * @param value 目标沿行坐标值。
+     * @return 更贴近主偏移时返回 `.after`，否则返回 `.before`。
+     */
     private static func caretAffinity(on line: CTLine, at offset: Int, to value: CGFloat) -> TextAffinity {
         var secondary: CGFloat = 0
         let primary = CTLineGetOffsetForStringIndex(line, offset, &secondary)
         return abs(value - primary) <= abs(value - secondary) ? .after : .before
     }
 
+    /**
+     * @brief 计算横排字形游程沿行方向的视觉起始至结束坐标闭区间。
+     *
+     * @param run 目标 `CTRun`。
+     * @return 沿行方向的坐标范围；无字形或度量非有限值时返回 `nil`。
+     */
     private static func runBounds(_ run: CTRun) -> ClosedRange<CGFloat>? {
         let count = CTRunGetGlyphCount(run)
         guard count > 0 else { return nil }
@@ -2509,6 +3772,13 @@ public final class EBookLayout {
         return lower...upper
     }
 
+    /**
+     * @brief 计算竖排字形游程在所属 `CTLine` 沿行方向上的视觉坐标区间（兼容双向文本边界）。
+     *
+     * @param run 目标竖排 `CTRun`。
+     * @param line 所属 `CTLine`。
+     * @return 沿行方向的坐标闭区间；无法计算时返回 `nil`。
+     */
     private static func verticalRunBounds(_ run: CTRun, on line: CTLine) -> ClosedRange<CGFloat>? {
         // A vertical run's glyph positions are in the rotated frame, but line carets use
         // distance along the line. At a bidi boundary, choose the caret pair for this run.
@@ -2517,6 +3787,14 @@ public final class EBookLayout {
         return caretBounds(on: line, range: range.location..<range.location + range.length, width: width)
     }
 
+    /**
+     * @brief 在双向文本起止位置的主/次光标偏移组合中，选出跨度最接近给定排版宽度的视觉区间。
+     *
+     * @param line 目标 `CTLine`。
+     * @param range 行内局部字符范围。
+     * @param width 该范围对应的预期排版进距宽度。
+     * @return 误差最小的沿行坐标闭区间；宽度无效时返回 `nil`。
+     */
     static func caretBounds(on line: CTLine, range: Range<Int>, width: CGFloat) -> ClosedRange<CGFloat>? {
         guard width.isFinite, width > 0 else { return nil }
         var secondaryStart: CGFloat = 0
@@ -2537,6 +3815,14 @@ public final class EBookLayout {
         return best
     }
 
+    /**
+     * @brief 获取字符索引在指定视觉区间内的最佳光标偏移（从主、次偏移中选取更贴近区间者并钳制到区间内）。
+     *
+     * @param line 目标 `CTLine`。
+     * @param offset 行内局部字符索引。
+     * @param visual 目标游程的视觉坐标闭区间。
+     * @return 钳制后的沿行光标偏移。
+     */
     private static func caret(on line: CTLine, at offset: Int, inside visual: ClosedRange<CGFloat>) -> CGFloat {
         var secondary: CGFloat = 0
         let primary = CTLineGetOffsetForStringIndex(line, offset, &secondary)
@@ -2545,6 +3831,13 @@ public final class EBookLayout {
         return abs(primary - clippedPrimary) <= abs(secondary - clippedSecondary) ? clippedPrimary : clippedSecondary
     }
 
+    /**
+     * @brief 根据排版配置的视口尺寸、页边距与分栏模式计算页面各文本栏的矩形区域。
+     *
+     * @param configuration 排版配置。
+     * @param rightToLeft 出版物翻页阅读方向是否为从右到左（双栏时右栏在前）。
+     * @return 按阅读先后顺序排列的栏位矩形数组（单栏 1 个，双栏 2 个）。
+     */
     private static func columnBounds(_ configuration: Configuration, rightToLeft: Bool) -> [CGRect] {
         let viewport = configuration.viewport
         let margin = configuration.margin
@@ -2557,6 +3850,23 @@ public final class EBookLayout {
         return rightToLeft ? [right, left] : [left, right]
     }
 
+    /**
+     * @brief 对包含一个或多个表格的流式文本范围执行分页排布，支持行内小表格混排与跨页独立大表格切片。
+     *
+     * @param tables 章节中解析出的表格模型列表。
+     * @param chapter 所属章节模型。
+     * @param text 章节排版文本对象。
+     * @param css 章节 CSS 样式表。
+     * @param bounds 页面各栏位矩形列表。
+     * @param mode 主导书写方向模式。
+     * @param axes 各表格 DOM 路径对应的表格书写轴配置。
+     * @param viewport 目标页面视口尺寸。
+     * @param chapterRange 本次待分页的排版字符串范围。
+     * @param inlineTables 是否允许可完整容纳在单栏内的表格作为行内表格排入正文页。
+     * @param continuedCaption 若承接上一页未排完的跨栏图注，传入其结束偏移。
+     * @return 生成的页面数组。
+     * @throws PublicationReadError 排版超限或任务取消时抛出。
+     */
     private static func paginate(_ tables: [EBookTable], in chapter: EBookChapter, text: EBookLayoutText,
                                  css: EBookCSS, bounds: [CGRect], mode: EBookWritingMode,
                                  axes: [[Int]: EBookTableAxes], viewport: CGSize, range chapterRange: Range<Int>,
@@ -2641,6 +3951,14 @@ public final class EBookLayout {
         return pages
     }
 
+    /**
+     * @brief 计算指定页面中尚未被正文行、插图或行内表格占满的剩余可用栏位矩形列表。
+     *
+     * @param page 目标页面模型。
+     * @param bounds 页面标准栏位矩形数组。
+     * @param mode 当前书写方向模式，默认为 `.horizontal`。
+     * @return 自最后一个已使用栏位起按顺序排列的剩余可用矩形列表。
+     */
     private static func remainingTableColumns(in page: Page, bounds: [CGRect], mode: EBookWritingMode = .horizontal) -> [CGRect] {
         var content = page.columns.flatMap { $0.lines.map(\.bounds) }
             + page.floatingImages.flatMap { [$0.exclusion, $0.rect] } + page.spanningImages.map(\.rect) + page.inlineTables.map(\.frame)
@@ -2670,6 +3988,15 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 若紧随当前章的下一线性章节为独立插图页且当前尾页存在足够剩余栏位，则将该插图吸纳绘制于当前尾页。
+     *
+     * @param page 当前章节最后一页（原地写入 `followingIllustration`）。
+     * @param chapter 当前章节模型。
+     * @param package 所属出版物对象。
+     * @param configuration 当前排版配置。
+     * @param bounds 页面标准栏位矩形数组。
+     */
     private static func appendFollowingIllustration(to page: inout Page, after chapter: EBookChapter,
                                                      in package: any LayoutPublication, configuration: Configuration, bounds: [CGRect]) {
         guard chapter.text.length > 0, page.table == nil, page.continuedCaption == nil,
@@ -2688,6 +4015,16 @@ public final class EBookLayout {
                                            speech: ImageSpeech.authored(for: element, in: following))
     }
 
+    /**
+     * @brief 在上一章尾页提供的开篇栏位 `leaf` 内排布当前章节的首页内容。
+     *
+     * @param text 当前章节的排版文本对象。
+     * @param leaf 上一章尾页分配给本章的可用栏位矩形。
+     * @param viewport 页面画布总尺寸。
+     * @param end 允许排入开篇栏位的排版字符串上限偏移（遇表格、跨栏图或强制分页点截断）。
+     * @return 成功排入内容时返回首页 `Page`，否则返回 `nil`。
+     * @throws PublicationReadError 排版失败或任务取消时抛出。
+     */
     private static func openingPage(_ text: EBookLayoutText, in leaf: CGRect, viewport: CGSize,
                                     before end: Int) throws -> Page? {
         let limit = text.nextSpan(in: 0..<end)?.offset ?? end
@@ -2701,6 +4038,16 @@ public final class EBookLayout {
         return Page(size: viewport, columns: fitted.columns, layoutRange: 0..<fitted.end, floatingImages: fitted.floats)
     }
 
+    /**
+     * @brief 当尾页包含独立插图（自身或吸纳而来）且下一线性章以正文段落开篇时，尝试在剩余栏位中承接下一章首页。
+     *
+     * @param page 当前章节最后一页。
+     * @param chapter 当前章节模型。
+     * @param package 所属出版物对象。
+     * @param configuration 排版配置。
+     * @param bounds 页面标准栏位矩形数组。
+     * @return 成功承接时返回 `Continuation`；条件不满足时返回 `nil`。
+     */
     private static func continuation(after page: Page, chapter: EBookChapter, in package: any LayoutPublication,
                                      configuration: Configuration, bounds: [CGRect]) -> Continuation? {
         let imageSection: Int
@@ -2725,6 +4072,16 @@ public final class EBookLayout {
         return Continuation(layout: layout, frame: leaf)
     }
 
+    /**
+     * @brief 在双栏流式模式下，当当前章尾页仅占满第一栏时，尝试将下一线性章的开篇承接排入第二栏。
+     *
+     * @param page 当前章节最后一页。
+     * @param chapter 当前章节模型。
+     * @param package 所属出版物对象。
+     * @param configuration 排版配置。
+     * @param bounds 页面标准双栏矩形数组。
+     * @return 成功承接时返回 `isChapterOpening == true` 的 `Continuation`；否则返回 `nil`。
+     */
     private static func chapterContinuation(after page: Page, chapter: EBookChapter,
                                             in package: any LayoutPublication, configuration: Configuration,
                                             bounds: [CGRect]) -> Continuation? {
@@ -2745,6 +4102,16 @@ public final class EBookLayout {
         return Continuation(layout: layout, frame: leaf, isChapterOpening: true)
     }
 
+    /**
+     * @brief 查找将指定章节作为插图后继内容承接在尾页的宿主章节排版对象。
+     *
+     * 用于在直接跳转或单独加载某章节时，识别其开篇是否已被前置独立插图章节（或更早的正文章节）吸纳承接。
+     *
+     * @param chapter 待查询的章节模型。
+     * @param package 所属出版物对象。
+     * @param configuration 当前排版配置。
+     * @return 承接了 `chapter` 开篇的宿主 `EBookLayout`；无宿主时返回 `nil`。
+     */
     public static func illustrationHost(for chapter: EBookChapter, in package: any LayoutPublication,
                                  configuration: Configuration) -> EBookLayout? {
         guard configuration.appearance.flow == .paginated, let flowBook = package as? any ChapterFlowPublication, !chapter.isFixedPage,
@@ -2760,6 +4127,13 @@ public final class EBookLayout {
         return host?.followingContinuation?.layout.chapter.spineIndex == chapter.spineIndex ? host : nil
     }
 
+    /**
+     * @brief 将可完整放下的表格分片作为行内表格安置在指定页面的原点位置，并将其单元格行同步加入页面栏位列表。
+     *
+     * @param fragment 完整表格分片。
+     * @param origin 表格左上角在页面坐标系中的放置原点。
+     * @param page 目标页面（原地追加 `inlineTables` 与对应 `columns`）。
+     */
     private static func placeInlineTable(_ fragment: EBookTableLayout.Fragment, at origin: CGPoint, on page: inout Page) {
         let frame = CGRect(origin: origin, size: CGSize(width: fragment.width, height: fragment.height))
         page.inlineTables.append(TablePage(fragment: fragment, whole: fragment, frame: frame))
@@ -2771,6 +4145,17 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 对竖排文档中嵌入正交横排块（`writing-mode: horizontal-tb`）的混排章节执行分页排版。
+     *
+     * @param text 章节排版文本对象。
+     * @param bounds 页面栏位矩形数组。
+     * @param mode 章节主导竖排模式。
+     * @param viewport 页面画布尺寸。
+     * @param range 待分页的排版字符串范围。
+     * @return 分页生成的 `Page` 数组。
+     * @throws PublicationReadError 超出 120,000 行上限、无法推进进度或任务取消时抛出。
+     */
     private static func paginateMixedWritingModes(_ text: EBookLayoutText, bounds: [CGRect], mode: EBookWritingMode,
                                                    viewport: CGSize, range: Range<Int>) throws -> [Page] {
         let setter = CTFramesetterCreateWithAttributedString(text.flowText)
@@ -2848,6 +4233,18 @@ public final class EBookLayout {
         return pages
     }
 
+    /**
+     * @brief 对无表格的常规流式文本范围执行分页排版，支持双栏平衡、浮动插图、跨栏插图与跨页图注续排。
+     *
+     * @param layoutText 章节排版文本对象。
+     * @param bounds 页面各栏位矩形数组。
+     * @param mode 书写方向模式。
+     * @param viewport 页面画布尺寸。
+     * @param range 待分页的排版字符串范围。
+     * @param initialCaption 若上一页存在未排完的跨栏图注，传入其排版结束偏移。
+     * @return 分页生成的 `Page` 数组。
+     * @throws PublicationReadError 超出行数上限、无法推进或任务取消时抛出。
+     */
     private static func paginate(_ layoutText: EBookLayoutText, bounds: [CGRect], mode: EBookWritingMode,
                                  viewport: CGSize, range: Range<Int>, continuedCaption initialCaption: Int?) throws -> [Page] {
         let text = layoutText.attributed
@@ -2966,25 +4363,55 @@ public final class EBookLayout {
         return pages
     }
 
+    /**
+     * @brief 单次填充一组栏位后的阶段性排版结果。
+     */
     private struct ColumnSet {
+        /// @brief 生成的文本栏与浮动图注栏列表。
         let columns: [Column]
+        /// @brief 成功排入该组栏位的浮动插图列表。
         let floats: [FloatingImage]
+        /// @brief 已消耗到的排版字符串结束偏移。
         let end: Int
 
+        /// @brief 本组栏位中所有文本行与浮动插图/排斥框触及的最大底部 Y 坐标。
         var bottom: CGFloat {
             max(columns.lazy.flatMap(\.lines).map(\.bounds.maxY).max() ?? 0,
                 floats.lazy.map { max($0.exclusion.maxY, $0.rect.maxY) }.max() ?? 0)
         }
     }
 
+    /**
+     * @brief 记录单个已落位浮动插图（或浮动图组）的排斥框、图像与图注栏信息。
+     */
     private struct PlacedFloat {
+        /// @brief 含外边距的文本环绕排斥区域矩形。
         let exclusion: CGRect
+        /// @brief 该浮动块包含的一张或多张浮动插图。
         let images: [FloatingImage]
+        /// @brief 可选的浮动图注文本栏。
         let caption: Column?
+        /// @brief 标记该浮动块是否左浮动（`false` 表示右浮动）。
         let left: Bool
+        /// @brief 该浮动块（含隐藏图注）在排版字符串中占据的结束偏移。
         let end: Int
     }
 
+    /**
+     * @brief 依次用指定范围的排版文本填充给定栏位矩形列表，处理竖排避头尾、浮动环绕及超大单字形兜底。
+     *
+     * @param setter 主流文本（浮动图注已占位隐藏）对应的 `CTFramesetter`。
+     * @param captionSetter 用于排布浮动图注正文的完整属性字符串 `CTFramesetter`。
+     * @param layoutText 章节排版文本对象。
+     * @param string 属性字符串底层 `NSString`。
+     * @param range 待排版的字符串范围。
+     * @param bounds 待依次填充的栏位矩形数组。
+     * @param mode 当前书写方向模式。
+     * @param pageHeight 页面总高度（用于 Core Text 坐标系转换）。
+     * @param allowClippedLine 当栏位无法放下任何完整行时，是否允许强制消耗首个字符簇并裁切绘制。
+     * @return 填充结果 `ColumnSet`。
+     * @throws CancellationError 任务被取消时抛出。
+     */
     private static func fillColumns(_ setter: CTFramesetter, captionSetter: CTFramesetter, layoutText: EBookLayoutText, string: NSString,
                                     range: Range<Int>, bounds: [CGRect], mode: EBookWritingMode,
                                     pageHeight: CGFloat, allowClippedLine: Bool) throws -> ColumnSet {
@@ -3047,6 +4474,14 @@ public final class EBookLayout {
         return ColumnSet(columns: columns, floats: floats, end: offset)
     }
 
+    /**
+     * @brief 将 Core Text 生成的 `CTFrame` 及其各行原点转换为页面左上角坐标系下的 `Column`。
+     *
+     * @param frame Core Text 排版帧对象。
+     * @param bounds 该帧在页面坐标系下对应的矩形边界。
+     * @param mode 该栏位的书写方向模式。
+     * @return 转换完成的 `Column` 对象。
+     */
     static func framedColumn(_ frame: CTFrame, in bounds: CGRect, mode: EBookWritingMode) -> Column {
         let raw = CTFrameGetLines(frame) as! [CTLine]
         guard !raw.isEmpty else { return Column(bounds: bounds, lines: [], frame: frame) }
@@ -3059,6 +4494,18 @@ public final class EBookLayout {
         return Column(bounds: bounds, lines: lines, frame: frame)
     }
 
+    /**
+     * @brief 对竖排文本执行带中日韩标点避头尾与行末标点悬挂修正的分列排布。
+     *
+     * @param setter 文本 `CTFramesetter`。
+     * @param text 底层 `NSString` 文本。
+     * @param range 待排布的排版字符串范围。
+     * @param bounds 可用竖排栏位矩形。
+     * @param mode 竖排书写方向（`.verticalRightToLeft` 或 `.verticalLeftToRight`）。
+     * @param pageHeight 所属页面高度（用于判断行末标点悬挂是否超出页底）。
+     * @return 修正断行后的 `ColumnSet`。
+     * @throws CancellationError 任务取消时抛出。
+     */
     private static func verticalColumns(_ setter: CTFramesetter, text: NSString, range: Range<Int>, bounds: CGRect,
                                         mode: EBookWritingMode, pageHeight: CGFloat) throws -> ColumnSet {
         let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
@@ -3129,6 +4576,17 @@ public final class EBookLayout {
         return ColumnSet(columns: columns, floats: [], end: offset)
     }
 
+    /**
+     * @brief 为竖排表格单元格在固定行高（`inline`）约束下流式排版所有竖排行，并计算所需的块方向总宽度。
+     *
+     * @param setter 单元格文本 `CTFramesetter`。
+     * @param text 底层 `NSString`。
+     * @param range 单元格排版字符串范围。
+     * @param inline 沿竖排行方向的可用长度。
+     * @param mode 竖排书写模式。
+     * @return 归零对齐后的排版行数组与块方向总占用尺寸 `block`。
+     * @throws PublicationReadError 超出 120,000 行上限或任务取消时抛出。
+     */
     static func verticalTableLines(_ setter: CTFramesetter, text: NSString, range: Range<Int>, inline: CGFloat,
                                    mode: EBookWritingMode) throws -> (lines: [Line], block: CGFloat) {
         let rightToLeft = mode == .verticalRightToLeft
@@ -3166,6 +4624,15 @@ public final class EBookLayout {
         return (rightToLeft ? lines.map { $0.translated(x: used, y: 0) } : lines, used)
     }
 
+    /**
+     * @brief 检测竖排建议断行位置是否违反避头尾标点规则，并返回调整后的合法断行偏移（前移折行或后移悬挂）。
+     *
+     * @param text 底层 `NSString`。
+     * @param start 当前行起始偏移。
+     * @param proposed Core Text 给出的原始断行偏移。
+     * @param end 当前待排文本段结束偏移。
+     * @return 需要修正时返回新的断行偏移；原断行合法或无法改善时返回 `nil`。
+     */
     private static func verticalBreak(in text: NSString, after start: Int, at proposed: Int, before end: Int) -> Int? {
         func adjacent(to offset: Int, step: Int) -> Int? {
             var index = step < 0 ? offset - 1 : offset
@@ -3207,8 +4674,21 @@ public final class EBookLayout {
         return candidate > proposed ? candidate : nil
     }
 
+    /// @brief 竖排禁则中不可置于行首的常见中文/日文与全角/竖排标点字符集。
     private static let verticalNonStarters = CharacterSet(charactersIn: "、，。．：；！？…⋯｡､︐︑︒︓︔︕︖︙")
 
+    /**
+     * @brief 规划跨栏插图及其随附 `figcaption` 图注的缩放尺寸与总占用高度。
+     *
+     * @param image 跨栏插图附件描述。
+     * @param page 页面内容区整体尺寸。
+     * @param spacing 插图与图注/正文之间的垂直间距。
+     * @param end 当前分页文本段结束偏移。
+     * @param layoutText 章节排版文本对象。
+     * @param setter 用于测量图注高度的 `CTFramesetter`。
+     * @param string 底层 `NSString`。
+     * @return 缩放后图像尺寸、图注排版范围、图注高度以及整体占用高度。
+     */
     private static func spanningPlan(_ image: EBookLayoutText.SpanningAttachment, in page: CGSize, spacing: CGFloat, end: Int,
                                      layoutText: EBookLayoutText, setter: CTFramesetter, string: NSString)
         -> (size: CGSize, caption: Range<Int>, captionHeight: CGFloat, height: CGFloat) {
@@ -3228,6 +4708,19 @@ public final class EBookLayout {
         return (size, caption, captionHeight, size.height + spacing + captionHeight)
     }
 
+    /**
+     * @brief 在单个文本栏内迭代处理浮动插图与 `clear` 清除事件，动态注入 Core Text 排斥裁切路径并生成最终 `CTFrame`。
+     *
+     * @param setter 主文本流 `CTFramesetter`。
+     * @param captionSetter 浮动图注 `CTFramesetter`。
+     * @param range 当前待填充的排版字符串范围。
+     * @param bounds 目标栏位矩形。
+     * @param pageHeight 页面总高度。
+     * @param mode 当前书写方向模式。
+     * @param events 该文本范围内按偏移有序排列的浮动插图与清除浮动事件切片。
+     * @return 生成的 `CTFrame`（若首个浮动块即放不下则返回 `nil`）及已成功放置的浮动块列表。
+     * @throws CancellationError 任务取消时抛出。
+     */
     private static func columnFrame(_ setter: CTFramesetter, captionSetter: CTFramesetter, range: Range<Int>, bounds: CGRect, pageHeight: CGFloat,
                                     mode: EBookWritingMode, events: ArraySlice<EBookLayoutText.FloatEvent>)
         throws -> (CTFrame?, [PlacedFloat])
@@ -3304,6 +4797,17 @@ public final class EBookLayout {
         return (frame, images)
     }
 
+    /**
+     * @brief 在栏位内为单个浮动插图（或含图注的浮动图组）避让已有浮动块并计算其最终排斥框与图注栏。
+     *
+     * @param item 待放置的浮动附件模型。
+     * @param top 期望的最小顶部 Y 坐标。
+     * @param bounds 所在栏位矩形。
+     * @param placed 当前栏内已放置的较早浮动块列表。
+     * @param captionSetter 浮动图注 `CTFramesetter`。
+     * @param pageHeight 页面总高度。
+     * @return 栏内空间足够时返回 `PlacedFloat`，超出栏底时返回 `nil`。
+     */
     private static func placeFloat(_ item: EBookLayoutText.FloatAttachment, top: CGFloat, bounds: CGRect,
                                    after placed: [PlacedFloat], captionSetter: CTFramesetter, pageHeight: CGFloat) -> PlacedFloat? {
         let margin = item.margin
@@ -3342,6 +4846,14 @@ public final class EBookLayout {
         return PlacedFloat(exclusion: box, images: images, caption: caption, left: item.left, end: item.end)
     }
 
+    /**
+     * @brief 根据 Core Text `CTLine`、基线起点和书写模式构造带外接矩形的 `Line`。
+     *
+     * @param line Core Text 排版行对象。
+     * @param baseline 基线起点坐标（页面左上角坐标系）。
+     * @param mode 书写方向模式。
+     * @return 构建完成的 `Line` 实例。
+     */
     static func makeLine(_ line: CTLine, baseline: CGPoint, mode: EBookWritingMode) -> Line {
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
@@ -3356,6 +4868,13 @@ public final class EBookLayout {
         return Line(bounds: bounds, baseline: baseline, layoutRange: range.location..<range.location + range.length, mode: mode, line: line)
     }
 
+    /**
+     * @brief 为行内格式化上下文排出的局部排版行绑定 `InlineProjection`，将其 `layoutRange` 映射回章节排版范围。
+     *
+     * @param lines 局部 `Line` 数组。
+     * @param projection 局部索引到章节排版索引的投影表。
+     * @return 绑定投影并更新 `layoutRange` 后的新 `Line` 数组。
+     */
     static func inlineLines(_ lines: [Line], projection: InlineProjection) -> [Line] {
         lines.map { line in
             let range = projection.originalRange(for: line.layoutRange) ?? 0..<0
@@ -3364,6 +4883,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 提取排版行列表中指定偏移集合对应的内联占位对象（如行内盒子）基线位置与所在行框。
+     *
+     * @param lines 待扫描的排版行数组。
+     * @param offsets 关注的局部占位符字符偏移集合。
+     * @return 每个命中占位符的偏移、基线坐标与所在行边界矩形组成的元组数组。
+     */
     static func inlineObjects(_ lines: [Line], offsets: Set<Int>)
         -> [(offset: Int, baseline: CGPoint, lineBox: CGRect)] {
         lines.flatMap { line in
@@ -3382,12 +4908,28 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 为纯图页（如漫画单页或整页扫描插图）生成居中适配后的单页模型。
+     *
+     * @param reference 页面图像资源引用。
+     * @param imageSize 图像的固有尺寸。
+     * @param configuration 排版配置。
+     * @return 仅包含图像放置信息的 `Page`。
+     */
     private static func imagePage(_ reference: EBookReference, imageSize: CGSize, configuration: Configuration) -> Page {
         let placement = fixedPlacement(imageSize, configuration: configuration)
         return Page(size: placement.canvas, columns: [], layoutRange: 0..<0,
                     image: ImagePlacement(reference: reference, rect: placement.rect))
     }
 
+    /**
+     * @brief 将已解析的 `EBookFixedPage` 文本图层与 SVG 定位文本图层实例化为可命中、可选中、可绘制的单页模型。
+     *
+     * @param page 解析完成的固定版式页面模型。
+     * @param text 章节排版属性字符串。
+     * @param configuration 排版配置。
+     * @return 包含 `FixedDrawing` 与全部文本层的 `Page`。
+     */
     private static func fixedPage(_ page: EBookFixedPage, text: NSAttributedString,
                                   configuration: Configuration) -> Page {
         let placement = fixedPlacement(page.size, configuration: configuration)
@@ -3450,6 +4992,13 @@ public final class EBookLayout {
         return Page(size: placement.canvas, columns: columns, layoutRange: 0..<text.length, fixedDrawing: drawing)
     }
 
+    /**
+     * @brief 计算固定版式内容在当前视口与缩放预设（适配整页、适配页宽或原始尺寸）下的基础缩放比例。
+     *
+     * @param imageSize 固定版式纸张或图像的原始作者尺寸。
+     * @param configuration 排版配置。
+     * @return 基础缩放因子。
+     */
     private static func fixedPreset(_ imageSize: CGSize, configuration: Configuration) -> CGFloat {
         let viewport = configuration.viewport
         return switch configuration.appearance.fixedZoom {
@@ -3459,6 +5008,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 计算固定版式纸张或整页图像在当前配置（含 `focusedRegion`、`fixedScale` 与 `fixedMagnification`）下的画布尺寸、居中矩形与最终缩放比例。
+     *
+     * @param imageSize 原始作者尺寸。
+     * @param configuration 排版配置。
+     * @return 包含页面画布尺寸 `canvas`、纸张居中矩形 `rect` 与缩放比例 `scale` 的元组。
+     */
     private static func fixedPlacement(_ imageSize: CGSize, configuration: Configuration) -> (canvas: CGSize, rect: CGRect, scale: CGFloat) {
         let viewport = configuration.viewport
         let preset = fixedPreset(imageSize, configuration: configuration)
@@ -3475,16 +5031,38 @@ public final class EBookLayout {
         return (canvas, rect, zoom)
     }
 
+    /**
+     * @brief 读取指定图像资源（SVG 矢量图或光栅位图）的固有逻辑尺寸，自动考虑 EXIF 旋转方向。
+     *
+     * @param reference 图像资源引用。
+     * @param package 提供图像数据的出版物对象。
+     * @return 图像尺寸；无法读取或不符合安全尺寸限制时返回 `nil`。
+     * @throws PublicationReadError 读取出版物底层资源失败时抛出。
+     */
     public static func imageSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGSize? {
         if package.isSVGImage(reference) { return EBookSVGImages(publication: package).size(of: reference) }
         return try rasterSize(reference, in: package)
     }
 
+    /**
+     * @brief 读取光栅位图资源的像素尺寸（含 EXIF 方向宽高对调）。
+     *
+     * @param reference 光栅图像资源引用。
+     * @param package 所属出版物对象。
+     * @return 校正方向后的像素尺寸；无法解码或超限时返回 `nil`。
+     * @throws PublicationReadError 读取底层数据失败时抛出。
+     */
     static func rasterSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGSize? {
         guard let source = try imageSource(reference, in: package) else { return nil }
         return rasterSize(of: source)
     }
 
+    /**
+     * @brief 从 `CGImageSource` 元数据提取合法范围内的光栅尺寸（单边 `1...32768`、总像素不超过 3200 万，并按 EXIF 5–8 旋转对调宽高）。
+     *
+     * @param source ImageIO 图像源对象。
+     * @return 合法的逻辑尺寸；缺失属性或超出安全阈值时返回 `nil`。
+     */
     private static func rasterSize(of source: CGImageSource) -> CGSize? {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -3494,11 +5072,28 @@ public final class EBookLayout {
         return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
+    /**
+     * @brief 查询固定版式章节或纯图页章节的原始作者画布尺寸。
+     *
+     * @param chapter 目标章节模型。
+     * @param package 所属出版物对象。
+     * @param viewport 参考视口尺寸（用于解析百分比或视口单位）。
+     * @return 原始画布尺寸；流式章节或无法确定时返回 `nil`。
+     * @throws PublicationReadError 读取图像资源失败时抛出。
+     */
     public static func fixedDimensions(_ chapter: EBookChapter, in package: any LayoutPublication, viewport: CGSize) throws -> CGSize? {
         if let image = chapter.imagePage { return try imageSize(image, in: package) }
         return chapter.fixedMarkup ? EBookFixedPage.dimensions(chapter, viewport: viewport) : nil
     }
 
+    /**
+     * @brief 从出版物加载指定图像字节流并创建不自动缓存的 `CGImageSource`（对内联 data URI 校验格式与完整性）。
+     *
+     * @param reference 图像资源引用。
+     * @param package 所属出版物对象。
+     * @return 有效的 `CGImageSource`；数据缺失或内联格式校验不通过时返回 `nil`。
+     * @throws PublicationReadError 读取图像数据失败时抛出。
+     */
     private static func imageSource(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGImageSource? {
         guard let data = try package.imageData(for: reference),
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
@@ -3510,6 +5105,14 @@ public final class EBookLayout {
         return source
     }
 
+    /**
+     * @brief 按最大边长限制将出版物中的光栅图像解码为带方向变换的 `CGImage` 缩略图。
+     *
+     * @param reference 图像资源引用。
+     * @param package 所属出版物对象。
+     * @param maxSize 解码允许的最大像素边长。
+     * @return 解码后的 `CGImage`；加载或解码失败时返回 `nil`。
+     */
     nonisolated static func decodedImage(_ reference: EBookReference, in package: any LayoutPublication,
                                          maxSize: Int) -> CGImage? {
         guard let source = try? imageSource(reference, in: package),
@@ -3517,6 +5120,13 @@ public final class EBookLayout {
         return thumbnail(source, maxSize: maxSize)
     }
 
+    /**
+     * @brief 校验指定引用是否指向一张可被 ImageIO 完整解码且尺寸合规的独立光栅图像。
+     *
+     * @param reference 待验证的图像资源引用。
+     * @param package 所属出版物对象。
+     * @return 可正常解码时返回 `true`，否则返回 `false`。
+     */
     public static func isDecodableRasterImage(_ reference: EBookReference, in package: any LayoutPublication) -> Bool {
         guard reference.fragment == nil, let source = try? imageSource(reference, in: package),
               let identifier = CGImageSourceGetType(source) as String?, UTType(identifier)?.conforms(to: .image) == true,
@@ -3524,6 +5134,13 @@ public final class EBookLayout {
         return thumbnail(source, maxSize: 1) != nil
     }
 
+    /**
+     * @brief 使用 ImageIO 从图像源立即解码指定最大像素边长且应用 EXIF 方向变换的缩略图。
+     *
+     * @param source ImageIO 图像源。
+     * @param maxSize 最大像素边长。
+     * @return 生成的 `CGImage`；解码失败时返回 `nil`。
+     */
     private static func thumbnail(_ source: CGImageSource, maxSize: Int) -> CGImage? {
         CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -3533,6 +5150,13 @@ public final class EBookLayout {
         ] as CFDictionary)
     }
 
+    /**
+     * @brief 检查指定章节是否完全受原生固定版式渲染管线支持（含固定版式标记、CSS 背景与全部 SVG 图像）。
+     *
+     * @param chapter 待评估的章节模型。
+     * @param package 所属出版物对象。
+     * @return 若可安全交由固定版式引擎排版渲染则返回 `true`。
+     */
     public static func supportsFixedMarkup(_ chapter: EBookChapter, in package: any LayoutPublication) -> Bool {
         let css = EBookCSS(chapter: chapter, publication: package)
         let svgImages = EBookSVGImages(publication: package)
@@ -3543,6 +5167,13 @@ public final class EBookLayout {
         }
     }
 
+    /**
+     * @brief 在 `[0, count)` 范围内二分查找首个满足单调谓词 `predicate` 的下标（即 C++ `std::lower_bound` 语义）。
+     *
+     * @param count 搜索区间长度。
+     * @param predicate 单调布尔谓词。
+     * @return 首个使 `predicate(index)` 为 `true` 的下标；若全不满足则返回 `count`。
+     */
     fileprivate static func lowerBound(_ count: Int, predicate: (Int) -> Bool) -> Int {
         var lower = 0
         var upper = count
@@ -3554,27 +5185,61 @@ public final class EBookLayout {
     }
 }
 
+/**
+ * @brief 将章节原始逻辑文本与样式加工为可供 Core Text 排版的属性字符串，并维护源偏移与排版偏移之间的双向映射。
+ *
+ * 负责向属性字符串插入换行、注音连字符/占位符、行内/浮动/跨栏插图占位符、图片替代文本、
+ * 数学公式占位符及纵中横标记，同时隐藏浮动图注以构建主流排版副本 `flowText`。
+ */
 private struct EBookLayoutText {
+    /**
+     * @brief 随正文流内联排布的插图附件元数据。
+     */
     struct Attachment {
+        /// @brief 插图在出版物中的资源引用。
         let reference: EBookReference
+        /// @brief 插图占位符（`U+FFFC`）在排版字符串中的 UTF-16 偏移。
         let layoutOffset: Int
+        /// @brief 按栏尺寸缩放后的逻辑绘制尺寸。
         let size: CGSize
+        /// @brief 可选的无障碍语音朗读标签。
         let speech: EBookLayout.ImageSpeech?
+        /// @brief 图像或其外层 `<a>` 祖先携带的可选超链接目标。
         let link: EBookChapter.Link?
     }
 
+    /**
+     * @brief 对应 CSS `clear` 属性的浮动清除方向。
+     */
     enum FloatClearance {
-        case left, right, both
+        /// @brief 仅清除左侧浮动块。
+        case left
+        /// @brief 仅清除右侧浮动块。
+        case right
+        /// @brief 同时清除左右两侧浮动块。
+        case both
 
+        /**
+         * @brief 判断该清除规则是否作用于给定侧别的浮动块。
+         *
+         * @param left 目标浮动块是否位于左侧。
+         * @return 应清除时返回 `true`。
+         */
         func applies(toLeft left: Bool) -> Bool {
             self == .both || (self == .left) == left
         }
     }
 
+    /**
+     * @brief 文本流中按偏移顺序触发的浮动排布或清除浮动事件。
+     */
     enum FloatEvent {
+        /// @brief 放置一个浮动插图或浮动图组。
         case image(FloatAttachment)
+        /// @brief 在指定排版偏移处执行指定方向的浮动清除。
         case clearance(Int, FloatClearance)
 
+        /// @brief 该事件在排版字符串中的触发 UTF-16 偏移。
         var offset: Int {
             switch self {
             case .image(let image): image.offset
@@ -3583,65 +5248,137 @@ private struct EBookLayoutText {
         }
     }
 
+    /**
+     * @brief 描述待排布的浮动插图或带图注浮动 `<figure>` 块的尺寸、边距与锚点信息。
+     */
     struct FloatAttachment {
+        /**
+         * @brief 浮动块内的单张图像项。
+         */
         struct Image {
+            /// @brief 插图资源引用。
             let reference: EBookReference
+            /// @brief 缩放后的图像逻辑尺寸。
             let size: CGSize
+            /// @brief 可选超链接目标。
             let link: EBookChapter.Link?
+            /// @brief 可选无障碍语音朗读标签。
             let speech: EBookLayout.ImageSpeech?
         }
 
+        /**
+         * @brief 随浮动 `<figure>` 一起定位的 `<figcaption>` 图注描述。
+         */
         struct Caption {
+            /// @brief 图注在章节源逻辑文本中的 UTF-16 范围。
             let source: Range<Int>
+            /// @brief 预测量得到的图注文本盒高度。
             let height: CGFloat
+            /// @brief 图注在完整排版字符串中的 UTF-16 范围。
             var layout: Range<Int> = 0..<0
+            /// @brief 图注（含末尾换行）在排版字符串中的结束偏移。
             var end = 0
         }
 
+        /// @brief 浮动块包含的图像列表（按纵向堆叠排布）。
         let images: [Image]
+        /// @brief 浮动块内容区总尺寸（含多图间距与图注高度，不含外边距）。
         let size: CGSize
+        /// @brief 是否左浮动（`false` 表示右浮动）。
         let left: Bool
+        /// @brief 浮动块四周外边距。
         let margin: EBookBoxInsets
+        /// @brief 可选的自身前置 `clear` 清除浮动方向。
         var clearance: FloatClearance?
+        /// @brief 多图或图像与图注之间的垂直间距。
         var spacing: CGFloat = 0
+        /// @brief 可选的浮动图注信息。
         var caption: Caption?
+        /// @brief 浮动锚点占位符在排版字符串中的 UTF-16 偏移。
         var offset = 0
+        /// @brief 该浮动块所涵盖内容在排版字符串中的结束偏移。
         var end: Int { caption?.end ?? offset + 1 }
 
+        /**
+         * @brief 根据栏尺寸计算未显式指定 CSS `margin` 时采用的默认浮动间距。
+         *
+         * @param column 所在文本栏尺寸。
+         * @return 默认外边距（不超过 10 pt）。
+         */
         static func gap(in column: CGSize) -> CGFloat { min(10, column.width * 0.04, column.height * 0.08) }
 
+        /**
+         * @brief 计算扣除外边距与最小正文环绕宽度后，浮动块内容区允许的最大尺寸。
+         *
+         * @param column 所在文本栏尺寸。
+         * @param margin 浮动块外边距。
+         * @return 内容区最大宽高限制。
+         */
         static func contentLimit(in column: CGSize, margin: EBookBoxInsets) -> CGSize {
             CGSize(width: column.width - max(0, margin.left + margin.right) - min(60, column.width * 0.24),
                    height: column.height - max(0, margin.top + max(0, margin.bottom)))
         }
     }
 
+    /**
+     * @brief 描述需跨越整个页面内容宽度排布的跨栏插图及其可选图注。
+     */
     struct SpanningAttachment {
+        /// @brief 插图资源引用。
         let reference: EBookReference
+        /// @brief 初步按页宽/页高约束计算出的逻辑尺寸。
         let size: CGSize
+        /// @brief 可选超链接目标。
         let link: EBookChapter.Link?
+        /// @brief 若插图位于单图 `<figure>` 内，记录随附 `<figcaption>` 的源逻辑范围。
         let caption: Range<Int>?
+        /// @brief 可选无障碍语音朗读标签。
         let speech: EBookLayout.ImageSpeech?
+        /// @brief 跨栏插图零宽占位符在排版字符串中的 UTF-16 偏移。
         var offset = 0
     }
 
+    /**
+     * @brief 记录单个注音（Ruby）在排版字符串中的标记偏移。
+     */
     struct RubyMark {
+        /// @brief 注音分组模型。
         let group: EBookTypography.Ruby
+        /// @brief 注音预留升部占位符在排版字符串中的 UTF-16 偏移。
         let layoutOffset: Int
     }
 
+    /**
+     * @brief 记录单个竖排纵中横组合文本在排版字符串中的标记偏移。
+     */
     struct CombinedMark {
+        /// @brief 纵中横文本分组模型。
         let group: EBookTypography.CombinedText
+        /// @brief 纵中横占位符在排版字符串中的 UTF-16 偏移。
         let layoutOffset: Int
     }
 
+    /**
+     * @brief 记录缺失或无效图像回退显示 `alt` 替代文本时的排版范围与无障碍属性。
+     */
     struct ImageAlternative {
+        /// @brief 替代文本在排版字符串中的 UTF-16 范围。
         let layoutRange: Range<Int>
+        /// @brief 图像或其外层锚点携带的可选超链接目标。
         let link: EBookChapter.Link?
+        /// @brief 实际插入到排版字符串中的替代文本（含前后分隔空格或换行）。
         let text: String
+        /// @brief 可选的无障碍语音朗读标签。
         let speech: EBookLayout.ImageSpeech?
+        /// @brief 标记无障碍朗读标签是否直接与显示文本一致（一致时支持按跨页片段截取朗读）。
         let usesDisplayedLabel: Bool
 
+        /**
+         * @brief 提取该图片替代文本在指定排版范围内的无障碍朗读内容。
+         *
+         * @param range 目标页面或文本段的排版范围。
+         * @return 对应的朗读文本；无交集或不可朗读时返回 `nil`。
+         */
         func spoken(in range: Range<Int>) -> String? {
             guard let speech, range.overlaps(layoutRange) else { return nil }
             if !usesDisplayedLabel {
@@ -3653,26 +5390,54 @@ private struct EBookLayoutText {
         }
     }
 
+    /**
+     * @brief 竖排章节中嵌入的正交横排块及其在排版字符串中的起止范围。
+     */
     struct HorizontalBlock {
+        /// @brief 作者声明的横排块样式与尺寸约束。
         let style: EBookTypography.HorizontalBlock
+        /// @brief 该横排块在排版字符串中的 UTF-16 范围。
         let range: Range<Int>
     }
 
+    /**
+     * @brief 构建排版属性字符串时需插入或替换的各类合成编辑操作。
+     */
     private enum Insertion {
-        case lineBreak, rubyJoiner, rubyMarker(EBookTypography.Ruby)
+        /// @brief 强制块级换行符（`\n`）。
+        case lineBreak
+        /// @brief 防止注音基准字被拆行的词连接符（`U+2060`）。
+        case rubyJoiner
+        /// @brief 预留注音垂直空间的零宽占位符。
+        case rubyMarker(EBookTypography.Ruby)
+        /// @brief 行内附着插图占位符。
         case image(EBookReference, CGSize, speech: EBookLayout.ImageSpeech?, link: EBookChapter.Link?)
-        case formula(EBookLayout.EmbeddedFormula), floatingImage(FloatAttachment)
+        /// @brief 替换公式原文本的嵌入式数学公式占位符。
+        case formula(EBookLayout.EmbeddedFormula)
+        /// @brief 浮动插图或浮动图组的零宽锚点占位符。
+        case floatingImage(FloatAttachment)
+        /// @brief 不插入字符的 CSS `clear` 浮动清除事件。
         case clearFloat(FloatClearance)
+        /// @brief 替换原文本的竖排纵中横占位符。
         case combined(EBookTypography.CombinedText)
+        /// @brief 跨栏插图的零宽锚点占位符。
         case spanningImage(SpanningAttachment)
+        /// @brief 无法加载图像的 `alt` 替代文本插入。
         case imageAlternative(String, inline: Bool, link: EBookChapter.Link?, speech: EBookLayout.ImageSpeech?, usesDisplayedLabel: Bool)
     }
 
+    /**
+     * @brief 绑定到章节源文本偏移的单条排版编辑指令。
+     */
     private struct Edit {
+        /// @brief 编辑在章节源逻辑文本中的 UTF-16 起始偏移。
         let sourceOffset: Int
+        /// @brief 要执行的插入或替换操作。
         let value: Insertion
+        /// @brief 可选的局部书写模式覆盖（如竖排中的横排块）。
         var mode: EBookWritingMode? = nil
 
+        /// @brief 该编辑所消耗的章节源文本范围（纯插入为空范围，公式与纵中横为被替换的源范围）。
         var sourceRange: Range<Int> {
             if case .combined(let group) = value { return group.source }
             if case .formula(let item) = value { return item.formula.range }
@@ -3680,35 +5445,74 @@ private struct EBookLayoutText {
         }
     }
 
+    /**
+     * @brief 记录单次编辑引起的源文本范围与排版字符串范围的偏移对应关系。
+     */
     private struct OffsetEdit {
+        /// @brief 章节源逻辑文本中的 UTF-16 范围。
         let source: Range<Int>
+        /// @brief 排版属性字符串中对应的 UTF-16 范围。
         let layout: Range<Int>
     }
 
+    /// @brief 含全部样式与占位符的完整排版属性字符串（浮动图注保持原文以供独立排布）。
     let attributed: NSAttributedString
+    /// @brief 主文本流排版用属性字符串（已将浮动图注替换为等长不可见占位符以保持索引对齐）。
     let flowText: NSAttributedString
+    /// @brief 竖排章节中所有正交横排块的排版范围列表。
     let horizontalBlocks: [HorizontalBlock]
+    /// @brief 按排版偏移有序排列的行内插图附件列表。
     private let attachments: [Attachment]
+    /// @brief 标记是否存在带超链接的行内插图。
     let hasLinkedInlineImages: Bool
+    /// @brief 按排版偏移有序排列的浮动插图列表。
     private let floatingImages: [FloatAttachment]
+    /// @brief 按排版偏移有序排列的浮动插图与清除浮动事件表。
     private let floatEvents: [FloatEvent]
+    /// @brief 在主文本流中被隐藏的浮动图注排版范围列表。
     private let concealedCaptions: [Range<Int>]
+    /// @brief 指示本章是否存在需要单独排版绘制的浮动图注。
     var hasFloatingCaptions: Bool { !concealedCaptions.isEmpty }
+    /// @brief 按排版偏移有序排列的跨栏插图列表。
     private let spanningImages: [SpanningAttachment]
+    /// @brief 按排版范围有序排列的图片替代文本列表。
     private let imageAlternatives: [ImageAlternative]
+    /// @brief 指示本章是否存在图片替代文本。
     var hasImageAlternatives: Bool { !imageAlternatives.isEmpty }
+    /// @brief 按排版偏移有序排列的注音标记列表。
     private let rubyMarks: [RubyMark]
+    /// @brief 按基准文本结束偏移排序的注音读法列表（用于无障碍文本拼接）。
     private let readingsByBaseEnd: [EBookChapter.RubyReading]
+    /// @brief 指示本章无障碍文本是否包含额外注入的替代文本、图像标签或注音读法。
     var hasAccessibilityAdditions: Bool { hasImageAlternatives || hasImageLabels || !readingsByBaseEnd.isEmpty }
+    /// @brief 标记是否存在携带无障碍语音标签的行内插图。
     private let hasImageLabels: Bool
+    /// @brief 按排版偏移有序排列的纵中横标记列表。
     private let combinedMarks: [CombinedMark]
+    /// @brief 按排版偏移有序排列的嵌入式公式列表。
     private let formulaMarks: [EBookLayout.EmbeddedFormula]
+    /// @brief 按顺序记录的源-排版索引映射编辑表。
     private let offsets: [OffsetEdit]
 
+    /// @brief 指示本章是否存在需要在 `CTFrame`/`CTLine` 之外额外叠加绘制的内联元素。
     var hasInlineDrawings: Bool {
         !attachments.isEmpty || !rubyMarks.isEmpty || !combinedMarks.isEmpty || !formulaMarks.isEmpty
     }
 
+    /**
+     * @brief 基于章节 DOM、字体样式、CSS 与插图尺寸信息构建完整的排版属性字符串与索引映射表。
+     *
+     * @param chapter 章节模型。
+     * @param typography 已解析的字体、段落、注音、纵中横与横排块排版对象。
+     * @param css 章节 CSS 样式表。
+     * @param mode 章节主导书写方向模式。
+     * @param maxAttachmentSize 单栏内联/浮动附件允许的最大逻辑尺寸。
+     * @param spanningSize 双栏横排时跨栏插图允许占用的整页内容区尺寸；不支持跨栏时为 `nil`。
+     * @param viewport 视口总尺寸（用于解析 CSS 视口单位）。
+     * @param package 所属出版物对象。
+     * @param imageDimensions 预先测得的插图尺寸表。
+     * @throws CancellationError 并发任务取消时抛出。
+     */
     init(chapter: EBookChapter, typography: EBookTypography, css: EBookCSS, mode: EBookWritingMode,
          maxAttachmentSize: CGSize, spanningSize: CGSize?, viewport: CGSize, package: any LayoutPublication,
          imageDimensions: [EBookReference: EBookLayout.ImageDimensions]) throws {
@@ -4023,6 +5827,12 @@ private struct EBookLayoutText {
         flowText = flowing.map { NSAttributedString(attributedString: $0) } ?? self.attributed
     }
 
+    /**
+     * @brief 将排版属性字符串中的 UTF-16 偏移量反向映射回章节源逻辑文本偏移量。
+     *
+     * @param offset 排版字符串中的 UTF-16 偏移。
+     * @return 对应的章节源逻辑文本 UTF-16 偏移。
+     */
     func sourceOffset(forLayout offset: Int) -> Int {
         let index = EBookLayout.lowerBound(offsets.count) { offsets[$0].layout.upperBound > offset }
         if index < offsets.count, offsets[index].layout.contains(offset) { return offsets[index].source.lowerBound }
@@ -4031,10 +5841,25 @@ private struct EBookLayoutText {
         return offset + previous.source.upperBound - previous.layout.upperBound
     }
 
+    /**
+     * @brief 将章节源逻辑文本偏移量映射为排版属性字符串中的 UTF-16 偏移量。
+     *
+     * @param offset 章节源逻辑文本 UTF-16 偏移。
+     * @param affinity 边界亲和方向（`.before` 落在同位置插入项之前，`.after` 落在之后）。
+     * @return 对应的排版字符串 UTF-16 偏移。
+     */
     func layoutOffset(forSource offset: Int, affinity: TextAffinity) -> Int {
         Self.layoutOffset(forSource: offset, affinity: affinity, edits: offsets)
     }
 
+    /**
+     * @brief 基于给定的偏移编辑记录数组，通过二分查找将源文本偏移量映射为排版字符串偏移量。
+     *
+     * @param offset 章节源逻辑文本 UTF-16 偏移。
+     * @param affinity 边界亲和方向。
+     * @param offsets 按序排列的偏移编辑记录列表。
+     * @return 对应的排版字符串 UTF-16 偏移。
+     */
     private static func layoutOffset(forSource offset: Int, affinity: TextAffinity, edits offsets: [OffsetEdit]) -> Int {
         let index = EBookLayout.lowerBound(offsets.count) {
             let source = offsets[$0].source
@@ -4049,18 +5874,37 @@ private struct EBookLayoutText {
         return offset + previous.layout.upperBound - previous.source.upperBound
     }
 
+    /**
+     * @brief 查找覆盖指定排版偏移的图片替代文本项。
+     *
+     * @param offset 排版字符串中的 UTF-16 偏移。
+     * @return 匹配的 `ImageAlternative`；未命中时返回 `nil`。
+     */
     func alternative(at offset: Int) -> ImageAlternative? {
         let index = EBookLayout.lowerBound(imageAlternatives.count) { imageAlternatives[$0].layoutRange.upperBound > offset }
         guard index < imageAlternatives.count, imageAlternatives[index].layoutRange.contains(offset) else { return nil }
         return imageAlternatives[index]
     }
 
+    /**
+     * @brief 查询与指定排版范围重叠的全部图片替代文本切片。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @return 重叠的 `ImageAlternative` 切片。
+     */
     func alternatives(in range: Range<Int>) -> ArraySlice<ImageAlternative> {
         let start = EBookLayout.lowerBound(imageAlternatives.count) { imageAlternatives[$0].layoutRange.upperBound > range.lowerBound }
         let end = EBookLayout.lowerBound(imageAlternatives.count) { imageAlternatives[$0].layoutRange.lowerBound >= range.upperBound }
         return imageAlternatives[start..<max(start, end)]
     }
 
+    /**
+     * @brief 提取指定排版范围的无障碍朗读文本，融合正文、注音读法、图片替代文本及行内图像语音标签。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @param source 章节原始文本底层 `NSString`。
+     * @return 拼接完成的无障碍朗读文本。
+     */
     func accessibleText(in range: Range<Int>, source: NSString) -> String {
         var chunks: [String] = []
         var offset = range.lowerBound
@@ -4086,6 +5930,13 @@ private struct EBookLayoutText {
         return chunks.joined()
     }
 
+    /**
+     * @brief 提取章节源逻辑文本范围的无障碍朗读文本，并在每个注音基准文本末尾括注其读音。
+     *
+     * @param range 章节源逻辑文本 UTF-16 范围。
+     * @param source 章节原始文本底层 `NSString`。
+     * @return 带注音读法括注的朗读文本。
+     */
     func accessibleSourceText(in range: Range<Int>, source: NSString) -> String {
         let start = EBookLayout.lowerBound(readingsByBaseEnd.count) { readingsByBaseEnd[$0].base.upperBound > range.lowerBound }
         var result = ""
@@ -4102,12 +5953,26 @@ private struct EBookLayoutText {
         return result
     }
 
+    /// @brief 用于在属性字符串上标记图片替代文本区间的私有属性键。
     private static let imageAlternativeKey = NSAttributedString.Key("ReaderImageAlternative")
 
+    /**
+     * @brief 判断行内图片替代文本在相邻 UTF-16 编码单元旁是否需要补充空格分隔。
+     *
+     * @param unit 相邻字符的 UTF-16 编码单元。
+     * @return 非空白换行字符时返回 `true`。
+     */
     private static func needsSpace(nextTo unit: UInt16) -> Bool {
         UnicodeScalar(unit).map { !CharacterSet.whitespacesAndNewlines.contains($0) } ?? true
     }
 
+    /**
+     * @brief 沿 DOM 祖先链向上查找图像元素自身或其外层锚点携带的超链接目标。
+     *
+     * @param element 目标图像元素。
+     * @param chapter 所属章节模型。
+     * @return 最近一层有效的超链接；无链接时返回 `nil`。
+     */
     private static func imageLink(_ element: EBookChapter.Element, in chapter: EBookChapter) -> EBookChapter.Link? {
         var current: EBookChapter.Element? = element
         while let node = current {
@@ -4118,27 +5983,57 @@ private struct EBookLayoutText {
         return nil
     }
 
+    /**
+     * @brief 将源逻辑范围映射为包含起始边界插入项的排版字符串范围。
+     *
+     * @param range 章节源逻辑文本 UTF-16 范围。
+     * @return 对应的排版字符串 UTF-16 范围。
+     */
     func inclusiveLayoutRange(_ range: Range<Int>) -> Range<Int> {
         layoutOffset(forSource: range.lowerBound, affinity: .before)..<layoutOffset(forSource: range.upperBound, affinity: .before)
     }
 
+    /**
+     * @brief 查询落在指定排版范围内的所有行内插图附件切片。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @return 对应的 `Attachment` 切片。
+     */
     func attachments(in range: Range<Int>) -> ArraySlice<Attachment> {
         let lower = EBookLayout.lowerBound(attachments.count) { attachments[$0].layoutOffset >= range.lowerBound }
         let upper = EBookLayout.lowerBound(attachments.count) { attachments[$0].layoutOffset >= range.upperBound }
         return attachments[lower..<upper]
     }
 
+    /**
+     * @brief 查询落在指定排版范围内的所有浮动插图及清除浮动事件切片。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @return 对应的 `FloatEvent` 切片。
+     */
     func floatEvents(in range: Range<Int>) -> ArraySlice<FloatEvent> {
         let lower = EBookLayout.lowerBound(floatEvents.count) { floatEvents[$0].offset >= range.lowerBound }
         let upper = EBookLayout.lowerBound(floatEvents.count) { floatEvents[$0].offset >= range.upperBound }
         return floatEvents[lower..<upper]
     }
 
+    /**
+     * @brief 判断指定排版偏移是否位于被主文本流隐藏的浮动图注区间内。
+     *
+     * @param offset 排版字符串 UTF-16 偏移。
+     * @return 位于隐藏图注范围内时返回 `true`。
+     */
     func isConcealedCaption(at offset: Int) -> Bool {
         let index = EBookLayout.lowerBound(concealedCaptions.count) { concealedCaptions[$0].upperBound > offset }
         return index < concealedCaptions.count && concealedCaptions[index].contains(offset)
     }
 
+    /**
+     * @brief 将强制分页锚点的源偏移转换为安全的排版分页偏移，避免将浮动图组或跨栏图与图注拦腰切断。
+     *
+     * @param offset 章节源逻辑文本 UTF-16 偏移。
+     * @return 调整至所属浮动/跨栏插图起始位置（或对应排版位置）的分页断点偏移。
+     */
     func pageBreak(forSource offset: Int) -> Int {
         let position = layoutOffset(forSource: offset, affinity: .before)
         if let image = floatingImages.last(where: { $0.offset < position && position < $0.end }) {
@@ -4151,12 +6046,25 @@ private struct EBookLayoutText {
         return position
     }
 
+    /**
+     * @brief 查找指定排版范围内按顺序出现的首个跨栏插图附件。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @return 首个命中的 `SpanningAttachment`；范围内无跨栏插图时返回 `nil`。
+     */
     func nextSpan(in range: Range<Int>) -> SpanningAttachment? {
         let index = EBookLayout.lowerBound(spanningImages.count) { spanningImages[$0].offset >= range.lowerBound }
         guard index < spanningImages.count, range.contains(spanningImages[index].offset) else { return nil }
         return spanningImages[index]
     }
 
+    /**
+     * @brief 查找直接包裹给定元素的所属 `<figure>` 祖先元素（允许中间间隔 `a`、`p`、`div`、`span`）。
+     *
+     * @param element 目标元素。
+     * @param chapter 所属章节模型。
+     * @return 匹配的 `<figure>` 元素；无合适 `<figure>` 祖先时返回 `nil`。
+     */
     private static func figure(for element: EBookChapter.Element, in chapter: EBookChapter) -> EBookChapter.Element? {
         var path = element.path
         while !path.isEmpty {
@@ -4168,6 +6076,22 @@ private struct EBookLayoutText {
         return nil
     }
 
+    /**
+     * @brief 评估双栏横排下的块级图像是否应按跨栏插图（`column-span: all` 或自然宽度超出单栏）排布，并计算其尺寸。
+     *
+     * @param element 图像元素。
+     * @param reference 插图资源引用。
+     * @param original 图像固有尺寸。
+     * @param wholePage 跨双栏的整页内容区尺寸。
+     * @param column 单栏尺寸。
+     * @param block 该图像是否按块级元素处理。
+     * @param figure 可选的所属 `<figure>` 元素。
+     * @param caption 可选的随附 `<figcaption>` 源文本范围。
+     * @param chapter 所属章节模型。
+     * @param css 章节 CSS 样式表。
+     * @param attributes 章节排版属性字符串（用于解析 `em` 字号）。
+     * @return 符合跨栏条件时返回 `SpanningAttachment`；否则返回 `nil`。
+     */
     private static func spanningImage(_ element: EBookChapter.Element, reference: EBookReference, original: CGSize,
                                       wholePage: CGSize, column: CGSize, block: Bool, figure: EBookChapter.Element?,
                                       caption: Range<Int>?, chapter: EBookChapter, css: EBookCSS,
@@ -4199,24 +6123,52 @@ private struct EBookLayoutText {
                                   caption: caption, speech: EBookLayout.ImageSpeech.authored(for: element, in: chapter, css: css))
     }
 
+    /**
+     * @brief 查询落在指定排版范围内的所有注音标记切片。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @return 对应的 `RubyMark` 切片。
+     */
     func rubies(in range: Range<Int>) -> ArraySlice<RubyMark> {
         let lower = EBookLayout.lowerBound(rubyMarks.count) { rubyMarks[$0].layoutOffset >= range.lowerBound }
         let upper = EBookLayout.lowerBound(rubyMarks.count) { rubyMarks[$0].layoutOffset >= range.upperBound }
         return rubyMarks[lower..<upper]
     }
 
+    /**
+     * @brief 查询落在指定排版范围内的所有竖排纵中横标记切片。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @return 对应的 `CombinedMark` 切片。
+     */
     func combinations(in range: Range<Int>) -> ArraySlice<CombinedMark> {
         let lower = EBookLayout.lowerBound(combinedMarks.count) { combinedMarks[$0].layoutOffset >= range.lowerBound }
         let upper = EBookLayout.lowerBound(combinedMarks.count) { combinedMarks[$0].layoutOffset >= range.upperBound }
         return combinedMarks[lower..<upper]
     }
 
+    /**
+     * @brief 查询落在指定排版范围内的所有嵌入式数学公式切片。
+     *
+     * @param range 排版字符串 UTF-16 范围。
+     * @return 对应的 `EmbeddedFormula` 切片。
+     */
     func formulas(in range: Range<Int>) -> ArraySlice<EBookLayout.EmbeddedFormula> {
         let lower = EBookLayout.lowerBound(formulaMarks.count) { formulaMarks[$0].layoutOffset >= range.lowerBound }
         let upper = EBookLayout.lowerBound(formulaMarks.count) { formulaMarks[$0].layoutOffset >= range.upperBound }
         return formulaMarks[lower..<upper]
     }
 
+    /**
+     * @brief 解析浮动元素的 CSS 四周外边距，若作者未声明任何边距则使用默认单侧与底部环绕间距。
+     *
+     * @param style 元素的 CSS 声明字典。
+     * @param column 所在文本栏尺寸。
+     * @param viewport 视口总尺寸。
+     * @param em 当前字体 `em` 基准字号。
+     * @param left 是否左浮动。
+     * @return 解析得到的 `EBookBoxInsets` 外边距。
+     */
     private static func floatMargins(_ style: [String: String], column: CGSize, viewport: CGSize, em: CGFloat,
                                      left: Bool) -> EBookBoxInsets {
         let sides = EBookBoxBorder.Side.allCases.map { style["margin-\($0.rawValue)"] }
@@ -4231,6 +6183,19 @@ private struct EBookLayoutText {
         return .init(top: points[0], right: points[1], bottom: points[2], left: points[3])
     }
 
+    /**
+     * @brief 为声明了 `float` 属性的独立 `<img>` 元素构建浮动插图附件模型（排除表格内的图像）。
+     *
+     * @param element 目标图像元素。
+     * @param reference 插图资源引用。
+     * @param original 图像固有尺寸。
+     * @param column 所在文本栏尺寸。
+     * @param viewport 视口总尺寸。
+     * @param chapter 所属章节模型。
+     * @param css 章节 CSS 样式表。
+     * @param attributes 章节属性字符串。
+     * @return 符合浮动排布条件时返回 `FloatAttachment`；否则返回 `nil`。
+     */
     private static func floatingImage(_ element: EBookChapter.Element, reference: EBookReference, original: CGSize,
                                       column: CGSize, viewport: CGSize, chapter: EBookChapter, css: EBookCSS,
                                       attributes: NSAttributedString) -> FloatAttachment? {
@@ -4268,12 +6233,28 @@ private struct EBookLayoutText {
                                clearance: floatClearance(declarations["clear"], element: element, attributes: style))
     }
 
+    /**
+     * @brief 解析 CSS `clear` 属性值（含逻辑方向 `inline-start`/`inline-end`）为 `FloatClearance`。
+     *
+     * @param value CSS `clear` 属性原始值。
+     * @param element 目标元素。
+     * @param attributes 对应位置的属性字典（用于推断段落基准书写方向）。
+     * @return 解析后的浮动清除方向；无效值返回 `nil`。
+     */
     private static func floatClearance(_ value: String?, element: EBookChapter.Element,
                                        attributes: [NSAttributedString.Key: Any]) -> FloatClearance? {
         if value?.lowercased() == "both" || value?.lowercased() == "all" { return .both }
         return floatLeft(value, element: element, attributes: attributes).map { $0 ? .left : .right }
     }
 
+    /**
+     * @brief 将 CSS `float`/`clear` 方向关键字结合段落 RTL/LTR 书写方向解析为是否靠左。
+     *
+     * @param value CSS 方向关键字（`left`、`right`、`inline-start`、`inline-end`）。
+     * @param element 目标元素。
+     * @param attributes 对应位置的属性字典。
+     * @return 靠左返回 `true`，靠右返回 `false`，非有效方向返回 `nil`。
+     */
     private static func floatLeft(_ value: String?, element: EBookChapter.Element,
                                   attributes: [NSAttributedString.Key: Any]) -> Bool? {
         var direction = CTWritingDirection.natural
@@ -4291,6 +6272,22 @@ private struct EBookLayoutText {
         }
     }
 
+    /**
+     * @brief 为声明了 `float` 的 `<figure>` 元素（可包含多张图像及可选 `<figcaption>`）构建复合浮动附件模型。
+     *
+     * 会校验图注不含嵌套图像、公式或注音且完整容纳在单栏剩余高度内，并对所有图像统一等比缩放适配。
+     *
+     * @param figure `<figure>` 元素。
+     * @param images 该 `<figure>` 下收集到的全部 `<img>` 子元素。
+     * @param caption 可选的首个 `<figcaption>` 元素。
+     * @param column 所在文本栏尺寸。
+     * @param viewport 视口总尺寸。
+     * @param chapter 所属章节模型。
+     * @param typography 章节排版对象。
+     * @param css 章节 CSS 样式表。
+     * @param dimensions 获取元素固有尺寸的闭包。
+     * @return 符合复合浮动条件时返回 `FloatAttachment`；否则返回 `nil`。
+     */
     private static func floatingFigure(_ figure: EBookChapter.Element, images: [EBookChapter.Element],
                                        caption: EBookChapter.Element?, column: CGSize, viewport: CGSize, chapter: EBookChapter,
                                        typography: EBookTypography, css: EBookCSS,
@@ -4360,6 +6357,16 @@ private struct EBookLayoutText {
                                spacing: spacing, caption: label)
     }
 
+    /**
+     * @brief 为章节中的数学公式构建 `EBookLayout.EmbeddedFormula`（优先采用原生数学排版，无表达式时回退图像）并计算页内缩放比例。
+     *
+     * @param formula 章节解析出的原始公式模型。
+     * @param text 章节属性字符串（用于读取所在位置的字体与前景色）。
+     * @param mode 公式所在位置的书写方向模式。
+     * @param limit 当前栏位允许的最大尺寸。
+     * @param package 所属出版物对象（用于测量回退公式图像尺寸）。
+     * @return 构建完成的 `EmbeddedFormula`。
+     */
     private static func formula(_ formula: EBookFormula, in text: NSAttributedString, mode: EBookWritingMode,
                                 limit: CGSize, package: any LayoutPublication) -> EBookLayout.EmbeddedFormula {
         let attributes = text.attributes(at: formula.range.lowerBound, effectiveRange: nil)
@@ -4386,6 +6393,16 @@ private struct EBookLayoutText {
                                                ascent: ascent, descent: size.height - ascent, pageScale: scale)
     }
 
+    /**
+     * @brief 创建一个带有透明前景色与自定义 `CTRunDelegate` 排版度量的对象替换字符（`U+FFFC`）属性字符串。
+     *
+     * @param ascent 占位符基线以上的升部高度。
+     * @param descent 占位符基线以下的降部深度，默认为 `0`。
+     * @param advance 占位符沿行方向的进距宽度。
+     * @param mode 所在书写方向模式（竖排时启用 `kCTVerticalFormsAttributeName`）。
+     * @param attributes 继承的附加属性字典，默认为空。
+     * @return 长度为 1 的占位符 `NSAttributedString`。
+     */
     private static func marker(ascent: CGFloat, descent: CGFloat = 0, advance: CGFloat, mode: EBookWritingMode,
                                attributes: [NSAttributedString.Key: Any] = [:]) -> NSAttributedString {
         var style = attributes
@@ -4397,17 +6414,38 @@ private struct EBookLayoutText {
     }
 }
 
+/**
+ * @brief 持有 Core Text `CTRunDelegate` 回调所需的固定升部、降部与进距度量，并通过 `Unmanaged` 管理其生命周期。
+ */
 final class AttachmentMetrics {
+    /// @brief 占位符的升部高度（逻辑点）。
     let ascent: CGFloat
+    /// @brief 占位符的降部深度（逻辑点）。
     let descent: CGFloat
+    /// @brief 占位符沿行进方向的宽度（逻辑点）。
     let advance: CGFloat
 
+    /**
+     * @brief 创建内联附件度量载体。
+     *
+     * @param ascent 升部高度。
+     * @param descent 降部深度。
+     * @param advance 沿行进距宽度。
+     */
     private init(ascent: CGFloat, descent: CGFloat, advance: CGFloat) {
         self.ascent = ascent
         self.descent = descent
         self.advance = advance
     }
 
+    /**
+     * @brief 创建一个绑定上述固定度量的 Core Text `CTRunDelegate` 实例。
+     *
+     * @param ascent 升部高度。
+     * @param descent 降部深度。
+     * @param advance 沿行进距宽度。
+     * @return 创建成功的 `CTRunDelegate`；底层创建失败时自动释放上下文并返回 `nil`。
+     */
     static func delegate(ascent: CGFloat, descent: CGFloat, advance: CGFloat) -> CTRunDelegate? {
         var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1,
             dealloc: { Unmanaged<AttachmentMetrics>.fromOpaque($0).release() },
@@ -4424,11 +6462,24 @@ final class AttachmentMetrics {
 }
 
 
+/**
+ * @brief 扩展 `LayoutDecoration` 以提供 EPUB 排版渲染默认使用的装饰墨色。
+ */
 public extension LayoutDecoration {
+    /// @brief 下划线标注默认使用的朱红色墨水 `CGColor`。
     static var underlineInk: CGColor { CGColor(red: 0.88, green: 0.21, blue: 0.24, alpha: 1) }
 }
 
+/**
+ * @brief 扩展 `LayoutDecoration.Color` 以提供面向 EPUB 渲染的 `CGColor` 转换。
+ */
 public extension LayoutDecoration.Color {
+    /**
+     * @brief 将语义高亮颜色转换为对应 RGB 分量与指定不透明度的 `CGColor`。
+     *
+     * @param alpha 颜色不透明度（`0...1`），默认为 `1`。
+     * @return 用于高亮或下划线绘制的 `CGColor`。
+     */
     func epubColor(alpha: CGFloat = 1) -> CGColor {
         let components: (CGFloat, CGFloat, CGFloat) = switch self {
         case .yellow: (0.95, 0.75, 0.13)

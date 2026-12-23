@@ -1,15 +1,40 @@
+/**
+ * @file EBookTypography.swift
+ * @brief 实现电子书书写模式解析、字形与嵌入字体回退、竖排混排与纵中横、注音（Ruby）、SVG 文本属性及主题配色构建。
+ */
+
 import PublicationCore
 import EBookStyles
 import CoreText
 import Foundation
 
+/**
+ * @brief 描述文档或容器的文本书写模式与行推进方向。
+ */
 public enum EBookWritingMode: String {
-    case horizontal, verticalRightToLeft, verticalLeftToRight
+    /// @brief 水平横排，行从上到下推进（`horizontal-tb`）。
+    case horizontal
+    /// @brief 垂直直排，列从右向左推进（`vertical-rl`）。
+    case verticalRightToLeft
+    /// @brief 垂直直排，列从左向右推进（`vertical-lr`）。
+    case verticalLeftToRight
 
+    /**
+     * @brief 从 CSS 声明字典中提取书写模式属性值（依次检查标准属性与 `-epub-`/`-webkit-` 前缀）。
+     *
+     * @param declarations 元素的 CSS 声明字典。
+     * @return 小写化后的书写模式取值字符串；未声明时返回 `nil`。
+     */
     public static func cssValue(in declarations: [String: String]) -> String? {
         (declarations["writing-mode"] ?? declarations["-epub-writing-mode"] ?? declarations["-webkit-writing-mode"])?.lowercased()
     }
 
+    /**
+     * @brief 将 CSS 或历史 SVG/EPUB 书写模式关键字映射为 `EBookWritingMode`。
+     *
+     * @param value 已小写化的书写模式属性值。
+     * @return 对应的书写模式枚举值；不可识别时返回 `nil`。
+     */
     public static func authored(_ value: String?) -> Self? {
         switch value {
         case "vertical-rl", "tb-rl", "tb": return .verticalRightToLeft
@@ -19,11 +44,18 @@ public enum EBookWritingMode: String {
         }
     }
 
+    /**
+     * @brief 检查 CSS 声明中的书写模式取值是否受当前排版引擎支持。
+     *
+     * @param declarations 元素的 CSS 声明字典。
+     * @return 未声明、为受支持模式或为全局继承重置关键字时返回 `true`。
+     */
     public static func supportsCSS(in declarations: [String: String]) -> Bool {
         guard let value = cssValue(in: declarations) else { return true }
         return authored(value) != nil || ["inherit", "unset", "revert", "revert-layer"].contains(value)
     }
 
+    /// @brief 对应的 Core Text 文本帧行推进方向（`CTFrameProgression`）。
     public var progression: CTFrameProgression {
         switch self {
         case .horizontal: .topToBottom
@@ -33,39 +65,87 @@ public enum EBookWritingMode: String {
     }
 }
 
+/**
+ * @brief 章节排版文字样式构建器与字体属性容器。
+ *
+ * 将章节元素树与 CSS 样式表解析为可供 Core Text 排版的 `NSAttributedString`，
+ * 同时产出注音（Ruby）、竖排纵中横（`text-combine-upright`）、直排内嵌横排块、
+ * 表格书写轴、SVG 文本实例化回调以及字体嵌入回退结果。
+ */
 public struct EBookTypography {
+    /// @brief 竖排侧放拉丁小写降部字母的光学抬升量自定义属性键。
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
+    /// @brief 标记局部元素书写模式（如固定版式、表格或横排块）的自定义属性键。
     private static let localWritingMode = NSAttributedString.Key("SynomancerLocalWritingMode")
+    /// @brief 携带 SVG 文本描边或引用填充绘制参数字典的自定义属性键。
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
+    /// @brief 标记 SVG 文本片段是否禁用指针命中测试的自定义属性键。
     static let svgPointerDisabled = NSAttributedString.Key("SynomancerSVGPointerDisabled")
+    /// @brief 标记 SVG 文本片段是否因 `visibility: hidden` 隐藏绘制的自定义属性键。
     static let svgHidden = NSAttributedString.Key("SynomancerSVGHidden")
+    /// @brief 记录 SVG 文本片段基线垂直偏移量（点值）的自定义属性键。
     static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
+    /// @brief 记录 SVG 文本片段计算后行高（点值）的自定义属性键。
     static let svgLineHeight = NSAttributedString.Key("SynomancerSVGTextLineHeight")
+    /// @brief 记录 SVG 文本空白折叠策略原始值的自定义属性键。
     static let svgWhitespace = NSAttributedString.Key("SynomancerSVGWhitespace")
+    /// @brief 记录 SVG 文本断行策略位标志（`SVGWrapPolicy.rawValue`）的自定义属性键。
     static let svgWrapPolicy = NSAttributedString.Key("SynomancerSVGWrapPolicy")
+    /// @brief 标记 SVG 竖排中需手动保持直立（非字体原生竖排变体）字形的自定义属性键。
     static let svgUprightGlyph = NSAttributedString.Key("SynomancerSVGUprightGlyph")
+    /// @brief 临时记录 SVG 文本字符朝向策略字符串的自定义属性键。
     private static let svgOrientation = NSAttributedString.Key("SynomancerSVGTextOrientation")
+    /// @brief 匹配 Unicode Vertical_Orientation 为直立或转换型（`U`/`Tu`/`Tr`）字符的正则表达式。
     private static let verticalVariants = try! NSRegularExpression(pattern: #"^[\p{vo=U}\p{vo=Tu}\p{vo=Tr}]"#)
+    /// @brief 适用 `word-spacing` 调整的空格字符集（普通空格与不间断空格）。
     private static let wordSpaces = CharacterSet(charactersIn: " \u{00a0}")
 
+    /**
+     * @brief SVG 竖排文本的字符朝向模式（`text-orientation`）。
+     */
     private enum SVGTextOrientation: String {
-        case mixed, upright, sideways
+        /// @brief 东亚字符直立、拉丁等字符侧放（`mixed`）。
+        case mixed
+        /// @brief 所有字符均保持直立（`upright`）。
+        case upright
+        /// @brief 所有字符顺时针旋转 90 度侧放（`sideways`）。
+        case sideways
     }
 
+    /**
+     * @brief SVG 流动文本的断词与紧急换行策略位集合。
+     */
     struct SVGWrapPolicy: OptionSet, Sendable {
+        /// @brief 位掩码原始整型值。
         let rawValue: Int
+        /// @brief 允许在任意字符间断开（`word-break: break-all`）。
         static let breakAll = Self(rawValue: 1)
+        /// @brief 禁止在 CJK 字符间随意断行（`word-break: keep-all`）。
         static let keepAll = Self(rawValue: 2)
+        /// @brief 行内无法容纳长词时允许紧急断词（`overflow-wrap: break-word` / `anywhere`）。
         static let emergency = Self(rawValue: 4)
     }
+
+    /// @brief 需收集并透传给 SVG 文本绘制层的描边相关 CSS/SVG 属性名集合。
     private static let svgStrokeProperties: Set<String> = [
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "paint-order", "vector-effect"
     ]
 
+    /**
+     * @brief 竖排纵中横（`text-combine-upright`）的合成规则。
+     */
     private enum Combination: Equatable {
-        case all, digits(Int)
+        /// @brief 将整个行内元素内容作为一个横排字符块合成（`all`）。
+        case all
+        /// @brief 将不超过指定位数的连续 ASCII 数字合成横排块（`digits <n>`，范围 2...4）。
+        case digits(Int)
 
+        /**
+         * @brief 解析 CSS `text-combine-upright` 或前缀属性值。
+         *
+         * @param value 属性取值字符串。
+         */
         init?(_ value: String) {
             let words = value.lowercased().split(whereSeparator: \.isWhitespace)
             if words == ["all"] || words == ["horizontal"] { self = .all }
@@ -76,11 +156,32 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief SVG 文本支持的基线类型（用于 `dominant-baseline` 与 `alignment-baseline`）。
+     */
     private enum SVGBaseline: String, Hashable {
-        case alphabetic, central, middle, ideographic, mathematical, hanging
+        /// @brief 拉丁字母基线。
+        case alphabetic
+        /// @brief 居中基线（直排默认基线）。
+        case central
+        /// @brief x 高度中线基线。
+        case middle
+        /// @brief 表意文字底基线。
+        case ideographic
+        /// @brief 数学公式居中基线。
+        case mathematical
+        /// @brief 悬挂基线。
+        case hanging
+        /// @brief 文本顶部边界基线（`text-top` / `text-before-edge`）。
         case textTop = "text-top"
+        /// @brief 文本底部边界基线（`text-bottom` / `text-after-edge`）。
         case textBottom = "text-bottom"
 
+        /**
+         * @brief 从 SVG/CSS 基线关键字构造枚举值（兼容旧版 `before-edge`/`after-edge` 别名）。
+         *
+         * @param value 小写化后的基线关键字字符串。
+         */
         init?(_ value: String) {
             switch value {
             case "text-before-edge", "before-edge": self = .textTop
@@ -90,6 +191,12 @@ public struct EBookTypography {
             }
         }
 
+        /**
+         * @brief 计算指定字体中当前基线相对于字母基线的高度偏移。
+         *
+         * @param font 待测量的 Core Text 字体实例。
+         * @return 基线相对字母基线的纵向偏移量（向上为正）。
+         */
         func height(in font: CTFont) -> CGFloat {
             let baseline: CFString
             let fallback: CGFloat
@@ -125,9 +232,23 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief SVG 文本行高取值模式。
+     */
     private enum SVGLineHeight: Equatable {
-        case normal, points(CGFloat), multiple(CGFloat)
+        /// @brief 使用字体默认行高（上升部 + 下降部 + 行间距）。
+        case normal
+        /// @brief 绝对点值行高。
+        case points(CGFloat)
+        /// @brief 相对字号的倍率行高。
+        case multiple(CGFloat)
 
+        /**
+         * @brief 在给定字体下解析实际行高点值。
+         *
+         * @param font 当前使用的 Core Text 字体。
+         * @return 最终行高（点）。
+         */
         func points(in font: CTFont) -> CGFloat {
             switch self {
             case .normal: return CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
@@ -137,83 +258,166 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief SVG 文本节点继承与计算后的基线上下文状态。
+     */
     private struct SVGBaselineStyle: Equatable {
+        /// @brief 当前节点是否处于 SVG 文本根节点或其子树内部。
         var inText = false
+        /// @brief 继承或显式设置的主导基线。
         var dominant: SVGBaseline?
+        /// @brief 当前节点的对齐基线覆盖值。
         var alignment: SVGBaseline?
+        /// @brief 当前节点的行高设置，用于解析百分比 `baseline-shift`。
         var lineHeight = SVGLineHeight.normal
+        /// @brief 节点自身产生的基线偏移量（供子节点 `baseline-shift: inherit` 继承）。
         var ownShift: CGFloat = 0
+        /// @brief 从文本根向下累计的总 `baseline-shift` 偏移量。
         var shift: CGFloat = 0
+        /// @brief 综合基线对齐差与累计位移后最终应用的垂直偏移量。
         var offset: CGFloat = 0
     }
 
+    /**
+     * @brief 单个章节元素沿 DOM 树继承与层叠计算后的完整文字排版样式。
+     */
     private struct Style: Equatable {
+        /// @brief 未叠加阅读器缩放倍率前的基准字号（点）。
         var size: CGFloat = 18
+        /// @brief 按优先级排列的 CSS `font-family` 字体族列表。
         var fontFamilies: [String] = []
+        /// @brief 是否粗体。
         var bold = false
+        /// @brief 是否斜体。
         var italic = false
+        /// @brief 是否等宽字体（如 `<code>`、`<pre>`）。
         var monospace = false
+        /// @brief 是否显示下划线。
         var underline = false
+        /// @brief 是否位于超链接内部。
         var link = false
+        /// @brief 是否由 `font-kerning: none` 禁用字偶距。
         var disablesFontKerning = false
+        /// @brief 由 `font-variant-ligatures` 解析出的 OpenType 连字特性字典。
         var ligatureFeatures: [String: Int] = [:]
+        /// @brief 由 `font-feature-settings` 解析出的底层 OpenType 字体特性字典。
         var fontFeatures: [String: Int] = [:]
+        /// @brief 字符间距（`letter-spacing`）；为 `nil` 时采用常规间距。
         var letterSpacing: CGFloat?
+        /// @brief 单词间距附加量（`word-spacing`）。
         var wordSpacing: CGFloat = 0
+        /// @brief 出版商声明的行高点值；为 `nil` 时采用默认行高。
         var lineHeight: CGFloat?
+        /// @brief 段落水平对齐方式。
         var alignment: CTTextAlignment = .natural
+        /// @brief 嵌套列表项累计的起始侧缩进量。
         var listInset: CGFloat = 0
+        /// @brief 段落首行缩进（`text-indent`）。
         var firstLineIndent: CGFloat = 0
+        /// @brief 基础双向文本书写方向。
         var direction: CTWritingDirection = .natural
+        /// @brief 文本书写模式。
         var mode = EBookWritingMode.horizontal
+        /// @brief 竖排纵中横规则；未启用时为 `nil`。
         var combination: Combination?
+        /// @brief 当前生效的 BCP 47 语言标签（用于字形选型与断字）。
         var language: String?
+        /// @brief 显式文本颜色声明字符串。
         var color: String?
+        /// @brief SVG 文本填充色或绘制服务引用（`fill`）。
         var svgFill: String?
+        /// @brief SVG 文本填充不透明度（`fill-opacity`）。
         var svgFillOpacity: CGFloat = 1
+        /// @brief SVG 文本描边属性字典。
         var svgStroke: [String: String] = [:]
+        /// @brief SVG 文本指针事件命中策略。
         var svgPointerEvents = EBookFixedPage.SVGPointerEvents.auto
+        /// @brief SVG 文本是否可见。
         var svgVisible = true
+        /// @brief SVG 文本基线计算状态。
         var svgBaseline = SVGBaselineStyle()
+        /// @brief SVG 竖排字符朝向策略。
         var svgOrientation = SVGTextOrientation.mixed
+        /// @brief SVG 文本空白处理策略。
         var svgWhitespace = EBookTextBuilder.Whitespace.normal
+        /// @brief SVG 流动文本断词与换行策略。
         var svgWrapPolicy: SVGWrapPolicy = []
 
+        /**
+         * @brief 判断在给定书写模式下是否应关闭字体原生字偶距（同时检查 `font-feature-settings` 的 `kern`/`vkrn` 与 `font-kerning`）。
+         *
+         * @param mode 当前文本运行所属的书写模式。
+         * @return 应抑制字偶距时返回 `true`。
+         */
         func suppressesKerning(in mode: EBookWritingMode) -> Bool {
             let tag = mode == .horizontal ? "kern" : "vkrn"
             return fontFeatures[tag].map { $0 == 0 } ?? disablesFontKerning
         }
     }
 
+    /**
+     * @brief 已预排版完成的注音（Ruby）条目，关联正文基础文本范围与注音 `CTLine`。
+     */
     struct Ruby {
+        /// @brief 原始章节注音语义描述。
         let source: EBookChapter.RubyReading
+        /// @brief 已应用字体与回退的注音文本行。
         let line: CTLine
+        /// @brief 基准正文字体的上升部高度。
         let baseAscent: CGFloat
+        /// @brief 注音文本使用的字号（点）。
         let readingSize: CGFloat
 
+        /// @brief 被注音正文在章节文本中的 UTF-16 范围。
         var base: Range<Int> { source.base }
+        /// @brief 注音读音文本对象。
         var reading: EBookText { source.text }
+        /// @brief 为避免与上一行重叠而需要预留的合并上升部总高度。
         var reservedAscent: CGFloat { baseAscent + readingSize * 1.2 }
     }
 
+    /**
+     * @brief 竖排文本中的纵中横（`text-combine-upright`）横向合成单元。
+     */
     struct CombinedText {
+        /// @brief 在章节文本中的 UTF-16 范围。
         let source: Range<Int>
+        /// @brief 横排合成后的 `CTLine`。
         let line: CTLine
+        /// @brief 所处竖排正文的基准字号（em）。
         let em: CGFloat
+        /// @brief 将合成行居中对齐到竖排中心线所需的绘制原点偏移。
         let origin: CGPoint
+        /// @brief 当合成宽度或高度超出 1em 时应用的压缩缩放比例。
         let scale: CGSize
 
         // Core Text places upright glyphs around the vertical column's baseline.
+        /// @brief 合成单元相对竖排基线的下行占位半径（等于 `em / 2`）。
         var descent: CGFloat { em / 2 }
     }
 
+    /**
+     * @brief 直排章节中显式声明为横排的块级元素描述符。
+     */
     struct HorizontalBlock {
+        /// @brief 对应的块级章节元素。
         let element: EBookChapter.Element
+        /// @brief CSS `width` 声明原文。
         let width: String?
+        /// @brief CSS `min-width` 声明原文。
         let minWidth: String?
+        /// @brief CSS `max-width` 声明原文。
         let maxWidth: String?
+        /// @brief 元素缩放后的当前 `em` 基准字号。
         let em: CGFloat
 
+        /**
+         * @brief 结合元素的 `width`/`min-width`/`max-width` 约束与可用空间计算横排块最终宽度。
+         *
+         * @param natural 内容的自然测量宽度。
+         * @param available 页面或容器提供的最大可用宽度。
+         * @return 裁剪后的正有限宽度。
+         */
         func fittedWidth(natural: CGFloat, available: CGFloat) -> CGFloat {
             let requested = EBookFixedPage.length(width, relative: available, em: em) ?? natural
             let lower = EBookFixedPage.length(minWidth, relative: available, em: em) ?? 0
@@ -222,25 +426,61 @@ public struct EBookTypography {
         }
     }
 
+    /// @brief 章节主体文本的完整排版属性字符串。
     let attributed: NSAttributedString
+    /// @brief 固定版式下 `<defs>` 等 SVG 定义子树内的文本属性字符串。
     let svgDefinitionText: NSAttributedString
+    /// @brief `<use>` 实例化上下文中的祖先元素及其声明字典对类型别名。
     typealias SVGAncestor = (element: EBookChapter.Element, declarations: [String: String])
+
+    /**
+     * @brief SVG 文本动态实例化时的宿主上下文（用于 `<clipPath>` 裁剪引用或 `<use>` 复用）。
+     */
     enum SVGInstance {
+        /// @brief 在指定宿主元素上下文中求值的裁剪路径文本实例。
         case clip(host: EBookChapter.Element)
+        /// @brief 通过 `<use>` 复用的文本实例，携带实例根路径、祖先链及继承的 CSS 变量。
         case use(root: [Int], ancestors: [SVGAncestor], variables: EBookCSS.Variables)
     }
-    enum SVGTextContent { case original, ellipsis }
+
+    /**
+     * @brief 请求实例化 SVG 文本时的内容形态。
+     */
+    enum SVGTextContent {
+        /// @brief 渲染原始文本内容。
+        case original
+        /// @brief 生成与该元素样式一致的截断省略号（横排 `…`、竖排 `⋮`）。
+        case ellipsis
+    }
+
+    /// @brief 在固定版式下按给定实例上下文动态生成 SVG 文本或省略号属性字符串的闭包类型。
     typealias SVGTextInstance = (SVGInstance?, EBookChapter.Element, SVGTextContent) throws -> NSAttributedString?
+    /// @brief SVG 文本按需实例化回调（流式章节中恒返回 `nil` 并释放内部样式表以节省内存）。
     let svgTextInstance: SVGTextInstance
+    /// @brief 章节主体文档生效的顶层书写模式。
     let writingMode: EBookWritingMode
+    /// @brief 章节中全部预排版的注音（Ruby）条目。
     let rubyGroups: [Ruby]
+    /// @brief 竖排章节中提取出的纵中横合成单元列表。
     let combinedText: [CombinedText]
+    /// @brief 直排章节中顶层互不重叠的内嵌横排块列表。
     let horizontalBlocks: [HorizontalBlock]
+    /// @brief 流式章节中各 `<table>` 元素路径到其对应书写坐标轴的映射。
     let tableAxes: [[Int]: EBookTableAxes]
+    /// @brief 由内联元素通过 CSS `display: block` 引入的显式块级换行 UTF-16 偏移列表（升序）。
     let authoredBlockBreaks: [Int]
+    /// @brief 流式横排章节中带有 CSS/HTML `clear` 清除浮动属性的元素路径到取值的映射。
     let floatClearances: [[Int]: String]
+    /// @brief 文档默认文本属性字典，供空文本或替代文本回退使用。
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
+    /**
+     * @brief 轻量级预检流式章节主体（`<body>` 祖先链）的最终书写模式，无需构建完整属性字符串。
+     *
+     * @param chapter 待检测的章节对象。
+     * @param stylesheet 章节对应的 CSS 样式表。
+     * @return 解析得到的文档书写模式。
+     */
     public static func reflowWritingMode(in chapter: EBookChapter, stylesheet: EBookCSS) -> EBookWritingMode {
         let path = chapter.elements.first { $0.name == "body" }?.path ?? []
         var style = Style()
@@ -253,6 +493,15 @@ public struct EBookTypography {
         return style.mode
     }
 
+    /**
+     * @brief 为整个章节解析 CSS 文字样式、加载嵌入字体并构建排版所需的全部属性字符串与辅助结构。
+     *
+     * @param chapter 源章节模型。
+     * @param stylesheet 章节样式表。
+     * @param appearance 当前阅读外观配置（字号、字体覆写、字距、行距与主题）。
+     * @param publication 可选的出版物资源访问接口，用于读取 `@font-face` 嵌入字体数据。
+     * @throws 当任务被取消或章节元素树结构损坏时抛出错误。
+     */
     init(chapter: EBookChapter, stylesheet: EBookCSS, appearance: LayoutAppearance,
          publication: (any LayoutPublication)? = nil) throws {
         let baseSize = chapter.fixedMarkup ? 16.0 : 18.0
@@ -551,6 +800,12 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 查询指定 UTF-16 偏移处覆盖的局部书写模式（如内嵌横排块或直排表格）。
+     *
+     * @param offset `attributed` 中的零基 UTF-16 偏移量。
+     * @return 局部覆盖的书写模式；若沿用文档默认模式或偏移非法则返回 `nil`。
+     */
     func localTextMode(at offset: Int) -> EBookWritingMode? {
         guard offset >= 0, attributed.length > 0,
               let value = attributed.attribute(Self.localWritingMode, at: min(offset, attributed.length - 1),
@@ -558,6 +813,14 @@ public struct EBookTypography {
         return EBookWritingMode(rawValue: value)
     }
 
+    /**
+     * @brief 使用指定位置处的周围文字样式构造图像替代文本（`alt`）的属性字符串，并执行字体回退与竖排定向。
+     *
+     * @param value 替代文本内容。
+     * @param offset 图像占位符在 `attributed` 中的 UTF-16 偏移。
+     * @param mode 可选的显式书写模式；为 `nil` 时沿用文档书写模式。
+     * @return 已应用样式与回退的可变属性字符串。
+     */
     func imageAlternative(_ value: String, at offset: Int, mode: EBookWritingMode? = nil) -> NSMutableAttributedString {
         var style = attributed.length == 0 ? defaultAttributes
             : attributed.attributes(at: min(offset, attributed.length - 1), effectiveRange: nil)
@@ -570,22 +833,46 @@ public struct EBookTypography {
         return text
     }
 
+    /**
+     * @brief 字体解析缓存键，唯一标识字号、字体族序列、粗斜体、嵌入开关及 OpenType 特性组合。
+     */
     private struct FontKey: Hashable {
+        /// @brief 缩放后的字号（点）。
         let size: CGFloat
+        /// @brief 按优先级排列的字体族名称列表。
         let families: [String]
+        /// @brief 是否粗体。
         let bold: Bool
+        /// @brief 是否斜体。
         let italic: Bool
+        /// @brief 是否允许优先匹配出版物内嵌 `@font-face` 字体。
         let useEmbeddedFonts: Bool
+        /// @brief 合并后的 OpenType 字体特性开关字典。
         let features: [String: Int]
     }
 
+    /**
+     * @brief 字体回退链中的单个候选字面及其有效 Unicode 字符集覆盖范围。
+     */
     private struct FontChoice {
+        /// @brief 候选 Core Text 字体对象。
         let font: CTFont
+        /// @brief 该字面实际覆盖且受 `unicode-range` 约束后的字符集。
         let coverage: CharacterSet
+        /// @brief 是否受 `unicode-range` 或音标子集限制。
         let restricted: Bool
+        /// @brief 该字面的覆盖范围是否包含空格字符（用于决定能否作为行度量主字面）。
         let providesSpaceMetrics: Bool
+        /// @brief 是否源自出版物内嵌字体文件。
         let embedded: Bool
 
+        /**
+         * @brief 从指定字体和可选字符集限制构造候选字面。
+         *
+         * @param font 候选 `CTFont`。
+         * @param range 可选的 `unicode-range` 覆盖字符集限制。
+         * @param embedded 是否为出版物嵌入字体，默认为 `false`。
+         */
         init(_ font: CTFont, restricting range: CharacterSet? = nil, embedded: Bool = false) {
             let provided = CTFontCopyCharacterSet(font) as CharacterSet
             self.font = font
@@ -596,12 +883,27 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 已解析的字体族对象，封装带级联表的主字体与用于逐字簇精准回退的候选字面列表。
+     */
     private final class FontFamily {
+        /// @brief 附加了系统级联表的首选 `CTFont`。
         let primary: CTFont
+        /// @brief 按作者声明顺序排列的全部候选字面（含受限子集字体）。
         let choices: [FontChoice]
+        /// @brief 未附带级联表的原始行度量主字面，用于比对复用。
         let primaryFace: CTFont
+        /// @brief 当主字面为子集字体且候选链未覆盖某字簇时的系统兜底字体。
         let systemFallback: CTFont?
 
+        /**
+         * @brief 初始化字体族回退描述。
+         *
+         * @param primary 带有级联描述符的首选字体。
+         * @param primaryFace 对应的原始主字面，默认与 `primary` 相同。
+         * @param choices 完整候选字面列表，默认为空。
+         * @param systemFallback 可选的系统兜底字体，默认为 `nil`。
+         */
         init(primary: CTFont, primaryFace: CTFont? = nil, choices: [FontChoice] = [], systemFallback: CTFont? = nil) {
             self.primary = primary
             self.primaryFace = primaryFace ?? primary
@@ -610,19 +912,40 @@ public struct EBookTypography {
         }
     }
 
+    /// @brief 关联字符区间到其 `FontFamily` 对象的自定义属性键，供延迟字簇回退阶段使用。
     private static let fontFamily = NSAttributedString.Key("SynomancerEPUBFontFamily")
 
+    /**
+     * @brief 管理章节 `@font-face` 嵌入字体的按需加载、字节预算限制与描述符缓存。
+     */
     private struct EmbeddedFonts {
+        /// @brief 按小写字体族名分组的 `@font-face` 声明列表（按样式表倒序以实现后声明优先）。
         let faces: [String: [EBookCSS.FontFace]]
+        /// @brief 出版物字体二进制读取接口。
         let publication: (any LayoutPublication)?
+        /// @brief 资源路径到已解码 `CTFontDescriptor` 列表的缓存。
         private var descriptors: [String: [CTFontDescriptor]] = [:]
+        /// @brief 单次排版允许加载的嵌入字体剩余字节预算（初始 64 MiB）。
         private var remainingBytes = 64 * 1024 * 1024
 
+        /**
+         * @brief 初始化嵌入字体加载器。
+         *
+         * @param faces 样式表解析得到的 `@font-face` 列表。
+         * @param publication 可选的出版物字体数据提供者。
+         */
         init(faces: [EBookCSS.FontFace], publication: (any LayoutPublication)?) {
             self.faces = Dictionary(grouping: faces.reversed()) { $0.family.lowercased() }
             self.publication = publication
         }
 
+        /**
+         * @brief 按字体族名与粗斜体/特性键查找并实例化最匹配的嵌入字体候选列表。
+         *
+         * @param family 目标字体族名称。
+         * @param key 当前请求的字体特征键。
+         * @return 匹配的 `FontChoice` 数组；无对应声明或无法加载时返回 `nil`。
+         */
         mutating func fonts(for family: String, key: FontKey) -> [FontChoice]? {
             guard let candidates = faces[family.lowercased()] else { return nil }
             func distance(_ face: EBookCSS.FontFace) -> Int {
@@ -654,6 +977,12 @@ public struct EBookTypography {
             return selectedDistance == nil ? nil : selected
         }
 
+        /**
+         * @brief 在字节预算内从出版物加载单个字体文件并创建进程内非注册字体描述符。
+         *
+         * @param reference 字体资源的出版物引用。
+         * @return 解析得到的 `CTFontDescriptor` 数组（失败或超限时缓存并返回空数组）。
+         */
         private mutating func load(_ reference: EBookReference) -> [CTFontDescriptor] {
             if let cached = descriptors[reference.path] { return cached }
             var result: [CTFontDescriptor] = []
@@ -668,10 +997,19 @@ public struct EBookTypography {
         }
     }
 
+    /// @brief 作为段落度量容器的块级 HTML 及 SVG 流动文本标签名集合。
     private static let paragraphNames: Set<String> = ["body", "p", "div", "aside", "li", "dt", "dd", "td", "th", "pre",
         "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption", "section", "article",
         "flowroot", "flowdiv", "flowpara", "flowregionbreak"]
 
+    /**
+     * @brief 沿祖先链向上查找包围指定元素的最近段落级元素样式。
+     *
+     * @param element 目标章节元素。
+     * @param styles 元素路径到已解析样式的映射表。
+     * @param paragraphs 被认定为段落容器的元素路径集合。
+     * @return 最近外层段落元素的样式；若未找到则返回 `nil`。
+     */
     private static func paragraphStyle(for element: EBookChapter.Element, in styles: [[Int]: Style],
                                        paragraphs: Set<[Int]>) -> Style? {
         var path = element.path
@@ -682,11 +1020,27 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 缓存特定字体下单个拉丁小写字符降部抬升量的查找键。
+     */
     private struct LatinGlyph: Hashable {
+        /// @brief 字体对象标识符。
         let font: ObjectIdentifier
+        /// @brief 拉丁字符的 UTF-16 码元。
         let scalar: UInt16
     }
 
+    /**
+     * @brief 在竖排文本中扫描并构建所有符合 `text-combine-upright` 规则的纵中横合成单元。
+     *
+     * @param attributed 已设置样式与回退字体的章节属性字符串。
+     * @param source 章节源文本对象（提供纯文本片段及其所属元素路径）。
+     * @param styles 元素路径到已解析样式的映射表。
+     * @param scopes 启用纵中横的元素路径到其合并作用域根路径的映射表。
+     * @param horizontal 应跳过的横排区间列表（有序）。
+     * @return 生成的 `CombinedText` 单元数组。
+     * @throws 当任务被取消时抛出 `CancellationError`。
+     */
     private static func combineText(in attributed: NSAttributedString, source: EBookText,
                                     styles: [[Int]: Style], scopes: [[Int]: [Int]], excluding horizontal: [Range<Int>]) throws -> [CombinedText] {
         let text = source.string as NSString
@@ -734,6 +1088,13 @@ public struct EBookTypography {
         return groups
     }
 
+    /**
+     * @brief 将指定范围的竖排片段以横排形式构造成单个 `CombinedText` 单元并计算压缩缩放与居中偏移。
+     *
+     * @param attributed 章节属性字符串。
+     * @param range 待合成文本的 UTF-16 范围。
+     * @return 构建成功的 `CombinedText`；范围为空或字形墨迹边界无效时返回 `nil`。
+     */
     private static func combinedLine(in attributed: NSAttributedString, range: Range<Int>) -> CombinedText? {
         guard !range.isEmpty else { return nil }
         let text = NSMutableAttributedString(attributedString: attributed.attributedSubstring(from: NSRange(range)))
@@ -756,6 +1117,12 @@ public struct EBookTypography {
         return .init(source: range, line: line, em: em, origin: origin, scale: scale)
     }
 
+    /**
+     * @brief 为竖排文本中的拉丁、希伯来与阿拉伯字符关闭竖排直立字形属性（使其侧放），并为降部小写字母添加光学抬升属性。
+     *
+     * @param text 待原地调整的可变属性字符串。
+     * @param horizontal 应强制保持非竖排字形的横排区间列表。
+     */
     private static func orientVerticalRuns(in text: NSMutableAttributedString, excluding horizontal: [Range<Int>] = []) {
         // Core Text draws vertical forms upright. Keep common Latin, Hebrew and Arabic
         // runs sideways while leaving East Asian vertical variants and emoji upright.
@@ -793,9 +1160,21 @@ public struct EBookTypography {
         for range in horizontal { text.addAttribute(key, value: false, range: NSRange(range)) }
     }
 
+    /// @brief Core Text 字偶距（`kCTKernAttributeName`）属性键。
     private static let kernAttribute = NSAttributedString.Key(kCTKernAttributeName as String)
+    /// @brief Core Text 字符追踪间距（`kCTTrackingAttributeName`）属性键。
     private static let trackingAttribute = NSAttributedString.Key(kCTTrackingAttributeName as String)
 
+    /**
+     * @brief 将各元素声明的 `word-spacing` 间距增量叠加到文本中的所有空白字符位置。
+     *
+     * @param text 待原地写入字距属性的可变属性字符串。
+     * @param source 对应的源文本对象（用于将空白字符映射回其真实源属元素）。
+     * @param offset `text` 在 `source` 中的起始 UTF-16 偏移量，默认为 `0`。
+     * @param spacings 元素路径到非零 `word-spacing` 点值的映射表。
+     * @param scale 当前阅读外观的字号缩放比例。
+     * @throws 当任务被取消时抛出 `CancellationError`。
+     */
     private static func applyWordSpacing(to text: NSMutableAttributedString, source: EBookText, offset: Int = 0,
                                          spacings: [[Int]: CGFloat], scale: CGFloat) throws {
         guard !spacings.isEmpty else { return }
@@ -816,12 +1195,24 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 从 SVG 属性字符串中查询指定偏移处的局部书写模式。
+     *
+     * @param text SVG 文本属性字符串。
+     * @param offset 查询位置的 UTF-16 偏移。
+     * @return 解析到的书写模式；越界或未设置时回退为 `.horizontal`。
+     */
     static func svgWritingMode(in text: NSAttributedString, at offset: Int) -> EBookWritingMode {
         guard (0..<text.length).contains(offset),
               let mode = text.attribute(localWritingMode, at: offset, effectiveRange: nil) as? String else { return .horizontal }
         return EBookWritingMode(rawValue: mode) ?? .horizontal
     }
 
+    /**
+     * @brief 根据 `svgOrientation` 属性为 SVG 竖排文本逐字簇区分原生竖排字形与需手动直立绘制的字形。
+     *
+     * @param text 待原地设置 `kCTVerticalFormsAttributeName` 与 `svgUprightGlyph` 的可变属性字符串。
+     */
     private static func formatSVGVerticalForms(in text: NSMutableAttributedString) {
         let forms = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
         let source = text.string as NSString
@@ -853,6 +1244,13 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 计算竖排侧放拉丁小写字母基于实际字形下降深度的光学基线抬升量。
+     *
+     * @param scalar 拉丁字母 UTF-16 码元。
+     * @param font 当前使用的 Core Text 字体。
+     * @return 建议抬升点值；无明显下降部时返回 `0`。
+     */
     private static func descenderLift(_ scalar: UInt16, font: CTFont) -> CGFloat {
         var character = scalar
         var glyph: CGGlyph = 0
@@ -865,6 +1263,16 @@ public struct EBookTypography {
         return min(descent * 0.75, em * 0.15)
     }
 
+    /**
+     * @brief 结合元素标签默认样式、SVG 表现属性与 CSS 层叠声明计算单个元素的最终 `Style`。
+     *
+     * @param element 目标章节元素。
+     * @param declarations 该元素匹配到的 CSS 声明字典。
+     * @param inherited 从父元素继承而来的样式。
+     * @param fixed 当前章节是否为固定版式。
+     * @param baseSize 根字号（`rem` 基准点值）。
+     * @return 解析完成的元素样式。
+     */
     private static func resolvedStyle(for element: EBookChapter.Element, declarations: [String: String],
                                       inherited: Style, fixed: Bool, baseSize: CGFloat) -> Style {
         let svg = fixed && element.namespace == EBookMarkup.svgNamespace
@@ -964,6 +1372,12 @@ public struct EBookTypography {
         return style
     }
 
+    /**
+     * @brief 检查 SVG 属性字典中的基线相关属性（`dominant-baseline`、`alignment-baseline`、`baseline-shift`）是否受支持。
+     *
+     * @param properties 待检查的 SVG/CSS 属性字典。
+     * @return 所有已声明基线属性均受支持时返回 `true`。
+     */
     static func supportsSVGBaseline(_ properties: [String: String]) -> Bool {
         let defaults = ["inherit", "initial", "unset", "revert", "revert-layer"]
         for name in ["dominant-baseline", "alignment-baseline"] {
@@ -977,11 +1391,27 @@ public struct EBookTypography {
             || svgShiftInUserUnits(shift) != nil || EBookCSSMeasurement(shift) != nil
     }
 
+    /**
+     * @brief 将无单位的 SVG 用户坐标数值解析为基线偏移量。
+     *
+     * @param value 待解析的数值字符串。
+     * @return 绝对值不超过 32768 的偏移量；非法或越界时返回 `nil`。
+     */
     private static func svgShiftInUserUnits(_ value: String) -> CGFloat? {
         guard let points = Double(value), abs(points) <= 32_768 else { return nil }
         return CGFloat(points)
     }
 
+    /**
+     * @brief 计算并更新 SVG 文本元素及其子节点的行高、主导/对齐基线以及 `baseline-shift` 累计偏移。
+     *
+     * @param element 当前处理的章节元素。
+     * @param declarations 元素的 CSS 声明字典。
+     * @param inherited 父元素继承样式。
+     * @param style 待原地更新基线状态的元素样式。
+     * @param font 按样式解析主 `CTFont` 的回调。
+     * @param height 查询指定基线在给定字体下高度偏移的回调（带缓存）。
+     */
     private static func resolveSVGBaseline(for element: EBookChapter.Element, declarations: [String: String],
                                            inherited: Style, style: inout Style, font: (Style) -> CTFont,
                                            height: (SVGBaseline, CTFont) -> CGFloat) {
@@ -1047,6 +1477,13 @@ public struct EBookTypography {
         style.svgBaseline.offset = baselineHeight - style.svgBaseline.shift
     }
 
+    /**
+     * @brief 根据元素标签语义（如标题、加粗、斜体、等宽、`dir` 属性与超链接）从父样式派生用户代理默认样式。
+     *
+     * @param element 目标章节元素。
+     * @param inherited 父元素继承样式。
+     * @return 应用标签默认样式后的 `Style`。
+     */
     private static func defaultStyle(for element: EBookChapter.Element, inherited: Style) -> Style {
         var style = inherited
         if element.link != nil {
@@ -1075,6 +1512,14 @@ public struct EBookTypography {
         return style
     }
 
+    /**
+     * @brief 将常规 CSS 排版声明（字体、字号、字重、行高、对齐、缩进、书写模式与纵中横等）应用到元素样式上。
+     *
+     * @param declarations CSS 声明字典。
+     * @param style 待原地更新的元素样式。
+     * @param inherited 父元素继承样式（用于计算相对 `em` 字号）。
+     * @param baseSize 根字号（`rem` 基准点值）。
+     */
     private static func apply(_ declarations: [String: String], to style: inout Style, inherited: Style, baseSize: CGFloat) {
         if let family = declarations["font-family"] {
             style.fontFamilies = EBookCSS.families(family)
@@ -1143,6 +1588,14 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 解析字体/行高类 CSS 长度值（支持 `rem`、`em`、`px`、`pt`、`%` 及 `"0"`）。
+     *
+     * @param value CSS 长度字符串。
+     * @param em 当前上下文的 `em` 点值。
+     * @param rem 文档根元素的 `rem` 点值。
+     * @return 换算后的点值；格式无效时返回 `nil`。
+     */
     private static func length(_ value: String, em: CGFloat, rem: CGFloat) -> CGFloat? {
         for (suffix, scale) in [("rem", rem), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("%", em / 100)] where value.hasSuffix(suffix) {
             guard let number = Double(value.dropLast(suffix.count)), number.isFinite else { return nil }
@@ -1151,12 +1604,29 @@ public struct EBookTypography {
         return value == "0" ? 0 : nil
     }
 
+    /**
+     * @brief 解析不允许使用百分比的间距类长度（用于 `letter-spacing`、`word-spacing` 与列表内边距）。
+     *
+     * @param value CSS 长度字符串。
+     * @param em 当前元素的 `em` 点值。
+     * @param rem 文档根元素的 `rem` 点值。
+     * @return 换算后的点值；含百分号或语法无效时返回 `nil`。
+     */
     private static func spacingLength(_ value: String, em: CGFloat, rem: CGFloat) -> CGFloat? {
         guard !value.contains("%") else { return nil }
         if let points = length(value, em: em, rem: rem) { return points }
         return EBookCSSMeasurement(value)?.resolve(relative: 0, em: em, rem: rem)
     }
 
+    /**
+     * @brief 结合阅读外观设置查找或创建元素样式对应的 `FontFamily` 并写入缓存。
+     *
+     * @param style 元素计算样式。
+     * @param appearance 当前阅读外观配置。
+     * @param fonts 字体键到 `FontFamily` 的缓存字典。
+     * @param embedded 嵌入字体加载器。
+     * @return 对应的 `FontFamily` 实例。
+     */
     private static func styledFont(for style: Style, appearance: LayoutAppearance,
                                    fonts: inout [FontKey: FontFamily], embedded: inout EmbeddedFonts) -> FontFamily {
         let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
@@ -1178,6 +1648,17 @@ public struct EBookTypography {
         return font
     }
 
+    /**
+     * @brief 将计算后的 `Style` 转换为 Core Text 及自定义排版扩展属性字典。
+     *
+     * @param style 元素计算样式。
+     * @param mode 当前文本运行生效的书写模式。
+     * @param appearance 当前阅读外观配置。
+     * @param paragraph 已缓存的段落样式对象。
+     * @param fonts 字体族缓存字典。
+     * @param embedded 嵌入字体加载器。
+     * @return 可直接施加于 `NSMutableAttributedString` 的属性字典。
+     */
     private static func attributes(for style: Style, mode: EBookWritingMode, appearance: LayoutAppearance,
                                    paragraph: CTParagraphStyle, fonts: inout [FontKey: FontFamily],
                                    embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
@@ -1246,6 +1727,13 @@ public struct EBookTypography {
         return attributes
     }
 
+    /**
+     * @brief 根据 `FontKey` 按声明顺序解析嵌入字体与系统字体，并组装带级联表的 `FontFamily`。
+     *
+     * @param key 字体查找键。
+     * @param embedded 嵌入字体加载器。
+     * @return 包含主字体、候选字面链与可选系统兜底字体的 `FontFamily`。
+     */
     private static func makeFont(_ key: FontKey, embedded: inout EmbeddedFonts) -> FontFamily {
         var choices: [FontChoice] = []
         for family in key.families {
@@ -1280,6 +1768,13 @@ public struct EBookTypography {
         return FontFamily(primary: font, primaryFace: metrics.font, choices: choices, systemFallback: metrics.restricted ? systemFont() : nil)
     }
 
+    /**
+     * @brief 对属性字符串按字簇（grapheme cluster）执行 `unicode-range` 与多字面顺序回退替换。
+     *
+     * 确保组合重音或 Emoji 序列作为一个整体选中同一候选字面，并把相邻同字体替换合并以减少属性变更次数。
+     *
+     * @param text 待原地应用字体回退的可变属性字符串。
+     */
     private static func applyFontFallbacks(to text: NSMutableAttributedString) {
         let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
         let source = text.string as NSString
@@ -1350,6 +1845,13 @@ public struct EBookTypography {
         for (range, font) in changes { text.addAttribute(fontKey, value: font, range: range) }
     }
 
+    /**
+     * @brief 解析系统已安装字体（含 `serif`/`sans-serif`/`monospace` 通用族映射），并应用粗斜体与 OpenType 特性。
+     *
+     * @param family CSS 字体族名称。
+     * @param key 包含字号、粗斜体与 OpenType 特性的字体键。
+     * @return 匹配到的系统 `CTFont`；系统未安装该字体时返回 `nil`。
+     */
     private static func installedFont(for family: String, key: FontKey) -> CTFont? {
         let name: String
         switch family.lowercased() {
@@ -1371,9 +1873,16 @@ public struct EBookTypography {
         return settingFeatures(key.features, on: font)
     }
 
+    /// @brief 国际音标扩展区（IPA Extensions 与 Phonetic Extensions）字符集，用于为嵌入衬线字体补充音标回退。
     private static let phoneticLetters = CharacterSet(charactersIn: "\u{0250}"..."\u{02af}")
         .union(CharacterSet(charactersIn: "\u{1d00}"..."\u{1dbf}"))
 
+    /**
+     * @brief 读取字体 OS/2 表中的 `sFamilyClass` 与 PANOSE 字段判断嵌入字体是否属于衬线体。
+     *
+     * @param font 待检测的嵌入字体对象。
+     * @return 判定为衬线体时返回 `true`。
+     */
     private static func isEmbeddedSerif(_ font: CTFont) -> Bool {
         guard let data = CTFontCopyTable(font, CTFontTableTag(kCTFontTableOS2), []),
               CFDataGetLength(data) >= 34, let bytes = CFDataGetBytePtr(data) else { return false }
@@ -1383,6 +1892,13 @@ public struct EBookTypography {
             || (familyClass == 0 && bytes[32] == 2 && (2...10).contains(bytes[33]))
     }
 
+    /**
+     * @brief 将指定的 OpenType 特性标签与取值字典写入字体描述符并生成派生 `CTFont`。
+     *
+     * @param features OpenType 4 字符特性标签到整型开关值的映射。
+     * @param font 源字体对象。
+     * @return 应用特性后的新 `CTFont`；`features` 为空时直接返回原字体。
+     */
     private static func settingFeatures(_ features: [String: Int], on font: CTFont) -> CTFont {
         guard !features.isEmpty else { return font }
         let settings: [[String: Any]] = features.sorted { $0.key < $1.key }.map { tag, value in
@@ -1394,15 +1910,31 @@ public struct EBookTypography {
     }
 
     // Appearance is constant for one typography pass.
+    /**
+     * @brief 段落样式缓存键，唯一标识单次排版中影响 `CTParagraphStyle` 的全部段落属性。
+     */
     private struct ParagraphKey: Hashable {
+        /// @brief 段落文本对齐方式。
         let alignment: CTTextAlignment
+        /// @brief 段落基础书写方向。
         let direction: CTWritingDirection
+        /// @brief 段落基准字号（未叠加外观缩放）。
         let size: CGFloat
+        /// @brief 出版商声明的行高点值。
         let lineHeight: CGFloat?
+        /// @brief 列表悬挂缩进基准量。
         let listInset: CGFloat
+        /// @brief 首行缩进基准量。
         let firstLineIndent: CGFloat
     }
 
+    /**
+     * @brief 根据段落样式键与阅读外观设置构造 Core Text `CTParagraphStyle`。
+     *
+     * @param style 段落样式键。
+     * @param appearance 当前阅读外观配置（提供字号缩放与行距策略）。
+     * @return 构建完成的 `CTParagraphStyle` 对象。
+     */
     private static func paragraph(_ style: ParagraphKey, appearance: LayoutAppearance) -> CTParagraphStyle {
         let textScale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         var alignment = style.alignment
@@ -1434,6 +1966,12 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 返回指定阅读主题对应的纸张背景色。
+     *
+     * @param theme 阅读外观主题。
+     * @return 对应的 `CGColor` 背景色。
+     */
     public static func background(_ theme: LayoutAppearance.Theme) -> CGColor {
         switch theme {
         case .light: CGColor(gray: 1, alpha: 1)
@@ -1442,10 +1980,22 @@ public struct EBookTypography {
         }
     }
 
+    /**
+     * @brief 返回指定阅读主题对应的默认正文前景色。
+     *
+     * @param theme 阅读外观主题。
+     * @return 对应的 `CGColor` 前景色。
+     */
     public static func foreground(_ theme: LayoutAppearance.Theme) -> CGColor {
         CGColor(gray: theme == .dark ? 0.93 : 0.10, alpha: 1)
     }
 
+    /**
+     * @brief 返回指定阅读主题对应的默认超链接文本颜色。
+     *
+     * @param theme 阅读外观主题。
+     * @return 对应的 `CGColor` 链接颜色。
+     */
     private static func linkColor(_ theme: LayoutAppearance.Theme) -> CGColor {
         theme == .dark ? CGColor(red: 0.55, green: 0.76, blue: 1, alpha: 1) : CGColor(red: 0.05, green: 0.30, blue: 0.68, alpha: 1)
     }

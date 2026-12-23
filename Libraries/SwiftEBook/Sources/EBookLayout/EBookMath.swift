@@ -1,35 +1,81 @@
+/**
+ * @file EBookMath.swift
+ * @brief 使用 Core Text 与 Core Graphics 实现数学表达式（MathML）的二维排版与原生绘制。
+ */
+
 import EBookStyles
 import CoreText
 import Foundation
 
+/**
+ * @brief 已排版的数学公式布局结果，保存基线度量与矢量绘制指令树。
+ */
 public struct EBookMathLayout {
+    /**
+     * @brief 数学公式内部绘制图元枚举。
+     */
     private indirect enum Drawing {
+        /// @brief 在指定基线原点绘制的 Core Text 文本行。
         case text(CTLine, CGPoint)
+        /// @brief 实心填充矩形（用于分数线、上划线等）。
         case rule(CGRect)
+        /// @brief 按给定线宽描边的折线路径（用于根号勾线）。
         case stroke([CGPoint], CGFloat)
+        /// @brief 按偏移量平移的子绘制指令分组。
         case group([Drawing], CGPoint)
+        /// @brief 施加仿射变换的子绘制指令分组（用于纵向拉伸括号定界符）。
         case transform([Drawing], CGAffineTransform)
     }
 
+    /**
+     * @brief 排版过程中单个数学子表达式的盒模型与基线度量。
+     */
     private struct Box {
+        /// @brief 盒子总宽度。
         let width: CGFloat
+        /// @brief 基线以上的上升高度。
         let ascent: CGFloat
+        /// @brief 基线以下的下降深度。
         let descent: CGFloat
+        /// @brief 盒子包含的绘制指令列表。
         let drawing: [Drawing]
 
+        /// @brief 盒子总高度（`ascent + descent`）。
         var height: CGFloat { ascent + descent }
 
+        /**
+         * @brief 将当前盒子的绘制指令包装到指定偏移位置。
+         *
+         * @param x 相对父盒子的水平偏移。
+         * @param baseline 相对父盒子基线的垂直偏移。
+         * @return 平移后的分组绘制指令。
+         */
         func placed(x: CGFloat, baseline: CGFloat) -> Drawing { .group(drawing, CGPoint(x: x, y: baseline)) }
     }
 
+    /// @brief 排版后公式的总宽度（至少为 `1`）。
     public let width: CGFloat
+    /// @brief 公式基线以上的上升高度（至少为 `1`）。
     public let ascent: CGFloat
+    /// @brief 公式基线以下的下降深度（非负）。
     public let descent: CGFloat
+    /// @brief 顶层绘制指令列表。
     private let drawing: [Drawing]
+    /// @brief 公式前景填充与描边颜色。
     private let color: CGColor
 
+    /// @brief 为数学记号自定义解析字体的回调类型（参数依次为文本、记号样式与字号）。
     public typealias TokenFont = (String, EBookMathExpression.TokenStyle, CGFloat) -> CTFont?
 
+    /**
+     * @brief 将数学表达式树排版为可直接绘制的布局结果。
+     *
+     * @param expression 待排版的数学表达式抽象语法树。
+     * @param font 基础排版字体。
+     * @param color 公式绘制前景色。
+     * @param display 是否按独立展示公式（display mode）样式排版。
+     * @param tokenFont 可选的自定义记号字体提供闭包，默认为 `nil`。
+     */
     public init(_ expression: EBookMathExpression, font: CTFont, color: CGColor, display: Bool, tokenFont: TokenFont? = nil) {
         let renderer = Composer(font: font, color: color, tokenFont: tokenFont)
         let box = renderer.layout(expression, em: CTFontGetSize(font), display: display)
@@ -40,6 +86,13 @@ public struct EBookMathLayout {
         self.color = color
     }
 
+    /**
+     * @brief 在指定基线原点与缩放倍率下将公式绘制到图形上下文中。
+     *
+     * @param context 目标 Core Graphics 绘制上下文（需使用 Y 轴向下的坐标系）。
+     * @param baseline 公式基线左端点的绘制原点。
+     * @param scale 整体缩放因子，默认为 `1`。
+     */
     public func draw(in context: CGContext, baseline: CGPoint, scale: CGFloat = 1) {
         context.saveGState()
         defer { context.restoreGState() }
@@ -50,6 +103,12 @@ public struct EBookMathLayout {
         for item in drawing { draw(item, in: context) }
     }
 
+    /**
+     * @brief 递归执行单条内部绘制图元。
+     *
+     * @param item 待绘制的图元。
+     * @param context 当前图形上下文。
+     */
     private func draw(_ item: Drawing, in context: CGContext) {
         switch item {
         case let .text(line, baseline):
@@ -83,11 +142,25 @@ public struct EBookMathLayout {
         }
     }
 
+    /**
+     * @brief 递归将数学表达式节点组合为带基线度量的排版盒子。
+     */
     private struct Composer {
+        /// @brief 基础数学字体。
         let font: CTFont
+        /// @brief 绘制前景色。
         let color: CGColor
+        /// @brief 可选的自定义记号字体解析闭包。
         let tokenFont: TokenFont?
 
+        /**
+         * @brief 递归排版单个数学表达式节点。
+         *
+         * @param expression 目标表达式节点。
+         * @param em 当前层级的字号（单位：点）。
+         * @param display 是否处于独立展示模式，默认为 `false`。
+         * @return 排版生成的几何与绘制盒子。
+         */
         func layout(_ expression: EBookMathExpression, em: CGFloat, display: Bool = false) -> Box {
             let smaller = max(em * 0.72, min(em, 4))
             switch expression {
@@ -125,6 +198,14 @@ public struct EBookMathLayout {
             }
         }
 
+        /**
+         * @brief 将单个文本或运算符记号排版为 `CTLine` 盒子，并为非标点运算符添加左右间距。
+         *
+         * @param text 记号字符串。
+         * @param style 记号样式类别。
+         * @param em 当前字号。
+         * @return 包含文本行绘制指令的盒子。
+         */
         private func token(_ text: String, style: EBookMathExpression.TokenStyle, em: CGFloat) -> Box {
             let type = tokenFont?(text, style, em) ?? styledFont(style, em: em)
             let attributes: [NSAttributedString.Key: Any] = [
@@ -139,6 +220,13 @@ public struct EBookMathLayout {
             return Box(width: width + 2 * pad, ascent: ascent, descent: descent, drawing: [.text(line, CGPoint(x: pad, y: 0))])
         }
 
+        /**
+         * @brief 按记号样式派生带斜体或粗体特征的 `CTFont`。
+         *
+         * @param style 记号样式类别。
+         * @param em 目标字号。
+         * @return 派生后的字体实例。
+         */
         private func styledFont(_ style: EBookMathExpression.TokenStyle, em: CGFloat) -> CTFont {
             let base = CTFontCreateCopyWithAttributes(font, em, nil, nil)
             let traits: CTFontSymbolicTraits = switch style {
@@ -149,6 +237,12 @@ public struct EBookMathLayout {
             return traits.isEmpty ? base : CTFontCreateCopyWithSymbolicTraits(base, em, nil, traits, traits) ?? base
         }
 
+        /**
+         * @brief 将一组盒子沿同一基线水平顺序拼接。
+         *
+         * @param boxes 待拼接的子盒子数组。
+         * @return 合并后的水平分组盒子。
+         */
         private func group(_ boxes: [Box]) -> Box {
             var x: CGFloat = 0
             let drawing = boxes.map { box in
@@ -159,6 +253,14 @@ public struct EBookMathLayout {
             return Box(width: x, ascent: boxes.map(\.ascent).max() ?? 0, descent: boxes.map(\.descent).max() ?? 0, drawing: drawing)
         }
 
+        /**
+         * @brief 排版包裹主体的左右定界符（如括号），必要时纵向拉伸以覆盖主体高度。
+         *
+         * @param character 定界符字符。
+         * @param body 被包裹的主体盒子。
+         * @param em 当前字号。
+         * @return 适配高度后的定界符盒子。
+         */
         private func fence(_ character: String, around body: Box, em: CGFloat) -> Box {
             let base = token(character, style: .text, em: em)
             guard !character.isEmpty, base.height > 0, body.height > base.height else { return base }
@@ -169,6 +271,16 @@ public struct EBookMathLayout {
                        drawing: [.transform(base.drawing, transform)])
         }
 
+        /**
+         * @brief 排版分数的分子、分母与分数线。
+         *
+         * @param num 分子盒子。
+         * @param den 分母盒子。
+         * @param em 基准字号。
+         * @param rule 分数线相对粗细倍率（为 `0` 时不绘制分数线）。
+         * @param compact 是否采用紧凑间距样式。
+         * @return 组合后的分数盒子。
+         */
         private func fraction(_ num: Box, _ den: Box, em: CGFloat, rule: CGFloat, compact: Bool) -> Box {
             let width = max(num.width, den.width) + em * (compact ? 0.18 : 0.25)
             let bar = -em * 0.25
@@ -182,6 +294,14 @@ public struct EBookMathLayout {
             return Box(width: width, ascent: num.ascent - up, descent: max(0, down + den.descent), drawing: drawing)
         }
 
+        /**
+         * @brief 排版平方根或带根次（degree）的根式。
+         *
+         * @param content 被开方数内容盒子。
+         * @param degree 可选的根指数盒子。
+         * @param em 当前字号。
+         * @return 包含根号折线与被开方内容的盒子。
+         */
         private func radical(_ content: Box, degree: Box?, em: CGFloat) -> Box {
             let thickness = max(0.7, em * 0.065)
             let hook = max(em * 0.64, (degree?.width ?? 0) + em * 0.2)
@@ -199,6 +319,16 @@ public struct EBookMathLayout {
             return Box(width: width + thickness / 2, ascent: ascent, descent: content.descent + thickness / 2, drawing: drawing)
         }
 
+        /**
+         * @brief 排版上下标（右侧偏移）或上下限（居中堆叠）。
+         *
+         * @param base 主体盒子。
+         * @param lower 可选的下标或下限盒子。
+         * @param upper 可选的上标或上限盒子。
+         * @param em 当前字号。
+         * @param centered 为 `true` 时按上下限居中排布，为 `false` 时按角标右置排布。
+         * @return 组合后的角标/限域盒子。
+         */
         private func scripts(_ base: Box, lower: Box?, upper: Box?, em: CGFloat, centered: Bool) -> Box {
             let scriptWidth = max(lower?.width ?? 0, upper?.width ?? 0)
             let gap = em * 0.10
@@ -220,6 +350,13 @@ public struct EBookMathLayout {
             return Box(width: width, ascent: ascent, descent: descent, drawing: drawing)
         }
 
+        /**
+         * @brief 将二维矩阵单元盒子按列宽居中、按行基线对齐并整体相对数学轴居中。
+         *
+         * @param rows 二维行优先的单元盒子数组。
+         * @param em 当前字号。
+         * @return 排版完成的矩阵盒子。
+         */
         private func matrix(_ rows: [[Box]], em: CGFloat) -> Box {
             let count = rows.map(\.count).max() ?? 0
             var widths = [CGFloat](repeating: 0, count: count)
